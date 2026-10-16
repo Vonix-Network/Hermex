@@ -121,6 +121,19 @@ fn large_numeric_literals_round_trip_without_precision_loss() {
 }
 
 #[test]
+fn raw_value_reserved_key_remains_an_object_key() {
+    let encoded = r#"{"$serde_json::private::RawValue":"123"}"#;
+    let decoded: JsonValue = serde_json::from_str(encoded).expect("reserved-key object");
+    assert_eq!(
+        decoded,
+        JsonValue::Object(BTreeMap::from([(
+            "$serde_json::private::RawValue".to_string(),
+            JsonValue::String("123".to_string()),
+        )]))
+    );
+}
+
+#[test]
 fn malformed_payloads_fail_closed() {
     let invalid_request = ProviderRequest::new(ApiMode::ChatCompletions, "", vec![]);
     assert!(matches!(

@@ -7,7 +7,6 @@ use serde::ser::{
     SerializeStructVariant, SerializeTuple, SerializeTupleStruct, SerializeTupleVariant,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::value::RawValue;
 
 /// Provider-neutral JSON values used for provider-owned fields and tool payloads.
 ///
@@ -135,9 +134,8 @@ impl Serialize for JsonValue {
                 if !is_json_number_literal(raw) {
                     return Err(S::Error::custom("invalid JSON number"));
                 }
-                let raw_value = RawValue::from_string(raw.clone())
-                    .map_err(|error| S::Error::custom(error.to_string()))?;
-                raw_value.serialize(serializer)
+                let number = serde_json::Number::from_string_unchecked(raw.clone());
+                number.serialize(serializer)
             }
             Self::String(value) => serializer.serialize_str(value),
             Self::Array(values) => {
@@ -249,13 +247,13 @@ impl<'de> Deserialize<'de> for JsonValue {
             {
                 let mut values = BTreeMap::new();
                 while let Some(key) = access.next_key::<String>()? {
-                    if key == "$serde_json::private::RawValue" {
+                    if key == "$serde_json::private::Number" {
                         let raw = access.next_value::<String>()?;
                         if !is_json_number_literal(&raw) {
                             return Err(de::Error::custom("invalid JSON number"));
                         }
                         if !values.is_empty() {
-                            return Err(de::Error::custom("invalid raw JSON number object"));
+                            return Err(de::Error::custom("invalid JSON number object"));
                         }
                         return Ok(JsonValue::Number(raw));
                     }
@@ -1064,6 +1062,7 @@ struct CanonicalSerializer;
 enum CompoundKind {
     Sequence(Vec<CanonicalValue>),
     Map(BTreeMap<String, CanonicalValue>),
+    Number(Option<String>),
 }
 
 struct CanonicalCompound {
@@ -1089,10 +1088,27 @@ impl CanonicalCompound {
         }
     }
 
+    fn number() -> Self {
+        Self {
+            kind: CompoundKind::Number(None),
+            variant: None,
+            next_key: None,
+        }
+    }
+
     fn finish(self) -> Result<CanonicalValue, CanonicalError> {
         let value = match self.kind {
             CompoundKind::Sequence(values) => CanonicalValue::Array(values),
             CompoundKind::Map(values) => CanonicalValue::Object(values),
+            CompoundKind::Number(Some(raw)) if is_json_number_literal(&raw) => {
+                CanonicalValue::Number(raw)
+            }
+            CompoundKind::Number(Some(_)) => {
+                return Err(CanonicalError("invalid JSON number".to_string()))
+            }
+            CompoundKind::Number(None) => {
+                return Err(CanonicalError("JSON number missing value".to_string()))
+            }
         };
         if let Some(variant) = self.variant {
             let mut wrapper = BTreeMap::new();
@@ -1293,10 +1309,14 @@ impl<'a> Serializer for &'a mut CanonicalSerializer {
 
     fn serialize_struct(
         self,
-        _name: &'static str,
+        name: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStruct, Self::Error> {
-        Ok(CanonicalCompound::map(None))
+        if name == "$serde_json::private::Number" {
+            Ok(CanonicalCompound::number())
+        } else {
+            Ok(CanonicalCompound::map(None))
+        }
     }
 
     fn serialize_struct_variant(
@@ -1321,6 +1341,9 @@ impl SerializeSeq for CanonicalCompound {
         match &mut self.kind {
             CompoundKind::Sequence(values) => values.push(to_canonical_value(value)?),
             CompoundKind::Map(_) => return Err(CanonicalError("sequence used as map".to_string())),
+            CompoundKind::Number(_) => {
+                return Err(CanonicalError("number used as sequence".to_string()))
+            }
         }
         Ok(())
     }
@@ -1411,6 +1434,9 @@ impl SerializeMap for CanonicalCompound {
             CompoundKind::Sequence(_) => {
                 return Err(CanonicalError("map used as sequence".to_string()))
             }
+            CompoundKind::Number(_) => {
+                return Err(CanonicalError("number used as map".to_string()))
+            }
         };
         if values.insert(key, to_canonical_value(value)?).is_some() {
             return Err(CanonicalError("duplicate JSON object key".to_string()));
@@ -1436,19 +1462,29 @@ impl SerializeStruct for CanonicalCompound {
     where
         T: ?Sized + Serialize,
     {
-        let values = match &mut self.kind {
-            CompoundKind::Map(values) => values,
-            CompoundKind::Sequence(_) => {
-                return Err(CanonicalError("struct used as sequence".to_string()))
+        match &mut self.kind {
+            CompoundKind::Number(raw) => {
+                if key != "$serde_json::private::Number" || raw.is_some() {
+                    return Err(CanonicalError("invalid JSON number object".to_string()));
+                }
+                let value = to_canonical_value(value)?;
+                let CanonicalValue::String(value) = value else {
+                    return Err(CanonicalError("JSON number must be a string".to_string()));
+                };
+                *raw = Some(value);
+                Ok(())
             }
-        };
-        if values
-            .insert(key.to_string(), to_canonical_value(value)?)
-            .is_some()
-        {
-            return Err(CanonicalError("duplicate JSON object key".to_string()));
+            CompoundKind::Map(values) => {
+                if values
+                    .insert(key.to_string(), to_canonical_value(value)?)
+                    .is_some()
+                {
+                    return Err(CanonicalError("duplicate JSON object key".to_string()));
+                }
+                Ok(())
+            }
+            CompoundKind::Sequence(_) => Err(CanonicalError("struct used as sequence".to_string())),
         }
-        Ok(())
     }
 
     fn end(self) -> Result<Self::Ok, Self::Error> {

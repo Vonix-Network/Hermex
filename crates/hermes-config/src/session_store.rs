@@ -380,7 +380,7 @@ impl JsonParser {
             self.position += 1;
             match character {
                 '"' => return Ok(value),
-                '\\' => value.push(self.parse_escape()?),
+                '\\' => value.push_str(&self.parse_escape()?),
                 character if character <= '\u{1f}' => {
                     return self.error("unescaped control character in string")
                 }
@@ -389,7 +389,7 @@ impl JsonParser {
         }
     }
 
-    fn parse_escape(&mut self) -> Result<char, SessionStoreError> {
+    fn parse_escape(&mut self) -> Result<String, SessionStoreError> {
         match self
             .peek()
             .ok_or_else(|| SessionStoreError::InvalidRecord("unterminated escape".into()))?
@@ -397,47 +397,74 @@ impl JsonParser {
             '"' | '\\' | '/' => {
                 let escaped = self.peek().expect("peek just succeeded");
                 self.position += 1;
-                Ok(escaped)
+                Ok(escaped.to_string())
             }
             'b' => {
                 self.position += 1;
-                Ok('\u{08}')
+                Ok("\u{08}".to_string())
             }
             'f' => {
                 self.position += 1;
-                Ok('\u{0c}')
+                Ok("\u{0c}".to_string())
             }
             'n' => {
                 self.position += 1;
-                Ok('\n')
+                Ok("\n".to_string())
             }
             'r' => {
                 self.position += 1;
-                Ok('\r')
+                Ok("\r".to_string())
             }
             't' => {
                 self.position += 1;
-                Ok('\t')
+                Ok("\t".to_string())
             }
             'u' => {
                 self.position += 1;
-                let mut codepoint = 0;
-                for _ in 0..4 {
-                    let digit = self.peek().ok_or_else(|| {
-                        SessionStoreError::InvalidRecord("short unicode escape".into())
-                    })?;
-                    self.position += 1;
-                    codepoint = codepoint * 16
-                        + digit.to_digit(16).ok_or_else(|| {
-                            SessionStoreError::InvalidRecord("invalid unicode escape".into())
+                let codepoint = self.parse_unicode_escape_code_unit()?;
+                match codepoint {
+                    0xD800..=0xDBFF => {
+                        if !self.consume('\\') || !self.consume('u') {
+                            return self.error("high surrogate must be followed by low surrogate");
+                        }
+                        let low = self.parse_unicode_escape_code_unit()?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return self.error("high surrogate must be followed by low surrogate");
+                        }
+                        let scalar = 0x1_0000
+                            + ((u32::from(codepoint) - 0xD800) << 10)
+                            + (u32::from(low) - 0xDC00);
+                        let character = char::from_u32(scalar).ok_or_else(|| {
+                            SessionStoreError::InvalidRecord("invalid unicode codepoint".into())
                         })?;
+                        Ok(character.to_string())
+                    }
+                    0xDC00..=0xDFFF => self.error("unpaired low surrogate"),
+                    codepoint => {
+                        let character = char::from_u32(u32::from(codepoint)).ok_or_else(|| {
+                            SessionStoreError::InvalidRecord("invalid unicode codepoint".into())
+                        })?;
+                        Ok(character.to_string())
+                    }
                 }
-                char::from_u32(codepoint).ok_or_else(|| {
-                    SessionStoreError::InvalidRecord("invalid unicode codepoint".into())
-                })
             }
             _ => self.error("invalid string escape"),
         }
+    }
+
+    fn parse_unicode_escape_code_unit(&mut self) -> Result<u16, SessionStoreError> {
+        let mut codepoint = 0u16;
+        for _ in 0..4 {
+            let digit = self
+                .peek()
+                .ok_or_else(|| SessionStoreError::InvalidRecord("short unicode escape".into()))?;
+            self.position += 1;
+            codepoint = codepoint * 16
+                + digit.to_digit(16).ok_or_else(|| {
+                    SessionStoreError::InvalidRecord("invalid unicode escape".into())
+                })? as u16;
+        }
+        Ok(codepoint)
     }
 
     fn error<T>(&self, message: impl Into<String>) -> Result<T, SessionStoreError> {

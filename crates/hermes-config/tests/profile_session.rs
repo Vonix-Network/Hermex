@@ -116,6 +116,24 @@ fn session_store_atomically_round_trips_stable_records() {
 }
 
 #[test]
+fn session_store_decodes_surrogate_pair_escapes() {
+    let home = temp_home("surrogate");
+    let scope = ProfileScope::new(&home, "worker").expect("worker scope");
+    let store = SessionStore::open(scope).expect("open session store");
+    fs::write(
+        store.path(),
+        "{\"id\":\"pair\",\"payload\":\"\\ud83c\\udf19\"}\n",
+    )
+    .expect("write surrogate record");
+
+    let report = store.read_report().expect("read surrogate record");
+    assert_eq!(report.malformed_records, 0);
+    assert_eq!(report.records[0].payload, "🌙");
+
+    fs::remove_dir_all(home).expect("remove temporary home");
+}
+
+#[test]
 fn malformed_json_lines_are_skipped_and_reported() {
     let home = temp_home("malformed");
     let scope = ProfileScope::new(&home, "worker").expect("worker scope");

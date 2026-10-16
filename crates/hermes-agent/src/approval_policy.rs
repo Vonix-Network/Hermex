@@ -430,13 +430,23 @@ fn hardline_kind(command: &str) -> Option<HardlineKind> {
 
     if words[0] == "rm" && has_recursive_flag(&words[1..]) {
         let targets = rm_targets(&words[1..]);
-        if targets.iter().any(|target| *target == "/") {
+        if targets.iter().any(|target| is_root_path(target)) {
             return Some(HardlineKind::RootDeletion);
         }
         if targets.iter().any(|target| {
             matches!(
-                *target,
-                "/home" | "/root" | "/etc" | "/usr" | "/var" | "/bin" | "/sbin" | "/boot" | "/lib"
+                normalize_absolute_path(target).as_deref(),
+                Some(
+                    "/home"
+                        | "/root"
+                        | "/etc"
+                        | "/usr"
+                        | "/var"
+                        | "/bin"
+                        | "/sbin"
+                        | "/boot"
+                        | "/lib"
+                )
             )
         }) {
             return Some(HardlineKind::SystemDeletion);
@@ -524,6 +534,33 @@ fn rm_targets<'a>(words: &'a [&'a str]) -> Vec<&'a str> {
         .copied()
         .filter(|word| !word.starts_with('-') && *word != "--")
         .collect()
+}
+
+fn is_root_path(path: &str) -> bool {
+    normalize_absolute_path(path).as_deref() == Some("/")
+}
+
+fn normalize_absolute_path(path: &str) -> Option<String> {
+    if !path.starts_with('/') {
+        return None;
+    }
+
+    let mut components = Vec::new();
+    for component in path.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                components.pop();
+            }
+            component => components.push(component),
+        }
+    }
+
+    if components.is_empty() {
+        Some("/".to_string())
+    } else {
+        Some(format!("/{}", components.join("/")))
+    }
 }
 
 fn glob_matches(pattern: &str, candidate: &str) -> bool {

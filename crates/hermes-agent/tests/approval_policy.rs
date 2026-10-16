@@ -92,6 +92,16 @@ fn safe_and_bounded_dangerous_vocabulary_are_classified() {
 }
 
 #[test]
+fn root_aliases_are_hardline_deletions() {
+    for command in ["rm -rf /.", "rm -rf /./", "rm -rf /tmp/..", "rm -rf //"] {
+        assert!(
+            matches!(ApprovalPolicy::classify(command), CommandClass::Hardline(_)),
+            "expected hardline classification for {command}"
+        );
+    }
+}
+
+#[test]
 fn once_does_not_persist_but_session_and_always_are_scoped() {
     let mut policy = ApprovalPolicy::new(PolicyConfig::default());
     let command = "rm -rf ./build";

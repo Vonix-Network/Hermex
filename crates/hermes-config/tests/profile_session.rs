@@ -1,13 +1,12 @@
-#[path = "../src/profile_scope.rs"]
-mod profile_scope;
-#[path = "../src/session_store.rs"]
-mod session_store;
-
-use profile_scope::{HomeResolver, ProfileScope};
-use session_store::{SessionRecord, SessionStore};
+use hermes_config::{
+    profile_scope::{HomeResolver, ProfileScope},
+    session_store::{SessionRecord, SessionStore},
+};
 use std::{
     env, fs,
     path::PathBuf,
+    sync::Arc,
+    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -125,11 +124,49 @@ fn malformed_json_lines_are_skipped_and_reported() {
     store.append(&valid).expect("append valid record");
 
     let original = fs::read_to_string(store.path()).expect("read store file");
-    fs::write(store.path(), format!("not-json\n{original}")).expect("prepend malformed record");
+    fs::write(
+        store.path(),
+        format!("not-json\n{{\"id\":\"trailing\",\"payload\":\"bad\",}}\n{original}"),
+    )
+    .expect("prepend malformed records");
 
     let report = store.read_report().expect("read malformed store");
     assert_eq!(report.records, vec![valid]);
-    assert_eq!(report.malformed_records, 1);
+    assert_eq!(report.malformed_records, 2);
+
+    fs::remove_dir_all(home).expect("remove temporary home");
+}
+
+#[test]
+fn concurrent_appends_preserve_every_record() {
+    let home = temp_home("concurrent");
+    let scope = ProfileScope::new(&home, "worker").expect("worker scope");
+    let store = Arc::new(SessionStore::open(scope).expect("open session store"));
+    let handles = (0..8)
+        .map(|index| {
+            let store = Arc::clone(&store);
+            thread::spawn(move || {
+                let record =
+                    SessionRecord::new(format!("session-{index}"), format!("payload-{index}"))
+                        .expect("record");
+                store.append(&record).expect("concurrent append");
+            })
+        })
+        .collect::<Vec<_>>();
+
+    for handle in handles {
+        handle.join().expect("append thread");
+    }
+
+    let report = store.read_report().expect("read concurrent records");
+    assert_eq!(report.malformed_records, 0);
+    assert_eq!(report.records.len(), 8);
+    for index in 0..8 {
+        assert!(report
+            .records
+            .iter()
+            .any(|record| record.id == format!("session-{index}")));
+    }
 
     fs::remove_dir_all(home).expect("remove temporary home");
 }

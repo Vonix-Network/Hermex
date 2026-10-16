@@ -1,18 +1,13 @@
-#![allow(dead_code)]
-
-#[path = "../src/provider_wire.rs"]
-mod provider_wire;
-#[path = "../src/stream_events.rs"]
-mod stream_events;
-
 use std::collections::BTreeMap;
 
-use provider_wire::{
+use hermes_transport::provider_wire::{
     canonical_json, redacted_canonical_json, ApiMode, JsonValue, ProviderError, ProviderMessage,
     ProviderRequest, ProviderResponse, ProviderToolCall, ProviderToolResult, ProviderUsage,
     ToolDefinition, WireError,
 };
-use stream_events::{validate_event_order, StreamEvent, StreamEventBuilder, ToolEventPhase};
+use hermes_transport::stream_events::{
+    validate_event_order, StreamEvent, StreamEventBuilder, ToolEventPhase,
+};
 
 #[test]
 fn canonical_json_sorts_keys_and_preserves_provider_extensions() {
@@ -71,7 +66,8 @@ fn tool_result_round_trips_through_a_provider_message() {
             JsonValue::String("pwd".to_string()),
         )])),
     );
-    let projected = provider_wire::project_tool_round(&call, &result).expect("tool projection");
+    let projected = hermes_transport::provider_wire::project_tool_round(&call, &result)
+        .expect("tool projection");
     assert_eq!(projected, vec![call_message(&call), message]);
 }
 
@@ -103,6 +99,25 @@ fn stream_builder_assigns_order_and_correlation_ids() {
     assert!(events
         .iter()
         .all(|event| event.correlation_id() == "turn-42"));
+}
+
+#[test]
+fn large_numeric_literals_round_trip_without_precision_loss() {
+    let literal = "90071992547409931234567890.123456789e+10";
+    let request = ProviderRequest::new(
+        ApiMode::Responses,
+        "synthetic-model",
+        vec![ProviderMessage::user("hello")],
+    )
+    .with_extension("large_number", JsonValue::Number(literal.to_string()));
+
+    let encoded = canonical_json(&request).expect("canonical JSON");
+    assert!(encoded.contains(literal));
+    let decoded: ProviderRequest = serde_json::from_str(&encoded).expect("wire round-trip");
+    assert_eq!(
+        decoded.extensions.get("large_number"),
+        Some(&JsonValue::Number(literal.to_string()))
+    );
 }
 
 #[test]

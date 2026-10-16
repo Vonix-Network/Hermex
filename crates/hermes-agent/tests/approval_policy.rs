@@ -1,9 +1,6 @@
-#[path = "../src/approval_policy.rs"]
-mod approval_policy;
-
-use approval_policy::{
-    ApprovalChoice, ApprovalContext, ApprovalPolicy, ApprovalRequest, ApprovalResponse,
-    CommandClass, DenialReason, PolicyConfig, PolicyDecision, SessionKey,
+use hermes_agent::approval_policy::{
+    AllowReason, ApprovalChoice, ApprovalContext, ApprovalPolicy, ApprovalRequest,
+    ApprovalResponse, CommandClass, DenialReason, PolicyConfig, PolicyDecision, SessionKey,
 };
 
 fn session(profile: &str, id: &str) -> SessionKey {
@@ -381,4 +378,40 @@ fn interactive_and_gateway_missing_approvers_fail_closed() {
             PolicyDecision::Denied(DenialReason::MissingApprover)
         ));
     }
+}
+
+#[test]
+fn backdated_responses_do_not_release_or_settle_a_pending_request() {
+    let mut policy = ApprovalPolicy::new(PolicyConfig::default());
+    let session = session("profile-a", "session-a");
+    let id = pending_id(policy.evaluate(request(
+        "profile-a",
+        "session-a",
+        ApprovalContext::Interactive,
+        "rm -rf ./build",
+        100,
+        true,
+    )));
+
+    let backdated = policy.resolve(ApprovalResponse::new(
+        session.clone(),
+        id.clone(),
+        ApprovalChoice::Once,
+        99,
+    ));
+    assert!(matches!(
+        backdated,
+        PolicyDecision::Denied(DenialReason::ResponseBeforeRequest)
+    ));
+    assert_eq!(policy.pending_count(), 1);
+
+    assert!(matches!(
+        policy.resolve(ApprovalResponse::new(
+            session,
+            id,
+            ApprovalChoice::Once,
+            101
+        )),
+        PolicyDecision::Allowed(AllowReason::ApprovedOnce)
+    ));
 }

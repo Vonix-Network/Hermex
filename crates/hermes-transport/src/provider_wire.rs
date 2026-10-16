@@ -3,10 +3,11 @@ use std::fmt;
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::ser::{
-    self, Error as SerError, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
-    SerializeTuple, SerializeTupleStruct, SerializeTupleVariant,
+    self, Error as SerError, Impossible, SerializeMap, SerializeSeq, SerializeStruct,
+    SerializeStructVariant, SerializeTuple, SerializeTupleStruct, SerializeTupleVariant,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
 
 /// Provider-neutral JSON values used for provider-owned fields and tool payloads.
 ///
@@ -74,6 +75,54 @@ impl From<u64> for JsonValue {
     }
 }
 
+fn is_json_number_literal(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    if bytes.get(index) == Some(&b'-') {
+        index += 1;
+    }
+    match bytes.get(index) {
+        Some(b'0') => {
+            index += 1;
+            if bytes.get(index).is_some_and(u8::is_ascii_digit) {
+                return false;
+            }
+        }
+        Some(first @ b'1'..=b'9') => {
+            let _ = first;
+            index += 1;
+            while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+                index += 1;
+            }
+        }
+        _ => return false,
+    }
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        let start = index;
+        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+            index += 1;
+        }
+        if index == start {
+            return false;
+        }
+    }
+    if matches!(bytes.get(index), Some(b'e' | b'E')) {
+        index += 1;
+        if matches!(bytes.get(index), Some(b'+' | b'-')) {
+            index += 1;
+        }
+        let start = index;
+        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+            index += 1;
+        }
+        if index == start {
+            return false;
+        }
+    }
+    index == bytes.len()
+}
+
 impl Serialize for JsonValue {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -83,19 +132,12 @@ impl Serialize for JsonValue {
             Self::Null => serializer.serialize_unit(),
             Self::Bool(value) => serializer.serialize_bool(*value),
             Self::Number(raw) => {
-                if let Ok(value) = raw.parse::<i64>() {
-                    serializer.serialize_i64(value)
-                } else if let Ok(value) = raw.parse::<u64>() {
-                    serializer.serialize_u64(value)
-                } else if let Ok(value) = raw.parse::<f64>() {
-                    if value.is_finite() {
-                        serializer.serialize_f64(value)
-                    } else {
-                        Err(S::Error::custom("non-finite JSON number"))
-                    }
-                } else {
-                    Err(S::Error::custom("invalid JSON number"))
+                if !is_json_number_literal(raw) {
+                    return Err(S::Error::custom("invalid JSON number"));
                 }
+                let raw_value = RawValue::from_string(raw.clone())
+                    .map_err(|error| S::Error::custom(error.to_string()))?;
+                raw_value.serialize(serializer)
             }
             Self::String(value) => serializer.serialize_str(value),
             Self::Array(values) => {
@@ -206,7 +248,18 @@ impl<'de> Deserialize<'de> for JsonValue {
                 A: MapAccess<'de>,
             {
                 let mut values = BTreeMap::new();
-                while let Some((key, value)) = access.next_entry::<String, JsonValue>()? {
+                while let Some(key) = access.next_key::<String>()? {
+                    if key == "$serde_json::private::RawValue" {
+                        let raw = access.next_value::<String>()?;
+                        if !is_json_number_literal(&raw) {
+                            return Err(de::Error::custom("invalid JSON number"));
+                        }
+                        if !values.is_empty() {
+                            return Err(de::Error::custom("invalid raw JSON number object"));
+                        }
+                        return Ok(JsonValue::Number(raw));
+                    }
+                    let value = access.next_value::<JsonValue>()?;
                     if values.insert(key, value).is_some() {
                         return Err(de::Error::custom("duplicate JSON object key"));
                     }
@@ -857,6 +910,155 @@ impl ser::Error for CanonicalError {
     }
 }
 
+struct RawStringSerializer;
+
+impl<'a> Serializer for &'a mut RawStringSerializer {
+    type Ok = String;
+    type Error = CanonicalError;
+    type SerializeSeq = Impossible<String, CanonicalError>;
+    type SerializeTuple = Impossible<String, CanonicalError>;
+    type SerializeTupleStruct = Impossible<String, CanonicalError>;
+    type SerializeTupleVariant = Impossible<String, CanonicalError>;
+    type SerializeMap = Impossible<String, CanonicalError>;
+    type SerializeStruct = Impossible<String, CanonicalError>;
+    type SerializeStructVariant = Impossible<String, CanonicalError>;
+
+    fn serialize_bool(self, _value: bool) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_i8(self, _value: i8) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_i16(self, _value: i16) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_i32(self, _value: i32) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_i64(self, _value: i64) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_i128(self, _value: i128) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_u8(self, _value: u8) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_u16(self, _value: u16) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_u32(self, _value: u32) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_u64(self, _value: u64) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_u128(self, _value: u128) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_f32(self, _value: f32) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_f64(self, _value: f64) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_char(self, _value: char) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_str(self, value: &str) -> Result<Self::Ok, Self::Error> {
+        Ok(value.to_string())
+    }
+    fn serialize_bytes(self, _value: &[u8]) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_some<T>(self, value: &T) -> Result<Self::Ok, Self::Error>
+    where
+        T: ?Sized + Serialize,
+    {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+    ) -> Result<Self::Ok, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_newtype_struct<T>(
+        self,
+        _name: &'static str,
+        value: &T,
+    ) -> Result<Self::Ok, Self::Error>
+    where
+        T: ?Sized + Serialize,
+    {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T>(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _value: &T,
+    ) -> Result<Self::Ok, Self::Error>
+    where
+        T: ?Sized + Serialize,
+    {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStruct, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStructVariant, Self::Error> {
+        Err(CanonicalError("expected a raw JSON number".to_string()))
+    }
+}
+
 struct CanonicalSerializer;
 
 enum CompoundKind {
@@ -1024,12 +1226,20 @@ impl<'a> Serializer for &'a mut CanonicalSerializer {
 
     fn serialize_newtype_struct<T>(
         self,
-        _name: &'static str,
+        name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error>
     where
         T: ?Sized + Serialize,
     {
+        if name == "$serde_json::private::RawValue" {
+            let mut capture = RawStringSerializer;
+            let raw = value.serialize(&mut capture)?;
+            if !is_json_number_literal(&raw) {
+                return Err(CanonicalError("invalid raw JSON number".to_string()));
+            }
+            return Ok(CanonicalValue::Number(raw));
+        }
         to_canonical_value(value)
     }
 

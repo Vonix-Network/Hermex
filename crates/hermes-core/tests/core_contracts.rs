@@ -1,18 +1,12 @@
-#![allow(dead_code)]
-
-#[path = "../src/provider_contract.rs"]
-mod provider_contract;
-#[path = "../src/tool_contract.rs"]
-mod tool_contract;
-
-use provider_contract::{
+use hermes_core::provider_contract::{
     ProviderMessage, ProviderRequest, ProviderResponse, ProviderRole, ProviderToolCallProjection,
     ProviderToolDefinition,
 };
-use serde_json::json;
-use tool_contract::{
-    canonical_json, ResultMetadata, ToolCall, ToolDefinition, ToolError, ToolResult, MAX_TEXT_CHARS,
+use hermes_core::tool_contract::{
+    canonical_json, ResultMetadata, ToolCall, ToolDefinition, ToolError, ToolResult,
+    MAX_JSON_DEPTH, MAX_TEXT_CHARS,
 };
+use serde_json::json;
 
 #[test]
 fn tool_contract_round_trips_and_preserves_result_metadata() {
@@ -151,4 +145,32 @@ fn canonical_json_is_deterministic_and_errors_remain_structured() {
         "invalid_arguments"
     );
     assert!(decoded_result.is_error);
+}
+
+#[test]
+fn arbitrary_json_contract_values_are_bounded() {
+    let mut nested = json!(null);
+    for _ in 0..=MAX_JSON_DEPTH {
+        nested = json!([nested]);
+    }
+    assert!(ToolCall::new("call-depth", "tool", nested).is_err());
+
+    let oversized = json!({"payload": "x".repeat(1_000_001)});
+    assert!(ToolCall::new("call-size", "tool", oversized).is_err());
+
+    let oversized_metadata = ResultMetadata {
+        extensions: std::collections::BTreeMap::from([(
+            "payload".to_string(),
+            json!({"value": "x".repeat(1_000_001)}),
+        )]),
+        ..Default::default()
+    };
+    assert!(ToolResult::success("call-metadata", "ok", oversized_metadata).is_err());
+
+    let oversized_wire = json!({
+        "id": "call-size",
+        "name": "tool",
+        "arguments": {"payload": "x".repeat(1_000_001)}
+    });
+    assert!(serde_json::from_value::<ToolCall>(oversized_wire).is_err());
 }

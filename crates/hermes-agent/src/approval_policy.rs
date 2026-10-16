@@ -159,6 +159,7 @@ pub enum DenialReason {
     Unattended,
     Timeout,
     RequestMismatch,
+    ResponseBeforeRequest,
     UnknownRequest,
     StaleRequest,
     UserRejected,
@@ -201,6 +202,7 @@ struct PendingRecord {
     session: SessionKey,
     command: String,
     rule: DangerousKind,
+    created_at: u64,
     expires_at: u64,
 }
 
@@ -295,6 +297,7 @@ impl ApprovalPolicy {
                 session: request.session,
                 command: request.command,
                 rule,
+                created_at: request.now,
                 expires_at,
             },
         );
@@ -318,6 +321,9 @@ impl ApprovalPolicy {
 
         if record.session != response.session {
             return PolicyDecision::Denied(DenialReason::RequestMismatch);
+        }
+        if response.now < record.created_at {
+            return PolicyDecision::Denied(DenialReason::ResponseBeforeRequest);
         }
         if response.now >= record.expires_at {
             self.settle(&response.request_id);

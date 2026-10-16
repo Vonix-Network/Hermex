@@ -17,6 +17,12 @@ pub const MAX_TEXT_CHARS: usize = 100_000;
 pub const MAX_IDENTIFIER_CHARS: usize = 512;
 /// Maximum number of structured extension entries in result metadata.
 pub const MAX_METADATA_ENTRIES: usize = 64;
+/// Maximum nesting depth for arbitrary JSON contract values.
+pub const MAX_JSON_DEPTH: usize = 32;
+/// Maximum number of JSON nodes in one arbitrary contract value.
+pub const MAX_JSON_NODES: usize = 4096;
+/// Conservative maximum encoded size for one arbitrary contract value.
+pub const MAX_JSON_BYTES: usize = 1_000_000;
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -42,6 +48,77 @@ fn validate_bounded(
         });
     }
     Ok(())
+}
+
+fn validate_json_value(field: &'static str, value: &Value) -> Result<(), ContractError> {
+    let mut stack = vec![(value, 0usize)];
+    let mut nodes = 0usize;
+    let mut estimated_bytes = 0usize;
+
+    while let Some((current, depth)) = stack.pop() {
+        if depth > MAX_JSON_DEPTH {
+            return Err(ContractError::JsonTooDeep {
+                field,
+                max_depth: MAX_JSON_DEPTH,
+            });
+        }
+        nodes = nodes.saturating_add(1);
+        if nodes > MAX_JSON_NODES {
+            return Err(ContractError::JsonTooManyNodes {
+                field,
+                maximum: MAX_JSON_NODES,
+            });
+        }
+
+        let local_bytes = match current {
+            Value::Null => 4,
+            Value::Bool(_) => 5,
+            Value::Number(number) => number.to_string().len(),
+            Value::String(text) => text.len().saturating_mul(6).saturating_add(2),
+            Value::Array(items) => {
+                for item in items {
+                    stack.push((item, depth.saturating_add(1)));
+                }
+                items.len().saturating_add(2)
+            }
+            Value::Object(entries) => {
+                for (key, item) in entries {
+                    estimated_bytes = estimated_bytes
+                        .saturating_add(key.len().saturating_mul(6).saturating_add(4));
+                    stack.push((item, depth.saturating_add(1)));
+                }
+                entries.len().saturating_add(2)
+            }
+        };
+        estimated_bytes = estimated_bytes.saturating_add(local_bytes);
+        if estimated_bytes > MAX_JSON_BYTES {
+            return Err(ContractError::JsonTooLarge {
+                field,
+                max_bytes: MAX_JSON_BYTES,
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn deserialize_bounded_json<'de, D>(deserializer: D) -> Result<Value, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    validate_json_value("json value", &value).map_err(D::Error::custom)?;
+    Ok(value)
+}
+
+pub(crate) fn deserialize_bounded_metadata<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let metadata = BTreeMap::<String, Value>::deserialize(deserializer)?;
+    validate_metadata(&metadata).map_err(D::Error::custom)?;
+    Ok(metadata)
 }
 
 pub(crate) fn deserialize_bounded_text<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -108,6 +185,18 @@ pub enum ContractError {
     MalformedArguments { call_id: String, message: String },
     #[error("metadata has too many entries: {actual} (maximum {maximum})")]
     TooManyMetadataEntries { actual: usize, maximum: usize },
+    #[error("{field} exceeds JSON depth limit of {max_depth}")]
+    JsonTooDeep {
+        field: &'static str,
+        max_depth: usize,
+    },
+    #[error("{field} exceeds JSON node limit of {maximum}")]
+    JsonTooManyNodes { field: &'static str, maximum: usize },
+    #[error("{field} exceeds JSON size limit of {max_bytes} bytes")]
+    JsonTooLarge {
+        field: &'static str,
+        max_bytes: usize,
+    },
     #[error("serialization failed: {0}")]
     Serialization(#[from] serde_json::Error),
 }
@@ -120,8 +209,13 @@ pub struct ToolDefinition {
     pub name: String,
     #[serde(deserialize_with = "deserialize_bounded_text")]
     pub description: String,
+    #[serde(deserialize_with = "deserialize_bounded_json")]
     pub parameters: Value,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_bounded_metadata",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub metadata: BTreeMap<String, Value>,
 }
 
@@ -145,6 +239,7 @@ impl ToolDefinition {
         validate_non_empty("name", &self.name)?;
         validate_bounded("name", &self.name, MAX_IDENTIFIER_CHARS)?;
         validate_bounded("description", &self.description, MAX_TEXT_CHARS)?;
+        validate_json_value("parameters", &self.parameters)?;
         validate_metadata(&self.metadata)?;
         Ok(())
     }
@@ -159,8 +254,13 @@ pub struct ToolCall {
     pub id: String,
     #[serde(deserialize_with = "deserialize_bounded_identifier")]
     pub name: String,
+    #[serde(deserialize_with = "deserialize_bounded_json")]
     pub arguments: Value,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_bounded_metadata",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub metadata: BTreeMap<String, Value>,
 }
 
@@ -185,6 +285,7 @@ impl ToolCall {
         validate_bounded("id", &self.id, MAX_IDENTIFIER_CHARS)?;
         validate_non_empty("name", &self.name)?;
         validate_bounded("name", &self.name, MAX_IDENTIFIER_CHARS)?;
+        validate_json_value("arguments", &self.arguments)?;
         validate_metadata(&self.metadata)?;
         Ok(())
     }
@@ -200,7 +301,11 @@ pub struct ToolError {
     pub message: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub retryable: bool,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_bounded_metadata",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub metadata: BTreeMap<String, Value>,
 }
 
@@ -250,7 +355,11 @@ pub struct ResultMetadata {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_bounded_metadata",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub extensions: BTreeMap<String, Value>,
 }
 
@@ -264,6 +373,9 @@ impl ResultMetadata {
                 actual: self.extensions.len(),
                 maximum: MAX_METADATA_ENTRIES,
             });
+        }
+        for value in self.extensions.values() {
+            validate_json_value("metadata value", value)?;
         }
         Ok(())
     }
@@ -382,6 +494,9 @@ pub(crate) fn validate_metadata(metadata: &BTreeMap<String, Value>) -> Result<()
     for key in metadata.keys() {
         validate_non_empty("metadata key", key)?;
         validate_bounded("metadata key", key, MAX_IDENTIFIER_CHARS)?;
+    }
+    for value in metadata.values() {
+        validate_json_value("metadata value", value)?;
     }
     Ok(())
 }

@@ -8,12 +8,13 @@ use crate::profile_scope::{ProfileScope, ProfileScopeError};
 use std::{
     error::Error,
     fmt,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     process,
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -24,6 +25,7 @@ pub enum SessionStoreError {
     Io(io::Error),
     Profile(ProfileScopeError),
     InvalidRecord(String),
+    LockTimeout(PathBuf),
 }
 
 impl fmt::Display for SessionStoreError {
@@ -32,6 +34,13 @@ impl fmt::Display for SessionStoreError {
             Self::Io(error) => write!(formatter, "session store I/O error: {error}"),
             Self::Profile(error) => write!(formatter, "profile scope error: {error}"),
             Self::InvalidRecord(message) => write!(formatter, "invalid session record: {message}"),
+            Self::LockTimeout(path) => {
+                write!(
+                    formatter,
+                    "timed out acquiring session store lock: {}",
+                    path.display()
+                )
+            }
         }
     }
 }
@@ -41,7 +50,7 @@ impl Error for SessionStoreError {
         match self {
             Self::Io(error) => Some(error),
             Self::Profile(error) => Some(error),
-            Self::InvalidRecord(_) => None,
+            Self::InvalidRecord(_) | Self::LockTimeout(_) => None,
         }
     }
 }
@@ -116,6 +125,7 @@ impl SessionStore {
             ));
         }
 
+        let _lock = StoreLock::acquire(&self.lock_path())?;
         let mut contents = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -161,6 +171,44 @@ impl SessionStore {
 
     pub fn read_all(&self) -> Result<Vec<SessionRecord>, SessionStoreError> {
         Ok(self.read_report()?.records)
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.path.with_extension("jsonl.lock")
+    }
+}
+
+struct StoreLock {
+    path: PathBuf,
+    _file: File,
+}
+
+impl StoreLock {
+    fn acquire(path: &Path) -> Result<Self, SessionStoreError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match OpenOptions::new().create_new(true).write(true).open(path) {
+                Ok(file) => {
+                    return Ok(Self {
+                        path: path.to_path_buf(),
+                        _file: file,
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if Instant::now() >= deadline {
+                        return Err(SessionStoreError::LockTimeout(path.to_path_buf()));
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -262,6 +310,10 @@ fn parse_record(line: &str) -> Result<SessionRecord, SessionStoreError> {
             break;
         }
         parser.expect(',')?;
+        parser.skip_whitespace();
+        if parser.peek() == Some('}') {
+            return parser.error("trailing comma");
+        }
     }
 
     parser.skip_whitespace();

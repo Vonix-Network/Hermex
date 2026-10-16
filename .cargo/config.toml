@@ -1,0 +1,4 @@
+target-dir = "/home/pargon/migrate/hermes-rust-port-20261016/artifacts/cargo-target"
+
+[build]
+rustflags = ["-C", "linker=/home/pargon/.local/toolchains/zig-cc"]

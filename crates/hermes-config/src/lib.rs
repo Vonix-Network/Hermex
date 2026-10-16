@@ -1,3 +1,6 @@
+pub mod profile_scope;
+pub mod session_store;
+
 use hermes_core::HermesError;
 use serde::{Deserialize, Serialize};
 use std::{

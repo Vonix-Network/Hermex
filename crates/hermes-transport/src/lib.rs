@@ -1,3 +1,6 @@
+pub mod provider_wire;
+pub mod stream_events;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

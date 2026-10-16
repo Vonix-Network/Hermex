@@ -1,3 +1,6 @@
+pub mod provider_contract;
+pub mod tool_contract;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;

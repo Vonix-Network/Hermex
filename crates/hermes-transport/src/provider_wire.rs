@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Visitor};
 use serde::ser::{
     self, Error as SerError, Impossible, SerializeMap, SerializeSeq, SerializeStruct,
     SerializeStructVariant, SerializeTuple, SerializeTupleStruct, SerializeTupleVariant,
@@ -156,117 +156,174 @@ impl Serialize for JsonValue {
     }
 }
 
+struct JsonTextParser<'a> {
+    input: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> JsonTextParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            input: input.as_bytes(),
+            offset: 0,
+        }
+    }
+
+    fn error<T>(&self, message: &str) -> Result<T, String> {
+        Err(format!("{message} at byte {}", self.offset))
+    }
+
+    fn skip_whitespace(&mut self) {
+        while self
+            .input
+            .get(self.offset)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            self.offset += 1;
+        }
+    }
+
+    fn parse(mut self) -> Result<JsonValue, String> {
+        let value = self.parse_value()?;
+        self.skip_whitespace();
+        if self.offset != self.input.len() {
+            return self.error("trailing JSON data");
+        }
+        Ok(value)
+    }
+
+    fn parse_value(&mut self) -> Result<JsonValue, String> {
+        self.skip_whitespace();
+        match self.input.get(self.offset).copied() {
+            Some(b'n') => self.parse_literal(b"null", JsonValue::Null),
+            Some(b't') => self.parse_literal(b"true", JsonValue::Bool(true)),
+            Some(b'f') => self.parse_literal(b"false", JsonValue::Bool(false)),
+            Some(b'"') => self.parse_string().map(JsonValue::String),
+            Some(b'[') => self.parse_array(),
+            Some(b'{') => self.parse_object(),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
+            Some(_) => self.error("invalid JSON value"),
+            None => self.error("unexpected end of JSON input"),
+        }
+    }
+
+    fn parse_literal(&mut self, literal: &[u8], value: JsonValue) -> Result<JsonValue, String> {
+        let end = self.offset.saturating_add(literal.len());
+        if self.input.get(self.offset..end) == Some(literal) {
+            self.offset = end;
+            Ok(value)
+        } else {
+            self.error("invalid JSON literal")
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        let start = self.offset;
+        if self.input.get(self.offset) != Some(&b'"') {
+            return self.error("expected JSON string");
+        }
+        self.offset += 1;
+        let mut escaped = false;
+        while let Some(byte) = self.input.get(self.offset).copied() {
+            self.offset += 1;
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match byte {
+                b'\\' => escaped = true,
+                b'"' => {
+                    let raw = &self.input[start..self.offset];
+                    return serde_json::from_slice(raw)
+                        .map_err(|error| format!("invalid JSON string: {error}"));
+                }
+                _ => {}
+            }
+        }
+        self.error("unterminated JSON string")
+    }
+
+    fn parse_number(&mut self) -> Result<JsonValue, String> {
+        let start = self.offset;
+        while let Some(byte) = self.input.get(self.offset).copied() {
+            if byte.is_ascii_whitespace() || matches!(byte, b',' | b']' | b'}') {
+                break;
+            }
+            self.offset += 1;
+        }
+        let raw = std::str::from_utf8(&self.input[start..self.offset])
+            .map_err(|error| format!("invalid UTF-8 in JSON number: {error}"))?;
+        if is_json_number_literal(raw) {
+            Ok(JsonValue::Number(raw.to_string()))
+        } else {
+            self.error("invalid JSON number")
+        }
+    }
+
+    fn parse_array(&mut self) -> Result<JsonValue, String> {
+        self.offset += 1;
+        let mut values = Vec::new();
+        self.skip_whitespace();
+        if self.input.get(self.offset) == Some(&b']') {
+            self.offset += 1;
+            return Ok(JsonValue::Array(values));
+        }
+        loop {
+            values.push(self.parse_value()?);
+            self.skip_whitespace();
+            match self.input.get(self.offset).copied() {
+                Some(b',') => self.offset += 1,
+                Some(b']') => {
+                    self.offset += 1;
+                    return Ok(JsonValue::Array(values));
+                }
+                _ => return self.error("expected ',' or ']' in JSON array"),
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<JsonValue, String> {
+        self.offset += 1;
+        let mut values = BTreeMap::new();
+        self.skip_whitespace();
+        if self.input.get(self.offset) == Some(&b'}') {
+            self.offset += 1;
+            return Ok(JsonValue::Object(values));
+        }
+        loop {
+            self.skip_whitespace();
+            let key = self.parse_string()?;
+            self.skip_whitespace();
+            if self.input.get(self.offset) != Some(&b':') {
+                return self.error("expected ':' after JSON object key");
+            }
+            self.offset += 1;
+            let value = self.parse_value()?;
+            if values.insert(key, value).is_some() {
+                return self.error("duplicate JSON object key");
+            }
+            self.skip_whitespace();
+            match self.input.get(self.offset).copied() {
+                Some(b',') => self.offset += 1,
+                Some(b'}') => {
+                    self.offset += 1;
+                    return Ok(JsonValue::Object(values));
+                }
+                _ => return self.error("expected ',' or '}' in JSON object"),
+            }
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for JsonValue {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        struct JsonValueVisitor;
-
-        impl<'de> Visitor<'de> for JsonValueVisitor {
-            type Value = JsonValue;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON value")
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(JsonValue::Null)
-            }
-
-            fn visit_none<E>(self) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(JsonValue::Null)
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(JsonValue::Bool(value))
-            }
-
-            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(JsonValue::Number(value.to_string()))
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(JsonValue::Number(value.to_string()))
-            }
-
-            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                if value.is_finite() {
-                    Ok(JsonValue::Number(value.to_string()))
-                } else {
-                    Err(E::custom("non-finite JSON number"))
-                }
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(JsonValue::String(value.to_string()))
-            }
-
-            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                Ok(JsonValue::String(value))
-            }
-
-            fn visit_seq<A>(self, mut access: A) -> Result<Self::Value, A::Error>
-            where
-                A: SeqAccess<'de>,
-            {
-                let mut values = Vec::new();
-                while let Some(value) = access.next_element()? {
-                    values.push(value);
-                }
-                Ok(JsonValue::Array(values))
-            }
-
-            fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut values = BTreeMap::new();
-                while let Some(key) = access.next_key::<String>()? {
-                    if key == "$serde_json::private::Number" {
-                        let raw = access.next_value::<String>()?;
-                        if !is_json_number_literal(&raw) {
-                            return Err(de::Error::custom("invalid JSON number"));
-                        }
-                        if !values.is_empty() {
-                            return Err(de::Error::custom("invalid JSON number object"));
-                        }
-                        return Ok(JsonValue::Number(raw));
-                    }
-                    let value = access.next_value::<JsonValue>()?;
-                    if values.insert(key, value).is_some() {
-                        return Err(de::Error::custom("duplicate JSON object key"));
-                    }
-                }
-                Ok(JsonValue::Object(values))
-            }
-        }
-
-        deserializer.deserialize_any(JsonValueVisitor)
+        let raw = <Box<serde_json::value::RawValue>>::deserialize(deserializer)?;
+        JsonTextParser::new(raw.get())
+            .parse()
+            .map_err(de::Error::custom)
     }
 }
 
@@ -608,7 +665,7 @@ impl ProviderMessage {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ProviderRequest {
     pub api_mode: ApiMode,
     pub model: String,
@@ -617,6 +674,67 @@ pub struct ProviderRequest {
     pub tools: Vec<ToolDefinition>,
     #[serde(default, flatten, skip_serializing_if = "extensions_empty")]
     pub extensions: Extensions,
+}
+
+fn take_required_string(
+    object: &mut BTreeMap<String, JsonValue>,
+    field: &str,
+) -> Result<String, String> {
+    match object.remove(field) {
+        Some(JsonValue::String(value)) => Ok(value),
+        Some(_) => Err(format!("field '{field}' must be a JSON string")),
+        None => Err(format!("missing required field '{field}'")),
+    }
+}
+
+fn parse_nested_json<T>(value: JsonValue, field: &str) -> Result<T, String>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    let raw = serde_json::to_string(&value)
+        .map_err(|error| format!("failed to encode field '{field}': {error}"))?;
+    serde_json::from_str(&raw).map_err(|error| format!("failed to decode field '{field}': {error}"))
+}
+
+impl<'de> Deserialize<'de> for ProviderRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = <Box<serde_json::value::RawValue>>::deserialize(deserializer)?;
+        let root = JsonTextParser::new(raw.get())
+            .parse()
+            .map_err(de::Error::custom)?;
+        let mut object = match root {
+            JsonValue::Object(object) => object,
+            _ => return Err(de::Error::custom("provider request must be a JSON object")),
+        };
+
+        let api_mode = parse_nested_json(
+            JsonValue::String(
+                take_required_string(&mut object, "api_mode").map_err(de::Error::custom)?,
+            ),
+            "api_mode",
+        )
+        .map_err(de::Error::custom)?;
+        let model = take_required_string(&mut object, "model").map_err(de::Error::custom)?;
+        let messages_value = object
+            .remove("messages")
+            .ok_or_else(|| de::Error::custom("missing required field 'messages'"))?;
+        let messages = parse_nested_json(messages_value, "messages").map_err(de::Error::custom)?;
+        let tools = match object.remove("tools") {
+            Some(value) => parse_nested_json(value, "tools").map_err(de::Error::custom)?,
+            None => Vec::new(),
+        };
+
+        Ok(Self {
+            api_mode,
+            model,
+            messages,
+            tools,
+            extensions: object,
+        })
+    }
 }
 
 impl ProviderRequest {

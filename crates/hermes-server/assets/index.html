@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>VENIX Jarvis — Hermes Rust</title>
+<link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+<div id="app">
+  <section id="left">
+    <header class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <h1>VENIX <b>JARVIS</b></h1>
+      <div class="brand-actions">
+        <button id="btn-palette" type="button" class="chipbtn" title="Command palette (Ctrl+K)">Ctrl K</button>
+        <button id="btn-newchat" type="button" class="iconbtn" title="New conversation (Ctrl+Alt+N)" aria-label="New conversation">＋</button>
+      </div>
+    </header>
+
+    <div id="orb-wrap">
+      <canvas id="orb" role="img" aria-label="Jarvis orb: reflects listening, thinking and speaking" title="Click to change the orb style"></canvas>
+      <div id="orb-ring"></div>
+    </div>
+
+    <div id="status">
+      <span class="dot" aria-hidden="true"></span><span id="status-text">idle</span>
+      <button id="wake-toggle" type="button" class="pillbtn" title="Toggle the Hey Jarvis wake word">Hey Jarvis: off</button>
+      <button id="followup-toggle" type="button" class="pillbtn on" title="Keep listening 3s after every reply so a follow-up needs no wake word">Follow-up 3s</button>
+      <button id="stt-toggle" type="button" class="pillbtn on" title="Switch speech-to-text engine">STT: browser</button>
+    </div>
+
+    <div id="now-strip" class="strip" aria-label="What Jarvis is doing">
+      <span id="now-turn" class="now-turn">idle</span>
+      <span id="now-route" class="now-fleet">route: checking…</span>
+    </div>
+
+    <div id="hint">Hold <kbd>Space</kbd> to talk · <kbd>Ctrl</kbd>+<kbd>K</kbd> commands · <kbd>Esc</kbd> stop
+      <div id="wake-heard"></div>
+    </div>
+
+    <div id="chat-log" role="log" aria-label="Conversation" aria-relevant="additions text"></div>
+
+    <form id="composer" autocomplete="off">
+      <button type="button" id="btn-mic" title="Push to talk (Ctrl+Alt+J)" aria-label="Talk">🎙</button>
+      <input id="entry" placeholder="Speak, or type to Jarvis…" aria-label="Message to Jarvis" />
+      <button type="submit" id="btn-send">Send</button>
+    </form>
+  </section>
+
+  <main id="right">
+    <nav id="tabs" aria-label="Console">
+      <div class="tablist" role="tablist" aria-label="Console views">
+        <button class="tab active" data-tab="status" id="tab-status" title="Runtime status (1)" role="tab" aria-selected="true" aria-controls="pane-status">Status</button>
+        <button class="tab" data-tab="harness" id="tab-harness" title="Harness surface (2)" role="tab" aria-selected="false" aria-controls="pane-harness" tabindex="-1">Harness</button>
+        <button class="tab" data-tab="sweep" id="tab-sweep" title="Benchmark sweeps (3)" role="tab" aria-selected="false" aria-controls="pane-sweep" tabindex="-1">Sweep</button>
+        <button class="tab" data-tab="settings" id="tab-settings" title="Settings (4)" role="tab" aria-selected="false" aria-controls="pane-settings" tabindex="-1">Settings</button>
+      </div>
+      <span class="spacer"></span>
+      <span id="conn" role="img" aria-label="event stream: connecting" data-state="connecting" title="live event stream">●</span>
+    </nav>
+
+    <section class="pane active" id="pane-status" role="tabpanel" aria-labelledby="tab-status">
+      <div class="toolbar">
+        <button id="status-refresh" title="Re-read /status">Refresh</button>
+        <span id="status-meta" class="muted" role="status"></span>
+      </div>
+      <pre id="status-body" class="json">loading…</pre>
+    </section>
+
+    <section class="pane" id="pane-harness" role="tabpanel" aria-labelledby="tab-harness">
+      <div class="toolbar">
+        <button id="harness-load" title="Read the editable harness surface">Load surface</button>
+        <span id="harness-meta" class="muted" role="status"></span>
+      </div>
+      <pre id="harness-body" class="json">not loaded</pre>
+    </section>
+
+    <section class="pane" id="pane-sweep" role="tabpanel" aria-labelledby="tab-sweep">
+      <div class="toolbar">
+        <span class="muted">Benchmark sweeps run from the CLI: <code>hermes harness sweep --dataset &lt;dir&gt;</code></span>
+      </div>
+      <pre id="sweep-body" class="json">The sweep engine is implemented but needs a materialised dataset. See the runbook.</pre>
+    </section>
+
+    <section class="pane" id="pane-settings" role="tabpanel" aria-labelledby="tab-settings">
+      <div class="settings">
+        <label>Voice
+          <select id="set-voice"></select>
+        </label>
+        <label>Speech rate <input id="set-rate" type="range" min="0.7" max="1.4" step="0.02" value="1" /></label>
+        <label>Pitch <input id="set-pitch" type="range" min="0.6" max="1.3" step="0.02" value="1" /></label>
+        <label class="row"><input id="set-wake" type="checkbox" /> Wake word “Hey Jarvis”</label>
+        <label class="row"><input id="set-speak" type="checkbox" checked /> Speak replies aloud</label>
+        <div class="muted" id="set-info"></div>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="/ui/orb.js"></script>
+<script src="/ui/app.js"></script>
+</body>
+</html>

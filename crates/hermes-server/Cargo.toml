@@ -9,6 +9,7 @@ bytes.workspace = true
 hermes-agent.workspace = true
 hermes-config.workspace = true
 hermes-core.workspace = true
+hermes-harness.workspace = true
 hermes-provider.workspace = true
 hermes-tools.workspace = true
 hermes-transport.workspace = true

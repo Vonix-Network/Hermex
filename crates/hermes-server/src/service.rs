@@ -233,6 +233,23 @@ impl App {
             );
         }
 
+        // The console page itself is served before auth: a browser navigating to
+        // `/` cannot attach an Authorization header, so requiring one here would
+        // make the UI unreachable. The page holds no data — every value it shows
+        // comes from an API call below, which IS authenticated. Nothing secret is
+        // in the HTML/JS/CSS, so serving them is equivalent to serving a login form.
+        if method == Method::GET {
+            if let Some(asset) = ui_asset(path.as_str()) {
+                return self.with_cors(
+                    asset_response(asset),
+                    request
+                        .headers()
+                        .get("origin")
+                        .and_then(|v| v.to_str().ok()),
+                );
+            }
+        }
+
         let origin = request
             .headers()
             .get("origin")
@@ -267,6 +284,7 @@ impl App {
 
         let response = match (method, path.as_str()) {
             (Method::GET, "/status") => encode(StatusCode::OK, &self.status_body()),
+            (Method::GET, "/api/harness") => encode(StatusCode::OK, &harness_body()),
             (Method::POST, "/v1/chat") => self.chat_http(request).await,
             _ => error_response(StatusCode::NOT_FOUND, "not found"),
         };
@@ -729,6 +747,95 @@ fn content_length_exceeds(request: &Request<Incoming>, max_bytes: usize) -> bool
 fn error_response(status: StatusCode, message: &str) -> Response<HttpBody> {
     let message = bounded_text(message);
     encode(status, &ErrorBody { error: &message })
+}
+
+/// The console, embedded at compile time.
+///
+/// `include_str!` rather than a runtime directory read: a single binary with no
+/// asset path to misconfigure, and a missing asset becomes a build failure instead
+/// of a 404 in production.
+mod ui {
+    pub const INDEX: &str = include_str!("../assets/index.html");
+    pub const CSS: &str = include_str!("../assets/styles.css");
+    pub const APP_JS: &str = include_str!("../assets/app.js");
+    pub const ORB_JS: &str = include_str!("../assets/orb.js");
+}
+
+/// One static asset: its bytes and content type.
+struct UiAsset {
+    body: &'static str,
+    content_type: &'static str,
+}
+
+/// Resolve a request path to an embedded asset, or `None` if it is not the UI.
+fn ui_asset(path: &str) -> Option<UiAsset> {
+    let asset = match path {
+        "/" | "/index.html" | "/ui" | "/ui/" => UiAsset {
+            body: ui::INDEX,
+            content_type: "text/html; charset=utf-8",
+        },
+        "/ui/styles.css" => UiAsset {
+            body: ui::CSS,
+            content_type: "text/css; charset=utf-8",
+        },
+        "/ui/app.js" => UiAsset {
+            body: ui::APP_JS,
+            content_type: "text/javascript; charset=utf-8",
+        },
+        "/ui/orb.js" => UiAsset {
+            body: ui::ORB_JS,
+            content_type: "text/javascript; charset=utf-8",
+        },
+        _ => return None,
+    };
+    Some(asset)
+}
+
+/// A static asset response. `no-store` because a stale console is a support
+/// burden: the operator must always see the build that is actually running.
+fn asset_response(asset: UiAsset) -> Response<HttpBody> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, asset.content_type)
+        .header(hyper::header::CACHE_CONTROL, "no-store")
+        // The console is self-contained: no CDN, no inline eval, no framing.
+        .header("x-content-type-options", "nosniff")
+        .header("x-frame-options", "DENY")
+        .header(
+            "content-security-policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        )
+        .body(Full::new(Bytes::from_static(asset.body.as_bytes())))
+        .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "asset"))
+}
+
+/// The harness surface, as JSON, for the console's Harness pane.
+///
+/// Read from the same `SurfaceSpec` the CLI and the sweep use, so the console can
+/// never show a cap or a path that the engine does not actually enforce.
+#[derive(Debug, serde::Serialize)]
+pub struct HarnessBody {
+    surface: &'static str,
+    always_on_max: usize,
+    always_on: Vec<&'static str>,
+    skill_dir: &'static str,
+    subagent_dir: &'static str,
+    script_dir: &'static str,
+    plugin_dir: Option<&'static str>,
+}
+
+pub fn harness_body() -> HarnessBody {
+    let surface = hermes_harness::surface::opencode_like();
+    HarnessBody {
+        surface: surface.name,
+        always_on_max: surface.always_on_max,
+        always_on: surface.always_on.to_vec(),
+        skill_dir: surface.skill_dir,
+        subagent_dir: surface.subagent_dir,
+        script_dir: surface.script_dir,
+        plugin_dir: surface.plugin_dir,
+    }
 }
 
 fn encode<T: Serialize>(status: StatusCode, value: &T) -> Response<HttpBody> {

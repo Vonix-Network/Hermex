@@ -542,6 +542,7 @@ dependencies = [
  "hermes-agent",
  "hermes-config",
  "hermes-core",
+ "hermes-harness",
  "hermes-provider",
  "hermes-tools",
  "hermes-transport",

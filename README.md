@@ -1,22 +1,33 @@
-# Hermes Rust Port
+# Hermes Rust — Hermes × Harness²
 
-A clean-room Rust implementation of the Hermes Agent runtime, built for minimum
-server requirements. The pinned behavior authority is the official Nous Research
-source checkout recorded in the parent pin; the public Lumio Rust repository is a
-reference only.
+A clean-room Rust implementation of the **Hermes Agent runtime fused with the
+Harness² recursive-harnessing method**, built for minimum server requirements.
+
+Two lineages:
+
+- **Hermes Agent** (`NousResearch/hermes-agent`) — the runtime: providers, tools,
+  agent loop, server, CLI. Pinned authority recorded in the parent pin.
+- **Harness²** (`google-research/harness2`, Apache-2.0) — the method: an agent's
+  *harness* (prompts, tools, memory, skills, orchestration) is the thing being
+  optimized, with model weights held fixed.
+
+The public Lumio Rust repository is a reference only, never authority.
 
 ## Honest status
 
 This is **not** a 1:1 parity claim, and the gap is large. What exists today is a
-working agent core: real provider transport, real tools behind a workspace jail,
-a real multi-iteration tool-calling loop, and an HTTP server + CLI that drive it.
+working agent core plus a working harnessing layer.
 
 | Layer | State |
 |---|---|
 | Provider transport (real HTTP, retries, credential redaction) | **implemented, tested** |
 | Tools (`read_file`, `write_file`, `list_dir`, `exec`) + workspace jail | **implemented, tested** |
 | Agent turn loop (multi-iteration, tool dispatch, budgets) | **implemented, tested** |
-| Server (`/health`, `/status`, `/v1/chat`) + CLI | **wiring in progress** |
+| Server (`/health`, `/status`, `/v1/chat`) + CLI | **implemented, tested** |
+| Harness² 8-component tree + validation | **implemented, tested** |
+| Harness² budget ledger (`R=4k`, `P=3k`) | **implemented, tested** |
+| Harness² Propose–Probe–Compose recursion + improvement harness | **implemented, tested** |
+| Harness² benchmark adapters (JobBench/LAB/WorkBuddy) | not implemented |
 | Streaming (SSE) | not implemented |
 | Gateway, cron, credential store | not implemented |
 | Multi-platform adapters (Discord/Telegram/…) | not implemented |
@@ -32,8 +43,34 @@ a real multi-iteration tool-calling loop, and an HTTP server + CLI that drive it
 | `hermes-provider` | real OpenAI-compatible HTTP provider (`ChatProvider` trait) |
 | `hermes-tools` | tool registry, workspace jail, file + exec tools |
 | `hermes-agent` | turn loop (`TurnRunner`), approval policy |
+| `hermes-harness` | Harness² layer: component tree, ledger, recursion, improvement harness |
 | `hermes-server` | HTTP server |
 | `hermes-cli` | `hermes serve` / `chat` / `doctor` / `version` |
+
+## The Harness² layer
+
+`hermes-harness` ports the method's three load-bearing pieces:
+
+**The eight components** (`c1..c8`) — system prompt, guardrails, memory, tool
+guidance, subagents, skills, scripts, plugins — as a validated, diffable map.
+The edit contract is **omitted-is-inherited**: a proposal emits only what it
+changes, so every unmentioned component is carried forward unchanged. The four
+always-on components share a character cap because every token there competes
+with the agent's own output budget.
+
+**The budget ledger** makes a run auditable instead of trusted. A recursion run
+has a fixed shape — `R = 4k` rollouts (`k` base + `2k` candidate probes + `k`
+finals) and `P = 3k` sessions (`k` invariant + `k` domain + `k` compositions) —
+and `Ledger::assert_identity()` rejects any run that does not land exactly on it.
+Duplicate labels are checked *before* counts, because a duplicated label means two
+stages wrote the same run id and one silently overwrote the other: a candidate the
+ledger counts was never produced, yet the totals still look right.
+
+**Recursion** runs Propose–Probe–Compose in parallel or sequential mode and
+carries adopted harnesses plus evidence-backed lessons into a persistent
+`ImprovementHarness` for the next task. It is contrastive — no ground truth is
+required.
+
 
 ## Build and test
 

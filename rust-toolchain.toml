@@ -1,3 +1,13 @@
 [toolchain]
-channel = "1.99.1-x86_64-pc-windows-gnu"
+# Rust 1.99.1 is the pinned version. The channel is deliberately host-neutral so
+# the same checkout builds on both the Windows workstation and on Linux.
+#
+# Windows workstation (this host has no MSVC linker — use the GNU toolchain):
+#   rustup toolchain install 1.99.1-x86_64-pc-windows-gnu
+#   rustup override set 1.99.1-x86_64-pc-windows-gnu     # per-checkout override
+#   export PATH="/c/Users/Pargon/AppData/Local/Microsoft/WinGet/Packages/\
+#   BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin:$PATH"
+#
+# Linux / CachyOS: no override needed — the default host toolchain is correct.
+channel = "1.99.1"
 profile = "minimal"

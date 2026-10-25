@@ -759,13 +759,34 @@ mod ui {
     pub const CSS: &str = include_str!("../assets/styles.css");
     pub const APP_JS: &str = include_str!("../assets/app.js");
     pub const ORB_JS: &str = include_str!("../assets/orb.js");
+    /// The full Agent Orb (20 variants). Served at `/orb`.
+    pub const ORB_PAGE: &str = include_str!("../assets/orb.html");
+    /// The one file this repo adds to it: routes its chat at `/v1/chat`.
+    pub const ORB_BRIDGE: &str = include_str!("../assets/orb-bridge.js");
+    /// Our own dock + panels, replacing the orb's testing hotbar.
+    pub const VENIX_SHELL: &str = include_str!("../assets/venix-shell.js");
 }
 
-/// One static asset: its bytes and content type.
+/// One static asset: its bytes, content type, and CSP.
 struct UiAsset {
     body: &'static str,
     content_type: &'static str,
+    /// The policy for THIS asset. The console is our own code and gets the strict
+    /// policy; the Agent Orb ships as a single self-contained file whose script is
+    /// inline by design, so it needs `'unsafe-inline'` for script-src only.
+    csp: &'static str,
 }
+
+/// Strict policy: no inline script, no remote origins. Used for our own UI.
+const CSP_STRICT: &str = "default-src 'self'; script-src 'self'; \
+     style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
+     frame-ancestors 'none'; base-uri 'none'";
+
+/// The orb is one file with an inline script by design. Everything else stays
+/// locked down: no remote origins, no framing, no eval.
+const CSP_ORB: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; \
+     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+     media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// Resolve a request path to an embedded asset, or `None` if it is not the UI.
 fn ui_asset(path: &str) -> Option<UiAsset> {
@@ -773,18 +794,37 @@ fn ui_asset(path: &str) -> Option<UiAsset> {
         "/" | "/index.html" | "/ui" | "/ui/" => UiAsset {
             body: ui::INDEX,
             content_type: "text/html; charset=utf-8",
+            csp: CSP_STRICT,
         },
         "/ui/styles.css" => UiAsset {
             body: ui::CSS,
             content_type: "text/css; charset=utf-8",
+            csp: CSP_STRICT,
         },
         "/ui/app.js" => UiAsset {
             body: ui::APP_JS,
             content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
         },
         "/ui/orb.js" => UiAsset {
             body: ui::ORB_JS,
             content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/orb" | "/orb.html" => UiAsset {
+            body: ui::ORB_PAGE,
+            content_type: "text/html; charset=utf-8",
+            csp: CSP_ORB,
+        },
+        "/ui/orb-bridge.js" => UiAsset {
+            body: ui::ORB_BRIDGE,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/venix-shell.js" => UiAsset {
+            body: ui::VENIX_SHELL,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
         },
         _ => return None,
     };
@@ -801,11 +841,7 @@ fn asset_response(asset: UiAsset) -> Response<HttpBody> {
         // The console is self-contained: no CDN, no inline eval, no framing.
         .header("x-content-type-options", "nosniff")
         .header("x-frame-options", "DENY")
-        .header(
-            "content-security-policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-             img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-        )
+        .header("content-security-policy", asset.csp)
         .body(Full::new(Bytes::from_static(asset.body.as_bytes())))
         .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "asset"))
 }

@@ -2,11 +2,22 @@
 # Rust 1.99.1 is the pinned version. The channel is deliberately host-neutral so
 # the same checkout builds on both the Windows workstation and on Linux.
 #
-# Windows workstation (this host has no MSVC linker — use the GNU toolchain):
-#   rustup toolchain install 1.99.1-x86_64-pc-windows-gnu
-#   rustup override set 1.99.1-x86_64-pc-windows-gnu     # per-checkout override
+# Windows workstation (this host has no MSVC linker — use the GNU toolchain).
+#
+# A per-checkout override is REQUIRED on Windows, not optional. Without it, every
+# fresh checkout and every `git worktree add` resolves `channel = "1.99.1"` to the
+# MSVC toolchain and fails at link time with `link.exe` / `icu_normalizer_data`
+# errors — which looks like a code failure but is purely toolchain resolution.
+#
+#   rustup override set 1.99.1-x86_64-pc-windows-gnu   # once per checkout
+#   rustup override list                               # verify every tree listed
 #   export PATH="/c/Users/Pargon/AppData/Local/Microsoft/WinGet/Packages/\
 #   BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin:$PATH"
+#
+# A worktree with no `override list` entry is broken even when the main tree builds.
+#
+# Do NOT pin the channel to the Windows GNU triple here: that would break Linux.
+# The override is per-checkout machine state because the right value is host-specific.
 #
 # Linux / CachyOS: no override needed — the default host toolchain is correct.
 channel = "1.99.1"

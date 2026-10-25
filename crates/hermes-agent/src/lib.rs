@@ -1,4 +1,9 @@
 pub mod approval_policy;
+pub mod turn;
+
+pub use turn::{
+    AgentConfig, AgentError, ApiMode, ProviderMessage, TurnOutcome, TurnRunner, TurnStopReason,
+};
 
 use async_trait::async_trait;
 use hermes_core::{ChatRequest, ChatResponse, HermesError, Message};

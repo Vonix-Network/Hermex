@@ -114,6 +114,13 @@ impl ComponentTree {
         self.entries.is_empty()
     }
 
+    /// Every stored component, in component-id order.
+    pub fn iter(&self) -> impl Iterator<Item = (ComponentId, &Component)> {
+        self.entries
+            .iter()
+            .flat_map(|(id, components)| components.iter().map(move |component| (*id, component)))
+    }
+
     /// Merge a proposal into this tree using the omitted-is-inherited contract.
     ///
     /// A proposal that names a component replaces it; a component it omits is

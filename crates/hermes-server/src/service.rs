@@ -977,6 +977,13 @@ mod ui {
     /// The conversation surface: markdown rendering, code blocks, tool cards,
     /// meta rows, composer polish. Upgrades AgentOrb.say in place.
     pub const VENIX_CHAT: &str = include_str!("../assets/venix-chat.js");
+    /// The Jarvis shell: orb centrepiece + console panes.
+    pub const JARVIS: &str = include_str!("../assets/jarvis.html");
+    /// The orb engine, extracted verbatim from Agent_Orb_2.html (20 variants,
+    /// audio analysis, state machine). Not modified: it is the reference.
+    pub const ORB_CORE: &str = include_str!("../assets/orb-core.js");
+    /// The Jarvis controller: chat, settings, tabs, voice controls.
+    pub const JARVIS_APP: &str = include_str!("../assets/jarvis-app.js");
 }
 
 /// One static asset: its bytes, content type, and CSP.
@@ -1045,6 +1052,21 @@ fn ui_asset(path: &str) -> Option<UiAsset> {
         },
         "/ui/venix-chat.js" => UiAsset {
             body: ui::VENIX_CHAT,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/jarvis" => UiAsset {
+            body: ui::JARVIS,
+            content_type: "text/html; charset=utf-8",
+            csp: CSP_ORB,
+        },
+        "/ui/orb-core.js" => UiAsset {
+            body: ui::ORB_CORE,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/jarvis-app.js" => UiAsset {
+            body: ui::JARVIS_APP,
             content_type: "text/javascript; charset=utf-8",
             csp: CSP_STRICT,
         },

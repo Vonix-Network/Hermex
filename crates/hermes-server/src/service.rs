@@ -285,6 +285,31 @@ impl App {
         let response = match (method, path.as_str()) {
             (Method::GET, "/status") => encode(StatusCode::OK, &self.status_body()),
             (Method::GET, "/api/harness") => encode(StatusCode::OK, &harness_body()),
+            (Method::GET, "/api/config") => encode(StatusCode::OK, &self.config_body()),
+            (Method::GET, "/api/tools") => encode(StatusCode::OK, &self.tools_body()),
+            (Method::GET, "/api/sessions") => encode(StatusCode::OK, &self.sessions_body()),
+            (Method::GET, "/api/models") => encode(
+                StatusCode::OK,
+                &ModelsBody {
+                    current: self.inner.runtime.model.clone(),
+                    available: vec![self.inner.runtime.model.clone()],
+                    note: "only the configured model is listed; the server cannot serve ids it was not started with",
+                },
+            ),
+            (Method::POST, "/api/session/new") => {
+                // Same shape the session store uses; no extra dependency.
+                let id = format!("s-{}", std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0));
+                encode(StatusCode::OK, &NewSessionBody { session_id: id })
+            }
+            (Method::POST, "/api/session/clear") => {
+                match read_json::<ClearRequest>(request).await {
+                    Ok(body) => encode(StatusCode::OK, &self.clear_session(&body.session_id)),
+                    Err(error) => error.response(),
+                }
+            }
             (Method::POST, "/v1/chat") => self.chat_http(request).await,
             _ => error_response(StatusCode::NOT_FOUND, "not found"),
         };
@@ -749,6 +774,188 @@ fn error_response(status: StatusCode, message: &str) -> Response<HttpBody> {
     encode(status, &ErrorBody { error: &message })
 }
 
+// ============================================================================
+// Console API — everything the orb UI needs, served from real state.
+//
+// Design rule: a panel is only allowed to render a value this module actually
+// produced. Where the server cannot answer (a provider that is not configured, a
+// dataset that is not on disk) the endpoint says so in `error` instead of
+// returning a plausible-looking default.
+// ============================================================================
+
+/// `GET /api/config` — the effective runtime configuration.
+///
+/// The API key is reported as a NAME and a boolean, never a value: the console
+/// must be able to say "key is missing" without ever holding the key.
+#[derive(Debug, serde::Serialize)]
+pub struct ConfigBody {
+    base_url: String,
+    api_key_env: String,
+    api_key_present: bool,
+    model: String,
+    workspace: String,
+    auth_mode: String,
+    max_iterations: usize,
+    max_tool_calls: usize,
+    bind: String,
+}
+
+/// `GET /api/tools` — the tools this build actually registered.
+#[derive(Debug, serde::Serialize)]
+pub struct ToolsBody {
+    count: usize,
+    tools: Vec<ToolEntry>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ToolEntry {
+    name: String,
+    description: String,
+}
+
+/// `GET /api/sessions` — live sessions held in memory.
+#[derive(Debug, serde::Serialize)]
+pub struct SessionsBody {
+    count: usize,
+    max: usize,
+    sessions: Vec<SessionEntry>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct SessionEntry {
+    id: String,
+    messages: usize,
+}
+
+/// `GET /api/models` — the model ids this server can be asked for.
+///
+/// Only the configured model is reported. This is deliberate: inventing a
+/// catalogue would let the UI offer a model the server cannot serve.
+#[derive(Debug, serde::Serialize)]
+pub struct ModelsBody {
+    current: String,
+    available: Vec<String>,
+    note: &'static str,
+}
+
+/// `POST /api/session/new` — start a fresh session id.
+#[derive(Debug, serde::Serialize)]
+pub struct NewSessionBody {
+    session_id: String,
+}
+
+/// `POST /api/session/clear` — drop one session's transcript.
+#[derive(Debug, serde::Serialize)]
+pub struct ClearBody {
+    cleared: bool,
+    session_id: String,
+}
+
+impl App {
+    /// Build the `/api/config` body from the live runtime.
+    fn config_body(&self) -> ConfigBody {
+        let runtime = &self.inner.runtime;
+        let key_present = std::env::var(&runtime.api_key_env)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        ConfigBody {
+            base_url: runtime.base_url.clone(),
+            api_key_env: runtime.api_key_env.clone(),
+            api_key_present: key_present,
+            model: runtime.model.clone(),
+            workspace: runtime.workspace.display().to_string(),
+            auth_mode: self.inner.auth.name().to_string(),
+            max_iterations: MAX_ITERATIONS,
+            max_tool_calls: MAX_TOOL_CALLS,
+            bind: std::env::var("HERMES_BIND").unwrap_or_else(|_| "127.0.0.1:8787".to_string()),
+        }
+    }
+
+    /// Build the `/api/tools` body from the registry the loop actually uses.
+    fn tools_body(&self) -> ToolsBody {
+        let definitions = self.inner.tools.definitions();
+        let tools = definitions
+            .iter()
+            .map(|definition| ToolEntry {
+                name: definition.name.clone(),
+                description: definition.description.clone(),
+            })
+            .collect::<Vec<_>>();
+        ToolsBody {
+            count: tools.len(),
+            tools,
+        }
+    }
+
+    /// Build the `/api/sessions` body from the in-memory store.
+    fn sessions_body(&self) -> SessionsBody {
+        let sessions = self.inner.sessions.lock().expect("sessions lock poisoned");
+        let entries = sessions
+            .snapshot()
+            .into_iter()
+            .map(|(id, messages)| SessionEntry { id, messages })
+            .collect::<Vec<_>>();
+        SessionsBody {
+            count: entries.len(),
+            max: sessions.capacity(),
+            sessions: entries,
+        }
+    }
+
+    /// Drop one session's transcript.
+    fn clear_session(&self, session_id: &str) -> ClearBody {
+        let mut sessions = self.inner.sessions.lock().expect("sessions lock poisoned");
+        let cleared = sessions.remove(session_id);
+        ClearBody {
+            cleared,
+            session_id: session_id.to_string(),
+        }
+    }
+}
+
+/// Request body for `/api/session/clear`.
+#[derive(Debug, serde::Deserialize)]
+pub struct ClearRequest {
+    session_id: String,
+}
+
+/// Read a small JSON body, or return the response to send back on failure.
+///
+/// A malformed body is a 400 with a message that names the problem; it is never
+/// silently treated as an empty request.
+async fn read_json<T: serde::de::DeserializeOwned>(
+    request: Request<Incoming>,
+) -> Result<T, JsonBodyError> {
+    let bytes = match read_capped_body(request.into_body(), MAX_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(BodyError::TooLarge) => return Err(JsonBodyError::TooLarge),
+        Err(BodyError::Malformed) => return Err(JsonBodyError::Malformed),
+    };
+    serde_json::from_slice(&bytes).map_err(|_| JsonBodyError::NotJson)
+}
+
+/// Why a small JSON body could not be read.
+///
+/// A small enum rather than a `Response`: a 144-byte `Response` in the `Err` arm
+/// makes every caller pay for it, and the caller can build exactly the response
+/// it wants from this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonBodyError {
+    TooLarge,
+    Malformed,
+    NotJson,
+}
+
+impl JsonBodyError {
+    fn response(self) -> Response<HttpBody> {
+        match self {
+            Self::TooLarge => error_response(StatusCode::BAD_REQUEST, "request body is too large"),
+            Self::Malformed => error_response(StatusCode::BAD_REQUEST, "malformed body"),
+            Self::NotJson => error_response(StatusCode::BAD_REQUEST, "malformed json"),
+        }
+    }
+}
+
 /// The console, embedded at compile time.
 ///
 /// `include_str!` rather than a runtime directory read: a single binary with no
@@ -765,6 +972,8 @@ mod ui {
     pub const ORB_BRIDGE: &str = include_str!("../assets/orb-bridge.js");
     /// Our own dock + panels, replacing the orb's testing hotbar.
     pub const VENIX_SHELL: &str = include_str!("../assets/venix-shell.js");
+    /// The full settings surface (7 sections, each backed by a live endpoint).
+    pub const VENIX_SETTINGS: &str = include_str!("../assets/venix-settings.js");
 }
 
 /// One static asset: its bytes, content type, and CSP.
@@ -823,6 +1032,11 @@ fn ui_asset(path: &str) -> Option<UiAsset> {
         },
         "/ui/venix-shell.js" => UiAsset {
             body: ui::VENIX_SHELL,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/venix-settings.js" => UiAsset {
+            body: ui::VENIX_SETTINGS,
             content_type: "text/javascript; charset=utf-8",
             csp: CSP_STRICT,
         },

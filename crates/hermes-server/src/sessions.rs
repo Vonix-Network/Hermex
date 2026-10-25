@@ -137,6 +137,41 @@ fn transcript_bytes(messages: &[ProviderMessage]) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+impl Sessions {
+    /// Every live session id with its transcript length, oldest first.
+    ///
+    /// Read-only: the console uses this to show what exists, never to infer what
+    /// a session contains.
+    pub(crate) fn snapshot(&self) -> Vec<(String, usize)> {
+        let mut out = Vec::with_capacity(self.order.len());
+        for id in &self.order {
+            if let Some(slot) = self.map.get(id) {
+                let len = slot
+                    .messages
+                    .try_lock()
+                    .map(|guard| guard.len())
+                    .unwrap_or(0);
+                out.push((id.clone(), len));
+            }
+        }
+        out
+    }
+
+    /// The configured session cap.
+    pub(crate) fn capacity(&self) -> usize {
+        self.max_sessions
+    }
+
+    /// Remove one session. Returns whether it existed.
+    pub(crate) fn remove(&mut self, id: &str) -> bool {
+        let existed = self.map.remove(id).is_some();
+        if existed {
+            self.order.retain(|existing| existing != id);
+        }
+        existed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

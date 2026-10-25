@@ -97,7 +97,22 @@
     '.vx-toggle::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;',
     'border-radius:50%;background:#fff;transition:left .2s}',
     '.vx-toggle:checked{background:var(--oc,#f59e0b)}',
-    '.vx-toggle:checked::after{left:19px}'
+    '.vx-toggle:checked::after{left:19px}',
+    /* settings sidebar */
+    '.vx-nav{width:170px;flex:none;border-right:1px solid #ffffff14;padding:10px 8px;',
+    'display:flex;flex-direction:column;gap:2px;overflow:auto;background:#ffffff05}',
+    '.vx-navbtn{font:12px ui-sans-serif,system-ui,sans-serif;text-align:left;color:#94a3b8;',
+    'background:none;border:1px solid transparent;border-radius:8px;padding:8px 11px;',
+    'cursor:pointer;transition:background .15s,color .15s}',
+    '.vx-navbtn:hover{background:#ffffff0f;color:#e2e8f0}',
+    '.vx-navbtn.on{background:#ffffff17;color:#fff;border-color:#ffffff1f}',
+    '.vx-pane{flex:1;min-width:0;overflow:auto;padding:16px 18px}',
+    '.vx-sec{margin-bottom:20px}',
+    '.vx-sec:last-child{margin-bottom:0}',
+    '.vx-sec-t{font:11px ui-monospace,monospace;text-transform:uppercase;',
+    'letter-spacing:.12em;color:#64748b;margin:0 0 8px}',
+    '.vx-note{color:#64748b;font-size:11px;line-height:1.6;margin-top:6px}',
+    '.vx-bad{color:#ff7b72}'
   ].join('');
   document.head.appendChild(css);
 
@@ -301,130 +316,56 @@
 
   function panelSettings(anchor) {
     openPanel({
-      title: 'Settings', anchor: anchor, width: 620, height: 520,
+      title: 'Settings', anchor: anchor, width: 780, height: 560,
       render: function (body) {
-        /* --- orb picker --- */
-        var h = document.createElement('div');
-        h.className = 'vx-row';
-        h.innerHTML = '<span class="lbl">Orb</span>';
-        body.appendChild(h);
+        body.style.padding = '0';
+        body.style.display = 'flex';
+        body.style.flexDirection = 'row';
+        body.style.overflow = 'hidden';
 
-        var grid = document.createElement('div');
-        grid.className = 'vx-grid';
-        var NAMES = ['JARVIS golden core', 'Ultron crimson matrix', 'Arc reactor', 'Quantum swarm',
-          'Holo gyroscope', 'Ferrofluid symbiote', 'Geodesic wireframe', 'Plasma nebula',
-          'Synaptic lattice', 'Acoustic harmonics', 'DNA helix', 'Sonar radar',
-          'Atomic orbitals', 'Hex shield dome', 'Iris eye', 'Singularity',
-          'Radial spectrum', 'Crystal icosahedron', 'Harmonograph', 'Liquid core'];
-        var SWATCH = [['#f59e0b', '#22d3ee', '#a78bfa', '#fde047'], ['#991b1b', '#fb923c', '#fecaca', '#ef4444'],
-          ['#38bdf8', '#34d399', '#c084fc', '#e0f2fe'], ['#10b981', '#60a5fa', '#f472b6', '#fbbf24']];
+        var nav = document.createElement('div');
+        nav.className = 'vx-nav';
 
-        function current() {
-          try { return orb.getStatus().variant; } catch (e) { return 4; }
+        var pane = document.createElement('div');
+        pane.className = 'vx-pane';
+
+        var sections = (window.VenixSettings && window.VenixSettings.sections) || [];
+        if (!sections.length) {
+          pane.appendChild(document.createTextNode('Settings modules failed to load.'));
         }
 
-        NAMES.forEach(function (name, i) {
+        sections.forEach(function (spec, i) {
           var b = document.createElement('button');
-          b.className = 'vx-orb' + (current() === i + 1 ? ' on' : '');
+          b.className = 'vx-navbtn' + (i === 0 ? ' on' : '');
           b.type = 'button';
-          var nm = document.createElement('span');
-          nm.className = 'nm';
-          nm.textContent = (i + 1) + '. ' + name;
-          var sw = document.createElement('span');
-          sw.className = 'sw';
-          var pal = SWATCH[i % SWATCH.length];
-          sw.style.background = 'linear-gradient(90deg,' + pal.join(',') + ')';
-          b.appendChild(nm);
-          b.appendChild(sw);
+          b.textContent = spec.title;
           b.addEventListener('click', function () {
-            orb.setVariant(i + 1);
-            grid.querySelectorAll('.vx-orb').forEach(function (x) { x.classList.remove('on'); });
+            nav.querySelectorAll('.vx-navbtn').forEach(function (x) { x.classList.remove('on'); });
             b.classList.add('on');
+            pane.innerHTML = '';
+            try { spec.render(pane); }
+            catch (e) {
+              var d = document.createElement('div');
+              d.className = 'vx-err';
+              d.textContent = spec.title + ' failed: ' + e.message;
+              pane.appendChild(d);
+            }
           });
-          grid.appendChild(b);
-        });
-        body.appendChild(grid);
-
-        /* --- voice --- */
-        var vh = document.createElement('div');
-        vh.className = 'vx-row';
-        vh.style.marginTop = '14px';
-        vh.innerHTML = '<span class="lbl">Voice</span>';
-        body.appendChild(vh);
-
-        var sel = document.createElement('select');
-        sel.className = 'vx-sel';
-        var voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
-        voices.forEach(function (v) {
-          var o = document.createElement('option');
-          o.value = v.name;
-          o.textContent = v.name + ' — ' + v.lang;
-          sel.appendChild(o);
-        });
-        if (!voices.length) {
-          var o = document.createElement('option');
-          o.textContent = '(no voices reported yet)';
-          sel.appendChild(o);
-        }
-        var vr = row('Spoken replies', null);
-        vr.appendChild(sel);
-        body.appendChild(vr);
-
-        var speakRow = row('Speak replies', null);
-        var spk = document.createElement('input');
-        spk.type = 'checkbox';
-        spk.className = 'vx-toggle';
-        spk.checked = true;
-        spk.addEventListener('change', function () {
-          window.VenixOrb.speakEnabled = spk.checked;
-        });
-        speakRow.appendChild(spk);
-        body.appendChild(speakRow);
-
-        /* --- rate / pitch --- */
-        [['Rate', 'rate', 0.7, 1.4, 1], ['Pitch', 'pitch', 0.6, 1.3, 1]].forEach(function (spec) {
-          var r = row(spec[0], null);
-          var inp = document.createElement('input');
-          inp.type = 'range';
-          inp.className = 'vx-rng';
-          inp.min = spec[2]; inp.max = spec[3]; inp.step = 0.02; inp.value = spec[4];
-          inp.addEventListener('input', function () { window.VenixOrb[spec[1]] = parseFloat(inp.value); });
-          r.appendChild(inp);
-          body.appendChild(r);
+          nav.appendChild(b);
         });
 
-        /* --- mic + hud --- */
-        var micRow = row('Microphone', null);
-        var micBtn = document.createElement('button');
-        micBtn.className = 'vx-btn';
-        micBtn.textContent = 'Toggle mic';
-        micBtn.addEventListener('click', function () { orb.toggleMicrophone(); });
-        micRow.appendChild(micBtn);
-        body.appendChild(micRow);
+        body.appendChild(nav);
+        body.appendChild(pane);
 
-        var hudRow = row('Interface', null);
-        var pureBtn = document.createElement('button');
-        pureBtn.className = 'vx-btn';
-        pureBtn.textContent = 'Pure orb';
-        pureBtn.addEventListener('click', function () {
-          orb.setHudVisible(false);
-          close();
-        });
-        hudRow.appendChild(pureBtn);
-        body.appendChild(hudRow);
-
-        if (window.speechSynthesis) {
-          window.speechSynthesis.onvoiceschanged = function () {
-            var vs = window.speechSynthesis.getVoices();
-            if (!vs.length) return;
-            sel.innerHTML = '';
-            vs.forEach(function (v) {
-              var o = document.createElement('option');
-              o.value = v.name;
-              o.textContent = v.name + ' — ' + v.lang;
-              sel.appendChild(o);
-            });
-          };
+        /* render the first section */
+        if (sections.length) {
+          try { sections[0].render(pane); }
+          catch (e) {
+            var d = document.createElement('div');
+            d.className = 'vx-err';
+            d.textContent = sections[0].title + ' failed: ' + e.message;
+            pane.appendChild(d);
+          }
         }
       }
     });

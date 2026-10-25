@@ -1,4 +1,5 @@
-target-dir = "/home/pargon/migrate/hermes-rust-port-20261016/artifacts/cargo-target"
+# Windows cargo configuration for hermes-rust-port
+# Removed WSL/Linux-specific paths
 
 [build]
-rustflags = ["-C", "linker=/home/pargon/.local/toolchains/zig-cc"]
+# Use default MSVC linker on Windows

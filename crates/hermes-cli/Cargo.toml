@@ -10,7 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-hermes-agent.workspace = true
 hermes-config.workspace = true
 hermes-server.workspace = true
 tokio.workspace = true

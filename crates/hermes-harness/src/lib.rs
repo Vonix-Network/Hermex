@@ -28,15 +28,19 @@
 
 pub mod atomic;
 pub mod component;
+pub mod driver;
 pub mod judge;
 pub mod ledger;
-pub mod library;
 pub mod prompts;
 pub mod proposer;
+pub mod library;
 pub mod recursion;
 pub mod report;
 pub mod runmark;
+pub mod schedule;
+pub mod selection;
 pub mod surface;
+pub mod treeio;
 
 pub use component::{Component, ComponentTree, TreeError};
 pub use judge::{CliJudge, DeterministicJudge, Judge, JudgeError, RubricJudge, Score};

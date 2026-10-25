@@ -15,17 +15,28 @@
 //!    exactly `R = 4k` rollouts and `P = 3k` improvement sessions per task.
 //! 3. [`Recursion`] — the Propose–Probe–Compose loop in parallel and sequential
 //!    modes, plus the persistent improvement harness.
+//! 4. [`prompts`] — INV, DOM, aggregate, selection, reflection, and distillation
+//!    prompts, including the surface inventory the editor is allowed to emit.
+//! 5. [`proposer`] — the model-backed editor that turns one of those prompts
+//!    into a harness delta.
 //!
 //! The method is *contrastive*: it compares behavior across executions of the
 //! same task and needs no ground-truth feedback.
 
 pub mod component;
 pub mod ledger;
+pub mod prompts;
+pub mod proposer;
 pub mod recursion;
 pub mod surface;
 
 pub use component::{Component, ComponentTree, TreeError};
 pub use ledger::{expected_rollouts, expected_sessions, BudgetError, Entry, Ledger};
+pub use prompts::{
+    aggregate, distil, inventory, propose, reflect, select, surface_inventory, BenchPrompts,
+    PromptError, ProposeJob,
+};
+pub use proposer::{parse_reply, CliProposer, MockProposer, Proposer, ProposerError, Reply};
 pub use recursion::{
     ImprovementHarness, Lesson, Mode, Proposal, ProposalOutcome, Recursion, RecursionError,
     RecursionResult, Stage,

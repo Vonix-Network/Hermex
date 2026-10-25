@@ -362,7 +362,18 @@ mod tests {
     }
 
     fn run_root(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hermes-sweep-{name}"));
+        // Unique per process AND per call. A fixed name lets two concurrent test
+        // processes delete each other's fixtures, which shows up as a flaky
+        // `os error 32` / `NotFound` that looks like a logic bug.
+        let unique = format!(
+            "hermes-sweep-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let dir = std::env::temp_dir().join(unique);
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }

@@ -13,11 +13,11 @@ pub mod jobbench;
 pub mod lab;
 pub mod opencode;
 pub mod report;
-pub mod wb_render;
-pub mod workbuddy;
 pub mod substrate;
 pub mod sweep;
 pub mod tasks;
+pub mod wb_render;
+pub mod workbuddy;
 
 pub use adapter::{AdapterError, BenchmarkAdapter};
 pub use hermes_harness::SurfaceSpec;

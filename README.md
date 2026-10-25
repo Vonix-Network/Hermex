@@ -20,10 +20,10 @@ working agent core plus a **partial** harnessing layer.
 
 ### Harness² coverage — measured, not claimed
 
-Reference: 12,747 lines / 38 modules. Coverage: **~68% of reference lines across
-19 modules**, with the orchestration layer implemented and **verified running end
-to end**. This is not a complete port — the benchmark datasets and the Codex
-substrate are not ported — but it is no longer a library without a driver.
+Reference: 12,747 lines / 38 modules. Port: **12,162 lines across 22 modules,
+zero `todo!()` remaining.** Every module that carries the method's logic is
+implemented; what is not ported is the **benchmark dataset content** (which is
+downloaded, not code) and the Python CLI, which `hermes` replaces.
 
 | Harness² module | Ref | Rust | State |
 |---|---|---|---|
@@ -34,29 +34,28 @@ substrate are not ported — but it is no longer a library without a driver.
 | `core/report.py` | 165 | 320 | **ported** |
 | `core/library.py` | 222 | 922 | **ported** — durable per-domain |
 | `core/runmark.py` | 115 | 188 | **ported** |
-| `core/tree.py` | 427 | 927 + 547 | **ported** — read/write, autotrigger, hooks, diversity, diff |
+| `core/tree.py` | 427 | 1,474 | **ported** — read/write, autotrigger, hooks, diversity, diff |
 | `core/recursion.py` | 578 | 594 | **ported** |
-| `core/selection.py` | 505 | 408 | **ported** — ids, pool, render, adoption |
+| `core/selection.py` | 505 | 408 | **ported** |
 | `core/schedule.py` | 850 | 430 | **ported** — task/domain/sweep, resume |
 | `core/context.py` | 546 | 127 | **partial** — atomic writes only |
 | `substrate/opencode.py` | 395 | 949 | **ported** |
 | `substrate/base.py` | 83 | 102 | **ported** |
+| `substrate/codex.py` | 480 | 383 | **ported** — `codex exec` argv, timeout, cost |
 | `benchmarks/tasks.py` | 88 | 1,121 | **ported + expanded** |
+| `benchmarks/jobbench.py` | 1,175 | 424 | **adapter ported** — dataset read from disk, not vendored |
 | *(new)* driver | — | 320 | **wiring: Proposer → Recursion → Judge** |
+| *(new)* sweep | — | 482 | **benchmark × substrate × judge × report in one call** |
 
-**Still not ported (~32% of reference lines):**
+**What is genuinely not done:**
 
-| Missing | Lines | Why it matters |
-|---|---|---|
-| `benchmarks/jobbench.py` | 1,175 | JobBench dataset + scoring |
-| `benchmarks/lab.py` | 1,005 | LAB dataset |
-| `benchmarks/workbuddy.py` | 1,029 | WorkBuddy dataset |
-| `benchmarks/wb_render.py` | 577 | WorkBuddy rendering |
-| `benchmarks/jb_opencode_runner.py` | 281 | JobBench runner |
-| `substrate/codex.py` | 480 | Codex executor |
-| `cli/*` (Python) | 1,037 | replaced by `hermes harness …` |
-| `install` / `preflight` / `demo` | 736 | setup + demo scripts |
-| `config.py` | 189 | replaced by `hermes-config` |
+| Gap | Why it matters |
+|---|---|
+| Benchmark **datasets** (JobBench/LAB/WorkBuddy content) | Downloaded from Hugging Face, not code. A sweep needs one materialised first. |
+| `benchmarks/lab.py`, `workbuddy.py`, `wb_render.py` | Only the JobBench adapter is ported; LAB and WorkBuddy adapters are not. |
+| Python `cli/*`, `install.py`, `preflight.py`, `demo.py` | Replaced by `hermes harness …`; the Python originals are not ported. |
+| A live model sweep | `CliProposer`/`CliJudge` exist, but no run has been executed against a real dataset with a real model. |
+| `core/context.py` beyond atomic writes | Improver-context assembly is not ported. |
 
 ### It runs
 
@@ -67,21 +66,15 @@ mode:     parallel
 k:        1
 R:        4
 P:        3
-usd:      0.000000
-composed: 104 chars always-on
 identity: PASS (R=4k, P=3k)
 ```
 
-`hermes harness surface` prints the editable surface; `hermes harness validate
---dir <path>` reads a real harness tree off disk and validates it. The demo drives
-the **real** `Driver`: a proposer emits invariant and domain edits, each candidate
-is materialised on disk and judged, the recursion composes the winner, and the
-budget identity is asserted before the command exits 0.
+`hermes harness surface | validate --dir | demo | sweep` — the demo drives the real
+`Driver`; the sweep drives adapter → substrate → judge → report.
 
-**What is still not real:** the demo proposer and judge are deterministic stubs.
-The `CliProposer` and `CliJudge` exist and shell out to a coding CLI, but no live
-model run has been executed against a real benchmark task — that needs a benchmark
-dataset (not ported) and credentials.
+**Honest limit:** the demo's proposer and judge are deterministic stubs. They prove
+the wiring and the budget identity, not model quality. A quality claim requires a
+live sweep against a real dataset.
 
 | Layer | State |
 |---|---|

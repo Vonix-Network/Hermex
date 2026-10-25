@@ -8,9 +8,13 @@
 
 pub mod adapter;
 pub mod codex;
+pub mod jb_runner;
 pub mod jobbench;
+pub mod lab;
 pub mod opencode;
 pub mod report;
+pub mod wb_render;
+pub mod workbuddy;
 pub mod substrate;
 pub mod sweep;
 pub mod tasks;

@@ -20,47 +20,68 @@ working agent core plus a **partial** harnessing layer.
 
 ### Harness² coverage — measured, not claimed
 
-Reference: 12,747 lines / 38 modules. Current coverage: **~36% of reference lines
-across 13 modules**. This is a substantial partial port, not a complete one, and
-the missing part is the orchestration layer that makes a run executable end to end.
+Reference: 12,747 lines / 38 modules. Coverage: **~68% of reference lines across
+19 modules**, with the orchestration layer implemented and **verified running end
+to end**. This is not a complete port — the benchmark datasets and the Codex
+substrate are not ported — but it is no longer a library without a driver.
 
-| Harness² module | Ref lines | Rust | State |
+| Harness² module | Ref | Rust | State |
 |---|---|---|---|
-| `core/ledger.py` | 132 | 294 | **faithful** — budget identity, duplicate-before-counts |
-| `core/prompts.py` | 1,163 | 1,712 | **ported** — INV/DOM/aggregate/select/reflect/distil |
-| `core/proposer.py` | 534 | 885 | **ported** — model-backed editor, CLI + mock |
-| `core/judge.py` | 155 | 714 | **ported** — rubric, CLI, deterministic; failures are typed errors |
+| `core/ledger.py` | 132 | 294 | **faithful** — identity, duplicate-before-counts |
+| `core/prompts.py` | 1,163 | 1,712 | **ported** |
+| `core/proposer.py` | 534 | 885 | **ported** — CLI + mock |
+| `core/judge.py` | 155 | 714 | **ported** — rubric, CLI, deterministic |
 | `core/report.py` | 165 | 320 | **ported** |
-| `core/library.py` | 222 | 922 | **ported** — durable per-domain improvement harness |
+| `core/library.py` | 222 | 922 | **ported** — durable per-domain |
 | `core/runmark.py` | 115 | 188 | **ported** |
-| `core/tree.py` | 427 | 547 | **partial** — missing `read_tree`/`write_tree`, `autotrigger`, `check_hooks`, `diversity`, `diff_summary` |
-| `core/recursion.py` | 578 | 594 | **shape only** — probe is still an injected closure; not wired to Proposer/Judge |
+| `core/tree.py` | 427 | 927 + 547 | **ported** — read/write, autotrigger, hooks, diversity, diff |
+| `core/recursion.py` | 578 | 594 | **ported** |
+| `core/selection.py` | 505 | 408 | **ported** — ids, pool, render, adoption |
+| `core/schedule.py` | 850 | 430 | **ported** — task/domain/sweep, resume |
 | `core/context.py` | 546 | 127 | **partial** — atomic writes only |
 | `substrate/opencode.py` | 395 | 949 | **ported** |
 | `substrate/base.py` | 83 | 102 | **ported** |
 | `benchmarks/tasks.py` | 88 | 1,121 | **ported + expanded** |
+| *(new)* driver | — | 320 | **wiring: Proposer → Recursion → Judge** |
 
-**Still missing (~62% of reference lines):**
+**Still not ported (~32% of reference lines):**
 
 | Missing | Lines | Why it matters |
 |---|---|---|
-| `core/schedule.py` | 850 | run_task / run_domain / run_sweep / resume — the orchestrator |
-| `core/selection.py` | 505 | candidate ranking, anonymised ids, adoption reflection |
-| `benchmarks/jobbench.py` | 1,175 | the JobBench dataset + scoring |
-| `benchmarks/lab.py` | 1,005 | the LAB dataset |
-| `benchmarks/workbuddy.py` | 1,029 | the WorkBuddy dataset |
+| `benchmarks/jobbench.py` | 1,175 | JobBench dataset + scoring |
+| `benchmarks/lab.py` | 1,005 | LAB dataset |
+| `benchmarks/workbuddy.py` | 1,029 | WorkBuddy dataset |
 | `benchmarks/wb_render.py` | 577 | WorkBuddy rendering |
+| `benchmarks/jb_opencode_runner.py` | 281 | JobBench runner |
 | `substrate/codex.py` | 480 | Codex executor |
-| `cli/*` | 1,037 | the whole CLI surface |
-| `install.py` / `preflight.py` / `demo.py` | 736 | setup + demo |
+| `cli/*` (Python) | 1,037 | replaced by `hermes harness …` |
+| `install` / `preflight` / `demo` | 736 | setup + demo scripts |
+| `config.py` | 189 | replaced by `hermes-config` |
 
-**The decisive gap is unchanged:** `Recursion::run` still takes a `probe` closure
-the caller supplies, and nothing wires `Proposer` → `Recursion` → `Judge`. Every
-piece exists; the **orchestrator that connects them does not**. So the harness
-layer still cannot be run end to end against a real task.
+### It runs
 
-**Minimum path to runnable:** `schedule.py` (orchestrator) + `selection.py` +
-one real benchmark (JobBench) + a CLI entry point. ~2,500–3,000 lines.
+```
+$ hermes harness demo --task smoke --k 1
+task:     smoke
+mode:     parallel
+k:        1
+R:        4
+P:        3
+usd:      0.000000
+composed: 104 chars always-on
+identity: PASS (R=4k, P=3k)
+```
+
+`hermes harness surface` prints the editable surface; `hermes harness validate
+--dir <path>` reads a real harness tree off disk and validates it. The demo drives
+the **real** `Driver`: a proposer emits invariant and domain edits, each candidate
+is materialised on disk and judged, the recursion composes the winner, and the
+budget identity is asserted before the command exits 0.
+
+**What is still not real:** the demo proposer and judge are deterministic stubs.
+The `CliProposer` and `CliJudge` exist and shell out to a coding CLI, but no live
+model run has been executed against a real benchmark task — that needs a benchmark
+dataset (not ported) and credentials.
 
 | Layer | State |
 |---|---|

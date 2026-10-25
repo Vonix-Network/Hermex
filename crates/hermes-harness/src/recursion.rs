@@ -276,7 +276,7 @@ impl<'a> Recursion<'a> {
             let mut candidate = composed.clone();
             if let Err(err) = candidate.apply(&proposal.delta) {
                 ledger.session(&label, 0.0, false, 1);
-                ledger.rollout(&format!("final-{index}"), 0.0, true);
+                ledger.rollout(format!("final-{index}"), 0.0, true);
                 stages.push(Stage {
                     label,
                     dimension: "composition".into(),
@@ -295,7 +295,7 @@ impl<'a> Recursion<'a> {
             match (self.probe)(&candidate) {
                 Ok((score, behavior)) => {
                     ledger.session(&label, 0.0, false, 1);
-                    ledger.rollout(&format!("final-{index}"), 0.0, false);
+                    ledger.rollout(format!("final-{index}"), 0.0, false);
                     let better = base_mean.map(|b| score > b).unwrap_or(true);
                     if better {
                         composed = candidate;
@@ -316,7 +316,7 @@ impl<'a> Recursion<'a> {
                 }
                 Err(err) => {
                     ledger.session(&label, 0.0, false, 1);
-                    ledger.rollout(&format!("final-{index}"), 0.0, true);
+                    ledger.rollout(format!("final-{index}"), 0.0, true);
                     stages.push(Stage {
                         label,
                         dimension: "composition".into(),

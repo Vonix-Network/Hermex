@@ -974,6 +974,9 @@ mod ui {
     pub const VENIX_SHELL: &str = include_str!("../assets/venix-shell.js");
     /// The full settings surface (7 sections, each backed by a live endpoint).
     pub const VENIX_SETTINGS: &str = include_str!("../assets/venix-settings.js");
+    /// The conversation surface: markdown rendering, code blocks, tool cards,
+    /// meta rows, composer polish. Upgrades AgentOrb.say in place.
+    pub const VENIX_CHAT: &str = include_str!("../assets/venix-chat.js");
 }
 
 /// One static asset: its bytes, content type, and CSP.
@@ -1037,6 +1040,11 @@ fn ui_asset(path: &str) -> Option<UiAsset> {
         },
         "/ui/venix-settings.js" => UiAsset {
             body: ui::VENIX_SETTINGS,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/venix-chat.js" => UiAsset {
+            body: ui::VENIX_CHAT,
             content_type: "text/javascript; charset=utf-8",
             csp: CSP_STRICT,
         },

@@ -45,12 +45,15 @@ pub fn read_tree(
             rejected.push(rel);
             continue;
         }
-        let id = surface.component_for(&rel).ok_or_else(|| {
-            TreeIoError::Invalid(format!("allowed path has no component: {rel}"))
-        })?;
+        let id = surface
+            .component_for(&rel)
+            .ok_or_else(|| TreeIoError::Invalid(format!("allowed path has no component: {rel}")))?;
         let bytes = fs::read(&path).map_err(|source| io_at(&path, source))?;
         let content = String::from_utf8_lossy(&bytes).into_owned();
-        grouped.entry(id).or_default().push(Component { path: rel, content });
+        grouped
+            .entry(id)
+            .or_default()
+            .push(Component { path: rel, content });
     }
 
     let mut tree = ComponentTree::new();
@@ -131,10 +134,7 @@ pub fn check_hooks(surface: &SurfaceSpec, src: &str, errs: &mut Vec<String>) {
         }
     };
     let Some(obj) = value.as_object() else {
-        errs.push(format!(
-            "{} hooks file must be a JSON object",
-            surface.name
-        ));
+        errs.push(format!("{} hooks file must be a JSON object", surface.name));
         return;
     };
     if obj.contains_key("event") || obj.contains_key("command") {
@@ -158,7 +158,11 @@ pub fn diversity(trees: &[(String, ComponentTree)]) -> Vec<(String, String, f64)
     let mut out = Vec::new();
     for i in 0..trees.len() {
         for j in (i + 1)..trees.len() {
-            out.push((trees[i].0.clone(), trees[j].0.clone(), jaccard(&sets[i], &sets[j])));
+            out.push((
+                trees[i].0.clone(),
+                trees[j].0.clone(),
+                jaccard(&sets[i], &sets[j]),
+            ));
         }
     }
     out
@@ -334,7 +338,11 @@ fn skill_name(surface: &SurfaceSpec, path: &str) -> Option<String> {
     let mut parts = rest.split('/');
     let name = parts.next()?;
     let file = parts.next()?;
-    if file != "SKILL.md" || parts.next().is_some() || name.is_empty() || name == "." || name == ".."
+    if file != "SKILL.md"
+        || parts.next().is_some()
+        || name.is_empty()
+        || name == "."
+        || name == ".."
     {
         return None;
     }
@@ -383,7 +391,10 @@ fn append_trigger(current: &str, line: &str) -> String {
 
 fn upsert_component(tree: &mut ComponentTree, id: ComponentId, path: &str, content: String) {
     let mut components = tree.get(id).unwrap_or_default().to_vec();
-    if let Some(existing) = components.iter_mut().find(|component| component.path == path) {
+    if let Some(existing) = components
+        .iter_mut()
+        .find(|component| component.path == path)
+    {
         existing.content = content;
     } else {
         components.push(Component {
@@ -527,7 +538,11 @@ mod tests {
         place(root, "guardrails.md", "guard");
         place(root, "LongTermMEMORY.md", "mem");
         place(root, "tool_descriptions/tool_guidance.md", "tools");
-        place(root, "skills/deploy/SKILL.md", "---\nname: deploy\ndescription: ships\n---\n");
+        place(
+            root,
+            "skills/deploy/SKILL.md",
+            "---\nname: deploy\ndescription: ships\n---\n",
+        );
         place(root, "skills/alpha/SKILL.md", "alpha-body");
         place(root, "sub_agents/probe/AGENT.md", "agent");
         place(root, "scripts/pack.py", "print(1)\n");
@@ -542,18 +557,38 @@ mod tests {
         let mut rejected = vec!["preexisting".to_string()];
         let tree = read_tree(&surface, root, &mut rejected).unwrap();
 
-        assert_eq!(tree.get(ComponentId::SystemPrompt).unwrap()[0].content, "sys");
-        assert_eq!(tree.get(ComponentId::Guardrails).unwrap()[0].content, "guard");
+        assert_eq!(
+            tree.get(ComponentId::SystemPrompt).unwrap()[0].content,
+            "sys"
+        );
+        assert_eq!(
+            tree.get(ComponentId::Guardrails).unwrap()[0].content,
+            "guard"
+        );
         assert_eq!(tree.get(ComponentId::Memory).unwrap()[0].content, "mem");
-        assert_eq!(tree.get(ComponentId::ToolGuidance).unwrap()[0].content, "tools");
-        assert_eq!(tree.get(ComponentId::Subagents).unwrap()[0].content, "agent");
-        assert_eq!(tree.get(ComponentId::Scripts).unwrap()[0].content, "print(1)\n");
-        assert_eq!(tree.get(ComponentId::Plugins).unwrap()[0].content, "export {}");
+        assert_eq!(
+            tree.get(ComponentId::ToolGuidance).unwrap()[0].content,
+            "tools"
+        );
+        assert_eq!(
+            tree.get(ComponentId::Subagents).unwrap()[0].content,
+            "agent"
+        );
+        assert_eq!(
+            tree.get(ComponentId::Scripts).unwrap()[0].content,
+            "print(1)\n"
+        );
+        assert_eq!(
+            tree.get(ComponentId::Plugins).unwrap()[0].content,
+            "export {}"
+        );
         let skills = tree.get(ComponentId::Skills).unwrap();
         assert_eq!(skills.len(), 2);
         assert_eq!(skills[0].path, "skills/alpha/SKILL.md");
         assert_eq!(skills[1].path, "skills/deploy/SKILL.md");
-        assert!(skills.iter().all(|component| component.content != "stub skill"));
+        assert!(skills
+            .iter()
+            .all(|component| component.content != "stub skill"));
         assert_eq!(
             rejected,
             vec![
@@ -580,7 +615,11 @@ mod tests {
         let scratch = Scratch::new("round");
         let surface = opencode_like();
         let mut tree = ComponentTree::new();
-        tree.set_text(ComponentId::SystemPrompt, "systemprompt.md", "prompt\nline\n");
+        tree.set_text(
+            ComponentId::SystemPrompt,
+            "systemprompt.md",
+            "prompt\nline\n",
+        );
         tree.set(
             ComponentId::Skills,
             vec![skill(
@@ -777,8 +816,12 @@ mod tests {
         assert!(errs.len() >= 6, "errs={errs:?}");
         assert!(errs.iter().any(|msg| msg.contains("not valid JSON")));
         assert!(errs.iter().any(|msg| msg.contains("must be a JSON object")));
-        assert!(errs.iter().any(|msg| msg.contains("`event` must be a string")));
-        assert!(errs.iter().any(|msg| msg.contains("missing string `event`")));
+        assert!(errs
+            .iter()
+            .any(|msg| msg.contains("`event` must be a string")));
+        assert!(errs
+            .iter()
+            .any(|msg| msg.contains("missing string `event`")));
         assert!(errs.iter().any(|msg| msg.contains("must be an object")));
         assert!(errs.iter().all(|msg| msg.contains(surface.name)));
     }
@@ -808,9 +851,17 @@ mod tests {
     #[test]
     fn v1_treeio_diversity_pairwise_line_jaccard() {
         let mut left = ComponentTree::new();
-        left.set_text(ComponentId::SystemPrompt, "systemprompt.md", "alpha\nbeta\n\n");
+        left.set_text(
+            ComponentId::SystemPrompt,
+            "systemprompt.md",
+            "alpha\nbeta\n\n",
+        );
         let mut right = ComponentTree::new();
-        right.set_text(ComponentId::SystemPrompt, "systemprompt.md", "beta\ngamma\n");
+        right.set_text(
+            ComponentId::SystemPrompt,
+            "systemprompt.md",
+            "beta\ngamma\n",
+        );
         let mut same = left.clone();
         same.set_text(ComponentId::Memory, "LongTermMEMORY.md", "   \n");
 
@@ -831,10 +882,7 @@ mod tests {
         let mut empty_a = ComponentTree::new();
         empty_a.set_text(ComponentId::SystemPrompt, "systemprompt.md", "\n  \n");
         let empty_b = ComponentTree::new();
-        let blanks = diversity(&[
-            ("a".to_string(), empty_a),
-            ("b".to_string(), empty_b),
-        ]);
+        let blanks = diversity(&[("a".to_string(), empty_a), ("b".to_string(), empty_b)]);
         assert!((blanks[0].2 - 1.0).abs() < 1e-12);
 
         let mut only = ComponentTree::new();

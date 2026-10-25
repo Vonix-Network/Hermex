@@ -1,7 +1,6 @@
 use clap::{Parser, Subcommand};
-use hermes_agent::{Agent, EchoProvider};
 use hermes_config::HermesConfig;
-use hermes_server::run;
+use hermes_server::{doctor_report, run, run_chat, ServerRuntimeConfig};
 use std::path::PathBuf;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -35,34 +34,73 @@ enum Command {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
-    match cli.command.unwrap_or(Command::Version) {
-        Command::Chat { query } => {
-            let response = Agent::new(EchoProvider).run_turn(query).await?;
-            println!("{}", response.message.content);
-        }
+async fn main() {
+    let code = match Cli::parse().command.unwrap_or(Command::Version) {
+        Command::Chat { query } => match run_chat(&query).await {
+            Ok(chat) => {
+                println!("{}", chat.reply);
+                eprintln!(
+                    "iterations={} tools={} input_tokens={} output_tokens={}",
+                    chat.iterations, chat.tool_calls, chat.input_tokens, chat.output_tokens
+                );
+                0
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                1
+            }
+        },
         Command::Serve {
             config,
             no_gateway,
             no_cron,
-        } => {
-            let mut config = HermesConfig::load(config.as_deref())?;
-            if no_gateway {
-                config.gateway_enabled = false;
+        } => match load_config(config) {
+            Ok(mut config) => {
+                if no_gateway {
+                    config.gateway_enabled = false;
+                }
+                if no_cron {
+                    config.cron_enabled = false;
+                }
+                match run(config).await {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        eprintln!("error: {error}");
+                        1
+                    }
+                }
             }
-            if no_cron {
-                config.cron_enabled = false;
+            Err(error) => {
+                eprintln!("error: {error}");
+                1
             }
-            eprintln!("hermes server listening on {}", config.bind);
-            run(config).await?;
+        },
+        Command::Doctor { config } => match load_config(config) {
+            Ok(config) => {
+                let runtime = ServerRuntimeConfig::from_env();
+                let report = doctor_report(&config, &runtime);
+                print!("{}", report.text());
+                if report.ok {
+                    0
+                } else {
+                    1
+                }
+            }
+            Err(error) => {
+                eprintln!("fail: config valid: {error}");
+                1
+            }
+        },
+        Command::Version => {
+            println!("hermes {VERSION}");
+            0
         }
-        Command::Doctor { config } => {
-            let config = HermesConfig::load(config.as_deref())?;
-            config.validate()?;
-            println!("ok: config and local server prerequisites are valid");
-        }
-        Command::Version => println!("hermes {}", VERSION),
+    };
+    if code != 0 {
+        std::process::exit(code);
     }
-    Ok(())
+}
+
+fn load_config(path: Option<PathBuf>) -> Result<HermesConfig, String> {
+    HermesConfig::load(path.as_deref()).map_err(|error| error.to_string())
 }

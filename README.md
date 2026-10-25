@@ -20,29 +20,47 @@ working agent core plus a **partial** harnessing layer.
 
 ### Harness² coverage — measured, not claimed
 
-The reference is 12,747 lines across 38 modules. The port covers **3 modules
-(~9% by line count)**. This is a foundation, not a port.
+Reference: 12,747 lines / 38 modules. Current coverage: **~36% of reference lines
+across 13 modules**. This is a substantial partial port, not a complete one, and
+the missing part is the orchestration layer that makes a run executable end to end.
 
-| Harness² module | Ref lines | Port state |
+| Harness² module | Ref lines | Rust | State |
+|---|---|---|---|
+| `core/ledger.py` | 132 | 294 | **faithful** — budget identity, duplicate-before-counts |
+| `core/prompts.py` | 1,163 | 1,712 | **ported** — INV/DOM/aggregate/select/reflect/distil |
+| `core/proposer.py` | 534 | 885 | **ported** — model-backed editor, CLI + mock |
+| `core/judge.py` | 155 | 714 | **ported** — rubric, CLI, deterministic; failures are typed errors |
+| `core/report.py` | 165 | 320 | **ported** |
+| `core/library.py` | 222 | 922 | **ported** — durable per-domain improvement harness |
+| `core/runmark.py` | 115 | 188 | **ported** |
+| `core/tree.py` | 427 | 547 | **partial** — missing `read_tree`/`write_tree`, `autotrigger`, `check_hooks`, `diversity`, `diff_summary` |
+| `core/recursion.py` | 578 | 594 | **shape only** — probe is still an injected closure; not wired to Proposer/Judge |
+| `core/context.py` | 546 | 127 | **partial** — atomic writes only |
+| `substrate/opencode.py` | 395 | 949 | **ported** |
+| `substrate/base.py` | 83 | 102 | **ported** |
+| `benchmarks/tasks.py` | 88 | 1,121 | **ported + expanded** |
+
+**Still missing (~62% of reference lines):**
+
+| Missing | Lines | Why it matters |
 |---|---|---|
-| `core/ledger.py` | 132 | **faithful** — budget identity, duplicate-before-counts, USD aggregation |
-| `core/tree.py` | 427 | **partial** — `SurfaceSpec`, path validation, always-on cap, skill frontmatter. Missing `read_tree`/`write_tree`, `autotrigger`, `check_hooks`, `diversity`, `diff_summary` |
-| `core/recursion.py` | 578 | **simplified** — sequential loop with a caller-supplied probe closure. Theirs builds `2k` (INV, DOM) specs and `k` independent AGG compositions through a thread pool |
-| `core/prompts.py` | 1,163 | **not ported** — the proposal prompts |
-| `core/proposer.py` | 534 | **not ported** — the model-backed editor |
-| `core/schedule.py` | 850 | **not ported** — run_task/run_domain/run_sweep/resume |
-| `core/selection.py` | 505 | **not ported** — candidate ranking, adoption reflection |
-| `core/context.py` | 546 | **not ported** — improver context assembly |
-| `core/library.py` | 222 | **not ported** — the real per-domain improvement harness |
-| `benchmarks/*` | 4,155 | **not ported** — JobBench, LAB, WorkBuddy |
-| `substrate/*` | 992 | **not ported** — OpenCode + Codex executors |
-| `judge.py` / `report.py` / `runmark.py` | 435 | **not ported** |
-| `cli/*` | 1,037 | **not ported** |
+| `core/schedule.py` | 850 | run_task / run_domain / run_sweep / resume — the orchestrator |
+| `core/selection.py` | 505 | candidate ranking, anonymised ids, adoption reflection |
+| `benchmarks/jobbench.py` | 1,175 | the JobBench dataset + scoring |
+| `benchmarks/lab.py` | 1,005 | the LAB dataset |
+| `benchmarks/workbuddy.py` | 1,029 | the WorkBuddy dataset |
+| `benchmarks/wb_render.py` | 577 | WorkBuddy rendering |
+| `substrate/codex.py` | 480 | Codex executor |
+| `cli/*` | 1,037 | the whole CLI surface |
+| `install.py` / `preflight.py` / `demo.py` | 736 | setup + demo |
 
-**The decisive gap:** `Recursion::run` takes a `probe` closure that the caller
-supplies. There is no proposer, no judge, no benchmark, no substrate, no CLI — so
-the harness layer **cannot be run against anything**. It is a tested data model,
-a budget ledger, and a recursion skeleton.
+**The decisive gap is unchanged:** `Recursion::run` still takes a `probe` closure
+the caller supplies, and nothing wires `Proposer` → `Recursion` → `Judge`. Every
+piece exists; the **orchestrator that connects them does not**. So the harness
+layer still cannot be run end to end against a real task.
+
+**Minimum path to runnable:** `schedule.py` (orchestrator) + `selection.py` +
+one real benchmark (JobBench) + a CLI entry point. ~2,500–3,000 lines.
 
 | Layer | State |
 |---|---|

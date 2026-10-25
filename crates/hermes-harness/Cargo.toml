@@ -1,0 +1,17 @@
+[package]
+name = "hermes-harness"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Recursive agent harnessing: the eight-component harness tree, budget ledger, and Propose-Probe-Compose recursion."
+
+[dependencies]
+hermes-core = { path = "../hermes-core" }
+hermes-transport = { path = "../hermes-transport" }
+async-trait.workspace = true
+serde = { workspace = true }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

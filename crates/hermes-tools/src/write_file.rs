@@ -32,7 +32,11 @@ impl Tool for WriteFileTool {
         .expect("write_file definition is valid")
     }
 
-    async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> Result<ToolResult, ToolDispatchError> {
+    async fn execute(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+    ) -> Result<ToolResult, ToolDispatchError> {
         let call_id = call.id.clone();
         let arguments = call.arguments.clone();
         let workspace = ctx.workspace.clone();
@@ -62,7 +66,8 @@ fn write_file(
         ));
     }
 
-    let resolved = jail::resolve(workspace, &requested).map_err(|error| jail::map_resolve(TOOL, error))?;
+    let resolved =
+        jail::resolve(workspace, &requested).map_err(|error| jail::map_resolve(TOOL, error))?;
     if !jail::is_inside(&resolved.workspace, &resolved.path) {
         return Err(invalid(TOOL, "path escapes the workspace"));
     }
@@ -87,7 +92,9 @@ fn write_file(
         Ok(_) | Err(_) => {}
     }
     std::fs::write(&resolved.path, content.as_bytes()).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => outcome::execution(TOOL, format!("parent directory is missing: {requested}")),
+        io::ErrorKind::NotFound => {
+            outcome::execution(TOOL, format!("parent directory is missing: {requested}"))
+        }
         _ => outcome::execution(TOOL, error.to_string()),
     })?;
     success(

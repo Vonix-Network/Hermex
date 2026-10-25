@@ -65,7 +65,11 @@ pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
 
     /// Execute one call. Returning `Err` yields a structured tool error, not a panic.
-    async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> Result<ToolResult, ToolDispatchError>;
+    async fn execute(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+    ) -> Result<ToolResult, ToolDispatchError>;
 }
 
 /// Ordered collection of available tools.
@@ -96,7 +100,11 @@ impl ToolRegistry {
     /// Register `tool`. A later registration with the same name replaces the earlier one.
     pub fn register(&mut self, tool: Box<dyn Tool>) {
         let name = tool.definition().name;
-        if let Some(existing) = self.tools.iter_mut().find(|candidate| candidate.definition().name == name) {
+        if let Some(existing) = self
+            .tools
+            .iter_mut()
+            .find(|candidate| candidate.definition().name == name)
+        {
             *existing = tool;
             return;
         }

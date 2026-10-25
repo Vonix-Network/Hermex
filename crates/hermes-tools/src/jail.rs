@@ -52,7 +52,10 @@ pub(crate) fn is_inside(workspace: &Path, candidate: &Path) -> bool {
     if candidate.len() < workspace.len() {
         return false;
     }
-    if candidate.iter().any(|part| part.key == ".." || part.key == ".") {
+    if candidate
+        .iter()
+        .any(|part| part.key == ".." || part.key == ".")
+    {
         return false;
     }
     candidate
@@ -104,9 +107,7 @@ fn normalize_lexical(path: &Path) -> Result<PathBuf, ResolveError> {
             Component::CurDir => {}
             Component::ParentDir => {
                 if !pop_normal(&mut out) {
-                    return Err(ResolveError::Rejected(
-                        "path escapes the workspace".into(),
-                    ));
+                    return Err(ResolveError::Rejected("path escapes the workspace".into()));
                 }
             }
             Component::Normal(name) => out.push(name),
@@ -120,7 +121,9 @@ fn normalize_lexical(path: &Path) -> Result<PathBuf, ResolveError> {
 
 /// Pop one normal component. Popping a root or prefix means the path left the tree.
 fn pop_normal(path: &mut PathBuf) -> bool {
-    let has_normal = path.components().any(|component| matches!(component, Component::Normal(_)));
+    let has_normal = path
+        .components()
+        .any(|component| matches!(component, Component::Normal(_)));
     if !has_normal {
         return false;
     }
@@ -189,9 +192,7 @@ fn resolve_reparse(workspace: &Path, normalized: &Path) -> Result<PathBuf, Resol
         match std::fs::symlink_metadata(&next) {
             Ok(_) => {
                 let canonical = std::fs::canonicalize(&next).map_err(|_| {
-                    ResolveError::Rejected(
-                        "path cannot be resolved inside the workspace".into(),
-                    )
+                    ResolveError::Rejected("path cannot be resolved inside the workspace".into())
                 })?;
                 if !is_inside(workspace, &canonical) {
                     return Err(ResolveError::Rejected(
@@ -212,9 +213,7 @@ fn resolve_reparse(workspace: &Path, normalized: &Path) -> Result<PathBuf, Resol
                     current.push(pending);
                 }
                 if !is_inside(workspace, &current) {
-                    return Err(ResolveError::Rejected(
-                        "path escapes the workspace".into(),
-                    ));
+                    return Err(ResolveError::Rejected("path escapes the workspace".into()));
                 }
                 return Ok(current);
             }
@@ -249,9 +248,7 @@ fn relative_components(workspace: &Path, normalized: &Path) -> Result<Vec<OsStri
             .zip(&workspace)
             .any(|(candidate, root)| candidate.key != root.key)
     {
-        return Err(ResolveError::Rejected(
-            "path escapes the workspace".into(),
-        ));
+        return Err(ResolveError::Rejected("path escapes the workspace".into()));
     }
     Ok(normalized[workspace.len()..]
         .iter()
@@ -270,10 +267,7 @@ pub(crate) fn strip_verbatim(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-pub(crate) fn map_resolve(
-    tool: &str,
-    error: ResolveError,
-) -> crate::ToolDispatchError {
+pub(crate) fn map_resolve(tool: &str, error: ResolveError) -> crate::ToolDispatchError {
     match error {
         ResolveError::Workspace(message) => crate::outcome::execution(tool, message),
         ResolveError::Rejected(message) => crate::outcome::invalid(tool, message),
@@ -330,7 +324,10 @@ mod tests {
 
     #[test]
     fn prefix_match_does_not_treat_sibling_as_inside() {
-        assert!(!is_inside(&workspace(), Path::new(r"C:\workspace-evil\notes.txt")));
+        assert!(!is_inside(
+            &workspace(),
+            Path::new(r"C:\workspace-evil\notes.txt")
+        ));
         assert!(is_inside(&workspace(), Path::new(r"C:\workspace")));
         assert!(is_inside(&workspace(), Path::new(r"C:\workspace\a")));
     }

@@ -28,7 +28,8 @@ pub(crate) fn success(
         metadata.truncated = true;
         metadata.original_chars = Some(original_chars);
     }
-    ToolResult::success(call_id, content, metadata).map_err(|error| execution(tool, error.to_string()))
+    ToolResult::success(call_id, content, metadata)
+        .map_err(|error| execution(tool, error.to_string()))
 }
 
 pub(crate) fn failure(
@@ -40,8 +41,10 @@ pub(crate) fn failure(
     metadata: ResultMetadata,
 ) -> Result<ToolResult, ToolDispatchError> {
     let (message, _) = clamp_text(message.into(), MAX_TEXT_CHARS);
-    let error = ToolError::new(code, message, retryable).map_err(|error| execution(tool, error.to_string()))?;
-    ToolResult::failure(call_id, error, metadata).map_err(|error| execution(tool, error.to_string()))
+    let error = ToolError::new(code, message, retryable)
+        .map_err(|error| execution(tool, error.to_string()))?;
+    ToolResult::failure(call_id, error, metadata)
+        .map_err(|error| execution(tool, error.to_string()))
 }
 
 pub(crate) fn io_failure(
@@ -50,7 +53,14 @@ pub(crate) fn io_failure(
     code: &str,
     error: &std::io::Error,
 ) -> Result<ToolResult, ToolDispatchError> {
-    failure(tool, call_id, code, error.to_string(), false, ResultMetadata::default())
+    failure(
+        tool,
+        call_id,
+        code,
+        error.to_string(),
+        false,
+        ResultMetadata::default(),
+    )
 }
 
 fn clamp_message(message: String) -> String {

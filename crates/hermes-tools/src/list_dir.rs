@@ -32,7 +32,11 @@ impl Tool for ListDirTool {
         .expect("list_dir definition is valid")
     }
 
-    async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> Result<ToolResult, ToolDispatchError> {
+    async fn execute(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+    ) -> Result<ToolResult, ToolDispatchError> {
         let call_id = call.id.clone();
         let arguments = call.arguments.clone();
         let workspace = ctx.workspace.clone();
@@ -47,19 +51,43 @@ fn list_dir(
 ) -> Result<ToolResult, ToolDispatchError> {
     let args = Arguments::parse(TOOL, arguments)?;
     args.reject_unknown(TOOL, &["path"])?;
-    let requested = args.optional_str(TOOL, "path")?.unwrap_or_else(|| ".".to_string());
-    let resolved = jail::resolve(workspace, &requested).map_err(|error| jail::map_resolve(TOOL, error))?;
+    let requested = args
+        .optional_str(TOOL, "path")?
+        .unwrap_or_else(|| ".".to_string());
+    let resolved =
+        jail::resolve(workspace, &requested).map_err(|error| jail::map_resolve(TOOL, error))?;
     let started = Instant::now();
     let read = match std::fs::read_dir(&resolved.path) {
         Ok(read) => read,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return failure(TOOL, call_id, "not_found", format!("directory not found: {requested}"), false, ResultMetadata::default());
+            return failure(
+                TOOL,
+                call_id,
+                "not_found",
+                format!("directory not found: {requested}"),
+                false,
+                ResultMetadata::default(),
+            );
         }
         Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
-            return failure(TOOL, call_id, "not_a_directory", format!("path is not a directory: {requested}"), false, ResultMetadata::default());
+            return failure(
+                TOOL,
+                call_id,
+                "not_a_directory",
+                format!("path is not a directory: {requested}"),
+                false,
+                ResultMetadata::default(),
+            );
         }
         Err(error) => {
-            return failure(TOOL, call_id, "io_error", error.to_string(), false, ResultMetadata::default());
+            return failure(
+                TOOL,
+                call_id,
+                "io_error",
+                error.to_string(),
+                false,
+                ResultMetadata::default(),
+            );
         }
     };
 
@@ -88,7 +116,10 @@ fn list_dir(
     entries.sort_by(|left, right| {
         let left_name = left.split_once(' ').map(|(_, name)| name).unwrap_or(left);
         let right_name = right.split_once(' ').map(|(_, name)| name).unwrap_or(right);
-        left_name.to_lowercase().cmp(&right_name.to_lowercase()).then_with(|| left.cmp(right))
+        left_name
+            .to_lowercase()
+            .cmp(&right_name.to_lowercase())
+            .then_with(|| left.cmp(right))
     });
     if truncated {
         entries.push(format!("[truncated] showing {MAX_ENTRIES} entries"));
@@ -102,7 +133,11 @@ fn list_dir(
     };
     metadata.extensions.insert(
         "returned_entries".into(),
-        json!(if truncated { MAX_ENTRIES } else { entries.len() }),
+        json!(if truncated {
+            MAX_ENTRIES
+        } else {
+            entries.len()
+        }),
     );
     success(TOOL, call_id, content, metadata)
 }

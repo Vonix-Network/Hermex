@@ -202,7 +202,8 @@ fn open_process(pid: u32, access: u32) -> Option<ProcessHandle> {
 /// Resume a process created with `CREATE_SUSPENDED`.
 #[cfg(windows)]
 pub(crate) fn resume_process(pid: u32) -> Result<(), String> {
-    let Some(process) = open_process(pid, ffi::PROCESS_SUSPEND_RESUME | ffi::PROCESS_TERMINATE) else {
+    let Some(process) = open_process(pid, ffi::PROCESS_SUSPEND_RESUME | ffi::PROCESS_TERMINATE)
+    else {
         return Err(format!(
             "OpenProcess failed while resuming pid {pid} (os error {})",
             unsafe { ffi::GetLastError() }
@@ -210,7 +211,9 @@ pub(crate) fn resume_process(pid: u32) -> Result<(), String> {
     };
     let status = unsafe { ffi::NtResumeProcess(process.handle) };
     if status < 0 {
-        return Err(format!("NtResumeProcess failed for pid {pid} (status {status})"));
+        return Err(format!(
+            "NtResumeProcess failed for pid {pid} (status {status})"
+        ));
     }
     Ok(())
 }

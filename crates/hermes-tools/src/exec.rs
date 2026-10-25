@@ -57,7 +57,11 @@ impl Tool for ExecTool {
         .expect("exec definition is valid")
     }
 
-    async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> Result<ToolResult, ToolDispatchError> {
+    async fn execute(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+    ) -> Result<ToolResult, ToolDispatchError> {
         let call_id = call.id.clone();
         let arguments = call.arguments.clone();
         let workspace = ctx.workspace.clone();
@@ -65,7 +69,14 @@ impl Tool for ExecTool {
         let write_allowed = ctx.write_allowed;
         let shell = self.shell.clone();
         block_on(TOOL, move || {
-            exec_command(&shell, &call_id, &arguments, &workspace, timeout, write_allowed)
+            exec_command(
+                &shell,
+                &call_id,
+                &arguments,
+                &workspace,
+                timeout,
+                write_allowed,
+            )
         })
         .await
     }
@@ -96,10 +107,12 @@ fn exec_command(
         ));
     }
 
-    let resolved = jail::canonicalize_workspace(workspace).map_err(|error| jail::map_resolve(TOOL, error))?;
+    let resolved =
+        jail::canonicalize_workspace(workspace).map_err(|error| jail::map_resolve(TOOL, error))?;
     let cwd = jail::strip_verbatim(&resolved);
     let started = Instant::now();
-    let finished = run_command(shell, &command, &cwd, timeout).map_err(|message| outcome::execution(TOOL, message))?;
+    let finished = run_command(shell, &command, &cwd, timeout)
+        .map_err(|message| outcome::execution(TOOL, message))?;
     render_result(call_id, &finished, started.elapsed())
 }
 
@@ -116,7 +129,12 @@ struct Finished {
     stderr: Captured,
 }
 
-fn run_command(shell: &ExecShell, command: &str, cwd: &std::path::Path, timeout: Duration) -> Result<Finished, String> {
+fn run_command(
+    shell: &ExecShell,
+    command: &str,
+    cwd: &std::path::Path,
+    timeout: Duration,
+) -> Result<Finished, String> {
     if timeout.is_zero() {
         return Ok(Finished {
             timed_out: true,
@@ -136,7 +154,9 @@ fn run_command(shell: &ExecShell, command: &str, cwd: &std::path::Path, timeout:
     shell::configure_command(&mut process, shell.program(), cwd);
     prepare_process(&mut process);
 
-    let mut child = process.spawn().map_err(|error| format!("failed to spawn shell: {error}"))?;
+    let mut child = process
+        .spawn()
+        .map_err(|error| format!("failed to spawn shell: {error}"))?;
     let pid = child.id();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -168,7 +188,8 @@ fn run_command(shell: &ExecShell, command: &str, cwd: &std::path::Path, timeout:
         return Err(error);
     }
 
-    let status = wait_timeout(&mut child, timeout).map_err(|error| format!("failed while waiting for the command: {error}"))?;
+    let status = wait_timeout(&mut child, timeout)
+        .map_err(|error| format!("failed while waiting for the command: {error}"))?;
     let timed_out = status.is_none();
     if timed_out {
         kill_tree(pid, job_ref(&job), &mut child);
@@ -289,7 +310,11 @@ fn empty_capture() -> Captured {
     }
 }
 
-fn render_result(call_id: &str, finished: &Finished, elapsed: Duration) -> Result<ToolResult, ToolDispatchError> {
+fn render_result(
+    call_id: &str,
+    finished: &Finished,
+    elapsed: Duration,
+) -> Result<ToolResult, ToolDispatchError> {
     let stdout = String::from_utf8_lossy(&finished.stdout.bytes).into_owned();
     let stderr = String::from_utf8_lossy(&finished.stderr.bytes).into_owned();
     let truncated = finished.stdout.truncated || finished.stderr.truncated;
@@ -301,8 +326,12 @@ fn render_result(call_id: &str, finished: &Finished, elapsed: Duration) -> Resul
         exit_code: finished.exit_code,
         ..ResultMetadata::default()
     };
-    metadata.extensions.insert("stdout_truncated".into(), json!(finished.stdout.truncated));
-    metadata.extensions.insert("stderr_truncated".into(), json!(finished.stderr.truncated));
+    metadata
+        .extensions
+        .insert("stdout_truncated".into(), json!(finished.stdout.truncated));
+    metadata
+        .extensions
+        .insert("stderr_truncated".into(), json!(finished.stderr.truncated));
     let body = render_body(finished.exit_code, truncated, &stdout, &stderr);
     if finished.timed_out {
         metadata.extensions.insert("timed_out".into(), json!(true));

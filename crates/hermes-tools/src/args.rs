@@ -16,12 +16,17 @@ impl Arguments {
         }
     }
 
-    pub(crate) fn reject_unknown(&self, tool: &str, allowed: &[&str]) -> Result<(), ToolDispatchError> {
-        if let Some(unexpected) = self.values.keys().find(|key| !allowed.contains(&key.as_str())) {
-            return Err(invalid(
-                tool,
-                format!("unexpected argument '{unexpected}'"),
-            ));
+    pub(crate) fn reject_unknown(
+        &self,
+        tool: &str,
+        allowed: &[&str],
+    ) -> Result<(), ToolDispatchError> {
+        if let Some(unexpected) = self
+            .values
+            .keys()
+            .find(|key| !allowed.contains(&key.as_str()))
+        {
+            return Err(invalid(tool, format!("unexpected argument '{unexpected}'")));
         }
         Ok(())
     }
@@ -34,7 +39,11 @@ impl Arguments {
         }
     }
 
-    pub(crate) fn optional_str(&self, tool: &str, key: &str) -> Result<Option<String>, ToolDispatchError> {
+    pub(crate) fn optional_str(
+        &self,
+        tool: &str,
+        key: &str,
+    ) -> Result<Option<String>, ToolDispatchError> {
         match self.values.get(key) {
             None => Ok(None),
             Some(Value::String(value)) => Ok(Some(value.clone())),
@@ -42,7 +51,11 @@ impl Arguments {
         }
     }
 
-    pub(crate) fn optional_i64(&self, tool: &str, key: &str) -> Result<Option<i64>, ToolDispatchError> {
+    pub(crate) fn optional_i64(
+        &self,
+        tool: &str,
+        key: &str,
+    ) -> Result<Option<i64>, ToolDispatchError> {
         match self.values.get(key) {
             None => Ok(None),
             Some(Value::Number(number)) => number

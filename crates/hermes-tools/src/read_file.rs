@@ -4,7 +4,9 @@ use crate::outcome::{self, failure, invalid, success};
 use crate::ToolContext;
 use crate::{Tool, ToolDispatchError};
 use async_trait::async_trait;
-use hermes_core::tool_contract::{ResultMetadata, ToolCall, ToolDefinition, ToolResult, MAX_TEXT_CHARS};
+use hermes_core::tool_contract::{
+    ResultMetadata, ToolCall, ToolDefinition, ToolResult, MAX_TEXT_CHARS,
+};
 use serde_json::json;
 use std::io::{self, BufRead, BufReader};
 use std::time::Instant;
@@ -38,7 +40,11 @@ impl Tool for ReadFileTool {
         .expect("read_file definition is valid")
     }
 
-    async fn execute(&self, call: &ToolCall, ctx: &ToolContext) -> Result<ToolResult, ToolDispatchError> {
+    async fn execute(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+    ) -> Result<ToolResult, ToolDispatchError> {
         let call_id = call.id.clone();
         let arguments = call.arguments.clone();
         let workspace = ctx.workspace.clone();
@@ -65,24 +71,42 @@ fn read_file(
     let offset = u64::try_from(offset).unwrap_or(u64::MAX);
     let limit = usize::try_from(limit).unwrap_or(MAX_LIMIT).min(MAX_LIMIT);
 
-    let resolved = jail::resolve(workspace, &requested).map_err(|error| jail::map_resolve(TOOL, error))?;
+    let resolved =
+        jail::resolve(workspace, &requested).map_err(|error| jail::map_resolve(TOOL, error))?;
     let file = match std::fs::File::open(&resolved.path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return failure(TOOL, call_id, "not_found", format!("file not found: {requested}"), false, ResultMetadata::default());
+            return failure(
+                TOOL,
+                call_id,
+                "not_found",
+                format!("file not found: {requested}"),
+                false,
+                ResultMetadata::default(),
+            );
         }
         Err(error) => return outcome::io_failure(TOOL, call_id, "io_error", &error),
     };
-    let metadata = file.metadata().map_err(|error| map_io(error))?;
+    let metadata = file.metadata().map_err(map_io)?;
     if metadata.is_dir() {
-        return failure(TOOL, call_id, "not_a_file", format!("path is a directory: {requested}"), false, ResultMetadata::default());
+        return failure(
+            TOOL,
+            call_id,
+            "not_a_file",
+            format!("path is a directory: {requested}"),
+            false,
+            ResultMetadata::default(),
+        );
     }
     if metadata.len() > MAX_FILE_BYTES {
         return failure(
             TOOL,
             call_id,
             "file_too_large",
-            format!("file is {} bytes; the read limit is {MAX_FILE_BYTES}", metadata.len()),
+            format!(
+                "file is {} bytes; the read limit is {MAX_FILE_BYTES}",
+                metadata.len()
+            ),
             false,
             ResultMetadata {
                 bytes: Some(metadata.len()),
@@ -98,10 +122,9 @@ fn read_file(
     let mut rendered_chars = 0usize;
     let mut returned = 0usize;
     let mut truncated = false;
-    loop {
-        let Some((line, line_truncated)) = read_capped_line(&mut reader, MAX_LINE_BYTES).map_err(map_utf8)? else {
-            break;
-        };
+    while let Some((line, line_truncated)) =
+        read_capped_line(&mut reader, MAX_LINE_BYTES).map_err(map_utf8)?
+    {
         total_lines += 1;
         if line_truncated {
             truncated = true;
@@ -130,7 +153,9 @@ fn read_file(
         duration_ms: Some(duration_ms(started.elapsed())),
         ..ResultMetadata::default()
     };
-    metadata.extensions.insert("total_lines".into(), json!(total_lines));
+    metadata
+        .extensions
+        .insert("total_lines".into(), json!(total_lines));
     success(TOOL, call_id, rendered, metadata)
 }
 
@@ -187,7 +212,8 @@ fn read_capped_line<R: BufRead>(reader: &mut R, cap: usize) -> io::Result<Option
     if stored.last() == Some(&b'\r') {
         stored.pop();
     }
-    let text = String::from_utf8(stored).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let text = String::from_utf8(stored)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(Some((text, truncated)))
 }
 

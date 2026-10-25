@@ -14,22 +14,34 @@
 //! 2. [`Ledger`] — the budget identity that makes a recursion run auditable:
 //!    exactly `R = 4k` rollouts and `P = 3k` improvement sessions per task.
 //! 3. [`Recursion`] — the Propose–Probe–Compose loop in parallel and sequential
-//!    modes, plus the persistent improvement harness.
+//!    modes, plus the in-memory improvement harness.
+//! 4. [`Judge`] — scoring. A judge failure is a typed error, never a silent zero.
+//! 5. [`Library`] — durable, per-domain persistence for adopted harnesses.
+//! 6. [`RunReport`] — a run report that states the ledger identity outcome.
 //!
 //! The method is *contrastive*: it compares behavior across executions of the
 //! same task and needs no ground-truth feedback.
 
+mod atomic;
 pub mod component;
+pub mod judge;
 pub mod ledger;
+pub mod library;
 pub mod recursion;
+pub mod report;
+pub mod runmark;
 pub mod surface;
 
 pub use component::{Component, ComponentTree, TreeError};
+pub use judge::{CliJudge, DeterministicJudge, Judge, JudgeError, RubricJudge, Score};
 pub use ledger::{expected_rollouts, expected_sessions, BudgetError, Entry, Ledger};
+pub use library::{slug, Library, LibraryError};
 pub use recursion::{
     ImprovementHarness, Lesson, Mode, Proposal, ProposalOutcome, Recursion, RecursionError,
     RecursionResult, Stage,
 };
+pub use report::RunReport;
+pub use runmark::run_mark;
 pub use surface::{opencode_like, opencode_like_surface, SurfaceSpec};
 
 /// One harness component id. The eight components are fixed by the method.

@@ -11,6 +11,7 @@ members = [
   "crates/hermes-server",
   "crates/hermes-cli",
   "crates/hermes-discord",
+  "crates/hermes-bench",
 ]
 
 [workspace.package]

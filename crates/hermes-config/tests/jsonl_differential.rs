@@ -65,7 +65,8 @@ fn hand_rolled_codec_agrees_with_serde_json() {
 
     let read = store.read_report().expect("read report");
     assert_eq!(
-        read.malformed_records, 0,
+        read.malformed_records,
+        0,
         "the writer and reader must agree; {}/{} lines failed to parse",
         read.malformed_records,
         expected.len()
@@ -99,10 +100,13 @@ fn every_line_is_valid_json_per_serde() {
     // Each line must parse as a JSON object with exactly `id` and `payload`.
     let contents = std::fs::read_to_string(&path).expect("read file");
     for line in contents.lines().filter(|line| !line.trim().is_empty()) {
-        let value: serde_json::Value =
-            serde_json::from_str(line).unwrap_or_else(|error| panic!("invalid JSON {line:?}: {error}"));
+        let value: serde_json::Value = serde_json::from_str(line)
+            .unwrap_or_else(|error| panic!("invalid JSON {line:?}: {error}"));
         assert!(value.get("id").is_some(), "missing id in {line:?}");
-        assert!(value.get("payload").is_some(), "missing payload in {line:?}");
+        assert!(
+            value.get("payload").is_some(),
+            "missing payload in {line:?}"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -437,6 +437,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermes-bench"
+version = "0.1.0"
+dependencies = [
+ "hermes-harness",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "hermes-cli"
 version = "0.1.0"
 dependencies = [

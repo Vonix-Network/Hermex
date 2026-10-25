@@ -1,0 +1,24 @@
+[package]
+name = "hermes-discord"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Discord gateway bot that drives the Hermes turn loop."
+
+[dependencies]
+hermes-agent = { path = "../hermes-agent" }
+hermes-config = { path = "../hermes-config" }
+hermes-core = { path = "../hermes-core" }
+hermes-provider = { path = "../hermes-provider" }
+hermes-tools = { path = "../hermes-tools" }
+hermes-transport = { path = "../hermes-transport" }
+futures-util = "0.3"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync", "signal"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

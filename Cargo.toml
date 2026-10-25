@@ -10,6 +10,7 @@ members = [
   "crates/hermes-harness",
   "crates/hermes-server",
   "crates/hermes-cli",
+  "crates/hermes-discord",
 ]
 
 [workspace.package]
@@ -30,11 +31,14 @@ serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
 serde_yaml = "0.9"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
 hermes-agent = { path = "crates/hermes-agent" }
 hermes-config = { path = "crates/hermes-config" }
 hermes-core = { path = "crates/hermes-core" }
+hermes-harness = { path = "crates/hermes-harness" }
 hermes-provider = { path = "crates/hermes-provider" }
 hermes-server = { path = "crates/hermes-server" }
 hermes-tools = { path = "crates/hermes-tools" }

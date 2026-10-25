@@ -1,0 +1,67 @@
+[Unit]
+Description=Hermes Agent (Rust) — HTTP agent server
+Documentation=https://github.com/Vonix-Network/hermes-rust-port
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The binary is a single static-ish artifact; no interpreter, no venv.
+ExecStart=/opt/hermes-rs/bin/hermes serve
+WorkingDirectory=/opt/hermes-rs
+User=hermes
+Group=hermes
+
+# --- environment -------------------------------------------------------------
+# All secrets live here, mode 0600, owned by hermes:hermes.
+# This file holds the VALUE; the server only ever reads it by name.
+EnvironmentFile=/etc/hermes-rs/hermes.env
+Environment=RUST_LOG=info
+Environment=HERMES_LOG=info
+
+# --- hardening ---------------------------------------------------------------
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# The agent writes only inside its workspace.
+ReadWritePaths=/opt/hermes-rs/workspace
+
+# --- resource limits ---------------------------------------------------------
+LimitNOFILE=65536
+MemoryMax=2G
+TasksMax=512
+
+# --- restart policy ----------------------------------------------------------
+Restart=on-failure
+RestartSec=3
+# A clean SIGTERM is the graceful path; give it time to drain.
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+# --- logging -----------------------------------------------------------------
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hermes-rs
+
+[Install]
+WantedBy=multi-user.target

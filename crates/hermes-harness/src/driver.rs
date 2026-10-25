@@ -73,10 +73,22 @@ impl<'a> Driver<'a> {
         base: &ComponentTree,
         run_dir: &Path,
     ) -> Result<RecursionResult, DriverError> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| DriverError::Recursion(format!("build runtime: {err}")))?;
+        // Reuse an ambient runtime when the caller already has one (a CLI under
+        // `#[tokio::main]`, the server, a test). Building a second runtime and
+        // blocking on it from inside a running one panics, so this adapts rather
+        // than assuming it owns the thread. `_owned` keeps a self-built runtime
+        // alive for the duration of the call.
+        let _owned;
+        let handle = match tokio::runtime::Handle::try_current() {
+            Ok(handle) => handle,
+            Err(_) => {
+                _owned = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|err| DriverError::Recursion(format!("build runtime: {err}")))?;
+                _owned.handle().clone()
+            }
+        };
 
         std::fs::create_dir_all(run_dir).map_err(|err| DriverError::Materialise {
             path: run_dir.to_path_buf(),
@@ -92,9 +104,9 @@ impl<'a> Driver<'a> {
                     "Task `{task_id}`. Propose a {dimension} edit to the harness that would \
                      improve behavior on this task. Emit only the components you change."
                 ),
-                label: format!("{}-{index}", &dimension[..3].to_uppercase()),
+                label: format!("{}-{index}", dimension[..3].to_uppercase()),
             };
-            let reply = runtime
+            let reply = handle
                 .block_on(self.proposer.propose(&job))
                 .map_err(|err| DriverError::Proposer(err.to_string()))?;
 
@@ -114,7 +126,6 @@ impl<'a> Driver<'a> {
         // async judge on the runtime that already exists in this scope.
         let candidate_root = run_dir.join("candidates");
         let judge = self.judge;
-        let handle = runtime.handle().clone();
         let probe = move |tree: &ComponentTree| -> Result<(f64, String), String> {
             let surface = opencode_like();
             let dir = candidate_root.join("probe");

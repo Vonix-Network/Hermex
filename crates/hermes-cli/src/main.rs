@@ -1,7 +1,14 @@
 use clap::{Parser, Subcommand};
 use hermes_config::HermesConfig;
+use hermes_harness::driver::Driver;
+use hermes_harness::judge::{Judge, JudgeError, Score};
+use hermes_harness::proposer::{Proposer, ProposerError, Reply};
+use hermes_harness::surface::opencode_like;
+use hermes_harness::treeio::read_tree;
+use hermes_harness::{ComponentTree, Mode};
 use hermes_server::{doctor_report, run, run_chat, ServerRuntimeConfig};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -55,7 +62,30 @@ enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Harness² operations: inspect the surface, validate a tree, run a demo.
+    Harness {
+        #[command(subcommand)]
+        action: HarnessAction,
+    },
     Version,
+}
+
+#[derive(Debug, Subcommand)]
+enum HarnessAction {
+    /// Print the editable surface: always-on paths, cap, and directories.
+    Surface,
+    /// Read and validate a harness tree on disk. Non-zero exit on failure.
+    Validate {
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Run one task end to end with a mock proposer and a deterministic judge.
+    Demo {
+        #[arg(long, default_value = "demo-task")]
+        task: String,
+        #[arg(long, default_value_t = 1)]
+        k: usize,
+    },
 }
 
 #[tokio::main]
@@ -117,6 +147,24 @@ async fn main() {
                 1
             }
         },
+        // The harness commands are synchronous and `Driver::run` owns its own
+        // runtime. Running them on a blocking thread keeps them out of this
+        // async context, where blocking on a runtime would panic.
+        Command::Harness { action } => {
+            let joined = tokio::task::spawn_blocking(move || match action {
+                HarnessAction::Surface => harness_surface(),
+                HarnessAction::Validate { dir } => harness_validate(&dir),
+                HarnessAction::Demo { task, k } => harness_demo(&task, k),
+            })
+            .await;
+            match joined {
+                Ok(code) => code,
+                Err(error) => {
+                    eprintln!("fail: harness task panicked: {error}");
+                    1
+                }
+            }
+        }
         Command::Version => {
             println!("hermes {VERSION}");
             0
@@ -129,4 +177,138 @@ async fn main() {
 
 fn load_config(path: Option<PathBuf>) -> Result<HermesConfig, String> {
     HermesConfig::load(path.as_deref()).map_err(|error| error.to_string())
+}
+
+/// Print the editable surface a harness tree is validated against.
+fn harness_surface() -> i32 {
+    let surface = opencode_like();
+    println!("surface: {}", surface.name);
+    println!("always-on cap: {} chars", surface.always_on_max);
+    println!("always-on files:");
+    for path in surface.always_on {
+        println!("  {path}");
+    }
+    println!("skills:    {}/", surface.skill_dir);
+    println!("subagents: {}/", surface.subagent_dir);
+    println!("scripts:   {}/", surface.script_dir);
+    match surface.plugin_dir {
+        Some(dir) => println!("plugins:   {dir}/"),
+        None => println!("plugins:   (unsupported)"),
+    }
+    0
+}
+
+/// Read a harness tree off disk and validate it against the surface.
+fn harness_validate(dir: &Path) -> i32 {
+    let surface = opencode_like();
+    let mut rejected = Vec::new();
+    let tree = match read_tree(&surface, dir, &mut rejected) {
+        Ok(tree) => tree,
+        Err(error) => {
+            eprintln!("fail: read tree: {error}");
+            return 1;
+        }
+    };
+    for path in &rejected {
+        eprintln!("rejected (off-surface): {path}");
+    }
+    match tree.validate(&surface) {
+        Ok(()) => {
+            println!("ok: {} components", tree.len());
+            println!("always-on: {} chars", tree.always_on_len());
+            0
+        }
+        Err(error) => {
+            eprintln!("fail: invalid tree: {error}");
+            1
+        }
+    }
+}
+
+/// A proposer that makes a fixed, deterministic edit — no model, no network.
+struct DemoProposer;
+
+#[async_trait::async_trait]
+impl Proposer for DemoProposer {
+    async fn propose(
+        &self,
+        job: &hermes_harness::prompts::ProposeJob,
+    ) -> Result<Reply, ProposerError> {
+        let mut delta = ComponentTree::new();
+        delta.set_text(
+            hermes_harness::ComponentId::SystemPrompt,
+            "systemprompt.md",
+            format!(
+                "You are a careful coding agent ({}). Read the task, then write the smallest \
+                 change that satisfies it.",
+                job.label
+            ),
+        );
+        Ok(Reply {
+            delta,
+            notes: "demo edit".into(),
+            usd: 0.0,
+        })
+    }
+}
+
+/// Scores by how many bytes the candidate tree wrote — deterministic, offline.
+struct DemoJudge;
+
+#[async_trait::async_trait]
+impl Judge for DemoJudge {
+    async fn score(&self, run_dir: &Path, _task_id: &str) -> Result<Score, JudgeError> {
+        let mut total = 0.0;
+        let entries = std::fs::read_dir(run_dir).map_err(|err| JudgeError::Io(err.to_string()))?;
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    total += meta.len() as f64;
+                }
+            }
+        }
+        Ok(Score {
+            total,
+            components: BTreeMap::new(),
+            rationale: format!("bytes={total}"),
+        })
+    }
+}
+
+/// Run one task through the real driver and print the ledger.
+fn harness_demo(task: &str, k: usize) -> i32 {
+    let proposer = DemoProposer;
+    let judge = DemoJudge;
+    let driver = Driver::new(&proposer, &judge, Mode::Parallel, k);
+
+    let run_dir = std::env::temp_dir().join(format!("hermes-harness-demo-{task}"));
+    let base = Driver::base_tree();
+
+    let result = match driver.run(task, &base, &run_dir) {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("fail: {error}");
+            return 1;
+        }
+    };
+
+    let composed = result.composed.always_on_len();
+    println!("task:     {}", result.task_id);
+    println!("mode:     {}", result.mode.as_str());
+    println!("k:        {}", result.k);
+    println!("R:        {}", result.ledger.r());
+    println!("P:        {}", result.ledger.p());
+    println!("usd:      {:.6}", result.ledger.usd());
+    println!("composed: {composed} chars always-on");
+
+    match result.ledger.assert_identity() {
+        Ok(()) => {
+            println!("identity: PASS (R=4k, P=3k)");
+            0
+        }
+        Err(error) => {
+            eprintln!("identity: FAIL\n{error}");
+            1
+        }
+    }
 }

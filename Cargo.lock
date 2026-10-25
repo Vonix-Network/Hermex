@@ -450,8 +450,10 @@ dependencies = [
 name = "hermes-cli"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "clap",
  "hermes-config",
+ "hermes-harness",
  "hermes-server",
  "tokio",
  "tracing",

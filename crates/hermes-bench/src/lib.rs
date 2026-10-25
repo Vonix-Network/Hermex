@@ -7,7 +7,10 @@
 #![deny(clippy::unwrap_used)]
 
 pub mod adapter;
+pub mod codex;
+pub mod jobbench;
 pub mod opencode;
+pub mod report;
 pub mod substrate;
 pub mod tasks;
 
@@ -19,3 +22,7 @@ pub use opencode::{
 };
 pub use substrate::{LaunchOutcome, LaunchRequest, Substrate, SubstrateError};
 pub use tasks::{discover, select, DatasetRoots, TaskEntry, TasksAdapter, TasksSubstrate};
+
+pub use codex::{codex_argv, codex_bin, CodexLaunchOpts, CodexSubstrate, DEFAULT_TIMEOUT};
+pub use jobbench::{discover as discover_jobbench, JobBenchAdapter, JobBenchRoots};
+pub use report::{render_csv, render_summary, summarise, SweepRow, SweepSummary};

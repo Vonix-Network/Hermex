@@ -441,6 +441,7 @@ name = "hermes-bench"
 version = "0.1.0"
 dependencies = [
  "hermes-harness",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

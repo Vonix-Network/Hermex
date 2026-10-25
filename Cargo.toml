@@ -4,6 +4,8 @@ members = [
   "crates/hermes-transport",
   "crates/hermes-core",
   "crates/hermes-config",
+  "crates/hermes-provider",
+  "crates/hermes-tools",
   "crates/hermes-agent",
   "crates/hermes-server",
   "crates/hermes-cli",
@@ -32,5 +34,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 hermes-agent = { path = "crates/hermes-agent" }
 hermes-config = { path = "crates/hermes-config" }
 hermes-core = { path = "crates/hermes-core" }
+hermes-provider = { path = "crates/hermes-provider" }
 hermes-server = { path = "crates/hermes-server" }
+hermes-tools = { path = "crates/hermes-tools" }
 hermes-transport = { path = "crates/hermes-transport" }

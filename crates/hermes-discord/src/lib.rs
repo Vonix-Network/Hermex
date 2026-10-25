@@ -21,6 +21,18 @@
 //! impl ShutdownSignal { pub fn new() -> (Self, ShutdownTrigger); }
 //! ```
 
+mod bot;
+pub mod events;
+pub mod gateway;
+pub mod rest;
+mod token;
+
+#[cfg(test)]
+mod test_util;
+
+pub use bot::{Bot, ShutdownSignal, ShutdownTrigger};
+pub use events::{MessageAuthor, MessageCreate};
+
 /// How the bot is configured. The token is never stored — only the name of the
 /// environment variable that holds it, so a config dump cannot leak it.
 #[derive(Debug, Clone, PartialEq, Eq)]

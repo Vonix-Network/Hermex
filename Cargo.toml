@@ -37,7 +37,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
 hermes-agent = { path = "crates/hermes-agent" }
+hermes-bench = { path = "crates/hermes-bench" }
 hermes-config = { path = "crates/hermes-config" }
+hermes-discord = { path = "crates/hermes-discord" }
 hermes-core = { path = "crates/hermes-core" }
 hermes-harness = { path = "crates/hermes-harness" }
 hermes-provider = { path = "crates/hermes-provider" }

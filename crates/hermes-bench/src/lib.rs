@@ -12,6 +12,7 @@ pub mod jobbench;
 pub mod opencode;
 pub mod report;
 pub mod substrate;
+pub mod sweep;
 pub mod tasks;
 
 pub use adapter::{AdapterError, BenchmarkAdapter};
@@ -26,3 +27,5 @@ pub use tasks::{discover, select, DatasetRoots, TaskEntry, TasksAdapter, TasksSu
 pub use codex::{codex_argv, codex_bin, CodexLaunchOpts, CodexSubstrate, DEFAULT_TIMEOUT};
 pub use jobbench::{discover as discover_jobbench, JobBenchAdapter, JobBenchRoots};
 pub use report::{render_csv, render_summary, summarise, SweepRow, SweepSummary};
+
+pub use sweep::{judge_arc, sanitize, NullJudge, Sweep, SweepError, TaskRun};

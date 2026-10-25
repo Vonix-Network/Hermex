@@ -440,6 +440,7 @@ dependencies = [
 name = "hermes-bench"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hermes-harness",
  "serde",
  "serde_json",
@@ -453,7 +454,9 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "clap",
+ "hermes-bench",
  "hermes-config",
+ "hermes-discord",
  "hermes-harness",
  "hermes-server",
  "tokio",

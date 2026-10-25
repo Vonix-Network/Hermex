@@ -14,7 +14,10 @@ use std::fmt;
 
 pub use config::ServerRuntimeConfig;
 pub use guards::{AuthMode, CorsPolicy, GuardError, RateLimiter};
-pub use service::{doctor_report, health_response, run, run_chat, App, DoctorReport};
+pub use service::{
+    build_runner_from_env, doctor_report, health_response, run, run_chat, runtime_from_env, App,
+    DoctorReport,
+};
 
 use hermes_core::HermesError;
 use thiserror::Error;

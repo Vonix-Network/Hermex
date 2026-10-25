@@ -7,6 +7,7 @@ publish = false
 description = "Substrate launcher and task-list benchmark adapter for the Hermes harness."
 
 [dependencies]
+async-trait.workspace = true
 hermes-harness = { path = "../hermes-harness" }
 serde.workspace = true
 serde_json.workspace = true

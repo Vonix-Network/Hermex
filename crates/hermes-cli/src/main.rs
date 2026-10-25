@@ -6,7 +6,7 @@ use hermes_harness::proposer::{Proposer, ProposerError, Reply};
 use hermes_harness::surface::opencode_like;
 use hermes_harness::treeio::read_tree;
 use hermes_harness::{ComponentTree, Mode};
-use hermes_server::{doctor_report, run, run_chat, ServerRuntimeConfig};
+use hermes_server::{build_runner_from_env, doctor_report, run, run_chat, ServerRuntimeConfig};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -62,6 +62,22 @@ enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Run the Discord gateway bot: messages in allowed channels become agent turns.
+    Discord {
+        /// Environment variable holding the bot token. The token is never read
+        /// from a file or a flag, so it cannot leak through argv or a config dump.
+        #[arg(long, default_value = "DISCORD_BOT_TOKEN")]
+        token_env: String,
+        /// Restrict the bot to this guild.
+        #[arg(long)]
+        guild_id: Option<u64>,
+        /// Channel id to answer in. Repeatable. Empty means no channel is allowed.
+        #[arg(long = "channel")]
+        channels: Vec<u64>,
+        /// Maximum characters per Discord message before chunking.
+        #[arg(long, default_value_t = 1900)]
+        max_reply_chars: usize,
+    },
     /// Harness² operations: inspect the surface, validate a tree, run a demo.
     Harness {
         #[command(subcommand)]
@@ -85,6 +101,21 @@ enum HarnessAction {
         task: String,
         #[arg(long, default_value_t = 1)]
         k: usize,
+    },
+    /// Run a benchmark sweep: every task through a substrate, scored, summarised.
+    Sweep {
+        /// Dataset root containing `<profession>/task<N>/task_folder/`.
+        #[arg(long)]
+        dataset: PathBuf,
+        /// Split: `all` or a profession name.
+        #[arg(long, default_value = "all")]
+        split: String,
+        /// Where run artifacts are written.
+        #[arg(long, default_value = "harness-runs")]
+        run_root: PathBuf,
+        /// Model id passed to the substrate.
+        #[arg(long, default_value = "gpt-6.1-codex")]
+        model: String,
     },
 }
 
@@ -131,6 +162,18 @@ async fn main() {
                 1
             }
         },
+        Command::Discord {
+            token_env,
+            guild_id,
+            channels,
+            max_reply_chars,
+        } => match run_discord(token_env, guild_id, channels, max_reply_chars).await {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("error: {error}");
+                1
+            }
+        },
         Command::Doctor { config } => match load_config(config) {
             Ok(config) => {
                 let runtime = ServerRuntimeConfig::from_env();
@@ -155,6 +198,12 @@ async fn main() {
                 HarnessAction::Surface => harness_surface(),
                 HarnessAction::Validate { dir } => harness_validate(&dir),
                 HarnessAction::Demo { task, k } => harness_demo(&task, k),
+                HarnessAction::Sweep {
+                    dataset,
+                    split,
+                    run_root,
+                    model,
+                } => harness_sweep(&dataset, &split, &run_root, &model),
             })
             .await;
             match joined {
@@ -311,4 +360,103 @@ fn harness_demo(task: &str, k: usize) -> i32 {
             1
         }
     }
+}
+
+/// Run a real benchmark sweep and print the summary plus CSV rows.
+///
+/// This is the synergy path: the JobBench adapter supplies tasks, the Codex
+/// substrate launches them, the judge scores each run, and the report states the
+/// failure count honestly.
+fn harness_sweep(dataset: &Path, split: &str, run_root: &Path, model: &str) -> i32 {
+    use hermes_bench::codex::CodexSubstrate;
+    use hermes_bench::jobbench::{JobBenchAdapter, JobBenchRoots};
+    use hermes_bench::report::{render_csv, render_summary};
+    use hermes_bench::sweep::Sweep;
+
+    let adapter = JobBenchAdapter::new(JobBenchRoots::new(dataset));
+    let substrate = CodexSubstrate::from_env();
+    let judge = DemoJudge;
+
+    let sweep = Sweep {
+        benchmark: "jb".to_string(),
+        adapter: &adapter,
+        substrate: &substrate,
+        judge: &judge,
+        run_root: run_root.to_path_buf(),
+        mode: Mode::Parallel,
+        k: 1,
+        model: model.to_string(),
+        timeout: std::time::Duration::from_secs(1800),
+    };
+
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("fail: build runtime: {error}");
+            return 1;
+        }
+    };
+
+    match runtime.block_on(sweep.run(split)) {
+        Ok((rows, summary)) => {
+            print!("{}", render_summary(&summary));
+            println!();
+            print!("{}", render_csv(&rows));
+            if summary.tasks == 0 {
+                1
+            } else {
+                0
+            }
+        }
+        Err(error) => {
+            eprintln!("fail: {error}");
+            1
+        }
+    }
+}
+
+/// Run the Discord gateway until Ctrl-C.
+///
+/// Refuses to start when no channel is allowed: a bot with an empty allowlist
+/// would connect, receive every message in the guild, and answer none of them —
+/// which looks like a bug rather than a policy.
+async fn run_discord(
+    token_env: String,
+    guild_id: Option<u64>,
+    channels: Vec<u64>,
+    max_reply_chars: usize,
+) -> Result<(), String> {
+    use hermes_discord::{Bot, DiscordConfig, ShutdownSignal};
+
+    if channels.is_empty() {
+        return Err(
+            "no --channel given: refusing to start a bot that would ignore every message. \
+             Pass at least one --channel <id>."
+                .to_string(),
+        );
+    }
+
+    let config = DiscordConfig {
+        token_env,
+        guild_id,
+        allowed_channel_ids: channels,
+        max_reply_chars,
+    };
+    DiscordConfig::from_env().map_err(|error| error.to_string())?;
+
+    let runner = build_runner_from_env().map_err(|error| error.to_string())?;
+    let bot = Bot::new(config, std::sync::Arc::new(runner)).map_err(|error| error.to_string())?;
+
+    let (shutdown, trigger) = ShutdownSignal::new();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            eprintln!("shutting down discord bot");
+            trigger.trigger();
+        }
+    });
+
+    bot.run(shutdown).await.map_err(|error| error.to_string())
 }

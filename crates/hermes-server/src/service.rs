@@ -557,6 +557,26 @@ async fn shutdown_signal() {
     }
 }
 
+/// Build a `TurnRunner` from the environment, for a front end other than HTTP
+/// (the Discord gateway, a CLI, a test).
+///
+/// This is deliberately the SAME construction `run_chat` and the HTTP service use:
+/// one provider, one tool registry, one agent config. A second wiring path would
+/// drift, and a front end that behaves differently from the server is a bug.
+pub fn build_runner_from_env() -> Result<hermes_agent::TurnRunner, ChatFailure> {
+    let runtime = ServerRuntimeConfig::from_env();
+    let provider =
+        build_provider(&runtime).map_err(|error| ChatFailure::new(&runtime.api_key_env, error))?;
+    let app = App::new(HermesConfig::default(), runtime.clone(), provider)
+        .map_err(|error| ChatFailure::new(&runtime.api_key_env, error))?;
+    Ok(app.runner())
+}
+
+/// The runtime config a front end should report against.
+pub fn runtime_from_env() -> ServerRuntimeConfig {
+    ServerRuntimeConfig::from_env()
+}
+
 pub async fn run_chat(query: &str) -> Result<crate::ChatRun, ChatFailure> {
     let runtime = ServerRuntimeConfig::from_env();
     let provider = match build_provider(&runtime) {

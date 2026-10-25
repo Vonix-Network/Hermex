@@ -16,7 +16,33 @@ The public Lumio Rust repository is a reference only, never authority.
 ## Honest status
 
 This is **not** a 1:1 parity claim, and the gap is large. What exists today is a
-working agent core plus a working harnessing layer.
+working agent core plus a **partial** harnessing layer.
+
+### Harness² coverage — measured, not claimed
+
+The reference is 12,747 lines across 38 modules. The port covers **3 modules
+(~9% by line count)**. This is a foundation, not a port.
+
+| Harness² module | Ref lines | Port state |
+|---|---|---|
+| `core/ledger.py` | 132 | **faithful** — budget identity, duplicate-before-counts, USD aggregation |
+| `core/tree.py` | 427 | **partial** — `SurfaceSpec`, path validation, always-on cap, skill frontmatter. Missing `read_tree`/`write_tree`, `autotrigger`, `check_hooks`, `diversity`, `diff_summary` |
+| `core/recursion.py` | 578 | **simplified** — sequential loop with a caller-supplied probe closure. Theirs builds `2k` (INV, DOM) specs and `k` independent AGG compositions through a thread pool |
+| `core/prompts.py` | 1,163 | **not ported** — the proposal prompts |
+| `core/proposer.py` | 534 | **not ported** — the model-backed editor |
+| `core/schedule.py` | 850 | **not ported** — run_task/run_domain/run_sweep/resume |
+| `core/selection.py` | 505 | **not ported** — candidate ranking, adoption reflection |
+| `core/context.py` | 546 | **not ported** — improver context assembly |
+| `core/library.py` | 222 | **not ported** — the real per-domain improvement harness |
+| `benchmarks/*` | 4,155 | **not ported** — JobBench, LAB, WorkBuddy |
+| `substrate/*` | 992 | **not ported** — OpenCode + Codex executors |
+| `judge.py` / `report.py` / `runmark.py` | 435 | **not ported** |
+| `cli/*` | 1,037 | **not ported** |
+
+**The decisive gap:** `Recursion::run` takes a `probe` closure that the caller
+supplies. There is no proposer, no judge, no benchmark, no substrate, no CLI — so
+the harness layer **cannot be run against anything**. It is a tested data model,
+a budget ledger, and a recursion skeleton.
 
 | Layer | State |
 |---|---|
@@ -24,14 +50,17 @@ working agent core plus a working harnessing layer.
 | Tools (`read_file`, `write_file`, `list_dir`, `exec`) + workspace jail | **implemented, tested** |
 | Agent turn loop (multi-iteration, tool dispatch, budgets) | **implemented, tested** |
 | Server (`/health`, `/status`, `/v1/chat`) + CLI | **implemented, tested** |
-| Harness² 8-component tree + validation | **implemented, tested** |
-| Harness² budget ledger (`R=4k`, `P=3k`) | **implemented, tested** |
-| Harness² Propose–Probe–Compose recursion + improvement harness | **implemented, tested** |
+| Harness² 8-component tree + validation | **partial** (see table above) |
+| Harness² budget ledger (`R=4k`, `P=3k`) | **faithful** |
+| Harness² recursion engine | **skeleton** — no proposer, judge, or benchmark |
 | Harness² benchmark adapters (JobBench/LAB/WorkBuddy) | not implemented |
 | Streaming (SSE) | not implemented |
 | Gateway, cron, credential store | not implemented |
-| Multi-platform adapters (Discord/Telegram/…) | not implemented |
+| Multi-platform adapters (Discord/Telegram/…) | Discord transport in progress |
 | Persistent session store | not implemented (server holds sessions in memory) |
+
+**Minimum path to a runnable harness:** `prompts.py` → `proposer.py` →
+`substrate/opencode.py` → one benchmark adapter → `judge.py` (~3,500 lines).
 
 ## Crates
 
@@ -49,7 +78,9 @@ working agent core plus a working harnessing layer.
 
 ## The Harness² layer
 
-`hermes-harness` ports the method's three load-bearing pieces:
+`hermes-harness` implements **part** of the method — the three pieces below are
+real and tested, but see the coverage table above before believing the layer is
+complete. There is no proposer, judge, or benchmark, so it cannot yet be run.
 
 **The eight components** (`c1..c8`) — system prompt, guardrails, memory, tool
 guidance, subagents, skills, scripts, plugins — as a validated, diffable map.

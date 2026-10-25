@@ -127,14 +127,100 @@ curl -fsS http://127.0.0.1:8080/health
 Roll back by re-installing the previous binary; the workspace and config are
 untouched by an upgrade.
 
-## 8. What is NOT covered yet
+## 8. Discord bot
+
+The bot is a second unit beside the HTTP server. It needs its own env file so a
+token rotation never touches provider credentials.
+
+```bash
+sudo install -d -o hermes -g hermes -m 0750 /etc/hermes-rs
+sudo install -d -o hermes -g hermes -m 0750 /var/lib/hermes-rs
+sudo install -o hermes -g hermes -m 0600 \
+  deploy/discord.env.example /etc/hermes-rs/discord.env
+sudo install -o root -g root -m 0644 \
+  deploy/hermes-discord.service /etc/systemd/system/hermes-discord.service
+```
+
+Fill `DISCORD_BOT_TOKEN=` in `/etc/hermes-rs/discord.env` on the host. Never paste
+it into chat or a shell history file.
+
+**Set the channel allowlist in the unit.** The bot refuses to start with an empty
+list, so edit `ExecStart` and add one `--channel <id>` per channel before enabling.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now hermes-discord
+systemctl is-active hermes-discord       # expect: active
+```
+
+Read back that it actually reached Discord — a bot that starts but never
+identifies is the common failure:
+
+```bash
+journalctl -u hermes-discord -n 30 --no-pager | grep -iE 'ready|identified|error'
+```
+
+### Refusal checks (run these before trusting the unit)
+
+```bash
+# 1. No allowlist: must exit 1, must not connect.
+sudo -u hermes /opt/hermes-rs/bin/hermes discord --token-env DISCORD_BOT_TOKEN
+# stderr: no --channel given: refusing to start...
+echo $?    # 1
+
+# 2. Token unset: must exit 1 and must NOT echo the token or its value.
+sudo -u hermes env -u DISCORD_BOT_TOKEN /opt/hermes-rs/bin/hermes discord --channel 1
+# stderr: environment variable DISCORD_BOT_TOKEN is unset
+echo $?    # 1
+```
+
+### Answering behaviour
+
+- Only channels in the allowlist are answered. Everything else is ignored.
+- Messages from bots (including the bot itself) are ignored via `author.bot`.
+- A leading `<@bot_id>` mention is stripped before the text reaches the agent.
+- Replies over `--max-reply-chars` (default 1900) are chunked.
+- The token is read from the env var **named** by `--token-env`. It is never a
+  struct field, never in `Debug`, never in an error message, never logged.
+
+## 9. Benchmark sweeps (Harness²)
+
+```bash
+# The surface a harness tree is validated against
+/opt/hermes-rs/bin/hermes harness surface
+
+# Read a real tree off disk and validate it
+/opt/hermes-rs/bin/hermes harness validate --dir /path/to/harness
+
+# A real end-to-end run: proposer -> candidates -> judge -> composed harness
+/opt/hermes-rs/bin/hermes harness demo --task smoke --k 1
+# task: smoke / R: 4 / P: 3 / identity: PASS (R=4k, P=3k)
+
+# A benchmark sweep. Needs a JobBench checkout (dataset is NOT vendored).
+/opt/hermes-rs/bin/hermes harness sweep \
+  --dataset /var/lib/hermes-rs/job-bench/dataset/main \
+  --split all \
+  --run-root /var/lib/hermes-rs/sweeps
+```
+
+The sweep prints a summary and CSV rows. **Read the `failed` count, not just
+`merged`** — a sweep that looks clean because tasks were dropped is the failure
+mode the report exists to prevent.
+
+JobBench is public on Hugging Face (`JobBench/job-bench`, `dataset/**`). It is not
+vendored into this repo; materialise it before running a sweep.
+
+## 10. What is NOT covered yet
 
 State these plainly when reporting status:
 
 - **No streaming (SSE).** One JSON document per request.
-- **No gateway/cron/credential store.** `config.yaml` carries the flags; the
+- **No cron or credential store.** `config.yaml` carries the flags; the
   subsystems are not implemented.
-- **No multi-platform adapters** beyond the Discord bot crate.
 - **Sessions are in memory.** A restart drops them.
-- **The Harness² layer is a foundation**, not a runnable benchmarking system —
-  see the port README for the exact gap list.
+- **The benchmark datasets are not vendored.** JobBench/LAB/WorkBuddy must be
+  materialised separately; the Codex substrate is implemented but no live model
+  sweep has been run against a real dataset.
+- **The demo proposer and judge are deterministic stubs.** `CliProposer` and
+  `CliJudge` exist and shell out to a coding CLI, but the end-to-end proof above
+  uses stubs — it proves the wiring and the budget identity, not model quality.

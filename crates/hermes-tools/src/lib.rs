@@ -4,11 +4,28 @@
 //! registry is the single effect boundary: nothing reaches the filesystem or a
 //! subprocess without passing an approved [`ToolContext`].
 
+mod args;
+mod exec;
+mod jail;
+mod list_dir;
+mod outcome;
+mod read_file;
+mod runtime;
+mod shell;
+mod winutil;
+mod write_file;
+
 use async_trait::async_trait;
 use hermes_core::tool_contract::{ToolCall, ToolDefinition, ToolResult};
 use std::path::PathBuf;
 use std::time::Duration;
 use thiserror::Error;
+
+pub use exec::ExecTool;
+pub use list_dir::ListDirTool;
+pub use read_file::ReadFileTool;
+pub use shell::ExecShell;
+pub use write_file::WriteFileTool;
 
 #[derive(Debug, Error)]
 pub enum ToolDispatchError {
@@ -75,4 +92,50 @@ impl ToolRegistry {
     pub fn is_empty(&self) -> bool {
         self.tools.is_empty()
     }
+
+    /// Register `tool`. A later registration with the same name replaces the earlier one.
+    pub fn register(&mut self, tool: Box<dyn Tool>) {
+        let name = tool.definition().name;
+        if let Some(existing) = self.tools.iter_mut().find(|candidate| candidate.definition().name == name) {
+            *existing = tool;
+            return;
+        }
+        self.tools.push(tool);
+    }
+
+    /// Provider-facing definitions in registration order.
+    pub fn definitions(&self) -> Vec<ToolDefinition> {
+        self.tools.iter().map(|tool| tool.definition()).collect()
+    }
+
+    /// Dispatch `call` by tool name. An unknown name is [`ToolDispatchError::UnknownTool`].
+    pub async fn execute(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+    ) -> Result<ToolResult, ToolDispatchError> {
+        let tool = self
+            .tools
+            .iter()
+            .find(|candidate| candidate.definition().name == call.name);
+        match tool {
+            Some(tool) => tool.execute(call, ctx).await,
+            None => Err(ToolDispatchError::UnknownTool(call.name.clone())),
+        }
+    }
 }
+
+/// The four built-in tools: `read_file`, `write_file`, `list_dir`, and `exec`.
+///
+/// `shell` is stored on the exec tool. `execute` does not choose a shell itself.
+pub fn standard_registry(shell: ExecShell) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(ReadFileTool));
+    registry.register(Box::new(WriteFileTool));
+    registry.register(Box::new(ListDirTool));
+    registry.register(Box::new(ExecTool::new(shell)));
+    registry
+}
+
+#[cfg(test)]
+mod tests;

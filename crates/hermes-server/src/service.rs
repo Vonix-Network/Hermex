@@ -14,7 +14,7 @@ use hermes_config::HermesConfig;
 use hermes_provider::{ChatProvider, OpenAiCompatProvider, ProviderConfig};
 use hermes_tools::{standard_registry, ExecShell, ToolContext, ToolRegistry};
 use hermes_transport::{HealthResponse, StatusResponse};
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -24,6 +24,7 @@ use serde::Serialize;
 use tokio::net::TcpListener;
 
 use crate::config::ServerRuntimeConfig;
+use crate::guards::{AuthMode, CorsPolicy, GuardError, RateLimiter};
 use crate::sessions::{bound_transcript, SessionSlot, Sessions};
 use crate::ChatFailure;
 
@@ -65,6 +66,9 @@ struct AppInner {
     provider: Arc<dyn ChatProvider>,
     tools: Arc<ToolRegistry>,
     sessions: Mutex<Sessions>,
+    auth: AuthMode,
+    limiter: RateLimiter,
+    cors: CorsPolicy,
 }
 
 impl App {
@@ -72,6 +76,28 @@ impl App {
         config: HermesConfig,
         runtime: ServerRuntimeConfig,
         provider: Arc<dyn ChatProvider>,
+    ) -> Result<Self, crate::ServerError> {
+        Self::with_guards(
+            config,
+            runtime,
+            provider,
+            AuthMode::Loopback,
+            RateLimiter::default_limits(),
+            CorsPolicy::default(),
+        )
+    }
+
+    /// Build an app with explicit production guards.
+    ///
+    /// [`Self::new`] uses the loopback-only default; a deployment reachable from
+    /// another host must call this with [`AuthMode::Required`].
+    pub fn with_guards(
+        config: HermesConfig,
+        runtime: ServerRuntimeConfig,
+        provider: Arc<dyn ChatProvider>,
+        auth: AuthMode,
+        limiter: RateLimiter,
+        cors: CorsPolicy,
     ) -> Result<Self, crate::ServerError> {
         if runtime.model.trim().is_empty() {
             return Err(crate::ServerError::Startup(
@@ -83,6 +109,13 @@ impl App {
                 "api_key_env must not be empty".into(),
             ));
         }
+        if let AuthMode::Required { ref token_env } = auth {
+            if token_env.trim().is_empty() {
+                return Err(crate::ServerError::Startup(
+                    "auth token env var must not be empty".into(),
+                ));
+            }
+        }
         Ok(Self {
             inner: Arc::new(AppInner {
                 config,
@@ -90,19 +123,65 @@ impl App {
                 provider,
                 tools: Arc::new(tool_registry()),
                 sessions: Mutex::new(Sessions::production()),
+                auth,
+                limiter,
+                cors,
             }),
         })
     }
 
+    /// Serve until `shutdown` resolves.
+    ///
+    /// In-flight connections are allowed to finish; the listener stops accepting
+    /// immediately. Without this a deploy leaves sockets half-open and the process
+    /// cannot be stopped cleanly.
+    pub async fn serve_until(
+        self,
+        listener: TcpListener,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), crate::ServerError> {
+        loop {
+            tokio::select! {
+                changed = shutdown.changed() => {
+                    // A closed sender means the supervisor is gone; stop.
+                    let _ = changed;
+                    if *shutdown.borrow() {
+                        tracing::info!("shutdown signal received; draining");
+                        return Ok(());
+                    }
+                }
+                accepted = listener.accept() => {
+                    let (stream, peer) = accepted?;
+                    let io = TokioIo::new(stream);
+                    let app = self.clone();
+                    let peer_is_loopback = peer.ip().is_loopback();
+                    tokio::spawn(async move {
+                        let service = service_fn(move |request| {
+                            handle(request, app.clone(), peer_is_loopback)
+                        });
+                        if let Err(error) = http1::Builder::new()
+                            .serve_connection(io, service)
+                            .await
+                        {
+                            tracing::warn!(%error, "connection error");
+                        }
+                    });
+                }
+            }
+        }
+    }
+
     pub async fn serve(self, listener: TcpListener) -> Result<(), crate::ServerError> {
         loop {
-            let (stream, _) = listener.accept().await?;
+            let (stream, peer) = listener.accept().await?;
             let io = TokioIo::new(stream);
             let app = self.clone();
+            let peer_is_loopback = peer.ip().is_loopback();
             tokio::spawn(async move {
-                let service = service_fn(move |request| handle(request, app.clone()));
+                let service =
+                    service_fn(move |request| handle(request, app.clone(), peer_is_loopback));
                 if let Err(error) = http1::Builder::new().serve_connection(io, service).await {
-                    eprintln!("connection error: {error}");
+                    tracing::warn!(%error, "connection error");
                 }
             });
         }
@@ -122,28 +201,128 @@ impl App {
         }
     }
 
-    async fn respond(&self, request: Request<Incoming>) -> Response<HttpBody> {
+    async fn respond(
+        &self,
+        request: Request<Incoming>,
+        peer_is_loopback: bool,
+    ) -> Response<HttpBody> {
         let method = request.method().clone();
         let path = request.uri().path().to_string();
-        match (method, path.as_str()) {
-            (Method::GET, "/health") => encode(StatusCode::OK, &health_response()),
+
+        // CORS preflight is answered before auth: a browser cannot send
+        // Authorization on a preflight, so requiring auth there breaks every
+        // legitimate cross-origin client.
+        if method == Method::OPTIONS {
+            return self.preflight(
+                request
+                    .headers()
+                    .get("origin")
+                    .and_then(|v| v.to_str().ok()),
+            );
+        }
+
+        // Health is unauthenticated by design: a supervisor must be able to probe
+        // liveness without holding the API token. It exposes no configuration.
+        if matches!((&method, path.as_str()), (&Method::GET, "/health")) {
+            return self.with_cors(
+                encode(StatusCode::OK, &health_response()),
+                request
+                    .headers()
+                    .get("origin")
+                    .and_then(|v| v.to_str().ok()),
+            );
+        }
+
+        let origin = request
+            .headers()
+            .get("origin")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+
+        let presented = request
+            .headers()
+            .get(hyper::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        if let Err(error) = self
+            .inner
+            .auth
+            .authorize(presented.as_deref(), peer_is_loopback)
+        {
+            tracing::warn!(mode = self.inner.auth.name(), "request refused by auth");
+            return self.with_cors(auth_failure(&error), origin.as_deref());
+        }
+
+        let client_key = origin.clone().unwrap_or_else(|| {
+            if peer_is_loopback {
+                "loopback".to_string()
+            } else {
+                "unknown".to_string()
+            }
+        });
+        if let Err(error) = self.inner.limiter.check(&client_key) {
+            tracing::warn!(%client_key, "request refused by rate limit");
+            return self.with_cors(rate_limited(&error), origin.as_deref());
+        }
+
+        let response = match (method, path.as_str()) {
             (Method::GET, "/status") => encode(StatusCode::OK, &self.status_body()),
             (Method::POST, "/v1/chat") => self.chat_http(request).await,
             _ => error_response(StatusCode::NOT_FOUND, "not found"),
+        };
+        self.with_cors(response, origin.as_deref())
+    }
+
+    fn preflight(&self, origin: Option<&str>) -> Response<HttpBody> {
+        let mut response = Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(
+                hyper::header::ACCESS_CONTROL_ALLOW_METHODS,
+                "GET, POST, OPTIONS",
+            )
+            .header(
+                hyper::header::ACCESS_CONTROL_ALLOW_HEADERS,
+                "authorization, content-type",
+            )
+            .header(hyper::header::ACCESS_CONTROL_MAX_AGE, "600");
+        if let Some(allowed) = self.inner.cors.allow_origin(origin) {
+            response = response.header(hyper::header::ACCESS_CONTROL_ALLOW_ORIGIN, allowed);
         }
+        response
+            .body(Full::new(Bytes::new()))
+            .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "cors"))
+    }
+
+    fn with_cors(
+        &self,
+        mut response: Response<HttpBody>,
+        origin: Option<&str>,
+    ) -> Response<HttpBody> {
+        if let Some(allowed) = self.inner.cors.allow_origin(origin) {
+            if let Ok(value) = hyper::header::HeaderValue::from_str(&allowed) {
+                response
+                    .headers_mut()
+                    .insert(hyper::header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+            }
+        }
+        response
     }
 
     async fn chat_http(&self, request: Request<Incoming>) -> Response<HttpBody> {
         if content_length_exceeds(&request, MAX_BODY_BYTES) {
             return error_response(StatusCode::BAD_REQUEST, "request body is too large");
         }
-        let bytes = match request.into_body().collect().await {
-            Ok(collected) => collected.to_bytes(),
-            Err(_) => return error_response(StatusCode::BAD_REQUEST, "malformed body"),
+        // `Content-Length` is a claim. Read with a hard cap so a chunked or lying
+        // client cannot stream unbounded bytes into memory.
+        let bytes = match read_capped_body(request.into_body(), MAX_BODY_BYTES).await {
+            Ok(bytes) => bytes,
+            Err(BodyError::TooLarge) => {
+                return error_response(StatusCode::BAD_REQUEST, "request body is too large")
+            }
+            Err(BodyError::Malformed) => {
+                return error_response(StatusCode::BAD_REQUEST, "malformed body")
+            }
         };
-        if bytes.len() > MAX_BODY_BYTES {
-            return error_response(StatusCode::BAD_REQUEST, "request body is too large");
-        }
         let parsed: ChatRequestBody = match serde_json::from_slice(&bytes) {
             Ok(value) => value,
             Err(_) => return error_response(StatusCode::BAD_REQUEST, "malformed chat request"),
@@ -218,8 +397,62 @@ async fn run_on_slot(
     outcome
 }
 
-async fn handle(request: Request<Incoming>, app: App) -> Result<Response<HttpBody>, Infallible> {
-    Ok(app.respond(request).await)
+async fn handle(
+    request: Request<Incoming>,
+    app: App,
+    peer_is_loopback: bool,
+) -> Result<Response<HttpBody>, Infallible> {
+    Ok(app.respond(request, peer_is_loopback).await)
+}
+
+/// Why reading a body failed.
+#[derive(Debug, PartialEq, Eq)]
+enum BodyError {
+    TooLarge,
+    Malformed,
+}
+
+/// Read a body with a hard byte cap, independent of `Content-Length`.
+async fn read_capped_body(body: Incoming, max_bytes: usize) -> Result<Bytes, BodyError> {
+    use http_body_util::BodyExt;
+    let mut body = body;
+    let mut collected = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|_| BodyError::Malformed)?;
+        if let Some(data) = frame.data_ref() {
+            if collected.len() + data.len() > max_bytes {
+                return Err(BodyError::TooLarge);
+            }
+            collected.extend_from_slice(data);
+        }
+    }
+    Ok(Bytes::from(collected))
+}
+
+fn auth_failure(error: &GuardError) -> Response<HttpBody> {
+    match error {
+        GuardError::MissingToken { .. } => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "authentication is required but no server token is configured",
+        ),
+        _ => error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
+    }
+}
+
+fn rate_limited(error: &GuardError) -> Response<HttpBody> {
+    let retry_after = match error {
+        GuardError::RateLimited { retry_after_ms } => *retry_after_ms,
+        _ => 1000,
+    };
+    let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "rate limited");
+    if let Ok(value) =
+        hyper::header::HeaderValue::from_str(&(retry_after / 1000).max(1).to_string())
+    {
+        response
+            .headers_mut()
+            .insert(hyper::header::RETRY_AFTER, value);
+    }
+    response
 }
 
 pub fn health_response() -> HealthResponse {
@@ -251,11 +484,77 @@ pub async fn run(config: HermesConfig) -> Result<(), crate::ServerError> {
     config.validate()?;
     let runtime = ServerRuntimeConfig::from_env();
     let provider = build_provider(&runtime)?;
-    let app = App::new(config, runtime, provider)?;
+    let auth =
+        AuthMode::from_env().map_err(|error| crate::ServerError::Startup(error.to_string()))?;
+    let cors = CorsPolicy::from_env();
+    let limiter = rate_limiter_from_env()?;
+    let app = App::with_guards(config, runtime, provider, auth.clone(), limiter, cors)?;
     let listener = TcpListener::bind(app.inner.config.bind_addr()?).await?;
     let address = listener.local_addr()?;
-    eprintln!("hermes server listening on {address}");
-    app.serve(listener).await
+
+    // A deployment that is not loopback-only must not run unauthenticated.
+    if !matches!(auth, AuthMode::Required { .. }) && !address.ip().is_loopback() {
+        return Err(crate::ServerError::Startup(format!(
+            "refusing to bind {address} without authentication; set HERMES_AUTH_MODE=required \
+             and HERMES_AUTH_TOKEN_ENV to the variable holding the token"
+        )));
+    }
+    tracing::info!(%address, auth = auth.name(), "hermes server listening");
+
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = tx.send(true);
+    });
+    app.serve_until(listener, rx).await
+}
+
+/// Read rate-limit settings from the environment, defaulting to 30 requests/min.
+fn rate_limiter_from_env() -> Result<RateLimiter, crate::ServerError> {
+    let limit = match std::env::var("HERMES_RATE_LIMIT") {
+        Ok(raw) if !raw.trim().is_empty() => raw.trim().parse::<usize>().map_err(|_| {
+            crate::ServerError::Startup(format!("HERMES_RATE_LIMIT '{raw}' is not a number"))
+        })?,
+        _ => 30,
+    };
+    let window_secs = match std::env::var("HERMES_RATE_WINDOW_SECS") {
+        Ok(raw) if !raw.trim().is_empty() => raw.trim().parse::<u64>().map_err(|_| {
+            crate::ServerError::Startup(format!("HERMES_RATE_WINDOW_SECS '{raw}' is not a number"))
+        })?,
+        _ => 60,
+    };
+    Ok(RateLimiter::new(limit, Duration::from_secs(window_secs)))
+}
+
+/// Resolve when the process is asked to stop.
+///
+/// Both Ctrl-C and SIGTERM are handled so a systemd `stop` and an interactive
+/// interrupt take the same path.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            // No console attached; park so the other branch can win.
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
 
 pub async fn run_chat(query: &str) -> Result<crate::ChatRun, ChatFailure> {

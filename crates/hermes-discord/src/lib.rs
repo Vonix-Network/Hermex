@@ -21,8 +21,6 @@
 //! impl ShutdownSignal { pub fn new() -> (Self, ShutdownTrigger); }
 //! ```
 
-use std::sync::Arc;
-
 /// How the bot is configured. The token is never stored — only the name of the
 /// environment variable that holds it, so a config dump cannot leak it.
 #[derive(Debug, Clone, PartialEq, Eq)]

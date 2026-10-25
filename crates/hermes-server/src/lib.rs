@@ -3,6 +3,7 @@
 //! Streaming is intentionally absent. Responses are a single JSON document.
 
 mod config;
+mod guards;
 mod service;
 mod sessions;
 
@@ -12,6 +13,7 @@ mod http_tests;
 use std::fmt;
 
 pub use config::ServerRuntimeConfig;
+pub use guards::{AuthMode, CorsPolicy, GuardError, RateLimiter};
 pub use service::{doctor_report, health_response, run, run_chat, App, DoctorReport};
 
 use hermes_core::HermesError;

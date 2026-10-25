@@ -18,7 +18,8 @@ hyper-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "signal"] }
+tracing.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

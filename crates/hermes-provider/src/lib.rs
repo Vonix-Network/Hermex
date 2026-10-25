@@ -3,11 +3,16 @@
 //! This crate owns the only place in the port that speaks HTTP to a model
 //! provider. The rest of the workspace depends on the [`ChatProvider`] trait,
 //! so the agent loop stays testable without network access.
+//! [`OpenAiCompatProvider`] is the HTTP implementation of that trait.
+
+mod openai_compat;
 
 use async_trait::async_trait;
 use hermes_transport::provider_wire::{ProviderRequest, ProviderResponse, WireError};
 use std::time::Duration;
 use thiserror::Error;
+
+pub use openai_compat::OpenAiCompatProvider;
 
 /// Failure modes for a provider call. Distinct from a tool error.
 #[derive(Debug, Error)]
@@ -31,7 +36,10 @@ pub trait ChatProvider: Send + Sync {
     fn route_name(&self) -> String;
 
     /// Execute one non-streaming completion.
-    async fn complete(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderCallError>;
+    async fn complete(
+        &self,
+        request: ProviderRequest,
+    ) -> Result<ProviderResponse, ProviderCallError>;
 }
 
 /// Static configuration for an OpenAI-compatible endpoint.

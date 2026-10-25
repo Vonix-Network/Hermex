@@ -12,8 +12,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 ///
 /// A local value type keeps this lane usable without adding a manifest dependency;
 /// parent integration can map it to the workspace JSON value type if desired.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum JsonValue {
+    #[default]
     Null,
     Bool(bool),
     Number(String),
@@ -23,12 +24,6 @@ pub enum JsonValue {
 }
 
 pub type Extensions = BTreeMap<String, JsonValue>;
-
-impl Default for JsonValue {
-    fn default() -> Self {
-        Self::Null
-    }
-}
 
 impl JsonValue {
     pub fn number(value: impl Into<String>) -> Self {
@@ -1028,7 +1023,7 @@ impl ser::Error for CanonicalError {
 
 struct RawStringSerializer;
 
-impl<'a> Serializer for &'a mut RawStringSerializer {
+impl Serializer for &mut RawStringSerializer {
     type Ok = String;
     type Error = CanonicalError;
     type SerializeSeq = Impossible<String, CanonicalError>;
@@ -1242,7 +1237,7 @@ fn to_canonical_value<T: ?Sized + Serialize>(value: &T) -> Result<CanonicalValue
     value.serialize(&mut CanonicalSerializer)
 }
 
-impl<'a> Serializer for &'a mut CanonicalSerializer {
+impl Serializer for &mut CanonicalSerializer {
     type Ok = CanonicalValue;
     type Error = CanonicalError;
     type SerializeSeq = CanonicalCompound;

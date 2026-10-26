@@ -88,6 +88,12 @@ html,body{height:100%;overflow:hidden;background:#030508;color:var(--t1);
 #cs{border:none;border-radius:10px;width:30px;height:30px;flex:none;background:#e5eaf2;
   color:#0b1020;font:15px/1 ui-sans-serif,sans-serif;cursor:pointer;transition:.15s;
   display:grid;place-items:center;padding:0}
+#btn-mic{background:none;border:1px solid #ffffff1f;border-radius:10px;width:30px;height:30px;
+  flex:none;font-size:14px;line-height:1;cursor:pointer;color:var(--t2);transition:.18s;
+  display:grid;place-items:center;padding:0}
+#btn-mic:hover{color:#fff;border-color:var(--oc)}
+#btn-mic.on{color:#fff;background:#7f1d1d;border-color:#ef4444;box-shadow:0 0 12px -3px #ef4444}
+#btn-mic:disabled{opacity:.4;cursor:not-allowed}
 #cs:hover{background:#fff}
 #cs:disabled{background:#ffffff1f;color:var(--t3);cursor:default}
 
@@ -131,6 +137,15 @@ html,body{height:100%;overflow:hidden;background:#030508;color:var(--t1);
 .obtn i{display:block;font-style:normal;font-size:9px;color:var(--t3);margin-top:2px}
 
 .empty{padding:26px 8px;text-align:center;color:var(--t3);font-size:11.5px;line-height:1.7}
+.extlist{display:flex;flex-wrap:wrap;gap:5px;padding:10px 0}
+.extchip{background:var(--chip);border-radius:6px;padding:2px 7px;font:10.5px ui-monospace,monospace;color:var(--t2)}
+.tree{font:11px ui-monospace,Menlo,Consolas,monospace;padding:8px 0;max-height:320px;overflow:auto;
+  background:#080c14;border:1px solid #ffffff0f;border-radius:9px;margin-top:6px}
+.treeline{display:flex;gap:5px;padding:1px 8px;line-height:1.6;white-space:nowrap}
+.treeline:hover{background:#ffffff0a}
+.ticon{color:var(--t3);flex:none;width:9px}
+.tdir{color:#93c5fd}
+.tfile{color:var(--t2);overflow:hidden;text-overflow:ellipsis}
 
 /* ---------- scaffolding the orb engine binds to (kept out of sight) ---------- */
 #sb,#vb,#vc,#vn,#ts,#tr,#tf,#md,#cd,#bx,#bcp,#bctl,#bapi,#bfs,#bhide{display:none!important}
@@ -163,6 +178,7 @@ html,body{height:100%;overflow:hidden;background:#030508;color:var(--t1);
   <div id="msgs" role="log" aria-live="polite"></div>
 
   <div id="cr" class="glass">
+    <button id="btn-mic" type="button" title="Push to talk (Ctrl+Alt+J)" aria-label="Talk">🎙</button>
     <input id="ci" type="text" placeholder="Speak, or type to Jarvis…" aria-label="Message" autocomplete="off" enterkeyhint="send">
     <button id="cs" title="Send">↑</button>
   </div>
@@ -225,5 +241,6 @@ html,body{height:100%;overflow:hidden;background:#030508;color:var(--t1);
 
 <script src="/ui/orb-core.js"></script>
 <script src="/ui/jarvis-app.js"></script>
+<script src="/ui/venix-voice.js"></script>
 </body>
 </html>

@@ -69,6 +69,10 @@ struct AppInner {
     auth: AuthMode,
     limiter: RateLimiter,
     cors: CorsPolicy,
+    /// Resolved once at startup. `None` disables the graph endpoint entirely,
+    /// which is the safe default: an unconfigured index must not silently point
+    /// at whatever directory the process happens to start in.
+    graph_root: Option<std::path::PathBuf>,
 }
 
 impl App {
@@ -126,6 +130,9 @@ impl App {
                 auth,
                 limiter,
                 cors,
+                graph_root: crate::graph::resolve_root(
+                    std::env::var("HERMES_GRAPH_ROOT").ok().as_deref(),
+                ),
             }),
         })
     }
@@ -308,6 +315,28 @@ impl App {
                 match read_json::<ClearRequest>(request).await {
                     Ok(body) => encode(StatusCode::OK, &self.clear_session(&body.session_id)),
                     Err(error) => error.response(),
+                }
+            }
+            (Method::GET, "/api/graph") => {
+                // The root is resolved once at startup from HERMES_GRAPH_ROOT and
+                // canonicalised. No request input reaches it, so there is no path
+                // to traverse: the endpoint cannot be pointed at another
+                // directory. Unset means the feature is off, and it says so.
+                match self.inner.graph_root.as_ref() {
+                    Some(root) => match crate::graph::index(root) {
+                        // `encode` runs serde over its argument, which would turn
+                        // this already-serialised document into a JSON *string*.
+                        // json_bytes writes the bytes as-is.
+                        Some(g) => json_bytes(StatusCode::OK, g.to_json().into_bytes()),
+                        None => error_response(
+                            StatusCode::NOT_FOUND,
+                            "graph root became unreadable",
+                        ),
+                    },
+                    None => error_response(
+                        StatusCode::NOT_FOUND,
+                        "graph indexing is disabled: set HERMES_GRAPH_ROOT to a directory to enable it",
+                    ),
                 }
             }
             (Method::POST, "/v1/chat") => self.chat_http(request).await,
@@ -984,6 +1013,8 @@ mod ui {
     pub const ORB_CORE: &str = include_str!("../assets/orb-core.js");
     /// The Jarvis controller: chat, settings, tabs, voice controls.
     pub const JARVIS_APP: &str = include_str!("../assets/jarvis-app.js");
+    /// Voice: push-to-talk STT in, speech out routed to the orb's analyser.
+    pub const VENIX_VOICE: &str = include_str!("../assets/venix-voice.js");
 }
 
 /// One static asset: its bytes, content type, and CSP.
@@ -1067,6 +1098,11 @@ fn ui_asset(path: &str) -> Option<UiAsset> {
         },
         "/ui/jarvis-app.js" => UiAsset {
             body: ui::JARVIS_APP,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/venix-voice.js" => UiAsset {
+            body: ui::VENIX_VOICE,
             content_type: "text/javascript; charset=utf-8",
             csp: CSP_STRICT,
         },

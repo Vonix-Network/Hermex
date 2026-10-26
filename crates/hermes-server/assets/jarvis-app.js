@@ -492,15 +492,74 @@ async function loadAgents() {
   host.appendChild(d);
 }
 
-/* ---- graph: no index on this server ---- */
+/* ---- graph: real index from /api/graph ---- */
 async function loadGraph() {
   const host = $('graph-body');
-  host.className = '';
-  host.textContent = '';
-  const d = el('div', 'empty');
-  d.textContent = 'No workspace index is built on this server, so there is no graph to draw. '
-    + 'This pane will show real nodes once an index endpoint exists.';
-  host.appendChild(d);
+  try {
+    const g = await getJSON('/api/graph');
+    host.className = '';
+    host.textContent = '';
+
+    host.appendChild(row('Root', 'Directory the server indexed', g.root || '—'));
+    host.appendChild(row('Nodes', 'Directories + files',
+      g.stats.nodes + '  (' + g.stats.dirs + ' dirs · ' + g.stats.files + ' files)'));
+    host.appendChild(row('Edges', 'Parent → child containment', String(g.stats.edges)));
+
+    if (g.truncated) {
+      const warn = row('Truncated', 'The tree exceeded the index budget', 'yes — showing a prefix');
+      warn.querySelector('.ctl').classList.add('bad');
+      host.appendChild(warn);
+    }
+
+    const exts = {};
+    g.nodes.forEach(n => { if (n.kind === 'file' && n.ext) exts[n.ext] = (exts[n.ext] || 0) + 1; });
+    const top = Object.entries(exts).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    if (top.length) {
+      host.appendChild(row('File types', 'Most common extensions', ''));
+      const wrap = el('div', 'extlist');
+      top.forEach(([ext, n]) => {
+        const chip = el('span', 'extchip');
+        chip.textContent = '.' + ext + ' ' + n;
+        wrap.appendChild(chip);
+      });
+      host.appendChild(wrap);
+    }
+
+    const tree = el('div', 'tree');
+    const MAX = 220;
+    const byParent = new Map();
+    g.nodes.forEach(n => {
+      const k = n.parent == null ? -1 : n.parent;
+      if (!byParent.has(k)) byParent.set(k, []);
+      byParent.get(k).push(n);
+    });
+    let shown = 0;
+    (function walk(parentId, depth) {
+      if (shown >= MAX) return;
+      const kids = (byParent.get(parentId) || []).sort((a, b) =>
+        a.kind === b.kind ? a.label.localeCompare(b.label) : (a.kind === 'dir' ? -1 : 1));
+      for (const n of kids) {
+        if (shown >= MAX) return;
+        shown++;
+        const line = el('div', 'treeline');
+        line.style.paddingLeft = (depth * 13) + 'px';
+        const ic = el('span', 'ticon');
+        ic.textContent = n.kind === 'dir' ? '▸' : '·';
+        line.appendChild(ic);
+        const nm = el('span', n.kind === 'dir' ? 'tdir' : 'tfile');
+        nm.textContent = n.label;
+        if (n.kind === 'file' && n.ext) nm.title = n.label + ' · .' + n.ext;
+        line.appendChild(nm);
+        tree.appendChild(line);
+        if (n.kind === 'dir') walk(n.id, depth + 1);
+      }
+    })(0, 0);
+    host.appendChild(row('Tree',
+      shown < g.stats.nodes ? 'First ' + shown + ' of ' + g.stats.nodes : 'All nodes', ''));
+    host.appendChild(tree);
+  } catch (e) {
+    paneError(host, 'Graph index unavailable', e);
+  }
 }
 
 /* ------------------------------------------------------------------ *

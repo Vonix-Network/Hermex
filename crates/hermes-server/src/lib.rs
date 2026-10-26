@@ -3,6 +3,7 @@
 //! Streaming is intentionally absent. Responses are a single JSON document.
 
 mod config;
+mod graph;
 mod guards;
 mod service;
 mod sessions;

@@ -173,6 +173,7 @@ function render(md) {
 const msgs = $('msgs');
 let sessionId = null;
 let busy = false;
+let spoke = false;
 
 function stamp() {
   const d = new Date();
@@ -223,6 +224,7 @@ function fail(title, detail) {
 async function turn(text) {
   if (busy) return;
   busy = true;
+  spoke = false;
   $('cs').disabled = true;
 
   setState('thinking');
@@ -260,17 +262,22 @@ async function turn(text) {
 
     live.set(reply);
     setState('speaking');
-    setTimeout(() => setState('idle'), 900);
+    /* success: hold 'speaking' for the reply, then settle */
+    spoke = true;
   } catch (e) {
     live.el.remove();
     fail('Turn failed', String(e && e.message ? e.message : e));
   } finally {
     busy = false;
     $('cs').disabled = false;
-    /* A failed turn must not leave the orb spinning on "thinking" forever —
-       every failure path lands here. */
-    setState('idle');
+    /* `finally` runs as soon as `try` exits — success included. Resetting state
+       here unconditionally would wipe the 'speaking' state in the same tick it
+       was set, so the orb would never visibly speak. Only failure resets here;
+       the success path settles on its own timer below. */
+    if (!spoke) setState('idle');
   }
+
+  if (spoke) setTimeout(() => setState('idle'), 900);
 }
 
 /* orb-core.js binds its own send() to #cs and #ci — it reads the input, appends
@@ -538,6 +545,43 @@ $('btn-newchat').addEventListener('click', async () => {
 function greet() {
   bubble('agent', 'Connected to Hermes. Ask me anything, or open a pane on the right.');
 }
+
+/* ------------------------------------------------------------------ *
+ * take the demo bindings off the orb
+ *
+ * orb-core.js is the reference file, kept verbatim, and it ships demo controls:
+ *   cv.onclick  → cycles idle/listening/thinking/speaking on every click
+ *   q w e r     → jump straight to a state
+ *   space       → speakDemo(), which fakes a "speaking" state with an oscillator
+ *
+ * In a real agent those states are not user-selectable — they are driven by the
+ * turn lifecycle: listening while the mic is open, thinking while the request is
+ * in flight, speaking while a reply is delivered, idle when it settles. Leaving
+ * the demo bindings in place lets the UI display a state that is not true, which
+ * is the same class of lie as an empty panel.
+ *
+ * So they are disabled here, from the app layer, without touching the reference.
+ * Variant switching (1-0, arrows) and the real microphone (M) still work.
+ * ------------------------------------------------------------------ */
+
+/* clicking the orb focuses the composer instead of inventing a state */
+const canvas = $('c');
+canvas.onclick = () => { $('ci').focus(); };
+canvas.style.cursor = 'text';
+
+/* swallow the state keys and the fake-speech key before orb-core's window
+   listener sees them. The composer already stops propagation for its own keys,
+   so typing is unaffected. */
+const DEMO_KEYS = new Set(['q', 'w', 'e', 'r', ' ']);
+window.addEventListener('keydown', e => {
+  const t = e.target;
+  if (t && (t.id === 'ci' || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (DEMO_KEYS.has(k) || e.code === 'Space') {
+    e.stopImmediatePropagation();
+    if (e.code === 'Space') e.preventDefault();
+  }
+}, true);
 
 /* restore the saved orb before anything paints */
 let saved = 4;

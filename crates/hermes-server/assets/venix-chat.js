@@ -666,6 +666,33 @@
     });
   }
 
+  /* ---------------- take the orb's demo state controls off the canvas ---------------- */
+  /* Agent_Orb_2.html ships `cv.onclick=()=>O.setState(ST[(st+1)%4])` and binds
+     q/w/e/r to jump straight to a state. Those are demo affordances: in a real
+     agent, idle/listening/thinking/speaking are driven by the turn lifecycle,
+     not chosen by the user. A canvas that lies about the agent's state is the
+     same defect as a panel that shows numbers it never fetched.
+     Variant switching and the real microphone are untouched. */
+  var cv = document.getElementById('c');
+  if (cv) {
+    cv.onclick = function () {
+      var ci = document.getElementById('ci');
+      if (ci) ci.focus();
+    };
+    cv.style.cursor = 'text';
+  }
+
+  var DEMO = { q: 1, w: 1, e: 1, r: 1, ' ': 1 };
+  window.addEventListener('keydown', function (e) {
+    var t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    var k = e.key && e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (DEMO[k] || e.code === 'Space') {
+      e.stopImmediatePropagation();
+      if (e.code === 'Space') e.preventDefault();
+    }
+  }, true);
+
   /* ---------------- upgrade bubbles that already exist ---------------- */
   /* The orb calls say('agent', 'Type a message here…') inline at parse time, so
      that greeting is plain text by the time this module loads. Render it. */

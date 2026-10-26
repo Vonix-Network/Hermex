@@ -164,9 +164,9 @@ fn run_command(
     let stderr_rx = spawn_reader(stderr);
 
     #[cfg(windows)]
-    let job = winutil::Job::create();
+    let job: Option<JobHandle> = winutil::Job::create();
     #[cfg(not(windows))]
-    let job = ();
+    let job: Option<JobHandle> = None;
     // The shell is still suspended. If it cannot be placed in a job, kill it
     // before resume so a later timeout cannot leave an MSYS grandchild behind.
     // taskkill /T does not reach those grandchildren; TerminateJobObject does.
@@ -198,7 +198,10 @@ fn run_command(
     let stdout = recv_capture(stdout_rx);
     let stderr = recv_capture(stderr_rx);
     // The job drops here and kills any grandchild still assigned to it.
+    #[cfg(windows)]
     drop(job);
+    #[cfg(not(windows))]
+    let _ = job;
     Ok(Finished {
         timed_out,
         exit_code: status.and_then(|status| status.code()),
@@ -207,13 +210,23 @@ fn run_command(
     })
 }
 
+/// Platform handle used to terminate a whole process tree.
+///
+/// Windows gets a kill-on-close job object. Other platforms use the process
+/// group created by `prepare_process`, so the handle itself is empty and
+/// `taskkill_tree` signals the group.
 #[cfg(windows)]
-fn job_ref(job: &Option<winutil::Job>) -> Option<&winutil::Job> {
+type JobHandle = winutil::Job;
+#[cfg(not(windows))]
+type JobHandle = ();
+
+#[cfg(windows)]
+fn job_ref(job: &Option<JobHandle>) -> Option<&JobHandle> {
     job.as_ref()
 }
 
 #[cfg(not(windows))]
-fn job_ref(_job: &()) -> Option<&winutil::Job> {
+fn job_ref(_job: &Option<JobHandle>) -> Option<&JobHandle> {
     None
 }
 
@@ -232,10 +245,13 @@ fn prepare_process(command: &mut Command) {
 #[cfg(not(any(windows, unix)))]
 fn prepare_process(_command: &mut Command) {}
 
-fn kill_tree(pid: u32, job: Option<&winutil::Job>, child: &mut Child) {
+fn kill_tree(pid: u32, job: Option<&JobHandle>, child: &mut Child) {
+    #[cfg(windows)]
     if let Some(job) = job {
         job.terminate();
     }
+    #[cfg(not(windows))]
+    let _ = job;
     winutil::taskkill_tree(pid);
     let _ = child.kill();
 }

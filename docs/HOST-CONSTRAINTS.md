@@ -13,7 +13,7 @@ port defects. This file moves with the repository.
   (Policy ID `{0283ac0f-fff1-49ae-ada1-8a933130cad6}`), with
   `VerifiedAndReputablePolicyState = 1`.
 - **Scope observed:** reputation-based, not blanket. Some crates' test binaries ran
-  fine (transport, core, server, cli); `hermes-config` and `hermes-agent` stayed
+  fine (transport, core, server, cli); `zion-config` and `zion-agent` stayed
   blocked across two attempts. Blocking process in every event was
   `powershell.exe` loading the newly built `.exe`.
 - **What still works:** `cargo build`, `cargo check --all-targets`,

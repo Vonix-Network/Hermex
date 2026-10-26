@@ -76,7 +76,7 @@
       <p class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>Rust · 11 crates · 41,116 lines · 532 tests</p>
       <h1 class="hero__title">The agent runtime that <em>shows its work</em>.</h1>
       <p class="hero__lede">
-        Zion fuses the <strong>Hermes agent runtime</strong> with the <strong>Harness²</strong>
+        Zion fuses the <strong>Zion agent runtime</strong> with the <strong>Harness²</strong>
         recursive-harnessing method into one Rust binary. It ships an operator console
         that reads live state, an approval lane that stops before it writes, and a
         budget ledger that rejects a run rather than round it up.
@@ -173,7 +173,7 @@
         <h2>Two lineages, fused — not a rewrite of one.</h2>
         <p>
           Zion is not a port of a single codebase. It is a runtime and a method joined at
-          a typed boundary: <strong>Hermes</strong> supplies providers, tools, the agent turn
+          a typed boundary: <strong>Zion</strong> supplies providers, tools, the agent turn
           loop, the server and the CLI. <strong>Harness²</strong> supplies the idea that the
           harness around a model — not the model — is the thing you optimize.
         </p>
@@ -232,17 +232,17 @@
           <tr><th scope="col">Crate</th><th scope="col">Responsibility</th><th scope="col" class="num">Source</th><th scope="col" class="num">Tests</th></tr>
         </thead>
         <tbody>
-          <tr><th scope="row"><code>hermes-transport</code></th><td class="dim">Provider wire types, stream event shapes, credential redaction</td><td class="num">2,017</td><td class="num">8</td></tr>
-          <tr><th scope="row"><code>hermes-core</code></th><td class="dim">Provider and tool contracts, bounded JSON rules</td><td class="num">1,176</td><td class="num">6</td></tr>
-          <tr><th scope="row"><code>hermes-config</code></th><td class="dim">Profile scope resolution, session store, config precedence</td><td class="num">824</td><td class="num">12</td></tr>
-          <tr><th scope="row"><code>hermes-provider</code></th><td class="dim">OpenAI-compatible HTTP provider with retry and scrub</td><td class="num">745</td><td class="num">7</td></tr>
-          <tr><th scope="row"><code>hermes-tools</code></th><td class="dim">Registry, workspace jail, file and exec tools, effect classes</td><td class="num">3,709</td><td class="num">31</td></tr>
-          <tr><th scope="row"><code>hermes-agent</code></th><td class="dim">Turn loop, approval policy, command classification</td><td class="num">1,175</td><td class="num">29</td></tr>
-          <tr><th scope="row"><code>hermes-harness</code></th><td class="dim">Harness²: component tree, ledger, recursion, judge, library</td><td class="num">9,632</td><td class="num">141</td></tr>
-          <tr><th scope="row"><code>hermes-bench</code></th><td class="dim">Substrate launchers, JobBench / LAB / WorkBuddy adapters, sweep</td><td class="num">7,964</td><td class="num">133</td></tr>
-          <tr><th scope="row"><code>hermes-server</code></th><td class="dim">HTTP server, 13-panel console, approvals, audit, graph index</td><td class="num">10,558</td><td class="num">141</td></tr>
-          <tr><th scope="row"><code>hermes-discord</code></th><td class="dim">Gateway, REST with rate-limit retry, deny-by-default channel policy</td><td class="num">2,854</td><td class="num">24</td></tr>
-          <tr><th scope="row"><code>hermes-cli</code></th><td class="dim"><code>chat</code> · <code>serve</code> · <code>doctor</code> · <code>discord</code> · <code>harness</code> · <code>version</code></td><td class="num">462</td><td class="num">—</td></tr>
+          <tr><th scope="row"><code>zion-transport</code></th><td class="dim">Provider wire types, stream event shapes, credential redaction</td><td class="num">2,017</td><td class="num">8</td></tr>
+          <tr><th scope="row"><code>zion-core</code></th><td class="dim">Provider and tool contracts, bounded JSON rules</td><td class="num">1,176</td><td class="num">6</td></tr>
+          <tr><th scope="row"><code>zion-config</code></th><td class="dim">Profile scope resolution, session store, config precedence</td><td class="num">824</td><td class="num">12</td></tr>
+          <tr><th scope="row"><code>zion-provider</code></th><td class="dim">OpenAI-compatible HTTP provider with retry and scrub</td><td class="num">745</td><td class="num">7</td></tr>
+          <tr><th scope="row"><code>zion-tools</code></th><td class="dim">Registry, workspace jail, file and exec tools, effect classes</td><td class="num">3,709</td><td class="num">31</td></tr>
+          <tr><th scope="row"><code>zion-agent</code></th><td class="dim">Turn loop, approval policy, command classification</td><td class="num">1,175</td><td class="num">29</td></tr>
+          <tr><th scope="row"><code>zion-harness</code></th><td class="dim">Harness²: component tree, ledger, recursion, judge, library</td><td class="num">9,632</td><td class="num">141</td></tr>
+          <tr><th scope="row"><code>zion-bench</code></th><td class="dim">Substrate launchers, JobBench / LAB / WorkBuddy adapters, sweep</td><td class="num">7,964</td><td class="num">133</td></tr>
+          <tr><th scope="row"><code>zion-server</code></th><td class="dim">HTTP server, 13-panel console, approvals, audit, graph index</td><td class="num">10,558</td><td class="num">141</td></tr>
+          <tr><th scope="row"><code>zion-discord</code></th><td class="dim">Gateway, REST with rate-limit retry, deny-by-default channel policy</td><td class="num">2,854</td><td class="num">24</td></tr>
+          <tr><th scope="row"><code>zion-cli</code></th><td class="dim"><code>chat</code> · <code>serve</code> · <code>doctor</code> · <code>discord</code> · <code>harness</code> · <code>version</code></td><td class="num">462</td><td class="num">—</td></tr>
         </tbody>
       </table>
     </div>
@@ -445,16 +445,16 @@
         <button class="code__copy" type="button" data-copy="harness-cli">Copy</button>
       </div>
       <pre id="harness-cli"><span class="c"># the editable surface: always-on paths, character cap, directories</span>
-hermes harness surface
+zion harness surface
 
 <span class="c"># validate a real harness tree on disk — non-zero exit on failure</span>
-hermes harness validate --dir ./harness
+zion harness validate --dir ./harness
 
 <span class="c"># one task end to end: real Driver, R=4, P=3, identity asserted</span>
-hermes harness demo --task smoke --k 1
+zion harness demo --task smoke --k 1
 
 <span class="c"># adapter → substrate → judge → report in a single call</span>
-hermes harness sweep --dataset ./jobbench --split all --run-root ./runs</pre>
+zion harness sweep --dataset ./jobbench --split all --run-root ./runs</pre>
     </div>
 
     <p style="margin-top:18px;font-size:13.5px;color:var(--on-ink-faint);font-family:var(--font-mono)">
@@ -518,7 +518,7 @@ hermes harness sweep --dataset ./jobbench --split all --run-root ./runs</pre>
         <div class="card__top"><h3>Command classification</h3><span class="card__tag">3 classes</span></div>
         <p>
           Safe, dangerous, hardline — with an unconditional deny floor from
-          <code>HERMES_DENY_COMMANDS</code>. A command is classified and the policy reason
+          <code>ZION_DENY_COMMANDS</code>. A command is classified and the policy reason
           is reported; the console never executes one.
         </p>
       </div>
@@ -588,20 +588,20 @@ hermes harness sweep --dataset ./jobbench --split all --run-root ./runs</pre>
         <button class="code__copy" type="button" data-copy="serve-cli">Copy</button>
       </div>
       <pre id="serve-cli"><span class="c"># any OpenAI-compatible endpoint — hosted, vLLM, Ollama, or a gateway in your VPC</span>
-<span class="k">export</span> HERMES_BASE_URL=<span class="s">"http://127.0.0.1:11434/v1"</span>
-<span class="k">export</span> HERMES_MODEL=<span class="s">"your-model"</span>
+<span class="k">export</span> ZION_BASE_URL=<span class="s">"http://127.0.0.1:11434/v1"</span>
+<span class="k">export</span> ZION_MODEL=<span class="s">"your-model"</span>
 
 <span class="c"># the NAME of the variable holding the key — never the key on the command line</span>
-<span class="k">export</span> HERMES_API_KEY_ENV=HERMES_API_KEY
+<span class="k">export</span> ZION_API_KEY_ENV=ZION_API_KEY
 
 <span class="c"># the only directory the tools may touch</span>
-<span class="k">export</span> HERMES_WORKSPACE=<span class="s">"/srv/zion/workspace"</span>
+<span class="k">export</span> ZION_WORKSPACE=<span class="s">"/srv/zion/workspace"</span>
 
 <span class="c"># required | loopback | disabled — anything else is a startup error</span>
-<span class="k">export</span> HERMES_AUTH_MODE=required
-<span class="k">export</span> HERMES_AUTH_TOKEN_ENV=HERMES_SERVER_TOKEN
+<span class="k">export</span> ZION_AUTH_MODE=required
+<span class="k">export</span> ZION_AUTH_TOKEN_ENV=ZION_SERVER_TOKEN
 
-hermes serve</pre>
+zion serve</pre>
     </div>
 
     <div class="tablewrap" style="margin-top:26px">
@@ -609,16 +609,16 @@ hermes serve</pre>
         <caption>Configuration surface</caption>
         <thead><tr><th scope="col">Variable</th><th scope="col">Meaning</th><th scope="col">Default</th></tr></thead>
         <tbody>
-          <tr><th scope="row"><code>HERMES_BASE_URL</code></th><td class="dim">Provider base URL including the version segment</td><td><code>127.0.0.1:11434/v1</code></td></tr>
-          <tr><th scope="row"><code>HERMES_MODEL</code></th><td class="dim">Model identifier passed to the provider</td><td class="dim">from config</td></tr>
-          <tr><th scope="row"><code>HERMES_API_KEY_ENV</code></th><td class="dim">Name of the variable holding the credential</td><td><code>HERMES_API_KEY</code></td></tr>
-          <tr><th scope="row"><code>HERMES_WORKSPACE</code></th><td class="dim">Root the tools are jailed to</td><td class="dim">current directory</td></tr>
-          <tr><th scope="row"><code>HERMES_AUTH_MODE</code></th><td class="dim">Inbound auth policy</td><td><code>loopback</code></td></tr>
-          <tr><th scope="row"><code>HERMES_RATE_LIMIT</code></th><td class="dim">Requests per window, per client</td><td><code>600</code></td></tr>
-          <tr><th scope="row"><code>HERMES_CORS_ORIGINS</code></th><td class="dim">Exact origins; empty allows none</td><td class="dim">none</td></tr>
-          <tr><th scope="row"><code>HERMES_GRAPH_ROOT</code></th><td class="dim">Enable the workspace index. Resolved once at startup</td><td class="dim">off</td></tr>
-          <tr><th scope="row"><code>HERMES_HARNESS_ROOT</code></th><td class="dim">Enable the improvement library</td><td class="dim">off</td></tr>
-          <tr><th scope="row"><code>HERMES_DENY_COMMANDS</code></th><td class="dim">Comma-separated command globs as an unconditional deny floor</td><td class="dim">empty</td></tr>
+          <tr><th scope="row"><code>ZION_BASE_URL</code></th><td class="dim">Provider base URL including the version segment</td><td><code>127.0.0.1:11434/v1</code></td></tr>
+          <tr><th scope="row"><code>ZION_MODEL</code></th><td class="dim">Model identifier passed to the provider</td><td class="dim">from config</td></tr>
+          <tr><th scope="row"><code>ZION_API_KEY_ENV</code></th><td class="dim">Name of the variable holding the credential</td><td><code>ZION_API_KEY</code></td></tr>
+          <tr><th scope="row"><code>ZION_WORKSPACE</code></th><td class="dim">Root the tools are jailed to</td><td class="dim">current directory</td></tr>
+          <tr><th scope="row"><code>ZION_AUTH_MODE</code></th><td class="dim">Inbound auth policy</td><td><code>loopback</code></td></tr>
+          <tr><th scope="row"><code>ZION_RATE_LIMIT</code></th><td class="dim">Requests per window, per client</td><td><code>600</code></td></tr>
+          <tr><th scope="row"><code>ZION_CORS_ORIGINS</code></th><td class="dim">Exact origins; empty allows none</td><td class="dim">none</td></tr>
+          <tr><th scope="row"><code>ZION_GRAPH_ROOT</code></th><td class="dim">Enable the workspace index. Resolved once at startup</td><td class="dim">off</td></tr>
+          <tr><th scope="row"><code>ZION_HARNESS_ROOT</code></th><td class="dim">Enable the improvement library</td><td class="dim">off</td></tr>
+          <tr><th scope="row"><code>ZION_DENY_COMMANDS</code></th><td class="dim">Comma-separated command globs as an unconditional deny floor</td><td class="dim">empty</td></tr>
         </tbody>
       </table>
     </div>
@@ -683,7 +683,7 @@ hermes serve</pre>
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build -p hermes-cli --release</pre>
+cargo build -p zion-cli --release</pre>
       </div>
       <div class="code">
         <div class="code__bar">
@@ -692,13 +692,13 @@ cargo build -p hermes-cli --release</pre>
           <button class="code__copy" type="button" data-copy="run-cli">Copy</button>
         </div>
         <pre id="run-cli"><span class="c"># check the environment before you serve anything</span>
-./target/release/hermes doctor
+./target/release/zion doctor
 
 <span class="c"># one turn against your provider</span>
-./target/release/hermes chat --query <span class="s">"list the files here"</span>
+./target/release/zion chat --query <span class="s">"list the files here"</span>
 
 <span class="c"># the server and console</span>
-./target/release/hermes serve</pre>
+./target/release/zion serve</pre>
       </div>
     </div>
 
@@ -731,10 +731,10 @@ cargo build -p hermes-cli --release</pre>
 
     <div class="faq">
       <details open>
-        <summary>Is Zion a fork of Hermes?</summary>
+        <summary>Is Zion a fork of Zion?</summary>
         <div class="answer">
-          It is a clean-room Rust implementation of the Hermes agent runtime fused with the
-          Harness² method. Hermes is the runtime authority; Harness² is the method
+          It is a clean-room Rust implementation of the Zion agent runtime fused with the
+          Harness² method. Zion is the runtime authority; Harness² is the method
           authority. A third public Rust repository is treated as a reference and never as
           authority. Zion is not a 1:1 parity claim, and section 08 lists where it diverges.
         </div>

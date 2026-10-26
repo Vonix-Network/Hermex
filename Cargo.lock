@@ -423,161 +423,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "hermes-agent"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "hermes-core",
- "hermes-provider",
- "hermes-tools",
- "hermes-transport",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "hermes-bench"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "hermes-harness",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "hermes-cli"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "clap",
- "hermes-bench",
- "hermes-config",
- "hermes-discord",
- "hermes-harness",
- "hermes-server",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "hermes-config"
-version = "0.1.0"
-dependencies = [
- "hermes-core",
- "serde",
- "serde_json",
- "serde_yaml",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "hermes-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "hermes-discord"
-version = "0.1.0"
-dependencies = [
- "futures-util",
- "hermes-agent",
- "hermes-config",
- "hermes-core",
- "hermes-provider",
- "hermes-tools",
- "hermes-transport",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "tracing",
-]
-
-[[package]]
-name = "hermes-harness"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "hermes-core",
- "hermes-transport",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "hermes-provider"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "futures-util",
- "hermes-core",
- "hermes-transport",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "hermes-server"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "hermes-agent",
- "hermes-config",
- "hermes-core",
- "hermes-harness",
- "hermes-provider",
- "hermes-tools",
- "hermes-transport",
- "http-body-util",
- "hyper",
- "hyper-util",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "hermes-tools"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "hermes-core",
- "hermes-transport",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "hermes-transport"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2054,6 +1899,161 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "zion-agent"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "zion-core",
+ "zion-provider",
+ "zion-tools",
+ "zion-transport",
+]
+
+[[package]]
+name = "zion-bench"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "zion-harness",
+]
+
+[[package]]
+name = "zion-cli"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "clap",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zion-bench",
+ "zion-config",
+ "zion-discord",
+ "zion-harness",
+ "zion-server",
+]
+
+[[package]]
+name = "zion-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror 2.0.21",
+ "zion-core",
+]
+
+[[package]]
+name = "zion-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "zion-discord"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "zion-agent",
+ "zion-config",
+ "zion-core",
+ "zion-provider",
+ "zion-tools",
+ "zion-transport",
+]
+
+[[package]]
+name = "zion-harness"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "zion-core",
+ "zion-transport",
+]
+
+[[package]]
+name = "zion-provider"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "zion-core",
+ "zion-transport",
+]
+
+[[package]]
+name = "zion-server"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zion-agent",
+ "zion-config",
+ "zion-core",
+ "zion-harness",
+ "zion-provider",
+ "zion-tools",
+ "zion-transport",
+]
+
+[[package]]
+name = "zion-tools"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "zion-core",
+ "zion-transport",
+]
+
+[[package]]
+name = "zion-transport"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

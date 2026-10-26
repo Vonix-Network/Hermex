@@ -1,11 +1,11 @@
-# Hermes Rust — Hermes × Harness²
+# Agent Zion — the runtime × Harness²
 
-A clean-room Rust implementation of the **Hermes Agent runtime fused with the
+A clean-room Rust implementation of the **agent runtime fused with the
 Harness² recursive-harnessing method**, built for minimum server requirements.
 
 Two lineages:
 
-- **Hermes Agent** (`NousResearch/hermes-agent`) — the runtime: providers, tools,
+- **Agent Zion** (`NousResearch/hermes-agent`) — the runtime: providers, tools,
   agent loop, server, CLI. Pinned authority recorded in the parent pin.
 - **Harness²** (`google-research/harness2`, Apache-2.0) — the method: an agent's
   *harness* (prompts, tools, memory, skills, orchestration) is the thing being
@@ -23,7 +23,7 @@ working agent core plus a **partial** harnessing layer.
 Reference: 12,747 lines / 38 modules. Port: **12,162 lines across 22 modules,
 zero `todo!()` remaining.** Every module that carries the method's logic is
 implemented; what is not ported is the **benchmark dataset content** (which is
-downloaded, not code) and the Python CLI, which `hermes` replaces.
+downloaded, not code) and the Python CLI, which `zion` replaces.
 
 | Harness² module | Ref | Rust | State |
 |---|---|---|---|
@@ -53,14 +53,14 @@ downloaded, not code) and the Python CLI, which `hermes` replaces.
 |---|---|
 | Benchmark **datasets** (JobBench/LAB/WorkBuddy content) | Downloaded from Hugging Face, not code. A sweep needs one materialised first. |
 | `benchmarks/lab.py`, `workbuddy.py`, `wb_render.py` | Only the JobBench adapter is ported; LAB and WorkBuddy adapters are not. |
-| Python `cli/*`, `install.py`, `preflight.py`, `demo.py` | Replaced by `hermes harness …`; the Python originals are not ported. |
+| Python `cli/*`, `install.py`, `preflight.py`, `demo.py` | Replaced by `zion harness …`; the Python originals are not ported. |
 | A live model sweep | `CliProposer`/`CliJudge` exist, but no run has been executed against a real dataset with a real model. |
 | `core/context.py` beyond atomic writes | Improver-context assembly is not ported. |
 
 ### It runs
 
 ```
-$ hermes harness demo --task smoke --k 1
+$ zion harness demo --task smoke --k 1
 task:     smoke
 mode:     parallel
 k:        1
@@ -69,7 +69,7 @@ P:        3
 identity: PASS (R=4k, P=3k)
 ```
 
-`hermes harness surface | validate --dir | demo | sweep` — the demo drives the real
+`zion harness surface | validate --dir | demo | sweep` — the demo drives the real
 `Driver`; the sweep drives adapter → substrate → judge → report.
 
 **Honest limit:** the demo's proposer and judge are deterministic stubs. They prove
@@ -98,19 +98,19 @@ live sweep against a real dataset.
 
 | Crate | Responsibility |
 |---|---|
-| `hermes-transport` | provider wire types, stream event shapes |
-| `hermes-core` | provider + tool contracts and bounded JSON rules |
-| `hermes-config` | YAML/environment configuration, profile scope, session store |
-| `hermes-provider` | real OpenAI-compatible HTTP provider (`ChatProvider` trait) |
-| `hermes-tools` | tool registry, workspace jail, file + exec tools |
-| `hermes-agent` | turn loop (`TurnRunner`), approval policy |
-| `hermes-harness` | Harness² layer: component tree, ledger, recursion, improvement harness |
-| `hermes-server` | HTTP server |
-| `hermes-cli` | `hermes serve` / `chat` / `doctor` / `version` |
+| `zion-transport` | provider wire types, stream event shapes |
+| `zion-core` | provider + tool contracts and bounded JSON rules |
+| `zion-config` | YAML/environment configuration, profile scope, session store |
+| `zion-provider` | real OpenAI-compatible HTTP provider (`ChatProvider` trait) |
+| `zion-tools` | tool registry, workspace jail, file + exec tools |
+| `zion-agent` | turn loop (`TurnRunner`), approval policy |
+| `zion-harness` | Harness² layer: component tree, ledger, recursion, improvement harness |
+| `zion-server` | HTTP server |
+| `zion-cli` | `zion serve` / `chat` / `doctor` / `version` |
 
 ## The Harness² layer
 
-`hermes-harness` implements **part** of the method — the three pieces below are
+`zion-harness` implements **part** of the method — the three pieces below are
 real and tested, but see the coverage table above before believing the layer is
 complete. There is no proposer, judge, or benchmark, so it cannot yet be run.
 
@@ -143,7 +143,7 @@ Linux (CachyOS, or any standard host) — no setup needed:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build -p hermes-cli --release
+cargo build -p zion-cli --release
 ```
 
 Windows without Visual Studio Build Tools — this host's situation. Set once:
@@ -162,11 +162,11 @@ that blocks **execution** of freshly built binaries on that machine.
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `HERMES_BASE_URL` | provider base URL including the API version segment | `http://127.0.0.1:11434/v1` |
-| `HERMES_API_KEY_ENV` | name of the environment variable holding the credential | `HERMES_API_KEY` |
-| `HERMES_MODEL` | model identifier | (config) |
-| `HERMES_WORKSPACE` | workspace root the tools are jailed to | current directory |
-| `HERMES_BIND` | server bind address | `127.0.0.1:8787` |
+| `ZION_BASE_URL` | provider base URL including the API version segment | `http://127.0.0.1:11434/v1` |
+| `ZION_API_KEY_ENV` | name of the environment variable holding the credential | `ZION_API_KEY` |
+| `ZION_MODEL` | model identifier | (config) |
+| `ZION_WORKSPACE` | workspace root the tools are jailed to | current directory |
+| `ZION_BIND` | server bind address | `127.0.0.1:8787` |
 
 The credential **value** is never read at startup, logged, or stored — only the
 variable name is used, and resolved per request. Provider error bodies and Debug

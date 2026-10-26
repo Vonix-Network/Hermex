@@ -1,0 +1,67 @@
+[Unit]
+Description=Agent Zion (Rust) — HTTP agent server
+Documentation=https://github.com/Vonix-Network/hermes-rust-port
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The binary is a single static-ish artifact; no interpreter, no venv.
+ExecStart=/opt/agent-zion/bin/zion serve
+WorkingDirectory=/opt/agent-zion
+User=zion
+Group=zion
+
+# --- environment -------------------------------------------------------------
+# All secrets live here, mode 0600, owned by zion:zion.
+# This file holds the VALUE; the server only ever reads it by name.
+EnvironmentFile=/etc/agent-zion/zion.env
+Environment=RUST_LOG=info
+Environment=ZION_LOG=info
+
+# --- hardening ---------------------------------------------------------------
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# The agent writes only inside its workspace.
+ReadWritePaths=/opt/agent-zion/workspace
+
+# --- resource limits ---------------------------------------------------------
+LimitNOFILE=65536
+MemoryMax=2G
+TasksMax=512
+
+# --- restart policy ----------------------------------------------------------
+Restart=on-failure
+RestartSec=3
+# A clean SIGTERM is the graceful path; give it time to drain.
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+# --- logging -----------------------------------------------------------------
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=agent-zion
+
+[Install]
+WantedBy=multi-user.target

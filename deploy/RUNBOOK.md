@@ -1,4 +1,4 @@
-# Production runbook — Hermes Agent (Rust)
+# Production runbook — Agent Zion (Rust)
 
 Everything here is a real command with a read-back check. Nothing is assumed.
 
@@ -6,35 +6,35 @@ Everything here is a real command with a read-back check. Nothing is assumed.
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
-cd /opt/hermes-rs/src
+cd /opt/agent-zion/src
 cargo build --release --locked
 ```
 
 Read back:
 
 ```bash
-ls -lh target/release/hermes
-target/release/hermes version
+ls -lh target/release/zion
+target/release/zion version
 ```
 
 ## 2. Install
 
 ```bash
-sudo install -d -o hermes -g hermes -m 0750 /opt/hermes-rs/bin
-sudo install -d -o hermes -g hermes -m 0750 /opt/hermes-rs/workspace
-sudo install -d -o hermes -g hermes -m 0750 /etc/hermes-rs
+sudo install -d -o zion -g zion -m 0750 /opt/agent-zion/bin
+sudo install -d -o zion -g zion -m 0750 /opt/agent-zion/workspace
+sudo install -d -o zion -g zion -m 0750 /etc/agent-zion
 
 sudo install -o root -g root -m 0755 \
-  target/release/hermes /opt/hermes-rs/bin/hermes
+  target/release/zion /opt/agent-zion/bin/zion
 
 sudo install -o root -g root -m 0644 \
-  deploy/hermes-rs.service /etc/systemd/system/hermes-rs.service
+  deploy/agent-zion.service /etc/systemd/system/agent-zion.service
 
-sudo install -o hermes -g hermes -m 0600 \
-  deploy/hermes.env.example /etc/hermes-rs/hermes.env
+sudo install -o zion -g zion -m 0600 \
+  deploy/zion.env.example /etc/agent-zion/zion.env
 ```
 
-Then edit `/etc/hermes-rs/hermes.env` on the host and fill in the two secrets.
+Then edit `/etc/agent-zion/zion.env` on the host and fill in the two secrets.
 Generate the inbound token with:
 
 ```bash
@@ -47,8 +47,8 @@ Do not paste secrets into chat, a shell history file, or a git remote.
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now hermes-rs
-systemctl is-active hermes-rs          # expect: active
+sudo systemctl enable --now agent-zion
+systemctl is-active agent-zion          # expect: active
 ```
 
 Read back liveness (unauthenticated by design):
@@ -71,9 +71,9 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 Then with the token (read from the file, never echoed):
 
 ```bash
-set -a; . /etc/hermes-rs/hermes.env; set +a
+set -a; . /etc/agent-zion/zion.env; set +a
 curl -fsS -X POST http://127.0.0.1:8080/v1/chat \
-  -H "authorization: Bearer $HERMES_SERVER_TOKEN" \
+  -H "authorization: Bearer $ZION_SERVER_TOKEN" \
   -H 'content-type: application/json' \
   -d '{"message":"reply with the single word ok"}'
 ```
@@ -83,44 +83,44 @@ curl -fsS -X POST http://127.0.0.1:8080/v1/chat \
 A deploy must not kill in-flight work or leave sockets half-open.
 
 ```bash
-sudo systemctl stop hermes-rs
-journalctl -u hermes-rs -n 20 --no-pager | grep -i 'shutdown signal received'
+sudo systemctl stop agent-zion
+journalctl -u agent-zion -n 20 --no-pager | grep -i 'shutdown signal received'
 # expect the drain line
-systemctl is-active hermes-rs          # expect: inactive
+systemctl is-active agent-zion          # expect: inactive
 ```
 
 ## 5. Verify the rate limiter
 
 ```bash
-set -a; . /etc/hermes-rs/hermes.env; set +a
+set -a; . /etc/agent-zion/zion.env; set +a
 for i in $(seq 1 35); do
   curl -s -o /dev/null -w '%{http_code} ' \
     -X POST http://127.0.0.1:8080/v1/chat \
-    -H "authorization: Bearer $HERMES_SERVER_TOKEN" \
+    -H "authorization: Bearer $ZION_SERVER_TOKEN" \
     -H 'content-type: application/json' \
     -d '{"message":"ping"}'
 done; echo
-# Expect 200s then a run of 429s once HERMES_RATE_LIMIT is reached.
+# Expect 200s then a run of 429s once ZION_RATE_LIMIT is reached.
 ```
 
 ## 6. Verify the bind guard
 
-A non-loopback bind without `HERMES_AUTH_MODE=required` must refuse to start:
+A non-loopback bind without `ZION_AUTH_MODE=required` must refuse to start:
 
 ```bash
-# in config.yaml set bind: 0.0.0.0:8080 and HERMES_AUTH_MODE=loopback
-sudo systemctl restart hermes-rs
-journalctl -u hermes-rs -n 20 --no-pager | grep -i 'refusing to bind'
+# in config.yaml set bind: 0.0.0.0:8080 and ZION_AUTH_MODE=loopback
+sudo systemctl restart agent-zion
+journalctl -u agent-zion -n 20 --no-pager | grep -i 'refusing to bind'
 # expect the refusal; the service must not be listening
 ```
 
 ## 7. Upgrade
 
 ```bash
-sudo systemctl stop hermes-rs
-sudo install -o root -g root -m 0755 target/release/hermes /opt/hermes-rs/bin/hermes
-sudo systemctl start hermes-rs
-systemctl is-active hermes-rs
+sudo systemctl stop agent-zion
+sudo install -o root -g root -m 0755 target/release/zion /opt/agent-zion/bin/zion
+sudo systemctl start agent-zion
+systemctl is-active agent-zion
 curl -fsS http://127.0.0.1:8080/health
 ```
 
@@ -133,15 +133,15 @@ The bot is a second unit beside the HTTP server. It needs its own env file so a
 token rotation never touches provider credentials.
 
 ```bash
-sudo install -d -o hermes -g hermes -m 0750 /etc/hermes-rs
-sudo install -d -o hermes -g hermes -m 0750 /var/lib/hermes-rs
-sudo install -o hermes -g hermes -m 0600 \
-  deploy/discord.env.example /etc/hermes-rs/discord.env
+sudo install -d -o zion -g zion -m 0750 /etc/agent-zion
+sudo install -d -o zion -g zion -m 0750 /var/lib/agent-zion
+sudo install -o zion -g zion -m 0600 \
+  deploy/discord.env.example /etc/agent-zion/discord.env
 sudo install -o root -g root -m 0644 \
-  deploy/hermes-discord.service /etc/systemd/system/hermes-discord.service
+  deploy/zion-discord.service /etc/systemd/system/zion-discord.service
 ```
 
-Fill `DISCORD_BOT_TOKEN=` in `/etc/hermes-rs/discord.env` on the host. Never paste
+Fill `DISCORD_BOT_TOKEN=` in `/etc/agent-zion/discord.env` on the host. Never paste
 it into chat or a shell history file.
 
 **Set the channel allowlist in the unit.** The bot refuses to start with an empty
@@ -149,27 +149,27 @@ list, so edit `ExecStart` and add one `--channel <id>` per channel before enabli
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now hermes-discord
-systemctl is-active hermes-discord       # expect: active
+sudo systemctl enable --now zion-discord
+systemctl is-active zion-discord       # expect: active
 ```
 
 Read back that it actually reached Discord — a bot that starts but never
 identifies is the common failure:
 
 ```bash
-journalctl -u hermes-discord -n 30 --no-pager | grep -iE 'ready|identified|error'
+journalctl -u zion-discord -n 30 --no-pager | grep -iE 'ready|identified|error'
 ```
 
 ### Refusal checks (run these before trusting the unit)
 
 ```bash
 # 1. No allowlist: must exit 1, must not connect.
-sudo -u hermes /opt/hermes-rs/bin/hermes discord --token-env DISCORD_BOT_TOKEN
+sudo -u zion /opt/agent-zion/bin/zion discord --token-env DISCORD_BOT_TOKEN
 # stderr: no --channel given: refusing to start...
 echo $?    # 1
 
 # 2. Token unset: must exit 1 and must NOT echo the token or its value.
-sudo -u hermes env -u DISCORD_BOT_TOKEN /opt/hermes-rs/bin/hermes discord --channel 1
+sudo -u zion env -u DISCORD_BOT_TOKEN /opt/agent-zion/bin/zion discord --channel 1
 # stderr: environment variable DISCORD_BOT_TOKEN is unset
 echo $?    # 1
 ```
@@ -187,20 +187,20 @@ echo $?    # 1
 
 ```bash
 # The surface a harness tree is validated against
-/opt/hermes-rs/bin/hermes harness surface
+/opt/agent-zion/bin/zion harness surface
 
 # Read a real tree off disk and validate it
-/opt/hermes-rs/bin/hermes harness validate --dir /path/to/harness
+/opt/agent-zion/bin/zion harness validate --dir /path/to/harness
 
 # A real end-to-end run: proposer -> candidates -> judge -> composed harness
-/opt/hermes-rs/bin/hermes harness demo --task smoke --k 1
+/opt/agent-zion/bin/zion harness demo --task smoke --k 1
 # task: smoke / R: 4 / P: 3 / identity: PASS (R=4k, P=3k)
 
 # A benchmark sweep. Needs a JobBench checkout (dataset is NOT vendored).
-/opt/hermes-rs/bin/hermes harness sweep \
-  --dataset /var/lib/hermes-rs/job-bench/dataset/main \
+/opt/agent-zion/bin/zion harness sweep \
+  --dataset /var/lib/agent-zion/job-bench/dataset/main \
   --split all \
-  --run-root /var/lib/hermes-rs/sweeps
+  --run-root /var/lib/agent-zion/sweeps
 ```
 
 The sweep prints a summary and CSV rows. **Read the `failed` count, not just

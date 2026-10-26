@@ -1,0 +1,17 @@
+[package]
+name = "zion-tools"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+zion-core = { path = "../zion-core" }
+zion-transport = { path = "../zion-transport" }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

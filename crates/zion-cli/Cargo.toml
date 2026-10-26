@@ -1,0 +1,21 @@
+[package]
+name = "zion-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zion"
+path = "src/main.rs"
+
+[dependencies]
+async-trait.workspace = true
+clap.workspace = true
+zion-config.workspace = true
+zion-bench.workspace = true
+zion-discord.workspace = true
+zion-harness.workspace = true
+zion-server.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -48,10 +48,10 @@ case "$host" in
 esac
 
 # 3. a real link works — build one tiny crate, not the whole workspace
-if ( cd "$WT" && cargo build -p hermes-core >/dev/null 2>&1 ); then
-  say "link smoke test (hermes-core)" "PASS"
+if ( cd "$WT" && cargo build -p zion-core >/dev/null 2>&1 ); then
+  say "link smoke test (zion-core)" "PASS"
 else
-  say "link smoke test (hermes-core)" "FAIL — MSVC linker or missing MinGW"
+  say "link smoke test (zion-core)" "FAIL — MSVC linker or missing MinGW"
   fail=1
 fi
 

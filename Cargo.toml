@@ -1,17 +1,17 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/hermes-transport",
-  "crates/hermes-core",
-  "crates/hermes-config",
-  "crates/hermes-provider",
-  "crates/hermes-tools",
-  "crates/hermes-agent",
-  "crates/hermes-harness",
-  "crates/hermes-server",
-  "crates/hermes-cli",
-  "crates/hermes-discord",
-  "crates/hermes-bench",
+  "crates/zion-transport",
+  "crates/zion-core",
+  "crates/zion-config",
+  "crates/zion-provider",
+  "crates/zion-tools",
+  "crates/zion-agent",
+  "crates/zion-harness",
+  "crates/zion-server",
+  "crates/zion-cli",
+  "crates/zion-discord",
+  "crates/zion-bench",
 ]
 
 [workspace.package]
@@ -36,13 +36,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
-hermes-agent = { path = "crates/hermes-agent" }
-hermes-bench = { path = "crates/hermes-bench" }
-hermes-config = { path = "crates/hermes-config" }
-hermes-discord = { path = "crates/hermes-discord" }
-hermes-core = { path = "crates/hermes-core" }
-hermes-harness = { path = "crates/hermes-harness" }
-hermes-provider = { path = "crates/hermes-provider" }
-hermes-server = { path = "crates/hermes-server" }
-hermes-tools = { path = "crates/hermes-tools" }
-hermes-transport = { path = "crates/hermes-transport" }
+zion-agent = { path = "crates/zion-agent" }
+zion-bench = { path = "crates/zion-bench" }
+zion-config = { path = "crates/zion-config" }
+zion-discord = { path = "crates/zion-discord" }
+zion-core = { path = "crates/zion-core" }
+zion-harness = { path = "crates/zion-harness" }
+zion-provider = { path = "crates/zion-provider" }
+zion-server = { path = "crates/zion-server" }
+zion-tools = { path = "crates/zion-tools" }
+zion-transport = { path = "crates/zion-transport" }

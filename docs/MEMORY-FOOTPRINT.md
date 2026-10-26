@@ -2,7 +2,7 @@
 
 Measured on the development host (16 logical cores) with the release binary and
 the real provider/tools/agent crates. The probe harness is
-`crates/hermes-agent/examples/rss_probe.rs`; it runs N concurrent agents using a
+`crates/zion-agent/examples/rss_probe.rs`; it runs N concurrent agents using a
 scripted in-process provider, so it exercises the loop, tool dispatch, and
 transcript handling without network access.
 
@@ -10,7 +10,7 @@ transcript handling without network access.
 
 | Scenario | Baseline RSS | Final RSS | Delta |
 |---|---|---|---|
-| CLI single run (`hermes version`) | — | **6.5 MB peak** | — |
+| CLI single run (`zion version`) | — | **6.5 MB peak** | — |
 | 1 agent, 20 turns | 12.6 MB | 12.7 MB | ~0 |
 | 10 agents, 50 turns each (500 total) | 6.1 MB | 11.2 MB | **+5.1 MB** |
 | 10 agents, 500 turns each (5,000 total) | 6.1 MB | 10.9 MB | **+4.8 MB** |
@@ -31,11 +31,11 @@ Release binary on disk: **11.6 MB**.
 
 | Process | RSS |
 |---|---|
-| Hermes gateway (Python) | 526 MB |
+| Zion gateway (Python) | 526 MB |
 | Python runtime | 513 MB |
-| Smaller Hermes workers (Python) | 68–82 MB |
+| Smaller Zion workers (Python) | 68–82 MB |
 
-One Python Hermes process is roughly **50×** the footprint of ten Rust agents
+One Python Zion process is roughly **50×** the footprint of ten Rust agents
 under this workload.
 
 ## What this measurement does NOT cover
@@ -47,7 +47,7 @@ Do not size production capacity from the table above alone.
    dominated by live transcript size, not the agent machinery.
 2. **Streaming.** No SSE is implemented yet; buffered response bodies for large
    completions add per-request memory.
-3. **The server session map.** `hermes-server` holds transcripts per session and
+3. **The server session map.** `zion-server` holds transcripts per session and
    is bounded deliberately (session count cap + per-transcript cap). Those caps,
    not the agent loop, set the worst-case server footprint.
 4. **Provider HTTP client pools.** Connection buffers and TLS state per
@@ -55,11 +55,11 @@ Do not size production capacity from the table above alone.
 
 **Planning figure:** allow **15–40 MB per idle-ish agent** and **50–150 MB per
 agent mid-conversation with a large context**. Ten agents then sit comfortably
-within 1–2 GB, against roughly 5 GB for ten Python Hermes processes.
+within 1–2 GB, against roughly 5 GB for ten Python Zion processes.
 
 ## Reproducing
 
 ```bash
-cargo build --release -p hermes-agent --example rss_probe
+cargo build --release -p zion-agent --example rss_probe
 ./target/release/examples/rss_probe <agents> <turns_each>
 ```

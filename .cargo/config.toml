@@ -1,4 +1,4 @@
-# Windows cargo configuration for hermes-rust-port
+# Windows cargo configuration for agent-zion
 # Removed WSL/Linux-specific paths
 
 [build]

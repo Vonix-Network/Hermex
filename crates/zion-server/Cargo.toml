@@ -1,0 +1,26 @@
+[package]
+name = "zion-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+zion-agent.workspace = true
+zion-config.workspace = true
+zion-core.workspace = true
+zion-harness.workspace = true
+zion-provider.workspace = true
+zion-tools.workspace = true
+zion-transport.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "signal"] }
+tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true

@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zion — the agent runtime that shows its work</title>
+<meta name="description" content="Zion is a Rust agent runtime: 11 crates, a 13-panel operator console, and the Harness² recursive-harnessing method fused into one binary. Every claim on this page is read from the source.">
+<meta name="color-scheme" content="dark light">
+<meta property="og:title" content="Zion — the agent runtime that shows its work">
+<meta property="og:description" content="Rust agent runtime + Harness² recursive harnessing + a 13-panel operator console. Fail-closed by default.">
+<meta property="og:type" content="website">
+<link rel="preload" href="assets/fonts/bg-800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/is-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2f04a'/%3E%3Cpath d='M9 9h14L9 23h14' fill='none' stroke='%230a0b0d' stroke-width='4'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="masthead">
+  <div class="shell masthead__inner">
+    <a class="brand" href="#top" aria-label="Zion home">
+      <span class="brand__mark" aria-hidden="true">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M3 3h10L3 13h10" stroke="#0a0b0d" stroke-width="2.1" stroke-linecap="square"/>
+        </svg>
+      </span>
+      <span class="brand__name">Zion</span>
+      <span class="brand__sub">agent runtime</span>
+    </a>
+    <nav aria-label="Sections">
+      <ul>
+        <li><a href="#runtime">Runtime</a></li>
+        <li><a href="#console">Console</a></li>
+        <li><a href="#harness">Harness</a></li>
+        <li><a href="#safety">Safety</a></li>
+        <li><a href="#interfaces">Interfaces</a></li>
+        <li><a href="#limits">Limits</a></li>
+      </ul>
+    </nav>
+    <div class="masthead__cta">
+      <a class="btn btn--ghost btn--sm" href="#quickstart">Build it</a>
+      <a class="btn btn--primary btn--sm" href="#console">See the console</a>
+    </div>
+    <button class="navtoggle" type="button" id="navopen" aria-label="Open menu" aria-expanded="false" aria-controls="drawer">
+      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="drawer" id="drawer" role="dialog" aria-modal="true" aria-label="Menu">
+  <button class="drawer__scrim" type="button" id="drawerclose" tabindex="-1" aria-label="Close menu"></button>
+  <div class="drawer__panel">
+    <button class="drawer__close" type="button" id="drawerx" aria-label="Close menu">✕</button>
+    <a href="#runtime">Runtime</a>
+    <a href="#console">Console</a>
+    <a href="#harness">Harness²</a>
+    <a href="#bench">Bench</a>
+    <a href="#safety">Safety</a>
+    <a href="#interfaces">Interfaces</a>
+    <a href="#limits">Limits</a>
+    <a href="#quickstart">Quickstart</a>
+    <div class="drawer__cta">
+      <a class="btn btn--primary" href="#quickstart">Build it</a>
+    </div>
+  </div>
+</div>
+
+<main id="main">
+
+<!-- ============================================================== HERO -->
+<section class="hero s-ink" id="top">
+  <div class="shell hero__grid">
+    <div>
+      <p class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>Rust · 11 crates · 41,116 lines · 532 tests</p>
+      <h1 class="hero__title">The agent runtime that <em>shows its work</em>.</h1>
+      <p class="hero__lede">
+        Zion fuses the <strong>Hermes agent runtime</strong> with the <strong>Harness²</strong>
+        recursive-harnessing method into one Rust binary. It ships an operator console
+        that reads live state, an approval lane that stops before it writes, and a
+        budget ledger that rejects a run rather than round it up.
+      </p>
+      <p class="hero__lede" style="margin-bottom:26px">
+        No sign-in. No managed service. One process you build, run, and audit yourself.
+      </p>
+      <div class="hero__actions">
+        <a class="btn btn--primary" href="#quickstart">
+          Build from source
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3 8h9M8 4l4 4-4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </a>
+        <a class="btn btn--ghost" href="#console">Tour the console</a>
+      </div>
+      <ul class="hero__facts">
+        <li><b>13</b><span>console panels</span></li>
+        <li><b>35</b><span>HTTP routes</span></li>
+        <li><b>R = 4k</b><span>ledger identity</span></li>
+        <li><b>0</b><span><code>todo!()</code> left</span></li>
+      </ul>
+    </div>
+
+    <div class="gate" aria-hidden="true">
+      <svg viewBox="0 0 400 400" role="presentation">
+        <defs>
+          <radialGradient id="core" cx="50%" cy="46%" r="52%">
+            <stop offset="0%" stop-color="#e6ffa3" stop-opacity=".95"/>
+            <stop offset="42%" stop-color="#c2f04a" stop-opacity=".42"/>
+            <stop offset="100%" stop-color="#c2f04a" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="beam" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#c2f04a" stop-opacity="0"/>
+            <stop offset="50%" stop-color="#c2f04a" stop-opacity=".55"/>
+            <stop offset="100%" stop-color="#c2f04a" stop-opacity="0"/>
+          </linearGradient>
+          <clipPath id="ringclip"><circle cx="200" cy="184" r="118"/></clipPath>
+        </defs>
+
+        <!-- outer gate frame -->
+        <circle cx="200" cy="184" r="150" fill="none" stroke="#f1f2ec" stroke-opacity=".13" stroke-width="1"/>
+        <circle cx="200" cy="184" r="128" fill="none" stroke="#f1f2ec" stroke-opacity=".22" stroke-width="1"/>
+        <circle cx="200" cy="184" r="118" fill="url(#core)"/>
+
+        <!-- orbit ticks -->
+        <g clip-path="url(#ringclip)" stroke="#c2f04a" stroke-opacity=".8">
+          <g class="spin">
+            <circle cx="200" cy="184" r="104" fill="none" stroke="#c2f04a" stroke-opacity=".45"
+                    stroke-width="1.5" stroke-dasharray="2 10"/>
+            <circle cx="200" cy="184" r="86" fill="none" stroke="#c2f04a" stroke-opacity=".7"
+                    stroke-width="2" stroke-dasharray="46 190"/>
+            <circle cx="200" cy="184" r="70" fill="none" stroke="#f1f2ec" stroke-opacity=".5"
+                    stroke-width="1" stroke-dasharray="1 7"/>
+          </g>
+        </g>
+
+        <!-- the Z glyph -->
+        <path d="M156 132h88L156 236h88" fill="none" stroke="#0a0b0d" stroke-opacity=".82"
+              stroke-width="13" stroke-linejoin="miter" stroke-linecap="square"/>
+        <path d="M156 132h88L156 236h88" fill="none" stroke="#f1f2ec" stroke-opacity=".9"
+              stroke-width="3" stroke-linejoin="miter" stroke-linecap="square"/>
+
+        <!-- connector stubs -->
+        <g stroke="url(#beam)" stroke-width="1.5">
+          <path d="M200 34v34"/><path d="M200 300v34"/>
+          <path d="M50 184h34"/><path d="M316 184h34"/>
+        </g>
+        <g fill="#c2f04a">
+          <circle cx="200" cy="30" r="3.2"/><circle cx="200" cy="304" r="3.2"/>
+          <circle cx="46" cy="184" r="3.2"/><circle cx="320" cy="184" r="3.2"/>
+        </g>
+
+        <!-- base rail: crate count -->
+        <g font-family="'JetBrains Mono', monospace" font-size="8.5" fill="#f1f2ec" fill-opacity=".45">
+          <text x="200" y="352" text-anchor="middle" letter-spacing="2.4">C1–C8 · COMPONENT TREE</text>
+        </g>
+        <g stroke="#f1f2ec" stroke-opacity=".16">
+          <path d="M120 364h160"/>
+        </g>
+        <g fill="#c2f04a" fill-opacity=".85">
+          <circle cx="120" cy="364" r="2"/><circle cx="173" cy="364" r="2"/>
+          <circle cx="226" cy="364" r="2"/><circle cx="280" cy="364" r="2"/>
+        </g>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================== WHAT IT IS -->
+<section class="band s-ink" id="what">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">01</p>
+      <div class="head__body">
+        <h2>Two lineages, fused — not a rewrite of one.</h2>
+        <p>
+          Zion is not a port of a single codebase. It is a runtime and a method joined at
+          a typed boundary: <strong>Hermes</strong> supplies providers, tools, the agent turn
+          loop, the server and the CLI. <strong>Harness²</strong> supplies the idea that the
+          harness around a model — not the model — is the thing you optimize.
+        </p>
+      </div>
+    </div>
+
+    <div class="grid grid--2">
+      <div class="card">
+        <div class="card__top">
+          <span class="card__id">runtime</span>
+          <span class="card__tag">NousResearch/hermes-agent</span>
+        </div>
+        <h3>The agent loop, the tools, the wire</h3>
+        <p>
+          An OpenAI-compatible provider with real HTTP, retries, and credential redaction.
+          A bounded tool registry jailed to one workspace. A multi-iteration turn loop with
+          per-turn budgets and a stop reason on every exit.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top">
+          <span class="card__id">method</span>
+          <span class="card__tag">google-research/harness2 · Apache-2.0</span>
+        </div>
+        <h3>The harness is the artifact</h3>
+        <p>
+          Model weights stay fixed while the system prompt, guardrails, memory, tool
+          guidance, subagents, skills, scripts and plugins are proposed, probed and
+          composed against each other. The comparison is contrastive — no ground truth
+          needed.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= RUNTIME -->
+<section class="band s-paper" id="runtime">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">02</p>
+      <div class="head__body">
+        <h2>Eleven crates, one binary.</h2>
+        <p>
+          The workspace is layered so a boundary defect is a compile error rather than a
+          runtime surprise. Wire types live in one crate and nowhere else — the single
+          most common porting defect is a provider request that drifts from the contract.
+        </p>
+      </div>
+    </div>
+
+    <div class="tablewrap">
+      <table class="spec">
+        <caption>Cargo workspace · measured from source</caption>
+        <thead>
+          <tr><th scope="col">Crate</th><th scope="col">Responsibility</th><th scope="col" class="num">Source</th><th scope="col" class="num">Tests</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code>hermes-transport</code></th><td class="dim">Provider wire types, stream event shapes, credential redaction</td><td class="num">2,017</td><td class="num">8</td></tr>
+          <tr><th scope="row"><code>hermes-core</code></th><td class="dim">Provider and tool contracts, bounded JSON rules</td><td class="num">1,176</td><td class="num">6</td></tr>
+          <tr><th scope="row"><code>hermes-config</code></th><td class="dim">Profile scope resolution, session store, config precedence</td><td class="num">824</td><td class="num">12</td></tr>
+          <tr><th scope="row"><code>hermes-provider</code></th><td class="dim">OpenAI-compatible HTTP provider with retry and scrub</td><td class="num">745</td><td class="num">7</td></tr>
+          <tr><th scope="row"><code>hermes-tools</code></th><td class="dim">Registry, workspace jail, file and exec tools, effect classes</td><td class="num">3,709</td><td class="num">31</td></tr>
+          <tr><th scope="row"><code>hermes-agent</code></th><td class="dim">Turn loop, approval policy, command classification</td><td class="num">1,175</td><td class="num">29</td></tr>
+          <tr><th scope="row"><code>hermes-harness</code></th><td class="dim">Harness²: component tree, ledger, recursion, judge, library</td><td class="num">9,632</td><td class="num">141</td></tr>
+          <tr><th scope="row"><code>hermes-bench</code></th><td class="dim">Substrate launchers, JobBench / LAB / WorkBuddy adapters, sweep</td><td class="num">7,964</td><td class="num">133</td></tr>
+          <tr><th scope="row"><code>hermes-server</code></th><td class="dim">HTTP server, 13-panel console, approvals, audit, graph index</td><td class="num">10,558</td><td class="num">141</td></tr>
+          <tr><th scope="row"><code>hermes-discord</code></th><td class="dim">Gateway, REST with rate-limit retry, deny-by-default channel policy</td><td class="num">2,854</td><td class="num">24</td></tr>
+          <tr><th scope="row"><code>hermes-cli</code></th><td class="dim"><code>chat</code> · <code>serve</code> · <code>doctor</code> · <code>discord</code> · <code>harness</code> · <code>version</code></td><td class="num">462</td><td class="num">—</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid grid--3" style="margin-top:26px">
+      <div class="card">
+        <div class="card__top"><h3>One provider contract</h3></div>
+        <p>
+          Tool calls and provider responses share a single wire module. Mixing the two
+          contract shapes is the defect that silently breaks a transcript, so the types
+          make it unrepresentable.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Transcript validity is enforced</h3></div>
+        <p>
+          Every tool result must have a preceding call with the same id, and no id may
+          appear twice. A loop change that violates this fails a validation pass instead
+          of shipping.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Workspace jail, lexically first</h3></div>
+        <p>
+          A path is rejected before the filesystem is touched when normalization walks
+          out. Paths that stay inside are then canonicalized, so a symlink pointing out is
+          refused before any tool opens it.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= CONSOLE -->
+<section class="band s-ink" id="console">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">03</p>
+      <div class="head__body">
+        <h2>Thirteen panels, zero invented numbers.</h2>
+        <p>
+          The console is embedded in the binary — 20 assets, no bundler, no CDN, no build
+          step. Every panel reads a real route and renders an explicit
+          <code>unavailable</code> state with its reason when the server cannot answer.
+          A plausible default would be worse than a gap, because the operator cannot tell
+          the difference.
+        </p>
+      </div>
+    </div>
+
+    <div class="panels">
+      <div class="panelrow"><span class="panelrow__n">01</span><div><b>Overview</b><span>Live route, model, session, turn telemetry and rate limits, read from the same flags the routes branch on.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">02</span><div><b>Sessions</b><span>Search, rename, pin, tag and clear. 100 concurrent slots, 64 transcript messages, 32 tags per session.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">03</span><div><b>Transcript</b><span>The current session's messages plus the tool calls behind them, with stop reason per turn.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">04</span><div><b>Tools</b><span>Registry definitions, JSON schema, effect class and whether an approval is required — fail-closed for unclassified tools.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">05</span><div><b>Approvals</b><span>Pending effects with a 600 s TTL, 32-slot queue and 256 KB payload cap, plus the append-only audit ring.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">06</span><div><b>Workspace</b><span>Jail-scoped tree, single-file read, bounded search and approval-gated writes.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">07</span><div><b>Agents</b><span>Real sessions listed with an honest statement that this build has no spawn or stop API.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">08</span><div><b>Missions</b><span>The Harness² library: task, domain, sequence, lesson, always-on character cost, ledger state.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">09</span><div><b>Graph</b><span>Startup-rooted workspace index. Containment edges only — the server knows no import or call edges, so none are drawn.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">10</span><div><b>Vision</b><span>Browser capability probe and the server's upload lane, which reports unavailable because no upload route exists.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">11</span><div><b>Voice</b><span>Speech recognition, synthesis and audio-graph capability probed in the browser, with lifecycle state from the orb.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">12</span><div><b>Settings</b><span>Ten groups — provider, model, runtime, tools, security, workspace, voice, UI, Harness, diagnostics — each read live.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">13</span><div><b>Diagnostics</b><span>Build identity, feature flags with their on/off reason, resource limits and recent events.</span></div></div>
+    </div>
+
+    <div class="grid grid--2" style="margin-top:30px">
+      <div class="card">
+        <div class="card__top"><span class="card__id">orb</span><span class="card__tag">canvas · no library</span></div>
+        <h3>20 orb renderers, state from the lifecycle</h3>
+        <p>
+          The voice surface is a hand-written canvas engine with 20 distinct orb styles —
+          geodesic wireframe, ferrofluid, synaptic lattice, hex shield, crystal
+          icosahedron and more. State is driven by the turn lifecycle, never by a button:
+          listening, thinking and speaking each have their own motion grammar.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">a11y</span><span class="card__tag">checked statically</span></div>
+        <h3>No HTML parser ever sees model output</h3>
+        <p>
+          A static checker parses every asset for balanced brackets and refuses
+          <code>innerHTML</code>, <code>outerHTML</code>, <code>insertAdjacentHTML</code>,
+          <code>document.write</code>, <code>eval</code> and <code>new Function</code>. It
+          also proves every fetched API path exists in the route table.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= HARNESS -->
+<section class="band s-paper" id="harness">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">04</p>
+      <div class="head__body">
+        <h2>The harness is a data structure you can diff.</h2>
+        <p>
+          Eight components, fixed by the method. A proposal emits only what it changes, so
+          every unmentioned component is inherited unchanged — the edit contract is
+          <strong>omitted-is-inherited</strong>, and <code>diff</code> is its exact inverse.
+        </p>
+      </div>
+    </div>
+
+    <div class="grid grid--4">
+      <div class="card"><div class="card__top"><span class="card__id">c1</span><span class="card__tag">always-on</span></div><h3>System prompt</h3><p>The standing instruction set. Counts against the always-on character cap.</p></div>
+      <div class="card"><div class="card__top"><span class="card__id">c2</span><span class="card__tag">always-on</span></div><h3>Guardrails</h3><p>Refusals and trigger lines. Also capped, because it competes with output budget.</p></div>
+      <div class="card"><div class="card__top"><span class="card__id">c3</span><span class="card__tag">always-on</span></div><h3>Memory</h3><p>Long-term facts and pointers, loaded every turn.</p></div>
+      <div class="card"><div class="card__top"><span class="card__id">c4</span><span class="card__tag">always-on</span></div><h3>Tool guidance</h3><p>How and when to reach for a tool. The fourth and last capped component.</p></div>
+      <div class="card"><div class="card__top"><span class="card__id">c5</span><span class="card__tag">on demand</span></div><h3>Subagents</h3><p>Delegated workers, each in its own context window.</p></div>
+      <div class="card"><div class="card__top"><span class="card__id">c6</span><span class="card__tag">on demand</span></div><h3>Skills</h3><p>Procedures loaded by trigger rather than by default.</p></div>
+      <div class="card"><div class="card__top"><span class="card__id">c7</span><span class="card__tag">on demand</span></div><h3>Scripts</h3><p>Deterministic helpers the agent can shell out to.</p></div>
+      <div class="card"><div class="card__top"><span class="card__id">c8</span><span class="card__tag">on demand</span></div><h3>Plugins</h3><p>Code that acts inside the tool loop itself.</p></div>
+    </div>
+
+    <div class="grid grid--2" style="margin-top:26px">
+      <div class="card">
+        <div class="card__top"><span class="card__id">ledger</span><span class="card__tag">the audit</span></div>
+        <h3>The budget identity is the whole point</h3>
+        <p>
+          A recursion run has a fixed shape: <code>R = 4k</code> rollouts — <code>k</code>
+          base, <code>2k</code> candidate probes, <code>k</code> finals — and
+          <code>P = 3k</code> sessions. Candidate probes <em>are</em> rollouts, and
+          <code>assert_identity()</code> rejects any run that does not land exactly on it.
+          Duplicate labels are checked <em>before</em> counts, because a duplicate means one
+          stage overwrote another: a candidate the ledger counted was never produced while
+          the totals still looked right.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">recursion</span><span class="card__tag">contrastive</span></div>
+        <h3>Propose · Probe · Compose</h3>
+        <p>
+          Parallel or sequential. Adopted harnesses and evidence-backed lessons persist
+          into an improvement harness for the next task. It needs no grader and no
+          ground-truth labels — it compares behavior across executions of the same task,
+          which is why it works on work that has no answer key.
+        </p>
+      </div>
+    </div>
+
+    <div class="tablewrap" style="margin-top:26px">
+      <table class="spec">
+        <caption>What is ported, and what is not</caption>
+        <thead><tr><th scope="col">Piece</th><th scope="col">State</th><th scope="col">Detail</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Component tree</th><td><span class="status-pill status-pill--on">ported</span></td><td class="dim">Validation, autotrigger, hooks, diversity scoring, diff</td></tr>
+          <tr><th scope="row">Budget ledger</th><td><span class="status-pill status-pill--on">faithful</span></td><td class="dim">Identity assertion, duplicate-before-counts</td></tr>
+          <tr><th scope="row">Recursion engine</th><td><span class="status-pill status-pill--on">ported</span></td><td class="dim">Parallel + sequential, improvement harness, lessons</td></tr>
+          <tr><th scope="row">Prompts</th><td><span class="status-pill status-pill--on">ported</span></td><td class="dim">Inventory, propose, aggregate, select, reflect, distil</td></tr>
+          <tr><th scope="row">Proposer</th><td><span class="status-pill status-pill--on">ported</span></td><td class="dim">CLI-backed and mock; rejects any path off-surface</td></tr>
+          <tr><th scope="row">Judge</th><td><span class="status-pill status-pill--on">ported</span></td><td class="dim">Rubric, CLI and deterministic. A failure is a typed error, never a zero</td></tr>
+          <tr><th scope="row">Library</th><td><span class="status-pill status-pill--on">ported</span></td><td class="dim">Durable, per-domain persistence</td></tr>
+          <tr><th scope="row">Bench adapters</th><td><span class="status-pill status-pill--on">ported</span></td><td class="dim">JobBench, LAB and WorkBuddy read a dataset from disk — never vendored</td></tr>
+          <tr><th scope="row">Improver context</th><td><span class="status-pill status-pill--part">partial</span></td><td class="dim">Atomic writes only; full context assembly is not ported</td></tr>
+          <tr><th scope="row">Benchmark datasets</th><td><span class="status-pill status-pill--off">content</span></td><td class="dim">Downloaded from Hugging Face, not code. A sweep needs one materialized first</td></tr>
+          <tr><th scope="row">Live model sweep</th><td><span class="status-pill status-pill--off">not run</span></td><td class="dim">Proposer and judge exist; no run has been executed against a real dataset</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- =============================================================== BENCH -->
+<section class="band s-ink" id="bench">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">05</p>
+      <div class="head__body">
+        <h2>One call runs the whole experiment.</h2>
+        <p>
+          A sweep drives adapter → substrate → judge → report and writes every artifact to
+          disk. A missing CLI is <code>NotInstalled</code>, not a zero score; a missing
+          dataset is an error, not an empty result.
+        </p>
+      </div>
+    </div>
+
+    <div class="grid grid--3">
+      <div class="card">
+        <div class="card__top"><h3>Adapters</h3><span class="card__tag">3</span></div>
+        <p>JobBench, LAB and WorkBuddy. Each owns which tasks exist, what domain a task belongs to, the prompt the agent received, the stock harness tree, and the invariant a proposal must satisfy.</p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Substrates</h3><span class="card__tag">2</span></div>
+        <p>OpenCode and Codex. A substrate owns how a process is launched: argv in, captured output out, timeout enforced by killing the child, and reported cost distinguished from an absent cost.</p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Report</h3><span class="card__tag">csv + summary</span></div>
+        <p>Per-task rows with score, cost and delivered flag, plus an aggregate summary. Spend that the CLI never reported is labeled unreported rather than counted as zero.</p>
+      </div>
+    </div>
+
+    <div class="code" style="margin-top:26px">
+      <div class="code__bar">
+        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+        <span style="margin-left:8px">harness</span>
+        <button class="code__copy" type="button" data-copy="harness-cli">Copy</button>
+      </div>
+      <pre id="harness-cli"><span class="c"># the editable surface: always-on paths, character cap, directories</span>
+hermes harness surface
+
+<span class="c"># validate a real harness tree on disk — non-zero exit on failure</span>
+hermes harness validate --dir ./harness
+
+<span class="c"># one task end to end: real Driver, R=4, P=3, identity asserted</span>
+hermes harness demo --task smoke --k 1
+
+<span class="c"># adapter → substrate → judge → report in a single call</span>
+hermes harness sweep --dataset ./jobbench --split all --run-root ./runs</pre>
+    </div>
+
+    <p style="margin-top:18px;font-size:13.5px;color:var(--on-ink-faint);font-family:var(--font-mono)">
+      measured: <span style="color:var(--lime)">identity: PASS (R=4k, P=3k)</span> — the demo's proposer and judge are
+      deterministic stubs. They prove the wiring and the budget identity, not model quality.
+    </p>
+  </div>
+</section>
+
+<!-- ============================================================== SAFETY -->
+<section class="band s-paper" id="safety">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">06</p>
+      <div class="head__body">
+        <h2>Deny by default, then prove the refusal.</h2>
+        <p>
+          Every guard is a separate module with its own tests, because a guard tangled into
+          a handler is a guard nobody can test. Unknown configuration is a startup error —
+          an unrecognized auth mode must never silently weaken to "allow".
+        </p>
+      </div>
+    </div>
+
+    <div class="grid grid--2">
+      <div class="card">
+        <div class="card__top"><h3>Inbound authentication</h3><span class="card__tag">3 modes</span></div>
+        <p>
+          <code>required</code> takes a bearer token from a named environment variable —
+          the value is never read at startup, logged, or echoed. <code>loopback</code>
+          accepts unauthenticated requests only from a loopback peer. <code>disabled</code>
+          must be an explicit choice, never a fallback.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Console accounts</h3><span class="card__tag">PBKDF2</span></div>
+        <p>
+          Passwords are stored as PBKDF2-HMAC-SHA256 with a per-account random salt and a
+          10-character minimum. Only the <em>hash</em> of a session cookie is kept, and the
+          cookie is <code>HttpOnly</code>, <code>SameSite=Strict</code>.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Two-step effects</h3><span class="card__tag">600 s TTL</span></div>
+        <p>
+          A console-initiated write stores the exact payload, waits for an operator
+          decision, and only then touches the disk. The payload is re-validated against the
+          same jail at execution time, because an approval must not launder a path that has
+          since become unsafe.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Append-only audit</h3><span class="card__tag">2,000 entries</span></div>
+        <p>
+          A resolution appends its own entry and leaves the request entry intact, so the
+          history shows the request and the decision as separate facts. Retention is a
+          bounded ring, and the count of dropped entries is reported rather than hidden.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Command classification</h3><span class="card__tag">3 classes</span></div>
+        <p>
+          Safe, dangerous, hardline — with an unconditional deny floor from
+          <code>HERMES_DENY_COMMANDS</code>. A command is classified and the policy reason
+          is reported; the console never executes one.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Tool effects</h3><span class="card__tag">fail-closed</span></div>
+        <p>
+          Four tools, each classified as read-only, mutating or destructive. A tool with no
+          entry in the classification table is reported as <em>mutating</em> and
+          <em>approval-required</em>, so registering a new tool makes the console cautious
+          instead of quietly optimistic.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Rate limit and CORS</h3><span class="card__tag">burst guard</span></div>
+        <p>
+          600 requests per 60 seconds per client — a burst guard, not a quota, because a
+          single console view fetches a dozen routes. CORS takes exact origins; an empty
+          list allows no browser origin at all.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Secret scrubbing</h3><span class="card__tag">at the boundary</span></div>
+        <p>
+          Provider error bodies and Debug output are scrubbed of the credential before they
+          surface. The API key is represented to the console only as a variable name plus a
+          boolean <code>present</code>.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================== INTERFACES -->
+<section class="band s-ink" id="interfaces">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">07</p>
+      <div class="head__body">
+        <h2>One runner wiring. Every front end agrees.</h2>
+        <p>
+          <code>build_runner_from_env()</code> is the single construction path — the Discord
+          bot and the HTTP server both use it. A second wiring path drifts, and a front end
+          that behaves differently from the server is a bug.
+        </p>
+      </div>
+    </div>
+
+    <div class="grid grid--3">
+      <div class="card">
+        <div class="card__top"><h3>CLI</h3><span class="card__tag">6 commands</span></div>
+        <p><code>chat</code> runs one turn and prints iterations, tool calls and token counts to stderr. <code>serve</code> starts the HTTP server and console. <code>doctor</code> checks config, bind, credential and tool registry.</p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>HTTP</h3><span class="card__tag">35 routes</span></div>
+        <p>Chat, sessions, tags, tools, approvals, audit, workspace, harness, missions, diagnostics, models, config, graph and auth. Every route answers either its documented body or a typed error envelope.</p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Discord</h3><span class="card__tag">deny by default</span></div>
+        <p>Messages in allowlisted channels become agent turns. An empty channel list refuses to start with exit 1 — a bot that connects, sees everything and answers nothing looks like a bug, so the failure is loud.</p>
+      </div>
+    </div>
+
+    <div class="code" style="margin-top:26px">
+      <div class="code__bar">
+        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+        <span style="margin-left:8px">serve + configure</span>
+        <button class="code__copy" type="button" data-copy="serve-cli">Copy</button>
+      </div>
+      <pre id="serve-cli"><span class="c"># any OpenAI-compatible endpoint — hosted, vLLM, Ollama, or a gateway in your VPC</span>
+<span class="k">export</span> HERMES_BASE_URL=<span class="s">"http://127.0.0.1:11434/v1"</span>
+<span class="k">export</span> HERMES_MODEL=<span class="s">"your-model"</span>
+
+<span class="c"># the NAME of the variable holding the key — never the key on the command line</span>
+<span class="k">export</span> HERMES_API_KEY_ENV=HERMES_API_KEY
+
+<span class="c"># the only directory the tools may touch</span>
+<span class="k">export</span> HERMES_WORKSPACE=<span class="s">"/srv/zion/workspace"</span>
+
+<span class="c"># required | loopback | disabled — anything else is a startup error</span>
+<span class="k">export</span> HERMES_AUTH_MODE=required
+<span class="k">export</span> HERMES_AUTH_TOKEN_ENV=HERMES_SERVER_TOKEN
+
+hermes serve</pre>
+    </div>
+
+    <div class="tablewrap" style="margin-top:26px">
+      <table class="spec">
+        <caption>Configuration surface</caption>
+        <thead><tr><th scope="col">Variable</th><th scope="col">Meaning</th><th scope="col">Default</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>HERMES_BASE_URL</code></th><td class="dim">Provider base URL including the version segment</td><td><code>127.0.0.1:11434/v1</code></td></tr>
+          <tr><th scope="row"><code>HERMES_MODEL</code></th><td class="dim">Model identifier passed to the provider</td><td class="dim">from config</td></tr>
+          <tr><th scope="row"><code>HERMES_API_KEY_ENV</code></th><td class="dim">Name of the variable holding the credential</td><td><code>HERMES_API_KEY</code></td></tr>
+          <tr><th scope="row"><code>HERMES_WORKSPACE</code></th><td class="dim">Root the tools are jailed to</td><td class="dim">current directory</td></tr>
+          <tr><th scope="row"><code>HERMES_AUTH_MODE</code></th><td class="dim">Inbound auth policy</td><td><code>loopback</code></td></tr>
+          <tr><th scope="row"><code>HERMES_RATE_LIMIT</code></th><td class="dim">Requests per window, per client</td><td><code>600</code></td></tr>
+          <tr><th scope="row"><code>HERMES_CORS_ORIGINS</code></th><td class="dim">Exact origins; empty allows none</td><td class="dim">none</td></tr>
+          <tr><th scope="row"><code>HERMES_GRAPH_ROOT</code></th><td class="dim">Enable the workspace index. Resolved once at startup</td><td class="dim">off</td></tr>
+          <tr><th scope="row"><code>HERMES_HARNESS_ROOT</code></th><td class="dim">Enable the improvement library</td><td class="dim">off</td></tr>
+          <tr><th scope="row"><code>HERMES_DENY_COMMANDS</code></th><td class="dim">Comma-separated command globs as an unconditional deny floor</td><td class="dim">empty</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================== LIMITS -->
+<section class="band s-paper" id="limits">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">08</p>
+      <div class="head__body">
+        <h2>What this build does not do.</h2>
+        <p>
+          A status table that only lists successes is marketing. These are the gaps, stated
+          so you can decide whether Zion fits before you spend a day on it.
+        </p>
+      </div>
+    </div>
+
+    <div class="tablewrap">
+      <table class="spec">
+        <caption>Honest limits · this revision</caption>
+        <thead><tr><th scope="col">Area</th><th scope="col">State</th><th scope="col">Consequence</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Streaming</th><td><span class="status-pill status-pill--off">not implemented</span></td><td class="dim">No SSE. A turn arrives complete, not token by token</td></tr>
+          <tr><th scope="row">Session durability</th><td><span class="status-pill status-pill--off">in memory</span></td><td class="dim">Transcripts do not survive a restart. The durable JSONL store is profile-scoped but not yet the console's backing</td></tr>
+          <tr><th scope="row">Cron and gateway runtime</th><td><span class="status-pill status-pill--off">flags only</span></td><td class="dim">The config carries the flags; no scheduler or gateway loop runs behind them</td></tr>
+          <tr><th scope="row">Agent fleet</th><td><span class="status-pill status-pill--part">unavailable</span></td><td class="dim">No spawn or stop API. The panel lists real sessions and says so</td></tr>
+          <tr><th scope="row">Vision</th><td><span class="status-pill status-pill--part">unavailable</span></td><td class="dim">No upload or analysis endpoint. The panel reports the browser probe only</td></tr>
+          <tr><th scope="row">Improver context</th><td><span class="status-pill status-pill--part">partial</span></td><td class="dim">Atomic writes only; full improver-context assembly is unported</td></tr>
+          <tr><th scope="row">Live sweep</th><td><span class="status-pill status-pill--off">not run</span></td><td class="dim">Wiring and budget identity are proven; model quality is not claimed</td></tr>
+          <tr><th scope="row">Console command execution</th><td><span class="status-pill status-pill--part">classify only</span></td><td class="dim">Commands are classified and explained; the console does not run them</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ========================================================== QUICKSTART -->
+<section class="band s-ink" id="quickstart">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">09</p>
+      <div class="head__body">
+        <h2>Four commands to a running console.</h2>
+        <p>
+          No installer, no service mesh, no account. Rust 1.99.1, a C toolchain, and an
+          OpenAI-compatible endpoint you already have.
+        </p>
+      </div>
+    </div>
+
+    <div class="grid grid--2">
+      <div class="code">
+        <div class="code__bar">
+          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span style="margin-left:8px">build</span>
+          <button class="code__copy" type="button" data-copy="build-cli">Copy</button>
+        </div>
+        <pre id="build-cli"><span class="c"># gates, in order — all four before you ship anything</span>
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build -p hermes-cli --release</pre>
+      </div>
+      <div class="code">
+        <div class="code__bar">
+          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span style="margin-left:8px">first run</span>
+          <button class="code__copy" type="button" data-copy="run-cli">Copy</button>
+        </div>
+        <pre id="run-cli"><span class="c"># check the environment before you serve anything</span>
+./target/release/hermes doctor
+
+<span class="c"># one turn against your provider</span>
+./target/release/hermes chat --query <span class="s">"list the files here"</span>
+
+<span class="c"># the server and console</span>
+./target/release/hermes serve</pre>
+      </div>
+    </div>
+
+    <div class="grid grid--3" style="margin-top:26px">
+      <div class="card">
+        <div class="card__top"><h3>Deploy as a unit</h3></div>
+        <p>A hardened systemd unit and an environment template ship in <code>deploy/</code>, with a runbook whose every step has a read-back command.</p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Nothing is committed</h3></div>
+        <p>The environment template contains no secrets. Install it <code>0600</code>, owned by the service user, and fill it on the host.</p>
+      </div>
+      <div class="card">
+        <div class="card__top"><h3>Read the limits first</h3></div>
+        <p>Section 08 is not a disclaimer. If you need streaming or durable transcripts today, this build will disappoint you — deliberately, in writing.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ FAQ -->
+<section class="band s-paper" id="faq">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">10</p>
+      <div class="head__body">
+        <h2>Questions worth asking before you build.</h2>
+      </div>
+    </div>
+
+    <div class="faq">
+      <details open>
+        <summary>Is Zion a fork of Hermes?</summary>
+        <div class="answer">
+          It is a clean-room Rust implementation of the Hermes agent runtime fused with the
+          Harness² method. Hermes is the runtime authority; Harness² is the method
+          authority. A third public Rust repository is treated as a reference and never as
+          authority. Zion is not a 1:1 parity claim, and section 08 lists where it diverges.
+        </div>
+      </details>
+      <details>
+        <summary>Do I need an account or a managed service?</summary>
+        <div class="answer">
+          No. Zion has no hosted tier and no sign-in. You point it at an OpenAI-compatible
+          endpoint — a provider API, vLLM, Ollama, or a gateway inside your own network —
+          and it runs as a process you own. The console's own account system is local, with
+          one operator account created on first setup.
+        </div>
+      </details>
+      <details>
+        <summary>What does "fail-closed" actually change in practice?</summary>
+        <div class="answer">
+          Three concrete behaviors. An unclassified tool is reported as mutating and
+          approval-required instead of safe. An unrecognized auth mode is a startup error
+          instead of a silent downgrade. An approval re-validates its payload against the
+          jail at execution time, so a path that became unsafe between request and decision
+          is still refused.
+        </div>
+      </details>
+      <details>
+        <summary>Why does the ledger reject a run instead of reporting a score?</summary>
+        <div class="answer">
+          Because a run whose shape does not match <code>R = 4k</code> and
+          <code>P = 3k</code> did not execute the experiment you think it did. If a stage
+          wrote a duplicate run id, one candidate silently overwrote another: the totals
+          still add up while a candidate the ledger counted was never produced. Rejecting is
+          the only honest answer.
+        </div>
+      </details>
+      <details>
+        <summary>Can the console show a number the server did not produce?</summary>
+        <div class="answer">
+          Not by design. A field is present only when the server produced it. Where the
+          answer is unknown the field is null with a sibling reason, or the endpoint returns
+          a typed error envelope — never a plausible default, because the UI cannot tell the
+          difference and the operator would trust it.
+        </div>
+      </details>
+      <details>
+        <summary>Does my code leave the machine?</summary>
+        <div class="answer">
+          Only what you send to your own provider as part of a prompt. There is no telemetry
+          endpoint, no update check, and no upload route in this build — which is precisely
+          why the Vision panel reports unavailable rather than offering a capture button
+          that has nowhere to send an image.
+        </div>
+      </details>
+      <details>
+        <summary>What is the minimum server footprint?</summary>
+        <div class="answer">
+          One statically linked binary plus a workspace directory. The workspace was built
+          for minimum server requirements: no database, no message broker, no sidecar. State
+          that must be durable is files on disk; state that is not is memory, and the limits
+          section says which is which.
+        </div>
+      </details>
+      <details>
+        <summary>How is the console tested if there is no bundler?</summary>
+        <div class="answer">
+          Statically. A checker tokenizes every asset for balanced brackets, refuses the six
+          DOM-injection and eval primitives, verifies every call site names a member its
+          module actually exports, and proves every <code>fetch('/api/…')</code> path exists
+          in the server's route table. A typo becomes a failed check rather than a TypeError
+          in a panel nobody opened yet.
+        </div>
+      </details>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer s-ink">
+  <div class="shell">
+    <div class="footer__grid">
+      <div>
+        <a class="brand" href="#top" style="margin-bottom:14px">
+          <span class="brand__mark" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 3h10L3 13h10" stroke="#0a0b0d" stroke-width="2.1" stroke-linecap="square"/></svg>
+          </span>
+          <span class="brand__name">Zion</span>
+        </a>
+        <p style="max-width:34ch;font-size:13.5px;color:var(--on-ink-faint)">
+          A Rust agent runtime and recursive-harnessing layer. Built to be audited, not
+          trusted.
+        </p>
+      </div>
+      <div>
+        <h4>Product</h4>
+        <ul>
+          <li><a href="#runtime">Runtime</a></li>
+          <li><a href="#console">Console</a></li>
+          <li><a href="#harness">Harness²</a></li>
+          <li><a href="#bench">Bench</a></li>
+        </ul>
+      </div>
+      <div>
+        <h4>Operate</h4>
+        <ul>
+          <li><a href="#safety">Safety model</a></li>
+          <li><a href="#interfaces">Interfaces</a></li>
+          <li><a href="#limits">Limits</a></li>
+          <li><a href="#quickstart">Quickstart</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer__base">
+      <span>ZION · 11 CRATES · 41,116 LINES · 532 TESTS</span>
+      <span>RUST 1.99.1</span>
+      <span>BUILT BY VONIX</span>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/site.js" defer></script>
+</body>
+</html>

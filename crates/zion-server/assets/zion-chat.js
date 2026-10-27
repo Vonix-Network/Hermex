@@ -15,7 +15,7 @@
  *            per-message meta row (time · copy · speak)
  *            streaming caret, jump-to-bottom chip
  *            a composer that grows, Enter sends, Shift+Enter newlines
- *          Cindy's dark palette values are kept for the new elements:
+ *          The dark palette values kept for the new elements:
  *            surface-elevated #2c2c2a  border-default #3c3c3a
  *            text-primary #d4d4d4      text-secondary #a3a3a3
  *            text-tertiary #737373     msg-link #60a5fa
@@ -53,7 +53,7 @@
     /* richer bubbles need room than the orb's 82% default */
     '.b{max-width:min(86%,620px)}',
 
-    /* ---- content typography (Cindy's scale, orb's colours) ---- */
+    /* ---- content typography (the console type scale, orb's colours) ---- */
     '.b p{margin:0 0 8px}.b p:last-child{margin-bottom:0}',
     '.b strong{color:#fff;font-weight:600}',
     '.b em{font-style:italic;opacity:.94}',
@@ -117,7 +117,7 @@
     'background:' + T.text + ';vertical-align:text-bottom;animation:vxBlink 1s steps(2) infinite}',
     '@keyframes vxBlink{50%{opacity:0}}',
 
-    /* ---- composer: orb's #cr, given Cindy's focus ring ---- */
+    /* ---- composer: orb's #cr, given the console focus ring ---- */
     '#cr{background:#080d16cc!important;border:1px solid #ffffff1f!important;',
     'border-radius:16px!important;padding:7px 8px 7px 13px!important;',
     'display:flex;align-items:flex-end;gap:8px;backdrop-filter:blur(14px);',

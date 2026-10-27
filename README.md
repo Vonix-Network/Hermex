@@ -3,20 +3,30 @@
 A clean-room Rust implementation of the **agent runtime fused with the
 Harness² recursive-harnessing method**, built for minimum server requirements.
 
-Two lineages:
+Three lineages:
 
 - **The agent runtime** (`NousResearch/hermes-agent`) — the runtime: providers,
   tools, agent loop, server, CLI. Pinned authority recorded in the parent pin.
 - **Harness²** (`google-research/harness2`, Apache-2.0) — the method: an agent's
   *harness* (prompts, tools, memory, skills, orchestration) is the thing being
   optimized, with model weights held fixed.
+- **Cindy.app** — the product surface: a ready-from-day-one agent you can install
+  and use, rather than a framework you assemble first. Fused as the operator
+  console (13 live panels), the orb presence layer (20 renderers), browser voice,
+  multi-harness substrate switching, deny-by-default Discord reach, and a
+  first-run owner account. No Cindy code is used; what is borrowed is the
+  *product shape* — that an agent runtime should be usable the moment it starts.
 
 The public Lumio Rust repository is a reference only, never authority.
 
+**Naming note:** Harness² and Cindy.app appear only in this README, as provenance.
+The shipped console, CLI help and website describe the same capabilities in Agent
+Zion's own terms — no third-party product names leak into the UI.
+
 ## Honest status
 
-This is **not** a 1:1 parity claim, and the gap is large. What exists today is a
-working agent core plus a **partial** harnessing layer.
+This is **not** a 1:1 parity claim against any lineage. What exists today is a
+working agent core, a working harnessing layer, and a shipped operator console.
 
 ### Harness² coverage — measured, not claimed
 
@@ -44,15 +54,21 @@ downloaded, not code) and the Python CLI, which `zion` replaces.
 | `substrate/codex.py` | 480 | 383 | **ported** — `codex exec` argv, timeout, cost |
 | `benchmarks/tasks.py` | 88 | 1,121 | **ported + expanded** |
 | `benchmarks/jobbench.py` | 1,175 | 424 | **adapter ported** — dataset read from disk, not vendored |
+| `benchmarks/lab.py` | — | 712 | **adapter ported** — `impl BenchmarkAdapter for LabAdapter` |
+| `benchmarks/workbuddy.py` | — | 1,149 | **adapter ported** — `impl BenchmarkAdapter for WorkBuddyAdapter` |
+| `benchmarks/wb_render.py` | — | 758 | **ported** |
 | *(new)* driver | — | 320 | **wiring: Proposer → Recursion → Judge** |
 | *(new)* sweep | — | 482 | **benchmark × substrate × judge × report in one call** |
+
+All three benchmark adapters (JobBench, LAB, WorkBuddy) implement the
+`BenchmarkAdapter` trait. What is **not** done is the dataset *content*: each
+adapter reads its dataset from disk, and none is vendored into the repository.
 
 **What is genuinely not done:**
 
 | Gap | Why it matters |
 |---|---|
 | Benchmark **datasets** (JobBench/LAB/WorkBuddy content) | Downloaded from Hugging Face, not code. A sweep needs one materialised first. |
-| `benchmarks/lab.py`, `workbuddy.py`, `wb_render.py` | Only the JobBench adapter is ported; LAB and WorkBuddy adapters are not. |
 | Python `cli/*`, `install.py`, `preflight.py`, `demo.py` | Replaced by `zion harness …`; the Python originals are not ported. |
 | A live model sweep | `CliProposer`/`CliJudge` exist, but no run has been executed against a real dataset with a real model. |
 | `core/context.py` beyond atomic writes | Improver-context assembly is not ported. |
@@ -81,18 +97,23 @@ live sweep against a real dataset.
 | Provider transport (real HTTP, retries, credential redaction) | **implemented, tested** |
 | Tools (`read_file`, `write_file`, `list_dir`, `exec`) + workspace jail | **implemented, tested** |
 | Agent turn loop (multi-iteration, tool dispatch, budgets) | **implemented, tested** |
-| Server (`/health`, `/status`, `/v1/chat`) + CLI | **implemented, tested** |
-| Harness² 8-component tree + validation | **partial** (see table above) |
+| Server (`/health`, `/status`, `/v1/chat`) + 35 routes + CLI | **implemented, tested** |
+| Operator console — 13 panels, 20 assets, no bundler | **implemented, tested** |
+| Orb presence layer — 20 renderers, lifecycle-driven | **implemented, tested** |
+| Harness² 8-component tree + validation | **implemented, tested** |
 | Harness² budget ledger (`R=4k`, `P=3k`) | **faithful** |
-| Harness² recursion engine | **skeleton** — no proposer, judge, or benchmark |
-| Harness² benchmark adapters (JobBench/LAB/WorkBuddy) | not implemented |
+| Harness² recursion engine (Propose · Probe · Compose) | **implemented** — parallel + sequential |
+| Harness² proposer (CLI + mock) and judge (rubric + CLI + deterministic) | **implemented, tested** |
+| Harness² benchmark adapters (JobBench/LAB/WorkBuddy) | **all three implemented** — datasets read from disk |
+| Discord transport (gateway, REST, deny-by-default channels) | **implemented, tested** (24 tests) |
+| First-run owner account (PBKDF2, HttpOnly session) | **implemented, tested** |
+| Approvals lane (600 s TTL, 32 slots, append-only audit) | **implemented, tested** |
+| Session store (durable JSONL, profile-scoped) | **implemented** — not yet the console's backing store |
 | Streaming (SSE) | not implemented |
-| Gateway, cron, credential store | not implemented |
-| Multi-platform adapters (Discord/Telegram/…) | Discord transport in progress |
-| Persistent session store | not implemented (server holds sessions in memory) |
-
-**Minimum path to a runnable harness:** `prompts.py` → `proposer.py` →
-`substrate/opencode.py` → one benchmark adapter → `judge.py` (~3,500 lines).
+| Cron / gateway runtime loops | flags only — no scheduler runs behind them |
+| Agent spawn/stop API | not implemented (panel reports it) |
+| Vision upload/analysis endpoint | not implemented (panel reports it) |
+| Live model sweep against a real dataset | not run |
 
 ## Crates
 
@@ -104,15 +125,17 @@ live sweep against a real dataset.
 | `zion-provider` | real OpenAI-compatible HTTP provider (`ChatProvider` trait) |
 | `zion-tools` | tool registry, workspace jail, file + exec tools |
 | `zion-agent` | turn loop (`TurnRunner`), approval policy |
-| `zion-harness` | Harness² layer: component tree, ledger, recursion, improvement harness |
-| `zion-server` | HTTP server |
-| `zion-cli` | `zion serve` / `chat` / `doctor` / `version` |
+| `zion-harness` | Harness² layer: component tree, ledger, recursion, proposer, judge, library |
+| `zion-bench` | substrates, benchmark adapters (JobBench/LAB/WorkBuddy), sweep |
+| `zion-server` | HTTP server, 13-panel console, approvals, audit, graph index |
+| `zion-discord` | gateway bot, REST with rate-limit retry, deny-by-default channels |
+| `zion-cli` | `zion serve` / `chat` / `doctor` / `discord` / `harness` / `version` |
 
 ## The Harness² layer
 
-`zion-harness` implements **part** of the method — the three pieces below are
-real and tested, but see the coverage table above before believing the layer is
-complete. There is no proposer, judge, or benchmark, so it cannot yet be run.
+`zion-harness` implements the method end to end: component tree, budget ledger,
+recursion engine, proposer, judge and improvement library. The benchmark
+adapters live in `zion-bench` alongside the substrates.
 
 **The eight components** (`c1..c8`) — system prompt, guardrails, memory, tool
 guidance, subagents, skills, scripts, plugins — as a validated, diffable map.
@@ -133,6 +156,28 @@ ledger counts was never produced, yet the totals still look right.
 carries adopted harnesses plus evidence-backed lessons into a persistent
 `ImprovementHarness` for the next task. It is contrastive — no ground truth is
 required.
+
+**Proposer and judge** are both real. The proposer runs CLI-backed or mock and
+rejects any path off the surface inventory. The judge supports rubric, CLI and
+deterministic modes, and a CLI failure is a typed error rather than a zero score.
+
+## The product surface
+
+The runtime ships as something you can use, not a framework you assemble first.
+This is the part fused from Cindy.app's product shape:
+
+| Capability | Where |
+|---|---|
+| Operator console, 13 live panels, no bundler or CDN | `crates/zion-server/assets/` |
+| Orb presence layer, 20 renderers, state from the turn lifecycle | `orb-core.js` |
+| Browser voice — STT, TTS, audio-graph capability probe | `zion-voice.js` |
+| Multi-harness switching across substrates (OpenCode, Codex) | `zion-bench/src/opencode.rs`, `codex.rs` |
+| Deny-by-default Discord reach | `crates/zion-discord` |
+| First-run owner account, then sign-in | `crates/zion-server/src/auth.rs` |
+| Approvals lane + append-only audit | `crates/zion-server/src/approvals.rs` |
+
+Every panel renders an explicit *unavailable* state with its reason when the
+server cannot answer, rather than a plausible default.
 
 
 ## Build and test

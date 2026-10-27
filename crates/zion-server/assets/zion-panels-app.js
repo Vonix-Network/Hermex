@@ -426,7 +426,7 @@
     host.appendChild(appearance);
 
     /* --- missions --- */
-    var missions = Ui.section('Missions and Harness²');
+    var missions = Ui.section('Missions and harnessing');
     if (harness.ok) {
       missions.appendChild(Ui.row('Surface', harness.value.surface));
       missions.appendChild(Ui.row('Always-on cap', harness.value.always_on_max + ' chars'));

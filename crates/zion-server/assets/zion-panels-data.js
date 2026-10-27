@@ -1,4 +1,4 @@
-/* Zion panels — Workspace, Agents, Missions/Harness², Graph.
+/* Zion panels — Workspace, Agents, Missions, Graph.
  *
  * Same rule as the core panels: a panel renders what the server returned, and an
  * unsupported lane renders the server's own reason in red instead of a plausible
@@ -352,13 +352,13 @@
   }
 
   /* ================================================================== *
-   * Missions and Harness²
+   * Missions and harnessing
    * ================================================================== */
 
   Console.register({
     id: 'missions',
     label: 'Missions',
-    hint: 'Harness² library, recursion modes, ledger identity',
+    hint: 'Harnessing library, recursion modes, ledger identity',
     watch: [],
     render: function (host) {
       Ui.loading(host, 'Reading the improvement library');

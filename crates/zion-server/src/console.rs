@@ -1558,7 +1558,7 @@ pub fn config_body(
             },
             SectionView {
                 id: "missions",
-                title: "Missions and Harness²",
+                title: "Missions and harnessing",
                 state: if flags.harness_enabled {
                     "live"
                 } else {

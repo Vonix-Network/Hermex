@@ -183,7 +183,7 @@ echo $?    # 1
 - The token is read from the env var **named** by `--token-env`. It is never a
   struct field, never in `Debug`, never in an error message, never logged.
 
-## 9. Benchmark sweeps (Harness²)
+## 9. Benchmark sweeps
 
 ```bash
 # The surface a harness tree is validated against

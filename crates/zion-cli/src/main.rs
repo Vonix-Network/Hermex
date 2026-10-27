@@ -78,7 +78,7 @@ enum Command {
         #[arg(long, default_value_t = 1900)]
         max_reply_chars: usize,
     },
-    /// Harness² operations: inspect the surface, validate a tree, run a demo.
+    /// Harness operations: inspect the surface, validate a tree, run a demo.
     Harness {
         #[command(subcommand)]
         action: HarnessAction,

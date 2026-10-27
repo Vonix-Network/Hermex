@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Zion — the agent runtime that shows its work</title>
-<meta name="description" content="Agent Zion is a Rust agent runtime: 11 crates, a 13-panel operator console, and the Harness² recursive-harnessing method fused into one binary. Every claim on this page is read from the source.">
+<meta name="description" content="Agent Zion is a Rust agent runtime: 11 crates, a 13-panel operator console, and a recursive harnessing layer in one binary. Every claim on this page is read from the source.">
 <meta name="color-scheme" content="dark light">
 <meta property="og:title" content="Agent Zion — the agent runtime that shows its work">
-<meta property="og:description" content="Rust agent runtime + Harness² recursive harnessing + a 13-panel operator console. Fail-closed by default.">
+<meta property="og:description" content="Rust agent runtime + recursive harnessing + a 13-panel operator console. Fail-closed by default.">
 <meta property="og:type" content="website">
-<link rel="preload" href="assets/fonts/bg-800.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="assets/fonts/is-400.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c2f04a'/%3E%3Cpath d='M9 9h14L9 23h14' fill='none' stroke='%230a0b0d' stroke-width='4'/%3E%3C/svg%3E">
+<link rel="preload" href="assets/fonts/geist-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/geist-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c6f24e'/%3E%3Cpath d='M9 9h14L9 23h14' fill='none' stroke='%230e0d13' stroke-width='4'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/site.css">
 <script>document.documentElement.classList.add('js');</script>
 </head>
@@ -23,7 +23,7 @@
     <a class="brand" href="#top" aria-label="Agent Zion home">
       <span class="brand__mark" aria-hidden="true">
         <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M3 3h10L3 13h10" stroke="#0a0b0d" stroke-width="2.1" stroke-linecap="square"/>
+          <path d="M3 3h10L3 13h10" stroke="#0e0d13" stroke-width="2.1" stroke-linecap="square"/>
         </svg>
       </span>
       <span class="brand__name">Agent Zion</span>
@@ -55,7 +55,7 @@
     <button class="drawer__close" type="button" id="drawerx" aria-label="Close menu">✕</button>
     <a href="#runtime">Runtime</a>
     <a href="#console">Console</a>
-    <a href="#harness">Harness²</a>
+    <a href="#harness">Harness</a>
     <a href="#bench">Bench</a>
     <a href="#safety">Safety</a>
     <a href="#interfaces">Interfaces</a>
@@ -76,13 +76,13 @@
       <p class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>Rust · 11 crates · 41,298 lines · 532 tests</p>
       <h1 class="hero__title">The agent runtime that <em>shows its work</em>.</h1>
       <p class="hero__lede">
-        Agent Zion fuses the <strong>agent runtime</strong> with the <strong>Harness²</strong>
-        recursive-harnessing method into one Rust binary. It ships an operator console
+        Agent Zion fuses the <strong>agent runtime</strong> with a
+        <strong>recursive harnessing layer</strong> into one Rust binary. It ships an operator console
         that reads live state, an approval lane that stops before it writes, and a
         budget ledger that rejects a run rather than round it up.
       </p>
       <p class="hero__lede" style="margin-bottom:26px">
-        No sign-in. No managed service. One process you build, run, and audit yourself.
+        No hosted account. No managed service. One process you build, run, and audit yourself.
       </p>
       <div class="hero__actions">
         <a class="btn btn--primary" href="#quickstart">
@@ -103,39 +103,39 @@
       <svg viewBox="0 0 400 400" role="presentation">
         <defs>
           <radialGradient id="core" cx="50%" cy="46%" r="52%">
-            <stop offset="0%" stop-color="#e6ffa3" stop-opacity=".95"/>
-            <stop offset="42%" stop-color="#c2f04a" stop-opacity=".42"/>
-            <stop offset="100%" stop-color="#c2f04a" stop-opacity="0"/>
+            <stop offset="0%" stop-color="#e8ffb0" stop-opacity=".95"/>
+            <stop offset="42%" stop-color="#c6f24e" stop-opacity=".42"/>
+            <stop offset="100%" stop-color="#c6f24e" stop-opacity="0"/>
           </radialGradient>
           <linearGradient id="beam" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#c2f04a" stop-opacity="0"/>
-            <stop offset="50%" stop-color="#c2f04a" stop-opacity=".55"/>
-            <stop offset="100%" stop-color="#c2f04a" stop-opacity="0"/>
+            <stop offset="0%" stop-color="#c6f24e" stop-opacity="0"/>
+            <stop offset="50%" stop-color="#c6f24e" stop-opacity=".55"/>
+            <stop offset="100%" stop-color="#c6f24e" stop-opacity="0"/>
           </linearGradient>
           <clipPath id="ringclip"><circle cx="200" cy="184" r="118"/></clipPath>
         </defs>
 
         <!-- outer gate frame -->
-        <circle cx="200" cy="184" r="150" fill="none" stroke="#f1f2ec" stroke-opacity=".13" stroke-width="1"/>
-        <circle cx="200" cy="184" r="128" fill="none" stroke="#f1f2ec" stroke-opacity=".22" stroke-width="1"/>
+        <circle cx="200" cy="184" r="150" fill="none" stroke="#f2ede3" stroke-opacity=".13" stroke-width="1"/>
+        <circle cx="200" cy="184" r="128" fill="none" stroke="#f2ede3" stroke-opacity=".22" stroke-width="1"/>
         <circle cx="200" cy="184" r="118" fill="url(#core)"/>
 
         <!-- orbit ticks -->
-        <g clip-path="url(#ringclip)" stroke="#c2f04a" stroke-opacity=".8">
+        <g clip-path="url(#ringclip)" stroke="#c6f24e" stroke-opacity=".8">
           <g class="spin">
-            <circle cx="200" cy="184" r="104" fill="none" stroke="#c2f04a" stroke-opacity=".45"
+            <circle cx="200" cy="184" r="104" fill="none" stroke="#c6f24e" stroke-opacity=".45"
                     stroke-width="1.5" stroke-dasharray="2 10"/>
-            <circle cx="200" cy="184" r="86" fill="none" stroke="#c2f04a" stroke-opacity=".7"
+            <circle cx="200" cy="184" r="86" fill="none" stroke="#c6f24e" stroke-opacity=".7"
                     stroke-width="2" stroke-dasharray="46 190"/>
-            <circle cx="200" cy="184" r="70" fill="none" stroke="#f1f2ec" stroke-opacity=".5"
+            <circle cx="200" cy="184" r="70" fill="none" stroke="#f2ede3" stroke-opacity=".5"
                     stroke-width="1" stroke-dasharray="1 7"/>
           </g>
         </g>
 
         <!-- the Z glyph -->
-        <path d="M156 132h88L156 236h88" fill="none" stroke="#0a0b0d" stroke-opacity=".82"
+        <path d="M156 132h88L156 236h88" fill="none" stroke="#0e0d13" stroke-opacity=".82"
               stroke-width="13" stroke-linejoin="miter" stroke-linecap="square"/>
-        <path d="M156 132h88L156 236h88" fill="none" stroke="#f1f2ec" stroke-opacity=".9"
+        <path d="M156 132h88L156 236h88" fill="none" stroke="#f2ede3" stroke-opacity=".9"
               stroke-width="3" stroke-linejoin="miter" stroke-linecap="square"/>
 
         <!-- connector stubs -->
@@ -143,19 +143,19 @@
           <path d="M200 34v34"/><path d="M200 300v34"/>
           <path d="M50 184h34"/><path d="M316 184h34"/>
         </g>
-        <g fill="#c2f04a">
+        <g fill="#c6f24e">
           <circle cx="200" cy="30" r="3.2"/><circle cx="200" cy="304" r="3.2"/>
           <circle cx="46" cy="184" r="3.2"/><circle cx="320" cy="184" r="3.2"/>
         </g>
 
-        <!-- base rail: crate count -->
-        <g font-family="'JetBrains Mono', monospace" font-size="8.5" fill="#f1f2ec" fill-opacity=".45">
-          <text x="200" y="352" text-anchor="middle" letter-spacing="2.4">C1–C8 · COMPONENT TREE</text>
+        <!-- base rail: the four capped always-on components -->
+        <g font-family="'Geist Mono', ui-monospace, monospace" font-size="9" fill="#f2ede3" fill-opacity=".5">
+          <text x="200" y="352" text-anchor="middle" letter-spacing="2.2">4 CAPPED · 4 ON DEMAND</text>
         </g>
-        <g stroke="#f1f2ec" stroke-opacity=".16">
+        <g stroke="#f2ede3" stroke-opacity=".16">
           <path d="M120 364h160"/>
         </g>
-        <g fill="#c2f04a" fill-opacity=".85">
+        <g fill="#c6f24e" fill-opacity=".85">
           <circle cx="120" cy="364" r="2"/><circle cx="173" cy="364" r="2"/>
           <circle cx="226" cy="364" r="2"/><circle cx="280" cy="364" r="2"/>
         </g>
@@ -170,13 +170,12 @@
     <div class="head">
       <p class="head__num">01</p>
       <div class="head__body">
-        <h2>Two lineages, fused — not a rewrite of one.</h2>
+        <h2>Runtime and harness, joined at a typed boundary.</h2>
         <p>
-          Agent Zion is not a port of a single codebase. It is a runtime and a method
-          joined at a typed boundary: the <strong>agent runtime lineage</strong> supplies
-          providers, tools, the agent turn loop, the server and the CLI, and
-          <strong>Harness²</strong> supplies the idea that the harness around a model — not
-          the model — is the thing you optimize.
+          Agent Zion is two halves that refuse to blur. The <strong>runtime</strong>
+          supplies providers, tools, the agent turn loop, the server and the CLI. The
+          <strong>harnessing layer</strong> supplies the idea that the harness around a
+          model — not the model — is the thing you optimize.
         </p>
       </div>
     </div>
@@ -185,7 +184,7 @@
       <div class="card">
         <div class="card__top">
           <span class="card__id">runtime</span>
-          <span class="card__tag">runtime lineage</span>
+          <span class="card__tag">11 crates</span>
         </div>
         <h3>The agent loop, the tools, the wire</h3>
         <p>
@@ -197,7 +196,7 @@
       <div class="card">
         <div class="card__top">
           <span class="card__id">method</span>
-          <span class="card__tag">method lineage · Apache-2.0</span>
+          <span class="card__tag">harnessing</span>
         </div>
         <h3>The harness is the artifact</h3>
         <p>
@@ -239,7 +238,7 @@
           <tr><th scope="row"><code>zion-provider</code></th><td class="dim">OpenAI-compatible HTTP provider with retry and scrub</td><td class="num">745</td><td class="num">7</td></tr>
           <tr><th scope="row"><code>zion-tools</code></th><td class="dim">Registry, workspace jail, file and exec tools, effect classes</td><td class="num">3,755</td><td class="num">31</td></tr>
           <tr><th scope="row"><code>zion-agent</code></th><td class="dim">Turn loop, approval policy, command classification</td><td class="num">1,175</td><td class="num">29</td></tr>
-          <tr><th scope="row"><code>zion-harness</code></th><td class="dim">Harness²: component tree, ledger, recursion, judge, library</td><td class="num">9,721</td><td class="num">141</td></tr>
+          <tr><th scope="row"><code>zion-harness</code></th><td class="dim">Harnessing: component tree, ledger, recursion, judge, library</td><td class="num">9,721</td><td class="num">141</td></tr>
           <tr><th scope="row"><code>zion-bench</code></th><td class="dim">Substrate launchers, JobBench / LAB / WorkBuddy adapters, sweep</td><td class="num">8,013</td><td class="num">133</td></tr>
           <tr><th scope="row"><code>zion-server</code></th><td class="dim">HTTP server, 13-panel console, approvals, audit, graph index</td><td class="num">10,561</td><td class="num">141</td></tr>
           <tr><th scope="row"><code>zion-discord</code></th><td class="dim">Gateway, REST with rate-limit retry, deny-by-default channel policy</td><td class="num">2,851</td><td class="num">24</td></tr>
@@ -302,7 +301,7 @@
       <div class="panelrow"><span class="panelrow__n">05</span><div><b>Approvals</b><span>Pending effects with a 600 s TTL, 32-slot queue and 256 KB payload cap, plus the append-only audit ring.</span></div></div>
       <div class="panelrow"><span class="panelrow__n">06</span><div><b>Workspace</b><span>Jail-scoped tree, single-file read, bounded search and approval-gated writes.</span></div></div>
       <div class="panelrow"><span class="panelrow__n">07</span><div><b>Agents</b><span>Real sessions listed with an honest statement that this build has no spawn or stop API.</span></div></div>
-      <div class="panelrow"><span class="panelrow__n">08</span><div><b>Missions</b><span>The Harness² library: task, domain, sequence, lesson, always-on character cost, ledger state.</span></div></div>
+      <div class="panelrow"><span class="panelrow__n">08</span><div><b>Missions</b><span>The harnessing library: task, domain, sequence, lesson, always-on character cost, ledger state.</span></div></div>
       <div class="panelrow"><span class="panelrow__n">09</span><div><b>Graph</b><span>Startup-rooted workspace index. Containment edges only — the server knows no import or call edges, so none are drawn.</span></div></div>
       <div class="panelrow"><span class="panelrow__n">10</span><div><b>Vision</b><span>Browser capability probe and the server's upload lane, which reports unavailable because no upload route exists.</span></div></div>
       <div class="panelrow"><span class="panelrow__n">11</span><div><b>Voice</b><span>Speech recognition, synthesis and audio-graph capability probed in the browser, with lifecycle state from the orb.</span></div></div>
@@ -734,20 +733,19 @@ cargo build -p zion-cli --release</pre>
       <details open>
         <summary>Is Agent Zion a fork of another agent?</summary>
         <div class="answer">
-          It is a clean-room Rust implementation of an agent runtime fused with the
-          Harness² method. The runtime lineage is the authority for provider, tool and loop
-          behaviour; Harness² is the authority for the method. A third public Rust
-          repository is treated as a reference and never as authority. Agent Zion is not a
-          1:1 parity claim, and section 08 lists where it diverges.
+          No. It is a clean-room Rust implementation of an agent runtime with its own
+          recursive harnessing layer, written from scratch and owned here. Agent Zion is
+          not a 1:1 parity claim, and section 08 lists where it diverges.
         </div>
       </details>
       <details>
         <summary>Do I need an account or a managed service?</summary>
         <div class="answer">
-          No. Agent Zion has no hosted tier and no sign-in. You point it at an OpenAI-compatible
-          endpoint — a provider API, vLLM, Ollama, or a gateway inside your own network —
-          and it runs as a process you own. The console's own account system is local, with
-          one operator account created on first setup.
+          No. Agent Zion has no hosted tier and no cloud sign-in. You point it at an
+          OpenAI-compatible endpoint — a provider API, vLLM, Ollama, or a gateway inside your
+          own network — and it runs as a process you own. The console does gate itself: on
+          first run it asks you to create the single local owner account (PBKDF2-HMAC-SHA256,
+          HttpOnly session cookie), and that account never leaves the machine.
         </div>
       </details>
       <details>
@@ -819,7 +817,7 @@ cargo build -p zion-cli --release</pre>
       <div>
         <a class="brand" href="#top" style="margin-bottom:14px">
           <span class="brand__mark" aria-hidden="true">
-            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 3h10L3 13h10" stroke="#0a0b0d" stroke-width="2.1" stroke-linecap="square"/></svg>
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 3h10L3 13h10" stroke="#0e0d13" stroke-width="2.1" stroke-linecap="square"/></svg>
           </span>
           <span class="brand__name">Agent Zion</span>
         </a>
@@ -833,7 +831,7 @@ cargo build -p zion-cli --release</pre>
         <ul>
           <li><a href="#runtime">Runtime</a></li>
           <li><a href="#console">Console</a></li>
-          <li><a href="#harness">Harness²</a></li>
+          <li><a href="#harness">Harness</a></li>
           <li><a href="#bench">Bench</a></li>
         </ul>
       </div>

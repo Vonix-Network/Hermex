@@ -5,8 +5,8 @@ Harness² recursive-harnessing method**, built for minimum server requirements.
 
 Two lineages:
 
-- **Agent Zion** (`NousResearch/hermes-agent`) — the runtime: providers, tools,
-  agent loop, server, CLI. Pinned authority recorded in the parent pin.
+- **The agent runtime** (`NousResearch/hermes-agent`) — the runtime: providers,
+  tools, agent loop, server, CLI. Pinned authority recorded in the parent pin.
 - **Harness²** (`google-research/harness2`, Apache-2.0) — the method: an agent's
   *harness* (prompts, tools, memory, skills, orchestration) is the thing being
   optimized, with model weights held fixed.

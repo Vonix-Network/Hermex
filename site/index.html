@@ -76,7 +76,7 @@
       <p class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>Rust · 11 crates · 41,298 lines · 532 tests</p>
       <h1 class="hero__title">The agent runtime that <em>shows its work</em>.</h1>
       <p class="hero__lede">
-        Agent Zion fuses the <strong>Zion agent runtime</strong> with the <strong>Harness²</strong>
+        Agent Zion fuses the <strong>agent runtime</strong> with the <strong>Harness²</strong>
         recursive-harnessing method into one Rust binary. It ships an operator console
         that reads live state, an approval lane that stops before it writes, and a
         budget ledger that rejects a run rather than round it up.
@@ -172,10 +172,11 @@
       <div class="head__body">
         <h2>Two lineages, fused — not a rewrite of one.</h2>
         <p>
-          Zion is not a port of a single codebase. It is a runtime and a method joined at
-          a typed boundary: <strong>Zion</strong> supplies providers, tools, the agent turn
-          loop, the server and the CLI. <strong>Harness²</strong> supplies the idea that the
-          harness around a model — not the model — is the thing you optimize.
+          Agent Zion is not a port of a single codebase. It is a runtime and a method
+          joined at a typed boundary: the <strong>agent runtime lineage</strong> supplies
+          providers, tools, the agent turn loop, the server and the CLI, and
+          <strong>Harness²</strong> supplies the idea that the harness around a model — not
+          the model — is the thing you optimize.
         </p>
       </div>
     </div>
@@ -731,12 +732,13 @@ cargo build -p zion-cli --release</pre>
 
     <div class="faq">
       <details open>
-        <summary>Is Zion a fork of Zion?</summary>
+        <summary>Is Agent Zion a fork of another agent?</summary>
         <div class="answer">
-          It is a clean-room Rust implementation of the Zion agent runtime fused with the
-          Harness² method. Zion is the runtime authority; Harness² is the method
-          authority. A third public Rust repository is treated as a reference and never as
-          authority. Agent Zion is not a 1:1 parity claim, and section 08 lists where it diverges.
+          It is a clean-room Rust implementation of an agent runtime fused with the
+          Harness² method. The runtime lineage is the authority for provider, tool and loop
+          behaviour; Harness² is the authority for the method. A third public Rust
+          repository is treated as a reference and never as authority. Agent Zion is not a
+          1:1 parity claim, and section 08 lists where it diverges.
         </div>
       </details>
       <details>

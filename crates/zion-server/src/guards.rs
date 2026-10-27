@@ -146,7 +146,11 @@ impl RateLimiter {
 
     /// Default: 30 requests per 60 seconds per client.
     pub fn default_limits() -> Self {
-        Self::new(30, Duration::from_secs(60))
+        // A console page view fetches a dozen routes and refreshes the
+        // session list after every action, so an API-client budget of
+        // 30/min throttles ordinary use. This is a burst guard, not a
+        // quota.
+        Self::new(600, Duration::from_secs(60))
     }
 
     /// Record one request. Returns `Err` when the client is over budget.

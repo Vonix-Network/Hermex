@@ -6,7 +6,9 @@
 @font-face {
   font-family: "Bricolage Grotesque";
   src: url("fonts/bg-500.woff2") format("woff2");
-  font-weight: 400 600; font-style: normal; font-display: swap;
+  /* Static face, real weight 500. Declaring a 400-600 range on a non-variable
+     file makes the browser synthesise and fails document.fonts.check(). */
+  font-weight: 500; font-style: normal; font-display: swap;
 }
 @font-face {
   font-family: "Bricolage Grotesque";
@@ -768,7 +770,7 @@ h1.hero__title {
   gap: 32px;
   margin-bottom: 36px;
 }
-.footer h4 {
+.footer .footer__head {
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 500;

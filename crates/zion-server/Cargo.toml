@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ring.workspace = true
 bytes.workspace = true
 zion-agent.workspace = true
 zion-config.workspace = true

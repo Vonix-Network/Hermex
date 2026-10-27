@@ -21,6 +21,7 @@ license = "MIT"
 repository = "local-only"
 
 [workspace.dependencies]
+ring = "0.17"
 async-trait = "0.1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }

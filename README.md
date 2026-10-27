@@ -1,4 +1,4 @@
-# Agent Zion — the runtime × Harness²
+# Agent Zion — the agent runtime × Harness²
 
 A clean-room Rust implementation of the **agent runtime fused with the
 Harness² recursive-harnessing method**, built for minimum server requirements.

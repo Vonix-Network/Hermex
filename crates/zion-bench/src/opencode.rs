@@ -233,7 +233,10 @@ fn search_path(name: &Path) -> Option<PathBuf> {
 }
 
 fn candidate_names(file_name: &OsStr) -> Vec<std::ffi::OsString> {
+    #[cfg(windows)]
     let mut names = vec![file_name.to_os_string()];
+    #[cfg(not(windows))]
+    let names = vec![file_name.to_os_string()];
     #[cfg(windows)]
     {
         let base = file_name.to_string_lossy();

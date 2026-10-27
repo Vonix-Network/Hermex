@@ -132,5 +132,5 @@
   }, 300);
 
   /* ---- expose for the shell that embeds this page ---- */
-  window.VenixOrb = { send: send, state: state, session: function () { return sessionId; } };
+  window.ZionOrb = { send: send, state: state, session: function () { return sessionId; } };
 })();

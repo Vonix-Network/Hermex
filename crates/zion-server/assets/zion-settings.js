@@ -67,7 +67,7 @@
   }
 
   /* ---------------- shared state the panels read ---------------- */
-  var S = window.VenixSettings = {
+  var S = window.ZionSettings = {
     voice: null, rate: 1, pitch: 1, speak: true, sessionId: null
   };
 
@@ -119,7 +119,7 @@
 
     var hud = row('Interface', null);
     var pure = el('button', 'vx-btn', 'Pure orb');
-    pure.addEventListener('click', function () { orb.setHudVisible(false); window.VenixShell.close(); });
+    pure.addEventListener('click', function () { orb.setHudVisible(false); window.ZionShell.close(); });
     hud.appendChild(pure);
     s.appendChild(hud);
     body.appendChild(s);
@@ -133,7 +133,7 @@
     var sel = el('select', 'vx-sel');
     function fillVoices() {
       var voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
-      sel.innerHTML = '';
+      sel.replaceChildren();
       if (!voices.length) {
         sel.appendChild(el('option', null, '(no voices reported)'));
         return;
@@ -216,7 +216,7 @@
     body.appendChild(s);
     s.appendChild(el('div', 'vx-pre', 'reading…'));
     get('/api/tools').then(function (t) {
-      s.innerHTML = '';
+      s.replaceChildren();
       s.appendChild(el('div', 'vx-sec-t', 'Tools — ' + t.count + ' registered'));
       (t.tools || []).forEach(function (tool) {
         var r = row(tool.name, null);
@@ -228,7 +228,7 @@
         s.appendChild(r);
       });
       if (!t.count) s.appendChild(el('div', 'vx-note', 'No tools registered in this build.'));
-    }).catch(function (e) { s.innerHTML = ''; s.appendChild(el('div', 'vx-sec-t', 'Tools')); err(s, 'Reading /api/tools', e); });
+    }).catch(function (e) { s.replaceChildren(); s.appendChild(el('div', 'vx-sec-t', 'Tools')); err(s, 'Reading /api/tools', e); });
   }
 
   /* ---------------- Sessions ---------------- */
@@ -239,10 +239,10 @@
     s.appendChild(list);
 
     function refresh() {
-      list.innerHTML = '';
+      list.replaceChildren();
       list.appendChild(el('div', 'vx-pre', 'reading…'));
       get('/api/sessions').then(function (d) {
-        list.innerHTML = '';
+        list.replaceChildren();
         list.appendChild(row('Live', d.count + ' of ' + d.max));
         if (!d.count) {
           list.appendChild(el('div', 'vx-note', 'No sessions yet — send a message to create one.'));
@@ -260,7 +260,7 @@
           r.appendChild(b);
           list.appendChild(r);
         });
-      }).catch(function (e) { list.innerHTML = ''; err(list, 'Reading /api/sessions', e); });
+      }).catch(function (e) { list.replaceChildren(); err(list, 'Reading /api/sessions', e); });
     }
 
     var actions = row('Actions', null);
@@ -268,7 +268,7 @@
     nb.addEventListener('click', function () {
       post('/api/session/new', {}).then(function (d) {
         S.sessionId = d.session_id;
-        if (window.VenixOrb) window.VenixOrb.session(d.session_id);
+        if (window.ZionOrb) window.ZionOrb.session(d.session_id);
         refresh();
       }).catch(function (e) { err(list, 'New session', e); });
     });
@@ -321,7 +321,7 @@
   }
 
   /* ---------------- register ---------------- */
-  window.VenixSettings.sections = [
+  window.ZionSettings.sections = [
     { id: 'appearance', title: 'Appearance', render: secAppearance },
     { id: 'voice', title: 'Voice', render: secVoice },
     { id: 'model', title: 'Model', render: secModel },

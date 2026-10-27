@@ -198,7 +198,10 @@ fn run_command(
     let stdout = recv_capture(stdout_rx);
     let stderr = recv_capture(stderr_rx);
     // The job drops here and kills any grandchild still assigned to it.
+    #[cfg(windows)]
     drop(job);
+    #[cfg(not(windows))]
+    let _ = job;
     Ok(Finished {
         timed_out,
         exit_code: status.and_then(|status| status.code()),

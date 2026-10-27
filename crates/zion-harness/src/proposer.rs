@@ -864,13 +864,43 @@ trailing junk
             "{\"notes\":\"from-cli\",\"usd\":0.5,\"delta\":[{\"path\":\"systemprompt.md\",\"content\":\"edited\"}]}\n",
         )
         .unwrap();
-        let script = dir.join("emit.cmd");
-        std::fs::write(
-            &script,
-            "@echo off\r\nif not \"%HARNESS_PROPOSER_LABEL%\"==\"INV.1\" exit /b 3\r\ntype \"%~dp0out.json\"\r\n",
-        )
-        .unwrap();
-        let proposer = CliProposer::new("cmd", ["/C", script.to_str().unwrap()], surface());
+
+        // The proposer passes the job label as an environment variable, so the
+        // helper script proves the value actually reached the child. The script
+        // is written in the host shell's syntax: hardcoding a .cmd file made this
+        // test fail on Linux for a reason that had nothing to do with the code.
+        let (script, program, args) = if cfg!(windows) {
+            let path = dir.join("emit.cmd");
+            std::fs::write(
+                &path,
+                "@echo off\r\nif not \"%HARNESS_PROPOSER_LABEL%\"==\"INV.1\" exit /b 3\r\ntype \"%~dp0out.json\"\r\n",
+            )
+            .unwrap();
+            let args = vec!["/C".to_string(), path.to_str().unwrap().to_string()];
+            (path, "cmd".to_string(), args)
+        } else {
+            let path = dir.join("emit.sh");
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\n[ \"$HARNESS_PROPOSER_LABEL\" = \"INV.1\" ] || exit 3\ncat '{}'\n",
+                    json.display()
+                ),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&path).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&path, perms).unwrap();
+            }
+            let args = vec![path.to_str().unwrap().to_string()];
+            (path, "sh".to_string(), args)
+        };
+        let _ = &script;
+
+        let proposer = CliProposer::new(program, args, surface());
         let job = propose(&prompts(), "INV", &surface(), 1, 1).unwrap();
         let reply = proposer.propose(&job).await.expect("cli reply");
         assert_eq!(reply.notes, "from-cli");

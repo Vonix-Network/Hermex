@@ -3,8 +3,13 @@
 //! `/health` is liveness only. `/status` reports configuration that is already
 //! loaded: the provider route name, the registered tool count, and the model.
 //! It does not call the provider, and it does not claim the provider is healthy.
+//!
+//! The console API lives in [`crate::console`]; this module owns the transport:
+//! routing, body limits, guards, and the turn lifecycle that produces the
+//! telemetry the console reads.
 
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,29 +25,52 @@ use tokio::net::TcpListener;
 use zion_agent::{AgentConfig, AgentError, ApiMode, TurnRunner, TurnStopReason};
 use zion_config::ZionConfig;
 use zion_provider::{ChatProvider, OpenAiCompatProvider, ProviderConfig};
+use zion_tools::workspace;
 use zion_tools::{standard_registry, ExecShell, ToolContext, ToolRegistry};
 use zion_transport::{HealthResponse, StatusResponse};
 
+use crate::approvals::{Approvals, Resolution};
 use crate::config::ServerRuntimeConfig;
+use crate::console::{self, ErrorBody};
+use crate::diagnostics::{Counters, EventLog};
 use crate::guards::{AuthMode, CorsPolicy, GuardError, RateLimiter};
-use crate::sessions::{bound_transcript, SessionSlot, Sessions};
+use crate::sessions::{bound_transcript, SessionSlot, Sessions, TurnTelemetry};
 use crate::ChatFailure;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SYSTEM_PROMPT: &str = "You are Zion, a local assistant.";
-const MAX_ITERATIONS: usize = 8;
-const MAX_TOOL_CALLS: usize = 8;
-const MAX_TURN_DURATION: Duration = Duration::from_secs(180);
+pub(crate) const MAX_ITERATIONS: usize = 8;
+pub(crate) const MAX_TOOL_CALLS: usize = 8;
+pub(crate) const MAX_TURN_DURATION_S: u64 = 180;
+const MAX_TURN_DURATION: Duration = Duration::from_secs(MAX_TURN_DURATION_S);
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(60);
-const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_BODY_BYTES: usize = 1024 * 1024;
+const TOOL_TIMEOUT_S: u64 = 30;
+const TOOL_TIMEOUT: Duration = Duration::from_secs(TOOL_TIMEOUT_S);
+pub(crate) const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_SESSION_ID_CHARS: usize = 128;
 const MAX_ERROR_CHARS: usize = 2_000;
+/// Cap on one workspace read from the console.
+const MAX_READ_BYTES: usize = 512 * 1024;
+/// Cap on one workspace listing from the console.
+const MAX_TREE_ENTRIES: usize = 500;
+/// Cap on one workspace search from the console.
+const MAX_SEARCH_HITS: usize = 200;
+/// Cap on the search walk.
+const MAX_SEARCH_FILES: usize = 2_000;
+const MAX_SEARCH_DEPTH: usize = 8;
+const MAX_SEARCH_FILE_BYTES: u64 = 1024 * 1024;
+/// Cap on one audit page.
+const MAX_AUDIT_PAGE: usize = 500;
 
 type HttpBody = Full<Bytes>;
 
+/// The legacy single-field error envelope used by the pre-existing routes.
+///
+/// The console routes use [`crate::console::ErrorBody`], which also carries a
+/// machine `code`. Both are kept because `/v1/chat` clients already parse
+/// `{"error": "..."}` and a shape change there would break them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ErrorBody<'a> {
+struct LegacyErrorBody<'a> {
     error: &'a str,
 }
 
@@ -64,6 +92,8 @@ struct AppInner {
     config: ZionConfig,
     runtime: ServerRuntimeConfig,
     provider: Arc<dyn ChatProvider>,
+    /// The provider's route identity, read once at startup.
+    provider_route: String,
     tools: Arc<ToolRegistry>,
     sessions: Mutex<Sessions>,
     auth: AuthMode,
@@ -73,6 +103,20 @@ struct AppInner {
     /// which is the safe default: an unconfigured index must not silently point
     /// at whatever directory the process happens to start in.
     graph_root: Option<std::path::PathBuf>,
+    /// Same contract as `graph_root`, for the Harness² improvement library.
+    harness_root: Option<std::path::PathBuf>,
+    approvals: Approvals,
+    /// Owner account and browser sessions. `None` path means in-memory only.
+    accounts: crate::auth::AuthStore,
+    counters: Counters,
+    events: EventLog,
+    /// Whether the loop's tool context allows mutating tools. Reported, never
+    /// inferred by a panel.
+    write_allowed: bool,
+    /// Rate limiter settings, for the diagnostics pane.
+    rate: (usize, u64),
+    /// The configuration error list, captured once at startup.
+    config_errors: Vec<String>,
 }
 
 impl App {
@@ -122,6 +166,7 @@ impl App {
         }
         Ok(Self {
             inner: Arc::new(AppInner {
+                provider_route: provider.route_name(),
                 config,
                 runtime,
                 provider,
@@ -133,6 +178,19 @@ impl App {
                 graph_root: crate::graph::resolve_root(
                     std::env::var("ZION_GRAPH_ROOT").ok().as_deref(),
                 ),
+                harness_root: crate::harness_state::resolve_root(
+                    std::env::var("ZION_HARNESS_ROOT").ok().as_deref(),
+                ),
+                approvals: Approvals::new(deny_patterns_from_env()),
+                accounts: crate::auth::AuthStore::open(account_path_from_env()),
+                counters: Counters::new(),
+                events: EventLog::new(),
+                // Fixed for the process. Turning writes on is a deliberate build
+                // decision, not a runtime toggle: a console that could flip its own
+                // write permission would defeat the approval lane.
+                write_allowed: false,
+                rate: rate_from_env(),
+                config_errors: Vec::new(),
             }),
         })
     }
@@ -161,10 +219,9 @@ impl App {
                     let (stream, peer) = accepted?;
                     let io = TokioIo::new(stream);
                     let app = self.clone();
-                    let peer_is_loopback = peer.ip().is_loopback();
                     tokio::spawn(async move {
                         let service = service_fn(move |request| {
-                            handle(request, app.clone(), peer_is_loopback)
+                            handle(request, app.clone(), Some(peer))
                         });
                         if let Err(error) = http1::Builder::new()
                             .serve_connection(io, service)
@@ -183,10 +240,8 @@ impl App {
             let (stream, peer) = listener.accept().await?;
             let io = TokioIo::new(stream);
             let app = self.clone();
-            let peer_is_loopback = peer.ip().is_loopback();
             tokio::spawn(async move {
-                let service =
-                    service_fn(move |request| handle(request, app.clone(), peer_is_loopback));
+                let service = service_fn(move |request| handle(request, app.clone(), Some(peer)));
                 if let Err(error) = http1::Builder::new().serve_connection(io, service).await {
                     tracing::warn!(%error, "connection error");
                 }
@@ -202,7 +257,7 @@ impl App {
                 gateway_enabled: self.inner.config.gateway_enabled,
                 cron_enabled: self.inner.config.cron_enabled,
             },
-            provider_route: self.inner.provider.route_name(),
+            provider_route: self.inner.provider_route.clone(),
             tools: self.inner.tools.len(),
             model: self.inner.runtime.model.clone(),
         }
@@ -211,8 +266,11 @@ impl App {
     async fn respond(
         &self,
         request: Request<Incoming>,
-        peer_is_loopback: bool,
+        peer_addr: Option<SocketAddr>,
     ) -> Response<HttpBody> {
+        let peer_is_loopback = peer_addr
+            .map(|addr| addr.ip().is_loopback())
+            .unwrap_or(false);
         let method = request.method().clone();
         let path = request.uri().path().to_string();
 
@@ -263,25 +321,53 @@ impl App {
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
 
+        self.inner.counters.request();
+
         let presented = request
             .headers()
             .get(hyper::header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .map(str::to_string);
-        if let Err(error) = self
-            .inner
-            .auth
-            .authorize(presented.as_deref(), peer_is_loopback)
-        {
-            tracing::warn!(mode = self.inner.auth.name(), "request refused by auth");
-            return self.with_cors(auth_failure(&error), origin.as_deref());
+        // Two ways in: a browser session cookie, or the bot bearer token. The
+        // cookie is checked first so a signed-in browser never needs the token,
+        // and the token still works for automation.
+        //
+        // The sign-in routes are exempt: gating them behind auth is circular —
+        // a browser with no session would get 401 from the endpoints that exist
+        // to give it one, and the deployment could never be claimed. The
+        // exemption is these four paths only; everything else still needs a
+        // session or the token.
+        let is_auth_route = matches!(
+            (method.as_str(), path.as_str()),
+            ("GET", "/api/auth/status")
+                | ("POST", "/api/auth/setup")
+                | ("POST", "/api/auth/login")
+                | ("POST", "/api/auth/logout")
+        );
+        let session_user = Self::session_cookie(&request)
+            .and_then(|token| self.inner.accounts.verify_session(&token).ok());
+        if session_user.is_none() && !is_auth_route {
+            if let Err(error) = self
+                .inner
+                .auth
+                .authorize(presented.as_deref(), peer_is_loopback)
+            {
+                tracing::warn!(mode = self.inner.auth.name(), "request refused by auth");
+                return self.with_cors(auth_failure(&error), origin.as_deref());
+            }
         }
 
+        // Key on the actual peer. The previous form mapped every
+        // non-loopback caller to the literal "unknown", so a LAN browser
+        // shared one bucket with every other client and tripped the limit
+        // on a normal page load.
         let client_key = origin.clone().unwrap_or_else(|| {
             if peer_is_loopback {
                 "loopback".to_string()
             } else {
-                "unknown".to_string()
+                peer_addr
+                    .map(|addr| addr.ip().to_string())
+                    .unwrap_or_else(|| "unknown".to_string())
             }
         });
         if let Err(error) = self.inner.limiter.check(&client_key) {
@@ -289,35 +375,75 @@ impl App {
             return self.with_cors(rate_limited(&error), origin.as_deref());
         }
 
-        let response = match (method, path.as_str()) {
-            (Method::GET, "/status") => encode(StatusCode::OK, &self.status_body()),
-            (Method::GET, "/api/harness") => encode(StatusCode::OK, &harness_body()),
-            (Method::GET, "/api/config") => encode(StatusCode::OK, &self.config_body()),
-            (Method::GET, "/api/tools") => encode(StatusCode::OK, &self.tools_body()),
-            (Method::GET, "/api/sessions") => encode(StatusCode::OK, &self.sessions_body()),
-            (Method::GET, "/api/models") => encode(
-                StatusCode::OK,
-                &ModelsBody {
-                    current: self.inner.runtime.model.clone(),
-                    available: vec![self.inner.runtime.model.clone()],
-                    note: "only the configured model is listed; the server cannot serve ids it was not started with",
-                },
-            ),
-            (Method::POST, "/api/session/new") => {
-                // Same shape the session store uses; no extra dependency.
-                let id = format!("s-{}", std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0));
-                encode(StatusCode::OK, &NewSessionBody { session_id: id })
+        let response = match (method.as_str(), path.as_str()) {
+            ("GET", "/status") => encode(StatusCode::OK, &self.status_body()),
+            ("GET", "/api/auth/status") => {
+                let signed_in = Self::session_cookie(&request)
+                    .and_then(|token| self.inner.accounts.verify_session(&token).ok());
+                encode(
+                    StatusCode::OK,
+                    &serde_json::json!({
+                        "claimed": self.inner.accounts.is_claimed(),
+                        "username": self.inner.accounts.username(),
+                        "signed_in": signed_in.is_some(),
+                        "signed_in_as": signed_in,
+                        "sessions": self.inner.accounts.session_count(),
+                        "setup_required": !self.inner.accounts.is_claimed(),
+                    }),
+                )
             }
-            (Method::POST, "/api/session/clear") => {
-                match read_json::<ClearRequest>(request).await {
+            ("POST", "/api/auth/setup") => match read_json::<AuthCredentials>(request).await {
+                Ok(body) => match self.inner.accounts.setup(&body.username, &body.password) {
+                    Ok(()) => match self.inner.accounts.login(&body.username, &body.password) {
+                        Ok(token) => auth_success(token, &body.username),
+                        Err(error) => auth_error(&error),
+                    },
+                    Err(error) => auth_error(&error),
+                },
+                Err(error) => error.response(),
+            },
+            ("POST", "/api/auth/login") => match read_json::<AuthCredentials>(request).await {
+                Ok(body) => match self.inner.accounts.login(&body.username, &body.password) {
+                    Ok(token) => auth_success(token, &body.username),
+                    Err(error) => auth_error(&error),
+                },
+                Err(error) => error.response(),
+            },
+            ("POST", "/api/auth/logout") => {
+                if let Some(token) = Self::session_cookie(&request) {
+                    self.inner.accounts.logout(&token);
+                }
+                let mut response = json_bytes(StatusCode::OK, br#"{"signed_out":true}"#.to_vec());
+                response.headers_mut().insert(
+                    hyper::header::SET_COOKIE,
+                    hyper::header::HeaderValue::from_static(
+                        "venix_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
+                    ),
+                );
+                response
+            }
+            ("GET", "/api/config") => encode(StatusCode::OK, &self.config_body()),
+            ("GET", "/api/tools") => encode(StatusCode::OK, &self.tools_body()),
+            ("GET", "/api/sessions") => encode(StatusCode::OK, &self.sessions_body()),
+            ("GET", "/api/models") => encode(
+                StatusCode::OK,
+                &console::models_body(&self.inner.runtime, &self.inner.provider_route),
+            ),
+            ("POST", "/api/session/new") => {
+                // Open a real slot so the id this returns is one the console can
+                // then rename, pin, tag, or chat in. Minting an id without
+                // registering it produced sessions that existed only in the
+                // response body.
+                let (id, _slot) = self.sessions().open(None);
+                encode(StatusCode::OK, &console::NewSessionBody { session_id: id })
+            }
+            ("POST", "/api/session/clear") => {
+                match read_json::<console::ClearRequest>(request).await {
                     Ok(body) => encode(StatusCode::OK, &self.clear_session(&body.session_id)),
                     Err(error) => error.response(),
                 }
             }
-            (Method::GET, "/api/graph") => {
+            ("GET", "/api/graph") => {
                 // The root is resolved once at startup from ZION_GRAPH_ROOT and
                 // canonicalised. No request input reaches it, so there is no path
                 // to traverse: the endpoint cannot be pointed at another
@@ -339,8 +465,11 @@ impl App {
                     ),
                 }
             }
-            (Method::POST, "/v1/chat") => self.chat_http(request).await,
-            _ => error_response(StatusCode::NOT_FOUND, "not found"),
+            ("POST", "/v1/chat") => self.chat_http(request).await,
+            _ => match self.console_route(&method, &path, request).await {
+                Some(response) => response,
+                None => error_response(StatusCode::NOT_FOUND, "not found"),
+            },
         };
         self.with_cors(response, origin.as_deref())
     }
@@ -435,16 +564,63 @@ impl App {
             sessions.open(session_id)
         };
         let outcome = run_on_slot(&slot, &self.runner(), message).await;
-        let outcome = outcome?;
-        Ok(crate::ChatRun {
-            reply: outcome.final_text,
-            session_id,
-            iterations: outcome.iterations,
-            tool_calls: outcome.tool_calls,
-            stop_reason: stop_reason_name(outcome.stop_reason).to_string(),
-            input_tokens: outcome.input_tokens,
-            output_tokens: outcome.output_tokens,
-        })
+        let at_s = crate::sessions::now_s();
+        match outcome {
+            Ok(outcome) => {
+                // Tool events come from the turn's own messages: the only record of
+                // what the loop actually dispatched.
+                let events = crate::sessions::tool_events_from(&outcome.messages, at_s);
+                slot.record_turn(
+                    TurnTelemetry {
+                        at_s,
+                        session_id: session_id.clone(),
+                        iterations: outcome.iterations,
+                        tool_calls: outcome.tool_calls,
+                        input_tokens: outcome.input_tokens,
+                        output_tokens: outcome.output_tokens,
+                        duration_ms: u64::try_from(outcome.duration.as_millis())
+                            .unwrap_or(u64::MAX),
+                        stop_reason: stop_reason_name(outcome.stop_reason).to_string(),
+                        error: None,
+                    },
+                    events,
+                );
+                self.inner.counters.turn(true);
+                Ok(crate::ChatRun {
+                    reply: outcome.final_text,
+                    session_id,
+                    iterations: outcome.iterations,
+                    tool_calls: outcome.tool_calls,
+                    stop_reason: stop_reason_name(outcome.stop_reason).to_string(),
+                    input_tokens: outcome.input_tokens,
+                    output_tokens: outcome.output_tokens,
+                })
+            }
+            Err(error) => {
+                // A failed turn is still a turn. It is recorded so the console can
+                // show the failure instead of a session that looks untouched.
+                let message = error.to_string();
+                slot.record_turn(
+                    TurnTelemetry {
+                        at_s,
+                        session_id: session_id.clone(),
+                        iterations: 0,
+                        tool_calls: 0,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        duration_ms: 0,
+                        stop_reason: "error".to_string(),
+                        error: Some(message.clone()),
+                    },
+                    Vec::new(),
+                );
+                self.inner.counters.turn(false);
+                self.inner
+                    .events
+                    .push("turn_failed", format!("session {session_id}: {message}"));
+                Err(error)
+            }
+        }
     }
 
     fn runner(&self) -> TurnRunner {
@@ -472,9 +648,9 @@ async fn run_on_slot(
 async fn handle(
     request: Request<Incoming>,
     app: App,
-    peer_is_loopback: bool,
+    peer_addr: Option<SocketAddr>,
 ) -> Result<Response<HttpBody>, Infallible> {
-    Ok(app.respond(request, peer_is_loopback).await)
+    Ok(app.respond(request, peer_addr).await)
 }
 
 /// Why reading a body failed.
@@ -509,6 +685,59 @@ fn auth_failure(error: &GuardError) -> Response<HttpBody> {
         ),
         _ => error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
     }
+}
+
+/// Credentials for setup and login. Never logged, never echoed back.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthCredentials {
+    username: String,
+    password: String,
+}
+
+/// Mint the session cookie and report the signed-in user.
+fn auth_success(token: String, username: &str) -> Response<HttpBody> {
+    let body = serde_json::json!({
+        "signed_in": true,
+        "username": username,
+    });
+    let mut response = encode(StatusCode::OK, &body);
+    let cookie = format!(
+        "{}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+        crate::auth::SESSION_COOKIE,
+        token,
+        crate::auth::session_ttl().as_secs()
+    );
+    if let Ok(value) = hyper::header::HeaderValue::from_str(&cookie) {
+        response
+            .headers_mut()
+            .insert(hyper::header::SET_COOKIE, value);
+    }
+    response.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+/// Report an auth failure with its stable code and a safe message.
+fn auth_error(error: &crate::auth::AuthError) -> Response<HttpBody> {
+    let status = match error {
+        crate::auth::AuthError::AlreadyClaimed => StatusCode::CONFLICT,
+        crate::auth::AuthError::Rejected | crate::auth::AuthError::NoSession => {
+            StatusCode::UNAUTHORIZED
+        }
+        crate::auth::AuthError::WeakPassword { .. } | crate::auth::AuthError::InvalidUsername => {
+            StatusCode::BAD_REQUEST
+        }
+        crate::auth::AuthError::SetupRequired => StatusCode::CONFLICT,
+        crate::auth::AuthError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    let body = serde_json::json!({
+        "error": error.message(),
+        "code": error.code(),
+    });
+    encode(status, &body)
 }
 
 fn rate_limited(error: &GuardError) -> Response<HttpBody> {
@@ -587,7 +816,7 @@ fn rate_limiter_from_env() -> Result<RateLimiter, crate::ServerError> {
         Ok(raw) if !raw.trim().is_empty() => raw.trim().parse::<usize>().map_err(|_| {
             crate::ServerError::Startup(format!("ZION_RATE_LIMIT '{raw}' is not a number"))
         })?,
-        _ => 30,
+        _ => 600,
     };
     let window_secs = match std::env::var("ZION_RATE_WINDOW_SECS") {
         Ok(raw) if !raw.trim().is_empty() => raw.trim().parse::<u64>().map_err(|_| {
@@ -596,6 +825,29 @@ fn rate_limiter_from_env() -> Result<RateLimiter, crate::ServerError> {
         _ => 60,
     };
     Ok(RateLimiter::new(limit, Duration::from_secs(window_secs)))
+}
+
+/// Where the owner account lives. Defaults to `<workspace>/.venix/account.json`
+/// so a deployment keeps its account beside its workspace; `ZION_ACCOUNT_FILE`
+/// overrides it. A path that cannot be created leaves the store in memory only,
+/// which still enforces auth for the life of the process.
+fn account_path_from_env() -> Option<std::path::PathBuf> {
+    if let Ok(raw) = std::env::var("ZION_ACCOUNT_FILE") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(std::path::PathBuf::from(trimmed));
+        }
+    }
+    let workspace = std::env::var("ZION_WORKSPACE").ok()?;
+    let workspace = workspace.trim();
+    if workspace.is_empty() {
+        return None;
+    }
+    Some(
+        std::path::PathBuf::from(workspace)
+            .join(".venix")
+            .join("account.json"),
+    )
 }
 
 /// Resolve when the process is asked to stop.
@@ -800,152 +1052,727 @@ fn content_length_exceeds(request: &Request<Incoming>, max_bytes: usize) -> bool
 
 fn error_response(status: StatusCode, message: &str) -> Response<HttpBody> {
     let message = bounded_text(message);
-    encode(status, &ErrorBody { error: &message })
+    encode(status, &LegacyErrorBody { error: &message })
 }
 
 // ============================================================================
-// Console API — everything the orb UI needs, served from real state.
+// Console API
 //
-// Design rule: a panel is only allowed to render a value this module actually
-// produced. Where the server cannot answer (a provider that is not configured, a
-// dataset that is not on disk) the endpoint says so in `error` instead of
-// returning a plausible-looking default.
+// The DTOs live in `crate::console`; this block is the transport: it reads the
+// request, calls one state function, and maps a refusal onto the error envelope.
+// Every handler is synchronous except the ones that must read a body, so a slow
+// provider turn cannot delay a panel that only wants a session list.
 // ============================================================================
-
-/// `GET /api/config` — the effective runtime configuration.
-///
-/// The API key is reported as a NAME and a boolean, never a value: the console
-/// must be able to say "key is missing" without ever holding the key.
-#[derive(Debug, serde::Serialize)]
-pub struct ConfigBody {
-    base_url: String,
-    api_key_env: String,
-    api_key_present: bool,
-    model: String,
-    workspace: String,
-    auth_mode: String,
-    max_iterations: usize,
-    max_tool_calls: usize,
-    bind: String,
-}
-
-/// `GET /api/tools` — the tools this build actually registered.
-#[derive(Debug, serde::Serialize)]
-pub struct ToolsBody {
-    count: usize,
-    tools: Vec<ToolEntry>,
-}
-
-#[derive(Debug, serde::Serialize)]
-pub struct ToolEntry {
-    name: String,
-    description: String,
-}
-
-/// `GET /api/sessions` — live sessions held in memory.
-#[derive(Debug, serde::Serialize)]
-pub struct SessionsBody {
-    count: usize,
-    max: usize,
-    sessions: Vec<SessionEntry>,
-}
-
-#[derive(Debug, serde::Serialize)]
-pub struct SessionEntry {
-    id: String,
-    messages: usize,
-}
-
-/// `GET /api/models` — the model ids this server can be asked for.
-///
-/// Only the configured model is reported. This is deliberate: inventing a
-/// catalogue would let the UI offer a model the server cannot serve.
-#[derive(Debug, serde::Serialize)]
-pub struct ModelsBody {
-    current: String,
-    available: Vec<String>,
-    note: &'static str,
-}
-
-/// `POST /api/session/new` — start a fresh session id.
-#[derive(Debug, serde::Serialize)]
-pub struct NewSessionBody {
-    session_id: String,
-}
-
-/// `POST /api/session/clear` — drop one session's transcript.
-#[derive(Debug, serde::Serialize)]
-pub struct ClearBody {
-    cleared: bool,
-    session_id: String,
-}
 
 impl App {
-    /// Build the `/api/config` body from the live runtime.
-    fn config_body(&self) -> ConfigBody {
-        let runtime = &self.inner.runtime;
-        let key_present = std::env::var(&runtime.api_key_env)
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false);
-        ConfigBody {
-            base_url: runtime.base_url.clone(),
-            api_key_env: runtime.api_key_env.clone(),
-            api_key_present: key_present,
-            model: runtime.model.clone(),
-            workspace: runtime.workspace.display().to_string(),
-            auth_mode: self.inner.auth.name().to_string(),
-            max_iterations: MAX_ITERATIONS,
-            max_tool_calls: MAX_TOOL_CALLS,
-            bind: std::env::var("ZION_BIND").unwrap_or_else(|_| "127.0.0.1:8787".to_string()),
+    /// Read the session cookie from a request, if present.
+    fn session_cookie(request: &Request<Incoming>) -> Option<String> {
+        let raw = request
+            .headers()
+            .get(hyper::header::COOKIE)
+            .and_then(|value| value.to_str().ok())?;
+        for part in raw.split(';') {
+            let part = part.trim();
+            if let Some(value) = part.strip_prefix(&format!("{}=", crate::auth::SESSION_COOKIE)) {
+                return Some(value.to_string());
+            }
         }
+        None
+    }
+
+    /// Build the `/api/config` body from the live runtime.
+    fn config_body(&self) -> console::ConfigBody {
+        console::config_body(
+            &self.inner.runtime,
+            self.inner.auth.name(),
+            &self.inner.config.profile,
+            &console::ConfigFlags {
+                write_allowed: self.inner.write_allowed,
+                graph_enabled: self.inner.graph_root.is_some(),
+                harness_enabled: self.inner.harness_root.is_some(),
+                deny_patterns: self.inner.approvals.deny_patterns(),
+                bind: &self.inner.config.bind,
+            },
+        )
     }
 
     /// Build the `/api/tools` body from the registry the loop actually uses.
-    fn tools_body(&self) -> ToolsBody {
-        let definitions = self.inner.tools.definitions();
-        let tools = definitions
-            .iter()
-            .map(|definition| ToolEntry {
-                name: definition.name.clone(),
-                description: definition.description.clone(),
-            })
-            .collect::<Vec<_>>();
-        ToolsBody {
-            count: tools.len(),
-            tools,
-        }
+    fn tools_body(&self) -> console::ToolsBody {
+        let sessions = self.sessions();
+        console::tools_body(
+            &self.inner.tools.definitions(),
+            self.inner.write_allowed,
+            &sessions,
+        )
     }
 
     /// Build the `/api/sessions` body from the in-memory store.
-    fn sessions_body(&self) -> SessionsBody {
-        let sessions = self.inner.sessions.lock().expect("sessions lock poisoned");
-        let entries = sessions
-            .snapshot()
-            .into_iter()
-            .map(|(id, messages)| SessionEntry { id, messages })
-            .collect::<Vec<_>>();
-        SessionsBody {
-            count: entries.len(),
-            max: sessions.capacity(),
-            sessions: entries,
-        }
+    fn sessions_body(&self) -> console::SessionsBody {
+        console::sessions_body(&self.sessions())
     }
 
-    /// Drop one session's transcript.
-    fn clear_session(&self, session_id: &str) -> ClearBody {
-        let mut sessions = self.inner.sessions.lock().expect("sessions lock poisoned");
+    fn sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Drop one session's transcript and its metadata.
+    fn clear_session(&self, session_id: &str) -> console::ClearBody {
+        let mut sessions = self.sessions();
         let cleared = sessions.remove(session_id);
-        ClearBody {
+        drop(sessions);
+        self.inner.events.push(
+            "session_cleared",
+            format!("session {session_id} cleared={cleared}"),
+        );
+        self.inner.approvals.record(
+            "session_cleared",
+            "info",
+            "operator",
+            Some(session_id.to_string()),
+            session_id.to_string(),
+            format!("cleared={cleared}"),
+        );
+        console::ClearBody {
             cleared,
             session_id: session_id.to_string(),
         }
     }
+
+    /// One session as the console renders it.
+    fn session_entry(&self, session_id: &str) -> Option<console::SessionEntry> {
+        let body = console::sessions_body(&self.sessions());
+        body.sessions
+            .into_iter()
+            .find(|entry| entry.id == session_id)
+    }
+
+    /// The state snapshot every console builder reads.
+    ///
+    /// Takes the caller's session guard rather than locking again: `std::sync`
+    /// mutexes are not re-entrant, so a builder that locked a second time would
+    /// deadlock the moment one route called another.
+    fn console_state_with<'a>(&'a self, sessions: &'a Sessions) -> console::ConsoleState<'a> {
+        console::ConsoleState {
+            runtime: &self.inner.runtime,
+            auth_mode: self.inner.auth.name(),
+            provider_route: &self.inner.provider_route,
+            counters: &self.inner.counters,
+            events: &self.inner.events,
+            sessions,
+            profile: &self.inner.config.profile,
+            graph_root: self.inner.graph_root.as_deref(),
+            harness_root: self.inner.harness_root.as_deref(),
+            rate: self.inner.rate,
+            tool_timeout_s: TOOL_TIMEOUT_S,
+            max_turn_duration_s: MAX_TURN_DURATION_S,
+            write_allowed: self.inner.write_allowed,
+            config_valid: self.inner.config_errors.is_empty(),
+            config_errors: &self.inner.config_errors,
+        }
+    }
+
+    /// Dispatch one console route. `None` means "not a console route".
+    async fn console_route(
+        &self,
+        method: &Method,
+        path: &str,
+        request: Request<Incoming>,
+    ) -> Option<Response<HttpBody>> {
+        let response = match (method.as_str(), path) {
+            ("GET", "/api/overview") => {
+                let sessions = self.sessions();
+                let state = self.console_state_with(&sessions);
+                encode(StatusCode::OK, &console::overview_body(&state))
+            }
+            ("GET", "/api/harness") => encode(
+                StatusCode::OK,
+                &console::harness_body(self.inner.harness_root.as_deref()),
+            ),
+            ("GET", "/api/harness/library") => encode(
+                StatusCode::OK,
+                &console::harness_library_view(self.inner.harness_root.as_deref()),
+            ),
+            ("GET", "/api/tags") => encode(StatusCode::OK, &console::tags_body(&self.sessions())),
+            ("POST", "/api/tags/create") => {
+                match read_json::<console::CreateTagRequest>(request).await {
+                    Ok(body) => {
+                        let mut sessions = self.sessions();
+                        match sessions.create_tag(&body.name, &body.color) {
+                            Ok(tag) => {
+                                let view = console::tags_body(&sessions)
+                                    .tags
+                                    .into_iter()
+                                    .find(|candidate| candidate.id == tag.id);
+                                drop(sessions);
+                                self.inner.approvals.record(
+                                    "tag_created",
+                                    "info",
+                                    "operator",
+                                    None,
+                                    tag.id.clone(),
+                                    format!("created tag {:?} colour {}", tag.name, tag.color),
+                                );
+                                match view {
+                                    Some(tag) => encode(StatusCode::OK, &tag),
+                                    None => console_error(
+                                        StatusCode::INTERNAL_SERVER_ERROR,
+                                        "tag_created_but_not_listed",
+                                        "the tag was created but did not appear in the catalog",
+                                    ),
+                                }
+                            }
+                            Err(error) => console_error(
+                                StatusCode::BAD_REQUEST,
+                                error.code(),
+                                &error.message(),
+                            ),
+                        }
+                    }
+                    Err(error) => error.response(),
+                }
+            }
+            ("POST", "/api/tags/update") => {
+                match read_json::<console::UpdateTagRequest>(request).await {
+                    Ok(body) => {
+                        let mut sessions = self.sessions();
+                        match sessions.update_tag(
+                            &body.id,
+                            body.name.as_deref(),
+                            body.color.as_deref(),
+                        ) {
+                            Ok(tag) => {
+                                let view = console::tags_body(&sessions)
+                                    .tags
+                                    .into_iter()
+                                    .find(|candidate| candidate.id == tag.id);
+                                drop(sessions);
+                                self.inner.approvals.record(
+                                    "tag_updated",
+                                    "info",
+                                    "operator",
+                                    None,
+                                    tag.id.clone(),
+                                    format!("updated tag {:?} colour {}", tag.name, tag.color),
+                                );
+                                match view {
+                                    Some(tag) => encode(StatusCode::OK, &tag),
+                                    None => console_error(
+                                        StatusCode::INTERNAL_SERVER_ERROR,
+                                        "tag_updated_but_not_listed",
+                                        "the tag was updated but did not appear in the catalog",
+                                    ),
+                                }
+                            }
+                            Err(error) => console_error(
+                                StatusCode::BAD_REQUEST,
+                                error.code(),
+                                &error.message(),
+                            ),
+                        }
+                    }
+                    Err(error) => error.response(),
+                }
+            }
+            ("POST", "/api/tags/delete") => {
+                match read_json::<console::DeleteTagRequest>(request).await {
+                    Ok(body) => {
+                        let mut sessions = self.sessions();
+                        // The impact is measured before the delete, so the console can
+                        // show what it is about to unlink.
+                        let usage = sessions.tag_usage(&body.id);
+                        match sessions.delete_tag(&body.id) {
+                            Ok(affected) => {
+                                drop(sessions);
+                                self.inner.approvals.record(
+                                    "tag_deleted",
+                                    "info",
+                                    "operator",
+                                    None,
+                                    body.id.clone(),
+                                    format!("deleted tag; unlinked from {affected} sessions"),
+                                );
+                                encode(
+                                    StatusCode::OK,
+                                    &serde_json::json!({
+                                        "deleted": true,
+                                        "id": body.id,
+                                        "affected_sessions": affected,
+                                        "usage_before": usage,
+                                    }),
+                                )
+                            }
+                            Err(error) => {
+                                console_error(StatusCode::NOT_FOUND, error.code(), &error.message())
+                            }
+                        }
+                    }
+                    Err(error) => error.response(),
+                }
+            }
+            ("POST", "/api/session/rename") => {
+                match read_json::<console::RenameRequest>(request).await {
+                    Ok(body) => {
+                        let mut sessions = self.sessions();
+                        match sessions.rename(&body.session_id, body.name.as_deref()) {
+                            Ok(_) => {
+                                drop(sessions);
+                                self.inner.approvals.record(
+                                    "session_renamed",
+                                    "info",
+                                    "operator",
+                                    Some(body.session_id.clone()),
+                                    body.session_id.clone(),
+                                    match body.name.as_deref() {
+                                        Some(name) if !name.trim().is_empty() => {
+                                            format!("renamed to {name:?}")
+                                        }
+                                        _ => "cleared the name override".to_string(),
+                                    },
+                                );
+                                match self.session_entry(&body.session_id) {
+                                    Some(session) => {
+                                        encode(StatusCode::OK, &console::RenameBody { session })
+                                    }
+                                    None => console_error(
+                                        StatusCode::NOT_FOUND,
+                                        "session_not_found",
+                                        "the session was renamed but is no longer present",
+                                    ),
+                                }
+                            }
+                            Err(error) => console_error(
+                                StatusCode::BAD_REQUEST,
+                                error.code(),
+                                &error.message(),
+                            ),
+                        }
+                    }
+                    Err(error) => error.response(),
+                }
+            }
+            ("POST", "/api/session/pin") => match read_json::<console::PinRequest>(request).await {
+                Ok(body) => {
+                    let mut sessions = self.sessions();
+                    match sessions.set_pinned(&body.session_id, body.pinned) {
+                        Ok(_) => {
+                            drop(sessions);
+                            self.inner.approvals.record(
+                                "session_pinned",
+                                "info",
+                                "operator",
+                                Some(body.session_id.clone()),
+                                body.session_id.clone(),
+                                format!("pinned={}", body.pinned),
+                            );
+                            match self.session_entry(&body.session_id) {
+                                Some(session) => {
+                                    encode(StatusCode::OK, &console::RenameBody { session })
+                                }
+                                None => console_error(
+                                    StatusCode::NOT_FOUND,
+                                    "session_not_found",
+                                    "the session was pinned but is no longer present",
+                                ),
+                            }
+                        }
+                        Err(error) => {
+                            console_error(StatusCode::NOT_FOUND, error.code(), &error.message())
+                        }
+                    }
+                }
+                Err(error) => error.response(),
+            },
+            ("POST", "/api/session/tags") => {
+                match read_json::<console::TagsRequest>(request).await {
+                    Ok(body) => {
+                        let mut sessions = self.sessions();
+                        match sessions.assign_tags(&body.session_id, &body.add, &body.remove) {
+                            Ok(_) => {
+                                drop(sessions);
+                                self.inner.approvals.record(
+                                    "session_tags",
+                                    "info",
+                                    "operator",
+                                    Some(body.session_id.clone()),
+                                    body.session_id.clone(),
+                                    format!(
+                                        "added {} removed {}",
+                                        body.add.len(),
+                                        body.remove.len()
+                                    ),
+                                );
+                                match self.session_entry(&body.session_id) {
+                                    Some(session) => {
+                                        encode(StatusCode::OK, &console::RenameBody { session })
+                                    }
+                                    None => console_error(
+                                        StatusCode::NOT_FOUND,
+                                        "session_not_found",
+                                        "the tags were applied but the session is gone",
+                                    ),
+                                }
+                            }
+                            Err(error) => console_error(
+                                StatusCode::BAD_REQUEST,
+                                error.code(),
+                                &error.message(),
+                            ),
+                        }
+                    }
+                    Err(error) => error.response(),
+                }
+            }
+            ("GET", "/api/approvals") => {
+                let pending = self.inner.approvals.pending();
+                let body = console::ApprovalsBody {
+                    pending_count: pending.len(),
+                    pending: pending.iter().map(console::pending_view).collect(),
+                    deny_patterns: self.inner.approvals.deny_patterns().to_vec(),
+                    effect_ttl_s: crate::approvals::EFFECT_TTL_S,
+                    max_pending: crate::approvals::MAX_PENDING,
+                    max_effect_bytes: crate::approvals::MAX_EFFECT_BYTES,
+                };
+                encode(StatusCode::OK, &body)
+            }
+            ("POST", "/api/approvals/request") => {
+                match read_json::<console::WriteRequest>(request).await {
+                    Ok(body) => {
+                        match self.inner.approvals.request_write(
+                            &self.inner.runtime.workspace,
+                            &body.path,
+                            &body.content,
+                            body.overwrite,
+                            body.session_id.clone(),
+                            "operator",
+                        ) {
+                            Ok(pending) => {
+                                self.inner.events.push(
+                                    "approval_requested",
+                                    format!("{} for {}", pending.request_id, body.path),
+                                );
+                                encode(StatusCode::OK, &console::pending_view(&pending))
+                            }
+                            Err(refused) => {
+                                self.inner.events.push(
+                                    "write_refused",
+                                    format!("{}: {}", refused.code, refused.message),
+                                );
+                                console_refusal(
+                                    StatusCode::BAD_REQUEST,
+                                    refused.code,
+                                    &refused.message,
+                                    "a console write is a two-step effect: the request is validated against the workspace jail and the credential-name policy before it can be approved",
+                                )
+                            }
+                        }
+                    }
+                    Err(error) => error.response(),
+                }
+            }
+            ("POST", "/api/approvals/resolve") => {
+                match read_json::<console::ResolveRequest>(request).await {
+                    Ok(body) => {
+                        let resolution = self.inner.approvals.resolve(
+                            &body.request_id,
+                            &body.choice,
+                            body.session_id.as_deref(),
+                            "operator",
+                        );
+                        match resolution {
+                            Resolution::Apply(pending) => {
+                                let target = match &pending.effect {
+                                    crate::approvals::Effect::WriteFile { path, .. } => {
+                                        path.clone()
+                                    }
+                                };
+                                let applied = match &pending.effect {
+                                    crate::approvals::Effect::WriteFile {
+                                        path,
+                                        content,
+                                        replaces,
+                                        ..
+                                    } => workspace::write_text(
+                                        &self.inner.runtime.workspace,
+                                        path,
+                                        content,
+                                        crate::approvals::MAX_EFFECT_BYTES,
+                                        *replaces,
+                                    )
+                                    .map(|outcome| outcome.bytes_written)
+                                    .map_err(|error| error.message()),
+                                };
+                                self.inner
+                                    .approvals
+                                    .record_effect(&pending, applied.clone());
+                                match applied {
+                                    Ok(bytes) => {
+                                        self.inner.events.push(
+                                            "effect_applied",
+                                            format!("{bytes} bytes written to {target}"),
+                                        );
+                                        encode(
+                                            StatusCode::OK,
+                                            &console::ResolutionBody {
+                                                outcome: "applied".into(),
+                                                request_id: body.request_id,
+                                                detail: "the file was written and read back".into(),
+                                                path: Some(target),
+                                                bytes: Some(bytes),
+                                            },
+                                        )
+                                    }
+                                    Err(message) => {
+                                        self.inner.events.push("effect_failed", message.clone());
+                                        console_error(
+                                            StatusCode::INTERNAL_SERVER_ERROR,
+                                            "effect_failed",
+                                            &format!(
+                                                "the approval was granted but the write failed: {message}"
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            Resolution::Denied(detail) => encode(
+                                StatusCode::OK,
+                                &console::ResolutionBody {
+                                    outcome: "denied".into(),
+                                    request_id: body.request_id,
+                                    detail,
+                                    path: None,
+                                    bytes: None,
+                                },
+                            ),
+                            Resolution::Expired(detail) => encode(
+                                StatusCode::OK,
+                                &console::ResolutionBody {
+                                    outcome: "expired".into(),
+                                    request_id: body.request_id,
+                                    detail,
+                                    path: None,
+                                    bytes: None,
+                                },
+                            ),
+                            Resolution::Unknown(detail) => console_error(
+                                StatusCode::NOT_FOUND,
+                                "approval_unknown",
+                                &format!("no pending request {detail}"),
+                            ),
+                        }
+                    }
+                    Err(error) => error.response(),
+                }
+            }
+            ("GET", "/api/audit") => {
+                let limit = query_param(path_and_query(request.uri()), "limit")
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .map(|value| value.clamp(1, MAX_AUDIT_PAGE))
+                    .unwrap_or(100);
+                let (entries, dropped) = self.inner.approvals.audit(limit);
+                encode(
+                    StatusCode::OK,
+                    &console::AuditBody {
+                        count: entries.len(),
+                        dropped,
+                        max: crate::approvals::MAX_AUDIT,
+                        entries: entries.iter().map(console::audit_view).collect(),
+                    },
+                )
+            }
+            ("POST", "/api/command/check") => {
+                match read_json::<console::CommandCheckRequest>(request).await {
+                    Ok(body) => {
+                        if body.command.trim().is_empty() {
+                            return Some(console_error(
+                                StatusCode::BAD_REQUEST,
+                                "empty_command",
+                                "command must not be empty",
+                            ));
+                        }
+                        if body.command.chars().count() > 4_000 {
+                            return Some(console_error(
+                                StatusCode::BAD_REQUEST,
+                                "command_too_long",
+                                "command is longer than 4000 characters",
+                            ));
+                        }
+                        let verdict = self.inner.approvals.classify(&body.command);
+                        encode(StatusCode::OK, &console::command_check_body(verdict))
+                    }
+                    Err(error) => error.response(),
+                }
+            }
+            ("GET", "/api/workspace/tree") => {
+                let requested = query_param(path_and_query(request.uri()), "path")
+                    .unwrap_or_else(|| ".".into());
+                match workspace::list(&self.inner.runtime.workspace, &requested, MAX_TREE_ENTRIES) {
+                    Ok(listing) => encode(
+                        StatusCode::OK,
+                        &console::tree_body(
+                            &self.inner.runtime.workspace,
+                            listing,
+                            MAX_TREE_ENTRIES,
+                        ),
+                    ),
+                    Err(error) => workspace_error(&error),
+                }
+            }
+            ("GET", "/api/workspace/file") => {
+                let Some(requested) = query_param(path_and_query(request.uri()), "path") else {
+                    return Some(console_error(
+                        StatusCode::BAD_REQUEST,
+                        "missing_path",
+                        "a `path` query parameter is required",
+                    ));
+                };
+                match workspace::read_text(
+                    &self.inner.runtime.workspace,
+                    &requested,
+                    MAX_READ_BYTES,
+                ) {
+                    Ok(view) => encode(StatusCode::OK, &console::file_body(view, MAX_READ_BYTES)),
+                    Err(error) => workspace_error(&error),
+                }
+            }
+            ("POST", "/api/workspace/search") => {
+                match read_json::<console::SearchRequest>(request).await {
+                    Ok(body) => {
+                        let limit = body
+                            .limit
+                            .unwrap_or(MAX_SEARCH_HITS)
+                            .clamp(1, MAX_SEARCH_HITS);
+                        match workspace::search(
+                            &self.inner.runtime.workspace,
+                            &body.path,
+                            &body.query,
+                            limit,
+                            MAX_SEARCH_FILES,
+                            MAX_SEARCH_DEPTH,
+                            MAX_SEARCH_FILE_BYTES,
+                        ) {
+                            Ok(search) => encode(
+                                StatusCode::OK,
+                                &console::search_body(body.path, body.query, search, limit),
+                            ),
+                            Err(error) => workspace_error(&error),
+                        }
+                    }
+                    Err(error) => error.response(),
+                }
+            }
+            ("GET", "/api/diagnostics") => {
+                let sessions = self.sessions();
+                let state = self.console_state_with(&sessions);
+                encode(StatusCode::OK, &console::diagnostics_body(&state))
+            }
+            ("GET", "/api/agents") => {
+                encode(StatusCode::OK, &console::agents_body(&self.sessions()))
+            }
+            ("GET", "/api/vision") => encode(StatusCode::OK, &console::vision_body()),
+            ("GET", "/api/missions") => encode(
+                StatusCode::OK,
+                &console::missions_body(self.inner.harness_root.as_deref()),
+            ),
+            _ => return None,
+        };
+        Some(response)
+    }
 }
 
-/// Request body for `/api/session/clear`.
-#[derive(Debug, serde::Deserialize)]
-pub struct ClearRequest {
-    session_id: String,
+/// The path plus query string of a request URI.
+fn path_and_query(uri: &hyper::Uri) -> &str {
+    uri.path_and_query()
+        .map(|value| value.as_str())
+        .unwrap_or("/")
+}
+
+/// Read one query parameter.
+///
+/// Percent-decoding is limited to `%20` and `+`, which covers a path with a
+/// space. Anything else is passed through verbatim and then rejected by the
+/// workspace jail if it is not a legal component — a decoder that guessed would
+/// be a second, weaker path parser in front of the real one.
+fn query_param(path_and_query: &str, key: &str) -> Option<String> {
+    let query = path_and_query.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name == key {
+            let decoded = value.replace("%20", " ").replace('+', " ");
+            if decoded.is_empty() {
+                return None;
+            }
+            return Some(decoded);
+        }
+    }
+    None
+}
+
+/// Map a workspace refusal onto the error envelope, keeping the machine code.
+fn workspace_error(error: &workspace::WorkspaceError) -> Response<HttpBody> {
+    let status = match error {
+        workspace::WorkspaceError::Denied(_) => StatusCode::FORBIDDEN,
+        workspace::WorkspaceError::NotFound(_) => StatusCode::NOT_FOUND,
+        workspace::WorkspaceError::NotADirectory(_) | workspace::WorkspaceError::NotAFile(_) => {
+            StatusCode::BAD_REQUEST
+        }
+        workspace::WorkspaceError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+        workspace::WorkspaceError::NotText(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        workspace::WorkspaceError::InvalidArgument(_) => StatusCode::BAD_REQUEST,
+        workspace::WorkspaceError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    console_error(status, error.code(), &error.message())
+}
+
+/// The console error envelope: `{"error", "code"}`, with the message clipped.
+fn console_error(status: StatusCode, code: &str, message: &str) -> Response<HttpBody> {
+    encode(
+        status,
+        &ErrorBody::new(code.to_string(), bounded_text(message)),
+    )
+}
+
+/// The same envelope with an explicit policy reason attached.
+fn console_refusal(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    reason: &str,
+) -> Response<HttpBody> {
+    encode(
+        status,
+        &ErrorBody::new(code.to_string(), bounded_text(message)).with_reason(reason),
+    )
+}
+
+/// `ZION_DENY_COMMANDS`: a comma-separated list of command globs that are
+/// unconditional deny floors for the command checker.
+fn deny_patterns_from_env() -> Vec<String> {
+    std::env::var("ZION_DENY_COMMANDS")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|pattern| !pattern.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Rate limiter settings as reported, resolved the same way `run` resolves them.
+fn rate_from_env() -> (usize, u64) {
+    let limit = std::env::var("ZION_RATE_LIMIT")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .unwrap_or(30);
+    let window = std::env::var("ZION_RATE_WINDOW_SECS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(60);
+    (limit, window)
 }
 
 /// Read a small JSON body, or return the response to send back on failure.
@@ -1006,8 +1833,23 @@ mod ui {
     /// The conversation surface: markdown rendering, code blocks, tool cards,
     /// meta rows, composer polish. Upgrades AgentOrb.say in place.
     pub const ZION_CHAT: &str = include_str!("../assets/zion-chat.js");
-    /// The Jarvis shell: orb centrepiece + console panes.
+    /// The Zion shell: orb centrepiece + console panes.
     pub const ZION_PAGE: &str = include_str!("../assets/zion.html");
+    /// The console stylesheet. Its own file so the shell markup stays readable
+    /// and a panel's styles are not interleaved with the document.
+    pub const CONSOLE_CSS: &str = include_str!("../assets/zion-console.css");
+    /// The API layer: one fetch wrapper, one result type, one shared store.
+    pub const ZION_API: &str = include_str!("../assets/zion-api.js");
+    /// The DOM kit: builders, formatters, and the five panel states.
+    pub const ZION_UI: &str = include_str!("../assets/zion-ui.js");
+    /// The pane host and router.
+    pub const ZION_CONSOLE: &str = include_str!("../assets/zion-console.js");
+    /// Panels: overview, sessions, tools, approvals.
+    pub const ZION_PANELS_CORE: &str = include_str!("../assets/zion-panels-core.js");
+    /// Panels: workspace, agents, missions/harness, graph.
+    pub const ZION_PANELS_DATA: &str = include_str!("../assets/zion-panels-data.js");
+    /// Panels: chat, vision, voice, settings, diagnostics.
+    pub const ZION_PANELS_APP: &str = include_str!("../assets/zion-panels-app.js");
     /// The orb engine, extracted verbatim from Agent_Orb_2.html (20 variants,
     /// audio analysis, state machine). Not modified: it is the reference.
     pub const ORB_CORE: &str = include_str!("../assets/orb-core.js");
@@ -1096,13 +1938,48 @@ fn ui_asset(path: &str) -> Option<UiAsset> {
             content_type: "text/javascript; charset=utf-8",
             csp: CSP_STRICT,
         },
-        "/ui/zion-app.js" | "/ui/jarvis-app.js" => UiAsset {
+        "/ui/zion-app.js" => UiAsset {
             body: ui::ZION_APP,
             content_type: "text/javascript; charset=utf-8",
             csp: CSP_STRICT,
         },
         "/ui/zion-voice.js" => UiAsset {
             body: ui::ZION_VOICE,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/zion-console.css" => UiAsset {
+            body: ui::CONSOLE_CSS,
+            content_type: "text/css; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/zion-api.js" => UiAsset {
+            body: ui::ZION_API,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/zion-ui.js" => UiAsset {
+            body: ui::ZION_UI,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/zion-console.js" => UiAsset {
+            body: ui::ZION_CONSOLE,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/zion-panels-core.js" => UiAsset {
+            body: ui::ZION_PANELS_CORE,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/zion-panels-data.js" => UiAsset {
+            body: ui::ZION_PANELS_DATA,
+            content_type: "text/javascript; charset=utf-8",
+            csp: CSP_STRICT,
+        },
+        "/ui/zion-panels-app.js" => UiAsset {
+            body: ui::ZION_PANELS_APP,
             content_type: "text/javascript; charset=utf-8",
             csp: CSP_STRICT,
         },
@@ -1124,34 +2001,6 @@ fn asset_response(asset: UiAsset) -> Response<HttpBody> {
         .header("content-security-policy", asset.csp)
         .body(Full::new(Bytes::from_static(asset.body.as_bytes())))
         .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "asset"))
-}
-
-/// The harness surface, as JSON, for the console's Harness pane.
-///
-/// Read from the same `SurfaceSpec` the CLI and the sweep use, so the console can
-/// never show a cap or a path that the engine does not actually enforce.
-#[derive(Debug, serde::Serialize)]
-pub struct HarnessBody {
-    surface: &'static str,
-    always_on_max: usize,
-    always_on: Vec<&'static str>,
-    skill_dir: &'static str,
-    subagent_dir: &'static str,
-    script_dir: &'static str,
-    plugin_dir: Option<&'static str>,
-}
-
-pub fn harness_body() -> HarnessBody {
-    let surface = zion_harness::surface::opencode_like();
-    HarnessBody {
-        surface: surface.name,
-        always_on_max: surface.always_on_max,
-        always_on: surface.always_on.to_vec(),
-        skill_dir: surface.skill_dir,
-        subagent_dir: surface.subagent_dir,
-        script_dir: surface.script_dir,
-        plugin_dir: surface.plugin_dir,
-    }
 }
 
 fn encode<T: Serialize>(status: StatusCode, value: &T) -> Response<HttpBody> {

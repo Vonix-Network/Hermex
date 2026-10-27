@@ -1,4 +1,4 @@
-/* Agent Zion — the Rust port's console.
+/* Zion Zion — the Rust port's console.
  *
  * One design rule drives this file: the UI must never invent state. Every
  * number it shows came from a response it actually received, and every failure

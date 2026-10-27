@@ -1,13 +1,34 @@
 //! Local HTTP server for one agent turn per request.
 //!
 //! Streaming is intentionally absent. Responses are a single JSON document.
+//!
+//! Module layout, in dependency order:
+//!
+//! * [`config`] — process-local settings read from the environment.
+//! * [`guards`] — auth, rate limit, CORS. Deny by default.
+//! * [`graph`] — the startup-rooted, read-only workspace index.
+//! * [`harness_state`] — the read-only Harness² improvement library view.
+//! * [`redact`] — the boundary that keeps credentials out of logs and payloads.
+//! * [`sessions`] — transcripts, session metadata, tags, turn telemetry.
+//! * [`approvals`] — the approval queue and its append-only audit log.
+//! * [`diagnostics`] — build identity, feature flags, counters, event ring.
+//! * [`console`] — typed DTOs for every panel.
+//! * [`service`] — transport: routing, body limits, the turn lifecycle.
 
+mod approvals;
+mod auth;
 mod config;
+mod console;
+mod diagnostics;
 mod graph;
 mod guards;
+mod harness_state;
+mod redact;
 mod service;
 mod sessions;
 
+#[cfg(test)]
+mod console_tests;
 #[cfg(test)]
 mod http_tests;
 

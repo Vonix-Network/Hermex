@@ -92,16 +92,13 @@ async fn launch(
         // Kill the child if the future is dropped, so a timeout cannot leak it.
         .kill_on_drop(true);
 
-    let child = command.spawn().map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            RunnerError::NotInstalled(bin.to_string_lossy().to_string())
-        } else {
-            RunnerError::Io {
-                path: bin.to_path_buf(),
-                message: err.to_string(),
-            }
-        }
-    })?;
+    // ETXTBSY: on Unix, `execve` fails with "Text file busy" while any process
+    // still holds the file open for writing — including a *different* thread's
+    // fork that inherited the descriptor mid-write. A freshly written runner
+    // script hits this intermittently under a parallel test run. Retrying a few
+    // times resolves it, and the same retry protects the real path where a
+    // runner is installed and launched back to back.
+    let child = spawn_retrying_etxtbsy(&mut command, bin)?;
 
     match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(Ok(output)) => Ok(RunResult {
@@ -127,6 +124,62 @@ pub async fn run_task(run_dir: &Path, task_dir: &Path) -> Result<RunResult, Runn
     let bin = runner_bin();
     let argv = runner_argv(run_dir, task_dir);
     launch(&bin, &argv, run_dir, DEFAULT_TIMEOUT).await
+}
+
+/// Spawn the runner, retrying while the kernel reports `ETXTBSY`.
+///
+/// `execve` refuses a file that any process still holds open for writing. On
+/// Unix a concurrent `fork` in another thread inherits pending write descriptors
+/// for a moment, so a runner written and then immediately executed can fail with
+/// "Text file busy" even though nothing is wrong with the file. The window is
+/// microseconds; a few short retries clear it. Any other error, and the final
+/// ETXTBSY, is reported as-is.
+fn spawn_retrying_etxtbsy(
+    command: &mut tokio::process::Command,
+    bin: &Path,
+) -> Result<tokio::process::Child, RunnerError> {
+    const ATTEMPTS: u32 = 8;
+    let mut last: Option<std::io::Error> = None;
+    for attempt in 0..ATTEMPTS {
+        match command.spawn() {
+            Ok(child) => return Ok(child),
+            Err(err) if is_text_file_busy(&err) => {
+                last = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(5 * (attempt as u64 + 1)));
+            }
+            Err(err) => return Err(classify_spawn_error(err, bin)),
+        }
+    }
+    Err(classify_spawn_error(
+        last.expect("at least one attempt ran"),
+        bin,
+    ))
+}
+
+/// True when the OS refused to exec because the file is still open for writing.
+fn is_text_file_busy(err: &std::io::Error) -> bool {
+    // ETXTBSY is 26 on Linux and 26 on the BSDs/macOS; Rust has no stable
+    // ErrorKind for it, so compare the raw code on Unix and stay false elsewhere.
+    #[cfg(unix)]
+    {
+        err.raw_os_error() == Some(26)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+fn classify_spawn_error(err: std::io::Error, bin: &Path) -> RunnerError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        RunnerError::NotInstalled(bin.to_string_lossy().to_string())
+    } else {
+        RunnerError::Io {
+            path: bin.to_path_buf(),
+            message: err.to_string(),
+        }
+    }
 }
 
 // Tests assert with `unwrap`/`unwrap_err`: a panic IS the failure signal here,

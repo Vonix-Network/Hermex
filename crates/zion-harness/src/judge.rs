@@ -568,6 +568,62 @@ mod tests {
         }
     }
 
+    /// A command that prints `text` to stdout, on any host.
+    ///
+    /// The CLI judge and proposer are exercised through a real child process, so
+    /// the test has to name a real shell. Hardcoding `cmd.exe` made three tests
+    /// fail on Linux with "No such file or directory" — the code was fine and the
+    /// test was host-bound.
+    fn echo_command(text: &str) -> (String, Vec<String>) {
+        if cfg!(windows) {
+            ("cmd.exe".into(), vec!["/C".into(), format!("echo {text}")])
+        } else {
+            (
+                "sh".into(),
+                vec!["-c".into(), format!("printf '%s\\n' '{text}'")],
+            )
+        }
+    }
+
+    /// Body of a script that writes `file` to stdout, in the host shell's syntax.
+    fn cat_script_body(file: &Path) -> String {
+        if cfg!(windows) {
+            format!("@echo off\r\ntype \"{}\"\r\n", file.display())
+        } else {
+            format!("#!/bin/sh\ncat '{}'\n", file.display())
+        }
+    }
+
+    /// Write an executable helper script and return its path.
+    fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let (path, contents) = if cfg!(windows) {
+            (dir.join(format!("{name}.cmd")), body.to_string())
+        } else {
+            (dir.join(format!("{name}.sh")), body.to_string())
+        };
+        fs::write(&path, contents).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&path, perms).unwrap();
+        }
+        path
+    }
+
+    /// argv that runs a helper script written by [`write_script`].
+    fn script_command(script: &Path) -> (String, Vec<String>) {
+        if cfg!(windows) {
+            (
+                "cmd.exe".into(),
+                vec!["/C".into(), script.display().to_string()],
+            )
+        } else {
+            ("sh".into(), vec![script.display().to_string()])
+        }
+    }
+
     #[tokio::test]
     async fn rubric_json_scores_weighted_fraction() {
         let tmp = Temp::new("json");
@@ -642,7 +698,10 @@ mod tests {
     #[tokio::test]
     async fn cli_parse_failure_is_an_error() {
         let tmp = Temp::new("cli-bad");
-        let judge = CliJudge::new("cmd.exe", vec!["/C".into(), "echo this-is-not-json".into()]);
+        // Portable: `echo` is a shell builtin on both cmd.exe and sh, so the
+        // judge is exercised on every host rather than only on Windows.
+        let (program, args) = echo_command("this-is-not-json");
+        let judge = CliJudge::new(program, args);
         let err = judge.score(&tmp.path, "task-1").await.unwrap_err();
         assert!(matches!(err, JudgeError::VerdictParse(_)), "{err}");
     }
@@ -656,16 +715,17 @@ mod tests {
             r#"{"total":0,"components":{},"rationale":"zero"}"#,
         )
         .unwrap();
-        let script = tmp.path.join("fail.cmd");
-        fs::write(
-            &script,
-            format!(
-                "@echo off\r\ntype \"{}\"\r\nexit /b 1\r\n",
-                verdict.display()
-            ),
-        )
-        .unwrap();
-        let judge = CliJudge::new("cmd.exe", vec!["/C".into(), script.display().to_string()]);
+        // The script prints a perfectly valid verdict and then exits non-zero.
+        // A CLI failure must surface as a typed error, never as a zero score.
+        let mut body = cat_script_body(&verdict);
+        body.push_str(if cfg!(windows) {
+            "exit /b 1\r\n"
+        } else {
+            "exit 1\n"
+        });
+        let script = write_script(&tmp.path, "fail", &body);
+        let (program, args) = script_command(&script);
+        let judge = CliJudge::new(program, args);
         let err = judge.score(&tmp.path, "task-1").await.unwrap_err();
         assert!(matches!(err, JudgeError::Cli(_)), "{err}");
     }
@@ -679,10 +739,9 @@ mod tests {
             r#"{"total":0.75,"components":{"a":1.0,"b":0.5},"rationale":"cli-ok"}"#,
         )
         .unwrap();
-        let judge = CliJudge::new(
-            "cmd.exe",
-            vec!["/C".into(), "type".into(), verdict.display().to_string()],
-        );
+        let script = write_script(&tmp.path, "ok", &cat_script_body(&verdict));
+        let (program, args) = script_command(&script);
+        let judge = CliJudge::new(program, args);
         let score = judge.score(&tmp.path, "task-9").await.unwrap();
         assert!((score.total - 0.75).abs() < 1e-9, "{}", score.total);
         assert_eq!(score.rationale, "cli-ok");

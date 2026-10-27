@@ -1,6 +1,6 @@
 [Unit]
-Description=Agent Zion (Rust) — Discord gateway bot
-Documentation=https://github.com/Vonix-Network/hermes-rust-port
+Description=Agent Zion — Discord gateway bot
+Documentation=https://github.com/Vonix-Network/zion-rust-port
 # Discord needs outbound only, but the gateway is useless before DNS works, so
 # wait for network-online rather than plain network.
 After=network-online.target

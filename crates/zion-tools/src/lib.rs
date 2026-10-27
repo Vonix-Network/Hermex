@@ -5,6 +5,7 @@
 //! subprocess without passing an approved [`ToolContext`].
 
 mod args;
+pub mod catalog;
 mod exec;
 mod jail;
 mod list_dir;
@@ -13,6 +14,7 @@ mod read_file;
 mod runtime;
 mod shell;
 mod winutil;
+pub mod workspace;
 mod write_file;
 
 use async_trait::async_trait;

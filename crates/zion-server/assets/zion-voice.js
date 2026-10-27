@@ -284,7 +284,7 @@
   }
 
   /* expose the parts other modules and tests need */
-  window.VenixVoice = {
+  window.ZionVoice = {
     caps,
     listen: beginListening,
     stop: () => stopListening(false),

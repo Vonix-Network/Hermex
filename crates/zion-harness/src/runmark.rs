@@ -35,6 +35,16 @@ pub(crate) fn sha1_hex(data: &[u8]) -> String {
     out
 }
 
+/// Lowercase hex SHA-1 of `data`, for callers outside this crate that need a
+/// content fingerprint (an approval payload, a snapshot comparison).
+///
+/// Exposed rather than duplicated: a second hand-rolled SHA-1 in another crate is
+/// a second thing to get wrong, and two fingerprints that disagree would be
+/// indistinguishable from two payloads that disagree.
+pub fn digest_hex(data: &[u8]) -> String {
+    sha1_hex(data)
+}
+
 fn sanitize_component(value: &str) -> String {
     let mut out = String::new();
     for ch in value.chars() {

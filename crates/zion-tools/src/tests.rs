@@ -389,12 +389,17 @@ async fn exec_timeout_kills_a_sleeping_command() {
     let fixture = Fixture::new();
     let (registry, shell) = registry();
     let context = ctx(&fixture.ws(), true, Duration::from_secs(8));
-    // Record the Windows pid of the sleeping grandchild. `$$` would be the shell
-    // itself, which can die while `sleep` is left behind.
+    // Record the sleeping grandchild's pid. `$$` would be the shell itself,
+    // which can die while `sleep` is left behind. On WSL `/proc/<pid>/winpid`
+    // gives the Windows pid that process_alive() needs; on real Linux the
+    // process_alive() check already speaks /proc natively, so the Linux pid is
+    // the right value. Reading winpid unconditionally left the file empty on
+    // non-WSL hosts and failed the test for a reason the code was not guilty of.
     let command = if shell.is_cmd() {
         "ping -n 60 127.0.0.1 >NUL"
     } else {
-        "sleep 60 & sp=$!; cat /proc/$sp/winpid > sleeper.pid; wait"
+        "sleep 60 & sp=$!; if [ -r /proc/$sp/winpid ]; then cat /proc/$sp/winpid; \
+         else echo $sp; fi > sleeper.pid; wait"
     };
 
     let started = Instant::now();

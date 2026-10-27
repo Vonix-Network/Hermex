@@ -1,4 +1,4 @@
-# Windows cargo configuration for agent-zion
+# Windows cargo configuration for zion-rust-port
 # Removed WSL/Linux-specific paths
 
 [build]

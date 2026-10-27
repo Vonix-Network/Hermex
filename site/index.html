@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zion — the agent runtime that shows its work</title>
-<meta name="description" content="Zion is a Rust agent runtime: 11 crates, a 13-panel operator console, and the Harness² recursive-harnessing method fused into one binary. Every claim on this page is read from the source.">
+<title>Agent Zion — the agent runtime that shows its work</title>
+<meta name="description" content="Agent Zion is a Rust agent runtime: 11 crates, a 13-panel operator console, and the Harness² recursive-harnessing method fused into one binary. Every claim on this page is read from the source.">
 <meta name="color-scheme" content="dark light">
-<meta property="og:title" content="Zion — the agent runtime that shows its work">
+<meta property="og:title" content="Agent Zion — the agent runtime that shows its work">
 <meta property="og:description" content="Rust agent runtime + Harness² recursive harnessing + a 13-panel operator console. Fail-closed by default.">
 <meta property="og:type" content="website">
 <link rel="preload" href="assets/fonts/bg-800.woff2" as="font" type="font/woff2" crossorigin>
@@ -20,13 +20,13 @@
 
 <header class="masthead">
   <div class="shell masthead__inner">
-    <a class="brand" href="#top" aria-label="Zion home">
+    <a class="brand" href="#top" aria-label="Agent Zion home">
       <span class="brand__mark" aria-hidden="true">
         <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <path d="M3 3h10L3 13h10" stroke="#0a0b0d" stroke-width="2.1" stroke-linecap="square"/>
         </svg>
       </span>
-      <span class="brand__name">Zion</span>
+      <span class="brand__name">Agent Zion</span>
       <span class="brand__sub">agent runtime</span>
     </a>
     <nav aria-label="Sections">
@@ -73,10 +73,10 @@
 <section class="hero s-ink" id="top">
   <div class="shell hero__grid">
     <div>
-      <p class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>Rust · 11 crates · 41,116 lines · 532 tests</p>
+      <p class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>Rust · 11 crates · 41,298 lines · 532 tests</p>
       <h1 class="hero__title">The agent runtime that <em>shows its work</em>.</h1>
       <p class="hero__lede">
-        Zion fuses the <strong>Zion agent runtime</strong> with the <strong>Harness²</strong>
+        Agent Zion fuses the <strong>Zion agent runtime</strong> with the <strong>Harness²</strong>
         recursive-harnessing method into one Rust binary. It ships an operator console
         that reads live state, an approval lane that stops before it writes, and a
         budget ledger that rejects a run rather than round it up.
@@ -184,7 +184,7 @@
       <div class="card">
         <div class="card__top">
           <span class="card__id">runtime</span>
-          <span class="card__tag">NousResearch/hermes-agent</span>
+          <span class="card__tag">runtime lineage</span>
         </div>
         <h3>The agent loop, the tools, the wire</h3>
         <p>
@@ -196,7 +196,7 @@
       <div class="card">
         <div class="card__top">
           <span class="card__id">method</span>
-          <span class="card__tag">google-research/harness2 · Apache-2.0</span>
+          <span class="card__tag">method lineage · Apache-2.0</span>
         </div>
         <h3>The harness is the artifact</h3>
         <p>
@@ -234,14 +234,14 @@
         <tbody>
           <tr><th scope="row"><code>zion-transport</code></th><td class="dim">Provider wire types, stream event shapes, credential redaction</td><td class="num">2,017</td><td class="num">8</td></tr>
           <tr><th scope="row"><code>zion-core</code></th><td class="dim">Provider and tool contracts, bounded JSON rules</td><td class="num">1,176</td><td class="num">6</td></tr>
-          <tr><th scope="row"><code>zion-config</code></th><td class="dim">Profile scope resolution, session store, config precedence</td><td class="num">824</td><td class="num">12</td></tr>
+          <tr><th scope="row"><code>zion-config</code></th><td class="dim">Profile scope resolution, session store, config precedence</td><td class="num">822</td><td class="num">12</td></tr>
           <tr><th scope="row"><code>zion-provider</code></th><td class="dim">OpenAI-compatible HTTP provider with retry and scrub</td><td class="num">745</td><td class="num">7</td></tr>
-          <tr><th scope="row"><code>zion-tools</code></th><td class="dim">Registry, workspace jail, file and exec tools, effect classes</td><td class="num">3,709</td><td class="num">31</td></tr>
+          <tr><th scope="row"><code>zion-tools</code></th><td class="dim">Registry, workspace jail, file and exec tools, effect classes</td><td class="num">3,755</td><td class="num">31</td></tr>
           <tr><th scope="row"><code>zion-agent</code></th><td class="dim">Turn loop, approval policy, command classification</td><td class="num">1,175</td><td class="num">29</td></tr>
-          <tr><th scope="row"><code>zion-harness</code></th><td class="dim">Harness²: component tree, ledger, recursion, judge, library</td><td class="num">9,632</td><td class="num">141</td></tr>
-          <tr><th scope="row"><code>zion-bench</code></th><td class="dim">Substrate launchers, JobBench / LAB / WorkBuddy adapters, sweep</td><td class="num">7,964</td><td class="num">133</td></tr>
-          <tr><th scope="row"><code>zion-server</code></th><td class="dim">HTTP server, 13-panel console, approvals, audit, graph index</td><td class="num">10,558</td><td class="num">141</td></tr>
-          <tr><th scope="row"><code>zion-discord</code></th><td class="dim">Gateway, REST with rate-limit retry, deny-by-default channel policy</td><td class="num">2,854</td><td class="num">24</td></tr>
+          <tr><th scope="row"><code>zion-harness</code></th><td class="dim">Harness²: component tree, ledger, recursion, judge, library</td><td class="num">9,721</td><td class="num">141</td></tr>
+          <tr><th scope="row"><code>zion-bench</code></th><td class="dim">Substrate launchers, JobBench / LAB / WorkBuddy adapters, sweep</td><td class="num">8,013</td><td class="num">133</td></tr>
+          <tr><th scope="row"><code>zion-server</code></th><td class="dim">HTTP server, 13-panel console, approvals, audit, graph index</td><td class="num">10,561</td><td class="num">141</td></tr>
+          <tr><th scope="row"><code>zion-discord</code></th><td class="dim">Gateway, REST with rate-limit retry, deny-by-default channel policy</td><td class="num">2,851</td><td class="num">24</td></tr>
           <tr><th scope="row"><code>zion-cli</code></th><td class="dim"><code>chat</code> · <code>serve</code> · <code>doctor</code> · <code>discord</code> · <code>harness</code> · <code>version</code></td><td class="num">462</td><td class="num">—</td></tr>
         </tbody>
       </table>
@@ -634,7 +634,7 @@ zion serve</pre>
         <h2>What this build does not do.</h2>
         <p>
           A status table that only lists successes is marketing. These are the gaps, stated
-          so you can decide whether Zion fits before you spend a day on it.
+          so you can decide whether Agent Zion fits before you spend a day on it.
         </p>
       </div>
     </div>
@@ -736,13 +736,13 @@ cargo build -p zion-cli --release</pre>
           It is a clean-room Rust implementation of the Zion agent runtime fused with the
           Harness² method. Zion is the runtime authority; Harness² is the method
           authority. A third public Rust repository is treated as a reference and never as
-          authority. Zion is not a 1:1 parity claim, and section 08 lists where it diverges.
+          authority. Agent Zion is not a 1:1 parity claim, and section 08 lists where it diverges.
         </div>
       </details>
       <details>
         <summary>Do I need an account or a managed service?</summary>
         <div class="answer">
-          No. Zion has no hosted tier and no sign-in. You point it at an OpenAI-compatible
+          No. Agent Zion has no hosted tier and no sign-in. You point it at an OpenAI-compatible
           endpoint — a provider API, vLLM, Ollama, or a gateway inside your own network —
           and it runs as a process you own. The console's own account system is local, with
           one operator account created on first setup.
@@ -819,7 +819,7 @@ cargo build -p zion-cli --release</pre>
           <span class="brand__mark" aria-hidden="true">
             <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 3h10L3 13h10" stroke="#0a0b0d" stroke-width="2.1" stroke-linecap="square"/></svg>
           </span>
-          <span class="brand__name">Zion</span>
+          <span class="brand__name">Agent Zion</span>
         </a>
         <p style="max-width:34ch;font-size:13.5px;color:var(--on-ink-faint)">
           A Rust agent runtime and recursive-harnessing layer. Built to be audited, not
@@ -827,7 +827,7 @@ cargo build -p zion-cli --release</pre>
         </p>
       </div>
       <div>
-        <h4>Product</h4>
+        <h3 class="footer__head">Product</h3>
         <ul>
           <li><a href="#runtime">Runtime</a></li>
           <li><a href="#console">Console</a></li>
@@ -836,7 +836,7 @@ cargo build -p zion-cli --release</pre>
         </ul>
       </div>
       <div>
-        <h4>Operate</h4>
+        <h3 class="footer__head">Operate</h3>
         <ul>
           <li><a href="#safety">Safety model</a></li>
           <li><a href="#interfaces">Interfaces</a></li>
@@ -846,7 +846,7 @@ cargo build -p zion-cli --release</pre>
       </div>
     </div>
     <div class="footer__base">
-      <span>ZION · 11 CRATES · 41,116 LINES · 532 TESTS</span>
+      <span>AGENT ZION · 11 CRATES · 41,298 LINES · 532 TESTS</span>
       <span>RUST 1.99.1</span>
       <span>BUILT BY VONIX</span>
     </div>

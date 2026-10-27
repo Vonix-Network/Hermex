@@ -1,6 +1,6 @@
 [Unit]
-Description=Agent Zion (Rust) — HTTP agent server
-Documentation=https://github.com/Vonix-Network/hermes-rust-port
+Description=Agent Zion — HTTP agent server
+Documentation=https://github.com/Vonix-Network/zion-rust-port
 After=network-online.target
 Wants=network-online.target
 

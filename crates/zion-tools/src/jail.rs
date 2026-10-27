@@ -281,20 +281,64 @@ pub(crate) fn map_resolve(tool: &str, error: ResolveError) -> crate::ToolDispatc
 mod tests {
     use super::*;
 
+    /// The jail is written against Windows semantics (drive prefixes, reserved
+    /// device names) but has to hold on every host. Hardcoding `C:\workspace`
+    /// made five of these tests fail on Linux for a reason unrelated to the
+    /// code: on Unix that string is one path component containing a colon, which
+    /// the jail correctly rejects. Build the fixture per host instead.
+    #[cfg(windows)]
     fn workspace() -> PathBuf {
         PathBuf::from(r"C:\workspace")
     }
 
+    #[cfg(not(windows))]
+    fn workspace() -> PathBuf {
+        PathBuf::from("/workspace")
+    }
+
+    /// An absolute path inside the workspace, in host syntax.
+    #[cfg(windows)]
+    fn inside_path(name: &str) -> String {
+        format!(r"C:\workspace\{name}")
+    }
+
+    #[cfg(not(windows))]
+    fn inside_path(name: &str) -> String {
+        format!("/workspace/{name}")
+    }
+
+    /// An absolute path outside the workspace, in host syntax.
+    #[cfg(windows)]
+    fn outside_path() -> String {
+        r"C:\Windows\system32\cmd.exe".into()
+    }
+
+    #[cfg(not(windows))]
+    fn outside_path() -> String {
+        "/etc/passwd".into()
+    }
+
+    /// A sibling directory that shares the workspace's prefix but is not inside.
+    #[cfg(windows)]
+    fn sibling_path() -> String {
+        r"C:\workspace-evil\notes.txt".into()
+    }
+
+    #[cfg(not(windows))]
+    fn sibling_path() -> String {
+        "/workspace-evil/notes.txt".into()
+    }
+
     #[test]
     fn lexical_relative_stays_inside() {
-        let resolved = lexical_within(&workspace(), r"sub\..\notes.txt").unwrap();
+        let resolved = lexical_within(&workspace(), "sub/../notes.txt").unwrap();
         assert!(is_inside(&workspace(), &resolved));
         assert!(resolved.ends_with("notes.txt"));
     }
 
     #[test]
     fn lexical_parent_escape_is_rejected_without_the_target_existing() {
-        let error = lexical_within(&workspace(), r"..\outside\secret.txt").unwrap_err();
+        let error = lexical_within(&workspace(), "../outside/secret.txt").unwrap_err();
         match error {
             ResolveError::Rejected(message) => assert!(message.contains("escapes"), "{message}"),
             other => panic!("expected rejection, got {other:?}"),
@@ -303,19 +347,20 @@ mod tests {
 
     #[test]
     fn lexical_absolute_outside_is_rejected() {
-        let error = lexical_within(&workspace(), r"C:\Windows\system32\cmd.exe").unwrap_err();
+        let error = lexical_within(&workspace(), &outside_path()).unwrap_err();
         assert!(matches!(error, ResolveError::Rejected(_)));
     }
 
     #[test]
     fn lexical_absolute_inside_is_accepted() {
-        let resolved = lexical_within(&workspace(), r"C:\workspace\notes.txt").unwrap();
+        let resolved = lexical_within(&workspace(), &inside_path("notes.txt")).unwrap();
         assert!(resolved.ends_with("notes.txt"));
+        assert!(is_inside(&workspace(), &resolved));
     }
 
     #[test]
     fn reserved_device_names_are_rejected() {
-        let error = lexical_within(&workspace(), r"folder\NUL.txt").unwrap_err();
+        let error = lexical_within(&workspace(), "folder/NUL.txt").unwrap_err();
         match error {
             ResolveError::Rejected(message) => assert!(message.contains("device"), "{message}"),
             other => panic!("expected rejection, got {other:?}"),
@@ -324,11 +369,8 @@ mod tests {
 
     #[test]
     fn prefix_match_does_not_treat_sibling_as_inside() {
-        assert!(!is_inside(
-            &workspace(),
-            Path::new(r"C:\workspace-evil\notes.txt")
-        ));
-        assert!(is_inside(&workspace(), Path::new(r"C:\workspace")));
-        assert!(is_inside(&workspace(), Path::new(r"C:\workspace\a")));
+        assert!(!is_inside(&workspace(), Path::new(&sibling_path())));
+        assert!(is_inside(&workspace(), &workspace()));
+        assert!(is_inside(&workspace(), &workspace().join("a")));
     }
 }

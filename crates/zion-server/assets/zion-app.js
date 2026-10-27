@@ -1,674 +1,780 @@
-/* Agent Zion controller.
+/* Zion Zion controller.
  *
  * The orb engine (orb-core.js) owns the canvas, the 20 variants, the state
  * machine and audio analysis. This file owns everything around it: the
- * conversation, the console panes, and the wiring to the Rust server.
+ * conversation, the console mount, and the wiring to the Rust server.
  *
- * Two rules carried over from the orb work:
+ * Three rules carried through:
  *   1. Model output is data. It is rendered through a DOM builder, never
  *      innerHTML, so a reply containing markup cannot inject anything.
- *   2. A pane that cannot fetch says so in red. An empty box is a lie.
+ *   2. The orb state comes from the turn lifecycle. There is no control that
+ *      sets `thinking` or `speaking` by hand.
+ *   3. A failure says so in red, in the transcript and in the status strip. An
+ *      empty box is a lie.
  */
-(() => {
-'use strict';
+(function () {
+  'use strict';
 
-const $ = id => document.getElementById(id);
-const orb = window.AgentOrb;
+  var $ = function (id) { return document.getElementById(id); };
+  var orb = window.AgentOrb;
+  var Api = window.ZionApi;
+  var Ui = window.ZionUi;
+  var Console = window.ZionConsole;
 
-if (!orb) {
-  console.error('[zion] AgentOrb missing — orb-core.js did not load');
-  return;
-}
-
-/* ------------------------------------------------------------------ *
- * markdown → DOM (no innerHTML anywhere in the path)
- * ------------------------------------------------------------------ */
-function el(tag, cls) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  return n;
-}
-
-function inline(text, parent) {
-  /* Handles `code`, **bold**, *em*, [link](url) in one pass. */
-  let i = 0;
-  while (i < text.length) {
-    const rest = text.slice(i);
-
-    const code = rest.match(/^`([^`]+)`/);
-    if (code) { parent.appendChild(el('code')).textContent = code[1]; i += code[0].length; continue; }
-
-    const bold = rest.match(/^\*\*([^*]+)\*\*/);
-    if (bold) { parent.appendChild(el('strong')).textContent = bold[1]; i += bold[0].length; continue; }
-
-    const em = rest.match(/^\*([^*]+)\*/);
-    if (em) { parent.appendChild(el('em')).textContent = em[1]; i += em[0].length; continue; }
-
-    const link = rest.match(/^\[([^\]]+)\]\(([^)\s]+)\)/);
-    if (link) {
-      /* Only http(s) becomes a live link. javascript:, data:, file: stay text. */
-      if (/^https?:\/\//i.test(link[2])) {
-        const a = el('a');
-        a.textContent = link[1];
-        a.href = link[2];
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        parent.appendChild(a);
-      } else {
-        parent.appendChild(document.createTextNode(link[0]));
-      }
-      i += link[0].length;
-      continue;
-    }
-
-    /* plain run up to the next special character */
-    const next = rest.slice(1).search(/[`*\[]/);
-    const run = next === -1 ? rest : rest.slice(0, next + 1);
-    parent.appendChild(document.createTextNode(run));
-    i += run.length;
+  if (!orb) {
+    console.error('[zion] AgentOrb missing — orb-core.js did not load');
+    return;
   }
-}
-
-function render(md) {
-  const root = document.createDocumentFragment();
-  const lines = String(md == null ? '' : md).replace(/\r\n/g, '\n').split('\n');
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-
-    /* fenced code */
-    const fence = line.match(/^```(\w*)/);
-    if (fence) {
-      const lang = fence[1] || '';
-      const body = [];
-      i++;
-      while (i < lines.length && !/^```/.test(lines[i])) body.push(lines[i++]);
-      i++;
-
-      const wrap = el('div', 'vx-code');
-      const head = el('div', 'vx-code-h');
-      head.appendChild(document.createTextNode(lang || 'code'));
-      const cp = el('button');
-      cp.type = 'button';
-      cp.textContent = 'copy';
-      cp.addEventListener('click', () => {
-        const t = body.join('\n');
-        (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject())
-          .then(() => { cp.textContent = 'copied'; setTimeout(() => cp.textContent = 'copy', 1400); },
-                () => { cp.textContent = 'copy failed'; setTimeout(() => cp.textContent = 'copy', 1400); });
-      });
-      head.appendChild(cp);
-      const pre = el('pre');
-      pre.appendChild(el('code')).textContent = body.join('\n');
-      wrap.appendChild(head);
-      wrap.appendChild(pre);
-      root.appendChild(wrap);
-      continue;
-    }
-
-    /* headings */
-    const h = line.match(/^(#{1,3})\s+(.*)$/);
-    if (h) {
-      const node = el('h' + h[1].length);
-      inline(h[2], node);
-      root.appendChild(node);
-      i++;
-      continue;
-    }
-
-    /* hr */
-    if (/^\s*(---|\*\*\*)\s*$/.test(line)) { root.appendChild(el('hr')); i++; continue; }
-
-    /* blockquote */
-    if (/^>\s?/.test(line)) {
-      const q = el('blockquote');
-      const parts = [];
-      while (i < lines.length && /^>\s?/.test(lines[i])) parts.push(lines[i++].replace(/^>\s?/, ''));
-      inline(parts.join(' '), q);
-      root.appendChild(q);
-      continue;
-    }
-
-    /* ordered list */
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const list = el('ol');
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        const li = el('li');
-        inline(lines[i++].replace(/^\s*\d+\.\s+/, ''), li);
-        list.appendChild(li);
-      }
-      root.appendChild(list);
-      continue;
-    }
-
-    /* unordered list */
-    if (/^\s*[-*]\s+/.test(line)) {
-      const list = el('ul');
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        const li = el('li');
-        inline(lines[i++].replace(/^\s*[-*]\s+/, ''), li);
-        list.appendChild(li);
-      }
-      root.appendChild(list);
-      continue;
-    }
-
-    /* blank */
-    if (!line.trim()) { i++; continue; }
-
-    /* paragraph */
-    const p = el('p');
-    inline(line, p);
-    root.appendChild(p);
-    i++;
+  if (!Api || !Ui || !Console) {
+    console.error('[zion] console modules missing');
+    return;
   }
 
-  return root;
-}
+  var state = Api.state;
+  var msgs = $('msgs');
+  var busy = false;
+  /** Set when the voice module took over the speaking → idle transition. */
+  var voiceHandlesState = false;
+  /** Set when the turn ended in a visible failure; the settle path must not clear it. */
+  var turnFailed = false;
 
-/* ------------------------------------------------------------------ *
- * conversation
- * ------------------------------------------------------------------ */
-const msgs = $('msgs');
-let sessionId = null;
-let busy = false;
-let spoke = false;
+  /* ------------------------------------------------------------------ *
+   * markdown → DOM (no innerHTML anywhere in the path)
+   * ------------------------------------------------------------------ */
+  function el(tag, cls) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    return n;
+  }
 
-function stamp() {
-  const d = new Date();
-  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-}
+  function inline(text, parent) {
+    /* Handles `code`, **bold**, *em*, [link](url) in one pass. */
+    var i = 0;
+    while (i < text.length) {
+      var rest = text.slice(i);
 
-function bubble(role, text) {
-  const b = el('div', 'b ' + (role === 'user' ? 'user' : 'agent'));
-  b.appendChild(render(text));
+      var code = rest.match(/^`([^`]+)`/);
+      if (code) {
+        parent.appendChild(el('code')).textContent = code[1];
+        i += code[0].length;
+        continue;
+      }
 
-  const meta = el('div', 'meta');
-  meta.appendChild(document.createTextNode(stamp()));
+      var bold = rest.match(/^\*\*([^*]+)\*\*/);
+      if (bold) {
+        parent.appendChild(el('strong')).textContent = bold[1];
+        i += bold[0].length;
+        continue;
+      }
 
-  const cp = el('button');
-  cp.type = 'button';
-  cp.textContent = 'copy';
-  cp.addEventListener('click', () => {
-    (navigator.clipboard ? navigator.clipboard.writeText(String(text)) : Promise.reject())
-      .then(() => { cp.textContent = 'copied'; setTimeout(() => cp.textContent = 'copy', 1400); },
-            () => { cp.textContent = 'no clipboard'; setTimeout(() => cp.textContent = 'copy', 1400); });
-  });
-  meta.appendChild(cp);
+      var em = rest.match(/^\*([^*]+)\*/);
+      if (em) {
+        parent.appendChild(el('em')).textContent = em[1];
+        i += em[0].length;
+        continue;
+      }
 
-  msgs.appendChild(b);
-  msgs.appendChild(meta);
-  msgs.scrollTop = msgs.scrollHeight;
+      var link = rest.match(/^\[([^\]]+)\]\(([^)\s]+)\)/);
+      if (link) {
+        /* Only http(s) becomes a live link. javascript:, data:, file: stay text. */
+        if (/^https?:\/\//i.test(link[2])) {
+          var a = el('a');
+          a.textContent = link[1];
+          a.href = link[2];
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          parent.appendChild(a);
+        } else {
+          parent.appendChild(document.createTextNode(link[0]));
+        }
+        i += link[0].length;
+        continue;
+      }
 
-  return {
-    el: b,
-    set(next) {
-      b.textContent = '';
-      b.appendChild(render(next));
-      msgs.scrollTop = msgs.scrollHeight;
+      var next = rest.slice(1).search(/[`*\[`]/);
+      var run = next === -1 ? rest : rest.slice(0, next + 1);
+      parent.appendChild(document.createTextNode(run));
+      i += run.length;
     }
+  }
+
+  function render(md) {
+    var root = document.createDocumentFragment();
+    var lines = String(md == null ? '' : md).replace(/\r\n/g, '\n').split('\n');
+    var i = 0;
+
+    while (i < lines.length) {
+      var line = lines[i];
+
+      /* fenced code */
+      var fence = line.match(/^```(\w*)/);
+      if (fence) {
+        var lang = fence[1] || '';
+        var body = [];
+        i++;
+        while (i < lines.length && !/^```/.test(lines[i])) body.push(lines[i++]);
+        i++;
+
+        var wrap = el('div', 'vx-code');
+        var head = el('div', 'vx-code-h');
+        head.appendChild(document.createTextNode(lang || 'code'));
+        var cp = el('button');
+        cp.type = 'button';
+        cp.textContent = 'copy';
+        cp.addEventListener('click', function () {
+          var t = body.join('\n');
+          (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject())
+            .then(function () {
+              cp.textContent = 'copied';
+              setTimeout(function () { cp.textContent = 'copy'; }, 1400);
+            }, function () {
+              cp.textContent = 'copy failed';
+              setTimeout(function () { cp.textContent = 'copy'; }, 1400);
+            });
+        });
+        head.appendChild(cp);
+        var pre = el('pre');
+        pre.appendChild(el('code')).textContent = body.join('\n');
+        wrap.appendChild(head);
+        wrap.appendChild(pre);
+        root.appendChild(wrap);
+        continue;
+      }
+
+      var h = line.match(/^(#{1,3})\s+(.*)$/);
+      if (h) {
+        var node = el('h' + h[1].length);
+        inline(h[2], node);
+        root.appendChild(node);
+        i++;
+        continue;
+      }
+
+      if (/^\s*(---|\*\*\*)\s*$/.test(line)) {
+        root.appendChild(el('hr'));
+        i++;
+        continue;
+      }
+
+      if (/^>\s?/.test(line)) {
+        var q = el('blockquote');
+        var parts = [];
+        while (i < lines.length && /^>\s?/.test(lines[i])) {
+          parts.push(lines[i++].replace(/^>\s?/, ''));
+        }
+        inline(parts.join(' '), q);
+        root.appendChild(q);
+        continue;
+      }
+
+      if (/^\s*\d+\.\s+/.test(line)) {
+        var list = el('ol');
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          var li = el('li');
+          inline(lines[i++].replace(/^\s*\d+\.\s+/, ''), li);
+          list.appendChild(li);
+        }
+        root.appendChild(list);
+        continue;
+      }
+
+      if (/^\s*[-*]\s+/.test(line)) {
+        var ul = el('ul');
+        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+          var li2 = el('li');
+          inline(lines[i++].replace(/^\s*[-*]\s+/, ''), li2);
+          ul.appendChild(li2);
+        }
+        root.appendChild(ul);
+        continue;
+      }
+
+      if (!line.trim()) { i++; continue; }
+
+      var p = el('p');
+      inline(line, p);
+      root.appendChild(p);
+      i++;
+    }
+
+    return root;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * conversation
+   * ------------------------------------------------------------------ */
+  var spoke = false;
+
+  function stamp() {
+    var d = new Date();
+    return String(d.getHours()).padStart(2, '0') + ':' +
+      String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function bubble(role, text) {
+    var b = el('div', 'b ' + (role === 'user' ? 'user' : 'agent'));
+    b.appendChild(render(text));
+
+    var meta = el('div', 'meta');
+    meta.appendChild(document.createTextNode(stamp()));
+
+    var cp = el('button');
+    cp.type = 'button';
+    cp.textContent = 'copy';
+    cp.addEventListener('click', function () {
+      (navigator.clipboard ? navigator.clipboard.writeText(String(text)) : Promise.reject())
+        .then(function () {
+          cp.textContent = 'copied';
+          setTimeout(function () { cp.textContent = 'copy'; }, 1400);
+        }, function () {
+          cp.textContent = 'no clipboard';
+          setTimeout(function () { cp.textContent = 'copy'; }, 1400);
+        });
+    });
+    meta.appendChild(cp);
+
+    msgs.appendChild(b);
+    msgs.appendChild(meta);
+    msgs.scrollTop = msgs.scrollHeight;
+
+    return {
+      el: b,
+      set: function (next) {
+        b.textContent = '';
+        b.appendChild(render(next));
+        msgs.scrollTop = msgs.scrollHeight;
+      }
+    };
+  }
+
+  var nativeSetState = orb.setState.bind(orb);
+
+  /** Mirror the orb's state into the status strip. */
+  function paintState(s) {
+    $('status-text').textContent = s;
+    var dot = $('dot');
+    if (s === 'thinking' || s === 'speaking') dot.dataset.state = 'busy';
+    else if (s === 'error') dot.dataset.state = 'error';
+    else dot.dataset.state = 'idle';
+  }
+
+  /** Move the orb. Every state change in the app goes through here. */
+  function setState(s) {
+    nativeSetState(s);
+    paintState(s);
+  }
+
+  /* The voice module calls `orb.setState` directly; route it through the same
+     painter so the strip and the canvas cannot disagree. */
+  orb.setState = function (s) {
+    nativeSetState(s);
+    paintState(s);
   };
-}
 
-function setState(s) {
-  $('status-text').textContent = s;
-  orb.setState(s);
-}
-
-function fail(title, detail) {
-  const b = bubble('agent', '**' + title + '**\n\n' + detail);
-  b.el.classList.add('vx-err');
-}
-
-async function turn(text) {
-  if (busy) return;
-  busy = true;
-  spoke = false;
-  $('cs').disabled = true;
-
-  setState('thinking');
-  const live = bubble('agent', '…');
-
-  try {
-    const res = await fetch('/v1/chat', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      /* Contract matches orb-bridge.js: a flat `message` string plus an optional
-       * `session_id`. Sending an OpenAI `messages` array is a 400. */
-      body: JSON.stringify({
-        message: text,
-        session_id: sessionId
-      })
-    });
-
-    if (!res.ok) {
-      live.el.remove();
-      fail('Turn failed', 'HTTP ' + res.status + ' from /v1/chat.');
-      return;
-    }
-
-    const data = await res.json();
-    if (data.session_id) sessionId = data.session_id;
-
-    /* The server returns either a plain reply or an OpenAI-shaped message. */
-    const reply = data.reply || data.final_text;
-
-    if (typeof reply !== 'string' || !reply.trim()) {
-      live.el.remove();
-      fail('Empty reply', 'The server answered 200 but carried no message text.');
-      return;
-    }
-
-    live.set(reply);
-    setState('speaking');
-    /* success: hold 'speaking' for the reply, then settle */
-    spoke = true;
-  } catch (e) {
-    live.el.remove();
-    fail('Turn failed', String(e && e.message ? e.message : e));
-  } finally {
-    busy = false;
-    $('cs').disabled = false;
-    /* `finally` runs as soon as `try` exits — success included. Resetting state
-       here unconditionally would wipe the 'speaking' state in the same tick it
-       was set, so the orb would never visibly speak. Only failure resets here;
-       the success path settles on its own timer below. */
-    if (!spoke) setState('idle');
-  }
-
-  if (spoke) setTimeout(() => setState('idle'), 900);
-}
-
-/* orb-core.js binds its own send() to #cs and #ci — it reads the input, appends
- * a plain `.b user` bubble and then calls AgentOrb.onSend. Fighting that binding
- * means two handlers racing on one input (the second sees an empty field and
- * silently does nothing). So we use the seam the orb documents:
- *   AgentOrb.onSend = text => { ... }
- * The orb owns the input; we own the turn. */
-
-function upgradeUserBubble() {
-  /* orb-core wrote the user text as plain textContent; give it the same
-     markdown + meta treatment as every other bubble. */
-  const all = msgs.querySelectorAll('.b.user');
-  const last = all[all.length - 1];
-  if (!last || last.dataset.upgraded) return;
-  last.dataset.upgraded = '1';
-
-  const raw = last.textContent;
-  last.textContent = '';
-  last.appendChild(render(raw));
-
-  const meta = el('div', 'meta');
-  meta.appendChild(document.createTextNode(stamp()));
-  const cp = el('button');
-  cp.type = 'button';
-  cp.textContent = 'copy';
-  cp.addEventListener('click', () => {
-    (navigator.clipboard ? navigator.clipboard.writeText(raw) : Promise.reject())
-      .then(() => { cp.textContent = 'copied'; setTimeout(() => cp.textContent = 'copy', 1400); },
-            () => { cp.textContent = 'no clipboard'; setTimeout(() => cp.textContent = 'copy', 1400); });
-  });
-  meta.appendChild(cp);
-  last.insertAdjacentElement('afterend', meta);
-}
-
-orb.onSend = text => {
-  upgradeUserBubble();
-  turn(String(text));
-};
-
-/* keep AgentOrb.say rendering through this module too, for anything else that
-   calls it directly */
-orb.say = (role, text) => {
-  const h = bubble(role, text);
-  return { el: h.el, set: h.set };
-};
-
-/* ------------------------------------------------------------------ *
- * console panes
- * ------------------------------------------------------------------ */
-const consoleEl = $('console');
-
-function openPane(name) {
-  consoleEl.classList.add('open');
-  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === name));
-  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + name));
-  document.querySelectorAll('.dockbtn').forEach(d => d.classList.toggle('on', d.dataset.open === name));
-  load(name);
-}
-
-document.querySelectorAll('.dockbtn').forEach(b =>
-  b.addEventListener('click', () => {
-    if (consoleEl.classList.contains('open') && b.classList.contains('on')) {
-      consoleEl.classList.remove('open');
-      document.querySelectorAll('.dockbtn').forEach(d => d.classList.remove('on'));
-    } else openPane(b.dataset.open);
-  })
-);
-
-document.querySelectorAll('.tab').forEach(t =>
-  t.addEventListener('click', () => openPane(t.dataset.tab))
-);
-
-async function getJSON(url) {
-  const r = await fetch(url, { headers: { accept: 'application/json' } });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.json();
-}
-
-function row(label, desc, control) {
-  const r = el('div', 'row');
-  const l = el('div', 'lbl');
-  l.appendChild(el('h3')).textContent = label;
-  if (desc) l.appendChild(el('p')).textContent = desc;
-  const c = el('div', 'ctl');
-  if (typeof control === 'string') c.textContent = control;
-  else if (control) c.appendChild(control);
-  r.appendChild(l);
-  r.appendChild(c);
-  return r;
-}
-
-function paneError(host, what, e) {
-  host.className = '';
-  host.textContent = '';
-  const d = el('div', 'empty bad');
-  d.textContent = what + ' — ' + String(e && e.message ? e.message : e);
-  host.appendChild(d);
-}
-
-let loaded = {};
-
-async function load(name) {
-  if (loaded[name]) return;
-  loaded[name] = true;
-  if (name === 'settings') return loadSettings();
-  if (name === 'agents') return loadAgents();
-  if (name === 'graph') return loadGraph();
-}
-
-/* ---- settings: everything read from the live server ---- */
-async function loadSettings() {
-  const host = $('settings-body');
-  try {
-    const [cfg, tools, models, sessions] = await Promise.all([
-      getJSON('/api/config'),
-      getJSON('/api/tools').catch(() => null),
-      getJSON('/api/models').catch(() => null),
-      getJSON('/api/sessions').catch(() => null)
-    ]);
-
-    host.className = '';
-    host.textContent = '';
-
-    /* orb picker — the 20 variants, live */
-    const grid = el('div', 'orbgrid');
-    const names = [
-      'ZION golden core', 'Ultron crimson matrix', 'Arc reactor', 'Quantum swarm',
-      'Holo gyroscope', 'Ferrofluid symbiote', 'Geodesic wireframe', 'Plasma nebula',
-      'Synaptic lattice', 'Acoustic harmonics', 'DNA helix', 'Sonar radar',
-      'Atomic orbitals', 'Hex shield dome', 'Iris eye', 'Singularity',
-      'Radial spectrum', 'Crystal icosahedron', 'Harmonograph', 'Liquid core'
-    ];
-    let current = 4;
-    try { current = +localStorage.getItem('zion_orb') || 4; } catch (e) { current = 4; }
-
-    names.forEach((n, idx) => {
-      const v = idx + 1;
-      const b = el('button', 'obtn' + (v === current ? ' on' : ''));
-      b.type = 'button';
-      b.appendChild(document.createTextNode(String(v).padStart(2, '0') + ' ' + n.split(' ')[0]));
-      const sub = el('i');
-      sub.textContent = n.split(' ').slice(1).join(' ') || 'orb';
-      b.appendChild(sub);
-      b.addEventListener('click', () => {
-        orb.setVariant(v);
-        try { localStorage.setItem('zion_orb', String(v)); } catch (e) { /* private mode */ }
-        grid.querySelectorAll('.obtn').forEach(x => x.classList.remove('on'));
-        b.classList.add('on');
-      });
-      grid.appendChild(b);
-    });
-
-    host.appendChild(row('Orb', 'The visual for the agent. Applies immediately.', ''));
-    host.appendChild(grid);
-
-    host.appendChild(row('Model', 'Endpoint and credential the agent is running on',
-      cfg.model || 'not set'));
-    host.appendChild(row('Endpoint', 'OpenAI-compatible base URL',
-      cfg.base_url || 'not set'));
-
-    const keyRow = row('API key', 'Reported by name only — the value never leaves the server',
-      (cfg.api_key_env || 'ZION_API_KEY') + ' · ' + (cfg.api_key_present ? 'present' : 'MISSING'));
-    if (!cfg.api_key_present) keyRow.querySelector('.ctl').classList.add('bad');
-    else keyRow.querySelector('.ctl').classList.add('ok');
-    host.appendChild(keyRow);
-
-    host.appendChild(row('Auth mode', 'How requests are accepted', cfg.auth_mode || 'unknown'));
-    host.appendChild(row('Max iterations', 'Turn ceiling per request', String(cfg.max_iterations ?? '—')));
-    host.appendChild(row('Max tool calls', 'Tool ceiling per request', String(cfg.max_tool_calls ?? '—')));
-
-    if (tools && Array.isArray(tools.tools)) {
-      host.appendChild(row('Tools', tools.tools.length + ' registered',
-        tools.tools.map(t => t.name || t).join(', ')));
-    } else {
-      const r = row('Tools', 'Could not read /api/tools', 'unavailable');
-      r.querySelector('.ctl').classList.add('bad');
-      host.appendChild(r);
-    }
-
-    if (models && Array.isArray(models.models)) {
-      host.appendChild(row('Models', models.models.length + ' available', models.models.join(', ')));
-    }
-
-    if (sessions) {
-      host.appendChild(row('Sessions', 'Live conversation slots',
-        (sessions.active ?? sessions.count ?? '?') + ' of ' + (sessions.capacity ?? '?')));
-    }
-  } catch (e) {
-    paneError(host, 'Settings could not load', e);
-  }
-}
-
-/* ---- agents: this server has no fleet API yet, say so plainly ---- */
-async function loadAgents() {
-  const host = $('agents-body');
-  const s = await getJSON('/api/sessions').catch(() => null);
-  host.className = '';
-  host.textContent = '';
-  if (s) {
-    host.appendChild(row('Active sessions', 'Each session is one conversation context',
-      String(s.active ?? s.count ?? 0)));
-    host.appendChild(row('Capacity', 'Configured ceiling', String(s.capacity ?? '—')));
-  } else {
-    const d = el('div', 'empty bad');
-    d.textContent = '/api/sessions unavailable.';
-    host.appendChild(d);
-  }
-  const d = el('div', 'empty');
-  d.textContent = 'A sub-agent fleet needs a spawn API this server does not expose yet. '
-    + 'Sessions above are real; nothing is invented here.';
-  host.appendChild(d);
-}
-
-/* ---- graph: real index from /api/graph ---- */
-async function loadGraph() {
-  const host = $('graph-body');
-  try {
-    const g = await getJSON('/api/graph');
-    host.className = '';
-    host.textContent = '';
-
-    host.appendChild(row('Root', 'Directory the server indexed', g.root || '—'));
-    host.appendChild(row('Nodes', 'Directories + files',
-      g.stats.nodes + '  (' + g.stats.dirs + ' dirs · ' + g.stats.files + ' files)'));
-    host.appendChild(row('Edges', 'Parent → child containment', String(g.stats.edges)));
-
-    if (g.truncated) {
-      const warn = row('Truncated', 'The tree exceeded the index budget', 'yes — showing a prefix');
-      warn.querySelector('.ctl').classList.add('bad');
-      host.appendChild(warn);
-    }
-
-    const exts = {};
-    g.nodes.forEach(n => { if (n.kind === 'file' && n.ext) exts[n.ext] = (exts[n.ext] || 0) + 1; });
-    const top = Object.entries(exts).sort((a, b) => b[1] - a[1]).slice(0, 8);
-    if (top.length) {
-      host.appendChild(row('File types', 'Most common extensions', ''));
-      const wrap = el('div', 'extlist');
-      top.forEach(([ext, n]) => {
-        const chip = el('span', 'extchip');
-        chip.textContent = '.' + ext + ' ' + n;
-        wrap.appendChild(chip);
-      });
-      host.appendChild(wrap);
-    }
-
-    const tree = el('div', 'tree');
-    const MAX = 220;
-    const byParent = new Map();
-    g.nodes.forEach(n => {
-      const k = n.parent == null ? -1 : n.parent;
-      if (!byParent.has(k)) byParent.set(k, []);
-      byParent.get(k).push(n);
-    });
-    let shown = 0;
-    (function walk(parentId, depth) {
-      if (shown >= MAX) return;
-      const kids = (byParent.get(parentId) || []).sort((a, b) =>
-        a.kind === b.kind ? a.label.localeCompare(b.label) : (a.kind === 'dir' ? -1 : 1));
-      for (const n of kids) {
-        if (shown >= MAX) return;
-        shown++;
-        const line = el('div', 'treeline');
-        line.style.paddingLeft = (depth * 13) + 'px';
-        const ic = el('span', 'ticon');
-        ic.textContent = n.kind === 'dir' ? '▸' : '·';
-        line.appendChild(ic);
-        const nm = el('span', n.kind === 'dir' ? 'tdir' : 'tfile');
-        nm.textContent = n.label;
-        if (n.kind === 'file' && n.ext) nm.title = n.label + ' · .' + n.ext;
-        line.appendChild(nm);
-        tree.appendChild(line);
-        if (n.kind === 'dir') walk(n.id, depth + 1);
+  function fail(title, detail) {
+    turnFailed = true;
+    var b = bubble('agent', '**' + title + '**\n\n' + detail);
+    b.el.classList.add('vx-err');
+    setState('error');
+    /* Clear the red state after the operator has had a chance to read it, and
+       only when no other turn has started in the meantime. */
+    setTimeout(function () {
+      if (!busy && turnFailed) {
+        turnFailed = false;
+        setState('idle');
       }
-    })(0, 0);
-    host.appendChild(row('Tree',
-      shown < g.stats.nodes ? 'First ' + shown + ' of ' + g.stats.nodes : 'All nodes', ''));
-    host.appendChild(tree);
-  } catch (e) {
-    paneError(host, 'Graph index unavailable', e);
+    }, 2400);
+    return b;
   }
-}
 
-/* ------------------------------------------------------------------ *
- * voice controls (UI state only — no audio pipeline yet)
- * ------------------------------------------------------------------ */
-const wake = { on: false };
-$('wake-toggle').addEventListener('click', () => {
-  wake.on = !wake.on;
-  $('wake-toggle').textContent = wake.on ? 'Hey Zion: on' : 'Hey Zion: off';
-  $('wake-toggle').classList.toggle('on', wake.on);
-});
-
-const follow = { on: true };
-$('followup-toggle').addEventListener('click', () => {
-  follow.on = !follow.on;
-  $('followup-toggle').textContent = follow.on ? 'Follow-up 3s' : 'Follow-up: off';
-  $('followup-toggle').classList.toggle('on', follow.on);
-});
-
-const engines = ['whisper', 'openai', 'elevenlabs'];
-let engine = 0;
-$('stt-toggle').addEventListener('click', () => {
-  engine = (engine + 1) % engines.length;
-  $('stt-toggle').textContent = 'STT: ' + engines[engine];
-});
-
-/* ------------------------------------------------------------------ *
- * boot
- * ------------------------------------------------------------------ */
-$('btn-newchat').addEventListener('click', async () => {
-  try {
-    const r = await fetch('/api/session/new', { method: 'POST' });
-    const d = await r.json();
-    sessionId = d.session_id || null;
-    msgs.textContent = '';
-    greet();
-  } catch (e) {
-    fail('Could not start a session', String(e.message || e));
+  function pushTranscript(entry) {
+    if (window.ZionChatPanel) window.ZionChatPanel.pushTurn(entry);
   }
-});
 
-function greet() {
-  bubble('agent', 'Connected to Zion. Ask me anything, or open a pane on the right.');
-}
+  function turn(text) {
+    if (busy) return;
+    busy = true;
+    spoke = false;
+    voiceHandlesState = false;
+    turnFailed = false;
+    Api.setBusy(true);
+    $('cs').disabled = true;
 
-/* ------------------------------------------------------------------ *
- * take the demo bindings off the orb
- *
- * orb-core.js is the reference file, kept verbatim, and it ships demo controls:
- *   cv.onclick  → cycles idle/listening/thinking/speaking on every click
- *   q w e r     → jump straight to a state
- *   space       → speakDemo(), which fakes a "speaking" state with an oscillator
- *
- * In a real agent those states are not user-selectable — they are driven by the
- * turn lifecycle: listening while the mic is open, thinking while the request is
- * in flight, speaking while a reply is delivered, idle when it settles. Leaving
- * the demo bindings in place lets the UI display a state that is not true, which
- * is the same class of lie as an empty panel.
- *
- * So they are disabled here, from the app layer, without touching the reference.
- * Variant switching (1-0, arrows) and the real microphone (M) still work.
- * ------------------------------------------------------------------ */
+    setState('thinking');
+    var live = bubble('agent', '…');
+    var startedAt = Math.floor(Date.now() / 1000);
 
-/* clicking the orb focuses the composer instead of inventing a state */
-const canvas = $('c');
-canvas.onclick = () => { $('ci').focus(); };
-canvas.style.cursor = 'text';
+    pushTranscript({
+      role: 'user',
+      text: text,
+      at_s: startedAt
+    });
 
-/* swallow the state keys and the fake-speech key before orb-core's window
-   listener sees them. The composer already stops propagation for its own keys,
-   so typing is unaffected. */
-const DEMO_KEYS = new Set(['q', 'w', 'e', 'r', ' ']);
-window.addEventListener('keydown', e => {
-  const t = e.target;
-  if (t && (t.id === 'ci' || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
-  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-  if (DEMO_KEYS.has(k) || e.code === 'Space') {
-    e.stopImmediatePropagation();
-    if (e.code === 'Space') e.preventDefault();
+    Api.api.chat(text, state.sessionId).then(function (result) {
+      if (!result.ok) {
+        live.el.remove();
+        var detail = result.message;
+        if (result.code) detail += '\n\n' + '`' + result.code + '`';
+        if (result.reason) detail += '\n\n' + result.reason;
+        fail('Turn failed', detail);
+        pushTranscript({
+          role: 'agent',
+          text: 'Turn failed: ' + result.message,
+          at_s: Math.floor(Date.now() / 1000),
+          error: true,
+          meta: { stop_reason: 'error', iterations: 0, tool_calls: 0,
+                  input_tokens: 0, output_tokens: 0 }
+        });
+        return;
+      }
+
+      var data = result.value;
+      if (data.session_id) Api.setSession(data.session_id);
+
+      var reply = data.reply || data.final_text;
+      if (typeof reply !== 'string' || !reply.trim()) {
+        live.el.remove();
+        fail('Empty reply', 'The server answered 200 but carried no message text.');
+        return;
+      }
+
+      live.set(reply);
+      setState('speaking');
+      spoke = true;
+
+      /* Speak the reply through the voice module when it is present.
+       *
+       * This is an explicit call, not a hook on `orb.say`: the turn path renders
+       * through `bubble()`, so a hook on `say` would never fire and the reply
+       * would stay silent. When voice is unavailable the state still settles, it
+       * just settles on a timer instead of on the utterance's own end event. */
+      if (window.ZionVoice && typeof window.ZionVoice.speak === 'function') {
+        window.ZionVoice.speak(reply);
+        voiceHandlesState = true;
+      }
+
+      var meta = {
+        stop_reason: data.stop_reason,
+        iterations: data.iterations,
+        tool_calls: data.tool_calls,
+        input_tokens: data.input_tokens,
+        output_tokens: data.output_tokens
+      };
+      Api.setLastTurn(meta);
+      pushTranscript({
+        role: 'agent',
+        text: reply,
+        at_s: Math.floor(Date.now() / 1000),
+        meta: meta,
+        events: []
+      });
+
+      /* Refresh the shared session list so every panel sees the new counters. */
+      Api.refreshSessions().then(function (refreshed) {
+        if (!refreshed.ok) return;
+        var current = Api.sessionById(data.session_id);
+        if (!current || !current.tool_events) return;
+        /* Attach the tool events the server recorded for this turn to the
+           transcript entry that produced them. */
+        var last = current.last;
+        if (last && last.at_s) {
+          pushTranscript({
+            role: 'agent',
+            text: 'Tool activity for this turn',
+            at_s: last.at_s,
+            events: current.tool_events.slice(-Math.max(1, data.tool_calls || 0)),
+            silent: true
+          });
+        }
+      });
+    }).catch(function (error) {
+      live.el.remove();
+      fail('Turn failed', String(error && error.message ? error.message : error));
+    }).then(function () {
+      busy = false;
+      Api.setBusy(false);
+      $('cs').disabled = false;
+      /* Settle the orb here, inside the settled chain, because this is the first
+         point where the outcome is known. The voice module moves speaking → idle
+         on the utterance's own end event, which is the real end of the audio; only
+         when it is absent does a timer stand in for it. */
+      if (turnFailed) {
+        /* `fail()` owns the error state and its own timed clear. */
+      } else if (!spoke) {
+        setState('idle');
+      } else if (!voiceHandlesState) {
+        setTimeout(function () {
+          if (!busy) setState('idle');
+        }, 900);
+      }
+    });
   }
-}, true);
 
-/* restore the saved orb before anything paints */
-let saved = 4;
-try { saved = +localStorage.getItem('zion_orb') || 4; } catch (e) { saved = 4; }
-orb.setVariant(saved);
-orb.setHudVisible(false);
+  /* orb-core.js binds its own send() to #cs and #ci — it reads the input, appends
+   * a plain `.b user` bubble and then calls AgentOrb.onSend. Fighting that binding
+   * means two handlers racing on one input, so we use the documented seam. */
+  function upgradeUserBubble() {
+    var all = msgs.querySelectorAll('.b.user');
+    var last = all[all.length - 1];
+    if (!last || last.dataset.upgraded) return;
+    last.dataset.upgraded = '1';
 
-/* orb-core.js ships a demo line — `say('agent','Type a message here. Press C to
-   hide this chat.')` — and appends it to #msgs at parse time. Drop it, and drop
-   the meta row this controller already attached to it. */
-Array.prototype.forEach.call(msgs.querySelectorAll('.b.agent'), b => {
-  if (/Type a message here\./.test(b.textContent)) {
-    const next = b.nextElementSibling;
-    if (next && next.classList.contains('meta')) next.remove();
-    b.remove();
+    var raw = last.textContent;
+    last.textContent = '';
+    last.appendChild(render(raw));
+
+    var meta = el('div', 'meta');
+    meta.appendChild(document.createTextNode(stamp()));
+    var cp = el('button');
+    cp.type = 'button';
+    cp.textContent = 'copy';
+    cp.addEventListener('click', function () {
+      (navigator.clipboard ? navigator.clipboard.writeText(raw) : Promise.reject())
+        .then(function () {
+          cp.textContent = 'copied';
+          setTimeout(function () { cp.textContent = 'copy'; }, 1400);
+        }, function () {
+          cp.textContent = 'no clipboard';
+          setTimeout(function () { cp.textContent = 'copy'; }, 1400);
+        });
+    });
+    meta.appendChild(cp);
+    last.insertAdjacentElement('afterend', meta);
   }
-});
 
-/* orb-core rewrites document.title on every variant change; this is a full app,
-   so put the product name back and keep it. */
-const TITLE = 'Agent Zion';
-Object.defineProperty(document, 'title', {
-  configurable: true,
-  get: () => TITLE,
-  set: () => { /* orb-core tries to rename the page; ignore */ }
-});
+  orb.onSend = function (text) {
+    upgradeUserBubble();
+    turn(String(text));
+  };
 
-greet();
-setState('idle');
-console.log('[zion] ready · orb', saved);
+  orb.say = function (role, text) {
+    return bubble(role, text);
+  };
+
+  /* ------------------------------------------------------------------ *
+   * console mount
+   * ------------------------------------------------------------------ */
+  var consoleEl = $('console');
+
+  function toggleConsole(name) {
+    var open = consoleEl.classList.contains('open');
+    var current = Console.current();
+    if (open && (!name || (current && current.id === name))) {
+      consoleEl.classList.remove('open');
+      var docks = document.querySelectorAll('.dockbtn');
+      for (var i = 0; i < docks.length; i++) docks[i].classList.remove('on');
+      return;
+    }
+    consoleEl.classList.add('open');
+    var target = name || (current ? current.id : 'overview');
+    Console.open(target);
+    var buttons = document.querySelectorAll('.dockbtn');
+    for (var j = 0; j < buttons.length; j++) {
+      buttons[j].classList.toggle('on', buttons[j].dataset.open === target);
+    }
+    /* Keep the dock in sync when a panel is opened from inside another panel. */
+    var originalOpen = Console.open;
+    void originalOpen;
+  }
+
+  var dockButtons = document.querySelectorAll('.dockbtn');
+  for (var d = 0; d < dockButtons.length; d++) {
+    (function (button) {
+      button.addEventListener('click', function () {
+        toggleConsole(button.dataset.open);
+      });
+    })(dockButtons[d]);
+  }
+
+  $('btn-console').addEventListener('click', function () { toggleConsole(null); });
+
+  /* Re-sync the dock highlight when a panel opens itself (Settings → Diagnostics). */
+  var lastPanel = null;
+  Api.subscribe(function () {
+    var current = Console.current();
+    if (!current || current.id === lastPanel) return;
+    lastPanel = current.id;
+    var buttons = document.querySelectorAll('.dockbtn');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].classList.toggle('on', buttons[i].dataset.open === current.id);
+    }
+  });
+
+  Console.mount({ tabs: $('tabs'), host: $('pane-host'), initial: 'overview' });
+
+  /* ------------------------------------------------------------------ *
+   * boot: read the live route so the strip is not a guess
+   * ------------------------------------------------------------------ */
+  /* ------------------------------------------------------------------ *
+   * owner sign-in gate
+   * ------------------------------------------------------------------ */
+  var AuthUi = (function () {
+    var gate = $('authgate');
+    var lede = $('authgate-lede');
+    var setupForm = $('auth-setup');
+    var loginForm = $('auth-login');
+    var tokenForm = $('auth-token-form');
+    var message = $('auth-msg');
+    if (!gate) return null;
+
+    function say(text, good) {
+      if (!message) return;
+      message.textContent = text || '';
+      message.className = good ? 'ok' : '';
+    }
+
+    function show(which) {
+      gate.hidden = false;
+      if (setupForm) setupForm.hidden = which !== 'setup';
+      if (loginForm) loginForm.hidden = which !== 'login';
+      if (lede) {
+        lede.textContent =
+          which === 'setup'
+            ? 'This deployment has no owner yet. Create the account that will control it.'
+            : 'Sign in to continue.';
+      }
+      var focus = which === 'setup' ? $('setup-user') : $('login-user');
+      if (focus) focus.focus();
+    }
+
+    function hide() {
+      gate.hidden = true;
+      say('');
+    }
+
+    /* After a successful sign-in, re-read the live route and the panels so the
+       console paints with authenticated data. */
+    function signedIn() {
+      hide();
+      if (typeof bootStatus === 'function') bootStatus();
+      if (window.Console && window.Console.refresh) window.Console.refresh();
+    }
+
+    if (setupForm) {
+      setupForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var username = $('setup-user').value.trim();
+        var password = $('setup-pass').value;
+        var confirm = $('setup-pass2').value;
+        if (!username) return say('Enter a username.');
+        if (password.length < 10) return say('The password must be at least 10 characters.');
+        if (password !== confirm) return say('The two passwords do not match.');
+
+        say('Creating the account…', true);
+        Api.api.authSetup(username, password).then(function (result) {
+          if (result.ok) {
+            $('setup-pass').value = '';
+            $('setup-pass2').value = '';
+            say('Account created. Signing in…', true);
+            signedIn();
+            return;
+          }
+          say(result.message);
+        });
+      });
+    }
+
+    if (loginForm) {
+      loginForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var username = $('login-user').value.trim();
+        var password = $('login-pass').value;
+        if (!username || !password) return say('Enter your username and password.');
+
+        say('Signing in…', true);
+        Api.api.authLogin(username, password).then(function (result) {
+          if (result.ok) {
+            $('login-pass').value = '';
+            signedIn();
+            return;
+          }
+          say(result.message);
+        });
+      });
+    }
+
+    if (tokenForm) {
+      tokenForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var value = $('auth-token').value.trim();
+        if (!value) return say('Paste the token from the host first.');
+        Api.api.setToken(value);
+        $('auth-token').value = '';
+        say('Connecting…', true);
+        Api.api.overview().then(function (result) {
+          if (result.ok) {
+            say('Connected.', true);
+            signedIn();
+          } else {
+            Api.api.clearToken();
+            say('That token was rejected (' + (result.status || 'no response') + ').');
+          }
+        });
+      });
+    }
+
+    return {
+      show: show,
+      hide: hide,
+      /* Ask the server who we are and show the right form. */
+      check: function () {
+        return Api.api.authStatus().then(function (result) {
+          if (!result.ok) {
+            /* The status route itself failed: fall back to the login form so the
+               operator is not stuck on a blank screen. */
+            if (result.code === 'unauthorized') show('login');
+            return result;
+          }
+          var data = result.value;
+          if (data.setup_required) {
+            show('setup');
+          } else if (!data.signed_in) {
+            show('login');
+          } else {
+            hide();
+          }
+          return result;
+        });
+      }
+    };
+  })();
+
+  window.ZionAuth = AuthUi || {
+    show: function () {},
+    hide: function () {},
+    check: function () { return Promise.resolve(null); }
+  };
+
+
+  function bootStatus() {
+    Api.api.overview().then(function (result) {
+      if (!result.ok) {
+        $('status-route').textContent = 'route: unavailable';
+        $('status-route').title = result.message;
+        /* 401 is not a broken route: the server wants a bearer token, and the
+           operator needs to be told that rather than shown empty panels. */
+        if (result.code === 'unauthorized' && window.ZionAuth) {
+          window.ZionAuth.show('login');
+        }
+        return;
+      }
+      var data = result.value;
+      $('status-route').textContent = 'route: ' + data.route.provider_route;
+      $('status-route').title = data.route.model + ' · ' + data.route.base_url;
+      if (!data.route.api_key_present) {
+        $('status-route').textContent = 'route: key missing';
+        $('status-route').title = data.route.api_key_env + ' is not set';
+        $('dot').dataset.state = 'error';
+      }
+    });
+    Api.refreshSessions();
+  }
+
+  $('btn-newchat').addEventListener('click', function () {
+    Api.api.newSession().then(function (result) {
+      if (!result.ok) {
+        fail('Could not start a session', result.message);
+        return;
+      }
+      Api.setSession(result.value.session_id);
+      msgs.textContent = '';
+      if (window.ZionChatPanel) window.ZionChatPanel.reset();
+      Api.refreshSessions();
+      setState('idle');
+      $('ci').focus();
+    });
+  });
+
+  /* ------------------------------------------------------------------ *
+   * voice controls the app owns (zion-voice.js owns the audio)
+   * ------------------------------------------------------------------ */
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var sttBtn = $('stt-toggle');
+  if (!SR) {
+    sttBtn.textContent = 'STT: unavailable';
+    sttBtn.disabled = true;
+    sttBtn.title = 'This browser has no SpeechRecognition. Chrome or Edge provides it.';
+    sttBtn.classList.remove('on');
+  } else {
+    sttBtn.textContent = 'STT: browser';
+    sttBtn.classList.add('on');
+    sttBtn.title = 'Speech recognition runs in this browser; the server has no speech endpoint.';
+  }
+
+  /* ------------------------------------------------------------------ *
+   * take the demo bindings off the orb
+   *
+   * orb-core.js ships demo controls: a click cycles states, q/w/e/r jump to a
+   * state, space fakes speaking. In a real agent those states are driven by the
+   * turn lifecycle, so they are disabled here without touching the reference.
+   * Variant switching (1-0, arrows) and the real microphone (M) still work.
+   * ------------------------------------------------------------------ */
+  var canvas = $('c');
+  canvas.onclick = function () { $('ci').focus(); };
+  canvas.style.cursor = 'text';
+
+  var DEMO_KEYS = { q: 1, w: 1, e: 1, r: 1 };
+  window.addEventListener('keydown', function (event) {
+    var t = event.target;
+    if (t && (t.id === 'ci' || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) {
+      /* Ctrl+K still works from the composer. */
+      if (event.ctrlKey && (event.key === 'k' || event.key === 'K')) {
+        event.preventDefault();
+        toggleConsole(null);
+      }
+      return;
+    }
+    if (event.ctrlKey && (event.key === 'k' || event.key === 'K')) {
+      event.preventDefault();
+      toggleConsole(null);
+      return;
+    }
+    if (event.key === 'Escape' && consoleEl.classList.contains('open')) {
+      toggleConsole(null);
+      return;
+    }
+    var k = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (DEMO_KEYS[k] || event.code === 'Space') {
+      event.stopImmediatePropagation();
+      if (event.code === 'Space') event.preventDefault();
+    }
+  }, true);
+
+  /* restore the saved orb before anything paints */
+  var saved = 4;
+  try { saved = +localStorage.getItem('zion_orb') || 4; } catch (e) { saved = 4; }
+  orb.setVariant(saved);
+  orb.setHudVisible(false);
+
+  /* orb-core.js ships a demo line and appends it to #msgs at parse time. Drop it,
+     and drop the meta row this controller attached to it. */
+  Array.prototype.forEach.call(msgs.querySelectorAll('.b.agent'), function (b) {
+    if (/Type a message here\./.test(b.textContent)) {
+      var next = b.nextElementSibling;
+      if (next && next.classList.contains('meta')) next.remove();
+      b.remove();
+    }
+  });
+
+  /* orb-core rewrites document.title on every variant change; this is a full app,
+     so put the product name back and keep it. */
+  var TITLE = 'Agent Zion';
+  Object.defineProperty(document, 'title', {
+    configurable: true,
+    get: function () { return TITLE; },
+    set: function () { /* orb-core tries to rename the page; ignore */ }
+  });
+
+  setState('idle');
+  /* Ask the server who we are first: an unclaimed deployment shows setup,
+     a claimed one shows sign-in, and only an authenticated console paints. */
+  if (window.ZionAuth && window.ZionAuth.check) {
+    window.ZionAuth.check().then(function () {
+      console.log('[zion] ready · orb', saved);
+    });
+  } else {
+    bootStatus();
+    console.log('[zion] ready · orb', saved);
+  }
+  console.log('[zion] ready · orb', saved);
 })();

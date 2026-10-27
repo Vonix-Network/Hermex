@@ -272,9 +272,9 @@
     openPanel({
       title: 'Runtime status', anchor: anchor, width: 540, height: 440,
       render: function (body) {
-        body.innerHTML = '<p class="vx-pre">reading /status…</p>';
+        body.replaceChildren(el('p', 'vx-pre', 'reading /status\u2026'));
         getJSON('/status').then(function (s) {
-          body.innerHTML = '';
+          body.replaceChildren();
           Object.keys(s).forEach(function (k) {
             body.appendChild(row(k.replace(/_/g, ' '), String(s[k])));
           });
@@ -283,7 +283,7 @@
           pre.style.marginTop = '12px';
           pre.textContent = JSON.stringify(s, null, 2);
           body.appendChild(pre);
-        }).catch(function (e) { body.innerHTML = ''; fail(body, 'Reading /status', e); });
+        }).catch(function (e) { body.replaceChildren(); fail(body, 'Reading /status', e); });
       }
     });
   }
@@ -292,9 +292,9 @@
     openPanel({
       title: 'Harness surface', anchor: anchor, width: 600, height: 470,
       render: function (body) {
-        body.innerHTML = '<p class="vx-pre">reading /api/harness…</p>';
+        body.replaceChildren(el('p', 'vx-pre', 'reading /api/harness\u2026'));
         getJSON('/api/harness').then(function (h) {
-          body.innerHTML = '';
+          body.replaceChildren();
           body.appendChild(row('surface', h.surface));
           body.appendChild(row('always-on cap', h.always_on_max + ' chars'));
           body.appendChild(row('skills', h.skill_dir + '/'));
@@ -303,13 +303,13 @@
           body.appendChild(row('plugins', (h.plugin_dir || '(unsupported)') + '/'));
           var t = document.createElement('div');
           t.className = 'vx-row';
-          t.innerHTML = '<span class="lbl">always-on files</span>';
+          t.appendChild(el('span', 'lbl', 'always-on files'));
           body.appendChild(t);
           var pre = document.createElement('pre');
           pre.className = 'vx-pre';
           pre.textContent = (h.always_on || []).map(function (p) { return '  ' + p; }).join('\n');
           body.appendChild(pre);
-        }).catch(function (e) { body.innerHTML = ''; fail(body, 'Reading /api/harness', e); });
+        }).catch(function (e) { body.replaceChildren(); fail(body, 'Reading /api/harness', e); });
       }
     });
   }
@@ -329,7 +329,7 @@
         var pane = document.createElement('div');
         pane.className = 'vx-pane';
 
-        var sections = (window.VenixSettings && window.VenixSettings.sections) || [];
+        var sections = (window.ZionSettings && window.ZionSettings.sections) || [];
         if (!sections.length) {
           pane.appendChild(document.createTextNode('Settings modules failed to load.'));
         }
@@ -342,7 +342,7 @@
           b.addEventListener('click', function () {
             nav.querySelectorAll('.vx-navbtn').forEach(function (x) { x.classList.remove('on'); });
             b.classList.add('on');
-            pane.innerHTML = '';
+            pane.replaceChildren();
             try { spec.render(pane); }
             catch (e) {
               var d = document.createElement('div');
@@ -440,7 +440,7 @@
   });
 
   /* ---------------- expose ---------------- */
-  window.VenixShell = {
+  window.ZionShell = {
     open: openPanel,
     close: close,
     panels: {

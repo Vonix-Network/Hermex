@@ -457,7 +457,7 @@
   orb.say = say;
 
   /* ---------------- public API for the bridge ---------------- */
-  window.VenixChat = {
+  window.ZionChat = {
     /** Append an error. Never rendered as an agent reply. */
     error: function (title, detail) {
       var made = messageEl('error');
@@ -530,7 +530,7 @@
       return {
         push: function (chunk) {
           buffer += chunk;
-          made.bubble.innerHTML = '';
+          made.bubble.replaceChildren();
           made.bubble.appendChild(render(buffer));
           made.bubble.appendChild(caret);
           if (msgs) msgs.scrollTop = msgs.scrollHeight;
@@ -545,7 +545,7 @@
 
     /** Clear the transcript. */
     clear: function () {
-      if (msgs) msgs.innerHTML = '';
+      if (msgs) msgs.replaceChildren();
     },
 
     /** Composer state: disabled + pulsing while a turn is in flight. */
@@ -586,7 +586,7 @@
     var ta = document.createElement('textarea');
     ta.id = 'ci-vis';
     ta.rows = 1;
-    ta.placeholder = real.placeholder || 'Message Venix…';
+    ta.placeholder = real.placeholder || 'Message Zion…';
     ta.setAttribute('aria-label', 'Message');
     ta.autocomplete = 'off';
     ta.value = real.value || '';

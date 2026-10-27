@@ -135,7 +135,7 @@
 
   $('btn-newchat').addEventListener('click', function () {
     state.sessionId = null;
-    log.innerHTML = '';
+    log.replaceChildren();
     sys('new conversation');
     setStatus('idle', 'idle');
   });
@@ -187,7 +187,7 @@
     if (!sel || !window.speechSynthesis) return;
     var voices = window.speechSynthesis.getVoices();
     if (!voices.length) return;
-    sel.innerHTML = '';
+    sel.replaceChildren();
     voices.forEach(function (v) {
       var o = document.createElement('option');
       o.value = v.name;
@@ -341,9 +341,17 @@
 
   var palette = document.createElement('div');
   palette.id = 'palette';
-  palette.innerHTML =
-    '<div class="box"><input id="pal-input" placeholder="Command…" aria-label="Command" />' +
-    '<ul id="pal-list"></ul></div>';
+  var paletteBox = document.createElement('div');
+  paletteBox.className = 'box';
+  var paletteInput = document.createElement('input');
+  paletteInput.id = 'pal-input';
+  paletteInput.placeholder = 'Command\u2026';
+  paletteInput.setAttribute('aria-label', 'Command');
+  var paletteList = document.createElement('ul');
+  paletteList.id = 'pal-list';
+  paletteBox.appendChild(paletteInput);
+  paletteBox.appendChild(paletteList);
+  palette.appendChild(paletteBox);
   document.body.appendChild(palette);
 
   var COMMANDS = [
@@ -357,7 +365,7 @@
 
   function renderPalette(filter) {
     var list = $('pal-list');
-    list.innerHTML = '';
+    list.replaceChildren();
     var f = (filter || '').toLowerCase();
     COMMANDS.filter(function (c) { return c.name.toLowerCase().indexOf(f) >= 0; })
       .forEach(function (c) {

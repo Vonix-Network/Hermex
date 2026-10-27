@@ -472,7 +472,19 @@ h1.hero__title {
   max-width: 64ch;
 }
 .s-paper .head p { color: var(--on-paper-muted); }
-.head p strong { color: inherit; font-weight: 600; }
+/* Inline body links must still clear the 24px pointer target (WCAG 2.2 SC
+   2.5.8) even when they sit inside a paragraph. */
+.head p a {
+  display: inline-block;
+  min-height: 24px;
+  line-height: 24px;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.head p a:hover { color: var(--on-ink); }
+.s-paper .head p a:hover { color: var(--on-paper); }
 
 /* ------------------------------------------------------------------ tables */
 .tablewrap {

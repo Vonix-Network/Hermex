@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent Zion — the agent runtime that shows its work</title>
+<title>Agent Zion — a self-hosted agent runtime you can audit</title>
 <meta name="description" content="Agent Zion is a Rust agent runtime: 11 crates, a 13-panel operator console, and a recursive harnessing layer in one binary. Every claim on this page is read from the source.">
 <meta name="color-scheme" content="dark light">
-<meta property="og:title" content="Agent Zion — the agent runtime that shows its work">
-<meta property="og:description" content="Rust agent runtime + recursive harnessing + a 13-panel operator console. Fail-closed by default.">
+<meta property="og:title" content="Agent Zion — a self-hosted agent runtime you can audit">
+<meta property="og:description" content="Self-hosted agent runtime in Rust: 13-panel console, workspace jail, approval gate, budget ledger that rejects. Runs in 6 MB.">
 <meta property="og:type" content="website">
 <link rel="preload" href="assets/fonts/geist-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/geist-400.woff2" as="font" type="font/woff2" crossorigin>
@@ -31,11 +31,11 @@
     </a>
     <nav aria-label="Sections">
       <ul>
+        <li><a href="#features">Features</a></li>
+        <li><a href="#compare">Compared</a></li>
         <li><a href="#runtime">Runtime</a></li>
         <li><a href="#console">Console</a></li>
         <li><a href="#harness">Harness</a></li>
-        <li><a href="#safety">Safety</a></li>
-        <li><a href="#interfaces">Interfaces</a></li>
         <li><a href="#limits">Limits</a></li>
       </ul>
     </nav>
@@ -53,6 +53,8 @@
   <button class="drawer__scrim" type="button" id="drawerclose" tabindex="-1" aria-label="Close menu"></button>
   <div class="drawer__panel">
     <button class="drawer__close" type="button" id="drawerx" aria-label="Close menu">✕</button>
+    <a href="#features">Features</a>
+    <a href="#compare">Compared</a>
     <a href="#runtime">Runtime</a>
     <a href="#console">Console</a>
     <a href="#harness">Harness</a>
@@ -73,28 +75,28 @@
 <section class="hero s-ink" id="top">
   <div class="shell hero__grid">
     <div>
-      <p class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>Rust · 11 crates · 41,298 lines · 532 tests</p>
-      <h1 class="hero__title">The agent runtime that <em>shows its work</em>.</h1>
+      <p class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>Open source · self-hosted · runs in 6 MB</p>
+      <h1 class="hero__title">An agent you can <em>audit</em>, not just trust.</h1>
       <p class="hero__lede">
-        Agent Zion fuses the <strong>agent runtime</strong> with a
-        <strong>recursive harnessing layer</strong> into one Rust binary. It ships an operator console
-        that reads live state, an approval lane that stops before it writes, and a
-        budget ledger that rejects a run rather than round it up.
+        Agent Zion is a self-hosted agent runtime with a browser console, a workspace jail,
+        and an approval gate that stops before it writes. Point it at any
+        OpenAI-compatible model and it runs on a $5 VPS.
       </p>
       <p class="hero__lede" style="margin-bottom:26px">
-        No hosted account. No managed service. One process you build, run, and audit yourself.
+        The difference is what it refuses: a run that misses its budget, a tool outside the
+        jail, an effect nobody approved. It fails closed and tells you why.
       </p>
       <div class="hero__actions">
-        <a class="btn btn--primary" href="#quickstart">
-          Build from source
+        <a class="btn btn--primary" href="#features">
+          See what it does
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3 8h9M8 4l4 4-4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </a>
-        <a class="btn btn--ghost" href="#console">Tour the console</a>
+        <a class="btn btn--ghost" href="#compare">Compare to upstream</a>
       </div>
       <ul class="hero__facts">
+        <li><b>6 MB</b><span>resident, measured</span></li>
         <li><b>13</b><span>console panels</span></li>
-        <li><b>35</b><span>HTTP routes</span></li>
-        <li><b>R = 4k</b><span>ledger identity</span></li>
+        <li><b>4</b><span>jailed tools</span></li>
         <li><b>0</b><span><code>todo!()</code> left</span></li>
       </ul>
     </div>
@@ -160,6 +162,262 @@
           <circle cx="226" cy="364" r="2"/><circle cx="280" cy="364" r="2"/>
         </g>
       </svg>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= FEATURES -->
+<section class="band s-paper" id="features">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">Features</p>
+      <div class="head__body">
+        <h2>What it actually does today.</h2>
+        <p>
+          Every card below is implemented and covered by the test suite. The release target is
+          broader — the full union of the runtime, harnessing method and product surface — and the
+          <a href="#compare">comparison table</a> marks which capabilities have landed and which are
+          still in scope. There is no third state, and the console renders an explicit
+          <em>unavailable</em> panel with the reason when the server cannot answer.
+        </p>
+      </div>
+    </div>
+
+    <div class="grid grid--3">
+      <div class="card">
+        <div class="card__top"><span class="card__id">f01</span><span class="card__tag">runtime</span></div>
+        <h3>One binary, 6 MB resident</h3>
+        <p>
+          A single 13 MB Rust binary serves the API and the console. Measured RSS with a live
+          server answering <code>/health</code> is <strong>6.0 MB</strong> — it fits a $5 VPS with
+          room to spare, and there is no Python runtime to install.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f02</span><span class="card__tag">provider</span></div>
+        <h3>Any OpenAI-compatible endpoint</h3>
+        <p>
+          Real HTTP transport with retries and credential redaction on the wire log. Point
+          <code>ZION_BASE_URL</code> at a hosted API, a local vLLM, or llama.cpp — no code change,
+          no vendor lock-in, no proxy shim.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f03</span><span class="card__tag">tools</span></div>
+        <h3>Four tools, one jail</h3>
+        <p>
+          <code>read_file</code>, <code>write_file</code>, <code>list_dir</code> and
+          <code>exec</code>, all confined to a single workspace root. Path escapes are rejected at
+          resolution, not after the fact.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f04</span><span class="card__tag">loop</span></div>
+        <h3>Multi-iteration turn loop</h3>
+        <p>
+          Tool dispatch across iterations with per-turn budgets and a typed stop reason on every
+          exit path. A run that hits its budget is rejected, never silently rounded up.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f05</span><span class="card__tag">console</span></div>
+        <h3>13 live panels, no bundler</h3>
+        <p>
+          Overview, sessions, transcript, tools, approvals, workspace, agents, missions, graph,
+          vision, voice, settings, diagnostics. Plain JS and CSS served from the binary — no npm,
+          no CDN, no build step.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f06</span><span class="card__tag">orb</span></div>
+        <h3>20-state presence layer</h3>
+        <p>
+          A canvas orb with 20 renderers driven by the real turn lifecycle, so the visual state is
+          a report of what the agent is doing rather than decoration. No rendering library.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f07</span><span class="card__tag">harness</span></div>
+        <h3>8-component harness tree</h3>
+        <p>
+          System prompt, guardrails, memory, tool guidance, subagents, skills, scripts and plugins
+          as a validated, diffable map. Omitted-is-inherited: a proposal carries forward every
+          component it does not mention.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f08</span><span class="card__tag">ledger</span></div>
+        <h3>A budget identity that rejects</h3>
+        <p>
+          Every recursion run must land exactly on <code>R = 4k</code> rollouts and
+          <code>P = 3k</code> sessions. Duplicate labels are checked <em>before</em> counts,
+          because a duplicate means one stage silently overwrote another.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f09</span><span class="card__tag">bench</span></div>
+        <h3>Three benchmark adapters</h3>
+        <p>
+          JobBench, LAB and WorkBuddy all implement one <code>BenchmarkAdapter</code> trait, driven
+          by a single sweep across benchmark × substrate × judge × report.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f10</span><span class="card__tag">discord</span></div>
+        <h3>Deny-by-default Discord</h3>
+        <p>
+          Gateway and REST with rate-limit retry. Messages become agent turns only in channels
+          explicitly allowed; every other channel is refused by default, not by configuration
+          omission.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f11</span><span class="card__tag">security</span></div>
+        <h3>Owner account, PBKDF2</h3>
+        <p>
+          First run asks you to create the single local owner account — PBKDF2-HMAC-SHA256 with a
+          per-install salt and an HttpOnly session cookie. No hosted identity provider, no OAuth
+          callback to trust.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">f12</span><span class="card__tag">approvals</span></div>
+        <h3>Approvals with a real TTL</h3>
+        <p>
+          Effects queue for approval with a 600 s TTL, 32 slots and a 256 KB payload cap, backed by
+          an append-only audit ring of 2,000 events. An expired approval fails closed.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ COMPARED -->
+<section class="band s-ink" id="compare">
+  <div class="shell">
+    <div class="head">
+      <p class="head__num">Compared</p>
+      <div class="head__body">
+        <h2>Three lineages, one runtime.</h2>
+        <p>
+          Agent Zion is a clean-room Rust reimplementation that fuses an agent runtime lineage, a
+          recursive-harnessing method, and a ready-from-day-one product surface. The release target
+          is the union of all three. The table separates what has <strong>landed today</strong> from
+          what is <strong>in scope for the release</strong> — the two are not the same thing yet.
+        </p>
+      </div>
+    </div>
+
+    <div class="tablewrap">
+      <table class="spec">
+        <caption>Capability · upstream agent runtime vs. Agent Zion</caption>
+        <thead>
+          <tr>
+            <th scope="col">Capability</th>
+            <th scope="col">Upstream (Python)</th>
+            <th scope="col">Agent Zion (Rust)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Language / runtime</th>
+            <td class="dim">Python 3.14, pip + Node toolchain</td>
+            <td>Single static Rust binary, no runtime to install</td>
+          </tr>
+          <tr>
+            <th scope="row">Footprint</th>
+            <td class="dim">Python interpreter + dependency tree</td>
+            <td>6.0 MB RSS measured</td>
+          </tr>
+          <tr>
+            <th scope="row">Providers</th>
+            <td class="dim">Nous Portal, OpenRouter, OpenAI, many others</td>
+            <td>Any OpenAI-compatible endpoint — hosted, vLLM or llama.cpp</td>
+          </tr>
+          <tr>
+            <th scope="row">Chat surfaces</th>
+            <td class="dim">Telegram, Discord, Slack, WhatsApp, Signal, CLI</td>
+            <td>Discord + CLI + HTTP API <span class="status-pill status-pill--part">landed</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Streaming</th>
+            <td class="dim">Token streaming in TUI and gateway</td>
+            <td>In release scope <span class="status-pill status-pill--part">pending</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Cron scheduler</th>
+            <td class="dim">Built-in, delivers to any platform</td>
+            <td>Flags present, scheduler in release scope <span class="status-pill status-pill--part">pending</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Learning loop</th>
+            <td class="dim">Skills self-create and self-improve; memory nudges; session search</td>
+            <td>Harness recursion proposes and judges <span class="status-pill status-pill--part">landed</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Subagents</th>
+            <td class="dim">Isolated parallel subagents, per-role model routing</td>
+            <td>In release scope <span class="status-pill status-pill--part">pending</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Execution backends</th>
+            <td class="dim">Local, Docker, SSH, Modal, Daytona, Vercel</td>
+            <td>Local workspace jail <span class="status-pill status-pill--part">landed</span></td>
+          </tr>
+          <tr>
+            <th scope="row">Operator console</th>
+            <td class="dim">TUI plus separate desktop app</td>
+            <td>13-panel browser console served by the binary, no bundler</td>
+          </tr>
+          <tr>
+            <th scope="row">Harness as an artifact</th>
+            <td class="dim">Not the primary abstraction</td>
+            <td>The 8-component harness tree <em>is</em> the artifact — diffable, validated, budget-checked</td>
+          </tr>
+          <tr>
+            <th scope="row">Budget accounting</th>
+            <td class="dim">Per-run token accounting</td>
+            <td>Ledger identity <code>R = 4k</code>, <code>P = 3k</code> that rejects off-shape runs</td>
+          </tr>
+          <tr>
+            <th scope="row">Approval gate</th>
+            <td class="dim">Tool confirmation prompts</td>
+            <td>TTL'd approvals queue, 32 slots, 256 KB cap, append-only audit ring</td>
+          </tr>
+          <tr>
+            <th scope="row">Identity</th>
+            <td class="dim">Hosted account / portal</td>
+            <td>Single local owner account, PBKDF2, HttpOnly cookie</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid grid--3" style="margin-top:36px">
+      <div class="card">
+        <div class="card__top"><span class="card__id">lineage</span><span class="card__tag">runtime</span></div>
+        <h3>From the agent runtime</h3>
+        <p>
+          The provider transport, tool registry, turn loop, server and CLI — reimplemented in Rust
+          with the same contracts, at a fraction of the footprint.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">lineage</span><span class="card__tag">method</span></div>
+        <h3>From the harnessing method</h3>
+        <p>
+          The harness as the optimized artifact: 8-component tree, budget ledger, recursion engine,
+          proposer, judge, improvement library and three benchmark adapters.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card__top"><span class="card__id">lineage</span><span class="card__tag">product</span></div>
+        <h3>From the product surface</h3>
+        <p>
+          Usable the moment it starts: a 13-panel console, an orb presence layer, browser voice,
+          deny-by-default Discord reach and a first-run owner account.
+        </p>
+      </div>
     </div>
   </div>
 </section>
@@ -829,6 +1087,8 @@ cargo build -p zion-cli --release</pre>
       <div>
         <h3 class="footer__head">Product</h3>
         <ul>
+          <li><a href="#features">Features</a></li>
+          <li><a href="#compare">Compared to upstream</a></li>
           <li><a href="#runtime">Runtime</a></li>
           <li><a href="#console">Console</a></li>
           <li><a href="#harness">Harness</a></li>

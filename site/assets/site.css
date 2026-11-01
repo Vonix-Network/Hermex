@@ -179,6 +179,48 @@ section { position: relative; }
 }
 .s-paper.band, .s-paper .band { border-top-color: var(--line-paper); }
 
+/* ------------------------------------------------------------------ ticker */
+/* A thin marquee strip: condensed uppercase display type, repeating phrases
+   separated by a glyph. Paused for reduced-motion and on hover. */
+.ticker {
+  overflow: hidden;
+  border-bottom: 1px solid var(--line-ink);
+  background: var(--ink-2);
+  user-select: none;
+}
+.ticker__track {
+  display: flex;
+  width: max-content;
+  animation: ticker-scroll 42s linear infinite;
+}
+.ticker:hover .ticker__track,
+.ticker__track:focus-within { animation-play-state: paused; }
+.ticker__group {
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 9px 13px 9px 26px;
+  flex: none;
+}
+.ticker__item {
+  font-family: var(--font-display);
+  font-size: 13px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--on-ink-muted);
+  white-space: nowrap;
+}
+.ticker__sep {
+  color: var(--lime);
+  font-size: 9px;
+  flex: none;
+  transform: translateY(-1px);
+}
+@keyframes ticker-scroll {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
+}
+
 /* ------------------------------------------------------------------ header */
 .masthead {
   position: sticky;
@@ -818,6 +860,118 @@ h1.hero__title {
 }
 .footer__base span:last-child { margin-left: auto; }
 
+/* --------------------------------------------------------------- cta band */
+/* Full-bleed saturated statement band, the page's loudest moment. The accent
+   is used at full field here and nowhere else at this scale. */
+.cta {
+  background: var(--lime);
+  color: var(--lime-deep);
+  padding-block: clamp(56px, 7vw, 104px);
+  border-top: 0;
+}
+.cta__inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: clamp(28px, 4vw, 56px);
+  align-items: end;
+}
+.cta__lead { display: grid; gap: 26px; justify-items: start; }
+.cta__title {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(3.2rem, 10vw, 7.6rem);
+  line-height: 0.86;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  margin: 0;
+  color: var(--lime-deep);
+}
+/* Second word as an outline — the reference's one typographic flourish. */
+.cta__title span {
+  -webkit-text-fill-color: transparent;
+  -webkit-text-stroke: 2px var(--lime-deep);
+  color: transparent;
+}
+.cta__actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.cta .btn {
+  --btn-fg: var(--lime);
+  --btn-bg: var(--lime-deep);
+  --btn-line: var(--lime-deep);
+  min-height: 50px;
+  padding-inline: 28px;
+}
+.cta .btn:hover { --btn-bg: #16250a; --btn-line: #16250a; }
+.cta .btn--ghost {
+  --btn-fg: var(--lime-deep);
+  --btn-bg: transparent;
+  --btn-line: var(--lime-deep);
+}
+.cta .btn--ghost:hover { --btn-bg: rgba(36, 56, 10, 0.10); }
+.cta__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.cta__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  color: var(--lime-deep);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+.cta__links a:hover { text-decoration-thickness: 2px; }
+
+.cta__specs {
+  display: grid;
+  gap: 0;
+  border-top: 1px solid rgba(36, 56, 10, 0.32);
+  align-self: end;
+}
+.cta__specs div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 11px 0;
+  border-bottom: 1px solid rgba(36, 56, 10, 0.32);
+}
+.cta__specs dt {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--lime-deep);
+  opacity: 0.75;
+}
+.cta__specs dd {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 21px;
+  line-height: 1;
+  color: var(--lime-deep);
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------- figcaption */
+/* Small mono caption anchoring the hero graphic, the way the reference labels
+   its character panel. */
+.gate__label {
+  display: block;
+  margin-top: 10px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--on-ink-faint);
+}
+
 /* ------------------------------------------------------------------ motion */
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -826,6 +980,8 @@ h1.hero__title {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+  /* The marquee is decorative: stop it outright rather than freeze a half-frame. */
+  .ticker__track { animation: none !important; }
 }
 
 /* --------------------------------------------------------------- responsive */
@@ -849,6 +1005,7 @@ h1.hero__title {
 @media (max-width: 720px) {
   .head { grid-template-columns: minmax(0, 1fr); gap: 14px; padding-bottom: 20px; }
   .head__num { padding-top: 0; }
+  .cta__inner { grid-template-columns: minmax(0, 1fr); gap: 32px; align-items: start; }
   .grid--2, .grid--3, .grid--4 { grid-template-columns: minmax(0, 1fr); }
   .grid > .card + .card { border-left: 1px solid var(--line-ink); border-top: 0; }
   .s-paper .grid > .card + .card { border-left-color: var(--line-paper); }

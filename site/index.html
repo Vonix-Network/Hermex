@@ -18,6 +18,31 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
+<div class="ticker" aria-hidden="true">
+  <div class="ticker__track">
+    <div class="ticker__group">
+      <span class="ticker__item">Self-hosted</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">Any OpenAI-compatible model</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">6 MB resident</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">Workspace jail</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">Approval gate</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">Budget ledger</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">13 console panels</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">No bundler</span><span class="ticker__sep">◆</span>
+    </div>
+    <div class="ticker__group">
+      <span class="ticker__item">Self-hosted</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">Any OpenAI-compatible model</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">6 MB resident</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">Workspace jail</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">Approval gate</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">Budget ledger</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">13 console panels</span><span class="ticker__sep">◆</span>
+      <span class="ticker__item">No bundler</span><span class="ticker__sep">◆</span>
+    </div>
+  </div>
+</div>
+
 <header class="masthead">
   <div class="shell masthead__inner">
     <a class="brand" href="#top" aria-label="Agent Zion home">
@@ -31,6 +56,7 @@
     </a>
     <nav aria-label="Sections">
       <ul>
+        <li><a href="#showcase">Showcase</a></li>
         <li><a href="#features">Features</a></li>
         <li><a href="#compare">Compared</a></li>
         <li><a href="#runtime">Runtime</a></li>
@@ -53,6 +79,7 @@
   <button class="drawer__scrim" type="button" id="drawerclose" tabindex="-1" aria-label="Close menu"></button>
   <div class="drawer__panel">
     <button class="drawer__close" type="button" id="drawerx" aria-label="Close menu">✕</button>
+    <a href="#showcase">Showcase</a>
     <a href="#features">Features</a>
     <a href="#compare">Compared</a>
     <a href="#runtime">Runtime</a>
@@ -162,6 +189,7 @@
           <circle cx="226" cy="364" r="2"/><circle cx="280" cy="364" r="2"/>
         </g>
       </svg>
+      <span class="gate__label">Zion // runtime core</span>
     </div>
   </div>
 </section>
@@ -1068,6 +1096,34 @@ cargo build -p zion-cli --release</pre>
 </section>
 
 </main>
+
+<!-- ============================================================== CTA BAND -->
+<section class="cta" id="get">
+  <div class="shell cta__inner">
+    <div class="cta__lead">
+      <h2 class="cta__title">Get <span>Zion</span></h2>
+      <div class="cta__actions">
+        <a class="btn" href="#quickstart">
+          Build from source
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3 8h9M8 4l4 4-4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </a>
+        <a class="btn btn--ghost" href="#features">See what it does</a>
+      </div>
+      <div class="cta__links">
+        <a href="#compare">Compare to upstream</a>
+        <a href="#limits">Known limits</a>
+        <a href="#faq">FAQ</a>
+      </div>
+    </div>
+    <dl class="cta__specs">
+      <div><dt>Binary</dt><dd>13 MB</dd></div>
+      <div><dt>Resident</dt><dd>6 MB</dd></div>
+      <div><dt>Panels</dt><dd>13</dd></div>
+      <div><dt>Tests</dt><dd>532</dd></div>
+      <div><dt>License</dt><dd>MIT</dd></div>
+    </dl>
+  </div>
+</section>
 
 <footer class="footer s-ink">
   <div class="shell">

@@ -1,0 +1,13 @@
+# Reference inputs are pinned snapshots, not candidate source.
+/hermes-agent-upstream/
+/_reference/
+/target/
+/.codex/
+*.log
+
+# Local runtime/configuration state.
+.hermes/
+.env
+.env.*
+
+# Generated reports are kept outside the candidate tree or explicitly committed when reviewed.

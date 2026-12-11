@@ -1,6 +1,7 @@
 use crate::agent::Agent;
 use crate::config;
 use crate::error::AppError;
+use crate::gateway::{GatewayConfig, GatewayServer};
 use crate::home::{validate_profile_name, ProfileHome};
 use crate::persistence::SessionStore;
 use crate::provider;
@@ -8,6 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use std::fs;
 use std::io::Read;
+use std::net::SocketAddr;
 use std::path::Path;
 
 #[derive(Debug, Parser)]
@@ -31,6 +33,7 @@ pub enum Command {
     Config(ConfigArgs),
     Profile(ProfileArgs),
     Sessions(SessionsArgs),
+    Gateway(GatewayArgs),
     Doctor,
     Status,
 }
@@ -99,6 +102,19 @@ pub struct SessionsArgs {
     pub command: Option<SessionsCommand>,
 }
 
+#[derive(Debug, Args)]
+pub struct GatewayArgs {
+    /// Explicit local address and port. The gateway never chooses a public default.
+    #[arg(long)]
+    pub bind: SocketAddr,
+    /// Mint and print one short-lived ticket before serving.
+    #[arg(long)]
+    pub issue_ticket: bool,
+    /// Stable instance identity included in gateway contract responses.
+    #[arg(long, default_value = "gateway-foundation")]
+    pub instance_id: String,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum SessionsCommand {
     List {
@@ -123,10 +139,38 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Config(args)) => config_command(&home, cli.ignore_user_config, args.command),
         Some(Command::Profile(args)) => profile_command(&home, args.command),
         Some(Command::Sessions(args)) => sessions_command(&home, args.command),
+        Some(Command::Gateway(args)) => gateway_command(&home, args),
         Some(Command::Doctor) => doctor(&home, cli.ignore_user_config),
         Some(Command::Status) => status(&home, cli.ignore_user_config),
         Some(Command::Chat(args)) => chat(&home, cli.ignore_user_config, args),
     }
+}
+
+fn gateway_command(home: &ProfileHome, args: GatewayArgs) -> Result<String, AppError> {
+    let runtime = tokio::runtime::Runtime::new()
+        .map_err(|error| AppError::Gateway(format!("runtime initialization failed: {error}")))?;
+    runtime.block_on(async move {
+        let server = GatewayServer::new(GatewayConfig {
+            bind_addr: args.bind,
+            instance_id: args.instance_id,
+            profile_id: home.name.clone(),
+        });
+        let gateway = server
+            .bind()
+            .await
+            .map_err(|error| AppError::Gateway(error.to_string()))?;
+        if args.issue_ticket {
+            let ticket = gateway
+                .issue_ticket()
+                .map_err(|error| AppError::Gateway(error.to_string()))?;
+            println!("{ticket}");
+        }
+        gateway
+            .run()
+            .await
+            .map_err(|error| AppError::Gateway(error.to_string()))
+    })?;
+    Ok(String::new())
 }
 
 fn config_command(
@@ -337,6 +381,6 @@ fn atomic_text_write(path: &Path, value: &str) -> Result<(), AppError> {
 }
 
 fn help_text() -> String {
-    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, doctor, status\n"
+    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, doctor, status\n"
         .into()
 }

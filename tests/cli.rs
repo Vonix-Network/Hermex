@@ -79,3 +79,17 @@ fn local_chat_persists_in_the_selected_profile() {
     assert!(!root.join("profiles/beta/state.db").exists());
     std::env::remove_var("HERMES_HOME");
 }
+
+#[test]
+fn gateway_cli_requires_explicit_bind_and_supports_ticket_issue_flag() {
+    assert!(cli::parse(["hermes", "gateway"]).is_err());
+    let parsed = cli::parse([
+        "hermes",
+        "gateway",
+        "--bind",
+        "127.0.0.1:8765",
+        "--issue-ticket",
+    ])
+    .unwrap();
+    assert!(matches!(parsed.command, Some(cli::Command::Gateway(args)) if args.issue_ticket));
+}

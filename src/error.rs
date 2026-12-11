@@ -7,6 +7,7 @@ pub enum AppError {
     Config(String),
     Persistence(rusqlite::Error),
     Provider(String),
+    Gateway(String),
 }
 
 impl Display for AppError {
@@ -17,6 +18,7 @@ impl Display for AppError {
             Self::Config(message) => write!(f, "error: config: {message}"),
             Self::Persistence(error) => write!(f, "error: persistence: {error}"),
             Self::Provider(message) => write!(f, "error: provider: {message}"),
+            Self::Gateway(message) => write!(f, "error: gateway: {message}"),
         }
     }
 }

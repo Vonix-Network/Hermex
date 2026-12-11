@@ -1,56 +1,79 @@
 {
   "schema": "hermes-agent-rust/migration-ledger@1",
   "candidate": {
-    "root": "/home/vibegonex/DEV/hermes-agent-rust",
-    "base_commit": "b8f485f2fad7ad832b5c08ee134afe1132032069"
+    "root": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/gateway-foundation",
+    "branch": "port/gateway-foundation",
+    "base_commit": "9ae5fe6d2d78cf816df277f0f6d58a00dd7e6e50",
+    "status": "candidate-only"
   },
   "oracle": {
-    "root": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream",
-    "tag": "v1.0.0",
-    "commit": "2e0157dd930767521e3f9ed1a7f61a7b59a0576d",
+    "root": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2",
+    "tag": "v1.0.2",
+    "commit": "750c82d8c6ea29fe0d431cd71d4baef86692eb64",
     "read_only": true
   },
-  "rust_anything": {
-    "root": "/home/vibegonex/DEV/hermes-agent-rust/_reference/rust-anything",
-    "commit": "43c0a4c4f9398091feb05762e6a51acc02fb65d8",
-    "read_only": true,
-    "recording_status": "blocked_before_compile",
-    "blocker": "offline cache lacks locked ignore 0.4.35; online retry could not resolve index.crates.io"
-  },
   "release_inventory": [
-    {"id":"cli-front-door","upstream":"hermes_cli/main.py; run_agent.py; hermes_cli/commands.py","source_present":true,"wired":true,"executed":true,"verified":false,"status":"bounded"},
-    {"id":"home-profile","upstream":"hermes_constants.py; hermes_cli/main.py::_apply_profile_override; hermes_cli/profiles.py","source_present":true,"wired":true,"executed":true,"verified":false,"status":"bounded"},
-    {"id":"config","upstream":"hermes_cli/config.py; config_defaults.py; config_backend.py","source_present":true,"wired":true,"executed":true,"verified":false,"status":"bounded"},
-    {"id":"persistence","upstream":"persistence_assembly.py; persistence/sqlite/","source_present":true,"wired":true,"executed":true,"verified":false,"status":"bounded"},
-    {"id":"agent-provider","upstream":"run_agent.py; agent/conversation_loop.py; providers/base.py; providers/__init__.py","source_present":true,"wired":true,"executed":true,"verified":false,"status":"bounded-local-mock-and-loopback-http-parser","reason":"socket round trip is blocked by sandbox EPERM"},
-    {"id":"tools-toolsets","upstream":"tools/; agent/tool_executor.py; tools/schemas.py","source_present":true,"wired":false,"executed":false,"verified":false,"status":"deferred","reason":"no candidate registry or safe recorded tool-call fixture yet"},
-    {"id":"gateway-adapters","upstream":"gateway/; gateway/platforms/; bots/","source_present":true,"wired":false,"executed":false,"verified":false,"status":"deferred","reason":"no candidate server and no messaging effects authorized"},
-    {"id":"skills-memory-cron","upstream":"skills/; agent/memory_*; cron/","source_present":true,"wired":false,"executed":false,"verified":false,"status":"deferred","reason":"profile-scoped lifecycle and scheduler contracts not implemented"},
-    {"id":"delegation-mcp-plugins","upstream":"agent/subagents/; mcp/; plugins/; providers/","source_present":true,"wired":false,"executed":false,"verified":false,"status":"deferred","reason":"protocol/plugin inventory and isolation gates pending"},
-    {"id":"tui-acp-desktop-web","upstream":"tui_gateway/; acp_adapter/; ui-tui/; apps/desktop/; web/","source_present":true,"wired":false,"executed":false,"verified":false,"status":"deferred","reason":"separate protocol/platform slices pending"},
-    {"id":"setup-update-doctor-packaging","upstream":"hermes_cli/subcommands/; pm/; scripts/; pyproject.toml; package.json","source_present":true,"wired":true,"executed":true,"verified":false,"status":"bounded-doctor-only","reason":"only safe local diagnostics are in scope now"}
+    {
+      "id": "gateway-contracts",
+      "upstream": "tui_gateway/contracts/base.py; canonical.py; canonical_sessions.py; canonical_hello.py; events.py; apps/shared/src/gateway-contract.openrpc.json",
+      "SOURCE_PRESENT": true,
+      "WIRED": true,
+      "EXECUTED": true,
+      "VERIFIED": true,
+      "UPSTREAM_PARITY": false,
+      "status": "candidate-contract-fixtures-pass"
+    },
+    {
+      "id": "gateway-ticket-websocket",
+      "upstream": "gateway/runtime_bootstrap.py; tui_gateway/ws.py; hermes_cli/web_server_boundary.py",
+      "SOURCE_PRESENT": true,
+      "WIRED": true,
+      "EXECUTED": true,
+      "VERIFIED": true,
+      "UPSTREAM_PARITY": false,
+      "status": "candidate-loopback-handshake-pass",
+      "reason": "Exact subprotocols, one-use tickets, expiry/binding checks, path restriction, and query-ticket rejection are implemented; upstream parity is not established."
+    },
+    {
+      "id": "gateway-canonical-admission",
+      "upstream": "tui_gateway/contracts/canonical_sessions.py; tests/gateway/test_normal_runtime_boot.py",
+      "SOURCE_PRESENT": true,
+      "WIRED": true,
+      "EXECUTED": true,
+      "VERIFIED": true,
+      "UPSTREAM_PARITY": false,
+      "status": "deterministic-in-memory-candidate",
+      "reason": "Profiles, session create/resume/list, event replay, client.hello, and prompt admission are wired; provider execution is explicitly unavailable."
+    },
+    {
+      "id": "provider-tools-approvals-mcp-storage",
+      "upstream": "tui_gateway/; providers/; tools/; mcp/; persistence/",
+      "SOURCE_PRESENT": true,
+      "WIRED": false,
+      "EXECUTED": false,
+      "VERIFIED": false,
+      "UPSTREAM_PARITY": false,
+      "status": "unsupported-in-this-slice"
+    },
+    {
+      "id": "bounded-gateway-cli",
+      "upstream": "hermes_cli/web_server_boundary.py; gateway/runtime_bootstrap.py",
+      "SOURCE_PRESENT": true,
+      "WIRED": true,
+      "EXECUTED": true,
+      "VERIFIED": true,
+      "UPSTREAM_PARITY": false,
+      "status": "explicit-bind-and-ticket-issue-only"
+    }
   ],
-  "bounded_slice": {
-    "items": 6,
-    "catalog": 6,
-    "source_present": 6,
-    "wired": 6,
-    "executable": 6,
-    "verified": 0,
-    "candidate_execution_checks": 6,
-    "next_blocker": "local OpenAI-compatible provider fixture and recorded agent wire cases"
-  },
   "evidence": [
-    {"command":"python3 -m hermes_cli.main --help","cwd":"hermes-agent-upstream","exit_code":0,"artifact":"/tmp/hermes-upstream-help.lzC9H1","stdout_sha256":"91e4bc6a38369d1b8271ee5fe07b243a6514dc1ab23c3d3140c9d5319ba5b9e7","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","notes":"isolated HERMES_HOME; source oracle only"},
-    {"command":"cargo fmt --all -- --check","cwd":"candidate","exit_code":0},
-    {"command":"CARGO_BUILD_JOBS=1 cargo check --all-targets --offline --locked","cwd":"candidate","exit_code":0},
-    {"command":"CARGO_BUILD_JOBS=1 cargo test --all-targets --offline --locked","cwd":"candidate","exit_code":0,"notes":"2 unit tests and 3 integration tests pass"},
-    {"command":"CARGO_BUILD_JOBS=1 cargo clippy --all-targets --all-features --offline --locked -- -D warnings","cwd":"candidate","exit_code":0},
-    {"command":"target/debug/hermes-agent-rs --help","cwd":"candidate","exit_code":0,"artifact":"/tmp/hermes-rs-evidence-final.3rqoic/candidate-help.stdout","stdout_sha256":"b8bf9440cee3093eb61521de453efb8f6e238384631c5cedd0adc48494967b45","stderr_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
-    {"command":"HERMES_HOME=<fixture> target/debug/hermes-agent-rs -p alpha config set model.provider mock","cwd":"candidate","exit_code":0,"artifact":"/tmp/hermes-rs-evidence-final.3rqoic/candidate-config-set.stdout","stdout_sha256":"feca30a5c1db71bf80a8b2248ce4ba07aad36d6c1cbae0296feb55e601f11ad8"},
-    {"command":"HERMES_HOME=<fixture> target/debug/hermes-agent-rs -p alpha chat -q 'local fixture prompt' --provider mock -Q","cwd":"candidate","exit_code":0,"artifact":"/tmp/hermes-rs-evidence-final.3rqoic/candidate-chat.stdout","stdout_sha256":"e6ceed3f5302ff085c141fb940a11c181f93820058d71090c8d7bb7e9595045e","notes":"local deterministic provider; no credentials"},
-    {"command":"HERMES_HOME=<fixture> target/debug/hermes-agent-rs -p alpha chat -q 'negative control' --provider openai -Q","cwd":"candidate","exit_code":1,"artifact":"/tmp/hermes-rs-evidence-final.3rqoic/candidate-unsupported.stderr","stderr_sha256":"5702936064a9f806390c404859f0674155cdb2afc15dc6dde606218851d31919"},
-    {"command":"HERMES_HOME=<fixture> python3 -m hermes_cli.main config path","cwd":"hermes-agent-upstream","exit_code":0,"artifact":"/tmp/hermes-rs-evidence-final.3rqoic/upstream-config-path.stdout","stdout_sha256":"19516274791c0dd64a405d5a41714c46d25179fe6e6a5382ecb8c285e1d07d61","notes":"normalized output equals candidate <HOME>/config.yaml"}
+    {"command": "cargo fmt --all -- --check", "exit_code": 0},
+    {"command": "cargo test --offline --locked --all-targets", "exit_code": 0, "summary": "7 library unit tests, 4 CLI integration tests, 1 loopback gateway integration test"},
+    {"command": "cargo clippy --offline --locked --all-targets --all-features -- -D warnings", "exit_code": 0}
   ],
-  "next_slice": "re-run loopback HTTP wire fixture where localhost binds are permitted, then agent request/response capture and tool-call negative control"
+  "unsupported": [
+    "provider execution and fabricated assistant output",
+    "approvals, tools, MCP, plugins, durable persistence, desktop completion",
+    "deployment, publication, daemon auto-start, service or external-system changes"
+  ]
 }

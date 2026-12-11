@@ -74,8 +74,9 @@ impl ProfileHome {
     }
 
     pub fn ensure(&self) -> Result<(), AppError> {
-        std::fs::create_dir_all(&self.home)?;
-        std::fs::create_dir_all(self.home.join("sessions"))?;
+        ensure_private_tree(&self.root, None)?;
+        ensure_private_tree(&self.home, Some(&self.root))?;
+        ensure_private_tree(&self.home.join("sessions"), Some(&self.root))?;
         Ok(())
     }
 
@@ -90,6 +91,90 @@ impl ProfileHome {
     pub fn state_path(&self) -> PathBuf {
         self.home.join("state.db")
     }
+}
+
+#[cfg(unix)]
+fn effective_uid() -> Result<u32, AppError> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status")?;
+        let line = status
+            .lines()
+            .find(|line| line.starts_with("Uid:"))
+            .ok_or_else(|| AppError::InvalidInput("effective UID is unavailable".to_owned()))?;
+        line.split_whitespace()
+            .nth(2)
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| AppError::InvalidInput("effective UID is unavailable".to_owned()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let output = std::process::Command::new("id").arg("-u").output()?;
+        if !output.status.success() {
+            return Err(AppError::InvalidInput(
+                "effective UID is unavailable".to_owned(),
+            ));
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .map_err(|_| AppError::InvalidInput("effective UID is unavailable".to_owned()))
+    }
+}
+
+#[cfg(unix)]
+fn ensure_private_tree(path: &Path, protected_root: Option<&Path>) -> Result<(), AppError> {
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let uid = effective_uid()?;
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        if current.as_os_str().is_empty() || current == Path::new("/") {
+            continue;
+        }
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                let protected =
+                    current == path || protected_root.is_some_and(|root| current.starts_with(root));
+                if !metadata.is_dir()
+                    || (protected && (metadata.uid() != uid || metadata.mode() & 0o077 != 0))
+                {
+                    return Err(AppError::InvalidInput(format!(
+                        "profile path component is not a private owned directory: {}",
+                        current.display()
+                    )));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current)?;
+                let metadata = fs::symlink_metadata(&current)?;
+                if !metadata.is_dir() || metadata.uid() != uid {
+                    return Err(AppError::InvalidInput(format!(
+                        "profile path component changed during creation: {}",
+                        current.display()
+                    )));
+                }
+                fs::set_permissions(&current, fs::Permissions::from_mode(0o700))?;
+                let metadata = fs::symlink_metadata(&current)?;
+                if metadata.mode() & 0o077 != 0 {
+                    return Err(AppError::InvalidInput(format!(
+                        "profile path component is not private: {}",
+                        current.display()
+                    )));
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_private_tree(path: &Path, _protected_root: Option<&Path>) -> Result<(), AppError> {
+    std::fs::create_dir_all(path)?;
+    Ok(())
 }
 
 pub fn validate_profile_name(name: &str) -> Result<(), AppError> {

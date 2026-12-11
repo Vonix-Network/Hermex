@@ -2,13 +2,22 @@
 
 ## Unreleased
 
-- Added a candidate-only native Rust `gateway` module using the pinned Hermes Agent v1.0.2
-  oracle contracts at commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`.
-- Added bounded `/api/ws` WebSocket serving with `gateway.ready`, `runtime.describe`,
-  `client.hello`, profiles, in-memory sessions, replay, and prompt admission receipts.
-- Added one-use, expiry-bound, instance/profile/purpose-bound tickets and exact
-  `hermes-gateway-v1` subprotocol validation. Query-string tickets are rejected.
-- Prompt admission emits receipt and failure lifecycle events with
-  `provider_unavailable`; it does not fabricate provider output, tools, approvals, MCP, or
-  durable storage.
-- Added the explicit `hermes gateway --bind HOST:PORT` CLI entrypoint and loopback/contract tests.
+- Repaired the candidate gateway boundary with explicit private Unix control-socket,
+  pointer, readiness, logical profile identity, and separate profile-home paths. The control
+  protocol implements distinct `identify`/`status`, bounded two-second I/O, and one-use 30-second
+  `session-ticket` bootstrap verbs; accepted control and WebSocket children are tracked and joined.
+- Restricted this wave to loopback TCP. WebSocket handshakes require the exact base and
+  ticket subprotocols; ticket grants are subject/profile/capability-bound and only SHA-256
+  digests are retained. Percent-decoded query credentials are rejected.
+- Added bounded in-memory session, text, message, event-ring, and frame quotas; random
+  runtime/session replay epochs; correct stale-cursor/epoch snapshot signaling; and
+  request-id plus submission-id/input-id idempotency under the state lock.
+- Corrected the advertised canonical `ping`, ready, client.hello, session, event, and
+  prompt shapes, and added the reduced `gateway.ping`, `gateway.capabilities`, and
+  `client.capabilities` liveness surface. Notifications now execute through the dispatcher but
+  produce no response. Outbound WebSocket serialization/send is bounded.
+- Prompt submission is explicitly non-durable and returns `provider_unavailable` lifecycle
+  failure events without fabricated assistant text. Provider execution, desktop behavior,
+  persistence, and Windows named-pipe compatibility remain outside this candidate; stored
+  session listing returns deterministic `unsupported` rather than pretending to persist. The CLI
+  `--issue-ticket` flag rejects the request because no protected credential handoff exists.

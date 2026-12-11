@@ -3,8 +3,10 @@ use hermes_agent_rs::gateway::{
     GatewayConfig, GatewayServer, GATEWAY_WS_PROTOCOL, GATEWAY_WS_TICKET_PREFIX,
 };
 use serde_json::{json, Value};
-use std::io;
+use std::fs;
+use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -27,9 +29,9 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     loop {
-        match socket
-            .next()
+        match timeout(Duration::from_secs(10), socket.next())
             .await
+            .expect("gateway receive timed out")
             .expect("gateway socket ended unexpectedly")
             .expect("gateway socket failed")
         {
@@ -46,20 +48,25 @@ where
 
 #[tokio::test]
 async fn loopback_handshake_ready_and_admission_contract() {
+    let control_root =
+        std::env::temp_dir().join(format!("hermes-rs-gateway-test-{}", std::process::id()));
+    fs::create_dir_all(&control_root).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&control_root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let control_socket = control_root.join("gateway.sock");
     let server = GatewayServer::new(GatewayConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         instance_id: "loopback-test".to_owned(),
         profile_id: "default".to_owned(),
+        profile_home: control_root.clone(),
+        control_socket_path: control_socket.clone(),
+        control_pointer_path: control_root.join("gateway.sock.path"),
+        readiness_path: control_root.join("gateway.ready.json"),
     });
-    let runtime = match server.bind().await {
-        Ok(runtime) => runtime,
-        Err(error) if matches!(error, hermes_agent_rs::gateway::GatewayError::Io(ref io_error) if matches!(io_error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::AddrNotAvailable)) =>
-        {
-            eprintln!("LOOPBACK_TEST_NOT_EXECUTED: {error}");
-            return;
-        }
-        Err(error) => panic!("loopback bind failed for non-environment reason: {error}"),
-    };
+    let runtime = server.bind().await.expect("loopback bind failed");
     let ticket = runtime.issue_ticket().unwrap();
     let address = runtime.local_addr().unwrap();
     let (stop_tx, stop_rx) = oneshot::channel();
@@ -105,6 +112,7 @@ async fn loopback_handshake_ready_and_admission_contract() {
     assert_eq!(ready["method"], "event");
     assert_eq!(ready["params"]["type"], "gateway.ready");
     assert_eq!(ready["params"]["payload"]["session_authority"], true);
+    assert_eq!(ready["params"]["payload"]["change_events"], true);
     assert_eq!(ready["params"]["payload"]["resumed_handshake"], true);
 
     socket
@@ -142,7 +150,7 @@ async fn loopback_handshake_ready_and_admission_contract() {
         .send(request(
             4,
             "prompt.submit",
-            json!({"session_id": session_id, "text": "hello"}),
+            json!({"session_id": session_id, "text": "hello", "input_id": "input-1"}),
         ))
         .await
         .unwrap();

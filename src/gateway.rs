@@ -11,13 +11,21 @@ use futures_util::{SinkExt, StreamExt};
 use rand::{rngs::OsRng, RngCore};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Map, Number, Value};
-use std::collections::{BTreeMap, HashMap};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::{Display, Formatter};
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
@@ -32,6 +40,27 @@ pub const STORAGE_UNAVAILABLE_CODE: i32 = 5001;
 pub const INTERNAL_ERROR_CODE: i32 = -32603;
 const MAX_RPC_BYTES: usize = 256 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const CONTROL_PROTOCOL_VERSION: u64 = 1;
+const CONTROL_MAX_REQUEST_BYTES: usize = 64 * 1024;
+const CONTROL_MAX_RESPONSE_BYTES: usize = 512 * 1024;
+const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_OUTBOUND_BYTES: usize = 512 * 1024;
+const OUTBOUND_IO_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_SESSIONS: usize = 256;
+const MAX_MESSAGES_PER_SESSION: usize = 256;
+const MAX_EVENT_RING_ENTRIES: usize = 512;
+const MAX_EVENT_BYTES_PER_SESSION: usize = 4 * 1024 * 1024;
+const MAX_TOTAL_EVENT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SESSION_TEXT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TOTAL_TEXT_BYTES: usize = 64 * 1024 * 1024;
+const INTERACTIVE_CAPABILITIES: &[&str] = &[
+    "session:create",
+    "session:read",
+    "session:submit",
+    "session:control",
+    "session:approve",
+    "session:respond",
+];
 
 // ── JSON-RPC wire primitives ────────────────────────────────────────────────────────────────
 
@@ -239,6 +268,45 @@ pub struct CanonicalClientIdentity {
     pub kind: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserDeviceDescriptor {
+    pub device_id: String,
+    pub mode: String,
+    pub os: String,
+    pub os_version: String,
+    pub arch: String,
+    pub hostname: String,
+    pub username: String,
+    pub home: String,
+    pub shell: String,
+    pub shell_available: bool,
+    pub cwd: String,
+    pub temp_dir: String,
+    #[serde(default)]
+    pub computer_use: bool,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default)]
+    pub off_profiles: Vec<String>,
+    #[serde(default)]
+    pub connection_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserDeviceOff {
+    pub device_id: String,
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UserDeviceCapability {
+    Descriptor(Box<UserDeviceDescriptor>),
+    Off(UserDeviceOff),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientCapabilitiesParams {
@@ -249,7 +317,7 @@ pub struct ClientCapabilitiesParams {
     #[serde(default)]
     pub client: Option<CanonicalClientIdentity>,
     #[serde(default)]
-    pub device: Option<Value>,
+    pub device: Option<UserDeviceCapability>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -328,15 +396,8 @@ pub struct SessionReplaySnapshot {
 pub struct ProfileListParams {
     #[serde(default)]
     pub profile: Option<String>,
-    #[serde(default)]
-    pub include_sessions: Option<IncludeSessions>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum IncludeSessions {
-    Bool(bool),
-    Text(String),
+    #[serde(default = "default_true")]
+    pub include_sessions: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -816,6 +877,9 @@ pub enum CanonicalSubmitResult {
     VoiceStopped(BTreeMap<String, bool>),
 }
 
+pub type PromptSubmitParams = SessionSubmitParams;
+pub type PromptSubmitResult = CanonicalSubmitResult;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MaxTurns {
@@ -825,17 +889,6 @@ pub enum MaxTurns {
 
 fn default_true() -> bool {
     true
-}
-
-fn profile_include_sessions(value: Option<&IncludeSessions>) -> bool {
-    match value {
-        None => true,
-        Some(IncludeSessions::Bool(value)) => *value,
-        Some(IncludeSessions::Text(value)) => matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        ),
-    }
 }
 
 fn default_source() -> String {
@@ -850,11 +903,25 @@ fn default_limit() -> i64 {
     200
 }
 
+fn normalized_submission_params(params: &SessionSubmitParams) -> Result<Value, String> {
+    let mut value = serde_json::to_value(params).map_err(|error| error.to_string())?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("submission_id");
+        object.remove("input_id");
+    }
+    Ok(value)
+}
+
 // ── Ticket/auth foundation ─────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TicketPurpose {
     Interactive,
+    NativeHttp,
+    NativeProfileCreate,
+    NativeProfileRegistry,
+    Exposure,
+    WorkerAdoption,
     LocalControl,
 }
 
@@ -862,7 +929,12 @@ pub enum TicketPurpose {
 pub struct TicketGrant {
     pub instance_id: String,
     pub profile_id: String,
+    pub subject: String,
     pub purpose: TicketPurpose,
+    pub scope: String,
+    pub capabilities: Vec<String>,
+    pub via: Option<String>,
+    pub refuse_restart_wait: bool,
     pub expires_at: Instant,
 }
 
@@ -896,7 +968,8 @@ pub struct TicketStore {
     profile_id: String,
     ttl: Duration,
     max_entries: usize,
-    entries: Mutex<HashMap<String, TicketEntry>>,
+    entries: Mutex<HashMap<[u8; 32], TicketEntry>>,
+    revoked: AtomicBool,
 }
 
 impl TicketStore {
@@ -907,6 +980,7 @@ impl TicketStore {
             ttl: Duration::from_secs(30),
             max_entries: 1024,
             entries: Mutex::new(HashMap::new()),
+            revoked: AtomicBool::new(false),
         }
     }
 
@@ -922,10 +996,82 @@ impl TicketStore {
     }
 
     pub fn mint(&self, purpose: TicketPurpose) -> Result<String, TicketError> {
-        self.mint_at(purpose, Instant::now())
+        self.mint_for(&self.profile_id, "local", purpose, "profile")
     }
 
     pub fn mint_at(&self, purpose: TicketPurpose, now: Instant) -> Result<String, TicketError> {
+        self.mint_for_at_with_options(
+            &self.profile_id,
+            "local",
+            purpose,
+            "profile",
+            false,
+            None,
+            now,
+        )
+    }
+
+    pub fn mint_for(
+        &self,
+        profile_id: &str,
+        subject: &str,
+        purpose: TicketPurpose,
+        scope: &str,
+    ) -> Result<String, TicketError> {
+        self.mint_for_at_with_options(
+            profile_id,
+            subject,
+            purpose,
+            scope,
+            false,
+            None,
+            Instant::now(),
+        )
+    }
+
+    pub fn mint_for_options(
+        &self,
+        profile_id: &str,
+        subject: &str,
+        purpose: TicketPurpose,
+        scope: &str,
+        refuse_restart_wait: bool,
+        via: Option<&str>,
+    ) -> Result<String, TicketError> {
+        self.mint_for_at_with_options(
+            profile_id,
+            subject,
+            purpose,
+            scope,
+            refuse_restart_wait,
+            via,
+            Instant::now(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mint_for_at_with_options(
+        &self,
+        profile_id: &str,
+        subject: &str,
+        purpose: TicketPurpose,
+        scope: &str,
+        refuse_restart_wait: bool,
+        via: Option<&str>,
+        now: Instant,
+    ) -> Result<String, TicketError> {
+        if self.revoked.load(Ordering::Acquire)
+            || profile_id != self.profile_id
+            || subject.is_empty()
+            || subject.len() > 256
+            || !matches!(scope, "profile" | "host")
+            || (scope == "host" && purpose != TicketPurpose::Interactive)
+            || via.is_some_and(|value| {
+                value != "dashboard-login" || purpose != TicketPurpose::Interactive
+            })
+        {
+            return Err(TicketError::BindingMismatch);
+        }
         let mut entries = self.entries.lock().map_err(|_| TicketError::Capacity)?;
         entries.retain(|_, entry| entry.grant.expires_at > now);
         if entries.len() >= self.max_entries {
@@ -934,13 +1080,31 @@ impl TicketStore {
         let mut bytes = [0_u8; 32];
         OsRng.fill_bytes(&mut bytes);
         let ticket = URL_SAFE_NO_PAD.encode(bytes);
+        let digest: [u8; 32] = Sha256::digest(ticket.as_bytes()).into();
+        let capabilities = match purpose {
+            TicketPurpose::Interactive => INTERACTIVE_CAPABILITIES
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+            TicketPurpose::NativeHttp => vec!["http:owner".to_owned()],
+            TicketPurpose::NativeProfileCreate => vec!["profiles:create".to_owned()],
+            TicketPurpose::NativeProfileRegistry => vec!["profiles:registry".to_owned()],
+            TicketPurpose::Exposure => vec!["transport:delegate".to_owned()],
+            TicketPurpose::WorkerAdoption => vec!["worker:adopt".to_owned()],
+            TicketPurpose::LocalControl => vec!["control:read".to_owned()],
+        };
         entries.insert(
-            ticket.clone(),
+            digest,
             TicketEntry {
                 grant: TicketGrant {
                     instance_id: self.instance_id.clone(),
-                    profile_id: self.profile_id.clone(),
+                    profile_id: profile_id.to_owned(),
+                    subject: subject.to_owned(),
                     purpose,
+                    scope: scope.to_owned(),
+                    capabilities,
+                    via: via.map(str::to_owned),
+                    refuse_restart_wait,
                     expires_at: now + self.ttl,
                 },
             },
@@ -966,36 +1130,43 @@ impl TicketStore {
         purpose: TicketPurpose,
         now: Instant,
     ) -> Result<TicketGrant, TicketError> {
-        if ticket.is_empty()
-            || ticket.len() > 256
-            || !ticket
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-        {
+        if self.revoked.load(Ordering::Acquire) || !valid_ticket_text(ticket) {
             return Err(TicketError::Invalid);
         }
+        let digest: [u8; 32] = Sha256::digest(ticket.as_bytes()).into();
         let mut entries = self.entries.lock().map_err(|_| TicketError::Invalid)?;
-        let entry = entries.get(ticket).ok_or(TicketError::Invalid)?;
+        let entry = entries.get(&digest).ok_or(TicketError::Invalid)?;
         if entry.grant.expires_at <= now {
-            entries.remove(ticket);
+            entries.remove(&digest);
             return Err(TicketError::Expired);
         }
         if entry.grant.instance_id != instance_id
             || entry.grant.profile_id != profile_id
             || entry.grant.purpose != purpose
+            || entry.grant.scope != "profile"
         {
             return Err(TicketError::BindingMismatch);
         }
-        let entry = entries.remove(ticket).ok_or(TicketError::Invalid)?;
+        let entry = entries.remove(&digest).ok_or(TicketError::Invalid)?;
         Ok(entry.grant)
     }
 
     pub fn outstanding(&self) -> bool {
+        if self.revoked.load(Ordering::Acquire) {
+            return false;
+        }
         let now = Instant::now();
         self.entries
             .lock()
             .map(|entries| entries.values().any(|entry| entry.grant.expires_at > now))
             .unwrap_or(false)
+    }
+
+    pub fn revoke(&self) {
+        self.revoked.store(true, Ordering::Release);
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
+        }
     }
 }
 
@@ -1022,10 +1193,52 @@ pub fn validate_gateway_subprotocols(protocols: &[String]) -> Result<String, Tic
 pub fn query_contains_ticket(query: Option<&str>) -> bool {
     query.is_some_and(|value| {
         value.split('&').any(|part| {
-            let key = part.split('=').next().unwrap_or_default();
-            key == "ticket"
+            let mut fields = part.splitn(2, '=');
+            let key = percent_decode_query_component(fields.next().unwrap_or_default());
+            let value = percent_decode_query_component(fields.next().unwrap_or_default());
+            key.is_none()
+                || value.is_none()
+                || key.as_deref() == Some("ticket")
+                || value.as_deref().is_some_and(|text| text.contains("ticket"))
         })
     })
+}
+
+fn valid_ticket_text(ticket: &str) -> bool {
+    !ticket.is_empty()
+        && ticket.len() <= 256
+        && ticket
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn percent_decode_query_component(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => decoded.push(b' '),
+            b'%' if index + 2 < bytes.len() => {
+                let hi = hex_value(bytes[index + 1])?;
+                let lo = hex_value(bytes[index + 2])?;
+                decoded.push((hi << 4) | lo);
+                index += 2;
+            }
+            byte => decoded.push(byte),
+        }
+        index += 1;
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 // ── In-memory authority and WebSocket runtime ───────────────────────────────────────────────
@@ -1034,7 +1247,13 @@ pub fn query_contains_ticket(query: Option<&str>) -> bool {
 pub struct GatewayConfig {
     pub bind_addr: SocketAddr,
     pub instance_id: String,
+    /// Logical profile identity used for authorization and protocol payloads.
     pub profile_id: String,
+    /// Filesystem location retained separately from the logical profile identity.
+    pub profile_home: PathBuf,
+    pub control_socket_path: PathBuf,
+    pub control_pointer_path: PathBuf,
+    pub readiness_path: PathBuf,
 }
 
 #[derive(Debug)]
@@ -1042,6 +1261,7 @@ pub enum GatewayError {
     Io(std::io::Error),
     Ticket(TicketError),
     Protocol(String),
+    Unsupported(String),
 }
 
 impl Display for GatewayError {
@@ -1050,6 +1270,7 @@ impl Display for GatewayError {
             Self::Io(error) => write!(f, "gateway I/O: {error}"),
             Self::Ticket(error) => write!(f, "gateway ticket: {error}"),
             Self::Protocol(message) => write!(f, "gateway protocol: {message}"),
+            Self::Unsupported(message) => write!(f, "gateway unsupported: {message}"),
         }
     }
 }
@@ -1071,6 +1292,7 @@ impl From<TicketError> for GatewayError {
 #[derive(Debug)]
 struct StoredEvent {
     event: CanonicalReplayEvent,
+    size: usize,
 }
 
 #[derive(Debug)]
@@ -1078,20 +1300,39 @@ struct SessionRecord {
     id: String,
     source: String,
     cwd: Option<String>,
+    workspace: Option<String>,
     title: String,
+    hidden: bool,
+    owner_subject: String,
+    started_at: f64,
+    model: Option<String>,
+    replay_epoch: String,
     messages: Vec<TranscriptMessage>,
-    events: Vec<StoredEvent>,
+    events: VecDeque<StoredEvent>,
+    event_bytes: usize,
+    submissions: HashMap<String, StoredSubmission>,
     revision: u64,
     next_sequence: u64,
     execution_generation: u64,
+}
+
+#[derive(Clone, Debug)]
+struct StoredSubmission {
+    frozen_params: Value,
+    receipt: AdmissionStatus,
 }
 
 #[derive(Debug)]
 struct GatewayState {
     config: GatewayConfig,
     sessions: BTreeMap<String, SessionRecord>,
+    create_requests: HashMap<(String, String, String), (Value, String)>,
     next_session: u64,
     next_admission: u64,
+    authority_epoch: u64,
+    replay_epoch: String,
+    total_text_bytes: usize,
+    total_event_bytes: usize,
 }
 
 #[derive(Debug)]
@@ -1106,6 +1347,13 @@ pub struct GatewayRuntime {
     config: GatewayConfig,
 }
 
+#[derive(Clone, Debug)]
+struct ConnectionContext {
+    grant: TicketGrant,
+    attached_sessions: HashSet<String>,
+    client_capabilities: Option<ClientCapabilitiesParams>,
+}
+
 #[derive(Debug)]
 pub struct DispatchOutcome {
     pub response: Option<JsonRpcResponse>,
@@ -1118,6 +1366,11 @@ impl GatewayServer {
     }
 
     pub async fn bind(self) -> Result<GatewayRuntime, GatewayError> {
+        if !self.config.bind_addr.ip().is_loopback() {
+            return Err(GatewayError::Protocol(
+                "non-loopback TCP binds are rejected in this candidate".to_owned(),
+            ));
+        }
         let listener = TcpListener::bind(self.config.bind_addr).await?;
         let tickets = Arc::new(TicketStore::new(
             self.config.instance_id.clone(),
@@ -1126,8 +1379,13 @@ impl GatewayServer {
         let state = Arc::new(Mutex::new(GatewayState {
             config: self.config.clone(),
             sessions: BTreeMap::new(),
+            create_requests: HashMap::new(),
             next_session: 1,
             next_admission: 1,
+            authority_epoch: random_nonzero_u64(),
+            replay_epoch: random_epoch(),
+            total_text_bytes: 0,
+            total_event_bytes: 0,
         }));
         Ok(GatewayRuntime {
             listener,
@@ -1150,8 +1408,20 @@ impl GatewayRuntime {
     }
 
     pub async fn run(self) -> Result<(), GatewayError> {
-        self.run_until(async {
-            let _ = tokio::signal::ctrl_c().await;
+        self.run_until_result(async {
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{signal, SignalKind};
+                let mut terminate = signal(SignalKind::terminate()).map_err(GatewayError::Io)?;
+                tokio::select! {
+                    result = tokio::signal::ctrl_c() => result.map_err(GatewayError::Io),
+                    _ = terminate.recv() => Ok(()),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                tokio::signal::ctrl_c().await.map_err(GatewayError::Io)
+            }
         })
         .await
     }
@@ -1160,30 +1430,781 @@ impl GatewayRuntime {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        self.run_until_result(async move {
+            shutdown.await;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn run_until_result<F>(self, shutdown: F) -> Result<(), GatewayError>
+    where
+        F: Future<Output = Result<(), GatewayError>> + Send + 'static,
+    {
         let GatewayRuntime {
             listener,
             state,
             tickets,
             config,
         } = self;
+        let local_addr = listener.local_addr()?;
+        let (authority_epoch, replay_epoch) = {
+            let state = state
+                .lock()
+                .map_err(|_| GatewayError::Protocol("gateway state unavailable".to_owned()))?;
+            (state.authority_epoch, state.replay_epoch.clone())
+        };
+        let mut control = start_control(
+            &config,
+            Arc::clone(&tickets),
+            local_addr,
+            authority_epoch,
+            replay_epoch,
+        )
+        .await?;
         let shutdown = Box::pin(shutdown);
         tokio::pin!(shutdown);
-        loop {
+        let mut control_failure = control.failure();
+        let mut children = JoinSet::new();
+        let result = loop {
             tokio::select! {
                 accepted = listener.accept() => {
-                    let (stream, _) = accepted?;
-                    let state = Arc::clone(&state);
-                    let tickets = Arc::clone(&tickets);
-                    let config = config.clone();
-                    tokio::spawn(async move {
-                        let _ = serve_connection(stream, state, tickets, config).await;
-                    });
+                    match accepted {
+                        Ok((stream, _)) => {
+                            let state = Arc::clone(&state);
+                            let tickets = Arc::clone(&tickets);
+                            let config = config.clone();
+                            children.spawn(async move {
+                                if let Err(error) = serve_connection(stream, state, tickets, config).await {
+                                    let _ = error;
+                                }
+                            });
+                        }
+                        Err(error) => break Err(GatewayError::Io(error)),
+                    }
                 }
-                () = &mut shutdown => break,
+                result = &mut shutdown => break result,
+                changed = control_failure.changed() => {
+                    if changed.is_ok() {
+                        if let Some(error) = control_failure.borrow().clone() {
+                            break Err(GatewayError::Protocol(format!("control listener failed: {error}")));
+                        }
+                    } else {
+                        break Err(GatewayError::Protocol("control listener status unavailable".to_owned()));
+                    }
+                }
+                Some(_) = children.join_next() => {}
+            }
+        };
+        let state_name = if result.is_ok() { "draining" } else { "failed" };
+        let _ = control.publish_state(state_name);
+        tickets.revoke();
+        children.abort_all();
+        while children.join_next().await.is_some() {}
+        let control_result = control.stop().await;
+        match (result, control_result) {
+            (Err(error), _) => Err(error),
+            (Ok(()), Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    }
+}
+
+fn random_nonzero_u64() -> u64 {
+    loop {
+        let value = OsRng.next_u64();
+        if value != 0 {
+            return value;
+        }
+    }
+}
+
+fn random_epoch() -> String {
+    let mut bytes = [0_u8; 24];
+    OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    device: u64,
+    inode: u64,
+}
+
+#[cfg(unix)]
+struct ControlRuntime {
+    task: tokio::task::JoinHandle<()>,
+    stop: Option<oneshot::Sender<()>>,
+    failure: watch::Receiver<Option<String>>,
+    readiness: Value,
+    socket_path: PathBuf,
+    pointer_path: PathBuf,
+    readiness_path: PathBuf,
+    socket_identity: FileIdentity,
+    pointer_identity: FileIdentity,
+    readiness_identity: FileIdentity,
+}
+
+#[cfg(unix)]
+impl ControlRuntime {
+    async fn stop(mut self) -> Result<(), GatewayError> {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        let join = self.task.await;
+        remove_owned_socket(&self.socket_path, self.socket_identity);
+        remove_owned_file(&self.pointer_path, self.pointer_identity);
+        remove_owned_file(&self.readiness_path, self.readiness_identity);
+        join.map_err(|error| GatewayError::Protocol(format!("control task join failed: {error}")))
+    }
+
+    fn failure(&self) -> watch::Receiver<Option<String>> {
+        self.failure.clone()
+    }
+
+    fn publish_state(&mut self, state: &str) -> Result<(), GatewayError> {
+        let mut readiness = self.readiness.clone();
+        readiness["state"] = Value::String(state.to_owned());
+        let bytes = serde_json::to_vec(&readiness)
+            .map_err(|error| GatewayError::Protocol(error.to_string()))?;
+        let identity = atomic_write_private(&self.readiness_path, &bytes)?;
+        remove_owned_file(&self.readiness_path, self.readiness_identity);
+        self.readiness_identity = identity;
+        self.readiness = readiness;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+async fn start_control(
+    config: &GatewayConfig,
+    tickets: Arc<TicketStore>,
+    local_addr: SocketAddr,
+    authority_epoch: u64,
+    replay_epoch: String,
+) -> Result<ControlRuntime, GatewayError> {
+    use std::fs;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    use std::os::unix::net::UnixStream as StdUnixStream;
+    use tokio::net::UnixListener;
+
+    if config.control_socket_path == config.control_pointer_path
+        || config.control_socket_path == config.readiness_path
+        || config.control_pointer_path == config.readiness_path
+    {
+        return Err(GatewayError::Protocol(
+            "control socket, pointer, and readiness paths must be distinct".to_owned(),
+        ));
+    }
+
+    fn private_parent(path: &Path) -> Result<(), GatewayError> {
+        if !path.is_absolute() {
+            return Err(GatewayError::Protocol(format!(
+                "control path must be absolute: {}",
+                path.display()
+            )));
+        }
+        let parent = path.parent().ok_or_else(|| {
+            GatewayError::Protocol(format!("control path has no parent: {}", path.display()))
+        })?;
+        let uid = current_uid()?;
+        let mut current = PathBuf::new();
+        for component in parent.components() {
+            current.push(component);
+            if current.as_os_str().is_empty() || current == Path::new("/") {
+                continue;
+            }
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) => {
+                    let private = current == parent;
+                    if !metadata.file_type().is_dir()
+                        || (private && (metadata.uid() != uid || metadata.mode() & 0o077 != 0))
+                    {
+                        return Err(GatewayError::Protocol(format!(
+                            "control path parent is not a private owned directory: {}",
+                            current.display()
+                        )));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    fs::create_dir(&current)?;
+                    fs::set_permissions(&current, fs::Permissions::from_mode(0o700))?;
+                    let metadata = fs::symlink_metadata(&current)?;
+                    if !metadata.file_type().is_dir()
+                        || metadata.uid() != uid
+                        || metadata.mode() & 0o077 != 0
+                    {
+                        return Err(GatewayError::Protocol(format!(
+                            "control path parent changed during creation: {}",
+                            current.display()
+                        )));
+                    }
+                }
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(())
     }
+
+    // Keep the process-uid lookup safe. Linux exposes the effective owner through /proc; the
+    // directory-owner fallback preserves the same private-parent check on other Unix targets.
+    fn current_uid() -> Result<u32, GatewayError> {
+        #[cfg(target_os = "linux")]
+        {
+            let status = std::fs::read_to_string("/proc/self/status")?;
+            let uid = status
+                .lines()
+                .find(|line| line.starts_with("Uid:"))
+                .and_then(|line| line.split_whitespace().nth(2))
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| GatewayError::Protocol("effective UID unavailable".to_owned()))?;
+            Ok(uid)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(GatewayError::Unsupported(
+                "effective UID lookup is unavailable on this Unix target".to_owned(),
+            ))
+        }
+    }
+
+    fn identity(path: &Path) -> Result<FileIdentity, GatewayError> {
+        let metadata = fs::symlink_metadata(path)?;
+        Ok(FileIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    private_parent(&config.control_socket_path)?;
+    private_parent(&config.control_pointer_path)?;
+    private_parent(&config.readiness_path)?;
+    if config.control_socket_path.is_symlink() {
+        return Err(GatewayError::Protocol(
+            "control socket cannot be a symlink".to_owned(),
+        ));
+    }
+    if config.control_socket_path.exists() {
+        let metadata = fs::symlink_metadata(&config.control_socket_path)?;
+        if metadata.uid() != current_uid()? || !metadata.file_type().is_socket() {
+            return Err(GatewayError::Protocol(
+                "existing control path is not an owned socket".to_owned(),
+            ));
+        }
+        match StdUnixStream::connect(&config.control_socket_path) {
+            Ok(_) => {
+                return Err(GatewayError::Protocol(
+                    "control socket is already owned by a live runtime".to_owned(),
+                ));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                ) => {}
+            Err(_) => {
+                return Err(GatewayError::Protocol(
+                    "existing control socket could not be safely probed".to_owned(),
+                ));
+            }
+        }
+        fs::remove_file(&config.control_socket_path)?;
+    }
+    let listener = UnixListener::bind(&config.control_socket_path)?;
+    fs::set_permissions(
+        &config.control_socket_path,
+        fs::Permissions::from_mode(0o600),
+    )?;
+    let socket_identity = identity(&config.control_socket_path)?;
+
+    let readiness = json!({
+        "protocol": CONTROL_PROTOCOL_VERSION,
+        "runtime_protocol": CONTROL_PROTOCOL_VERSION,
+        "state": "ready",
+        "instance_id": config.instance_id,
+        "profile_id": config.profile_id,
+        "authority_epoch": authority_epoch,
+        "replay_epoch": replay_epoch,
+        "bind": local_addr.to_string(),
+        "api_origin": format!("http://{}", local_addr),
+        "served_profiles": [{"profile_id": config.profile_id, "home": config.profile_home}],
+        "capabilities": ["event-replay-v1", "session-authority-v1", "session-client-v1"],
+        "control_socket": config.control_socket_path,
+        "supervisor": "none"
+    });
+    let readiness_bytes = serde_json::to_vec(&readiness)
+        .map_err(|error| GatewayError::Protocol(error.to_string()))?;
+    let pointer_identity = match atomic_write_private(
+        &config.control_pointer_path,
+        format!("{}\n", config.control_socket_path.display()).as_bytes(),
+    ) {
+        Ok(identity) => identity,
+        Err(error) => {
+            remove_owned_socket(&config.control_socket_path, socket_identity);
+            return Err(error);
+        }
+    };
+    let readiness_identity = match atomic_write_private(&config.readiness_path, &readiness_bytes) {
+        Ok(identity) => identity,
+        Err(error) => {
+            remove_owned_socket(&config.control_socket_path, socket_identity);
+            remove_owned_file(&config.control_pointer_path, pointer_identity);
+            return Err(error);
+        }
+    };
+
+    let peer_uid = fs::symlink_metadata(
+        config
+            .control_socket_path
+            .parent()
+            .ok_or_else(|| GatewayError::Protocol("control path has no parent".to_owned()))?,
+    )?
+    .uid();
+    let control_config = config.clone();
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let (failure_tx, failure_rx) = watch::channel(None);
+    let task = tokio::spawn(control_loop(
+        listener,
+        tickets,
+        control_config,
+        readiness.clone(),
+        peer_uid,
+        stop_rx,
+        failure_tx,
+    ));
+    Ok(ControlRuntime {
+        task,
+        stop: Some(stop_tx),
+        failure: failure_rx,
+        readiness,
+        socket_path: config.control_socket_path.clone(),
+        pointer_path: config.control_pointer_path.clone(),
+        readiness_path: config.readiness_path.clone(),
+        socket_identity,
+        pointer_identity,
+        readiness_identity,
+    })
+}
+
+#[cfg(unix)]
+fn effective_uid_for_publication() -> Result<u32, GatewayError> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status")?;
+        status
+            .lines()
+            .find(|line| line.starts_with("Uid:"))
+            .and_then(|line| line.split_whitespace().nth(2))
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| GatewayError::Protocol("effective UID unavailable".to_owned()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(GatewayError::Unsupported(
+            "effective UID lookup is unavailable on this Unix target".to_owned(),
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<FileIdentity, GatewayError> {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| GatewayError::Protocol(format!("path has no parent: {}", path.display())))?;
+    let parent_metadata = fs::symlink_metadata(parent)?;
+    if !parent_metadata.file_type().is_dir()
+        || parent_metadata.uid() != effective_uid_for_publication()?
+        || parent_metadata.mode() & 0o077 != 0
+    {
+        return Err(GatewayError::Protocol(format!(
+            "publication parent is not private: {}",
+            parent.display()
+        )));
+    }
+    let temp = parent.join(format!(
+        ".{}.{}",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        random_epoch()
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    if let Err(error) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    let temp_metadata = fs::symlink_metadata(&temp)?;
+    let temp_identity = FileIdentity {
+        device: temp_metadata.dev(),
+        inode: temp_metadata.ino(),
+    };
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            remove_owned_file(path, temp_identity);
+            return Err(error.into());
+        }
+    };
+    if metadata.uid() != parent_metadata.uid() || metadata.mode() & 0o077 != 0 {
+        remove_owned_file(
+            path,
+            FileIdentity {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
+        );
+        return Err(GatewayError::Protocol(format!(
+            "published control record is not private: {}",
+            path.display()
+        )));
+    }
+    Ok(FileIdentity {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    })
+}
+
+#[cfg(unix)]
+fn remove_owned_socket(path: &Path, expected: FileIdentity) {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if metadata.dev() == expected.device && metadata.ino() == expected.inode {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn remove_owned_file(path: &Path, expected: FileIdentity) {
+    remove_owned_socket(path, expected);
+}
+
+#[cfg(not(unix))]
+struct ControlRuntime {
+    failure: watch::Receiver<Option<String>>,
+}
+
+#[cfg(not(unix))]
+impl ControlRuntime {
+    async fn stop(self) -> Result<(), GatewayError> {
+        Ok(())
+    }
+
+    fn failure(&self) -> watch::Receiver<Option<String>> {
+        self.failure.clone()
+    }
+
+    fn publish_state(&mut self, _state: &str) -> Result<(), GatewayError> {
+        Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+async fn start_control(
+    _config: &GatewayConfig,
+    _tickets: Arc<TicketStore>,
+    _local_addr: SocketAddr,
+    _authority_epoch: u64,
+    _replay_epoch: String,
+) -> Result<ControlRuntime, GatewayError> {
+    Err(GatewayError::Unsupported(
+        "private control sockets are verified only on Unix in this wave".to_owned(),
+    ))
+}
+
+#[cfg(unix)]
+async fn control_loop(
+    listener: tokio::net::UnixListener,
+    tickets: Arc<TicketStore>,
+    config: GatewayConfig,
+    readiness: Value,
+    peer_uid: u32,
+    mut stop: oneshot::Receiver<()>,
+    failure: watch::Sender<Option<String>>,
+) {
+    let mut children = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = &mut stop => break,
+            Some(_) = children.join_next() => {},
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, _)) => {
+                        let tickets = Arc::clone(&tickets);
+                        let config = config.clone();
+                        let readiness = readiness.clone();
+                        children.spawn(async move {
+                            let _ = handle_control_connection(stream, tickets, config, readiness, peer_uid).await;
+                        });
+                    }
+                    Err(error) => {
+                        let _ = failure.send(Some(error.to_string()));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    children.abort_all();
+    while children.join_next().await.is_some() {}
+}
+
+#[cfg(unix)]
+async fn handle_control_connection(
+    stream: tokio::net::UnixStream,
+    tickets: Arc<TicketStore>,
+    config: GatewayConfig,
+    readiness: Value,
+    peer_uid: u32,
+) -> Result<(), GatewayError> {
+    let peer = stream
+        .peer_cred()
+        .map_err(|_| GatewayError::Protocol("control peer identity unavailable".to_owned()))?;
+    let mut stream = stream;
+    let (line, terminated) = timeout(CONTROL_IO_TIMEOUT, read_control_line(&mut stream))
+        .await
+        .map_err(|_| GatewayError::Protocol("control request deadline exceeded".to_owned()))??;
+    let size = line.len();
+    let response = if peer.uid() != peer_uid {
+        json!({"ok": false, "error": "authenticated private request required", "protocol": CONTROL_PROTOCOL_VERSION})
+    } else if size == 0 || size > CONTROL_MAX_REQUEST_BYTES || !terminated {
+        json!({"ok": false, "error": "request_too_large", "protocol": CONTROL_PROTOCOL_VERSION})
+    } else {
+        control_request(&line, &tickets, &config, &readiness, peer_uid)
+    };
+    let mut bytes =
+        serde_json::to_vec(&response).map_err(|error| GatewayError::Protocol(error.to_string()))?;
+    if bytes.len() > CONTROL_MAX_RESPONSE_BYTES {
+        bytes = br#"{"ok":false,"error":"response_too_large","protocol":1}"#.to_vec();
+    }
+    bytes.push(b'\n');
+    let mut writer = stream;
+    timeout(CONTROL_IO_TIMEOUT, async {
+        writer.write_all(&bytes).await?;
+        writer.shutdown().await
+    })
+    .await
+    .map_err(|_| GatewayError::Protocol("control response deadline exceeded".to_owned()))??;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn read_control_line<S>(stream: &mut S) -> Result<(Vec<u8>, bool), std::io::Error>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    let mut line = Vec::with_capacity(256);
+    let mut terminated = false;
+    for _ in 0..=CONTROL_MAX_REQUEST_BYTES {
+        let mut byte = [0_u8; 1];
+        let read = stream.read(&mut byte).await?;
+        if read == 0 {
+            break;
+        }
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            terminated = true;
+            break;
+        }
+    }
+    Ok((line, terminated))
+}
+
+#[cfg(unix)]
+fn control_request(
+    raw: &[u8],
+    tickets: &TicketStore,
+    config: &GatewayConfig,
+    readiness: &Value,
+    peer_uid: u32,
+) -> Value {
+    let mut response = match serde_json::from_slice::<Value>(raw) {
+        Ok(Value::Object(request)) => {
+            let id = request.get("id").cloned();
+            let verb = request.get("verb").and_then(Value::as_str);
+            let envelope_ok = request.get("protocol").and_then(Value::as_u64)
+                == Some(CONTROL_PROTOCOL_VERSION)
+                && request
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "protocol" | "verb" | "id" | "params"));
+            let result = if !envelope_ok {
+                Err("invalid control envelope".to_owned())
+            } else {
+                match verb {
+                    Some("identify") if request.get("params").is_none() => {
+                        Ok(control_identify_payload(config))
+                    }
+                    Some("status") if request.get("params").is_none() => {
+                        Ok(control_status_payload(readiness))
+                    }
+                    Some("identify") | Some("status") => {
+                        Err("invalid control parameters".to_owned())
+                    }
+                    Some("session-ticket") => {
+                        control_session_ticket(request.get("params"), tickets, config, peer_uid)
+                    }
+                    Some(other) => Err(format!("unknown verb: {other:?}")),
+                    None => Err("invalid control verb".to_owned()),
+                }
+            };
+            let mut response = match result {
+                Ok(result) => json!({
+                    "ok": true,
+                    "protocol": CONTROL_PROTOCOL_VERSION,
+                    "result": result
+                }),
+                Err(error) => json!({
+                    "ok": false,
+                    "error": error,
+                    "protocol": CONTROL_PROTOCOL_VERSION,
+                    "supported_verbs": ["identify", "session-ticket", "status"]
+                }),
+            };
+            if let Some(id) = id {
+                response["id"] = id;
+            }
+            response
+        }
+        _ => json!({
+            "ok": false,
+            "error": "request must be a JSON object",
+            "protocol": CONTROL_PROTOCOL_VERSION
+        }),
+    };
+    if !response.is_object() {
+        response = json!({"ok": false, "error": "invalid control response", "protocol": CONTROL_PROTOCOL_VERSION});
+    }
+    response
+}
+
+#[cfg(unix)]
+fn control_identify_payload(config: &GatewayConfig) -> Value {
+    json!({
+        "protocol": CONTROL_PROTOCOL_VERSION,
+        "kind": "hermes-gateway",
+        "pid": std::process::id(),
+        "start_time": process_start_time(),
+        "hermes_home": config.profile_home,
+        "profile": config.profile_id,
+        "supervisor": "none",
+        "launch_supervisor": "manual"
+    })
+}
+
+#[cfg(unix)]
+fn control_status_payload(readiness: &Value) -> Value {
+    let mut status = readiness.clone();
+    if let Some(object) = status.as_object_mut() {
+        object.insert("protocol".to_owned(), json!(CONTROL_PROTOCOL_VERSION));
+        object.insert("answered_at".to_owned(), json!(unix_timestamp()));
+        object.insert("answering_pid".to_owned(), json!(std::process::id()));
+    }
+    status
+}
+
+#[cfg(unix)]
+fn control_session_ticket(
+    params: Option<&Value>,
+    tickets: &TicketStore,
+    config: &GatewayConfig,
+    peer_uid: u32,
+) -> Result<Value, String> {
+    let params = params
+        .and_then(Value::as_object)
+        .ok_or_else(|| "invalid bootstrap parameters".to_owned())?;
+    if params.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "profile_id" | "instance_id" | "purpose" | "scope" | "subject" | "restart_wait" | "via"
+        )
+    }) {
+        return Err("invalid bootstrap parameters".to_owned());
+    }
+    let profile_id = params
+        .get("profile_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "invalid bootstrap parameters".to_owned())?;
+    let instance_id = params
+        .get("instance_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "invalid bootstrap parameters".to_owned())?;
+    let purpose = params
+        .get("purpose")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "invalid bootstrap parameters".to_owned())?;
+    let scope = match params.get("scope") {
+        None => "profile",
+        Some(Value::String(value)) => value.as_str(),
+        Some(_) => return Err("invalid bootstrap parameters".to_owned()),
+    };
+    let subject = match params.get("subject") {
+        None => format!("uid:{peer_uid}"),
+        Some(Value::String(value)) => value.clone(),
+        Some(_) => return Err("invalid bootstrap parameters".to_owned()),
+    };
+    let purpose = match purpose {
+        "interactive" => TicketPurpose::Interactive,
+        "native-http" => TicketPurpose::NativeHttp,
+        "native-profile-create" => TicketPurpose::NativeProfileCreate,
+        "native-profile-registry" => TicketPurpose::NativeProfileRegistry,
+        "exposure" => TicketPurpose::Exposure,
+        "worker-adoption" => TicketPurpose::WorkerAdoption,
+        _ => return Err("bootstrap binding rejected".to_owned()),
+    };
+    let restart_wait = match params.get("restart_wait") {
+        None => "refuse",
+        Some(Value::String(value)) => value.as_str(),
+        Some(_) => return Err("invalid bootstrap parameters".to_owned()),
+    };
+    let via = match params.get("via") {
+        None => None,
+        Some(Value::String(value)) => Some(value.as_str()),
+        Some(_) => return Err("invalid bootstrap parameters".to_owned()),
+    };
+    if instance_id != config.instance_id
+        || profile_id != config.profile_id
+        || subject.is_empty()
+        || subject.len() > 256
+        || restart_wait != "refuse"
+        || via.is_some_and(|value| value != "dashboard-login")
+        || (params.get("subject").is_some()
+            && subject != format!("uid:{peer_uid}")
+            && !subject.starts_with("auth:v1:"))
+    {
+        return Err("bootstrap binding rejected".to_owned());
+    }
+    let ticket = tickets
+        .mint_for_options(
+            profile_id,
+            &subject,
+            purpose,
+            scope,
+            params.contains_key("restart_wait"),
+            via,
+        )
+        .map_err(|_| "bootstrap binding rejected".to_owned())?;
+    Ok(json!({
+        "ticket": ticket,
+        "expires_in_seconds": 30,
+        "instance_id": config.instance_id,
+        "profile_id": profile_id,
+        "runtime_protocol": CONTROL_PROTOCOL_VERSION
+    }))
 }
 
 async fn serve_connection(
@@ -1199,6 +2220,8 @@ async fn serve_connection(
     };
     let callback_tickets = Arc::clone(&tickets);
     let callback_config = config.clone();
+    let redeemed_grant = Arc::new(Mutex::new(None::<TicketGrant>));
+    let callback_grant = Arc::clone(&redeemed_grant);
     let mut socket = accept_hdr_async_with_config(
         stream,
         move |request: &Request, mut response: Response| {
@@ -1224,7 +2247,7 @@ async fn serve_connection(
                 .collect::<Vec<_>>();
             let ticket = validate_gateway_subprotocols(&protocols)
                 .map_err(|_| handshake_error(StatusCode::UNAUTHORIZED, "unauthorized"))?;
-            callback_tickets
+            let grant = callback_tickets
                 .redeem(
                     &ticket,
                     &callback_config.instance_id,
@@ -1232,6 +2255,11 @@ async fn serve_connection(
                     TicketPurpose::Interactive,
                 )
                 .map_err(|_| handshake_error(StatusCode::UNAUTHORIZED, "unauthorized"))?;
+            if let Ok(mut slot) = callback_grant.lock() {
+                *slot = Some(grant);
+            } else {
+                return Err(handshake_error(StatusCode::UNAUTHORIZED, "unauthorized"));
+            }
             response.headers_mut().insert(
                 "Sec-WebSocket-Protocol",
                 HeaderValue::from_static(GATEWAY_WS_PROTOCOL),
@@ -1243,22 +2271,35 @@ async fn serve_connection(
     .await
     .map_err(|error| GatewayError::Protocol(error.to_string()))?;
 
+    let grant = redeemed_grant
+        .lock()
+        .map_err(|_| GatewayError::Protocol("gateway authorization unavailable".to_owned()))?
+        .take()
+        .ok_or_else(|| GatewayError::Protocol("gateway authorization unavailable".to_owned()))?;
+    let mut connection = ConnectionContext {
+        grant,
+        attached_sessions: HashSet::new(),
+        client_capabilities: None,
+    };
+    let process_replay_epoch = state
+        .lock()
+        .map_err(|_| GatewayError::Protocol("gateway state unavailable".to_owned()))?
+        .replay_epoch
+        .clone();
+
     let ready = GatewayEvent {
         jsonrpc: "2.0".to_owned(),
         method: "event".to_owned(),
         params: GatewayEventParams {
             event_type: "gateway.ready".to_owned(),
             payload: serde_json::to_value(GatewayReadyPayload {
-                skin: SkinPayload {
-                    name: "default".to_owned(),
-                    ..SkinPayload::default()
-                },
-                change_events: false,
-                replay_epoch: format!("{}-epoch-1", config.instance_id),
+                skin: SkinPayload::default(),
+                change_events: true,
+                replay_epoch: process_replay_epoch,
                 heartbeat: Some(true),
                 session_authority: Some(true),
                 skin_etag: "".to_owned(),
-                skin_profile: Some(config.profile_id.clone()),
+                skin_profile: None,
                 profile_skins: None,
                 resumed_handshake: Some(true),
             })
@@ -1279,11 +2320,12 @@ async fn serve_connection(
         match message {
             Message::Text(text) => {
                 let outcome = match parse_rpc_frame(&text) {
-                    Ok(IncomingRpc::Request(request)) => dispatch_request(&state, request),
-                    Ok(IncomingRpc::Notification(_)) => DispatchOutcome {
-                        response: None,
-                        events: Vec::new(),
-                    },
+                    Ok(IncomingRpc::Request(request)) => {
+                        dispatch_request(&state, &mut connection, request)
+                    }
+                    Ok(IncomingRpc::Notification(request)) => {
+                        dispatch_notification(&state, &mut connection, request)
+                    }
                     Err(RpcParseError::Parse) => DispatchOutcome {
                         response: Some(error_response(
                             JsonRpcId::Null,
@@ -1305,10 +2347,12 @@ async fn serve_connection(
                     send_json(&mut socket, &event).await?;
                 }
             }
-            Message::Ping(payload) => socket
-                .send(Message::Pong(payload))
-                .await
-                .map_err(ws_error)?,
+            Message::Ping(payload) => {
+                timeout(OUTBOUND_IO_TIMEOUT, socket.send(Message::Pong(payload)))
+                    .await
+                    .map_err(|_| GatewayError::Protocol("outbound_send_timeout".to_owned()))?
+                    .map_err(ws_error)?
+            }
             Message::Close(_) => return Ok(()),
             Message::Binary(_) => {
                 let response = error_response(JsonRpcId::Null, -32700, "parse error", None);
@@ -1318,6 +2362,26 @@ async fn serve_connection(
             Message::Frame(_) => {}
         }
     }
+}
+
+fn dispatch_notification(
+    state: &Arc<Mutex<GatewayState>>,
+    connection: &mut ConnectionContext,
+    request: JsonRpcNotification,
+) -> DispatchOutcome {
+    let mut outcome = dispatch_request(
+        state,
+        connection,
+        JsonRpcRequest {
+            jsonrpc: request.jsonrpc,
+            id: JsonRpcId::Null,
+            method: request.method,
+            params: request.params,
+            extra: request.extra,
+        },
+    );
+    outcome.response = None;
+    outcome
 }
 
 fn handshake_error(status: StatusCode, reason: &str) -> ErrorResponse {
@@ -1340,9 +2404,22 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     T: Serialize,
 {
+    let text = bounded_json_text(value)?;
+    timeout(OUTBOUND_IO_TIMEOUT, socket.send(Message::Text(text)))
+        .await
+        .map_err(|_| GatewayError::Protocol("outbound_send_timeout".to_owned()))?
+        .map_err(ws_error)
+}
+
+fn bounded_json_text<T: Serialize>(value: &T) -> Result<String, GatewayError> {
     let text =
         serde_json::to_string(value).map_err(|error| GatewayError::Protocol(error.to_string()))?;
-    socket.send(Message::Text(text)).await.map_err(ws_error)
+    if text.len() > MAX_OUTBOUND_BYTES {
+        return Err(GatewayError::Protocol(
+            "outbound_message_too_large".to_owned(),
+        ));
+    }
+    Ok(text)
 }
 
 fn error_response(id: JsonRpcId, code: i32, message: &str, data: Option<Value>) -> JsonRpcResponse {
@@ -1393,6 +2470,49 @@ fn storage_unavailable(id: JsonRpcId) -> JsonRpcResponse {
     )
 }
 
+fn unsupported_response(id: JsonRpcId, detail: &str) -> JsonRpcResponse {
+    error_response(
+        id,
+        -32601,
+        "unsupported",
+        Some(json!({"reason": "unsupported", "details": detail})),
+    )
+}
+
+fn conflict_response(id: JsonRpcId, field: &str) -> JsonRpcResponse {
+    error_response(
+        id,
+        INVALID_PARAMS_CODE,
+        "admission_conflict",
+        Some(json!({
+            "reason": "admission_conflict",
+            "field": field,
+            "detail": "retry identity was already used with different parameters"
+        })),
+    )
+}
+
+fn quota_response(id: JsonRpcId, detail: &str) -> JsonRpcResponse {
+    error_response(
+        id,
+        INVALID_PARAMS_CODE,
+        "quota_exceeded",
+        Some(json!({"reason": "quota_exceeded", "detail": detail})),
+    )
+}
+
+fn unix_timestamp() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn process_start_time() -> f64 {
+    static START_TIME: OnceLock<f64> = OnceLock::new();
+    *START_TIME.get_or_init(unix_timestamp)
+}
+
 fn typed_params<T: DeserializeOwned>(
     id: &JsonRpcId,
     params: Option<Value>,
@@ -1407,8 +2527,23 @@ fn typed_params<T: DeserializeOwned>(
     serde_json::from_value(value).map_err(|error| invalid_params(id.clone(), error.to_string()))
 }
 
-fn dispatch_request(state: &Arc<Mutex<GatewayState>>, request: JsonRpcRequest) -> DispatchOutcome {
+fn event_watermark(params: Option<&Value>) -> u64 {
+    let Some(object) = params.and_then(Value::as_object) else {
+        return 0;
+    };
+    if let Some(value) = object.get("last_sequence") {
+        return value.as_u64().unwrap_or(0);
+    }
+    object.get("last_seen").and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn dispatch_request(
+    state: &Arc<Mutex<GatewayState>>,
+    connection: &mut ConnectionContext,
+    request: JsonRpcRequest,
+) -> DispatchOutcome {
     let id = request.id.clone();
+    let event_watermark = event_watermark(request.params.as_ref());
     let mut state = match state.lock() {
         Ok(state) => state,
         Err(_) => {
@@ -1419,42 +2554,73 @@ fn dispatch_request(state: &Arc<Mutex<GatewayState>>, request: JsonRpcRequest) -
         }
     };
     let result = match request.method.as_str() {
+        "ping" => match typed_params::<RuntimeDescribeParams>(&id, request.params) {
+            Ok(_) => Ok((success_response(id, json!({"pong": true})), Vec::new())),
+            Err(error) => Err(error),
+        },
         "gateway.ping" => match typed_params::<RuntimeDescribeParams>(&id, request.params) {
             Ok(_) => Ok((success_response(id, json!({"ok": true})), Vec::new())),
             Err(error) => Err(error),
         },
+        "gateway.capabilities" => {
+            match typed_params::<RuntimeDescribeParams>(&id, request.params) {
+                Ok(_) => Ok((
+                    success_response(
+                        id,
+                        json!({
+                            "per_session_exclusive_submit": true,
+                            "resumed_handshake": true
+                        }),
+                    ),
+                    Vec::new(),
+                )),
+                Err(error) => Err(error),
+            }
+        }
+        "client.capabilities" => {
+            match typed_params::<ClientCapabilitiesParams>(&id, request.params) {
+                Ok(params) => {
+                    connection.client_capabilities = Some(params);
+                    Ok((
+                        success_response(id, client_capabilities_result()),
+                        Vec::new(),
+                    ))
+                }
+                Err(error) => Err(error),
+            }
+        }
         "runtime.describe" => match typed_params::<RuntimeDescribeParams>(&id, request.params) {
             Ok(_) => Ok((success_response(id, state.runtime_describe()), Vec::new())),
             Err(error) => Err(error),
         },
         "client.hello" => match typed_params::<ClientHelloParams>(&id, request.params) {
-            Ok(params) => state.client_hello(id, params),
+            Ok(params) => state.client_hello(id, params, connection),
             Err(error) => Err(error),
         },
         "profiles.list" => match typed_params::<ProfileListParams>(&id, request.params) {
-            Ok(params) => state.profiles_list(id, params),
+            Ok(params) => state.profiles_list(id, params, connection),
             Err(error) => Err(error),
         },
         "session.create" => match typed_params::<SessionCreateParams>(&id, request.params) {
-            Ok(params) => state.session_create(id, params),
+            Ok(params) => state.session_create(id, params, connection),
             Err(error) => Err(error),
         },
         "session.resume" => match typed_params::<SessionResumeParams>(&id, request.params) {
-            Ok(params) => state.session_resume(id, params),
+            Ok(params) => state.session_resume(id, params, connection),
             Err(error) => Err(error),
         },
         "session.list" => match typed_params::<SessionListParams>(&id, request.params) {
-            Ok(params) => state.session_list(id, params),
+            Ok(params) => state.session_list(id, params, connection),
             Err(error) => Err(error),
         },
         "session.events.since" => {
             match typed_params::<SessionEventsSinceParams>(&id, request.params) {
-                Ok(params) => state.session_events_since(id, params),
+                Ok(params) => state.session_events_since(id, params, event_watermark, connection),
                 Err(error) => Err(error),
             }
         }
-        "prompt.submit" => match typed_params::<SessionSubmitParams>(&id, request.params) {
-            Ok(params) => state.prompt_submit(id, params),
+        "prompt.submit" => match typed_params::<PromptSubmitParams>(&id, request.params) {
+            Ok(params) => state.prompt_submit(id, params, connection),
             Err(error) => Err(error),
         },
         _ => Err(error_response(
@@ -1479,17 +2645,27 @@ fn dispatch_request(state: &Arc<Mutex<GatewayState>>, request: JsonRpcRequest) -
     }
 }
 
+fn client_capabilities_result() -> ClientCapabilitiesResult {
+    ClientCapabilitiesResult {
+        server_requests: Vec::new(),
+        declines_not_shown: false,
+        canonical_clarify_batch: false,
+        client_activity: false,
+        client_activity_connection: false,
+        project_sessions_paging: false,
+        device_bridge: false,
+        device_bridge_profiles: false,
+        device_bridge_connections: false,
+    }
+}
+
 impl GatewayState {
     fn runtime_describe(&self) -> RuntimeDescribeResult {
         RuntimeDescribeResult {
             instance_id: self.config.instance_id.clone(),
             profile_id: self.config.profile_id.clone(),
-            authority_epoch: 1,
-            capabilities: vec![
-                "durable-admission-v1".to_owned(),
-                "event-replay-v1".to_owned(),
-                "session-client-v1".to_owned(),
-            ],
+            authority_epoch: self.authority_epoch,
+            capabilities: vec!["event-replay-v1".to_owned(), "session-client-v1".to_owned()],
             session_create: SessionCreateDescriptor {
                 sources: vec!["acp", "cli", "gui", "oneshot", "tool", "tui"]
                     .into_iter()
@@ -1506,6 +2682,7 @@ impl GatewayState {
                     "cwd_explicit",
                     "editor",
                     "follow_profile_config",
+                    "hidden",
                     "ignore_rules",
                     "ignore_user_config",
                     "max_turns",
@@ -1537,10 +2714,40 @@ impl GatewayState {
         }
     }
 
-    fn check_profile(&self, requested: Option<&str>) -> Result<(), JsonRpcResponse> {
-        if requested.is_some_and(|profile| profile != self.config.profile_id) {
+    fn authorize(
+        &self,
+        connection: &ConnectionContext,
+        id: &JsonRpcId,
+        capability: &str,
+    ) -> Result<(), JsonRpcResponse> {
+        if connection.grant.profile_id != self.config.profile_id
+            || !connection
+                .grant
+                .capabilities
+                .iter()
+                .any(|value| value == capability)
+        {
+            return Err(error_response(
+                id.clone(),
+                INVALID_PARAMS_CODE,
+                "permission_denied",
+                Some(json!({"reason": "permission_denied"})),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_profile(
+        &self,
+        connection: &ConnectionContext,
+        requested: Option<&str>,
+        id: &JsonRpcId,
+    ) -> Result<(), JsonRpcResponse> {
+        if connection.grant.profile_id != self.config.profile_id
+            || requested.is_some_and(|profile| profile != self.config.profile_id)
+        {
             Err(error_response(
-                JsonRpcId::Null,
+                id.clone(),
                 INVALID_PARAMS_CODE,
                 "profile_mismatch",
                 Some(json!({"reason": "profile_mismatch"})),
@@ -1550,40 +2757,75 @@ impl GatewayState {
         }
     }
 
+    fn check_session_access(
+        &self,
+        connection: &ConnectionContext,
+        session: &SessionRecord,
+        id: &JsonRpcId,
+    ) -> Result<(), JsonRpcResponse> {
+        if session.owner_subject != connection.grant.subject {
+            return Err(error_response(
+                id.clone(),
+                INVALID_PARAMS_CODE,
+                "permission_denied",
+                Some(json!({"reason": "permission_denied"})),
+            ));
+        }
+        Ok(())
+    }
+
+    fn subscription_required(id: JsonRpcId) -> JsonRpcResponse {
+        error_response(
+            id,
+            INVALID_PARAMS_CODE,
+            "permission_denied",
+            Some(json!({
+                "reason": "permission_denied",
+                "field": "subscription",
+                "detail": "resume required"
+            })),
+        )
+    }
+
+    fn check_requested_profile(
+        &self,
+        requested: Option<&str>,
+        connection: &ConnectionContext,
+        id: &JsonRpcId,
+    ) -> Result<(), JsonRpcResponse> {
+        self.check_profile(connection, requested, id)
+    }
+
     fn profiles_list(
         &self,
         id: JsonRpcId,
         params: ProfileListParams,
+        connection: &ConnectionContext,
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
-        if let Err(mut error) = self.check_profile(params.profile.as_deref()) {
-            if let Some(existing) = error.error.as_mut() {
-                existing.data = Some(json!({"reason": "profile_mismatch"}));
-            }
-            error.id = id;
-            return Err(error);
-        }
-        let last_session =
-            self.sessions
-                .values()
-                .next_back()
-                .map(|session| ProfileSessionPreview {
-                    id: session.id.clone(),
-                    title: session.title.clone(),
-                    preview: session
-                        .messages
-                        .iter()
-                        .find(|message| message.role == "user")
-                        .and_then(|message| message.text.clone())
-                        .unwrap_or_default(),
-                    message_count: session.messages.len() as u64,
-                    ..ProfileSessionPreview::default()
-                });
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let last_session = self
+            .sessions
+            .values()
+            .rfind(|session| session.owner_subject == connection.grant.subject)
+            .map(|session| ProfileSessionPreview {
+                id: session.id.clone(),
+                title: session.title.clone(),
+                preview: session
+                    .messages
+                    .iter()
+                    .find(|message| message.role == "user")
+                    .and_then(|message| message.text.clone())
+                    .unwrap_or_default(),
+                message_count: session.messages.len() as u64,
+                ..ProfileSessionPreview::default()
+            });
         let result = CanonicalProfilesResult {
             profiles: vec![CanonicalProfileRow {
                 name: self.config.profile_id.clone(),
-                path: self.config.profile_id.clone(),
+                path: self.config.profile_home.to_string_lossy().into_owned(),
                 is_default: true,
-                last_session: if profile_include_sessions(params.include_sessions.as_ref()) {
+                last_session: if params.include_sessions {
                     last_session
                 } else {
                     None
@@ -1600,14 +2842,58 @@ impl GatewayState {
         &mut self,
         id: JsonRpcId,
         params: SessionCreateParams,
+        connection: &mut ConnectionContext,
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
-        if let Err(mut error) = self.check_profile(params.profile.as_deref()) {
-            error.id = id;
-            return Err(error);
-        }
+        self.authorize(connection, &id, "session:create")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
         if !["cli", "tui", "gui", "acp", "tool", "oneshot"].contains(&params.source.as_str()) {
             return Err(invalid_params(id, "source is not supported"));
         }
+        let frozen_params = serde_json::to_value(&params)
+            .map_err(|error| invalid_params(id.clone(), error.to_string()))?;
+        if let Some(request_id) = params.request_id.as_deref() {
+            if request_id.is_empty() || request_id.len() > 256 {
+                return Err(invalid_params(id, "request_id must contain 1-256 bytes"));
+            }
+            let key = (
+                connection.grant.subject.clone(),
+                self.config.profile_id.clone(),
+                request_id.to_owned(),
+            );
+            if let Some((original, session_id)) = self.create_requests.get(&key) {
+                if original == &frozen_params {
+                    let snapshot = self
+                        .snapshot(session_id, false)
+                        .map_err(|reason| invalid_params(id.clone(), reason))?;
+                    connection.attached_sessions.insert(session_id.clone());
+                    return Ok((success_response(id, snapshot), Vec::new()));
+                }
+                return Err(conflict_response(id, "request_id"));
+            }
+            if self.sessions.len() >= MAX_SESSIONS {
+                return Err(quota_response(id, "maximum session count reached"));
+            }
+            let session_id = self.create_session(&params, &connection.grant.subject);
+            self.create_requests
+                .insert(key, (frozen_params, session_id.clone()));
+            let snapshot = self
+                .snapshot(&session_id, false)
+                .map_err(|reason| invalid_params(id.clone(), reason))?;
+            connection.attached_sessions.insert(session_id);
+            return Ok((success_response(id, snapshot), Vec::new()));
+        }
+        if self.sessions.len() >= MAX_SESSIONS {
+            return Err(quota_response(id, "maximum session count reached"));
+        }
+        let session_id = self.create_session(&params, &connection.grant.subject);
+        let snapshot = self
+            .snapshot(&session_id, false)
+            .map_err(|reason| invalid_params(id.clone(), reason))?;
+        connection.attached_sessions.insert(session_id);
+        Ok((success_response(id, snapshot), Vec::new()))
+    }
+
+    fn create_session(&mut self, params: &SessionCreateParams, owner_subject: &str) -> String {
         let session_id = format!("session-{}", self.next_session);
         self.next_session += 1;
         let title = params.title.clone().unwrap_or_default();
@@ -1617,29 +2903,33 @@ impl GatewayState {
                 id: session_id.clone(),
                 source: params.source.clone(),
                 cwd: params.cwd.clone(),
+                workspace: params.project_id.clone(),
                 title,
+                hidden: params.hidden,
+                owner_subject: owner_subject.to_owned(),
+                started_at: unix_timestamp(),
+                model: params.model.clone(),
+                replay_epoch: random_epoch(),
                 messages: Vec::new(),
-                events: Vec::new(),
+                events: VecDeque::new(),
+                event_bytes: 0,
+                submissions: HashMap::new(),
                 revision: 1,
                 next_sequence: 0,
                 execution_generation: 0,
             },
         );
-        let snapshot = self
-            .snapshot(&session_id, false)
-            .map_err(|reason| invalid_params(id.clone(), reason))?;
-        Ok((success_response(id, snapshot), Vec::new()))
+        session_id
     }
 
     fn session_resume(
-        &self,
+        &mut self,
         id: JsonRpcId,
         params: SessionResumeParams,
+        connection: &mut ConnectionContext,
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
-        if let Err(mut error) = self.check_profile(params.profile.as_deref()) {
-            error.id = id;
-            return Err(error);
-        }
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
         if params
             .latest
             .as_deref()
@@ -1647,20 +2937,44 @@ impl GatewayState {
         {
             return Err(invalid_params(id, "latest must be cli or tui"));
         }
-        let session_id =
-            if params.session_id.is_empty() {
-                self.sessions.keys().next_back().cloned().ok_or_else(|| {
-                    error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
-                })?
-            } else {
-                params.session_id
-            };
+        let session_id = if !params.session_id.is_empty() {
+            params.session_id
+        } else {
+            self.sessions
+                .values()
+                .rev()
+                .find(|session| {
+                    params
+                        .latest
+                        .as_deref()
+                        .map_or(true, |source| session.source == source)
+                        && params
+                            .title
+                            .as_deref()
+                            .map_or(true, |title| session.title == title)
+                        && params.workspace.as_deref().map_or(true, |workspace| {
+                            session.workspace.as_deref() == Some(workspace)
+                        })
+                        && params
+                            .source
+                            .as_deref()
+                            .map_or(true, |source| session.source == source)
+                })
+                .map(|session| session.id.clone())
+                .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?
+        };
         if !self.sessions.contains_key(&session_id) {
             return Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None));
         }
+        let session = self
+            .sessions
+            .get(&session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
         let snapshot = self
             .snapshot(&session_id, params.omit_messages)
             .map_err(|reason| invalid_params(id.clone(), reason))?;
+        connection.attached_sessions.insert(session_id);
         Ok((success_response(id, snapshot), Vec::new()))
     }
 
@@ -1668,20 +2982,58 @@ impl GatewayState {
         &self,
         id: JsonRpcId,
         params: SessionListParams,
+        connection: &ConnectionContext,
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
-        if let Err(mut error) = self.check_profile(params.profile.as_deref()) {
-            error.id = id;
-            return Err(error);
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        if params.scope == "stored" {
+            return Err(unsupported_response(
+                id,
+                "stored session listing requires durable persistence",
+            ));
         }
-        if !matches!(params.scope.as_str(), "live" | "stored") || !(1..=200).contains(&params.limit)
-        {
+        if params.scope != "live" || !(1..=200).contains(&params.limit) {
             return Err(invalid_params(id, "scope or limit is invalid"));
         }
+        let offset = match params.cursor.as_deref() {
+            None => 0,
+            Some(value) => value
+                .parse::<usize>()
+                .map_err(|_| invalid_params(id.clone(), "cursor is invalid"))?,
+        };
         let sessions = self
             .sessions
             .values()
             .rev()
-            .take(params.limit as usize)
+            .filter(|session| session.owner_subject == connection.grant.subject)
+            .filter(|session| !session.hidden || params.include_hidden)
+            .filter(|session| {
+                params
+                    .title
+                    .as_deref()
+                    .map_or(true, |title| session.title == title)
+            })
+            .filter(|session| {
+                params.workspace.as_deref().map_or(true, |workspace| {
+                    session.workspace.as_deref() == Some(workspace)
+                })
+            })
+            .filter(|session| {
+                params.query.as_deref().map_or(true, |query| {
+                    let query = query.to_ascii_lowercase();
+                    session.title.to_ascii_lowercase().contains(&query)
+                        || session.messages.iter().any(|message| {
+                            message
+                                .text
+                                .as_deref()
+                                .unwrap_or_default()
+                                .to_ascii_lowercase()
+                                .contains(&query)
+                        })
+                })
+            })
+            .skip(offset)
+            .take(params.limit as usize + 1)
             .map(|session| CanonicalSessionListRow {
                 session_id: session.id.clone(),
                 id: session.id.clone(),
@@ -1689,20 +3041,23 @@ impl GatewayState {
                 source: Some(session.source.clone()),
                 message_count: session.messages.len() as u64,
                 running: false,
-                model: None,
+                model: session.model.clone(),
                 resolved_id: Some(session.id.clone()),
                 root_title: Some(session.title.clone()),
-                started_at: None,
+                started_at: Some(session.started_at),
                 extra: BTreeMap::new(),
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let next_cursor = (sessions.len() > params.limit as usize)
+            .then(|| (offset + params.limit as usize).to_string());
+        let sessions = sessions.into_iter().take(params.limit as usize).collect();
         Ok((
             success_response(
                 id,
                 CanonicalListResult {
                     sessions,
                     scope: params.scope,
-                    next_cursor: None,
+                    next_cursor,
                 },
             ),
             Vec::new(),
@@ -1713,20 +3068,17 @@ impl GatewayState {
         &self,
         id: JsonRpcId,
         params: SessionEventsSinceParams,
+        watermark: u64,
+        connection: &ConnectionContext,
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
-        if let Err(mut error) = self.check_profile(params.profile.as_deref()) {
-            error.id = id;
-            return Err(error);
-        }
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
         let session = self
             .sessions
             .get(&params.session_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
-        let result = self.events_since(
-            session,
-            params.last_sequence.max(params.last_seen),
-            params.replay_epoch.as_deref(),
-        );
+        self.check_session_access(connection, session, &id)?;
+        let result = self.events_since(session, watermark, params.replay_epoch.as_deref());
         Ok((success_response(id, result), Vec::new()))
     }
 
@@ -1734,13 +3086,19 @@ impl GatewayState {
         &self,
         id: JsonRpcId,
         params: ClientHelloParams,
+        connection: &mut ConnectionContext,
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
         if params.watermarks.len() > 256
             || params.session_epochs.len() > 256
             || params.session_profiles.len() > 256
         {
             return Err(invalid_params(id, "client.hello maps exceed 256 entries"));
         }
+        let process_epoch_mismatch = params
+            .replay_epoch
+            .as_deref()
+            .is_some_and(|epoch| epoch != self.replay_epoch);
         let mut replay = Vec::new();
         for (session_id, watermark) in params.watermarks {
             let error_id = id.clone();
@@ -1761,6 +3119,22 @@ impl GatewayState {
                 let _ = error_id;
                 continue;
             }
+            if process_epoch_mismatch {
+                replay.push(SessionReplaySnapshot {
+                    session_id,
+                    events: Vec::new(),
+                    latest_seq: 0,
+                    last_sequence: 0,
+                    epoch: self.replay_epoch.clone(),
+                    replay_epoch: self.replay_epoch.clone(),
+                    truncated: true,
+                    snapshot_required: true,
+                    count: 0,
+                    open_requests: None,
+                    error: Some("replay_epoch_mismatch".to_owned()),
+                });
+                continue;
+            }
             let Some(session) = self.sessions.get(&session_id) else {
                 replay.push(SessionReplaySnapshot {
                     session_id,
@@ -1777,6 +3151,22 @@ impl GatewayState {
                 });
                 continue;
             };
+            if session.owner_subject != connection.grant.subject {
+                replay.push(SessionReplaySnapshot {
+                    session_id,
+                    events: Vec::new(),
+                    latest_seq: 0,
+                    last_sequence: 0,
+                    epoch: String::new(),
+                    replay_epoch: String::new(),
+                    truncated: false,
+                    snapshot_required: false,
+                    count: 0,
+                    open_requests: None,
+                    error: Some("permission_denied".to_owned()),
+                });
+                continue;
+            }
             if let Some(profile) = params.session_profiles.get(&session_id) {
                 if profile != &self.config.profile_id {
                     replay.push(SessionReplaySnapshot {
@@ -1811,21 +3201,19 @@ impl GatewayState {
                 error: None,
             });
         }
-        let _ = params.capabilities;
+        connection.client_capabilities = params.capabilities.clone();
+        // This candidate has no server-to-client request dispatcher. Applying the capability
+        // object above still binds the client's negotiated identity to this connection, while the
+        // empty list remains honest about what the server can send.
+        let server_requests = Vec::new();
         Ok((
             success_response(
                 id,
                 SessionResumedResult {
-                    capabilities_result: ClientCapabilitiesResult {
-                        server_requests: Vec::new(),
-                        declines_not_shown: false,
-                        canonical_clarify_batch: false,
-                        client_activity: false,
-                        client_activity_connection: false,
-                        project_sessions_paging: false,
-                        device_bridge: false,
-                        device_bridge_profiles: false,
-                        device_bridge_connections: false,
+                    capabilities_result: {
+                        let mut result = client_capabilities_result();
+                        result.server_requests = server_requests;
+                        result
                     },
                     skin_etag: String::new(),
                     per_session_replay: replay,
@@ -1840,10 +3228,12 @@ impl GatewayState {
         &mut self,
         id: JsonRpcId,
         params: SessionSubmitParams,
+        connection: &ConnectionContext,
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
-        if let Err(mut error) = self.check_profile(params.profile.as_deref()) {
-            error.id = id;
-            return Err(error);
+        self.authorize(connection, &id, "session:submit")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        if !connection.attached_sessions.contains(&params.session_id) {
+            return Err(Self::subscription_required(id));
         }
         if params.text.is_empty() {
             return Err(invalid_params(id, "text must not be empty"));
@@ -1855,12 +3245,72 @@ impl GatewayState {
         {
             return Err(invalid_params(id, "display_kind must be hidden"));
         }
+        let request_id = params
+            .submission_id
+            .as_deref()
+            .or(params.input_id.as_deref())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| invalid_params(id.clone(), "submission_id or input_id is required"))?;
+        for identifier in [params.submission_id.as_deref(), params.input_id.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if identifier.is_empty() || identifier.len() > 256 {
+                return Err(invalid_params(
+                    id.clone(),
+                    "submission and input identifiers are bounded",
+                ));
+            }
+        }
+        let frozen_params = normalized_submission_params(&params)
+            .map_err(|error| invalid_params(id.clone(), error))?;
+        let text_bytes = params.text.len();
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        if let Some(existing) = session.submissions.get(request_id) {
+            if existing.frozen_params == frozen_params {
+                return Ok((
+                    success_response(
+                        id,
+                        CanonicalSubmitResult::Admission(existing.receipt.clone()),
+                    ),
+                    Vec::new(),
+                ));
+            }
+            return Err(conflict_response(
+                id,
+                if params.submission_id.is_some() {
+                    "submission_id"
+                } else {
+                    "input_id"
+                },
+            ));
+        }
+        if session.messages.len() >= MAX_MESSAGES_PER_SESSION {
+            return Err(quota_response(id, "maximum messages per session reached"));
+        }
+        if session
+            .messages
+            .iter()
+            .filter_map(|message| message.text.as_deref())
+            .map(str::len)
+            .sum::<usize>()
+            .saturating_add(text_bytes)
+            > MAX_SESSION_TEXT_BYTES
+            || self.total_text_bytes.saturating_add(text_bytes) > MAX_TOTAL_TEXT_BYTES
+        {
+            return Err(quota_response(id, "text quota exceeded"));
+        }
         let admission_id = format!("admission-{}", self.next_admission);
         self.next_admission += 1;
         let receipt = {
             let session = self.sessions.get_mut(&params.session_id).ok_or_else(|| {
                 error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
             })?;
+            let sequence = session.next_sequence + 1;
             session.messages.push(TranscriptMessage {
                 role: "user".to_owned(),
                 text: Some(params.text.clone()),
@@ -1873,13 +3323,14 @@ impl GatewayState {
                     profile_id: self.config.profile_id.clone(),
                     session_id: params.session_id.clone(),
                 },
-                sequence: session.next_sequence + 1,
+                sequence,
                 status: "terminal".to_owned(),
                 outcome: Some("provider_unavailable".to_owned()),
-                authority_epoch: 1,
+                authority_epoch: self.authority_epoch,
                 execution_generation: None,
             }
         };
+        self.total_text_bytes += text_bytes;
         let events = vec![
             self.add_event(
                 &params.session_id,
@@ -1905,6 +3356,33 @@ impl GatewayState {
                 Some(admission_id),
             ),
         ];
+        if let Some(session) = self.sessions.get_mut(&params.session_id) {
+            let stored = StoredSubmission {
+                frozen_params,
+                receipt: receipt.clone(),
+            };
+            if let Some(submission_id) = params.submission_id.as_deref() {
+                session.submissions.insert(
+                    submission_id.to_owned(),
+                    StoredSubmission {
+                        frozen_params: stored.frozen_params.clone(),
+                        receipt: stored.receipt.clone(),
+                    },
+                );
+            }
+            if let Some(input_id) = params.input_id.as_deref() {
+                session.submissions.insert(
+                    input_id.to_owned(),
+                    StoredSubmission {
+                        frozen_params: stored.frozen_params.clone(),
+                        receipt: stored.receipt.clone(),
+                    },
+                );
+            }
+            if params.submission_id.is_none() && params.input_id.is_none() {
+                session.submissions.insert(request_id.to_owned(), stored);
+            }
+        }
         Ok((
             success_response(id, CanonicalSubmitResult::Admission(receipt)),
             events.into_iter().map(event_frame).collect(),
@@ -1929,8 +3407,8 @@ impl GatewayState {
             display_messages: None,
             message_count: session.messages.len() as u64,
             running: false,
-            authority_epoch: 1,
-            replay_epoch: self.replay_epoch(),
+            authority_epoch: self.authority_epoch,
+            replay_epoch: session.replay_epoch.clone(),
             last_sequence: session.next_sequence,
             subscription_id: format!("subscription-{}", session.id),
             revision: session.revision,
@@ -1941,7 +3419,7 @@ impl GatewayState {
             info: CanonicalSnapshotInfo {
                 desktop_protocol: GATEWAY_WS_PROTOCOL.to_owned(),
                 source: Some(session.source.clone()),
-                model: None,
+                model: session.model.clone(),
                 lazy: Some(false),
                 profile_id: Some(self.config.profile_id.clone()),
                 profile_name: Some(self.config.profile_id.clone()),
@@ -1956,18 +3434,21 @@ impl GatewayState {
         })
     }
 
-    fn replay_epoch(&self) -> String {
-        format!("{}-epoch-1", self.config.instance_id)
-    }
-
     fn events_since(
         &self,
         session: &SessionRecord,
         watermark: u64,
         epoch: Option<&str>,
     ) -> CanonicalEventsResult {
-        let replay_epoch = self.replay_epoch();
-        let snapshot_required = epoch.is_some_and(|value| value != replay_epoch);
+        let replay_epoch = session.replay_epoch.clone();
+        let epoch_mismatch = epoch.is_some_and(|value| value != replay_epoch);
+        let oldest_gap = session.events.front().map_or_else(
+            || session.next_sequence > watermark,
+            |event| watermark.saturating_add(1) < event.event.seq,
+        );
+        let future_cursor = watermark > session.next_sequence;
+        let truncated = epoch_mismatch || oldest_gap || future_cursor;
+        let snapshot_required = truncated;
         let events = if snapshot_required {
             Vec::new()
         } else {
@@ -1985,7 +3466,7 @@ impl GatewayState {
             last_sequence: session.next_sequence,
             epoch: replay_epoch.clone(),
             replay_epoch,
-            truncated: false,
+            truncated,
             snapshot_required,
             open_requests: Some(Vec::new()),
         }
@@ -1998,11 +3479,12 @@ impl GatewayState {
         payload: Value,
         admission_id: Option<String>,
     ) -> CanonicalReplayEvent {
-        let epoch = self.replay_epoch();
         let session = self
             .sessions
             .get_mut(session_id)
             .expect("session checked before event append");
+        let epoch = session.replay_epoch.clone();
+        let authority_epoch = self.authority_epoch;
         session.next_sequence += 1;
         let payload = payload
             .as_object()
@@ -2016,13 +3498,43 @@ impl GatewayState {
             payload,
             replay_epoch: epoch,
             seq: session.next_sequence,
-            authority_epoch: Some(1),
+            authority_epoch: Some(authority_epoch),
             execution_generation: Some(session.execution_generation),
             admission_id,
         };
-        session.events.push(StoredEvent {
-            event: event.clone(),
-        });
+        let size = serde_json::to_vec(&event)
+            .map(|bytes| bytes.len())
+            .unwrap_or(usize::MAX);
+        if session.event_bytes.saturating_add(size) <= MAX_EVENT_BYTES_PER_SESSION
+            && self.total_event_bytes.saturating_add(size) <= MAX_TOTAL_EVENT_BYTES
+        {
+            session.events.push_back(StoredEvent {
+                event: event.clone(),
+                size,
+            });
+            session.event_bytes += size;
+            self.total_event_bytes += size;
+        }
+        while session.events.len() > MAX_EVENT_RING_ENTRIES {
+            if let Some(removed) = session.events.pop_front() {
+                session.event_bytes = session.event_bytes.saturating_sub(removed.size);
+                self.total_event_bytes = self.total_event_bytes.saturating_sub(removed.size);
+            }
+        }
+        while self.total_event_bytes > MAX_TOTAL_EVENT_BYTES {
+            let mut evicted = false;
+            for other in self.sessions.values_mut() {
+                if let Some(removed) = other.events.pop_front() {
+                    other.event_bytes = other.event_bytes.saturating_sub(removed.size);
+                    self.total_event_bytes = self.total_event_bytes.saturating_sub(removed.size);
+                    evicted = true;
+                    break;
+                }
+            }
+            if !evicted {
+                break;
+            }
+        }
         event
     }
 }
@@ -2056,13 +3568,54 @@ fn event_frame(event: CanonicalReplayEvent) -> GatewayEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
     fn config() -> GatewayConfig {
+        let base = std::env::temp_dir().join(format!("hermes-rs-unit-{}", std::process::id()));
         GatewayConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             instance_id: "test-instance".to_owned(),
             profile_id: "default".to_owned(),
+            profile_home: base.clone(),
+            control_socket_path: base.join("gateway.sock"),
+            control_pointer_path: base.join("gateway.sock.path"),
+            readiness_path: base.join("gateway.ready.json"),
         }
+    }
+
+    fn connection() -> ConnectionContext {
+        ConnectionContext {
+            grant: TicketGrant {
+                instance_id: "test-instance".to_owned(),
+                profile_id: "default".to_owned(),
+                subject: "unit".to_owned(),
+                purpose: TicketPurpose::Interactive,
+                scope: "profile".to_owned(),
+                capabilities: INTERACTIVE_CAPABILITIES
+                    .iter()
+                    .map(|value| (*value).to_owned())
+                    .collect(),
+                via: None,
+                refuse_restart_wait: false,
+                expires_at: Instant::now() + Duration::from_secs(30),
+            },
+            attached_sessions: HashSet::new(),
+            client_capabilities: None,
+        }
+    }
+
+    fn state(config: GatewayConfig) -> Arc<Mutex<GatewayState>> {
+        Arc::new(Mutex::new(GatewayState {
+            config,
+            sessions: BTreeMap::new(),
+            create_requests: HashMap::new(),
+            next_session: 1,
+            next_admission: 1,
+            authority_epoch: 1,
+            replay_epoch: "unit-epoch".to_owned(),
+            total_text_bytes: 0,
+            total_event_bytes: 0,
+        }))
     }
 
     fn request(method: &str, id: i64, params: Value) -> JsonRpcRequest {
@@ -2079,7 +3632,7 @@ mod tests {
     fn ready_and_runtime_contracts_use_oracle_field_names() {
         let ready = GatewayReadyPayload {
             skin: SkinPayload::default(),
-            change_events: false,
+            change_events: true,
             replay_epoch: "epoch".to_owned(),
             heartbeat: Some(true),
             session_authority: Some(true),
@@ -2125,6 +3678,123 @@ mod tests {
     }
 
     #[test]
+    fn canonical_golden_vectors_and_event_watermark_precedence() {
+        let state = state(config());
+        let mut connection = connection();
+        let ping = dispatch_request(&state, &mut connection, request("ping", 1, json!({})));
+        assert_eq!(
+            ping.response.unwrap().result.unwrap(),
+            json!({"pong": true})
+        );
+
+        let gateway_ping = dispatch_request(
+            &state,
+            &mut connection,
+            request("gateway.ping", 2, json!({})),
+        );
+        assert_eq!(
+            gateway_ping.response.unwrap().result.unwrap(),
+            json!({"ok": true})
+        );
+
+        let gateway_capabilities = dispatch_request(
+            &state,
+            &mut connection,
+            request("gateway.capabilities", 20, json!({})),
+        );
+        assert_eq!(
+            gateway_capabilities.response.unwrap().result.unwrap(),
+            json!({"per_session_exclusive_submit": true, "resumed_handshake": true})
+        );
+
+        let client_capabilities = dispatch_request(
+            &state,
+            &mut connection,
+            request("client.capabilities", 21, json!({"server_requests": true})),
+        );
+        assert_eq!(
+            client_capabilities.response.unwrap().result.unwrap()["server_requests"],
+            json!([])
+        );
+
+        let create: SessionCreateParams = serde_json::from_value(json!({
+            "source": "tui",
+            "request_id": "golden-create",
+            "max_turns": "7",
+            "client": {"name": "desktop", "version": "1", "kind": "desktop"}
+        }))
+        .unwrap();
+        assert_eq!(create.source, "tui");
+        assert_eq!(create.max_turns, Some(MaxTurns::Text("7".to_owned())));
+        assert!(serde_json::from_value::<SessionCreateParams>(json!({
+            "source": "tui",
+            "unsupported": true
+        }))
+        .is_err());
+
+        let list: ProfileListParams = serde_json::from_value(json!({})).unwrap();
+        assert!(list.include_sessions);
+        let events: SessionEventsSinceParams = serde_json::from_value(json!({
+            "session_id": "session-1",
+            "last_seen": 4
+        }))
+        .unwrap();
+        assert_eq!(events.last_sequence, 0);
+        assert_eq!(events.last_seen, 4);
+        assert_eq!(
+            event_watermark(Some(&json!({
+                "last_sequence": 3,
+                "last_seen": 1
+            }))),
+            3
+        );
+
+        let receipt = serde_json::to_value(AdmissionStatus {
+            admission_id: "admission-1".to_owned(),
+            reference: CanonicalSessionRef {
+                profile_id: "default".to_owned(),
+                session_id: "session-1".to_owned(),
+            },
+            sequence: 1,
+            status: "terminal".to_owned(),
+            outcome: Some("provider_unavailable".to_owned()),
+            authority_epoch: 1,
+            execution_generation: None,
+        })
+        .unwrap();
+        assert_eq!(
+            receipt,
+            json!({
+                "admission_id": "admission-1",
+                "ref": {"profile_id": "default", "session_id": "session-1"},
+                "sequence": 1,
+                "status": "terminal",
+                "outcome": "provider_unavailable",
+                "authority_epoch": 1,
+                "execution_generation": null
+            })
+        );
+
+        let hello = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "client.hello",
+                3,
+                json!({"capabilities": {"server_requests": true}}),
+            ),
+        );
+        assert_eq!(
+            hello.response.unwrap().result.unwrap()["capabilities_result"]["server_requests"],
+            json!([])
+        );
+        assert!(connection
+            .client_capabilities
+            .as_ref()
+            .is_some_and(|value| value.server_requests));
+    }
+
+    #[test]
     fn ticket_store_is_one_use_expiring_and_bound() {
         let store = TicketStore::with_ttl("instance", "profile", Duration::from_secs(10));
         let now = Instant::now();
@@ -2142,15 +3812,21 @@ mod tests {
             ),
             Err(TicketError::BindingMismatch)
         );
-        assert!(store
+        let grant = store
             .redeem_at(
                 &ticket,
                 "instance",
                 "profile",
                 TicketPurpose::Interactive,
-                now
+                now,
             )
-            .is_ok());
+            .unwrap();
+        assert_eq!(grant.subject, "local");
+        assert_eq!(grant.scope, "profile");
+        assert!(grant
+            .capabilities
+            .iter()
+            .any(|value| value == "session:submit"));
         assert_eq!(
             store.redeem_at(
                 &ticket,
@@ -2172,6 +3848,68 @@ mod tests {
             ),
             Err(TicketError::Expired)
         );
+        let revoked = store.mint(TicketPurpose::Interactive).unwrap();
+        store.revoke();
+        assert_eq!(
+            store.redeem(&revoked, "instance", "profile", TicketPurpose::Interactive),
+            Err(TicketError::Invalid)
+        );
+        assert!(!store.outstanding());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn control_identify_and_status_are_distinct_fixed_vectors() {
+        let config = config();
+        let readiness = json!({"protocol": 1, "state": "ready", "profile_id": "default"});
+        let tickets = TicketStore::new("test-instance", "default");
+        let identify = control_request(
+            br#"{"protocol":1,"id":1,"verb":"identify"}"#,
+            &tickets,
+            &config,
+            &readiness,
+            0,
+        );
+        assert_eq!(identify["ok"], true);
+        assert_eq!(identify["result"]["protocol"], 1);
+        assert_eq!(identify["result"]["kind"], "hermes-gateway");
+        assert!(identify["result"].get("state").is_none());
+
+        let status = control_request(
+            br#"{"protocol":1,"id":2,"verb":"status"}"#,
+            &tickets,
+            &config,
+            &readiness,
+            0,
+        );
+        assert_eq!(status["result"]["state"], "ready");
+        assert!(status["result"].get("answered_at").is_some());
+        assert!(
+            control_request(
+                br#"{"protocol":1,"id":3,"verb":"status","params":{}}"#,
+                &tickets,
+                &config,
+                &readiness,
+                0,
+            )["ok"]
+                == false
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn control_read_and_outbound_serialization_are_bounded() {
+        let (_client, mut server) = tokio::io::duplex(16);
+        assert!(
+            timeout(Duration::from_millis(20), read_control_line(&mut server))
+                .await
+                .is_err()
+        );
+        let oversized = bounded_json_text(&"x".repeat(MAX_OUTBOUND_BYTES + 1));
+        assert!(matches!(
+            oversized,
+            Err(GatewayError::Protocol(message)) if message == "outbound_message_too_large"
+        ));
     }
 
     #[test]
@@ -2192,7 +3930,136 @@ mod tests {
         ])
         .is_err());
         assert!(query_contains_ticket(Some("ticket=abc")));
+        assert!(query_contains_ticket(Some("%74icket=abc")));
+        assert!(query_contains_ticket(Some("ticket=abc&%74icket=def")));
+        assert!(query_contains_ticket(Some("ticket%ZZ=abc")));
         assert!(!query_contains_ticket(Some("profile=default")));
+    }
+
+    #[tokio::test]
+    async fn public_tcp_bind_is_rejected_before_listener_creation() {
+        let mut config = config();
+        config.bind_addr = "0.0.0.0:43199".parse().unwrap();
+        match GatewayServer::new(config).bind().await {
+            Err(error) => assert!(error
+                .to_string()
+                .contains("non-loopback TCP binds are rejected")),
+            Ok(_) => panic!("public bind unexpectedly succeeded"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "manual: this environment denies AF_UNIX listener creation"]
+    async fn manual_unix_control_socket_publishes_records_and_mints_one_use_tickets() {
+        let root = std::env::temp_dir().join(format!(
+            "hgcu-{}-{}",
+            std::process::id(),
+            random_nonzero_u64()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = GatewayConfig {
+            bind_addr: "127.0.0.1:43210".parse().unwrap(),
+            instance_id: "control-instance".to_owned(),
+            profile_id: "default".to_owned(),
+            profile_home: root.clone(),
+            control_socket_path: root.join("gateway.sock"),
+            control_pointer_path: root.join("gateway.sock.path"),
+            readiness_path: root.join("gateway.ready.json"),
+        };
+        let tickets = Arc::new(TicketStore::new("control-instance", "default"));
+        let runtime = start_control(
+            &config,
+            Arc::clone(&tickets),
+            config.bind_addr,
+            9,
+            "epoch-control".to_owned(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&config.control_pointer_path)
+                .unwrap()
+                .trim(),
+            config.control_socket_path.display().to_string()
+        );
+        let readiness: Value =
+            serde_json::from_str(&std::fs::read_to_string(&config.readiness_path).unwrap())
+                .unwrap();
+        assert_eq!(readiness["instance_id"], "control-instance");
+        assert_eq!(readiness["runtime_protocol"], 1);
+
+        async fn query(path: &Path, request: Value) -> Value {
+            let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
+            stream
+                .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
+                .await
+                .unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = Vec::new();
+            timeout(Duration::from_secs(2), reader.read_until(b'\n', &mut line))
+                .await
+                .unwrap()
+                .unwrap();
+            serde_json::from_slice(&line).unwrap()
+        }
+
+        let identify = query(
+            &config.control_socket_path,
+            json!({"protocol": 1, "id": 1, "verb": "identify"}),
+        )
+        .await;
+        assert_eq!(identify["ok"], true);
+        let status = query(
+            &config.control_socket_path,
+            json!({"protocol": 1, "id": 2, "verb": "status"}),
+        )
+        .await;
+        assert_eq!(status["result"]["state"], "ready");
+        let ticket_reply = query(
+            &config.control_socket_path,
+            json!({
+                "protocol": 1,
+                "id": 3,
+                "verb": "session-ticket",
+                "params": {"profile_id": "default", "instance_id": "control-instance", "purpose": "interactive"}
+            }),
+        )
+        .await;
+        assert_eq!(ticket_reply["ok"], true);
+        let ticket = ticket_reply["result"]["ticket"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(tickets
+            .redeem(
+                &ticket,
+                "control-instance",
+                "default",
+                TicketPurpose::Interactive
+            )
+            .is_ok());
+        let replay = tickets.redeem(
+            &ticket,
+            "control-instance",
+            "default",
+            TicketPurpose::Interactive,
+        );
+        assert_eq!(replay, Err(TicketError::Invalid));
+        let unknown = query(
+            &config.control_socket_path,
+            json!({"protocol": 1, "verb": "unknown"}),
+        )
+        .await;
+        assert_eq!(unknown["ok"], false);
+        let malformed = query(&config.control_socket_path, json!({"verb": "status"})).await;
+        assert_eq!(malformed["ok"], false);
+        let _ = runtime.stop().await;
+        assert!(!config.control_socket_path.exists());
+        assert!(!config.control_pointer_path.exists());
+        assert!(!config.readiness_path.exists());
     }
 
     #[test]
@@ -2200,13 +4067,13 @@ mod tests {
         assert_eq!(parse_rpc_frame("{"), Err(RpcParseError::Parse));
         let malformed = parse_rpc_frame(r#"{"jsonrpc":"2.0","id":1}"#).unwrap_err();
         assert!(matches!(malformed, RpcParseError::InvalidRequest { .. }));
-        let state = Arc::new(Mutex::new(GatewayState {
-            config: config(),
-            sessions: BTreeMap::new(),
-            next_session: 1,
-            next_admission: 1,
-        }));
-        let outcome = dispatch_request(&state, request("not.implemented", 1, json!({})));
+        let state = state(config());
+        let mut authorized = connection();
+        let outcome = dispatch_request(
+            &state,
+            &mut authorized,
+            request("not.implemented", 1, json!({})),
+        );
         let unknown = outcome.response.unwrap().error.unwrap();
         assert_eq!(unknown.code, -32601);
         assert!(unknown
@@ -2215,6 +4082,7 @@ mod tests {
 
         let invalid = dispatch_request(
             &state,
+            &mut authorized,
             request("session.create", 2, json!({"unexpected": true})),
         );
         assert_eq!(
@@ -2222,12 +4090,24 @@ mod tests {
             INVALID_PARAMS_CODE
         );
 
-        let invalid_required =
-            dispatch_request(&state, request("session.events.since", 3, json!({})));
+        let invalid_required = dispatch_request(
+            &state,
+            &mut authorized,
+            request("session.events.since", 3, json!({})),
+        );
         assert_eq!(
             invalid_required.response.unwrap().error.unwrap().code,
             INVALID_PARAMS_CODE
         );
+
+        let stored = dispatch_request(
+            &state,
+            &mut authorized,
+            request("session.list", 4, json!({"scope": "stored"})),
+        );
+        let stored_error = stored.response.unwrap().error.unwrap();
+        assert_eq!(stored_error.code, -32601);
+        assert_eq!(stored_error.message, "unsupported");
 
         let poisoned = Arc::clone(&state);
         let _ = std::thread::spawn(move || {
@@ -2235,7 +4115,11 @@ mod tests {
             panic!("intentional mutex poison for storage error contract");
         })
         .join();
-        let storage = dispatch_request(&state, request("profiles.list", 4, json!({})));
+        let storage = dispatch_request(
+            &state,
+            &mut authorized,
+            request("profiles.list", 5, json!({})),
+        );
         assert_eq!(
             storage.response.unwrap().error.unwrap().code,
             STORAGE_UNAVAILABLE_CODE
@@ -2244,23 +4128,21 @@ mod tests {
 
     #[test]
     fn prompt_admission_emits_receipt_and_failure_lifecycle_without_assistant_text() {
-        let state = Arc::new(Mutex::new(GatewayState {
-            config: config(),
-            sessions: BTreeMap::new(),
-            next_session: 1,
-            next_admission: 1,
-        }));
+        let state = state(config());
+        let mut connection = connection();
         let created = dispatch_request(
             &state,
+            &mut connection,
             request("session.create", 1, json!({"source": "tui"})),
         );
         assert!(created.response.unwrap().error.is_none());
         let submitted = dispatch_request(
             &state,
+            &mut connection,
             request(
                 "prompt.submit",
                 2,
-                json!({"session_id": "session-1", "text": "hello"}),
+                json!({"session_id": "session-1", "text": "hello", "input_id": "input-1"}),
             ),
         );
         let response = submitted.response.unwrap();
@@ -2276,5 +4158,199 @@ mod tests {
         assert_eq!(submitted.events[2].params.event_type, "message.complete");
         assert_eq!(submitted.events[2].params.payload["text"], "");
         assert_ne!(submitted.events[2].params.payload["status"], "complete");
+    }
+
+    #[test]
+    fn create_and_prompt_retry_identities_are_atomic_and_subscription_bound() {
+        let state = state(config());
+        let mut authorized = connection();
+        let create_params = json!({"source": "tui", "request_id": "create-1", "title": "one"});
+        let first = dispatch_request(
+            &state,
+            &mut authorized,
+            request("session.create", 1, create_params.clone()),
+        );
+        let first_snapshot = first.response.unwrap().result.unwrap();
+        let session_id = first_snapshot["session_id"].as_str().unwrap().to_owned();
+        let retry = dispatch_request(
+            &state,
+            &mut authorized,
+            request("session.create", 2, create_params),
+        );
+        assert_eq!(
+            retry.response.unwrap().result.unwrap()["session_id"],
+            session_id
+        );
+        let conflict = dispatch_request(
+            &state,
+            &mut authorized,
+            request(
+                "session.create",
+                3,
+                json!({"source": "tui", "request_id": "create-1", "title": "changed"}),
+            ),
+        );
+        let conflict_error = conflict.response.unwrap().error.unwrap();
+        assert_eq!(conflict_error.message, "admission_conflict");
+        assert_eq!(conflict_error.data.unwrap()["field"], "request_id");
+
+        let prompt = json!({
+            "session_id": session_id,
+            "text": "hello",
+            "submission_id": "submission-1",
+            "input_id": "input-1"
+        });
+        let admitted = dispatch_request(
+            &state,
+            &mut authorized,
+            request("prompt.submit", 4, prompt.clone()),
+        );
+        let receipt = admitted.response.unwrap().result.unwrap();
+        assert_eq!(admitted.events.len(), 3);
+        let duplicate =
+            dispatch_request(&state, &mut authorized, request("prompt.submit", 5, prompt));
+        assert_eq!(duplicate.events.len(), 0);
+        assert_eq!(duplicate.response.unwrap().result.unwrap(), receipt);
+        let input_alias = dispatch_request(
+            &state,
+            &mut authorized,
+            request(
+                "prompt.submit",
+                51,
+                json!({"session_id": session_id, "text": "hello", "input_id": "input-1"}),
+            ),
+        );
+        assert_eq!(input_alias.events.len(), 0);
+        assert_eq!(input_alias.response.unwrap().result.unwrap(), receipt);
+        let changed = dispatch_request(
+            &state,
+            &mut authorized,
+            request(
+                "prompt.submit",
+                6,
+                json!({
+                    "session_id": session_id,
+                    "text": "changed",
+                    "submission_id": "submission-1"
+                }),
+            ),
+        );
+        assert_eq!(
+            changed.response.unwrap().error.unwrap().message,
+            "admission_conflict"
+        );
+
+        let mut unattached = connection();
+        let denied = dispatch_request(
+            &state,
+            &mut unattached,
+            request(
+                "prompt.submit",
+                7,
+                json!({
+                    "session_id": session_id,
+                    "text": "no",
+                    "input_id": "input-2"
+                }),
+            ),
+        );
+        let error = denied.response.unwrap().error.unwrap();
+        assert_eq!(error.code, INVALID_PARAMS_CODE);
+        assert_eq!(error.data.unwrap()["detail"], "resume required");
+    }
+
+    #[test]
+    fn notification_dispatch_performs_side_effect_without_a_response() {
+        let state = state(config());
+        let mut connection = connection();
+        let notification = parse_rpc_frame(
+            r#"{"jsonrpc":"2.0","method":"session.create","params":{"source":"tui"}}"#,
+        )
+        .unwrap();
+        let IncomingRpc::Notification(notification) = notification else {
+            panic!("expected notification");
+        };
+        let outcome = dispatch_notification(&state, &mut connection, notification);
+        assert!(outcome.response.is_none());
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.sessions.len(), 1);
+        assert!(connection.attached_sessions.contains("session-1"));
+    }
+
+    #[test]
+    fn admission_quotas_fail_closed_at_the_declared_session_limit() {
+        let state = state(config());
+        let mut connection = connection();
+        let created = dispatch_request(
+            &state,
+            &mut connection,
+            request("session.create", 1, json!({"source": "tui"})),
+        );
+        assert!(created.response.unwrap().error.is_none());
+        for index in 0..MAX_MESSAGES_PER_SESSION {
+            let result = dispatch_request(
+                &state,
+                &mut connection,
+                request(
+                    "prompt.submit",
+                    index as i64 + 2,
+                    json!({
+                        "session_id": "session-1",
+                        "text": "x",
+                        "input_id": format!("quota-{index}")
+                    }),
+                ),
+            );
+            assert!(result.response.unwrap().error.is_none());
+        }
+        let exhausted = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.submit",
+                999,
+                json!({
+                    "session_id": "session-1",
+                    "text": "x",
+                    "input_id": "quota-overflow"
+                }),
+            ),
+        );
+        assert_eq!(
+            exhausted.response.unwrap().error.unwrap().message,
+            "quota_exceeded"
+        );
+    }
+
+    #[test]
+    fn replay_epoch_and_ring_retention_require_a_snapshot() {
+        let state = state(config());
+        let mut connection = connection();
+        let created = dispatch_request(
+            &state,
+            &mut connection,
+            request("session.create", 1, json!({"source": "tui"})),
+        );
+        let session_id = created.response.unwrap().result.unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut state_guard = state.lock().unwrap();
+        for index in 0..(MAX_EVENT_RING_ENTRIES + 1) {
+            state_guard.add_event(
+                &session_id,
+                "status.update",
+                json!({"kind": "test", "text": index.to_string()}),
+                None,
+            );
+        }
+        let session = state_guard.sessions.get(&session_id).unwrap();
+        assert!(session.events.len() <= MAX_EVENT_RING_ENTRIES);
+        let old = state_guard.events_since(session, 0, Some(&session.replay_epoch));
+        assert!(old.truncated);
+        assert!(old.snapshot_required);
+        let wrong_epoch = state_guard.events_since(session, session.next_sequence, Some("old"));
+        assert!(wrong_epoch.truncated);
+        assert!(wrong_epoch.snapshot_required);
     }
 }

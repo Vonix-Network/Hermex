@@ -3,8 +3,11 @@
   "candidate": {
     "root": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/gateway-foundation",
     "branch": "port/gateway-foundation",
-    "base_commit": "9ae5fe6d2d78cf816df277f0f6d58a00dd7e6e50",
-    "status": "candidate-only"
+    "base_commit": "3450109575b2eae6997cbc63a79c5f6c2aa70517",
+    "status": "candidate-repair-only",
+    "UPSTREAM_PARITY": false,
+    "OFFICIAL_DESKTOP": false,
+    "EFFECTS": "NOT_PERFORMED"
   },
   "oracle": {
     "root": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2",
@@ -14,66 +17,76 @@
   },
   "release_inventory": [
     {
-      "id": "gateway-contracts",
-      "upstream": "tui_gateway/contracts/base.py; canonical.py; canonical_sessions.py; canonical_hello.py; events.py; apps/shared/src/gateway-contract.openrpc.json",
-      "SOURCE_PRESENT": true,
+      "id": "gateway-contracts-and-dispatch",
+      "upstream": "apps/shared/src/gateway-contract.openrpc.json; tui_gateway/contracts/canonical*.py",
       "WIRED": true,
       "EXECUTED": true,
       "VERIFIED": true,
       "UPSTREAM_PARITY": false,
-      "status": "candidate-contract-fixtures-pass"
+      "status": "candidate-inline-vectors-and-unit-tests"
     },
     {
-      "id": "gateway-ticket-websocket",
-      "upstream": "gateway/runtime_bootstrap.py; tui_gateway/ws.py; hermes_cli/web_server_boundary.py",
-      "SOURCE_PRESENT": true,
+      "id": "private-unix-bootstrap",
+      "upstream": "gateway/control_socket.py; gateway/runtime_bootstrap.py; hermes_cli/gateway_runtime_attach.py",
       "WIRED": true,
       "EXECUTED": true,
       "VERIFIED": true,
       "UPSTREAM_PARITY": false,
-      "status": "candidate-loopback-handshake-pass",
-      "reason": "Exact subprotocols, one-use tickets, expiry/binding checks, path restriction, and query-ticket rejection are implemented; upstream parity is not established."
+      "status": "helper-executed-integration-ignored",
+      "reason": "Fixed control envelope, deadline, serialization, ticket-revocation, and security helper tests execute; the listener test is explicitly ignored/manual because the managed sandbox denies AF_UNIX listener creation."
     },
     {
-      "id": "gateway-canonical-admission",
-      "upstream": "tui_gateway/contracts/canonical_sessions.py; tests/gateway/test_normal_runtime_boot.py",
-      "SOURCE_PRESENT": true,
+      "id": "authenticated-loopback-websocket",
+      "upstream": "tui_gateway/ws.py; gateway/runtime_bootstrap.py",
       "WIRED": true,
       "EXECUTED": true,
       "VERIFIED": true,
       "UPSTREAM_PARITY": false,
-      "status": "deterministic-in-memory-candidate",
-      "reason": "Profiles, session create/resume/list, event replay, client.hello, and prompt admission are wired; provider execution is explicitly unavailable."
+      "status": "loopback-integration-executed",
+      "reason": "The required normal test executed and passed in the latest parent run; no independent parity acceptance is implied."
     },
     {
-      "id": "provider-tools-approvals-mcp-storage",
-      "upstream": "tui_gateway/; providers/; tools/; mcp/; persistence/",
-      "SOURCE_PRESENT": true,
+      "id": "bounded-in-memory-authority",
+      "upstream": "tui_gateway/contracts/canonical_sessions.py; tui_gateway/contracts/canonical_hello.py",
+      "WIRED": true,
+      "EXECUTED": true,
+      "VERIFIED": true,
+      "UPSTREAM_PARITY": false,
+      "status": "non-durable-candidate-unit-tests"
+    },
+    {
+      "id": "provider-desktop-persistence",
+      "upstream": "oracle provider, desktop, and persistence runtime modules",
       "WIRED": false,
       "EXECUTED": false,
       "VERIFIED": false,
       "UPSTREAM_PARITY": false,
-      "status": "unsupported-in-this-slice"
+      "status": "unsupported-in-this-wave"
     },
     {
-      "id": "bounded-gateway-cli",
-      "upstream": "hermes_cli/web_server_boundary.py; gateway/runtime_bootstrap.py",
-      "SOURCE_PRESENT": true,
+      "id": "credential-and-profile-boundary",
+      "upstream": "gateway/runtime_bootstrap.py; hermes_cli gateway command",
       "WIRED": true,
       "EXECUTED": true,
       "VERIFIED": true,
       "UPSTREAM_PARITY": false,
-      "status": "explicit-bind-and-ticket-issue-only"
+      "status": "protected-handoff-rejected; logical-profile-id-and-private-home-checks"
     }
   ],
   "evidence": [
-    {"command": "cargo fmt --all -- --check", "exit_code": 0},
-    {"command": "cargo test --offline --locked --all-targets", "exit_code": 0, "summary": "7 library unit tests, 4 CLI integration tests, 1 loopback gateway integration test"},
-    {"command": "cargo clippy --offline --locked --all-targets --all-features -- -D warnings", "exit_code": 0}
+    {"command": "cargo fmt --all -- --check", "exit_code": 0, "status": "passed"},
+    {"command": "cargo check --offline --locked --all-targets", "exit_code": 0, "status": "passed"},
+    {"command": "cargo test --offline --locked --all-targets -- --nocapture", "exit_code": 0, "status": "passed", "summary": "15 library tests passed, 1 manual Unix test ignored, 5 CLI tests passed, 1 loopback integration test passed; AF_UNIX listener execution remains unavailable in this sandbox"},
+    {"command": "cargo clippy --offline --locked --all-targets --all-features -- -D warnings", "exit_code": 0, "status": "passed"}
   ],
-  "unsupported": [
-    "provider execution and fabricated assistant output",
-    "approvals, tools, MCP, plugins, durable persistence, desktop completion",
-    "deployment, publication, daemon auto-start, service or external-system changes"
+  "unsupported_or_unverified": [
+    "provider execution and assistant output",
+    "approvals, tools, MCP, plugins, and durable persistence",
+    "Windows named-pipe compatibility (explicitly unsupported; no cross-platform claim)",
+    "loopback and AF_UNIX integration in the current managed sandbox",
+    "adversarial filesystem race-safety and live lifecycle cleanup (listener gate blocked)",
+    "CLI protected ticket handoff (flag deliberately rejected; no safe handoff exists)",
+    "oracle durable provider/admission behavior and resolved skin metadata",
+    "deployment, publication, daemon auto-start, service, credential, or external-system changes"
   ]
 }

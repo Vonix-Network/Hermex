@@ -107,7 +107,16 @@ pub struct GatewayArgs {
     /// Explicit local address and port. The gateway never chooses a public default.
     #[arg(long)]
     pub bind: SocketAddr,
-    /// Mint and print one short-lived ticket before serving.
+    /// Explicit private Unix control socket path. Windows named-pipe transport is outside this candidate.
+    #[arg(long)]
+    pub control_socket: std::path::PathBuf,
+    /// Explicit readiness/discovery JSON path.
+    #[arg(long)]
+    pub readiness: std::path::PathBuf,
+    /// Explicit discovery pointer path; defaults beside --control-socket.
+    #[arg(long)]
+    pub control_pointer: Option<std::path::PathBuf>,
+    /// Reserved for a protected handoff; this candidate rejects it rather than exposing a bearer credential.
     #[arg(long)]
     pub issue_ticket: bool,
     /// Stable instance identity included in gateway contract responses.
@@ -147,6 +156,18 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
 }
 
 fn gateway_command(home: &ProfileHome, args: GatewayArgs) -> Result<String, AppError> {
+    if args.issue_ticket {
+        return Err(AppError::InvalidInput(
+            "--issue-ticket is unavailable: this candidate has no protected credential handoff; no ticket was issued".to_owned(),
+        ));
+    }
+    home.ensure()?;
+    let control_pointer = args.control_pointer.unwrap_or_else(|| {
+        args.control_socket
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("gateway.sock.path")
+    });
     let runtime = tokio::runtime::Runtime::new()
         .map_err(|error| AppError::Gateway(format!("runtime initialization failed: {error}")))?;
     runtime.block_on(async move {
@@ -154,17 +175,15 @@ fn gateway_command(home: &ProfileHome, args: GatewayArgs) -> Result<String, AppE
             bind_addr: args.bind,
             instance_id: args.instance_id,
             profile_id: home.name.clone(),
+            profile_home: home.home.clone(),
+            control_socket_path: args.control_socket,
+            control_pointer_path: control_pointer,
+            readiness_path: args.readiness,
         });
         let gateway = server
             .bind()
             .await
             .map_err(|error| AppError::Gateway(error.to_string()))?;
-        if args.issue_ticket {
-            let ticket = gateway
-                .issue_ticket()
-                .map_err(|error| AppError::Gateway(error.to_string()))?;
-            println!("{ticket}");
-        }
         gateway
             .run()
             .await

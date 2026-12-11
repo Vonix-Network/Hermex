@@ -10,6 +10,11 @@ fn temp_home(label: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("hermes-rs-{label}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     path
 }
 
@@ -88,8 +93,34 @@ fn gateway_cli_requires_explicit_bind_and_supports_ticket_issue_flag() {
         "gateway",
         "--bind",
         "127.0.0.1:8765",
+        "--control-socket",
+        "/tmp/hermes-test-gateway.sock",
+        "--readiness",
+        "/tmp/hermes-test-readiness.json",
         "--issue-ticket",
     ])
     .unwrap();
     assert!(matches!(parsed.command, Some(cli::Command::Gateway(args)) if args.issue_ticket));
+}
+
+#[test]
+fn gateway_issue_ticket_rejects_unprotected_cli_handoff_without_exposing_a_token() {
+    let root = temp_home("ticket-output");
+    std::env::set_var("HERMES_HOME", &root);
+    let cli = cli::parse([
+        "hermes",
+        "gateway",
+        "--bind",
+        "127.0.0.1:8765",
+        "--control-socket",
+        "/tmp/hermes-ticket-output.sock",
+        "--readiness",
+        "/tmp/hermes-ticket-output.json",
+        "--issue-ticket",
+    ])
+    .unwrap();
+    let error = cli::execute(cli).unwrap_err().to_string();
+    std::env::remove_var("HERMES_HOME");
+    assert!(error.contains("no protected credential handoff"));
+    assert!(!error.contains("eyJ"));
 }

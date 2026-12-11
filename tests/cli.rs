@@ -5,6 +5,9 @@ use hermes_agent_rs::provider;
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn temp_home(label: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("hermes-rs-{label}-{}", std::process::id()));
@@ -59,10 +62,16 @@ fn unsupported_provider_fails_closed() {
 
 #[test]
 fn local_chat_persists_in_the_selected_profile() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
     let root = temp_home("chat");
     let alpha = ProfileHome::resolve_from(Some("alpha"), Some(root.clone().into_os_string()), None)
         .unwrap();
     alpha.ensure().unwrap();
+    assert!(
+        alpha.home.is_dir(),
+        "alpha home was not created: {}",
+        alpha.home.display()
+    );
     config::set(&alpha, "model.provider", "mock").unwrap();
     std::env::set_var("HERMES_HOME", &root);
     let args = vec![
@@ -105,6 +114,7 @@ fn gateway_cli_requires_explicit_bind_and_supports_ticket_issue_flag() {
 
 #[test]
 fn gateway_issue_ticket_rejects_unprotected_cli_handoff_without_exposing_a_token() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
     let root = temp_home("ticket-output");
     std::env::set_var("HERMES_HOME", &root);
     let cli = cli::parse([
@@ -123,4 +133,67 @@ fn gateway_issue_ticket_rejects_unprotected_cli_handoff_without_exposing_a_token
     std::env::remove_var("HERMES_HOME");
     assert!(error.contains("no protected credential handoff"));
     assert!(!error.contains("eyJ"));
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_marker_and_random_temp_paths_do_not_follow_symlinks() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    use std::os::unix::fs::symlink;
+
+    let root = temp_home("profile-file-safety");
+    let alpha = ProfileHome::resolve_from(Some("alpha"), Some(root.clone().into_os_string()), None)
+        .unwrap();
+    alpha.ensure().unwrap();
+
+    let outside = root.with_file_name(format!(
+        "{}-outside",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    fs::write(&outside, "outside").unwrap();
+    symlink(&outside, root.join("active_profile")).unwrap();
+    std::env::set_var("HERMES_HOME", &root);
+    let rejected = cli::execute(cli::parse(["hermes", "profile", "use", "alpha"]).unwrap());
+    assert!(rejected.is_err());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
+    fs::remove_file(root.join("active_profile")).unwrap();
+
+    let predictable = root.join(format!(".active_profile.tmp-{}", std::process::id()));
+    symlink(&outside, &predictable).unwrap();
+    let output = cli::execute(cli::parse(["hermes", "profile", "use", "alpha"]).unwrap()).unwrap();
+    std::env::remove_var("HERMES_HOME");
+    assert_eq!(output, "active profile: alpha\n");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
+    assert!(predictable.is_symlink());
+    assert_eq!(
+        fs::read_to_string(root.join("active_profile")).unwrap(),
+        "alpha"
+    );
+
+    let outside_profile = root.with_file_name(format!(
+        "{}-outside-profile",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    fs::create_dir_all(&outside_profile).unwrap();
+    let beta_target = root.join("profiles/beta");
+    symlink(&outside_profile, &beta_target).unwrap();
+    let rejected_target = cli::execute(cli::parse(["hermes", "profile", "use", "beta"]).unwrap());
+    std::env::remove_var("HERMES_HOME");
+    assert!(rejected_target.is_err());
+    assert!(outside_profile.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_root_validation_rejects_a_symlinked_configured_root() {
+    use std::os::unix::fs::symlink;
+
+    let base = temp_home("profile-root-validation");
+    let real = base.join("real");
+    let alias = base.join("alias");
+    fs::create_dir_all(&real).unwrap();
+    symlink(&real, &alias).unwrap();
+    let selected =
+        ProfileHome::resolve_from(Some("alpha"), Some(alias.into_os_string()), None).unwrap();
+    assert!(selected.ensure().is_err());
 }

@@ -172,9 +172,10 @@ fn ensure_private_tree(path: &Path, protected_root: Option<&Path>) -> Result<(),
 }
 
 #[cfg(not(unix))]
-fn ensure_private_tree(path: &Path, _protected_root: Option<&Path>) -> Result<(), AppError> {
-    std::fs::create_dir_all(path)?;
-    Ok(())
+fn ensure_private_tree(_path: &Path, _protected_root: Option<&Path>) -> Result<(), AppError> {
+    Err(AppError::InvalidInput(
+        "private profile-home enforcement is unavailable on this platform; Windows named pipes and gateway runtime are unsupported in this candidate".to_owned(),
+    ))
 }
 
 pub fn validate_profile_name(name: &str) -> Result<(), AppError> {
@@ -202,6 +203,16 @@ pub fn validate_profile_name(name: &str) -> Result<(), AppError> {
 
 fn sticky_profile(root: &Path) -> Result<Option<String>, AppError> {
     let path = root.join("active_profile");
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(AppError::InvalidInput(
+                "active profile marker cannot be a symlink".to_owned(),
+            ))
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
     match std::fs::read_to_string(path) {
         Ok(value) => {
             let value = value.trim();

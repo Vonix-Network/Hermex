@@ -1,73 +1,52 @@
-# Hermes Agent Rust Gateway Foundation Status
+# Hermes Agent Rust Gateway Candidate Status
 
-This worktree is a candidate successor repair. It is not accepted parity, an official desktop
-backend, or a deployment artifact.
+This worktree is a candidate-only successor repair targeting the pinned Hermes v1.0.2 oracle. It
+is not accepted upstream parity, an official desktop backend, or a deployment artifact.
 
 ## Pinned identity
 
-- Worktree: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/gateway-foundation`
-- Branch: `port/gateway-foundation`
-- Parent candidate: `3450109575b2eae6997cbc63a79c5f6c2aa70517`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/gateway-foundation`
+- Repair base commit: `007387470e3e2124b6127b2bd9cd68eac3571700`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
-- Oracle commit: `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
+- Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
-## Gateway inventory
+## Candidate boundary
 
-| Surface | Oracle witnesses | WIRED | VERIFIED IN THIS CANDIDATE | UPSTREAM_PARITY |
-|---|---|---:|---:|---:|
-| Canonical JSON-RPC models and dispatch | `apps/shared/src/gateway-contract.openrpc.json`, `tui_gateway/contracts/canonical*.py` | TRUE | TRUE (inline/unit vectors) | FALSE |
-| Unix control bootstrap | `gateway/control_socket.py`, `gateway/runtime_bootstrap.py`, `tests/gateway/test_normal_runtime_boot.py` | TRUE | helper/security vectors EXECUTED; AF_UNIX integration IGNORED because sandbox denies AF_UNIX | FALSE |
-| Authenticated WebSocket boundary | `tui_gateway/ws.py`, `gateway/runtime_bootstrap.py` | TRUE | UNIT NEGATIVES; loopback integration blocked by sandbox | FALSE |
-| In-memory authority and replay | `tui_gateway/contracts/canonical_sessions.py`, `canonical_hello.py` | TRUE | TRUE (unit tests) | FALSE |
-| Provider execution, tools, approvals, MCP, persistence | oracle runtime registries | FALSE | FALSE | FALSE |
-| Desktop/native behavior and Windows named pipes | oracle desktop/runtime paths | FALSE | FALSE; explicit unsupported boundary | FALSE |
+| Surface | Candidate state | Evidence boundary |
+|---|---|---|
+| JSON-RPC models, dispatch, replay | wired; focused unit regressions pass | in-memory only; `UPSTREAM_PARITY=false` |
+| Unix control bootstrap | wired; private-root and inode checks added | AF_UNIX listener execution unavailable in this sandbox |
+| Loopback WebSocket | wired; handshake deadline and 64-connection ceiling added | fresh parent full-test and direct integration runs passed; AF_UNIX remains unavailable |
+| CLI/profile/config path | wired; selected home is ensured before command use | Unix adversarial symlink tests pass; Windows ACL/reparse behavior not executed |
+| Provider execution, tools, approvals, MCP, durable persistence | unsupported | not wired or claimed |
+| Windows named pipes and official desktop behavior | unsupported | no Windows compatibility claim |
 
-## Implemented candidate boundary
+The control socket, pointer, and readiness paths must be absolute and under the validated private
+`ProfileHome` root. Every component from that trusted root to each publication parent is checked for
+directory type, ownership, and private mode; publication/removal is bound to device/inode identity,
+and final symlinks are rejected. The platform-limited residual is same-user replacement between
+metadata checks and rename; no live AF_UNIX adversarial race execution was available here.
 
-`GatewayConfig` requires explicit control-socket, pointer, readiness, logical profile ID, and
-profile-home paths. On Unix, runtime startup publishes a private newline-delimited control socket
-plus atomically written discovery records, bounds control reads/writes at two seconds, tracks and
-joins control/WS children, revokes tickets before shutdown, and removes only the exact files created
-by that runtime instance. The control verbs are `identify`, `status`, and `session-ticket`; bootstrap
-tickets expire after 30 seconds and are one-use. Identify and status are distinct envelopes.
-The filesystem checks reject symlink components and verify the effective UID/private modes of the
-owned subtree; this candidate does not claim adversarial race-safety because listener publication
-cannot execute in the managed sandbox.
+Runtime shutdown owns synchronous drop cleanup: tickets are revoked, child task sets are dropped or
+aborted, and exact control records are removed even when the serving future is cancelled. WebSocket
+handshakes are bounded to 10 seconds and 64 pending accepted connections; control accepts are capped
+at 32. Permits release on every task exit, refusal, timeout, and error.
 
-TCP is loopback-only. The WebSocket handshake requires exactly `hermes-gateway-v1` plus one
-ticket subprotocol, redeems the ticket once, and binds the resulting subject/profile/capabilities
-to the connection. Query credentials are rejected after percent-decoding. Session and prompt
-operations enforce capabilities, subject ownership, attachment, quotas, and concurrency-safe
-idempotency. Prompt admission remains explicitly non-durable and reports `provider_unavailable`
-without fabricated assistant text.
+Only profile-scoped interactive tickets are minted because this candidate has no consumers for host
+or non-interactive grants. The descriptor advertises only the implemented in-memory create fields;
+provider, tool, API-key, and client-environment inputs are not advertised and sensitive create fields
+are rejected before request-id state is frozen.
 
-`session.list` supports only the live in-memory scope in this wave; the canonical `stored` scope
-returns a deterministic `unsupported` error because no durable store is present. `prompt.submit`
-is a bounded, idempotent synthetic `provider_unavailable` backend only.
+`client.hello.replay_epoch` is accepted and ignored as in the pinned oracle; per-session
+`session_epochs` and watermarks remain authoritative. Implicit latest selection filters authenticated
+owner first and uses a monotonic creation sequence, including for `session-9`/`session-10` ordering.
 
-The canonical `ping` method returns `{ "pong": true }`; the liveness surface also implements
-`gateway.ping`, `gateway.capabilities`, and `client.capabilities` with reduced capability flags.
-Ready and runtime fields omit unresolved skin data, and `durable-admission-v1` is not advertised.
-Notifications run through the ordinary dispatcher and suppress only the reply.
+## Unsupported or unavailable behavior
 
-The CLI `--issue-ticket` flag is intentionally rejected because this candidate has no protected
-credential handoff; it never prints or logs a bearer ticket. Windows named pipes, native provider
-execution, approvals/tools/MCP, desktop behavior, and durable persistence remain explicit
-unsupported boundaries.
+Provider execution, assistant generation, approvals, tools/toolsets, MCP, plugins, durable session
+storage, restart persistence, desktop completion, public binds, Windows named pipes, and external
+service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was
+unavailable in the managed sandbox; the loopback integration executed and passed in the fresh parent
+run. Ignored tests are unavailable, not passed.
 
-## Verification evidence
-
-The required locked commands are recorded in `MIGRATION_LEDGER.json`. Formatting, offline locked
-checking, the full test command, and clippy pass in the latest parent run. The TCP loopback
-integration test executed and passed. The actual Unix control-socket integration is separately
-marked ignored/manual because this sandbox denies AF_UNIX listener creation; unit/helper and CLI
-security tests execute without listener creation.
-
-## Explicitly unsupported or unverified
-
-Provider execution, assistant generation, approvals, tools/toolsets, MCP, plugins, durable
-session storage, restart persistence, desktop completion, public binds, Windows named-pipe
-compatibility, unresolved skin/profile metadata, and deployment/publication/service changes remain
-outside this candidate.
-
-`UPSTREAM_PARITY=false`, `OFFICIAL_DESKTOP=false`, and `EFFECTS=NOT_PERFORMED` remain intentional.
+`UPSTREAM_PARITY=false`, `OFFICIAL_DESKTOP=false`, and `EFFECTS=NOT_PERFORMED` are intentional.

@@ -6,16 +6,17 @@ use crate::home::{validate_profile_name, ProfileHome};
 use crate::persistence::SessionStore;
 use crate::provider;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use rand::{rngs::OsRng, RngCore};
 use serde_json::json;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "hermes",
-    version = "1.0.0",
+    version = "1.0.0-dev",
     about = "Hermes Agent - AI assistant with tool-calling capabilities"
 )]
 pub struct Cli {
@@ -143,6 +144,9 @@ where
 
 pub fn execute(cli: Cli) -> Result<String, AppError> {
     let home = ProfileHome::resolve(cli.profile.as_deref())?;
+    // Resolve once, then establish the selected profile's private tree before any command reads
+    // or writes config, state, profile metadata, or gateway paths.
+    home.ensure()?;
     match cli.command {
         None => Ok(help_text()),
         Some(Command::Config(args)) => config_command(&home, cli.ignore_user_config, args.command),
@@ -249,7 +253,15 @@ fn profile_command(
                 },
                 name,
             };
-            if target.home.exists() && fs::read_dir(&target.home)?.next().is_some() {
+            if let Ok(metadata) = fs::symlink_metadata(&target.home) {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(AppError::InvalidInput(format!(
+                        "profile {:?} is not a private directory",
+                        target.name
+                    )));
+                }
+            }
+            if target.home.is_dir() && fs::read_dir(&target.home)?.next().is_some() {
                 return Err(AppError::InvalidInput(format!(
                     "profile {:?} already exists",
                     target.name
@@ -275,12 +287,20 @@ fn profile_command(
                     "profile {name:?} does not exist"
                 )));
             }
+            target.ensure()?;
             atomic_text_write(&home.root.join("active_profile"), &name)?;
             Ok(format!("active profile: {name}\n"))
         }
         ProfileCommand::List => {
             let mut names = vec!["default".to_owned()];
             let profiles = home.root.join("profiles");
+            if let Ok(metadata) = fs::symlink_metadata(&profiles) {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(AppError::InvalidInput(
+                        "profile directory is not a private directory".to_owned(),
+                    ));
+                }
+            }
             if profiles.is_dir() {
                 for entry in fs::read_dir(profiles)? {
                     let entry = entry?;
@@ -385,18 +405,134 @@ fn status(home: &ProfileHome, ignore: bool) -> Result<String, AppError> {
 }
 
 fn atomic_text_write(path: &Path, value: &str) -> Result<(), AppError> {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     let parent = path
         .parent()
         .ok_or_else(|| AppError::InvalidInput("path has no parent".into()))?;
-    fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(
-        ".{}.tmp-{}",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
-    fs::write(&temp, value.as_bytes())?;
-    fs::rename(temp, path)?;
+    validate_private_write_parent(parent)?;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(AppError::InvalidInput(format!(
+                "refusing to replace symlink: {}",
+                path.display()
+            )))
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(AppError::InvalidInput(format!(
+                "atomic text destination is not a regular file: {}",
+                path.display()
+            )))
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| AppError::InvalidInput("path has no file name".into()))?
+        .to_string_lossy();
+    let (temp, mut file) = (0..16)
+        .find_map(|_| {
+            let candidate = parent.join(format!(".{file_name}.tmp-{}", random_suffix()));
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&candidate) {
+                Ok(file) => Some(Ok((candidate, file))),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(error) => Some(Err(AppError::Io(error))),
+            }
+        })
+        .ok_or_else(|| {
+            AppError::InvalidInput("could not allocate private temporary file".into())
+        })??;
+
+    #[cfg(unix)]
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let result = (|| {
+        file.write_all(value.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temp, path)?;
+        Ok::<(), std::io::Error>(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(AppError::Io)
+}
+
+fn random_suffix() -> String {
+    let mut bytes = [0_u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn validate_private_write_parent(parent: &Path) -> Result<(), AppError> {
+    if !parent.is_absolute() {
+        return Err(AppError::InvalidInput(format!(
+            "atomic text parent must be absolute: {}",
+            parent.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = effective_uid_for_cli()?;
+        let mut current = PathBuf::new();
+        for component in parent.components() {
+            current.push(component);
+            if current == Path::new("/") {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&current)?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(AppError::InvalidInput(format!(
+                    "atomic text parent has unsafe component: {}",
+                    current.display()
+                )));
+            }
+            if current == parent && (metadata.uid() != uid || metadata.mode() & 0o077 != 0) {
+                return Err(AppError::InvalidInput(format!(
+                    "atomic text parent is not private: {}",
+                    parent.display()
+                )));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    if !parent.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "atomic text parent is unavailable: {}",
+            parent.display()
+        )));
+    }
     Ok(())
+}
+
+#[cfg(unix)]
+fn effective_uid_for_cli() -> Result<u32, AppError> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = fs::read_to_string("/proc/self/status")?;
+        status
+            .lines()
+            .find(|line| line.starts_with("Uid:"))
+            .and_then(|line| line.split_whitespace().nth(2))
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| AppError::InvalidInput("effective UID is unavailable".to_owned()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(AppError::InvalidInput(
+            "effective UID is unavailable".to_owned(),
+        ))
+    }
 }
 
 fn help_text() -> String {

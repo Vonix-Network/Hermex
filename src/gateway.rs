@@ -12,6 +12,7 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Map, Number, Value};
 use sha2::{Digest, Sha256};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::{Display, Formatter};
 use std::future::Future;
@@ -24,7 +25,7 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -44,6 +45,9 @@ const CONTROL_PROTOCOL_VERSION: u64 = 1;
 const CONTROL_MAX_REQUEST_BYTES: usize = 64 * 1024;
 const CONTROL_MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(2);
+const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_PENDING_CONNECTIONS: usize = 64;
+const MAX_PENDING_CONTROL_CONNECTIONS: usize = 32;
 const MAX_OUTBOUND_BYTES: usize = 512 * 1024;
 const OUTBOUND_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_SESSIONS: usize = 256;
@@ -1064,8 +1068,10 @@ impl TicketStore {
             || profile_id != self.profile_id
             || subject.is_empty()
             || subject.len() > 256
-            || !matches!(scope, "profile" | "host")
-            || (scope == "host" && purpose != TicketPurpose::Interactive)
+            // This candidate has only the profile-scoped interactive WebSocket consumer. Do not
+            // mint grants for the oracle's other consumers until their authorization paths exist.
+            || scope != "profile"
+            || purpose != TicketPurpose::Interactive
             || via.is_some_and(|value| {
                 value != "dashboard-login" || purpose != TicketPurpose::Interactive
             })
@@ -1081,18 +1087,10 @@ impl TicketStore {
         OsRng.fill_bytes(&mut bytes);
         let ticket = URL_SAFE_NO_PAD.encode(bytes);
         let digest: [u8; 32] = Sha256::digest(ticket.as_bytes()).into();
-        let capabilities = match purpose {
-            TicketPurpose::Interactive => INTERACTIVE_CAPABILITIES
-                .iter()
-                .map(|value| (*value).to_owned())
-                .collect(),
-            TicketPurpose::NativeHttp => vec!["http:owner".to_owned()],
-            TicketPurpose::NativeProfileCreate => vec!["profiles:create".to_owned()],
-            TicketPurpose::NativeProfileRegistry => vec!["profiles:registry".to_owned()],
-            TicketPurpose::Exposure => vec!["transport:delegate".to_owned()],
-            TicketPurpose::WorkerAdoption => vec!["worker:adopt".to_owned()],
-            TicketPurpose::LocalControl => vec!["control:read".to_owned()],
-        };
+        let capabilities = INTERACTIVE_CAPABILITIES
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect();
         entries.insert(
             digest,
             TicketEntry {
@@ -1212,6 +1210,15 @@ fn valid_ticket_text(ticket: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
+fn valid_authenticated_subject(subject: &str) -> bool {
+    let Some(encoded) = subject.strip_prefix("auth:v1:") else {
+        return false;
+    };
+    serde_json::from_str::<Vec<String>>(encoded)
+        .map(|parts| parts.len() == 3)
+        .unwrap_or(false)
+}
+
 fn percent_decode_query_component(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -1298,6 +1305,7 @@ struct StoredEvent {
 #[derive(Debug)]
 struct SessionRecord {
     id: String,
+    creation_sequence: u64,
     source: String,
     cwd: Option<String>,
     workspace: Option<String>,
@@ -1345,6 +1353,16 @@ pub struct GatewayRuntime {
     state: Arc<Mutex<GatewayState>>,
     tickets: Arc<TicketStore>,
     config: GatewayConfig,
+}
+
+struct RuntimeCleanup {
+    tickets: Arc<TicketStore>,
+}
+
+impl Drop for RuntimeCleanup {
+    fn drop(&mut self) {
+        self.tickets.revoke();
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1441,6 +1459,9 @@ impl GatewayRuntime {
     where
         F: Future<Output = Result<(), GatewayError>> + Send + 'static,
     {
+        let _cleanup = RuntimeCleanup {
+            tickets: Arc::clone(&self.tickets),
+        };
         let GatewayRuntime {
             listener,
             state,
@@ -1466,15 +1487,22 @@ impl GatewayRuntime {
         tokio::pin!(shutdown);
         let mut control_failure = control.failure();
         let mut children = JoinSet::new();
+        let pending_connections = Arc::new(Semaphore::new(MAX_PENDING_CONNECTIONS));
         let result = loop {
             tokio::select! {
                 accepted = listener.accept() => {
                     match accepted {
                         Ok((stream, _)) => {
+                            let Ok(permit) = Arc::clone(&pending_connections).try_acquire_owned() else {
+                                // Dropping the accepted stream is the bounded refusal path; no
+                                // task or handshake is created when the admission ceiling is full.
+                                continue;
+                            };
                             let state = Arc::clone(&state);
                             let tickets = Arc::clone(&tickets);
                             let config = config.clone();
                             children.spawn(async move {
+                                let _permit = permit;
                                 if let Err(error) = serve_connection(stream, state, tickets, config).await {
                                     let _ = error;
                                 }
@@ -1534,7 +1562,7 @@ struct FileIdentity {
 
 #[cfg(unix)]
 struct ControlRuntime {
-    task: tokio::task::JoinHandle<()>,
+    task: Option<tokio::task::JoinHandle<()>>,
     stop: Option<oneshot::Sender<()>>,
     failure: watch::Receiver<Option<String>>,
     readiness: Value,
@@ -1552,7 +1580,11 @@ impl ControlRuntime {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        let join = self.task.await;
+        let join = self
+            .task
+            .take()
+            .expect("control task missing during stop")
+            .await;
         remove_owned_socket(&self.socket_path, self.socket_identity);
         remove_owned_file(&self.pointer_path, self.pointer_identity);
         remove_owned_file(&self.readiness_path, self.readiness_identity);
@@ -1573,6 +1605,23 @@ impl ControlRuntime {
         self.readiness_identity = identity;
         self.readiness = readiness;
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ControlRuntime {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        // Drop is synchronous by design: it must remain effective if the serving future is
+        // aborted and there is no async shutdown path available to await.
+        remove_owned_socket(&self.socket_path, self.socket_identity);
+        remove_owned_file(&self.pointer_path, self.pointer_identity);
+        remove_owned_file(&self.readiness_path, self.readiness_identity);
     }
 }
 
@@ -1598,7 +1647,45 @@ async fn start_control(
         ));
     }
 
-    fn private_parent(path: &Path) -> Result<(), GatewayError> {
+    fn private_root(root: &Path, uid: u32) -> Result<(), GatewayError> {
+        if !root.is_absolute() {
+            return Err(GatewayError::Protocol(format!(
+                "profile home must be absolute: {}",
+                root.display()
+            )));
+        }
+        if root == Path::new("/") {
+            return Err(GatewayError::Protocol(
+                "trusted control root cannot be the filesystem root".to_owned(),
+            ));
+        }
+        let mut current = PathBuf::new();
+        let components = root.components().collect::<Vec<_>>();
+        for (index, component) in components.iter().enumerate() {
+            current.push(component);
+            if current == Path::new("/") {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&current).map_err(|error| {
+                GatewayError::Protocol(format!(
+                    "trusted control root is unavailable: {} ({error})",
+                    current.display()
+                ))
+            })?;
+            if !metadata.file_type().is_dir()
+                || (index + 1 == components.len()
+                    && (metadata.uid() != uid || metadata.mode() & 0o077 != 0))
+            {
+                return Err(GatewayError::Protocol(format!(
+                    "trusted control root is not a private owned directory: {}",
+                    current.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn private_parent(path: &Path, trusted_root: &Path, uid: u32) -> Result<(), GatewayError> {
         if !path.is_absolute() {
             return Err(GatewayError::Protocol(format!(
                 "control path must be absolute: {}",
@@ -1608,18 +1695,24 @@ async fn start_control(
         let parent = path.parent().ok_or_else(|| {
             GatewayError::Protocol(format!("control path has no parent: {}", path.display()))
         })?;
-        let uid = current_uid()?;
-        let mut current = PathBuf::new();
-        for component in parent.components() {
+        if !parent.starts_with(trusted_root) {
+            return Err(GatewayError::Protocol(format!(
+                "control path must stay under trusted profile home: {}",
+                path.display()
+            )));
+        }
+        let mut current = trusted_root.to_path_buf();
+        for component in parent
+            .strip_prefix(trusted_root)
+            .map_err(|_| GatewayError::Protocol("control path escaped trusted root".to_owned()))?
+            .components()
+        {
             current.push(component);
-            if current.as_os_str().is_empty() || current == Path::new("/") {
-                continue;
-            }
             match fs::symlink_metadata(&current) {
                 Ok(metadata) => {
-                    let private = current == parent;
                     if !metadata.file_type().is_dir()
-                        || (private && (metadata.uid() != uid || metadata.mode() & 0o077 != 0))
+                        || metadata.uid() != uid
+                        || metadata.mode() & 0o077 != 0
                     {
                         return Err(GatewayError::Protocol(format!(
                             "control path parent is not a private owned directory: {}",
@@ -1677,39 +1770,45 @@ async fn start_control(
         })
     }
 
-    private_parent(&config.control_socket_path)?;
-    private_parent(&config.control_pointer_path)?;
-    private_parent(&config.readiness_path)?;
-    if config.control_socket_path.is_symlink() {
-        return Err(GatewayError::Protocol(
-            "control socket cannot be a symlink".to_owned(),
-        ));
-    }
-    if config.control_socket_path.exists() {
-        let metadata = fs::symlink_metadata(&config.control_socket_path)?;
-        if metadata.uid() != current_uid()? || !metadata.file_type().is_socket() {
+    let trusted_root = &config.profile_home;
+    let uid = current_uid()?;
+    private_root(trusted_root, uid)?;
+    private_parent(&config.control_socket_path, trusted_root, uid)?;
+    private_parent(&config.control_pointer_path, trusted_root, uid)?;
+    private_parent(&config.readiness_path, trusted_root, uid)?;
+    match fs::symlink_metadata(&config.control_socket_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(GatewayError::Protocol(
-                "existing control path is not an owned socket".to_owned(),
-            ));
+                "control socket cannot be a symlink".to_owned(),
+            ))
         }
-        match StdUnixStream::connect(&config.control_socket_path) {
-            Ok(_) => {
+        Ok(metadata) => {
+            if metadata.uid() != current_uid()? || !metadata.file_type().is_socket() {
                 return Err(GatewayError::Protocol(
-                    "control socket is already owned by a live runtime".to_owned(),
+                    "existing control path is not an owned socket".to_owned(),
                 ));
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                ) => {}
-            Err(_) => {
-                return Err(GatewayError::Protocol(
-                    "existing control socket could not be safely probed".to_owned(),
-                ));
+            match StdUnixStream::connect(&config.control_socket_path) {
+                Ok(_) => {
+                    return Err(GatewayError::Protocol(
+                        "control socket is already owned by a live runtime".to_owned(),
+                    ));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    ) => {}
+                Err(_) => {
+                    return Err(GatewayError::Protocol(
+                        "existing control socket could not be safely probed".to_owned(),
+                    ));
+                }
             }
+            fs::remove_file(&config.control_socket_path)?;
         }
-        fs::remove_file(&config.control_socket_path)?;
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
     let listener = UnixListener::bind(&config.control_socket_path)?;
     fs::set_permissions(
@@ -1774,7 +1873,7 @@ async fn start_control(
         failure_tx,
     ));
     Ok(ControlRuntime {
-        task,
+        task: Some(task),
         stop: Some(stop_tx),
         failure: failure_rx,
         readiness,
@@ -1817,6 +1916,10 @@ fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<FileIdentity, Gatew
         .parent()
         .ok_or_else(|| GatewayError::Protocol(format!("path has no parent: {}", path.display())))?;
     let parent_metadata = fs::symlink_metadata(parent)?;
+    let parent_identity = FileIdentity {
+        device: parent_metadata.dev(),
+        inode: parent_metadata.ino(),
+    };
     if !parent_metadata.file_type().is_dir()
         || parent_metadata.uid() != effective_uid_for_publication()?
         || parent_metadata.mode() & 0o077 != 0
@@ -1824,6 +1927,15 @@ fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<FileIdentity, Gatew
         return Err(GatewayError::Protocol(format!(
             "publication parent is not private: {}",
             parent.display()
+        )));
+    }
+    if fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(GatewayError::Protocol(format!(
+            "publication destination cannot be a symlink: {}",
+            path.display()
         )));
     }
     let temp = parent.join(format!(
@@ -1844,13 +1956,40 @@ fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<FileIdentity, Gatew
         return Err(error.into());
     }
     let temp_metadata = fs::symlink_metadata(&temp)?;
+    if !temp_metadata.file_type().is_file()
+        || temp_metadata.uid() != parent_metadata.uid()
+        || temp_metadata.mode() & 0o077 != 0
+    {
+        let _ = fs::remove_file(&temp);
+        return Err(GatewayError::Protocol(
+            "temporary publication file is not private".to_owned(),
+        ));
+    }
     let temp_identity = FileIdentity {
         device: temp_metadata.dev(),
         inode: temp_metadata.ino(),
     };
+    let current_parent = fs::symlink_metadata(parent)?;
+    if current_parent.dev() != parent_identity.device
+        || current_parent.ino() != parent_identity.inode
+    {
+        let _ = fs::remove_file(&temp);
+        return Err(GatewayError::Protocol(
+            "publication parent changed during write".to_owned(),
+        ));
+    }
     if let Err(error) = fs::rename(&temp, path) {
         let _ = fs::remove_file(&temp);
         return Err(error.into());
+    }
+    let current_parent = fs::symlink_metadata(parent)?;
+    if current_parent.dev() != parent_identity.device
+        || current_parent.ino() != parent_identity.inode
+    {
+        remove_owned_file(path, temp_identity);
+        return Err(GatewayError::Protocol(
+            "publication parent changed during rename".to_owned(),
+        ));
     }
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -1938,6 +2077,7 @@ async fn control_loop(
     failure: watch::Sender<Option<String>>,
 ) {
     let mut children = JoinSet::new();
+    let pending_connections = Arc::new(Semaphore::new(MAX_PENDING_CONTROL_CONNECTIONS));
     loop {
         tokio::select! {
             _ = &mut stop => break,
@@ -1945,10 +2085,16 @@ async fn control_loop(
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, _)) => {
+                        let Ok(permit) = Arc::clone(&pending_connections).try_acquire_owned() else {
+                            // Keep the control accept loop responsive while refusing excess
+                            // unauthenticated connections without spawning unbounded tasks.
+                            continue;
+                        };
                         let tickets = Arc::clone(&tickets);
                         let config = config.clone();
                         let readiness = readiness.clone();
                         children.spawn(async move {
+                            let _permit = permit;
                             let _ = handle_control_connection(stream, tickets, config, readiness, peer_uid).await;
                         });
                     }
@@ -2043,23 +2189,18 @@ fn control_request(
                     .keys()
                     .all(|key| matches!(key.as_str(), "protocol" | "verb" | "id" | "params"));
             let result = if !envelope_ok {
-                Err("invalid control envelope".to_owned())
+                Err("PermissionError: invalid control envelope".to_owned())
             } else {
                 match verb {
-                    Some("identify") if request.get("params").is_none() => {
-                        Ok(control_identify_payload(config))
-                    }
-                    Some("status") if request.get("params").is_none() => {
-                        Ok(control_status_payload(readiness))
-                    }
-                    Some("identify") | Some("status") => {
-                        Err("invalid control parameters".to_owned())
-                    }
+                    // v1.0.2 treats these as argumentless handlers: params are optional and
+                    // ignored when present, including an empty object.
+                    Some("identify") => Ok(control_identify_payload(config)),
+                    Some("status") => Ok(control_status_payload(readiness)),
                     Some("session-ticket") => {
                         control_session_ticket(request.get("params"), tickets, config, peer_uid)
                     }
-                    Some(other) => Err(format!("unknown verb: {other:?}")),
-                    None => Err("invalid control verb".to_owned()),
+                    Some(other) => Err(format!("unknown verb: '{other}'")),
+                    None => Err("ValueError: invalid control verb".to_owned()),
                 }
             };
             let mut response = match result {
@@ -2068,21 +2209,36 @@ fn control_request(
                     "protocol": CONTROL_PROTOCOL_VERSION,
                     "result": result
                 }),
-                Err(error) => json!({
-                    "ok": false,
-                    "error": error,
-                    "protocol": CONTROL_PROTOCOL_VERSION,
-                    "supported_verbs": ["identify", "session-ticket", "status"]
-                }),
+                Err(error) => {
+                    let error = if error.starts_with("unknown verb:")
+                        || error.starts_with("PermissionError:")
+                        || error.starts_with("ValueError:")
+                    {
+                        error
+                    } else {
+                        format!("PermissionError: {error}")
+                    };
+                    json!({
+                        "ok": false,
+                        "error": error,
+                        "protocol": CONTROL_PROTOCOL_VERSION,
+                        "supported_verbs": ["identify", "session-ticket", "status"]
+                    })
+                }
             };
             if let Some(id) = id {
                 response["id"] = id;
             }
             response
         }
-        _ => json!({
+        Ok(_) => json!({
             "ok": false,
-            "error": "request must be a JSON object",
+            "error": "ValueError: request must be a JSON object",
+            "protocol": CONTROL_PROTOCOL_VERSION
+        }),
+        Err(_) => json!({
+            "ok": false,
+            "error": "JSONDecodeError: invalid JSON",
             "protocol": CONTROL_PROTOCOL_VERSION
         }),
     };
@@ -2159,11 +2315,6 @@ fn control_session_ticket(
     };
     let purpose = match purpose {
         "interactive" => TicketPurpose::Interactive,
-        "native-http" => TicketPurpose::NativeHttp,
-        "native-profile-create" => TicketPurpose::NativeProfileCreate,
-        "native-profile-registry" => TicketPurpose::NativeProfileRegistry,
-        "exposure" => TicketPurpose::Exposure,
-        "worker-adoption" => TicketPurpose::WorkerAdoption,
         _ => return Err("bootstrap binding rejected".to_owned()),
     };
     let restart_wait = match params.get("restart_wait") {
@@ -2184,7 +2335,7 @@ fn control_session_ticket(
         || via.is_some_and(|value| value != "dashboard-login")
         || (params.get("subject").is_some()
             && subject != format!("uid:{peer_uid}")
-            && !subject.starts_with("auth:v1:"))
+            && !valid_authenticated_subject(&subject))
     {
         return Err("bootstrap binding rejected".to_owned());
     }
@@ -2222,53 +2373,57 @@ async fn serve_connection(
     let callback_config = config.clone();
     let redeemed_grant = Arc::new(Mutex::new(None::<TicketGrant>));
     let callback_grant = Arc::clone(&redeemed_grant);
-    let mut socket = accept_hdr_async_with_config(
-        stream,
-        move |request: &Request, mut response: Response| {
-            if request.uri().path() != GATEWAY_WS_PATH {
-                return Err(handshake_error(StatusCode::NOT_FOUND, "not found"));
-            }
-            if query_contains_ticket(request.uri().query()) {
-                return Err(handshake_error(
-                    StatusCode::UNAUTHORIZED,
-                    "query ticket rejected",
-                ));
-            }
-            let raw_protocols = request
-                .headers()
-                .get("Sec-WebSocket-Protocol")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default();
-            let protocols = raw_protocols
-                .split(',')
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let ticket = validate_gateway_subprotocols(&protocols)
-                .map_err(|_| handshake_error(StatusCode::UNAUTHORIZED, "unauthorized"))?;
-            let grant = callback_tickets
-                .redeem(
-                    &ticket,
-                    &callback_config.instance_id,
-                    &callback_config.profile_id,
-                    TicketPurpose::Interactive,
-                )
-                .map_err(|_| handshake_error(StatusCode::UNAUTHORIZED, "unauthorized"))?;
-            if let Ok(mut slot) = callback_grant.lock() {
-                *slot = Some(grant);
-            } else {
-                return Err(handshake_error(StatusCode::UNAUTHORIZED, "unauthorized"));
-            }
-            response.headers_mut().insert(
-                "Sec-WebSocket-Protocol",
-                HeaderValue::from_static(GATEWAY_WS_PROTOCOL),
-            );
-            Ok(response)
-        },
-        Some(protocol_config),
+    let mut socket = timeout(
+        WS_HANDSHAKE_TIMEOUT,
+        accept_hdr_async_with_config(
+            stream,
+            move |request: &Request, mut response: Response| {
+                if request.uri().path() != GATEWAY_WS_PATH {
+                    return Err(handshake_error(StatusCode::NOT_FOUND, "not found"));
+                }
+                if query_contains_ticket(request.uri().query()) {
+                    return Err(handshake_error(
+                        StatusCode::UNAUTHORIZED,
+                        "query ticket rejected",
+                    ));
+                }
+                let raw_protocols = request
+                    .headers()
+                    .get("Sec-WebSocket-Protocol")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default();
+                let protocols = raw_protocols
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                let ticket = validate_gateway_subprotocols(&protocols)
+                    .map_err(|_| handshake_error(StatusCode::UNAUTHORIZED, "unauthorized"))?;
+                let grant = callback_tickets
+                    .redeem(
+                        &ticket,
+                        &callback_config.instance_id,
+                        &callback_config.profile_id,
+                        TicketPurpose::Interactive,
+                    )
+                    .map_err(|_| handshake_error(StatusCode::UNAUTHORIZED, "unauthorized"))?;
+                if let Ok(mut slot) = callback_grant.lock() {
+                    *slot = Some(grant);
+                } else {
+                    return Err(handshake_error(StatusCode::UNAUTHORIZED, "unauthorized"));
+                }
+                response.headers_mut().insert(
+                    "Sec-WebSocket-Protocol",
+                    HeaderValue::from_static(GATEWAY_WS_PROTOCOL),
+                );
+                Ok(response)
+            },
+            Some(protocol_config),
+        ),
     )
     .await
+    .map_err(|_| GatewayError::Protocol("websocket_handshake_timeout".to_owned()))?
     .map_err(|error| GatewayError::Protocol(error.to_string()))?;
 
     let grant = redeemed_grant
@@ -2672,36 +2827,13 @@ impl GatewayState {
                     .map(str::to_owned)
                     .collect(),
                 parameters: vec![
-                    "accept_hooks",
-                    "api_key",
-                    "base_url",
-                    "checkpoints",
-                    "client",
-                    "client_env",
                     "cwd",
-                    "cwd_explicit",
-                    "editor",
-                    "follow_profile_config",
                     "hidden",
-                    "ignore_rules",
-                    "ignore_user_config",
-                    "max_turns",
                     "model",
-                    "pass_session_id",
                     "project_id",
-                    "provider",
-                    "reasoning",
                     "request_id",
-                    "row_cwd",
-                    "run_budget",
-                    "safe_mode",
-                    "service_tier",
-                    "skills",
                     "source",
                     "title",
-                    "toolsets",
-                    "verbose",
-                    "yolo",
                 ]
                 .into_iter()
                 .map(str::to_owned)
@@ -2807,7 +2939,8 @@ impl GatewayState {
         let last_session = self
             .sessions
             .values()
-            .rfind(|session| session.owner_subject == connection.grant.subject)
+            .filter(|session| session.owner_subject == connection.grant.subject)
+            .max_by_key(|session| session.creation_sequence)
             .map(|session| ProfileSessionPreview {
                 id: session.id.clone(),
                 title: session.title.clone(),
@@ -2849,8 +2982,27 @@ impl GatewayState {
         if !["cli", "tui", "gui", "acp", "tool", "oneshot"].contains(&params.source.as_str()) {
             return Err(invalid_params(id, "source is not supported"));
         }
-        let frozen_params = serde_json::to_value(&params)
-            .map_err(|error| invalid_params(id.clone(), error.to_string()))?;
+        if params.api_key.is_some()
+            || params.client_env.is_some()
+            || params.provider.is_some()
+            || params.base_url.is_some()
+            || params.toolsets.is_some()
+        {
+            return Err(invalid_params(
+                id,
+                "provider, base_url, toolsets, api_key, and client_env are unsupported by this candidate",
+            ));
+        }
+        let frozen_params = json!({
+            "profile": params.profile.as_deref(),
+            "request_id": params.request_id.as_deref(),
+            "source": &params.source,
+            "cwd": params.cwd.as_deref(),
+            "project_id": params.project_id.as_deref(),
+            "model": params.model.as_deref(),
+            "title": params.title.as_deref(),
+            "hidden": params.hidden
+        });
         if let Some(request_id) = params.request_id.as_deref() {
             if request_id.is_empty() || request_id.len() > 256 {
                 return Err(invalid_params(id, "request_id must contain 1-256 bytes"));
@@ -2894,13 +3046,15 @@ impl GatewayState {
     }
 
     fn create_session(&mut self, params: &SessionCreateParams, owner_subject: &str) -> String {
-        let session_id = format!("session-{}", self.next_session);
+        let creation_sequence = self.next_session;
+        let session_id = format!("session-{}", creation_sequence);
         self.next_session += 1;
         let title = params.title.clone().unwrap_or_default();
         self.sessions.insert(
             session_id.clone(),
             SessionRecord {
                 id: session_id.clone(),
+                creation_sequence,
                 source: params.source.clone(),
                 cwd: params.cwd.clone(),
                 workspace: params.project_id.clone(),
@@ -2930,6 +3084,12 @@ impl GatewayState {
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
         self.authorize(connection, &id, "session:read")?;
         self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        if params.api_key.is_some() {
+            return Err(invalid_params(
+                id,
+                "api_key is unsupported by this candidate",
+            ));
+        }
         if params
             .latest
             .as_deref()
@@ -2942,8 +3102,8 @@ impl GatewayState {
         } else {
             self.sessions
                 .values()
-                .rev()
-                .find(|session| {
+                .filter(|session| session.owner_subject == connection.grant.subject)
+                .filter(|session| {
                     params
                         .latest
                         .as_deref()
@@ -2960,6 +3120,7 @@ impl GatewayState {
                             .as_deref()
                             .map_or(true, |source| session.source == source)
                 })
+                .max_by_key(|session| session.creation_sequence)
                 .map(|session| session.id.clone())
                 .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?
         };
@@ -3001,10 +3162,9 @@ impl GatewayState {
                 .parse::<usize>()
                 .map_err(|_| invalid_params(id.clone(), "cursor is invalid"))?,
         };
-        let sessions = self
+        let mut matching = self
             .sessions
             .values()
-            .rev()
             .filter(|session| session.owner_subject == connection.grant.subject)
             .filter(|session| !session.hidden || params.include_hidden)
             .filter(|session| {
@@ -3032,6 +3192,10 @@ impl GatewayState {
                         })
                 })
             })
+            .collect::<Vec<_>>();
+        matching.sort_by_key(|session| Reverse(session.creation_sequence));
+        let sessions = matching
+            .into_iter()
             .skip(offset)
             .take(params.limit as usize + 1)
             .map(|session| CanonicalSessionListRow {
@@ -3095,10 +3259,6 @@ impl GatewayState {
         {
             return Err(invalid_params(id, "client.hello maps exceed 256 entries"));
         }
-        let process_epoch_mismatch = params
-            .replay_epoch
-            .as_deref()
-            .is_some_and(|epoch| epoch != self.replay_epoch);
         let mut replay = Vec::new();
         for (session_id, watermark) in params.watermarks {
             let error_id = id.clone();
@@ -3117,22 +3277,6 @@ impl GatewayState {
                     error: Some("invalid_params".to_owned()),
                 });
                 let _ = error_id;
-                continue;
-            }
-            if process_epoch_mismatch {
-                replay.push(SessionReplaySnapshot {
-                    session_id,
-                    events: Vec::new(),
-                    latest_seq: 0,
-                    last_sequence: 0,
-                    epoch: self.replay_epoch.clone(),
-                    replay_epoch: self.replay_epoch.clone(),
-                    truncated: true,
-                    snapshot_required: true,
-                    count: 0,
-                    open_requests: None,
-                    error: Some("replay_epoch_mismatch".to_owned()),
-                });
                 continue;
             }
             let Some(session) = self.sessions.get(&session_id) else {
@@ -3884,16 +4028,185 @@ mod tests {
         );
         assert_eq!(status["result"]["state"], "ready");
         assert!(status["result"].get("answered_at").is_some());
-        assert!(
-            control_request(
-                br#"{"protocol":1,"id":3,"verb":"status","params":{}}"#,
-                &tickets,
-                &config,
-                &readiness,
-                0,
-            )["ok"]
-                == false
+        let optional_params = control_request(
+            br#"{"protocol":1,"id":3,"verb":"status","params":{}}"#,
+            &tickets,
+            &config,
+            &readiness,
+            0,
         );
+        assert_eq!(optional_params["ok"], true);
+        assert_eq!(optional_params["result"]["state"], "ready");
+    }
+
+    #[test]
+    fn unsupported_ticket_scope_and_purpose_are_rejected_before_storage() {
+        let store = TicketStore::new("instance", "profile");
+        assert_eq!(
+            store.mint_for("profile", "uid:7", TicketPurpose::Interactive, "host"),
+            Err(TicketError::BindingMismatch)
+        );
+        assert_eq!(
+            store.mint_for("profile", "uid:7", TicketPurpose::NativeHttp, "profile"),
+            Err(TicketError::BindingMismatch)
+        );
+        assert!(!store.outstanding());
+    }
+
+    #[test]
+    fn forwarded_subjects_use_the_oracle_three_string_json_grammar() {
+        let config = config();
+        let store = TicketStore::new("test-instance", "default");
+        for subject in [
+            "auth:v1:not-json",
+            "auth:v1:[\"provider\",\"issuer\"]",
+            "auth:v1:[\"provider\",7,\"user\"]",
+            "auth:v1:{\"provider\":\"issuer\"}",
+            "auth:v1:[\"provider\",\"issuer\",\"user\"] trailing",
+        ] {
+            let request = json!({
+                "protocol": 1,
+                "id": 1,
+                "verb": "session-ticket",
+                "params": {
+                    "profile_id": "default",
+                    "instance_id": "test-instance",
+                    "purpose": "interactive",
+                    "subject": subject
+                }
+            });
+            let response = control_request(
+                format!("{}\n", request).as_bytes(),
+                &store,
+                &config,
+                &json!({"state": "ready"}),
+                7,
+            );
+            assert_eq!(response["ok"], false, "subject {subject:?} was accepted");
+        }
+        let valid = control_request(
+            br#"{"protocol":1,"id":2,"verb":"session-ticket","params":{"profile_id":"default","instance_id":"test-instance","purpose":"interactive","subject":"auth:v1:[\"provider\",\"issuer\",\"user\"]"}}"#,
+            &store,
+            &config,
+            &json!({"state": "ready"}),
+            7,
+        );
+        assert_eq!(valid["ok"], true);
+    }
+
+    #[test]
+    fn legacy_client_hello_epoch_is_ignored_but_session_epoch_is_authoritative() {
+        let state = state(config());
+        let mut connection = connection();
+        let created = dispatch_request(
+            &state,
+            &mut connection,
+            request("session.create", 1, json!({"source": "tui"})),
+        );
+        let session_id = created.response.unwrap().result.unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let session_epoch = state
+            .lock()
+            .unwrap()
+            .sessions
+            .get(&session_id)
+            .unwrap()
+            .replay_epoch
+            .clone();
+
+        let hello = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "client.hello",
+                2,
+                json!({
+                    "replay_epoch": "stale-process-epoch",
+                    "watermarks": {session_id.clone(): 0},
+                    "session_epochs": {session_id.clone(): session_epoch}
+                }),
+            ),
+        );
+        let replay = &hello.response.unwrap().result.unwrap()["per_session_replay"][0];
+        assert_eq!(replay["error"], Value::Null);
+        assert_eq!(replay["snapshot_required"], false);
+
+        let mismatch = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "client.hello",
+                3,
+                json!({
+                    "replay_epoch": "still-ignored",
+                    "watermarks": {session_id.clone(): 0},
+                    "session_epochs": {session_id: "wrong-session-epoch"}
+                }),
+            ),
+        );
+        let replay = &mismatch.response.unwrap().result.unwrap()["per_session_replay"][0];
+        assert_eq!(replay["error"], Value::Null);
+        assert_eq!(replay["snapshot_required"], true);
+    }
+
+    #[test]
+    fn latest_resume_filters_owner_before_numeric_creation_selection() {
+        let state = state(config());
+        let mut owner = connection();
+        for index in 0..10 {
+            let created = dispatch_request(
+                &state,
+                &mut owner,
+                request("session.create", index, json!({"source": "cli"})),
+            );
+            assert!(created.response.unwrap().error.is_none());
+        }
+        state.lock().unwrap().create_session(
+            &SessionCreateParams {
+                source: "cli".to_owned(),
+                ..SessionCreateParams::default()
+            },
+            "foreign-subject",
+        );
+        let resumed = dispatch_request(
+            &state,
+            &mut owner,
+            request("session.resume", 99, json!({"latest": "cli"})),
+        );
+        assert_eq!(
+            resumed.response.unwrap().result.unwrap()["session_id"],
+            "session-10"
+        );
+    }
+
+    #[test]
+    fn sensitive_create_fields_are_rejected_before_request_id_freezing() {
+        let state = state(config());
+        let mut connection = connection();
+        let outcome = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "session.create",
+                1,
+                json!({
+                    "source": "tui",
+                    "request_id": "secret-request",
+                    "api_key": "super-secret",
+                    "client_env": {"TOKEN": "also-secret"}
+                }),
+            ),
+        );
+        assert_eq!(
+            outcome.response.unwrap().error.unwrap().message,
+            "invalid_params"
+        );
+        let guard = state.lock().unwrap();
+        assert!(guard.create_requests.is_empty());
+        assert!(!format!("{guard:?}").contains("super-secret"));
+        assert!(!format!("{guard:?}").contains("also-secret"));
     }
 
     #[cfg(unix)]
@@ -3946,6 +4259,55 @@ mod tests {
                 .contains("non-loopback TCP binds are rejected")),
             Ok(_) => panic!("public bind unexpectedly succeeded"),
         }
+    }
+
+    #[test]
+    fn cancellation_cleanup_revokes_runtime_tickets_without_async_drop() {
+        let tickets = Arc::new(TicketStore::new("instance", "profile"));
+        let ticket = tickets.mint(TicketPurpose::Interactive).unwrap();
+        assert!(tickets.outstanding());
+        let cleanup = RuntimeCleanup {
+            tickets: Arc::clone(&tickets),
+        };
+        drop(cleanup);
+        assert!(!tickets.outstanding());
+        assert_eq!(
+            tickets.redeem(&ticket, "instance", "profile", TicketPurpose::Interactive),
+            Err(TicketError::Invalid)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn control_paths_reject_a_symlinked_trusted_root_before_af_unix() {
+        let base = std::env::temp_dir().join(format!(
+            "hermes-rs-control-root-{}-{}",
+            std::process::id(),
+            random_nonzero_u64()
+        ));
+        let real = base.join("real");
+        let linked = base.join("linked");
+        std::fs::create_dir_all(&real).unwrap();
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&real, &linked).unwrap();
+        let mut config = config();
+        config.profile_home = linked.clone();
+        config.control_socket_path = linked.join("gateway.sock");
+        config.control_pointer_path = linked.join("gateway.sock.path");
+        config.readiness_path = linked.join("gateway.ready.json");
+        let result = start_control(
+            &config,
+            Arc::new(TicketStore::new("test-instance", "default")),
+            config.bind_addr,
+            1,
+            "epoch".to_owned(),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(GatewayError::Protocol(message)) if message.contains("trusted control root")
+        ));
     }
 
     #[cfg(unix)]

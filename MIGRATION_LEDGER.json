@@ -3,8 +3,10 @@
   "candidate": {
     "root": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/gateway-foundation",
     "branch": "port/gateway-foundation",
-    "base_commit": "3450109575b2eae6997cbc63a79c5f6c2aa70517",
+    "base_commit": "007387470e3e2124b6127b2bd9cd68eac3571700",
+    "parent_of_base_commit": "3450109575b2eae6997cbc63a79c5f6c2aa70517",
     "status": "candidate-repair-only",
+    "target": "Hermes v1.0.2 pinned oracle",
     "UPSTREAM_PARITY": false,
     "OFFICIAL_DESKTOP": false,
     "EFFECTS": "NOT_PERFORMED"
@@ -15,6 +17,18 @@
     "commit": "750c82d8c6ea29fe0d431cd71d4baef86692eb64",
     "read_only": true
   },
+  "repairs": [
+    {"id": "cancellation-cleanup", "status": "implemented", "evidence": "drop guard unit regression; live AF_UNIX lifecycle unavailable"},
+    {"id": "control-path-security", "status": "implemented", "evidence": "trusted-root, ancestor, symlink, and inode checks; symlinked-root regression"},
+    {"id": "websocket-admission", "status": "implemented", "evidence": "10-second handshake deadline, 64 TCP and 32 control permits; live bind unavailable"},
+    {"id": "cli-profile-file-safety", "status": "implemented", "evidence": "ensure-before-use, randomized create_new 0600 writes, symlink adversarial regressions"},
+    {"id": "ticket-contract", "status": "implemented", "evidence": "profile-scoped interactive-only minting and unsupported-scope/purpose regression"},
+    {"id": "replay-semantics", "status": "implemented", "evidence": "top-level legacy epoch ignored; per-session epoch regression"},
+    {"id": "session-isolation-latest", "status": "implemented", "evidence": "owner-first numeric creation selection and session-10 regression"},
+    {"id": "descriptor-idempotency", "status": "implemented", "evidence": "narrow descriptor and sensitive request-id rejection regression"},
+    {"id": "subject-validation", "status": "implemented", "evidence": "exact auth:v1 JSON three-string parser and malformed negatives"},
+    {"id": "control-compatibility", "status": "implemented", "evidence": "optional identify/status params and oracle-shaped error vectors"}
+  ],
   "release_inventory": [
     {
       "id": "gateway-contracts-and-dispatch",
@@ -23,17 +37,17 @@
       "EXECUTED": true,
       "VERIFIED": true,
       "UPSTREAM_PARITY": false,
-      "status": "candidate-inline-vectors-and-unit-tests"
+      "status": "candidate-unit-regressions"
     },
     {
       "id": "private-unix-bootstrap",
       "upstream": "gateway/control_socket.py; gateway/runtime_bootstrap.py; hermes_cli/gateway_runtime_attach.py",
       "WIRED": true,
-      "EXECUTED": true,
-      "VERIFIED": true,
+      "EXECUTED": false,
+      "VERIFIED": false,
       "UPSTREAM_PARITY": false,
-      "status": "helper-executed-integration-ignored",
-      "reason": "Fixed control envelope, deadline, serialization, ticket-revocation, and security helper tests execute; the listener test is explicitly ignored/manual because the managed sandbox denies AF_UNIX listener creation."
+      "status": "AF_UNIX-unavailable",
+      "reason": "The manual AF_UNIX listener test is ignored by declaration; the managed environment denies AF_UNIX listener creation. Non-listener security and envelope regressions execute."
     },
     {
       "id": "authenticated-loopback-websocket",
@@ -43,7 +57,7 @@
       "VERIFIED": true,
       "UPSTREAM_PARITY": false,
       "status": "loopback-integration-executed",
-      "reason": "The required normal test executed and passed in the latest parent run; no independent parity acceptance is implied."
+      "reason": "A fresh parent run of the full locked test command and the direct tests/gateway.rs integration both passed; this does not imply upstream parity or desktop acceptance."
     },
     {
       "id": "bounded-in-memory-authority",
@@ -70,23 +84,23 @@
       "EXECUTED": true,
       "VERIFIED": true,
       "UPSTREAM_PARITY": false,
-      "status": "protected-handoff-rejected; logical-profile-id-and-private-home-checks"
+      "status": "protected-handoff-rejected; private-home-and-file-safety-regressions"
     }
   ],
   "evidence": [
     {"command": "cargo fmt --all -- --check", "exit_code": 0, "status": "passed"},
     {"command": "cargo check --offline --locked --all-targets", "exit_code": 0, "status": "passed"},
-    {"command": "cargo test --offline --locked --all-targets -- --nocapture", "exit_code": 0, "status": "passed", "summary": "15 library tests passed, 1 manual Unix test ignored, 5 CLI tests passed, 1 loopback integration test passed; AF_UNIX listener execution remains unavailable in this sandbox"},
-    {"command": "cargo clippy --offline --locked --all-targets --all-features -- -D warnings", "exit_code": 0, "status": "passed"}
+    {"command": "cargo clippy --offline --locked --all-targets --all-features -- -D warnings", "exit_code": 0, "status": "passed"},
+    {"command": "cargo test --offline --locked --all-targets -- --nocapture", "exit_code": 0, "status": "passed", "summary": "Library: 22 passed, 1 ignored (manual AF_UNIX); CLI: 7 passed; tests/gateway.rs loopback_handshake_ready_and_admission_contract passed. AF_UNIX remains unavailable; no parity acceptance is implied."
+    },
+    {"command": "git diff --check", "exit_code": 0, "status": "passed"},
+    {"command": "python3 -m json.tool MIGRATION_LEDGER.json >/dev/null", "exit_code": 0, "status": "passed"}
   ],
   "unsupported_or_unverified": [
-    "provider execution and assistant output",
-    "approvals, tools, MCP, plugins, and durable persistence",
-    "Windows named-pipe compatibility (explicitly unsupported; no cross-platform claim)",
-    "loopback and AF_UNIX integration in the current managed sandbox",
-    "adversarial filesystem race-safety and live lifecycle cleanup (listener gate blocked)",
-    "CLI protected ticket handoff (flag deliberately rejected; no safe handoff exists)",
-    "oracle durable provider/admission behavior and resolved skin metadata",
-    "deployment, publication, daemon auto-start, service, credential, or external-system changes"
+    "AF_UNIX listener/control bootstrap and live cancellation cleanup on the managed sandbox",
+    "Windows ACL/reparse-point behavior, Windows named pipes, and desktop compatibility",
+    "provider execution, approvals, tools, MCP, plugins, durable persistence, and restart persistence",
+    "CLI protected ticket handoff (the flag remains deliberately rejected)",
+    "deployment, publication, daemon auto-start, service, credential, network, or external-system changes"
   ]
 }

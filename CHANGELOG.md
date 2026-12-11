@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Repaired the pinned v1.0.2 candidate boundary: cancellation-safe runtime cleanup, bounded and
+  deadline-protected WebSocket admission, private-root control publication, randomized CLI profile
+  writes, strict forwarded-subject parsing, owner-filtered numeric latest selection, and oracle
+  replay-epoch semantics.
+- Narrowed ticket minting and runtime descriptors to implemented candidate consumers. Host and
+  non-interactive grants, provider/tool parameters, API keys, and client environments are rejected
+  or omitted rather than advertised. This remains candidate-only; parity and official desktop
+  compatibility are not claimed.
 - Repaired the candidate gateway boundary with explicit private Unix control-socket,
   pointer, readiness, logical profile identity, and separate profile-home paths. The control
   protocol implements distinct `identify`/`status`, bounded two-second I/O, and one-use 30-second

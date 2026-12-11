@@ -1,20 +1,57 @@
 use crate::error::AppError;
 use crate::home::ProfileHome;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const SCHEMA_VERSION: i64 = 2;
+const LEGACY_SCHEMA_VERSION: i64 = 1;
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionSummary {
     pub id: String,
     pub profile: String,
     pub model: String,
     pub title: Option<String>,
     pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub end_reason: Option<String>,
     pub message_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionMessage {
+    pub id: i64,
+    pub session_id: String,
+    pub role: String,
+    pub content: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionResume {
+    pub session: SessionSummary,
+    pub messages: Vec<SessionMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageInput {
+    pub role: String,
+    pub content: String,
+    pub created_at: i64,
+}
+
+impl MessageInput {
+    pub fn new(role: impl Into<String>, content: impl Into<String>, created_at: i64) -> Self {
+        Self {
+            role: role.into(),
+            content: content.into(),
+            created_at,
+        }
+    }
 }
 
 pub struct SessionStore {
@@ -25,33 +62,18 @@ impl SessionStore {
     pub fn open(home: &ProfileHome) -> Result<Self, AppError> {
         home.ensure()?;
         let state_path = home.state_path();
+        ensure_private_state_file(&state_path)?;
         let connection = Connection::open(&state_path)?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
+        )?;
+        initialize_schema(&connection)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o600))?;
         }
-        connection.execute_batch(
-            "PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;
-             CREATE TABLE IF NOT EXISTS sessions (
-               id TEXT PRIMARY KEY,
-               profile TEXT NOT NULL,
-               model TEXT NOT NULL,
-               title TEXT,
-               started_at INTEGER NOT NULL,
-               ended_at INTEGER
-             );
-             CREATE TABLE IF NOT EXISTS messages (
-               id INTEGER PRIMARY KEY AUTOINCREMENT,
-               session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-               role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-               content TEXT NOT NULL,
-               created_at INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
-             CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at DESC);",
-        )?;
         Ok(Self { connection })
     }
 
@@ -61,17 +83,46 @@ impl SessionStore {
         model: &str,
         title: Option<&str>,
     ) -> Result<String, AppError> {
-        let now = now_seconds();
-        let id = format!(
-            "local-{now}-{}-{}",
-            std::process::id(),
-            SESSION_COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        self.connection.execute(
-            "INSERT INTO sessions (id, profile, model, title, started_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, profile, model, title, now],
-        )?;
-        Ok(id)
+        self.create_session_at(profile, model, title, now_seconds())
+    }
+
+    pub fn create_session_at(
+        &self,
+        profile: &str,
+        model: &str,
+        title: Option<&str>,
+        started_at: i64,
+    ) -> Result<String, AppError> {
+        self.write_transaction(|connection| loop {
+            let id = next_session_id(started_at);
+            match connection.execute(
+                "INSERT INTO sessions (id, profile, model, title, started_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![&id, profile, model, title, started_at],
+            ) {
+                Ok(_) => return Ok(id),
+                Err(error) if is_constraint_error(&error) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        })
+    }
+
+    pub fn create_session_with_id(
+        &self,
+        id: &str,
+        profile: &str,
+        model: &str,
+        title: Option<&str>,
+        started_at: i64,
+    ) -> Result<(), AppError> {
+        self.write_transaction(|connection| {
+            connection.execute(
+                "INSERT INTO sessions (id, profile, model, title, started_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, profile, model, title, started_at],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn append_message(
@@ -80,41 +131,708 @@ impl SessionStore {
         role: &str,
         content: &str,
     ) -> Result<(), AppError> {
-        if !matches!(role, "user" | "assistant") {
-            return Err(AppError::Persistence(
-                rusqlite::Error::InvalidParameterName(role.into()),
-            ));
-        }
-        self.connection.execute(
-            "INSERT INTO messages (session_id, role, content, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![session_id, role, content, now_seconds()],
-        )?;
+        self.append_message_at(session_id, role, content, now_seconds())
+    }
+
+    pub fn append_message_at(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        created_at: i64,
+    ) -> Result<(), AppError> {
+        let message = MessageInput::new(role, content, created_at);
+        self.append_messages(session_id, std::slice::from_ref(&message))?;
         Ok(())
     }
 
+    pub fn append_messages(
+        &self,
+        session_id: &str,
+        messages: &[MessageInput],
+    ) -> Result<usize, AppError> {
+        if messages.is_empty() {
+            return Ok(0);
+        }
+        self.write_transaction(|connection| {
+            let ended_at: Option<i64> = connection
+                .query_row(
+                    "SELECT ended_at FROM sessions WHERE id = ?1",
+                    params![session_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    AppError::InvalidInput(format!("session not found: {session_id}"))
+                })?;
+            if ended_at.is_some() {
+                return Err(AppError::InvalidInput(format!(
+                    "session is ended; reopen before appending: {session_id}"
+                )));
+            }
+
+            for message in messages {
+                if !matches!(message.role.as_str(), "user" | "assistant") {
+                    return Err(AppError::InvalidInput(format!(
+                        "unsupported message role: {:?}",
+                        message.role
+                    )));
+                }
+                connection.execute(
+                    "INSERT INTO messages (session_id, role, content, created_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        session_id,
+                        &message.role,
+                        &message.content,
+                        message.created_at
+                    ],
+                )?;
+            }
+            Ok(messages.len())
+        })
+    }
+
     pub fn list(&self, limit: u32) -> Result<Vec<SessionSummary>, AppError> {
-        let mut statement = self.connection.prepare(
-            "SELECT s.id, s.profile, s.model, s.title, s.started_at, COUNT(m.id)
-             FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
-             GROUP BY s.id ORDER BY s.started_at DESC LIMIT ?1",
-        )?;
-        let rows = statement.query_map(params![limit], |row| {
-            Ok(SessionSummary {
-                id: row.get(0)?,
-                profile: row.get(1)?,
-                model: row.get(2)?,
-                title: row.get(3)?,
-                started_at: row.get(4)?,
-                message_count: row.get(5)?,
-            })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+        self.read_transaction(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
+                        s.end_reason, COUNT(m.id)
+                 FROM sessions AS s
+                 LEFT JOIN messages AS m ON m.session_id = s.id
+                 GROUP BY s.id, s.profile, s.model, s.title, s.started_at, s.ended_at, s.end_reason
+                 ORDER BY s.started_at DESC, s.id DESC
+                 LIMIT ?1",
+            )?;
+            let rows = statement.query_map(params![limit], session_summary_from_row)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+        })
+    }
+
+    pub fn read_messages(&self, session_id: &str) -> Result<Vec<SessionMessage>, AppError> {
+        self.read_transaction(|connection| read_messages_from(connection, session_id))
+    }
+
+    pub fn resume(&self, session_id: &str) -> Result<SessionResume, AppError> {
+        self.read_transaction(|connection| {
+            let session = query_session_summary(connection, session_id)?.ok_or_else(|| {
+                AppError::InvalidInput(format!("session not found: {session_id}"))
+            })?;
+            let messages = read_messages_from(connection, session_id)?;
+            Ok(SessionResume { session, messages })
+        })
+    }
+
+    pub fn resume_session(&self, session_id: &str) -> Result<SessionResume, AppError> {
+        self.resume(session_id)
+    }
+
+    pub fn end_session(&self, session_id: &str, reason: &str) -> Result<bool, AppError> {
+        self.end_session_at(session_id, reason, now_seconds())
+    }
+
+    pub fn end_session_at(
+        &self,
+        session_id: &str,
+        reason: &str,
+        ended_at: i64,
+    ) -> Result<bool, AppError> {
+        if reason.trim().is_empty() {
+            return Err(AppError::InvalidInput(
+                "session end reason must not be empty".to_owned(),
+            ));
+        }
+        self.write_transaction(|connection| {
+            let changed = connection.execute(
+                "UPDATE sessions
+                 SET ended_at = ?1, end_reason = ?2
+                 WHERE id = ?3 AND ended_at IS NULL",
+                params![ended_at, reason, session_id],
+            )?;
+            Ok(changed == 1)
+        })
+    }
+
+    pub fn end(&self, session_id: &str, reason: &str) -> Result<(), AppError> {
+        self.end_session(session_id, reason).map(|_| ())
+    }
+
+    pub fn reopen_session(&self, session_id: &str) -> Result<bool, AppError> {
+        self.write_transaction(|connection| {
+            let changed = connection.execute(
+                "UPDATE sessions
+                 SET ended_at = NULL, end_reason = NULL
+                 WHERE id = ?1 AND ended_at IS NOT NULL",
+                params![session_id],
+            )?;
+            Ok(changed == 1)
+        })
+    }
+
+    pub fn reopen(&self, session_id: &str) -> Result<(), AppError> {
+        self.reopen_session(session_id).map(|_| ())
+    }
+
+    pub fn get(&self, session_id: &str) -> Result<Option<SessionSummary>, AppError> {
+        self.read_transaction(|connection| query_session_summary(connection, session_id))
+    }
+
+    fn write_transaction<T, F>(&self, operation: F) -> Result<T, AppError>
+    where
+        F: FnOnce(&Connection) -> Result<T, AppError>,
+    {
+        self.connection.execute_batch("BEGIN IMMEDIATE")?;
+        match operation(&self.connection) {
+            Ok(value) => match self.connection.execute_batch("COMMIT") {
+                Ok(()) => Ok(value),
+                Err(error) => {
+                    let _ = self.connection.execute_batch("ROLLBACK");
+                    Err(error.into())
+                }
+            },
+            Err(error) => {
+                let _ = self.connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
+    fn read_transaction<T, F>(&self, operation: F) -> Result<T, AppError>
+    where
+        F: FnOnce(&Connection) -> Result<T, AppError>,
+    {
+        self.connection.execute_batch("BEGIN")?;
+        match operation(&self.connection) {
+            Ok(value) => match self.connection.execute_batch("COMMIT") {
+                Ok(()) => Ok(value),
+                Err(error) => {
+                    let _ = self.connection.execute_batch("ROLLBACK");
+                    Err(error.into())
+                }
+            },
+            Err(error) => {
+                let _ = self.connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
     }
 }
 
+fn read_messages_from(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<Vec<SessionMessage>, AppError> {
+    let mut statement = connection.prepare(
+        "SELECT id, session_id, role, content, created_at
+         FROM messages
+         WHERE session_id = ?1
+         ORDER BY id ASC",
+    )?;
+    let rows = statement.query_map(params![session_id], |row| {
+        Ok(SessionMessage {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            role: row.get(2)?,
+            content: row.get(3)?,
+            created_at: row.get(4)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+}
+
+fn query_session_summary(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<Option<SessionSummary>, AppError> {
+    connection
+        .query_row(
+            "SELECT s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
+                    s.end_reason,
+                    (SELECT COUNT(*) FROM messages AS m WHERE m.session_id = s.id)
+             FROM sessions AS s
+             WHERE s.id = ?1",
+            params![session_id],
+            session_summary_from_row,
+        )
+        .optional()
+        .map_err(AppError::from)
+}
+
+fn session_summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
+    Ok(SessionSummary {
+        id: row.get(0)?,
+        profile: row.get(1)?,
+        model: row.get(2)?,
+        title: row.get(3)?,
+        started_at: row.get(4)?,
+        ended_at: row.get(5)?,
+        end_reason: row.get(6)?,
+        message_count: row.get(7)?,
+    })
+}
+
+fn next_session_id(started_at: i64) -> String {
+    let counter = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("local-{started_at}-{}-{counter}", std::process::id())
+}
+
+fn is_constraint_error(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.code == rusqlite::ErrorCode::ConstraintViolation
+    )
+}
+
 fn now_seconds() -> i64 {
-    SystemTime::now()
+    let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() as i64
+        .as_secs();
+    i64::try_from(seconds).unwrap_or(i64::MAX)
+}
+
+fn ensure_private_state_file(path: &Path) -> Result<(), AppError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(AppError::InvalidInput(format!(
+                "state database path cannot be a symlink: {}",
+                path.display()
+            )));
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(AppError::InvalidInput(format!(
+                "state database path is not a regular file: {}",
+                path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut options = std::fs::OpenOptions::new();
+            options.create_new(true).read(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(path) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(AppError::InvalidInput(format!(
+            "state database path cannot be a symlink: {}",
+            path.display()
+        ))),
+        Ok(metadata) if !metadata.is_file() => Err(AppError::InvalidInput(format!(
+            "state database path is not a regular file: {}",
+            path.display()
+        ))),
+        Ok(_) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn initialize_schema(connection: &Connection) -> Result<(), AppError> {
+    connection.execute_batch("BEGIN IMMEDIATE")?;
+    match initialize_schema_in_transaction(connection) {
+        Ok(()) => match connection.execute_batch("COMMIT") {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                Err(error.into())
+            }
+        },
+        Err(error) => {
+            let _ = connection.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+fn initialize_schema_in_transaction(connection: &Connection) -> Result<(), AppError> {
+    let tables = user_tables(connection)?;
+    if tables.is_empty() {
+        create_current_schema(connection)?;
+        validate_current_schema(connection)?;
+        return Ok(());
+    }
+
+    reject_unexpected_objects(connection)?;
+    if table_exists(&tables, "schema_version") {
+        let version = read_schema_version(connection)?;
+        if version > SCHEMA_VERSION {
+            return Err(schema_refusal(format!(
+                "database version {version} is newer than supported version {SCHEMA_VERSION}"
+            )));
+        }
+        if version < LEGACY_SCHEMA_VERSION {
+            return Err(schema_refusal(format!(
+                "unsupported database version {version}"
+            )));
+        }
+        if version == LEGACY_SCHEMA_VERSION {
+            validate_legacy_schema(connection)?;
+            migrate_legacy_schema(connection)?;
+        }
+        validate_current_schema(connection)?;
+        return Ok(());
+    }
+
+    if has_legacy_schema_shape(connection)? {
+        validate_legacy_schema(connection)?;
+        migrate_unversioned_schema(connection)?;
+        validate_current_schema(connection)?;
+        return Ok(());
+    }
+
+    Err(schema_refusal(
+        "database has no recognized schema version and was not a known legacy state",
+    ))
+}
+
+fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
+    connection.execute_batch(
+        "CREATE TABLE schema_version (
+             version INTEGER NOT NULL CHECK (version > 0)
+         );
+         INSERT INTO schema_version (version) VALUES (2);
+         CREATE TABLE sessions (
+             id TEXT PRIMARY KEY,
+             profile TEXT NOT NULL,
+             model TEXT NOT NULL,
+             title TEXT,
+             started_at INTEGER NOT NULL,
+             ended_at INTEGER,
+             end_reason TEXT
+         );
+         CREATE TABLE messages (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+             role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+             content TEXT NOT NULL,
+             created_at INTEGER NOT NULL
+         );
+         CREATE INDEX idx_messages_session ON messages(session_id, id);
+         CREATE INDEX idx_sessions_started ON sessions(started_at DESC);
+         PRAGMA user_version = 2;",
+    )?;
+    Ok(())
+}
+
+fn migrate_unversioned_schema(connection: &Connection) -> Result<(), AppError> {
+    let user_version = sqlite_user_version(connection)?;
+    if user_version != 0 {
+        return Err(schema_refusal(format!(
+            "unversioned database has unexpected SQLite user_version {user_version}"
+        )));
+    }
+    let session_columns = table_column_names(connection, "sessions")?;
+    if session_columns.len() == 6 {
+        connection.execute("ALTER TABLE sessions ADD COLUMN end_reason TEXT", [])?;
+    }
+    connection.execute_batch(
+        "CREATE TABLE schema_version (
+             version INTEGER NOT NULL CHECK (version > 0)
+         );
+         INSERT INTO schema_version (version) VALUES (2);
+         PRAGMA user_version = 2;",
+    )?;
+    Ok(())
+}
+
+fn migrate_legacy_schema(connection: &Connection) -> Result<(), AppError> {
+    connection.execute("ALTER TABLE sessions ADD COLUMN end_reason TEXT", [])?;
+    connection.execute(
+        "UPDATE schema_version SET version = ?1 WHERE version = ?2",
+        params![SCHEMA_VERSION, LEGACY_SCHEMA_VERSION],
+    )?;
+    connection.execute_batch("PRAGMA user_version = 2;")?;
+    Ok(())
+}
+
+fn has_legacy_schema_shape(connection: &Connection) -> Result<bool, AppError> {
+    let tables = user_tables(connection)?;
+    if !table_exists(&tables, "sessions") || !table_exists(&tables, "messages") {
+        return Ok(false);
+    }
+    if tables.len() != 2 {
+        return Ok(false);
+    }
+    let session_columns = table_column_names(connection, "sessions")?;
+    let message_columns = table_column_names(connection, "messages")?;
+    Ok(
+        session_columns == ["id", "profile", "model", "title", "started_at", "ended_at"]
+            && message_columns == ["id", "session_id", "role", "content", "created_at"],
+    )
+}
+
+fn validate_legacy_schema(connection: &Connection) -> Result<(), AppError> {
+    validate_table_layout(
+        connection,
+        "sessions",
+        &[
+            ("id", "TEXT", false, true),
+            ("profile", "TEXT", true, false),
+            ("model", "TEXT", true, false),
+            ("title", "TEXT", false, false),
+            ("started_at", "INTEGER", true, false),
+            ("ended_at", "INTEGER", false, false),
+        ],
+    )?;
+    validate_message_table(connection)?;
+    validate_common_objects(connection)?;
+    Ok(())
+}
+
+fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
+    let tables = user_tables(connection)?;
+    let expected = ["messages", "schema_version", "sessions"];
+    if tables != expected {
+        return Err(schema_refusal(format!("unexpected table set: {tables:?}")));
+    }
+    validate_table_layout(
+        connection,
+        "schema_version",
+        &[("version", "INTEGER", true, false)],
+    )?;
+    validate_table_layout(
+        connection,
+        "sessions",
+        &[
+            ("id", "TEXT", false, true),
+            ("profile", "TEXT", true, false),
+            ("model", "TEXT", true, false),
+            ("title", "TEXT", false, false),
+            ("started_at", "INTEGER", true, false),
+            ("ended_at", "INTEGER", false, false),
+            ("end_reason", "TEXT", false, false),
+        ],
+    )?;
+    validate_message_table(connection)?;
+    validate_common_objects(connection)?;
+
+    if sqlite_user_version(connection)? != SCHEMA_VERSION {
+        return Err(schema_refusal(
+            "SQLite user_version does not match schema_version",
+        ));
+    }
+    let row_count: i64 =
+        connection.query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))?;
+    if row_count != 1 {
+        return Err(schema_refusal(
+            "schema_version must contain exactly one version row",
+        ));
+    }
+    let (version, value_type): (i64, String) = connection.query_row(
+        "SELECT version, typeof(version) FROM schema_version",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if version != SCHEMA_VERSION || value_type != "integer" {
+        return Err(schema_refusal(format!(
+            "schema_version contains {version:?} ({value_type})"
+        )));
+    }
+    validate_integrity(connection)
+}
+
+fn validate_message_table(connection: &Connection) -> Result<(), AppError> {
+    validate_table_layout(
+        connection,
+        "messages",
+        &[
+            ("id", "INTEGER", false, true),
+            ("session_id", "TEXT", true, false),
+            ("role", "TEXT", true, false),
+            ("content", "TEXT", true, false),
+            ("created_at", "INTEGER", true, false),
+        ],
+    )?;
+    let sql: String = connection.query_row(
+        "SELECT lower(sql) FROM sqlite_master WHERE type = 'table' AND name = 'messages'",
+        [],
+        |row| row.get(0),
+    )?;
+    let normalized: String = sql.split_whitespace().collect();
+    if !normalized.contains("autoincrement")
+        || !normalized.contains("check(rolein('user','assistant'))")
+        || !normalized.contains("session_idtextnotnullreferencessessions(id)ondeletecascade")
+    {
+        return Err(schema_refusal(
+            "messages table constraints are incompatible",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_common_objects(connection: &Connection) -> Result<(), AppError> {
+    for name in ["idx_messages_session", "idx_sessions_started"] {
+        let present: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            params![name],
+            |row| row.get(0),
+        )?;
+        if present != 1 {
+            return Err(schema_refusal(format!("required index is missing: {name}")));
+        }
+    }
+    Ok(())
+}
+
+fn validate_integrity(connection: &Connection) -> Result<(), AppError> {
+    let integrity: String = connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if integrity != "ok" {
+        return Err(schema_refusal(format!(
+            "SQLite integrity_check failed: {integrity}"
+        )));
+    }
+    let mut foreign_keys = connection.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = foreign_keys.query([])?;
+    if rows.next()?.is_some() {
+        return Err(schema_refusal("foreign key check failed"));
+    }
+    Ok(())
+}
+
+fn validate_table_layout(
+    connection: &Connection,
+    table: &str,
+    expected: &[(&str, &str, bool, bool)],
+) -> Result<(), AppError> {
+    let columns = table_columns(connection, table)?;
+    if columns.len() != expected.len() {
+        return Err(schema_refusal(format!(
+            "{table} has {} columns; expected {}",
+            columns.len(),
+            expected.len()
+        )));
+    }
+    for (column, (name, sql_type, not_null, primary_key)) in columns.iter().zip(expected) {
+        if column.name != *name
+            || !column.sql_type.eq_ignore_ascii_case(sql_type)
+            || column.not_null != *not_null
+            || column.primary_key != *primary_key
+        {
+            return Err(schema_refusal(format!(
+                "{table} column {} is incompatible",
+                column.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct ColumnInfo {
+    name: String,
+    sql_type: String,
+    not_null: bool,
+    primary_key: bool,
+}
+
+fn table_columns(connection: &Connection, table: &str) -> Result<Vec<ColumnInfo>, AppError> {
+    let pragma = match table {
+        "schema_version" => "PRAGMA table_info(schema_version)",
+        "sessions" => "PRAGMA table_info(sessions)",
+        "messages" => "PRAGMA table_info(messages)",
+        _ => return Err(schema_refusal(format!("unknown table: {table}"))),
+    };
+    let mut statement = connection.prepare(pragma)?;
+    let rows = statement.query_map([], |row| {
+        Ok(ColumnInfo {
+            name: row.get(1)?,
+            sql_type: row.get(2)?,
+            not_null: row.get::<_, i64>(3)? != 0,
+            primary_key: row.get::<_, i64>(5)? != 0,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+}
+
+fn table_column_names(connection: &Connection, table: &str) -> Result<Vec<String>, AppError> {
+    Ok(table_columns(connection, table)?
+        .into_iter()
+        .map(|column| column.name)
+        .collect())
+}
+
+fn user_tables(connection: &Connection) -> Result<Vec<String>, AppError> {
+    let mut statement = connection.prepare(
+        "SELECT name
+         FROM sqlite_master
+         WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+         ORDER BY name",
+    )?;
+    let rows = statement.query_map([], |row| row.get(0))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+}
+
+fn table_exists(tables: &[String], name: &str) -> bool {
+    tables.iter().any(|table| table == name)
+}
+
+fn reject_unexpected_objects(connection: &Connection) -> Result<(), AppError> {
+    let mut statement = connection.prepare(
+        "SELECT type, name
+         FROM sqlite_master
+         WHERE name NOT LIKE 'sqlite_%'
+           AND type IN ('trigger', 'view')",
+    )?;
+    let mut rows = statement.query([])?;
+    if let Some(row) = rows.next()? {
+        let object_type: String = row.get(0)?;
+        let name: String = row.get(1)?;
+        return Err(schema_refusal(format!(
+            "unsupported SQLite object {object_type} {name}"
+        )));
+    }
+    Ok(())
+}
+
+fn read_schema_version(connection: &Connection) -> Result<i64, AppError> {
+    let columns = table_column_names(connection, "schema_version")?;
+    if columns != ["version"] {
+        return Err(schema_refusal(
+            "schema_version table has an incompatible layout",
+        ));
+    }
+    let row_count: i64 =
+        connection.query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))?;
+    if row_count != 1 {
+        return Err(schema_refusal(
+            "schema_version must contain exactly one version row",
+        ));
+    }
+    let (version, value_type): (i64, String) = connection.query_row(
+        "SELECT version, typeof(version) FROM schema_version",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if value_type != "integer" {
+        return Err(schema_refusal("schema_version value is not an integer"));
+    }
+    Ok(version)
+}
+
+fn sqlite_user_version(connection: &Connection) -> Result<i64, AppError> {
+    connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(AppError::from)
+}
+
+fn schema_refusal(message: impl Into<String>) -> AppError {
+    AppError::InvalidInput(format!("persistence schema refusal: {}", message.into()))
 }

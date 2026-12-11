@@ -1,7 +1,7 @@
 use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::persistence::SessionStore;
-use crate::provider::{provider_for, CompletionRequest, ProviderRoute};
+use crate::provider::{provider_for, CompletionMode, ProviderRequest, ProviderRoute};
 
 pub struct Agent {
     home: ProfileHome,
@@ -21,6 +21,16 @@ impl Agent {
         session_id: Option<&str>,
         title: Option<&str>,
     ) -> Result<(String, String), AppError> {
+        self.chat_with_mode(message, session_id, title, CompletionMode::NonStreaming)
+    }
+
+    pub fn chat_with_mode(
+        &self,
+        message: &str,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        mode: CompletionMode,
+    ) -> Result<(String, String), AppError> {
         if message.trim().is_empty() {
             return Err(AppError::InvalidInput("query must not be empty".into()));
         }
@@ -33,9 +43,12 @@ impl Agent {
         self.store.append_message(&session, "user", message)?;
         let provider = provider_for(&self.route)?;
         let response = provider
-            .complete(&CompletionRequest {
+            .execute(&ProviderRequest {
+                model: &self.route.model,
                 user_message: message,
-            })?
+                mode,
+            })
+            .map_err(AppError::from)?
             .content;
         self.store
             .append_message(&session, "assistant", &response)?;
@@ -47,5 +60,46 @@ impl Agent {
         limit: u32,
     ) -> Result<Vec<crate::persistence::SessionSummary>, AppError> {
         self.store.list(limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Agent;
+    use crate::home::ProfileHome;
+    use crate::provider::{CompletionMode, ProviderRoute};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn unsupported_streaming_does_not_append_assistant_output() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "hermes-agent-provider-test-{}-{suffix}",
+            std::process::id()
+        ));
+        let home =
+            ProfileHome::resolve_from(Some("runtime"), Some(root.clone().into_os_string()), None)
+                .unwrap();
+        let agent = Agent::open(
+            home,
+            ProviderRoute {
+                provider: "mock".into(),
+                model: "mock".into(),
+                base_url: None,
+            },
+        )
+        .unwrap();
+
+        let error = agent
+            .chat_with_mode("hello", None, None, CompletionMode::Streaming)
+            .unwrap_err();
+
+        assert!(error.to_string().contains("streaming"));
+        assert_eq!(agent.sessions(10).unwrap()[0].message_count, 1);
+        fs::remove_dir_all(root).unwrap();
     }
 }

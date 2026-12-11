@@ -1,0 +1,11 @@
+#![forbid(unsafe_code)]
+
+pub mod agent;
+pub mod cli;
+pub mod config;
+pub mod error;
+pub mod home;
+pub mod persistence;
+pub mod provider;
+
+pub use error::AppError;

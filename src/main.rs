@@ -1,0 +1,18 @@
+use hermes_agent_rs::cli;
+
+fn main() {
+    match cli::parse(std::env::args_os()) {
+        Ok(command) => match cli::execute(command) {
+            Ok(output) => print!("{output}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        },
+        Err(error) => {
+            let code = error.exit_code();
+            let _ = error.print();
+            std::process::exit(code);
+        }
+    }
+}

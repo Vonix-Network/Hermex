@@ -70,7 +70,7 @@ async fn loopback_handshake_ready_and_admission_contract() {
     let ticket = runtime.issue_ticket().unwrap();
     let address = runtime.local_addr().unwrap();
     let (stop_tx, stop_rx) = oneshot::channel();
-    let server_task = tokio::spawn(runtime.run_until(async move {
+    let server_task = tokio::spawn(runtime.run_until_loopback(async move {
         let _ = stop_rx.await;
     }));
 

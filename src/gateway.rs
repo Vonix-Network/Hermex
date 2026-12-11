@@ -62,8 +62,6 @@ const INTERACTIVE_CAPABILITIES: &[&str] = &[
     "session:read",
     "session:submit",
     "session:control",
-    "session:approve",
-    "session:respond",
 ];
 
 // ── JSON-RPC wire primitives ────────────────────────────────────────────────────────────────
@@ -611,6 +609,58 @@ pub struct SessionResumeParams {
     #[serde(default)]
     pub display_projection: bool,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCloseParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionCloseResult {
+    pub closed: bool,
+    pub messages: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDetachParams {
+    pub session_id: String,
+    pub subscription_id: String,
+    #[serde(default)]
+    pub end_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionDetachResult {
+    pub session_id: String,
+    pub subscription_id: String,
+    pub detached: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptReceiptParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    pub admission_id: String,
+    #[serde(default)]
+    pub include_result: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptCancelParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    pub admission_id: String,
+}
+
+// ── Canonical snapshot/replay models ─────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CanonicalSnapshotInfo {
@@ -1348,6 +1398,113 @@ pub struct GatewayServer {
     config: GatewayConfig,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlTransport {
+    /// The authenticated private control channel used by a real gateway process.
+    PrivateUnix,
+    /// A control-free mode for the loopback transport harness. It publishes no discovery records.
+    Loopback,
+}
+
+#[derive(Clone)]
+pub struct ControlProtocol {
+    tickets: Arc<TicketStore>,
+    config: GatewayConfig,
+    readiness: Arc<Mutex<Value>>,
+    expected_peer_uid: u32,
+}
+
+impl ControlProtocol {
+    pub fn new(
+        config: &GatewayConfig,
+        tickets: Arc<TicketStore>,
+        readiness: Value,
+        expected_peer_uid: u32,
+    ) -> Self {
+        Self::with_shared_readiness(
+            config.clone(),
+            tickets,
+            Arc::new(Mutex::new(readiness)),
+            expected_peer_uid,
+        )
+    }
+
+    fn with_shared_readiness(
+        config: GatewayConfig,
+        tickets: Arc<TicketStore>,
+        readiness: Arc<Mutex<Value>>,
+        expected_peer_uid: u32,
+    ) -> Self {
+        Self {
+            tickets,
+            config,
+            readiness,
+            expected_peer_uid,
+        }
+    }
+
+    pub fn request(&self, raw: &[u8], peer_uid: Option<u32>) -> Value {
+        if peer_uid != Some(self.expected_peer_uid) {
+            return json!({
+                "ok": false,
+                "error": "authenticated private request required",
+                "protocol": CONTROL_PROTOCOL_VERSION
+            });
+        }
+        let readiness = self
+            .readiness
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_else(|_| json!({"state": "failed"}));
+        control_request(
+            raw,
+            &self.tickets,
+            &self.config,
+            &readiness,
+            self.expected_peer_uid,
+        )
+    }
+
+    pub async fn serve<S>(&self, stream: S, peer_uid: Option<u32>) -> Result<(), GatewayError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let mut stream = stream;
+        let (line, terminated) = timeout(CONTROL_IO_TIMEOUT, read_control_line(&mut stream))
+            .await
+            .map_err(|_| {
+                GatewayError::Protocol("control request deadline exceeded".to_owned())
+            })??;
+        let response = if peer_uid != Some(self.expected_peer_uid) {
+            json!({
+                "ok": false,
+                "error": "authenticated private request required",
+                "protocol": CONTROL_PROTOCOL_VERSION
+            })
+        } else if line.is_empty() || line.len() > CONTROL_MAX_REQUEST_BYTES || !terminated {
+            json!({
+                "ok": false,
+                "error": "request_too_large",
+                "protocol": CONTROL_PROTOCOL_VERSION
+            })
+        } else {
+            self.request(&line, peer_uid)
+        };
+        let mut bytes = serde_json::to_vec(&response)
+            .map_err(|error| GatewayError::Protocol(error.to_string()))?;
+        if bytes.len() > CONTROL_MAX_RESPONSE_BYTES {
+            bytes = br#"{"ok":false,"error":"response_too_large","protocol":1}"#.to_vec();
+        }
+        bytes.push(b'\n');
+        timeout(CONTROL_IO_TIMEOUT, async {
+            stream.write_all(&bytes).await?;
+            stream.shutdown().await
+        })
+        .await
+        .map_err(|_| GatewayError::Protocol("control response deadline exceeded".to_owned()))??;
+        Ok(())
+    }
+}
 pub struct GatewayRuntime {
     listener: TcpListener,
     state: Arc<Mutex<GatewayState>>,
@@ -1426,21 +1583,25 @@ impl GatewayRuntime {
     }
 
     pub async fn run(self) -> Result<(), GatewayError> {
-        self.run_until_result(async {
-            #[cfg(unix)]
-            {
-                use tokio::signal::unix::{signal, SignalKind};
-                let mut terminate = signal(SignalKind::terminate()).map_err(GatewayError::Io)?;
-                tokio::select! {
-                    result = tokio::signal::ctrl_c() => result.map_err(GatewayError::Io),
-                    _ = terminate.recv() => Ok(()),
+        self.run_until_result(
+            async {
+                #[cfg(unix)]
+                {
+                    use tokio::signal::unix::{signal, SignalKind};
+                    let mut terminate =
+                        signal(SignalKind::terminate()).map_err(GatewayError::Io)?;
+                    tokio::select! {
+                        result = tokio::signal::ctrl_c() => result.map_err(GatewayError::Io),
+                        _ = terminate.recv() => Ok(()),
+                    }
                 }
-            }
-            #[cfg(not(unix))]
-            {
-                tokio::signal::ctrl_c().await.map_err(GatewayError::Io)
-            }
-        })
+                #[cfg(not(unix))]
+                {
+                    tokio::signal::ctrl_c().await.map_err(GatewayError::Io)
+                }
+            },
+            ControlTransport::PrivateUnix,
+        )
         .await
     }
 
@@ -1448,14 +1609,38 @@ impl GatewayRuntime {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        self.run_until_result(async move {
-            shutdown.await;
-            Ok(())
-        })
+        self.run_until_result(
+            async move {
+                shutdown.await;
+                Ok(())
+            },
+            ControlTransport::PrivateUnix,
+        )
         .await
     }
 
-    async fn run_until_result<F>(self, shutdown: F) -> Result<(), GatewayError>
+    /// Run the real loopback WebSocket transport without publishing a platform-specific
+    /// discovery channel. This is the transport harness used where AF_UNIX or named pipes are
+    /// unavailable; it never claims readiness through a control record.
+    pub async fn run_until_loopback<F>(self, shutdown: F) -> Result<(), GatewayError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.run_until_result(
+            async move {
+                shutdown.await;
+                Ok(())
+            },
+            ControlTransport::Loopback,
+        )
+        .await
+    }
+
+    async fn run_until_result<F>(
+        self,
+        shutdown: F,
+        transport: ControlTransport,
+    ) -> Result<(), GatewayError>
     where
         F: Future<Output = Result<(), GatewayError>> + Send + 'static,
     {
@@ -1475,14 +1660,19 @@ impl GatewayRuntime {
                 .map_err(|_| GatewayError::Protocol("gateway state unavailable".to_owned()))?;
             (state.authority_epoch, state.replay_epoch.clone())
         };
-        let mut control = start_control(
-            &config,
-            Arc::clone(&tickets),
-            local_addr,
-            authority_epoch,
-            replay_epoch,
-        )
-        .await?;
+        let mut control = match transport {
+            ControlTransport::PrivateUnix => {
+                start_control(
+                    &config,
+                    Arc::clone(&tickets),
+                    local_addr,
+                    authority_epoch,
+                    replay_epoch,
+                )
+                .await?
+            }
+            ControlTransport::Loopback => ControlRuntime::disabled(),
+        };
         let shutdown = Box::pin(shutdown);
         tokio::pin!(shutdown);
         let mut control_failure = control.failure();
@@ -1512,9 +1702,14 @@ impl GatewayRuntime {
                     }
                 }
                 result = &mut shutdown => break result,
-                changed = control_failure.changed() => {
+                changed = async {
+                    match control_failure.as_mut() {
+                        Some(receiver) => receiver.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
                     if changed.is_ok() {
-                        if let Some(error) = control_failure.borrow().clone() {
+                        if let Some(error) = control_failure.as_ref().and_then(|receiver| receiver.borrow().clone()) {
                             break Err(GatewayError::Protocol(format!("control listener failed: {error}")));
                         }
                     } else {
@@ -1561,11 +1756,11 @@ struct FileIdentity {
 }
 
 #[cfg(unix)]
-struct ControlRuntime {
+struct UnixControlRuntime {
     task: Option<tokio::task::JoinHandle<()>>,
     stop: Option<oneshot::Sender<()>>,
     failure: watch::Receiver<Option<String>>,
-    readiness: Value,
+    readiness: Arc<Mutex<Value>>,
     socket_path: PathBuf,
     pointer_path: PathBuf,
     readiness_path: PathBuf,
@@ -1574,54 +1769,98 @@ struct ControlRuntime {
     readiness_identity: FileIdentity,
 }
 
-#[cfg(unix)]
+enum ControlEndpoint {
+    #[cfg(unix)]
+    Unix(UnixControlRuntime),
+    Disabled,
+}
+
+struct ControlRuntime {
+    endpoint: ControlEndpoint,
+}
+
 impl ControlRuntime {
-    async fn stop(mut self) -> Result<(), GatewayError> {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
+    fn disabled() -> Self {
+        Self {
+            endpoint: ControlEndpoint::Disabled,
         }
-        let join = self
-            .task
-            .take()
-            .expect("control task missing during stop")
-            .await;
-        remove_owned_socket(&self.socket_path, self.socket_identity);
-        remove_owned_file(&self.pointer_path, self.pointer_identity);
-        remove_owned_file(&self.readiness_path, self.readiness_identity);
-        join.map_err(|error| GatewayError::Protocol(format!("control task join failed: {error}")))
     }
 
-    fn failure(&self) -> watch::Receiver<Option<String>> {
-        self.failure.clone()
+    async fn stop(mut self) -> Result<(), GatewayError> {
+        let endpoint = std::mem::replace(&mut self.endpoint, ControlEndpoint::Disabled);
+        match endpoint {
+            #[cfg(unix)]
+            ControlEndpoint::Unix(mut runtime) => {
+                if let Some(stop) = runtime.stop.take() {
+                    let _ = stop.send(());
+                }
+                let join = runtime
+                    .task
+                    .take()
+                    .expect("control task missing during stop")
+                    .await;
+                remove_owned_socket(&runtime.socket_path, runtime.socket_identity);
+                remove_owned_file(&runtime.pointer_path, runtime.pointer_identity);
+                remove_owned_file(&runtime.readiness_path, runtime.readiness_identity);
+                join.map_err(|error| {
+                    GatewayError::Protocol(format!("control task join failed: {error}"))
+                })
+            }
+            ControlEndpoint::Disabled => Ok(()),
+        }
+    }
+
+    fn failure(&self) -> Option<watch::Receiver<Option<String>>> {
+        match &self.endpoint {
+            #[cfg(unix)]
+            ControlEndpoint::Unix(runtime) => Some(runtime.failure.clone()),
+            ControlEndpoint::Disabled => None,
+        }
     }
 
     fn publish_state(&mut self, state: &str) -> Result<(), GatewayError> {
-        let mut readiness = self.readiness.clone();
-        readiness["state"] = Value::String(state.to_owned());
-        let bytes = serde_json::to_vec(&readiness)
-            .map_err(|error| GatewayError::Protocol(error.to_string()))?;
-        let identity = atomic_write_private(&self.readiness_path, &bytes)?;
-        remove_owned_file(&self.readiness_path, self.readiness_identity);
-        self.readiness_identity = identity;
-        self.readiness = readiness;
-        Ok(())
+        match &mut self.endpoint {
+            #[cfg(unix)]
+            ControlEndpoint::Unix(runtime) => {
+                let mut readiness = runtime
+                    .readiness
+                    .lock()
+                    .map_err(|_| {
+                        GatewayError::Protocol("control readiness unavailable".to_owned())
+                    })?
+                    .clone();
+                readiness["state"] = Value::String(state.to_owned());
+                let bytes = serde_json::to_vec(&readiness)
+                    .map_err(|error| GatewayError::Protocol(error.to_string()))?;
+                let identity = atomic_write_private(&runtime.readiness_path, &bytes)?;
+                remove_owned_file(&runtime.readiness_path, runtime.readiness_identity);
+                runtime.readiness_identity = identity;
+                *runtime.readiness.lock().map_err(|_| {
+                    GatewayError::Protocol("control readiness unavailable".to_owned())
+                })? = readiness;
+                Ok(())
+            }
+            ControlEndpoint::Disabled => Ok(()),
+        }
     }
 }
 
-#[cfg(unix)]
 impl Drop for ControlRuntime {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
+        #[cfg(unix)]
+        if let ControlEndpoint::Unix(runtime) = &mut self.endpoint {
+            if let Some(stop) = runtime.stop.take() {
+                let _ = stop.send(());
+            }
+            if let Some(task) = runtime.task.take() {
+                task.abort();
+            }
+            // Drop is synchronous by design: it must remain effective if the serving future is
+            // aborted and there is no async shutdown path available to await.
+            remove_owned_socket(&runtime.socket_path, runtime.socket_identity);
+            remove_owned_file(&runtime.pointer_path, runtime.pointer_identity);
+            remove_owned_file(&runtime.readiness_path, runtime.readiness_identity);
         }
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-        // Drop is synchronous by design: it must remain effective if the serving future is
-        // aborted and there is no async shutdown path available to await.
-        remove_owned_socket(&self.socket_path, self.socket_identity);
-        remove_owned_file(&self.pointer_path, self.pointer_identity);
-        remove_owned_file(&self.readiness_path, self.readiness_identity);
     }
 }
 
@@ -1860,30 +2099,43 @@ async fn start_control(
             .ok_or_else(|| GatewayError::Protocol("control path has no parent".to_owned()))?,
     )?
     .uid();
-    let control_config = config.clone();
+    let readiness = Arc::new(Mutex::new(readiness));
+    let protocol = ControlProtocol::with_shared_readiness(
+        config.clone(),
+        tickets,
+        Arc::clone(&readiness),
+        peer_uid,
+    );
     let (stop_tx, stop_rx) = oneshot::channel();
     let (failure_tx, failure_rx) = watch::channel(None);
-    let task = tokio::spawn(control_loop(
-        listener,
-        tickets,
-        control_config,
-        readiness.clone(),
-        peer_uid,
-        stop_rx,
-        failure_tx,
-    ));
+    let task = tokio::spawn(control_loop(listener, protocol, stop_rx, failure_tx));
     Ok(ControlRuntime {
-        task: Some(task),
-        stop: Some(stop_tx),
-        failure: failure_rx,
-        readiness,
-        socket_path: config.control_socket_path.clone(),
-        pointer_path: config.control_pointer_path.clone(),
-        readiness_path: config.readiness_path.clone(),
-        socket_identity,
-        pointer_identity,
-        readiness_identity,
+        endpoint: ControlEndpoint::Unix(UnixControlRuntime {
+            task: Some(task),
+            stop: Some(stop_tx),
+            failure: failure_rx,
+            readiness,
+            socket_path: config.control_socket_path.clone(),
+            pointer_path: config.control_pointer_path.clone(),
+            readiness_path: config.readiness_path.clone(),
+            socket_identity,
+            pointer_identity,
+            readiness_identity,
+        }),
     })
+}
+
+#[cfg(not(unix))]
+async fn start_control(
+    _config: &GatewayConfig,
+    _tickets: Arc<TicketStore>,
+    _local_addr: SocketAddr,
+    _authority_epoch: u64,
+    _replay_epoch: String,
+) -> Result<ControlRuntime, GatewayError> {
+    Err(GatewayError::Unsupported(
+        "private control sockets are verified only on Unix in this wave".to_owned(),
+    ))
 }
 
 #[cfg(unix)]
@@ -2033,46 +2285,10 @@ fn remove_owned_file(path: &Path, expected: FileIdentity) {
     remove_owned_socket(path, expected);
 }
 
-#[cfg(not(unix))]
-struct ControlRuntime {
-    failure: watch::Receiver<Option<String>>,
-}
-
-#[cfg(not(unix))]
-impl ControlRuntime {
-    async fn stop(self) -> Result<(), GatewayError> {
-        Ok(())
-    }
-
-    fn failure(&self) -> watch::Receiver<Option<String>> {
-        self.failure.clone()
-    }
-
-    fn publish_state(&mut self, _state: &str) -> Result<(), GatewayError> {
-        Ok(())
-    }
-}
-
-#[cfg(not(unix))]
-async fn start_control(
-    _config: &GatewayConfig,
-    _tickets: Arc<TicketStore>,
-    _local_addr: SocketAddr,
-    _authority_epoch: u64,
-    _replay_epoch: String,
-) -> Result<ControlRuntime, GatewayError> {
-    Err(GatewayError::Unsupported(
-        "private control sockets are verified only on Unix in this wave".to_owned(),
-    ))
-}
-
 #[cfg(unix)]
 async fn control_loop(
     listener: tokio::net::UnixListener,
-    tickets: Arc<TicketStore>,
-    config: GatewayConfig,
-    readiness: Value,
-    peer_uid: u32,
+    protocol: ControlProtocol,
     mut stop: oneshot::Receiver<()>,
     failure: watch::Sender<Option<String>>,
 ) {
@@ -2090,12 +2306,10 @@ async fn control_loop(
                             // unauthenticated connections without spawning unbounded tasks.
                             continue;
                         };
-                        let tickets = Arc::clone(&tickets);
-                        let config = config.clone();
-                        let readiness = readiness.clone();
+                        let protocol = protocol.clone();
                         children.spawn(async move {
                             let _permit = permit;
-                            let _ = handle_control_connection(stream, tickets, config, readiness, peer_uid).await;
+                            let _ = handle_control_connection(stream, protocol).await;
                         });
                     }
                     Err(error) => {
@@ -2113,43 +2327,14 @@ async fn control_loop(
 #[cfg(unix)]
 async fn handle_control_connection(
     stream: tokio::net::UnixStream,
-    tickets: Arc<TicketStore>,
-    config: GatewayConfig,
-    readiness: Value,
-    peer_uid: u32,
+    protocol: ControlProtocol,
 ) -> Result<(), GatewayError> {
     let peer = stream
         .peer_cred()
         .map_err(|_| GatewayError::Protocol("control peer identity unavailable".to_owned()))?;
-    let mut stream = stream;
-    let (line, terminated) = timeout(CONTROL_IO_TIMEOUT, read_control_line(&mut stream))
-        .await
-        .map_err(|_| GatewayError::Protocol("control request deadline exceeded".to_owned()))??;
-    let size = line.len();
-    let response = if peer.uid() != peer_uid {
-        json!({"ok": false, "error": "authenticated private request required", "protocol": CONTROL_PROTOCOL_VERSION})
-    } else if size == 0 || size > CONTROL_MAX_REQUEST_BYTES || !terminated {
-        json!({"ok": false, "error": "request_too_large", "protocol": CONTROL_PROTOCOL_VERSION})
-    } else {
-        control_request(&line, &tickets, &config, &readiness, peer_uid)
-    };
-    let mut bytes =
-        serde_json::to_vec(&response).map_err(|error| GatewayError::Protocol(error.to_string()))?;
-    if bytes.len() > CONTROL_MAX_RESPONSE_BYTES {
-        bytes = br#"{"ok":false,"error":"response_too_large","protocol":1}"#.to_vec();
-    }
-    bytes.push(b'\n');
-    let mut writer = stream;
-    timeout(CONTROL_IO_TIMEOUT, async {
-        writer.write_all(&bytes).await?;
-        writer.shutdown().await
-    })
-    .await
-    .map_err(|_| GatewayError::Protocol("control response deadline exceeded".to_owned()))??;
-    Ok(())
+    protocol.serve(stream, Some(peer.uid())).await
 }
 
-#[cfg(unix)]
 async fn read_control_line<S>(stream: &mut S) -> Result<(Vec<u8>, bool), std::io::Error>
 where
     S: tokio::io::AsyncRead + Unpin,
@@ -2171,7 +2356,6 @@ where
     Ok((line, terminated))
 }
 
-#[cfg(unix)]
 fn control_request(
     raw: &[u8],
     tickets: &TicketStore,
@@ -2248,7 +2432,6 @@ fn control_request(
     response
 }
 
-#[cfg(unix)]
 fn control_identify_payload(config: &GatewayConfig) -> Value {
     json!({
         "protocol": CONTROL_PROTOCOL_VERSION,
@@ -2262,7 +2445,6 @@ fn control_identify_payload(config: &GatewayConfig) -> Value {
     })
 }
 
-#[cfg(unix)]
 fn control_status_payload(readiness: &Value) -> Value {
     let mut status = readiness.clone();
     if let Some(object) = status.as_object_mut() {
@@ -2273,7 +2455,6 @@ fn control_status_payload(readiness: &Value) -> Value {
     status
 }
 
-#[cfg(unix)]
 fn control_session_ticket(
     params: Option<&Value>,
     tickets: &TicketStore,
@@ -2682,6 +2863,14 @@ fn typed_params<T: DeserializeOwned>(
     serde_json::from_value(value).map_err(|error| invalid_params(id.clone(), error.to_string()))
 }
 
+fn valid_session_end_reason(reason: &str) -> bool {
+    !reason.is_empty()
+        && reason.len() <= 64
+        && reason
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
 fn event_watermark(params: Option<&Value>) -> u64 {
     let Some(object) = params.and_then(Value::as_object) else {
         return 0;
@@ -2764,6 +2953,14 @@ fn dispatch_request(
             Ok(params) => state.session_resume(id, params, connection),
             Err(error) => Err(error),
         },
+        "session.close" => match typed_params::<SessionCloseParams>(&id, request.params) {
+            Ok(params) => state.session_close(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "session.detach" => match typed_params::<SessionDetachParams>(&id, request.params) {
+            Ok(params) => state.session_detach(id, params, connection),
+            Err(error) => Err(error),
+        },
         "session.list" => match typed_params::<SessionListParams>(&id, request.params) {
             Ok(params) => state.session_list(id, params, connection),
             Err(error) => Err(error),
@@ -2776,6 +2973,14 @@ fn dispatch_request(
         }
         "prompt.submit" => match typed_params::<PromptSubmitParams>(&id, request.params) {
             Ok(params) => state.prompt_submit(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "prompt.receipt" => match typed_params::<PromptReceiptParams>(&id, request.params) {
+            Ok(params) => state.prompt_receipt(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "prompt.cancel" => match typed_params::<PromptCancelParams>(&id, request.params) {
+            Ok(params) => state.prompt_cancel(id, params, connection),
             Err(error) => Err(error),
         },
         _ => Err(error_response(
@@ -3143,6 +3348,152 @@ impl GatewayState {
             .map_err(|reason| invalid_params(id.clone(), reason))?;
         connection.attached_sessions.insert(session_id);
         Ok((success_response(id, snapshot), Vec::new()))
+    }
+
+    fn session_close(
+        &mut self,
+        id: JsonRpcId,
+        params: SessionCloseParams,
+        connection: &mut ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:control")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        if let Some(session) = self.sessions.get(&params.session_id) {
+            self.check_session_access(connection, session, &id)?;
+        }
+        let Some(session) = self.sessions.remove(&params.session_id) else {
+            connection.attached_sessions.remove(&params.session_id);
+            return Ok((
+                success_response(
+                    id,
+                    SessionCloseResult {
+                        closed: false,
+                        messages: Vec::new(),
+                    },
+                ),
+                Vec::new(),
+            ));
+        };
+        let text_bytes = session
+            .messages
+            .iter()
+            .filter_map(|message| message.text.as_deref())
+            .map(str::len)
+            .sum::<usize>();
+        self.total_text_bytes = self.total_text_bytes.saturating_sub(text_bytes);
+        self.total_event_bytes = self.total_event_bytes.saturating_sub(session.event_bytes);
+        self.create_requests
+            .retain(|_, (_, session_id)| session_id != &params.session_id);
+        connection.attached_sessions.remove(&params.session_id);
+        Ok((
+            success_response(
+                id,
+                SessionCloseResult {
+                    closed: true,
+                    messages: Vec::new(),
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn session_detach(
+        &self,
+        id: JsonRpcId,
+        params: SessionDetachParams,
+        connection: &mut ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:control")?;
+        self.check_profile(connection, None, &id)?;
+        if params.session_id.is_empty()
+            || params.subscription_id.is_empty()
+            || params
+                .end_reason
+                .as_deref()
+                .is_some_and(|reason| !valid_session_end_reason(reason))
+        {
+            return Err(invalid_params(
+                id,
+                "session_id, subscription_id, or end_reason is invalid",
+            ));
+        }
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        let expected = format!("subscription-{}", params.session_id);
+        let detached = params.subscription_id == expected
+            && connection.attached_sessions.remove(&params.session_id);
+        Ok((
+            success_response(
+                id,
+                SessionDetachResult {
+                    session_id: params.session_id,
+                    subscription_id: params.subscription_id,
+                    detached,
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn prompt_receipt(
+        &self,
+        id: JsonRpcId,
+        params: PromptReceiptParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        let receipt = session
+            .submissions
+            .values()
+            .find(|submission| submission.receipt.admission_id == params.admission_id)
+            .map(|submission| submission.receipt.clone())
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        Ok((success_response(id, receipt), Vec::new()))
+    }
+
+    fn prompt_cancel(
+        &mut self,
+        id: JsonRpcId,
+        params: PromptCancelParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:submit")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        let existing = session
+            .submissions
+            .values()
+            .find(|submission| submission.receipt.admission_id == params.admission_id)
+            .map(|submission| submission.receipt.clone())
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        if existing.status == "terminal" {
+            return Ok((success_response(id, existing), Vec::new()));
+        }
+        let session = self
+            .sessions
+            .get_mut(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        let submission = session
+            .submissions
+            .values_mut()
+            .find(|submission| submission.receipt.admission_id == params.admission_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        submission.receipt.status = "terminal".to_owned();
+        submission.receipt.outcome = Some("cancelled".to_owned());
+        Ok((success_response(id, submission.receipt.clone()), Vec::new()))
     }
 
     fn session_list(
@@ -3718,7 +4069,7 @@ fn event_frame(event: CanonicalReplayEvent) -> GatewayEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     fn config() -> GatewayConfig {
         let base = std::env::temp_dir().join(format!("hermes-rs-unit-{}", std::process::id()));
@@ -4744,5 +5095,205 @@ mod tests {
         let wrong_epoch = state_guard.events_since(session, session.next_sequence, Some("old"));
         assert!(wrong_epoch.truncated);
         assert!(wrong_epoch.snapshot_required);
+    }
+    #[tokio::test]
+    async fn control_protocol_duplex_harness_enforces_peer_binding() {
+        let config = config();
+        let tickets = Arc::new(TicketStore::new("test-instance", "default"));
+        let protocol = ControlProtocol::new(&config, tickets, json!({"state": "ready"}), 7);
+        let denied_protocol = protocol.clone();
+        let (mut client, server) = tokio::io::duplex(CONTROL_MAX_RESPONSE_BYTES);
+        let server_task = tokio::spawn(async move {
+            protocol
+                .serve(server, Some(7))
+                .await
+                .expect("control duplex should complete");
+        });
+        client
+            .write_all(b"{\"protocol\":1,\"id\":1,\"verb\":\"status\"}\n")
+            .await
+            .unwrap();
+        client.shutdown().await.unwrap();
+        let mut bytes = Vec::new();
+        client.read_to_end(&mut bytes).await.unwrap();
+        server_task.await.unwrap();
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["id"], 1);
+        assert_eq!(response["result"]["state"], "ready");
+        assert_eq!(
+            denied_protocol.request(
+                br#"{"protocol":1,"id":2,"verb":"status"}
+"#,
+                Some(8),
+            )["error"],
+            "authenticated private request required"
+        );
+    }
+
+    #[test]
+    fn session_controls_cover_receipt_cancel_detach_and_close() {
+        let state = state(config());
+        let mut connection = connection();
+        let created = dispatch_request(
+            &state,
+            &mut connection,
+            request("session.create", 1, json!({"source": "tui"})),
+        );
+        let session_id = created.response.unwrap().result.unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let submitted = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.submit",
+                2,
+                json!({
+                    "session_id": &session_id,
+                    "text": "hello",
+                    "input_id": "input-1"
+                }),
+            ),
+        );
+        let admission_id = submitted.response.unwrap().result.unwrap()["admission_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let receipt = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.receipt",
+                3,
+                json!({
+                    "profile": "default",
+                    "session_id": &session_id,
+                    "admission_id": &admission_id,
+                    "include_result": true
+                }),
+            ),
+        );
+        assert_eq!(
+            receipt.response.unwrap().result.unwrap()["outcome"],
+            "provider_unavailable"
+        );
+        let cancelled = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.cancel",
+                4,
+                json!({
+                    "profile": "default",
+                    "session_id": &session_id,
+                    "admission_id": &admission_id
+                }),
+            ),
+        );
+        assert_eq!(
+            cancelled.response.unwrap().result.unwrap()["outcome"],
+            "provider_unavailable"
+        );
+        let unknown = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.cancel",
+                5,
+                json!({
+                    "profile": "default",
+                    "session_id": &session_id,
+                    "admission_id": &admission_id,
+                    "unexpected": true
+                }),
+            ),
+        );
+        assert_eq!(
+            unknown.response.unwrap().error.unwrap().message,
+            "invalid_params"
+        );
+        let wrong_detach = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "session.detach",
+                6,
+                json!({
+                    "session_id": &session_id,
+                    "subscription_id": "wrong",
+                    "end_reason": "user_request"
+                }),
+            ),
+        );
+        assert_eq!(
+            wrong_detach.response.unwrap().result.unwrap()["detached"],
+            false
+        );
+        let detached = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "session.detach",
+                7,
+                json!({
+                    "session_id": &session_id,
+                    "subscription_id": format!("subscription-{session_id}"),
+                    "end_reason": "user_request"
+                }),
+            ),
+        );
+        assert_eq!(detached.response.unwrap().result.unwrap()["detached"], true);
+        let unsubscribed_submit = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.submit",
+                8,
+                json!({
+                    "session_id": &session_id,
+                    "text": "after detach",
+                    "input_id": "input-2"
+                }),
+            ),
+        );
+        assert_eq!(
+            unsubscribed_submit.response.unwrap().error.unwrap().message,
+            "permission_denied"
+        );
+        let resumed = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "session.resume",
+                9,
+                json!({"session_id": &session_id, "omit_messages": true}),
+            ),
+        );
+        assert!(resumed.response.unwrap().error.is_none());
+        let closed = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "session.close",
+                10,
+                json!({"profile": "default", "session_id": &session_id}),
+            ),
+        );
+        assert_eq!(closed.response.unwrap().result.unwrap()["closed"], true);
+        let after_close = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "session.resume",
+                11,
+                json!({"session_id": &session_id, "omit_messages": true}),
+            ),
+        );
+        assert_eq!(
+            after_close.response.unwrap().error.unwrap().message,
+            "not_found"
+        );
     }
 }

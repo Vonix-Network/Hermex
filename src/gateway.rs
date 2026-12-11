@@ -2928,6 +2928,14 @@ impl GatewayState {
         self.check_profile(connection, requested, id)
     }
 
+    fn latest_source_matches(family: &str, source: &str) -> bool {
+        match family {
+            "cli" => matches!(source, "cli" | "oneshot"),
+            "tui" => source == "tui",
+            _ => false,
+        }
+    }
+
     fn profiles_list(
         &self,
         id: JsonRpcId,
@@ -3104,14 +3112,12 @@ impl GatewayState {
                 .values()
                 .filter(|session| session.owner_subject == connection.grant.subject)
                 .filter(|session| {
-                    params
-                        .latest
+                    params.latest.as_deref().map_or(true, |family| {
+                        Self::latest_source_matches(family, &session.source)
+                    }) && params
+                        .title
                         .as_deref()
-                        .map_or(true, |source| session.source == source)
-                        && params
-                            .title
-                            .as_deref()
-                            .map_or(true, |title| session.title == title)
+                        .map_or(true, |title| session.title == title)
                         && params.workspace.as_deref().map_or(true, |workspace| {
                             session.workspace.as_deref() == Some(workspace)
                         })
@@ -4178,6 +4184,30 @@ mod tests {
         assert_eq!(
             resumed.response.unwrap().result.unwrap()["session_id"],
             "session-10"
+        );
+    }
+
+    #[test]
+    fn latest_cli_resume_includes_oneshot_family_sessions() {
+        let state = state(config());
+        let mut owner = connection();
+        let created = dispatch_request(
+            &state,
+            &mut owner,
+            request("session.create", 1, json!({"source": "oneshot"})),
+        );
+        let session_id = created.response.unwrap().result.unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let resumed = dispatch_request(
+            &state,
+            &mut owner,
+            request("session.resume", 2, json!({"latest": "cli"})),
+        );
+        assert_eq!(
+            resumed.response.unwrap().result.unwrap()["session_id"],
+            session_id
         );
     }
 

@@ -4,7 +4,8 @@
 
 - Repaired the pinned v1.0.2 candidate boundary: cancellation-safe runtime cleanup, bounded and
   deadline-protected WebSocket admission, private-root control publication, randomized CLI profile
-  writes, strict forwarded-subject parsing, owner-filtered numeric latest selection, and oracle
+  writes, strict forwarded-subject parsing, owner-filtered numeric latest selection (including the
+  CLI/oneshot family), and oracle
   replay-epoch semantics.
 - Narrowed ticket minting and runtime descriptors to implemented candidate consumers. Host and
   non-interactive grants, provider/tool parameters, API keys, and client environments are rejected

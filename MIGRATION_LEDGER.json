@@ -24,7 +24,7 @@
     {"id": "cli-profile-file-safety", "status": "implemented", "evidence": "ensure-before-use, randomized create_new 0600 writes, symlink adversarial regressions"},
     {"id": "ticket-contract", "status": "implemented", "evidence": "profile-scoped interactive-only minting and unsupported-scope/purpose regression"},
     {"id": "replay-semantics", "status": "implemented", "evidence": "top-level legacy epoch ignored; per-session epoch regression"},
-    {"id": "session-isolation-latest", "status": "implemented", "evidence": "owner-first numeric creation selection and session-10 regression"},
+    {"id": "session-isolation-latest", "status": "implemented", "evidence": "owner-first numeric creation selection, CLI-family cli/oneshot mapping, session-10 regression, and oneshot-family regression"},
     {"id": "descriptor-idempotency", "status": "implemented", "evidence": "narrow descriptor and sensitive request-id rejection regression"},
     {"id": "subject-validation", "status": "implemented", "evidence": "exact auth:v1 JSON three-string parser and malformed negatives"},
     {"id": "control-compatibility", "status": "implemented", "evidence": "optional identify/status params and oracle-shaped error vectors"}
@@ -91,8 +91,9 @@
     {"command": "cargo fmt --all -- --check", "exit_code": 0, "status": "passed"},
     {"command": "cargo check --offline --locked --all-targets", "exit_code": 0, "status": "passed"},
     {"command": "cargo clippy --offline --locked --all-targets --all-features -- -D warnings", "exit_code": 0, "status": "passed"},
-    {"command": "cargo test --offline --locked --all-targets -- --nocapture", "exit_code": 0, "status": "passed", "summary": "Library: 22 passed, 1 ignored (manual AF_UNIX); CLI: 7 passed; tests/gateway.rs loopback_handshake_ready_and_admission_contract passed. AF_UNIX remains unavailable; no parity acceptance is implied."
+    {"command": "cargo test --offline --locked --all-targets -- --nocapture", "exit_code": 0, "status": "passed", "summary": "Library: 23 passed, 1 ignored (manual AF_UNIX); CLI: 7 passed; tests/gateway.rs loopback_handshake_ready_and_admission_contract passed. AF_UNIX remains unavailable; no parity acceptance is implied."
     },
+    {"command": "cargo test --offline --locked --lib latest_cli_resume_includes_oneshot_family_sessions -- --nocapture", "exit_code": 0, "status": "passed", "summary": "Focused production-path regression executes one test and confirms latest=cli resumes an oneshot-family session."},
     {"command": "git diff --check", "exit_code": 0, "status": "passed"},
     {"command": "python3 -m json.tool MIGRATION_LEDGER.json >/dev/null", "exit_code": 0, "status": "passed"}
   ],

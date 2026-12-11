@@ -38,8 +38,9 @@ provider, tool, API-key, and client-environment inputs are not advertised and se
 are rejected before request-id state is frozen.
 
 `client.hello.replay_epoch` is accepted and ignored as in the pinned oracle; per-session
-`session_epochs` and watermarks remain authoritative. Implicit latest selection filters authenticated
-owner first and uses a monotonic creation sequence, including for `session-9`/`session-10` ordering.
+`session_epochs` and watermarks remain authoritative. Implicit latest selection filters
+authenticated owner first, maps the CLI family to both `cli` and `oneshot`, and uses a monotonic
+creation sequence, including for `session-9`/`session-10` ordering.
 
 ## Unsupported or unavailable behavior
 

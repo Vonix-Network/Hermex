@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added a bounded, oracle-shaped `process_manage` handler to the real user path. `list` is
+  safe and deterministic; lifecycle actions (`poll`, `log`, `wait`, `kill`, `write`, `submit`,
+  `close`, and `handoff`) remain explicitly fail-closed until their ownership and runtime
+  contracts are implemented. Catalogue classification is now 14 user-path-integrated and 71
+  catalog-only entries. No release, deployment, publication, push, or production effect was
+  performed.
+
 - Added the first oracle-named tool handler: `todo_list`, ported from the pinned v1.0.2
   `tools/todo_tool.py`. It keeps the oracle's in-memory revisioned store semantics (dedupe by
   id, priority order, 256-item and 4000-character caps, merge-by-id, parent repair, rejected-write

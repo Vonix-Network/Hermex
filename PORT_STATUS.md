@@ -5,34 +5,32 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-release-package-wave1`
-- Base commit: `80ea2dab9fa75cea5b81ada0feb4845303dfcc57`
-- Base tree: `eb047582e30b82301075a9ca4ec8c31f46b0ae13`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-full-port-wave2`
+- Candidate commit: `52fd8a4314d5a287da52e4086f3eaddeeb1d97c0`
+- Candidate tree: `43981b770dd5e4274e8c3cc5fad0bbc0a3fe93a7`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
 ## Combined integration state
 
-This worktree is the exact successor of the `80ea2dab` combined candidate with one bounded
-tools-parity wave. Existing provider, persistence, gateway, MCP, plugin, controls, and CLI
-behavior is unchanged except for the added `todo_list` handler and the catalogue class of that
-one entry.
+This worktree is the exact successor of the bounded tools-parity candidate with the
+`process_manage` lane integrated. Existing provider, persistence, gateway, MCP, plugin, controls,
+and CLI behavior is unchanged except for the oracle-shaped process-management handler and its
+explicit unsupported-action boundary.
 
-Fresh whole-tree gates on this candidate pass: `cargo fmt --all -- --check`,
-`cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (149 passed, 1 ignored),
+Fresh whole-tree gates on commit `52fd8a4314d5a287da52e4086f3eaddeeb1d97c0` pass:
+`cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
+`cargo test --all-targets --offline --locked --no-fail-fast` (171 passed, 1 ignored),
 and `cargo clippy --all-targets --all-features --offline --locked -- -D warnings`.
-An isolated `HERMES_HOME` user-path smoke covered mock chat, `chat --tools` through a loopback
-provider, `tools list`, `tools call todo_list`, and the catalog-only refusal path. This remains a
-candidate-only source integration; no release, deployment, publication, push, or production
+The process lane is candidate-only; no release, deployment, publication, push, or production
 effect was performed.
 
 ## Tools parity wave 1
 
-The 85-entry pinned catalogue was classified by side effect and context. The only entry that is
-fully exercisable offline without external services, credentials, filesystem escape, process
-spawn, or protected state is `todo_list` (oracle `tools/todo_tool.py`): an in-memory,
-revisioned task list owned by the agent. It is now `user_path_integrated`; the other 84 entries
+The 85-entry pinned catalogue was classified by side effect and context. The bounded local
+handlers now reachable on the real user path are `jina_extract`, `memory`, `patch`,
+`process_manage`, `read_file`, `search_files`, `session_search`, `skill_manage`, `skill_view`,
+`skills_list`, `todo_list`, `web_extract`, `web_search`, and `write_file`; the other 71 entries
 remain `catalog_only`.
 
 | Class | Count | Examples / reason |
@@ -63,7 +61,8 @@ be a separate local-discovery subsystem, not a bounded utility.
 | Loopback WebSocket | wired; handshake deadline and 64-connection ceiling added | fresh parent full-test and direct integration runs passed; AF_UNIX remains unavailable |
 | CLI/profile/config path | wired; selected home is ensured before command use | Unix adversarial symlink tests pass; Windows ACL/reparse behavior not executed |
 | Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures | no live network provider or credential path |
-| Bounded agent tool-call loop | wired for six `port_probe_*` witnesses plus the real `todo_list` handler | the other 84 catalogued oracle tools remain fail-closed `not_implemented` |
+| Bounded agent/tool-call loop | wired for six `port_probe_*` witnesses plus the real `todo_list`
+  and local file/process handlers | the other 71 catalogued oracle tools remain fail-closed `not_implemented` |
 | Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
 | Server-request/control push and replay | bounded in-memory approval/clarify/sudo/secret producer; loopback fixtures pass | no provider/tool trigger, vault prompt, persistence, or multi-actor policy |
 | Provider/tool-triggered approvals, live MCP execution, live plugin execution | unsupported | control state machine has no provider/tool producer; MCP/plugin manifests are declarative and disabled by default |
@@ -108,7 +107,7 @@ and is never persisted or written to disk. Like the oracle's per-agent `TodoStor
 starts empty, so `hermes tools call todo_list` does not carry state between separate invocations.
 
 The text `chat` path refuses a provider response that contains tool calls. The mock provider remains
-text-only. This is not full upstream tool parity: the other 84 catalogued oracle tools remain
+text-only. This is not full upstream tool parity: the remaining 71 catalogued oracle tools remain
 non-dispatchable, and MCP/plugin execution is not implemented.
 
 ## Unsupported or unavailable behavior

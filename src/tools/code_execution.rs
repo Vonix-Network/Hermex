@@ -9,38 +9,79 @@
 //!   bubblewrap sandbox with new user, IPC, PID, network, UTS, and mount
 //!   namespaces. There is no persistent kernel, no remote backend, no MCP or
 //!   plugin loading, no PTY, and no background terminal. Bubblewrap is
-//!   mandatory: if `/usr/bin/bwrap` (or the explicitly configured binary) is
-//!   missing, cannot create the required namespaces, or the sandboxed
-//!   interpreter probe fails, the call is refused before any script runs.
-//!   Unsupported platforms fail closed; this is not a Windows backend.
+//!   mandatory and is accepted only after both binary identity checks and a
+//!   behavioral sentinel probe: the candidate version must have the expected
+//!   `bubblewrap N.N.N` shape, advertise the required options, refuse an
+//!   unknown option, and, inside a real sandbox, hide a host file and AF_UNIX
+//!   socket, keep `/etc/passwd`, `/etc/shadow`, `/root`, host PIDs, `/sys`,
+//!   `/dev/mem`, and a host loopback listener unreachable, show a private PID
+//!   namespace, keep `/usr` read-only, and make only the declared workspace
+//!   and private TMPDIR writable. A `/bin/true`-style shim or a shim that
+//!   strips the sandbox arguments and runs unsandboxed is refused before user
+//!   code. Unsupported platforms fail closed; this is not a Windows backend.
 //! - The child environment is rebuilt from an explicit non-secret allowlist.
 //!   No ambient `HERMES_*`, provider key, token, password, or other credential
 //!   name is inherited. `PATH` is rebuilt from the mounted interpreter/runtime
-//!   directories. The RPC capability is delivered on the child's stdin as a
-//!   one-call configuration line, not through an environment variable or a
-//!   readable path.
+//!   directories. A per-call HMAC-SHA256 key and call id are delivered on the
+//!   child's stdin; each request file carries only a sequence, a body string,
+//!   and a per-request HMAC tag, never the reusable key. The sandboxed script
+//!   can still recover the key from its own memory, and a same-uid process can
+//!   use ptrace/memory access where the kernel allows it; the key is a
+//!   request-integrity capability, not a secret from the script.
 //! - The sandbox sees read-only runtime/interpreter mounts, the private
-//!   per-call directory, and the explicit script workspace (the operator's
-//!   `HERMES_EXECUTE_CODE_CWD`, or the private directory). Host `/home` (except
-//!   the interpreter prefix), `/root`, `/etc` credential data, `/proc` host
-//!   state, `/sys`, devices, and the ambient network are not mounted. `/proc`
-//!   is a fresh namespace procfs; `/dev` is bubblewrap's minimal device set.
+//!   per-call directory, and the explicit script workspace. Host `/home`
+//!   (except the interpreter prefix), `/root`, `/etc/passwd`/`/etc/shadow` and
+//!   other `/etc` data (only `ld.so.cache` and `localtime` are mounted),
+//!   `/proc` host state, `/sys`, host devices, host `/tmp`, and ambient
+//!   network are not mounted. `/proc` is a fresh namespace procfs; `/dev` is
+//!   bubblewrap's minimal device set; `/tmp` is a private tmpfs.
+//! - A configured `HERMES_EXECUTE_CODE_CWD` must be a real, absolute, strict
+//!   descendant of a trusted workspace root: `HERMES_EXECUTE_CODE_WORKSPACE_ROOT`,
+//!   the bound profile's dedicated `execute-code` directory, or (test seam)
+//!   the private root. The root must be owned by the effective uid (or root),
+//!   not group/other-writable, not a broad system/temp/credential directory,
+//!   and 0700 when under a temp root. The workspace is opened with
+//!   `openat2(NO_SYMLINKS|NO_MAGICLINKS)` and bind-mounted with `--bind-fd`, so
+//!   a symlink replacement cannot redirect the mount; a symlinked cwd is
+//!   refused. `/etc`, `/root`, `/run`, `/tmp`, `/var`, the host root, home
+//!   roots, credential directories, and broad system/runtime trees are never
+//!   accepted as a workspace.
+//! - Per-call write limits combine kernel `RLIMIT_FSIZE` (64 MiB per file)
+//!   with parent-side metering of the workspace: new aggregate bytes and new
+//!   entries are bounded (defaults 64 MiB and 2048) and a quota breach kills
+//!   the job. Metering is a periodic tree walk plus a final check, so a
+//!   transient write/delete burst is only approximately counted; the kernel
+//!   per-file bound remains the hard limit.
 //! - Scripts may call `read_file`, `write_file`, `search_files`, `patch`, and
-//!   foreground `terminal` through a private file-based RPC bridge. The file
+//!   foreground `terminal` through a private file-based RPC bridge. Requests
+//!   are opened `O_NOFOLLOW|O_NONBLOCK` and must be regular files; FIFOs,
+//!   devices, directories, symlinks, oversize files, replay, gaps, malformed
+//!   JSON, and bad HMAC tags are refused or answered without blocking. The file
 //!   tools are the existing Rust handlers confined to the script's working
-//!   directory; `terminal` is a bounded foreground shell inside the same
-//!   sandbox. Web stubs return a structured `not_implemented` result and never
-//!   touch the network.
+//!   directory. `terminal` is a bounded foreground shell inside the same
+//!   sandbox and its command line is checked by a structural lexer, not a
+//!   token filter: shell metacharacters, command/parameter substitution,
+//!   background operators, heredocs, process substitution, nested shells,
+//!   interpreters/wrappers, signalling, persistence, namespace/privilege
+//!   tools, PTY handoff tools, and redirections outside the workspace are
+//!   refused. Forbidden program basenames are matched after absolute paths, so
+//!   `/usr/bin/kill`, `/usr/bin/setsid`, and `/bin/nohup` fail closed. The OS
+//!   sandbox remains the confinement boundary; text policy is defense in
+//!   depth and cannot inspect arbitrary programs/scripts that a permitted
+//!   executable might run.
 //! - The capability is not in the default production registry. A gateway
 //!   session must negotiate the separate `code_execution` toolset explicitly;
 //!   `clarify` never implies it. A plain `hermes tools call execute_code`
 //!   remains a catalogued `not_implemented` refusal.
 //! - Timeout, cancellation, output caps, tool-call budget, script size, RPC
-//!   capability, request/response sizes, and the private sandbox path are
-//!   checked before or while the child runs. The complete bubblewrap job is
-//!   killed and reaped on success, error, timeout, cancellation, and malformed
-//!   RPC; capture readers are joined deterministically. `--die-with-parent`
-//!   and a process group bound every exit path, including normal parent exit.
+//!   capability, request/response sizes, workspace quotas, and the private
+//!   sandbox path are checked before or while the child runs. stdout/stderr
+//!   are drained nonblocking on the dispatch thread; there are no detached
+//!   capture readers. The complete bubblewrap job is killed and reaped on
+//!   success, error, timeout, cancellation, malformed RPC, and quota breach;
+//!   `--die-with-parent` and a process group bound every exit path, and the
+//!   synchronous dispatcher joins the execute_code worker before returning a
+//!   timeout or cancellation outcome.
 //!
 //! This is an OS-enforced local sandbox, but it is not the oracle's full
 //! approval, identity, secret-sanitizer, container, or remote-backend design.
@@ -50,24 +91,27 @@
 //! backends, web tools, and general secret redaction of arbitrary script
 //! output are not implemented in this wave. A conservative textual lifecycle
 //! guard refuses obvious gateway restart/stop and interpreter-kill commands
-//! (including through `os.system`, `subprocess`, `exec`, or `terminal`), and a
-//! strict terminal policy refuses background/persistence/signalling commands
-//! and absolute paths outside the mounted workspace; those text checks are
-//! defense in depth, not the confinement boundary.
+//! (including through `os.system`, `subprocess`, `exec`, or `terminal`);
+//! redaction replaces exact key occurrences only, not split or encoded forms.
+//! Same-uid ptrace/memory access to the sandboxed process is not prevented.
 
 use super::{
     filesystem, DispatchLimits, DispatchRequest, DispatchStatus, PropertySchema, RegistryError,
     Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry, ToolRuntime, ToolSchema,
 };
+use rand::RngCore;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use std::os::fd::{AsFd, AsRawFd};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
@@ -116,11 +160,47 @@ const RPC_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const RESULT_MARGIN: Duration = Duration::from_millis(75);
 const INTERPRETER_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
-const SANDBOX_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const SANDBOX_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const BACKEND_IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
+const CAPTURE_SETTLE: Duration = Duration::from_millis(150);
 const MAX_TOOL_ERRORS_IN_RESULT: usize = 5;
 const MAX_TOOL_ERROR_CHARS: usize = 300;
 const MAX_TOOL_LOG_ENTRIES: usize = 64;
 const EXECUTE_CODE_STUB: &str = include_str!("execute_code_stub.py");
+
+/// Default per-call ceiling for bytes newly written to the configured host
+/// workspace. `RLIMIT_FSIZE` bounds each file; this bounds the whole call.
+pub const MAX_EXECUTE_CODE_WRITE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Default per-call ceiling for new directory entries created in the
+/// configured host workspace.
+pub const MAX_EXECUTE_CODE_WRITE_FILES: u64 = 2048;
+
+/// Refuse a configured host workspace that is too large to meter within one
+/// bounded walk; the private per-call directory is always small.
+const MAX_WORKSPACE_METER_ENTRIES: u64 = 250_000;
+const WORKSPACE_QUOTA_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Required bubblewrap command-line surface. Presence is checked against
+/// `bwrap --help` and, more importantly, every option is exercised by the
+/// behavioral isolation probe (a shim that merely prints this list still fails
+/// to run the sentinel script).
+const REQUIRED_BWRAP_OPTIONS: &[&str] = &[
+    "--unshare-user",
+    "--unshare-ipc",
+    "--unshare-pid",
+    "--unshare-net",
+    "--unshare-uts",
+    "--die-with-parent",
+    "--cap-drop",
+    "--hostname",
+    "--ro-bind",
+    "--bind-fd",
+    "--tmpfs",
+    "--proc",
+    "--dev",
+    "--chdir",
+];
 
 /// Hard per-process resource limits installed by the sandbox wrapper before
 /// the interpreter or shell is exec'd. The wrapper and the kernel enforce
@@ -128,7 +208,7 @@ const EXECUTE_CODE_STUB: &str = include_str!("execute_code_stub.py");
 const SANDBOX_RUNTIME_WRAPPER: &str = r#"import os, resource, sys
 LIMITS = (
     (resource.RLIMIT_CPU, 300),
-    (resource.RLIMIT_FSIZE, 128 * 1024 * 1024),
+    (resource.RLIMIT_FSIZE, 64 * 1024 * 1024),
     (resource.RLIMIT_CORE, 0),
     (resource.RLIMIT_NOFILE, 256),
     (resource.RLIMIT_NPROC, 128),
@@ -144,6 +224,8 @@ if mode == "script":
     os.execv(sys.executable, [sys.executable, "-B", "-u", sys.argv[2]])
 elif mode == "probe":
     os.execv(sys.executable, [sys.executable, "-B", "-c", sys.argv[2]])
+elif mode == "file":
+    os.execv(sys.executable, [sys.executable, "-B", sys.argv[2]])
 elif mode == "shell":
     os.execv("/bin/sh", ["/bin/sh", "-c", sys.argv[2]])
 else:
@@ -166,36 +248,47 @@ const EXECUTE_CODE_DESCRIPTION: &str = concat!(
     "json_parse, shell_quote, and retry helpers are also available. ",
     "File tools are confined to the script's working directory; terminal is foreground-only ",
     "and runs inside the same sandbox.\n\n",
-    "Scripts run in a fresh Linux bubblewrap sandbox with private user/IPC/PID/network/UTS/mount ",
-    "namespaces, read-only interpreter/runtime mounts, a private per-call directory, and the ",
-    "explicit script workspace as the only writable host path. Host home (except the interpreter ",
-    "prefix), credentials, devices, ambient network, and other host paths are not mounted. ",
-    "When the operator sets HERMES_EXECUTE_CODE_CWD, that existing directory (resolved ",
-    "canonically) is used; if it is missing, the private directory is used and the result reports ",
-    "cwd_fallback. There is no persistent state: variables do not survive calls and reset is a no-op.\n\n",
+    "Scripts run in a fresh Linux bubblewrap sandbox whose backend is verified behaviorally: ",
+    "private user/IPC/PID/network/UTS/mount namespaces, read-only interpreter/runtime mounts, a ",
+    "private per-call directory, a private /tmp tmpfs, and only the declared script workspace ",
+    "writable. In-sandbox sentinels prove host files, host sockets, host PIDs, /etc/passwd, ",
+    "/etc/shadow, /root, /sys, /dev/mem, and a host loopback listener are unreachable; a shim ",
+    "bubblewrap or a forged version/help string is refused before user code. A configured ",
+    "HERMES_EXECUTE_CODE_CWD must be a real, symlink-free strict descendant of a trusted ",
+    "workspace root (HERMES_EXECUTE_CODE_WORKSPACE_ROOT or the profile execute-code directory); ",
+    "/etc, /root, /run, /tmp, /var, home roots, and broad system roots are refused. A missing ",
+    "configured directory falls back to the private directory with cwd_fallback. The RPC key is ",
+    "per-call and request files carry only HMAC tags, but the sandboxed script can recover the ",
+    "key from its own memory and same-uid ptrace is not prevented. There is no persistent state: ",
+    "variables do not survive calls and reset is a no-op.\n\n",
     "Limits: 300 second ceiling (or the caller's shorter deadline), 50 tool calls, 50 KB stdout ",
-    "and 10 KB stderr kept inline with head/tail truncation metadata, and kernel-enforced CPU/file/",
-    "process/fd limits. The sandbox backend is required; if bubblewrap or the namespaces are ",
-    "unavailable on this platform, execute_code refuses before running any script. No web tools, ",
-    "external network, credentials, MCP/plugins, PTY/background terminal, remote backend, or ",
-    "approval prompt are available in this candidate; unsupported calls fail with not_implemented. ",
-    "This is not a Windows backend and does not claim full oracle parity."
+    "and 10 KB stderr kept inline with head/tail truncation metadata, kernel-enforced CPU/file/",
+    "process/fd limits, and per-call workspace byte/entry quotas. The sandbox backend is required; ",
+    "if bubblewrap, its identity/behavior probe, the namespaces, or the isolation sentinels are ",
+    "unavailable, execute_code refuses before running any script. Terminal is foreground-only ",
+    "with structural argv/operator checks (no shells, interpreters, backgrounding, signalling, ",
+    "persistence, PTY handoff, substitution, or host redirection). No web tools, external network, ",
+    "credentials, MCP/plugins, remote backend, or approval prompt are available in this candidate; ",
+    "unsupported calls fail with not_implemented. Not a Windows backend and no full-parity claim."
 );
 
 /// Explicit configuration for one execute_code capability registry.
 ///
 /// `from_env` reads only non-secret operator paths
 /// (`HERMES_EXECUTE_CODE_PYTHON`, `HERMES_EXECUTE_CODE_CWD`,
-/// `HERMES_EXECUTE_CODE_TMPDIR`, `HERMES_EXECUTE_CODE_BWRAP`). Deterministic
-/// tests construct the config directly instead of mutating process
-/// environment.
+/// `HERMES_EXECUTE_CODE_WORKSPACE_ROOT`, `HERMES_EXECUTE_CODE_TMPDIR`,
+/// `HERMES_EXECUTE_CODE_BWRAP`). Deterministic tests construct the config
+/// directly instead of mutating process environment.
 #[derive(Clone, Debug, Default)]
 pub struct CodeExecutionConfig {
     python: Option<PathBuf>,
     cwd: Option<PathBuf>,
     private_root: Option<PathBuf>,
+    workspace_root: Option<PathBuf>,
     bwrap: Option<PathBuf>,
     max_tool_calls: usize,
+    max_write_bytes: u64,
+    max_write_files: u64,
 }
 
 impl CodeExecutionConfig {
@@ -205,8 +298,11 @@ impl CodeExecutionConfig {
             python: env_path("HERMES_EXECUTE_CODE_PYTHON"),
             cwd: env_path("HERMES_EXECUTE_CODE_CWD"),
             private_root: env_path("HERMES_EXECUTE_CODE_TMPDIR"),
+            workspace_root: env_path("HERMES_EXECUTE_CODE_WORKSPACE_ROOT"),
             bwrap: env_path("HERMES_EXECUTE_CODE_BWRAP"),
             max_tool_calls: MAX_EXECUTE_CODE_TOOL_CALLS,
+            max_write_bytes: MAX_EXECUTE_CODE_WRITE_BYTES,
+            max_write_files: MAX_EXECUTE_CODE_WRITE_FILES,
         }
     }
 
@@ -233,9 +329,29 @@ impl CodeExecutionConfig {
     }
 
     /// Use an explicit bubblewrap binary. It must be an absolute executable
-    /// path and pass a real namespace probe; there is no fallback.
+    /// path, must pass binary identity checks, and must pass the behavioral
+    /// namespace/mount/network sentinel probe; there is no fallback.
     pub fn with_bwrap(mut self, path: impl Into<PathBuf>) -> Self {
         self.bwrap = Some(path.into());
+        self
+    }
+
+    /// The only directory tree from which a configured
+    /// `HERMES_EXECUTE_CODE_CWD` may be selected. Without this (or a bound
+    /// profile home) a configured cwd is refused; the private per-call
+    /// directory remains available.
+    pub fn with_workspace_root(mut self, path: impl Into<PathBuf>) -> Self {
+        self.workspace_root = Some(path.into());
+        self
+    }
+
+    /// Set the trusted workspace root only when the operator did not provide
+    /// `HERMES_EXECUTE_CODE_WORKSPACE_ROOT`. The gateway uses this to bind the
+    /// profile's dedicated `execute-code` directory.
+    pub fn with_default_workspace_root(mut self, path: impl Into<PathBuf>) -> Self {
+        if self.workspace_root.is_none() {
+            self.workspace_root = Some(path.into());
+        }
         self
     }
 
@@ -246,12 +362,34 @@ impl CodeExecutionConfig {
         self
     }
 
+    /// Set the per-call workspace write quota. Zero means the default.
+    pub fn with_write_quota(mut self, max_bytes: u64, max_files: u64) -> Self {
+        self.max_write_bytes = max_bytes;
+        self.max_write_files = max_files;
+        self
+    }
+
     fn tool_call_budget(&self) -> usize {
         if self.max_tool_calls == 0 {
             MAX_EXECUTE_CODE_TOOL_CALLS
         } else {
             self.max_tool_calls.min(MAX_EXECUTE_CODE_TOOL_CALLS)
         }
+    }
+
+    fn write_quota(&self) -> (u64, u64) {
+        (
+            if self.max_write_bytes == 0 {
+                MAX_EXECUTE_CODE_WRITE_BYTES
+            } else {
+                self.max_write_bytes
+            },
+            if self.max_write_files == 0 {
+                MAX_EXECUTE_CODE_WRITE_FILES
+            } else {
+                self.max_write_files
+            },
+        )
     }
 }
 
@@ -295,7 +433,8 @@ pub fn register_code_execution_tool(
         move |context, arguments| execute_code_handler(&config, context, arguments),
         Some(EXECUTE_CODE_TIMEOUT),
     )?;
-    registry.set_timeout_ceiling("execute_code", EXECUTE_CODE_TIMEOUT)
+    registry.set_timeout_ceiling("execute_code", EXECUTE_CODE_TIMEOUT)?;
+    registry.set_cleanup_join("execute_code")
 }
 
 fn execute_code_handler(
@@ -329,17 +468,25 @@ fn execute_code_handler(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    // The backend is resolved and probed before the private directory or any
-    // interpreter is spawned. There is no unsandboxed fallback.
+    // The backend identity is checked before the private directory exists;
+    // namespace/mount/network behavior is proven with in-sandbox sentinels
+    // after the interpreter and workspace are resolved and before user code.
     let backend = SandboxBackend::resolve(config, context)?;
     context.check()?;
     let sandbox = Sandbox::create(config, &backend, code)?;
-    let (cwd, cwd_source, cwd_fallback) = resolve_script_cwd(config, &sandbox)?;
-    let interpreter = resolve_interpreter(config, &sandbox, context)?;
+    let (cwd, cwd_source, cwd_fallback, trusted_root) =
+        resolve_script_cwd(config, &sandbox, context)?;
+    let workspace = match &trusted_root {
+        Some(root) => Workspace::open_under(root, &cwd)?,
+        None => Workspace::open(&cwd)?,
+    };
+    let interpreter = resolve_interpreter(config, &sandbox, &workspace, context)?;
+    verify_sandbox_isolation(&sandbox, &workspace, &interpreter, context)?;
     context.check()?;
 
     let tool_root = cwd.clone();
     let internal = build_internal_runtime(&tool_root)?;
+    let (max_write_bytes, max_write_files) = config.write_quota();
     let mut rpc = RpcService::new(
         context,
         internal,
@@ -347,11 +494,13 @@ fn execute_code_handler(
         tool_root,
         interpreter.clone(),
         config.tool_call_budget(),
+        WorkspaceQuota::new(&cwd, max_write_bytes, max_write_files)?,
     );
 
-    let mut command = sandbox.command(&interpreter, &cwd, SandboxMode::Script)?;
+    let mut command = sandbox.command(&interpreter, &workspace, SandboxMode::Script)?;
     command.stdin(Stdio::piped());
-    let mut child = ChildGuard::spawn(command).map_err(|error| {
+    let spawn_fds = sandbox.spawn_fds(&workspace);
+    let mut child = spawn_sandboxed(command, &spawn_fds).map_err(|error| {
         ToolError::handler(format!(
             "execute_code could not start the sandboxed interpreter: {error}"
         ))
@@ -394,31 +543,22 @@ fn execute_code_handler(
             return Err(ToolError::internal("execute_code lost its stderr pipe"));
         }
     };
-    let stdout_reader = match spawn_capture_reader(
-        "execute-code-stdout",
-        stdout,
-        MAX_EXECUTE_CODE_STDOUT_BYTES,
-        STDOUT_HEAD_BYTES,
-    ) {
-        Ok(reader) => reader,
-        Err(error) => {
-            child.terminate();
-            return Err(error);
-        }
-    };
-    let stderr_reader = match spawn_capture_reader(
-        "execute-code-stderr",
-        stderr,
-        MAX_EXECUTE_CODE_STDERR_BYTES,
-        STDERR_HEAD_BYTES,
-    ) {
-        Ok(reader) => reader,
-        Err(error) => {
-            child.terminate();
-            let _ = stdout_reader.join();
-            return Err(error);
-        }
-    };
+    let mut stdout_pump =
+        match CapturePump::new(stdout, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES) {
+            Ok(pump) => pump,
+            Err(error) => {
+                child.terminate();
+                return Err(error);
+            }
+        };
+    let mut stderr_pump =
+        match CapturePump::new(stderr, MAX_EXECUTE_CODE_STDERR_BYTES, STDERR_HEAD_BYTES) {
+            Ok(pump) => pump,
+            Err(error) => {
+                child.terminate();
+                return Err(error);
+            }
+        };
 
     let exec_start = Instant::now();
     let deadline = exec_start
@@ -428,10 +568,10 @@ fn execute_code_handler(
             .max(Duration::from_millis(1));
     let mut timed_out = false;
     let exit_status = loop {
+        stdout_pump.pump();
+        stderr_pump.pump();
         if context.is_cancelled() {
             child.terminate();
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
             return Err(ToolError::new(
                 ToolErrorCode::Cancelled,
                 "execute_code cancelled; the sandbox job was killed",
@@ -445,8 +585,6 @@ fn execute_code_handler(
             Ok(None) => {}
             Err(error) => {
                 child.terminate();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
                 return Err(ToolError::handler(format!(
                     "execute_code could not wait for the sandboxed interpreter: {error}"
                 )));
@@ -459,15 +597,17 @@ fn execute_code_handler(
         }
         if let Err(error) = rpc.service() {
             child.terminate();
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
+            return Err(error);
+        }
+        if let Err(error) = rpc.check_quota() {
+            child.terminate();
             return Err(error);
         }
         thread::sleep(RPC_POLL_INTERVAL);
     };
 
-    let stdout_capture = stdout_reader.join();
-    let stderr_capture = stderr_reader.join();
+    let (stdout_capture, stderr_capture) = finish_captures(stdout_pump, stderr_pump);
+    rpc.check_quota_now()?;
     let stdout_rendered = render_capture(&stdout_capture, MAX_EXECUTE_CODE_STDOUT_BYTES, "STDOUT");
     let stderr_rendered = render_capture(&stderr_capture, MAX_EXECUTE_CODE_STDERR_BYTES, "STDERR");
     let mut output = stdout_rendered.text;
@@ -512,12 +652,13 @@ fn execute_code_handler(
         }
     };
 
-    redact_in_place(&mut output, &sandbox.token);
+    redact_in_place(&mut output, &sandbox.key);
     let mut errors = std::mem::take(&mut rpc.errors);
     for error in &mut errors {
-        redact_json_value(error, &sandbox.token);
+        redact_json_value(error, &sandbox.key);
     }
 
+    let (max_write_bytes, max_write_files) = config.write_quota();
     let mut result = json!({
         "status": status,
         "output": output,
@@ -536,10 +677,20 @@ fn execute_code_handler(
         "cwd_source": cwd_source,
         "sandbox": {
             "backend": "bubblewrap",
+            "verified": true,
+            "bubblewrap_version": sandbox.backend.version,
+            "binary_sha256": sandbox.backend.digest,
+            "isolation_probe": "namespace-mount-network-pid-sentinel",
             "namespaces": ["user", "mount", "pid", "net", "ipc", "uts"],
             "network": "none",
             "host_home": "not-mounted",
-            "capability": "stdin-one-call"
+            "capability": "stdin-hmac-per-request",
+            "capability_note": "the sandboxed script necessarily holds the HMAC key in its own memory; same-uid ptrace/memory access is not prevented and split/encoded output is only partially redacted"
+        },
+        "workspace_limits": {
+            "max_new_bytes": max_write_bytes,
+            "max_new_entries": max_write_files,
+            "enforcement": "kernel RLIMIT_FSIZE per file plus parent-side tree metering"
         },
         "kernel": {
             "persistent": false,
@@ -559,7 +710,7 @@ fn execute_code_handler(
     if !errors.is_empty() {
         result["tool_errors"] = json!(errors);
     }
-    redact_json_value(&mut result, &sandbox.token);
+    redact_json_value(&mut result, &sandbox.key);
     Ok(result)
 }
 
@@ -572,6 +723,8 @@ fn round_seconds(duration: Duration) -> f64 {
 #[derive(Clone, Debug)]
 struct SandboxBackend {
     bwrap: PathBuf,
+    version: String,
+    digest: String,
 }
 
 impl SandboxBackend {
@@ -585,125 +738,145 @@ impl SandboxBackend {
         }
         #[cfg(target_os = "linux")]
         {
-            let path = resolve_backend_path(config)?;
-            let backend = Self { bwrap: path };
-            backend.probe(context)?;
-            Ok(backend)
+            let (path, explicit) = resolve_backend_path(config)?;
+            let path = validate_sandbox_binary(&path, explicit)?;
+            let digest = sha256_file(&path)?;
+            let backend = Self {
+                bwrap: path,
+                version: String::new(),
+                digest,
+            };
+            backend
+                .clone()
+                .verify_identity(context)
+                .map(|version| Self { version, ..backend })
         }
+    }
+
+    /// Identity checks beyond the basename: version shape, required option
+    /// surface, and refusal of an unknown option. `/bin/true`-style shims exit
+    /// zero for all of these arguments and fail here; a shim that forges the
+    /// text still has to pass the behavioral sentinel probe.
+    #[cfg(target_os = "linux")]
+    fn verify_identity(&self, context: &ToolContext) -> Result<String, ToolError> {
+        let (version_status, version_stdout, version_stderr) = run_capture(
+            self.plain_command(["--version"]),
+            context,
+            BACKEND_IDENTITY_TIMEOUT,
+            "bubblewrap --version",
+        )?;
+        let version_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&version_stdout.bytes()),
+            String::from_utf8_lossy(&version_stderr.bytes())
+        );
+        let version = parse_bubblewrap_version(&version_text).ok_or_else(|| {
+            ToolError::handler(format!(
+                "execute_code refuses a non-bubblewrap sandbox binary '{}': --version did not report a bubblewrap version (exit {}): {}",
+                self.bwrap.display(),
+                version_status.and_then(|status| status.code()).unwrap_or(-1),
+                truncate_chars(version_text.trim(), 300)
+            ))
+        })?;
+        if !version_status.is_some_and(|status| status.success()) {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses sandbox binary '{}': --version exited non-zero",
+                self.bwrap.display()
+            )));
+        }
+
+        let (help_status, help_stdout, help_stderr) = run_capture(
+            self.plain_command(["--help"]),
+            context,
+            BACKEND_IDENTITY_TIMEOUT,
+            "bubblewrap --help",
+        )?;
+        let help_text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&help_stdout.bytes()),
+            String::from_utf8_lossy(&help_stderr.bytes())
+        );
+        if !help_status.is_some_and(|status| status.success()) {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses sandbox binary '{}': --help exited non-zero",
+                self.bwrap.display()
+            )));
+        }
+        let missing: Vec<&str> = REQUIRED_BWRAP_OPTIONS
+            .iter()
+            .copied()
+            .filter(|option| !help_text.contains(option))
+            .collect();
+        if !missing.is_empty() {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses sandbox binary '{}': it does not advertise required bubblewrap options {}",
+                self.bwrap.display(),
+                missing.join(", ")
+            )));
+        }
+
+        let (bogus_status, bogus_stdout, bogus_stderr) = run_capture(
+            self.plain_command(["--hermes-execute-code-unsupported-option"]),
+            context,
+            BACKEND_IDENTITY_TIMEOUT,
+            "bubblewrap unknown-option probe",
+        )?;
+        match bogus_status {
+            Some(status) if !status.success() => {}
+            Some(status) => {
+                return Err(ToolError::handler(format!(
+                    "execute_code refuses sandbox binary '{}': it accepted an unknown bubblewrap option with exit {} (a shim that ignores arguments is not bubblewrap): {}{}",
+                    self.bwrap.display(),
+                    status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&bogus_stdout.bytes()).trim(),
+                    String::from_utf8_lossy(&bogus_stderr.bytes()).trim()
+                )))
+            }
+            None => {
+                return Err(ToolError::handler(format!(
+                    "execute_code refuses sandbox binary '{}': the unknown-option probe timed out; a real bubblewrap rejects unknown options immediately",
+                    self.bwrap.display()
+                )))
+            }
+        }
+        Ok(version)
     }
 
     #[cfg(target_os = "linux")]
-    fn probe(&self, context: &ToolContext) -> Result<(), ToolError> {
+    fn plain_command<const N: usize>(&self, args: [&str; N]) -> Command {
         let mut command = Command::new(&self.bwrap);
-        push_namespace_args(&mut command);
-        command.arg("--ro-bind").arg("/usr").arg("/usr");
-        if Path::new("/usr/bin").is_dir() {
-            command.arg("--symlink").arg("usr/bin").arg("/bin");
-        }
-        if Path::new("/usr/sbin").is_dir() {
-            command.arg("--symlink").arg("usr/sbin").arg("/sbin");
-        }
-        if Path::new("/usr/lib").is_dir() {
-            command.arg("--symlink").arg("usr/lib").arg("/lib");
-        }
-        if Path::new("/usr/lib64").is_dir() {
-            command.arg("--symlink").arg("usr/lib64").arg("/lib64");
-        }
-        if Path::new("/etc/ld.so.cache").is_file() {
-            command
-                .arg("--ro-bind")
-                .arg("/etc/ld.so.cache")
-                .arg("/etc/ld.so.cache");
-        }
-        command.args(["--proc", "/proc", "--dev", "/dev", "--"]);
-        command.arg("/bin/true");
         command
+            .args(args)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = ChildGuard::spawn(command).map_err(|error| {
-            ToolError::handler(format!(
-                "execute_code could not execute bubblewrap '{}': {error}",
-                self.bwrap.display()
-            ))
-        })?;
-        let stderr = match child.take_stderr() {
-            Some(stderr) => stderr,
-            None => {
-                child.terminate();
-                return Err(ToolError::internal(
-                    "execute_code lost the bubblewrap probe stderr pipe",
-                ));
-            }
-        };
-        let reader = match spawn_capture_reader(
-            "execute-code-bwrap-probe",
-            stderr,
-            MAX_EXECUTE_CODE_STDERR_BYTES,
-            STDERR_HEAD_BYTES,
-        ) {
-            Ok(reader) => reader,
-            Err(error) => {
-                child.terminate();
-                return Err(error);
-            }
-        };
-        let window = SANDBOX_PROBE_TIMEOUT.min(context.remaining().saturating_sub(RESULT_MARGIN));
-        if window.is_zero() {
-            child.terminate();
-            let _ = reader.join();
-            return Err(ToolError::new(
-                ToolErrorCode::Timeout,
-                "execute_code has no remaining deadline to probe the sandbox backend",
-            ));
-        }
-        let deadline = Instant::now() + window;
-        let status = loop {
-            if let Err(error) = context.check() {
-                child.terminate();
-                let _ = reader.join();
-                return Err(error);
-            }
-            match child.try_wait() {
-                Ok(Some(_status)) => {
-                    child.reap();
-                    break Some(_status);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    child.terminate();
-                    let _ = reader.join();
-                    return Err(ToolError::handler(format!(
-                        "execute_code could not wait for the bubblewrap probe: {error}"
-                    )));
-                }
-            }
-            if Instant::now() >= deadline {
-                child.terminate();
-                break None;
-            }
-            thread::sleep(WAIT_POLL_INTERVAL);
-        };
-        let capture = reader.join();
-        let detail = String::from_utf8_lossy(&capture.bytes()).into_owned();
-        match status {
-            Some(status) if status.success() => Ok(()),
-            Some(status) => Err(ToolError::handler(format!(
-                "execute_code refuses to run: bubblewrap cannot create the required user/mount/PID/network namespaces (probe exit {}): {}",
-                status.code().unwrap_or(-1),
-                truncate_chars(detail.trim(), 500)
-            ))),
-            None => Err(ToolError::handler(format!(
-                "execute_code refuses to run: the bubblewrap sandbox probe timed out after {}s",
-                window.as_secs()
-            ))),
-        }
+        command
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn verify_identity(&self, _context: &ToolContext) -> Result<String, ToolError> {
+        Err(ToolError::handler(
+            "execute_code has no Linux bubblewrap identity probe on this platform",
+        ))
     }
 }
 
-fn resolve_backend_path(config: &CodeExecutionConfig) -> Result<PathBuf, ToolError> {
+fn parse_bubblewrap_version(text: &str) -> Option<String> {
+    let line = text.lines().next()?.trim();
+    let raw = line.strip_prefix("bubblewrap ")?;
+    let mut parts = raw.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next()?.parse().ok()?;
+    let patch: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(format!("{major}.{minor}.{patch}"))
+}
+
+fn resolve_backend_path(config: &CodeExecutionConfig) -> Result<(PathBuf, bool), ToolError> {
     if let Some(explicit) = &config.bwrap {
         if !explicit.is_absolute() {
             return Err(ToolError::handler(format!(
@@ -711,12 +884,12 @@ fn resolve_backend_path(config: &CodeExecutionConfig) -> Result<PathBuf, ToolErr
                 explicit.display()
             )));
         }
-        return validate_sandbox_binary(explicit);
+        return Ok((explicit.clone(), true));
     }
     for candidate in ["/usr/bin/bwrap", "/usr/local/bin/bwrap"] {
         let path = Path::new(candidate);
         if path.exists() {
-            return validate_sandbox_binary(path);
+            return Ok((path.to_path_buf(), false));
         }
     }
     Err(ToolError::handler(
@@ -724,7 +897,7 @@ fn resolve_backend_path(config: &CodeExecutionConfig) -> Result<PathBuf, ToolErr
     ))
 }
 
-fn validate_sandbox_binary(path: &Path) -> Result<PathBuf, ToolError> {
+fn validate_sandbox_binary(path: &Path, explicit: bool) -> Result<PathBuf, ToolError> {
     let canonical = fs::canonicalize(path).map_err(|error| {
         ToolError::handler(format!(
             "execute_code sandbox binary '{}' is unavailable: {error}; refusing to run unsandboxed",
@@ -753,7 +926,63 @@ fn validate_sandbox_binary(path: &Path) -> Result<PathBuf, ToolError> {
             )));
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.len() > 16 * 1024 * 1024 {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses implausibly large sandbox binary '{}'",
+                canonical.display()
+            )));
+        }
+        if metadata.mode() & 0o022 != 0 {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses group/other-writable sandbox binary '{}'",
+                canonical.display()
+            )));
+        }
+        let effective = rustix::process::geteuid().as_raw();
+        let owner = metadata.uid();
+        if owner != 0 && !(explicit && owner == effective) {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses sandbox binary '{}' owned by uid {owner}; the implicit path must be root-owned and an explicit path must be owned by root or the effective uid",
+                canonical.display()
+            )));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = explicit;
+    }
     Ok(canonical)
+}
+
+fn sha256_file(path: &Path) -> Result<String, ToolError> {
+    let mut file = fs::File::open(path).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code could not hash sandbox binary '{}': {error}",
+            path.display()
+        ))
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not hash sandbox binary '{}': {error}",
+                path.display()
+            ))
+        })?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn push_namespace_args(command: &mut Command) {
@@ -806,24 +1035,288 @@ fn validate_bind_root(root: &Path) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Broad system/runtime roots that can never be a writable workspace or a
+/// trusted workspace root. Temporary roots are handled separately: a private
+/// mode-0700 descendant is allowed, the root itself is not.
+const DENIED_WORKSPACE_ROOTS: &[&str] = &[
+    "/",
+    "/home",
+    "/root",
+    "/etc",
+    "/var",
+    "/var/tmp",
+    "/var/run",
+    "/run",
+    "/run/user",
+    "/tmp",
+    "/dev",
+    "/dev/shm",
+    "/proc",
+    "/sys",
+    "/boot",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/opt",
+    "/srv",
+    "/mnt",
+    "/media",
+    "/lost+found",
+];
+
+const DENIED_WORKSPACE_PREFIXES: &[&str] = &[
+    "/etc", "/root", "/run", "/proc", "/sys", "/dev", "/boot", "/usr", "/bin", "/sbin", "/lib",
+    "/lib64", "/var",
+];
+
+fn canonical_temp_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![PathBuf::from("/tmp"), PathBuf::from("/var/tmp")];
+    let temp = std::env::temp_dir();
+    if let Ok(canonical) = fs::canonicalize(&temp) {
+        if !dirs.contains(&canonical) {
+            dirs.push(canonical);
+        }
+    }
+    dirs
+}
+
+fn is_private_temp_root(path: &Path) -> bool {
+    canonical_temp_dirs()
+        .iter()
+        .any(|temp| temp != path && path.starts_with(temp))
+}
+
+#[cfg(unix)]
+fn validate_trusted_workspace_root(root: &Path) -> Result<PathBuf, ToolError> {
+    use std::os::unix::fs::MetadataExt;
+
+    if !root.is_absolute() || root == Path::new("/") {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses unsafe workspace root '{}'",
+            root.display()
+        )));
+    }
+    if root
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses workspace root '{}' containing relative components",
+            root.display()
+        )));
+    }
+    let metadata = fs::symlink_metadata(root).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code workspace root '{}' is unavailable: {error}",
+            root.display()
+        ))
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses workspace root '{}': it must be a real directory, not a symlink",
+            root.display()
+        )));
+    }
+    let canonical = fs::canonicalize(root).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code cannot canonicalize workspace root '{}': {error}",
+            root.display()
+        ))
+    })?;
+    if canonical == Path::new("/") {
+        return Err(ToolError::handler(
+            "execute_code refuses the host root as a workspace root",
+        ));
+    }
+    for denied in DENIED_WORKSPACE_ROOTS {
+        if canonical == Path::new(denied) {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses broad system/runtime directory '{}' as a workspace root",
+                canonical.display()
+            )));
+        }
+    }
+    for denied in DENIED_WORKSPACE_PREFIXES {
+        if *denied == "/var"
+            && canonical.starts_with("/var/tmp")
+            && is_private_temp_root(&canonical)
+        {
+            // A dedicated mode-0700 root under /var/tmp is the same class as
+            // one under /tmp; the mode check below still applies.
+            continue;
+        }
+        if canonical.starts_with(denied) {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses workspace root '{}' inside a host system/runtime tree",
+                canonical.display()
+            )));
+        }
+    }
+    if let Some(home) = home_directory() {
+        if canonical == home || home.starts_with(&canonical) {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses workspace root '{}' because it is or contains the host home directory",
+                canonical.display()
+            )));
+        }
+        for credential in [".ssh", ".gnupg", ".aws", ".config", ".kube", ".docker"] {
+            let protected = home.join(credential);
+            if canonical == protected || canonical.starts_with(&protected) {
+                return Err(ToolError::handler(format!(
+                    "execute_code refuses workspace root '{}' inside a host credential directory",
+                    canonical.display()
+                )));
+            }
+        }
+    }
+    // Reject a home root even when HOME is unset or spoofed: the canonical
+    // shape `/home/<user>` (or `/Users/<user>`) is still a credential and
+    // configuration root on the common layouts.
+    let components = canonical.components().count();
+    if components == 3 && (canonical.starts_with("/home") || canonical.starts_with("/Users")) {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses home directory '{}' as a workspace root; choose a project subdirectory",
+            canonical.display()
+        )));
+    }
+    let metadata = fs::metadata(&canonical).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code cannot inspect workspace root '{}': {error}",
+            canonical.display()
+        ))
+    })?;
+    #[cfg(target_os = "linux")]
+    let effective = rustix::process::geteuid().as_raw();
+    #[cfg(not(target_os = "linux"))]
+    let effective = metadata.uid();
+    if metadata.uid() != effective && metadata.uid() != 0 {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses workspace root '{}' owned by uid {} (effective uid is {effective})",
+            canonical.display(),
+            metadata.uid()
+        )));
+    }
+    if metadata.mode() & 0o022 != 0 {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses group/other-writable workspace root '{}'",
+            canonical.display()
+        )));
+    }
+    if is_private_temp_root(&canonical) && metadata.mode() & 0o077 != 0 {
+        return Err(ToolError::handler(format!(
+            "execute_code workspace root '{}' under a temporary directory must be mode 0700",
+            canonical.display()
+        )));
+    }
+    Ok(canonical)
+}
+
+#[cfg(not(unix))]
+fn validate_trusted_workspace_root(_root: &Path) -> Result<PathBuf, ToolError> {
+    Err(ToolError::handler(
+        "execute_code trusted workspace roots require the Linux bubblewrap backend",
+    ))
+}
+
+fn ensure_profile_workspace_root(home: &crate::home::ProfileHome) -> Result<PathBuf, ToolError> {
+    let candidate = home.home.join("execute-code");
+    match fs::symlink_metadata(&candidate) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(ToolError::handler(format!(
+                    "execute_code profile workspace '{}' must be a real directory",
+                    candidate.display()
+                )));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(&candidate).map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not create its profile workspace '{}': {error}",
+                    candidate.display()
+                ))
+            })?;
+        }
+        Err(error) => {
+            return Err(ToolError::handler(format!(
+                "execute_code could not inspect its profile workspace '{}': {error}",
+                candidate.display()
+            )))
+        }
+    }
+    let canonical_home = fs::canonicalize(&home.home).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code could not canonicalize the profile home '{}': {error}",
+            home.home.display()
+        ))
+    })?;
+    let canonical = fs::canonicalize(&candidate).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code could not canonicalize its profile workspace '{}': {error}",
+            candidate.display()
+        ))
+    })?;
+    if !canonical.starts_with(&canonical_home) {
+        return Err(ToolError::handler(
+            "execute_code profile workspace resolved outside the profile home",
+        ));
+    }
+    validate_trusted_workspace_root(&canonical)
+}
+
+fn resolve_trusted_workspace_root(
+    config: &CodeExecutionConfig,
+    context: &ToolContext,
+) -> Result<Option<PathBuf>, ToolError> {
+    if let Some(root) = &config.workspace_root {
+        return Ok(Some(validate_trusted_workspace_root(root)?));
+    }
+    if let Some(home) = context.profile_home() {
+        return Ok(Some(ensure_profile_workspace_root(&home)?));
+    }
+    if let Some(root) = &config.private_root {
+        return Ok(Some(validate_trusted_workspace_root(root)?));
+    }
+    Ok(None)
+}
+
 fn validate_workspace_bind(path: &Path) -> Result<(), ToolError> {
     if !path.is_absolute() || path == Path::new("/") {
         return Err(ToolError::handler(
             "execute_code refuses to bind the host root as its writable workspace",
         ));
     }
-    if let Some(home) = home_directory() {
-        if path == home || home.starts_with(path) {
+    for denied in DENIED_WORKSPACE_ROOTS {
+        if path == Path::new(denied) {
             return Err(ToolError::handler(format!(
-                "execute_code refuses workspace '{}' because it exposes the host home directory; choose a project subdirectory",
+                "execute_code refuses broad host path '{}' as a writable workspace",
                 path.display()
             )));
         }
     }
-    for sensitive in ["/proc", "/sys", "/dev", "/boot"] {
-        if path == Path::new(sensitive) || path.starts_with(sensitive) {
+    for denied in DENIED_WORKSPACE_PREFIXES {
+        if *denied == "/var" && path.starts_with("/var/tmp") && is_private_temp_root(path) {
+            continue;
+        }
+        if path.starts_with(denied) {
             return Err(ToolError::handler(format!(
-                "execute_code refuses workspace '{}' inside a host system tree",
+                "execute_code refuses workspace '{}' inside a host system/runtime tree",
+                path.display()
+            )));
+        }
+    }
+    if let Some(home) = home_directory() {
+        if path == home || home.starts_with(path) {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses workspace '{}' because it exposes the host home directory; choose a project subdirectory",
                 path.display()
             )));
         }
@@ -893,6 +1386,7 @@ fn interpreter_mount_roots(interpreter: &Path) -> Result<Vec<PathBuf>, ToolError
 fn resolve_interpreter(
     config: &CodeExecutionConfig,
     sandbox: &Sandbox,
+    workspace: &Workspace,
     context: &ToolContext,
 ) -> Result<PathBuf, ToolError> {
     let explicit = config.python.is_some();
@@ -919,7 +1413,7 @@ fn resolve_interpreter(
             Err(error) if explicit => return Err(error),
             Err(_) => continue,
         };
-        match probe_interpreter(sandbox, &canonical, context)? {
+        match probe_interpreter(sandbox, workspace, &canonical, context)? {
             InterpreterProbe::Usable => return Ok(canonical),
             InterpreterProbe::Unusable(detail) => last_detail = detail,
         }
@@ -1002,107 +1496,33 @@ enum InterpreterProbe {
 
 fn probe_interpreter(
     sandbox: &Sandbox,
+    workspace: &Workspace,
     interpreter: &Path,
     context: &ToolContext,
 ) -> Result<InterpreterProbe, ToolError> {
     let command = sandbox.command(
         interpreter,
-        &sandbox.root,
+        workspace,
         SandboxMode::Probe(SANDBOX_PROBE_CODE),
     )?;
-    let mut child = ChildGuard::spawn(command).map_err(|error| {
-        ToolError::handler(format!(
-            "execute_code could not start the sandboxed interpreter probe: {error}"
-        ))
-    })?;
-    let stdout = match child.take_stdout() {
-        Some(stdout) => stdout,
-        None => {
-            child.terminate();
-            return Err(ToolError::internal(
-                "execute_code lost the interpreter probe stdout pipe",
-            ));
-        }
-    };
-    let stderr = match child.take_stderr() {
-        Some(stderr) => stderr,
-        None => {
-            child.terminate();
-            return Err(ToolError::internal(
-                "execute_code lost the interpreter probe stderr pipe",
-            ));
-        }
-    };
-    let stdout_reader = match spawn_capture_reader(
-        "execute-code-probe-stdout",
-        stdout,
-        MAX_EXECUTE_CODE_STDOUT_BYTES,
-        STDOUT_HEAD_BYTES,
-    ) {
-        Ok(reader) => reader,
-        Err(error) => {
-            child.terminate();
-            return Err(error);
-        }
-    };
-    let stderr_reader = match spawn_capture_reader(
-        "execute-code-probe-stderr",
-        stderr,
-        MAX_EXECUTE_CODE_STDERR_BYTES,
-        STDERR_HEAD_BYTES,
-    ) {
-        Ok(reader) => reader,
-        Err(error) => {
-            child.terminate();
-            let _ = stdout_reader.join();
-            return Err(error);
-        }
-    };
     let window = INTERPRETER_PROBE_TIMEOUT.min(context.remaining().saturating_sub(RESULT_MARGIN));
     if window.is_zero() {
-        child.terminate();
-        let _ = stdout_reader.join();
-        let _ = stderr_reader.join();
         return Err(ToolError::new(
             ToolErrorCode::Timeout,
             "execute_code has no remaining deadline to probe the interpreter",
         ));
     }
-    let deadline = Instant::now() + window;
-    let status = loop {
-        if let Err(error) = context.check() {
-            child.terminate();
-            let _ = stdout_reader.join();
-            let _ = stderr_reader.join();
-            return Err(error);
-        }
-        match child.try_wait() {
-            Ok(Some(_status)) => {
-                child.reap();
-                break Some(_status);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                child.terminate();
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
-                return Err(ToolError::handler(format!(
-                    "execute_code could not wait for the sandboxed interpreter probe: {error}"
-                )));
-            }
-        }
-        if Instant::now() >= deadline {
-            child.terminate();
-            break None;
-        }
-        thread::sleep(WAIT_POLL_INTERVAL);
-    };
-    let stdout_capture = stdout_reader.join();
-    let stderr_capture = stderr_reader.join();
+    let (status, stdout_capture, stderr_capture) = run_capture_with_fds(
+        command,
+        &sandbox.spawn_fds(workspace),
+        context,
+        window,
+        "sandboxed interpreter probe",
+    )?;
     let stdout_text = String::from_utf8_lossy(&stdout_capture.bytes()).into_owned();
     let stderr_text = String::from_utf8_lossy(&stderr_capture.bytes()).into_owned();
-    let usable = status.map(|status| status.success()).unwrap_or(false)
-        && stdout_text.contains("HERMES_SANDBOX_OK");
+    let usable =
+        status.is_some_and(|status| status.success()) && stdout_text.contains("HERMES_SANDBOX_OK");
     if usable {
         Ok(InterpreterProbe::Usable)
     } else {
@@ -1115,12 +1535,220 @@ fn probe_interpreter(
     }
 }
 
+/// Prove the configured executable is behaviorally bubblewrap: the sentinel
+/// script runs only inside the mounted sandbox, sees no host sentinel/socket,
+/// cannot reach a host loopback listener, has its own PID namespace, and sees
+/// the declared writable workspace/TMPDIR. A shim that exits zero without
+/// applying the mounts never produces the success token.
+fn verify_sandbox_isolation(
+    sandbox: &Sandbox,
+    workspace: &Workspace,
+    interpreter: &Path,
+    context: &ToolContext,
+) -> Result<(), ToolError> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (sandbox, workspace, interpreter, context);
+        return Err(ToolError::handler(
+            "execute_code isolation sentinels require the Linux bubblewrap backend",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let temp = fs::canonicalize(std::env::temp_dir()).map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not canonicalize the host temp directory for its probe: {error}"
+            ))
+        })?;
+        let probe_base = create_random_private_dir(&temp, "hermes-execute-code-probe")?;
+        let _cleanup = ProbeCleanup(probe_base.clone());
+        let outside_file = probe_base.join("outside-sentinel.txt");
+        write_private_file(&outside_file, b"HOST-SENTINEL")?;
+        // AF_UNIX paths are limited to ~108 bytes; the private sandbox root
+        // can be longer, so use a short host /tmp name for the sentinel.
+        let outside_socket = PathBuf::from(format!("/tmp/hx-{:016x}.sock", rand::random::<u64>()));
+        let _socket_cleanup = PathCleanup(outside_socket.clone());
+        let _unix_listener =
+            std::os::unix::net::UnixListener::bind(&outside_socket).map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not create its host socket sentinel: {error}"
+                ))
+            })?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not bind its network sentinel listener: {error}"
+            ))
+        })?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not read its network sentinel address: {error}"
+                ))
+            })?
+            .port();
+        let host_home = home_directory().unwrap_or_default();
+        let parent_pid = std::process::id();
+        let script_path = sandbox.root.join(".hermes-isolation-probe.py");
+        let script = isolation_probe_script(
+            &outside_file,
+            &outside_socket,
+            &workspace.path,
+            &host_home,
+            parent_pid,
+            port,
+        );
+        write_private_file(&script_path, script.as_bytes())?;
+        let command =
+            sandbox.command(interpreter, workspace, SandboxMode::ProbeFile(&script_path))?;
+        let window = SANDBOX_PROBE_TIMEOUT.min(context.remaining().saturating_sub(RESULT_MARGIN));
+        if window.is_zero() {
+            let _ = fs::remove_file(&script_path);
+            return Err(ToolError::new(
+                ToolErrorCode::Timeout,
+                "execute_code has no remaining deadline for the sandbox isolation probe",
+            ));
+        }
+        let (status, stdout_capture, stderr_capture) = run_capture_with_fds(
+            command,
+            &sandbox.spawn_fds(workspace),
+            context,
+            window,
+            "sandbox isolation sentinel probe",
+        )?;
+        let _ = fs::remove_file(&script_path);
+        let stdout_text = String::from_utf8_lossy(&stdout_capture.bytes()).into_owned();
+        let stderr_text = String::from_utf8_lossy(&stderr_capture.bytes()).into_owned();
+        let verified = status.is_some_and(|status| status.success())
+            && stdout_text.contains("HERMES_SANDBOX_ISOLATION_OK");
+        if verified {
+            return Ok(());
+        }
+        let failures: Vec<&str> = stdout_text
+            .lines()
+            .filter(|line| line.starts_with("FAIL "))
+            .take(8)
+            .collect();
+        let detail = if failures.is_empty() {
+            format!(
+                "{}{}",
+                truncate_chars(stdout_text.trim(), 600),
+                truncate_chars(stderr_text.trim(), 600)
+            )
+        } else {
+            failures.join("; ")
+        };
+        Err(ToolError::handler(format!(
+            "execute_code refuses to run: the sandbox isolation sentinel probe failed (exit {}): {}",
+            status.and_then(|status| status.code()).unwrap_or(-1),
+            detail
+        )))
+    }
+}
+
+struct ProbeCleanup(PathBuf);
+
+impl Drop for ProbeCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct PathCleanup(PathBuf);
+
+impl Drop for PathCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn isolation_probe_script(
+    outside_file: &Path,
+    outside_socket: &Path,
+    workspace: &Path,
+    host_home: &Path,
+    parent_pid: u32,
+    port: u16,
+) -> String {
+    let outside_file = serde_json::to_string(&outside_file.to_string_lossy()).unwrap_or_default();
+    let outside_socket =
+        serde_json::to_string(&outside_socket.to_string_lossy()).unwrap_or_default();
+    let workspace = serde_json::to_string(&workspace.to_string_lossy()).unwrap_or_default();
+    let host_home = serde_json::to_string(&host_home.to_string_lossy()).unwrap_or_default();
+    format!(
+        r#"import os, socket, sys
+outside_file = {outside_file}
+outside_socket = {outside_socket}
+workspace = {workspace}
+host_home = {host_home}
+parent_pid = {parent_pid}
+port = {port}
+failures = []
+
+def check(name, condition, detail=""):
+    if condition:
+        print("OK " + name)
+    else:
+        failures.append(name)
+        print("FAIL " + name + ((" " + detail) if detail else ""))
+
+def hidden(path):
+    return not os.path.lexists(path)
+
+def writable(path):
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("probe")
+        os.unlink(path)
+        return True
+    except OSError:
+        return False
+
+check("cwd", os.path.realpath(os.getcwd()) == os.path.realpath(workspace))
+check("workspace_writable", writable(os.path.join(workspace, ".hermes-probe-write")))
+check("tmpdir_writable", writable(os.path.join(os.environ.get("TMPDIR") or "/tmp", ".hermes-probe-write")))
+check("host_file_hidden", hidden(outside_file))
+check("host_socket_hidden", hidden(outside_socket))
+check("etc_passwd_hidden", hidden("/etc/passwd"))
+check("etc_shadow_hidden", hidden("/etc/shadow"))
+check("root_hidden", hidden("/root"))
+check("host_home_hidden", hidden(os.path.join(host_home, ".bashrc")) if host_home else True)
+check("dev_mem_hidden", hidden("/dev/mem"))
+check("sys_kernel_hidden", hidden("/sys/kernel"))
+check("usr_read_only", not writable("/usr/.hermes-probe-write"))
+
+parent_visible = os.path.exists("/proc/%d" % parent_pid)
+numeric = sorted(int(entry) for entry in os.listdir("/proc") if entry.isdigit())
+check("pid_namespace", os.getppid() in (0, 1) and not parent_visible and parent_pid not in numeric)
+check("pid_namespace_ids", len(numeric) <= 3)
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+sock.settimeout(1.0)
+try:
+    sock.connect(("127.0.0.1", port))
+    network_denied = False
+except OSError:
+    network_denied = True
+finally:
+    sock.close()
+check("network_denied", network_denied)
+
+print("HERMES_SANDBOX_ISOLATION_OK" if not failures else "HERMES_SANDBOX_ISOLATION_FAIL")
+sys.exit(0 if not failures else 1)
+"#
+    )
+}
+
+type ResolvedCwd = (PathBuf, &'static str, Option<String>, Option<PathBuf>);
+
 fn resolve_script_cwd(
     config: &CodeExecutionConfig,
     sandbox: &Sandbox,
-) -> Result<(PathBuf, &'static str, Option<String>), ToolError> {
+    context: &ToolContext,
+) -> Result<ResolvedCwd, ToolError> {
     let Some(configured) = &config.cwd else {
-        return Ok((sandbox.root.clone(), "private", None));
+        return Ok((sandbox.root.clone(), "private", None, None));
     };
     if !configured.is_absolute() {
         return Err(ToolError::handler(format!(
@@ -1128,24 +1756,224 @@ fn resolve_script_cwd(
             configured.display()
         )));
     }
-    if let Ok(metadata) = fs::metadata(configured) {
-        if metadata.is_dir() {
-            if let Ok(canonical) = fs::canonicalize(configured) {
-                if canonical.is_dir() {
-                    validate_workspace_bind(&canonical)?;
-                    return Ok((canonical, "configured", None));
-                }
+    let metadata = match fs::symlink_metadata(configured) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((
+                sandbox.root.clone(),
+                "private",
+                Some(configured.to_string_lossy().into_owned()),
+                None,
+            ));
+        }
+        Err(error) => {
+            return Err(ToolError::handler(format!(
+                "execute_code could not inspect configured cwd '{}': {error}",
+                configured.display()
+            )));
+        }
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses a symlinked configured cwd '{}'; choose a real directory",
+            configured.display()
+        )));
+    }
+    if !metadata.is_dir() {
+        return Err(ToolError::handler(format!(
+            "execute_code configured cwd '{}' is not a directory",
+            configured.display()
+        )));
+    }
+    let Some(root) = resolve_trusted_workspace_root(config, context)? else {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses configured cwd '{}': no trusted workspace root is configured (set HERMES_EXECUTE_CODE_WORKSPACE_ROOT or bind a profile home)",
+            configured.display()
+        )));
+    };
+    let relative = configured.strip_prefix(&root).map_err(|_| {
+        ToolError::handler(format!(
+            "execute_code refuses configured cwd '{}': it is not lexically under the trusted workspace root '{}'",
+            configured.display(),
+            root.display()
+        ))
+    })?;
+    if relative.as_os_str().is_empty() {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses configured cwd '{}': it is the trusted workspace root itself, not a strict descendant",
+            configured.display()
+        )));
+    }
+    let mut walked = root.clone();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => walked.push(name),
+            _ => {
+                return Err(ToolError::handler(format!(
+                    "execute_code refuses configured cwd '{}': relative components are not allowed",
+                    configured.display()
+                )))
             }
         }
+        let metadata = fs::symlink_metadata(&walked).map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not inspect configured cwd component '{}': {error}",
+                walked.display()
+            ))
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses configured cwd '{}': component '{}' is a symlink",
+                configured.display(),
+                walked.display()
+            )));
+        }
+        if !metadata.is_dir() {
+            return Err(ToolError::handler(format!(
+                "execute_code configured cwd '{}': component '{}' is not a directory",
+                configured.display(),
+                walked.display()
+            )));
+        }
     }
-    Ok((
-        sandbox.root.clone(),
-        "private",
-        Some(configured.to_string_lossy().into_owned()),
-    ))
+    let canonical = fs::canonicalize(configured).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code could not canonicalize configured cwd '{}': {error}",
+            configured.display()
+        ))
+    })?;
+    if canonical != walked {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses configured cwd '{}': it resolved to '{}' instead of the verified symlink-free path '{}'",
+            configured.display(),
+            canonical.display(),
+            walked.display()
+        )));
+    }
+    validate_workspace_bind(&canonical)?;
+    Ok((canonical, "configured", None, Some(root)))
 }
 
-// ── Private sandbox ─────────────────────────────────────────────────────────
+// ── Private sandbox and workspace handles ───────────────────────────────────
+
+struct Workspace {
+    path: PathBuf,
+    fd: std::fs::File,
+}
+
+impl Workspace {
+    /// Open a directory for `--bind-fd` without following a symlink in the
+    /// final component. The private per-call directory is created by this
+    /// process and is safe for this path.
+    fn open(path: &Path) -> Result<Self, ToolError> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            return Err(ToolError::handler(
+                "execute_code workspace descriptors require the Linux bubblewrap backend",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let fd = rfs::open(
+                path,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not open its workspace '{}' safely: {error}",
+                    path.display()
+                ))
+            })?;
+            let file = std::fs::File::from(fd);
+            let metadata = file.metadata().map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not inspect its workspace '{}': {error}",
+                    path.display()
+                ))
+            })?;
+            if !metadata.is_dir() {
+                return Err(ToolError::handler(format!(
+                    "execute_code workspace '{}' is not a directory",
+                    path.display()
+                )));
+            }
+            Ok(Self {
+                path: path.to_path_buf(),
+                fd: file,
+            })
+        }
+    }
+
+    /// Open a strict descendant of `root` with `openat2(NO_SYMLINKS)`, so no
+    /// component below the trusted root can be redirected by a symlink swap
+    /// between validation and mount.
+    #[cfg(target_os = "linux")]
+    fn open_under(root: &Path, path: &Path) -> Result<Self, ToolError> {
+        let relative = path.strip_prefix(root).map_err(|_| {
+            ToolError::handler(format!(
+                "execute_code refuses workspace '{}' outside '{}'",
+                path.display(),
+                root.display()
+            ))
+        })?;
+        if relative.as_os_str().is_empty() {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses workspace root '{}' itself as the configured cwd",
+                root.display()
+            )));
+        }
+        let root_fd = rfs::open(
+            root,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not open trusted workspace root '{}': {error}",
+                root.display()
+            ))
+        })?;
+        let fd = rfs::openat2(
+            &root_fd,
+            relative,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            rfs::ResolveFlags::NO_SYMLINKS | rfs::ResolveFlags::NO_MAGICLINKS,
+        )
+        .map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code refused workspace '{}': openat2 with NO_SYMLINKS failed: {error}",
+                path.display()
+            ))
+        })?;
+        let file = std::fs::File::from(fd);
+        let metadata = file.metadata().map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not inspect workspace '{}': {error}",
+                path.display()
+            ))
+        })?;
+        if !metadata.is_dir() {
+            return Err(ToolError::handler(format!(
+                "execute_code workspace '{}' is not a directory",
+                path.display()
+            )));
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            fd: file,
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn open_under(_root: &Path, _path: &Path) -> Result<Self, ToolError> {
+        Err(ToolError::handler(
+            "execute_code workspace descriptors require the Linux bubblewrap backend",
+        ))
+    }
+}
 
 struct Sandbox {
     root: PathBuf,
@@ -1153,9 +1981,11 @@ struct Sandbox {
     responses: PathBuf,
     home: PathBuf,
     script: PathBuf,
-    token: String,
+    key: String,
     call_id: String,
     backend: SandboxBackend,
+    #[cfg(target_os = "linux")]
+    root_fd: std::fs::File,
     #[cfg(target_os = "linux")]
     requests_dir: std::fs::File,
     #[cfg(target_os = "linux")]
@@ -1235,9 +2065,11 @@ impl Sandbox {
                 responses,
                 home,
                 script,
-                token: format!("{:032x}", rand::random::<u128>()),
-                call_id: format!("{:032x}", rand::random::<u128>()),
+                key: random_hex(32),
+                call_id: random_hex(16),
                 backend: backend.clone(),
+                #[cfg(target_os = "linux")]
+                root_fd: open_bind_dir(&canonical_root)?,
                 #[cfg(target_os = "linux")]
                 requests_dir: open_rpc_dir(&canonical_root.join("rpc").join("requests"))?,
                 #[cfg(target_os = "linux")]
@@ -1252,7 +2084,7 @@ impl Sandbox {
 
     fn rpc_config_line(&self) -> String {
         let config = json!({
-            "token": self.token,
+            "key": self.key,
             "call": self.call_id,
             "requests": self.requests.to_string_lossy(),
             "responses": self.responses.to_string_lossy(),
@@ -1264,22 +2096,36 @@ impl Sandbox {
         line
     }
 
+    #[cfg(target_os = "linux")]
+    fn spawn_fds<'a>(&'a self, workspace: &'a Workspace) -> Vec<&'a std::fs::File> {
+        let mut fds = vec![&self.root_fd];
+        if workspace.path != self.root {
+            fds.push(&workspace.fd);
+        }
+        fds
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn spawn_fds<'a>(&'a self, _workspace: &'a Workspace) -> Vec<&'a std::fs::File> {
+        Vec::new()
+    }
+
     fn command(
         &self,
         interpreter: &Path,
-        cwd: &Path,
+        workspace: &Workspace,
         mode: SandboxMode<'_>,
     ) -> Result<Command, ToolError> {
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (interpreter, cwd, mode);
+            let _ = (interpreter, workspace, mode);
             return Err(ToolError::handler(
                 "execute_code has no OS-enforced sandbox on this platform",
             ));
         }
         #[cfg(target_os = "linux")]
         {
-            if !cwd.is_absolute() {
+            if !workspace.path.is_absolute() || !self.root.is_absolute() {
                 return Err(ToolError::handler(
                     "execute_code sandbox cwd must be absolute",
                 ));
@@ -1304,17 +2150,21 @@ impl Sandbox {
             for root in pruned {
                 command.arg("--ro-bind").arg(&root).arg(&root);
             }
-            if Path::new("/usr/bin").is_dir() {
-                command.arg("--symlink").arg("usr/bin").arg("/bin");
-            }
-            if Path::new("/usr/sbin").is_dir() {
-                command.arg("--symlink").arg("usr/sbin").arg("/sbin");
-            }
-            if Path::new("/usr/lib").is_dir() {
-                command.arg("--symlink").arg("usr/lib").arg("/lib");
-            }
-            if Path::new("/usr/lib64").is_dir() {
-                command.arg("--symlink").arg("usr/lib64").arg("/lib64");
+            for (target, host_source, link_target) in [
+                ("/bin", "/usr/bin", "usr/bin"),
+                ("/sbin", "/usr/sbin", "usr/sbin"),
+                ("/lib", "/usr/lib", "usr/lib"),
+                ("/lib64", "/usr/lib64", "usr/lib64"),
+            ] {
+                if fs::symlink_metadata(target)
+                    .map(|metadata| metadata.file_type().is_dir())
+                    .unwrap_or(false)
+                {
+                    validate_bind_root(Path::new(target))?;
+                    command.arg("--ro-bind").arg(target).arg(target);
+                } else if Path::new(host_source).is_dir() {
+                    command.arg("--symlink").arg(link_target).arg(target);
+                }
             }
             if Path::new("/etc/ld.so.cache").is_file() {
                 command
@@ -1329,11 +2179,17 @@ impl Sandbox {
                     .arg("/etc/localtime");
             }
             command.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
-            command.arg("--bind").arg(&self.root).arg(&self.root);
-            if cwd != self.root {
-                command.arg("--bind").arg(cwd).arg(cwd);
+            command
+                .arg("--bind-fd")
+                .arg(self.root_fd.as_raw_fd().to_string())
+                .arg(&self.root);
+            if workspace.path != self.root {
+                command
+                    .arg("--bind-fd")
+                    .arg(workspace.fd.as_raw_fd().to_string())
+                    .arg(&workspace.path);
             }
-            command.arg("--chdir").arg(cwd);
+            command.arg("--chdir").arg(&workspace.path);
             command.arg("--").arg(interpreter).arg("-c");
             command.arg(SANDBOX_RUNTIME_WRAPPER);
             match mode {
@@ -1342,6 +2198,9 @@ impl Sandbox {
                 }
                 SandboxMode::Probe(code) => {
                     command.arg("probe").arg(code);
+                }
+                SandboxMode::ProbeFile(path) => {
+                    command.arg("file").arg(path);
                 }
                 SandboxMode::Shell(command_text) => {
                     command.arg("shell").arg(command_text);
@@ -1363,6 +2222,7 @@ impl Sandbox {
 enum SandboxMode<'a> {
     Script,
     Probe(&'a str),
+    ProbeFile(&'a Path),
     Shell(&'a str),
 }
 
@@ -1406,6 +2266,75 @@ fn create_private_subdir(parent: &Path, name: &str) -> Result<PathBuf, ToolError
         ))
     })?;
     Ok(path)
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buffer = vec![0u8; bytes];
+    rand::thread_rng().fill_bytes(&mut buffer);
+    buffer.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn open_bind_dir(path: &Path) -> Result<std::fs::File, ToolError> {
+    let fd = rfs::open(
+        path,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code could not open its sandbox directory '{}' safely: {error}",
+            path.display()
+        ))
+    })?;
+    Ok(std::fs::File::from(fd))
+}
+
+/// Temporarily clear `FD_CLOEXEC` on exactly the directory descriptors that
+/// bubblewrap must inherit for `--bind-fd`. The guard restores the flag as soon
+/// as `spawn` returns, so no other child keeps these descriptors.
+#[cfg(target_os = "linux")]
+struct InheritedFds<'a> {
+    fds: Vec<&'a std::fs::File>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> InheritedFds<'a> {
+    fn enable(fds: &[&'a std::fs::File]) -> std::io::Result<Self> {
+        let mut enabled: Vec<&'a std::fs::File> = Vec::new();
+        for fd in fds {
+            if let Err(error) = rustix::io::fcntl_setfd(*fd, rustix::io::FdFlags::empty()) {
+                for previous in &enabled {
+                    let _ = rustix::io::fcntl_setfd(*previous, rustix::io::FdFlags::CLOEXEC);
+                }
+                return Err(error.into());
+            }
+            enabled.push(fd);
+        }
+        Ok(Self { fds: enabled })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for InheritedFds<'_> {
+    fn drop(&mut self) {
+        for fd in &self.fds {
+            let _ = rustix::io::fcntl_setfd(*fd, rustix::io::FdFlags::CLOEXEC);
+        }
+    }
+}
+
+fn spawn_sandboxed(command: Command, fds: &[&std::fs::File]) -> std::io::Result<ChildGuard> {
+    #[cfg(target_os = "linux")]
+    {
+        let _inherit = InheritedFds::enable(fds)?;
+        ChildGuard::spawn(command)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fds;
+        ChildGuard::spawn(command)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1481,6 +2410,160 @@ fn configure_child_env(command: &mut Command, home: &Path, root: &Path, interpre
         .env("PYTHONUNBUFFERED", "1");
 }
 
+// ── Request authentication and workspace metering ───────────────────────────
+
+fn decode_hex(raw: &str) -> Option<Vec<u8>> {
+    if raw.len() % 2 != 0 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(raw.len() / 2);
+    let chars: Vec<char> = raw.chars().collect();
+    for pair in chars.chunks_exact(2) {
+        let high = pair[0].to_digit(16)?;
+        let low = pair[1].to_digit(16)?;
+        bytes.push(((high << 4) | low) as u8);
+    }
+    Some(bytes)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut normalized = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        let digest = Sha256::digest(key);
+        normalized[..digest.len()].copy_from_slice(&digest);
+    } else {
+        normalized[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    let mut outer = Sha256::new();
+    let mut inner_key = [0u8; BLOCK];
+    let mut outer_key = [0u8; BLOCK];
+    for index in 0..BLOCK {
+        inner_key[index] = normalized[index] ^ 0x36;
+        outer_key[index] = normalized[index] ^ 0x5c;
+    }
+    inner.update(inner_key);
+    inner.update(message);
+    let inner = inner.finalize();
+    outer.update(outer_key);
+    outer.update(inner);
+    let outer = outer.finalize();
+    let mut tag = [0u8; 32];
+    tag.copy_from_slice(&outer);
+    tag
+}
+
+fn request_auth(key_hex: &str, call_id: &str, sequence: u64, body: &str) -> String {
+    let Some(key) = decode_hex(key_hex) else {
+        return String::new();
+    };
+    let message = format!("{call_id}\n{sequence}\n{body}");
+    hex_encode(&hmac_sha256(&key, message.as_bytes()))
+}
+
+/// Parent-side metering of the configured writable workspace. `RLIMIT_FSIZE`
+/// is the kernel bound per file; this bounds the call's aggregate new bytes
+/// and entries. The walk intentionally does not follow symlinks and fails
+/// closed when a workspace is too large to meter.
+struct WorkspaceQuota {
+    root: PathBuf,
+    baseline_bytes: u64,
+    baseline_entries: u64,
+    max_bytes: u64,
+    max_entries: u64,
+    last_check: Instant,
+}
+
+impl WorkspaceQuota {
+    fn new(root: &Path, max_bytes: u64, max_entries: u64) -> Result<Self, ToolError> {
+        let (baseline_bytes, baseline_entries) = meter_workspace(root)?;
+        Ok(Self {
+            root: root.to_path_buf(),
+            baseline_bytes,
+            baseline_entries,
+            max_bytes,
+            max_entries,
+            last_check: Instant::now(),
+        })
+    }
+
+    fn check(&mut self, force: bool) -> Result<(), ToolError> {
+        if !force && self.last_check.elapsed() < WORKSPACE_QUOTA_INTERVAL {
+            return Ok(());
+        }
+        self.last_check = Instant::now();
+        let (bytes, entries) = meter_workspace(&self.root)?;
+        let new_bytes = bytes.saturating_sub(self.baseline_bytes);
+        let new_entries = entries.saturating_sub(self.baseline_entries);
+        if new_bytes > self.max_bytes {
+            return Err(ToolError::handler(format!(
+                "execute_code workspace write quota exceeded: {new_bytes} new bytes (limit {}) in '{}'",
+                self.max_bytes,
+                self.root.display()
+            )));
+        }
+        if new_entries > self.max_entries {
+            return Err(ToolError::handler(format!(
+                "execute_code workspace entry quota exceeded: {new_entries} new entries (limit {}) in '{}'",
+                self.max_entries,
+                self.root.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn meter_workspace(root: &Path) -> Result<(u64, u64), ToolError> {
+    let mut bytes = 0u64;
+    let mut entries = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        let read = fs::read_dir(&directory).map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not meter workspace directory '{}': {error}",
+                directory.display()
+            ))
+        })?;
+        for entry in read {
+            let entry = entry.map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not meter a workspace entry in '{}': {error}",
+                    directory.display()
+                ))
+            })?;
+            entries = entries.saturating_add(1);
+            if entries > MAX_WORKSPACE_METER_ENTRIES {
+                return Err(ToolError::handler(format!(
+                    "execute_code workspace '{}' exceeds the {MAX_WORKSPACE_METER_ENTRIES}-entry metering cap; choose a smaller workspace",
+                    root.display()
+                )));
+            }
+            let path = entry.path();
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(ToolError::handler(format!(
+                        "execute_code could not meter workspace entry '{}': {error}",
+                        path.display()
+                    )))
+                }
+            };
+            if metadata.file_type().is_dir() {
+                stack.push(path);
+            } else if metadata.file_type().is_file() {
+                bytes = bytes.saturating_add(metadata.len());
+            }
+        }
+    }
+    Ok((bytes, entries))
+}
+
 // ── RPC service ─────────────────────────────────────────────────────────────
 
 struct RpcService<'a> {
@@ -1494,6 +2577,7 @@ struct RpcService<'a> {
     errors: Vec<Value>,
     log_entries: usize,
     sequence: RpcSequence,
+    quota: WorkspaceQuota,
 }
 
 impl<'a> RpcService<'a> {
@@ -1504,6 +2588,7 @@ impl<'a> RpcService<'a> {
         root: PathBuf,
         interpreter: PathBuf,
         max_calls: usize,
+        quota: WorkspaceQuota,
     ) -> Self {
         Self {
             context,
@@ -1516,7 +2601,16 @@ impl<'a> RpcService<'a> {
             errors: Vec::new(),
             log_entries: 0,
             sequence: RpcSequence::new(),
+            quota,
         }
+    }
+
+    fn check_quota(&mut self) -> Result<(), ToolError> {
+        self.quota.check(false)
+    }
+
+    fn check_quota_now(&mut self) -> Result<(), ToolError> {
+        self.quota.check(true)
     }
 
     #[cfg(target_os = "linux")]
@@ -1574,7 +2668,7 @@ impl<'a> RpcService<'a> {
                 "execute_code could not remove RPC request '{name}' after reading it: {error}; refusing replay"
             )));
         }
-        let request: Value = match serde_json::from_slice(&raw) {
+        let envelope: Value = match serde_json::from_slice(&raw) {
             Ok(value) => value,
             Err(_) => {
                 self.respond(
@@ -1585,14 +2679,30 @@ impl<'a> RpcService<'a> {
                 return Ok(());
             }
         };
-        let authorized = constant_time_eq(
-            request.get("token").and_then(Value::as_str).unwrap_or(""),
-            &self.sandbox.token,
-        ) && constant_time_eq(
-            request.get("call").and_then(Value::as_str).unwrap_or(""),
-            &self.sandbox.call_id,
-        );
-        if !authorized {
+        if envelope.get("seq").and_then(Value::as_u64) != Some(sequence) {
+            self.respond(
+                sequence,
+                rpc_error("RPC request sequence mismatch", "invalid_arguments"),
+            )?;
+            self.sequence.advance(sequence);
+            return Ok(());
+        }
+        let Some(body) = envelope.get("body").and_then(Value::as_str) else {
+            self.respond(
+                sequence,
+                rpc_error(
+                    "RPC request is missing its authenticated body",
+                    "invalid_arguments",
+                ),
+            )?;
+            self.sequence.advance(sequence);
+            return Ok(());
+        };
+        let expected = request_auth(&self.sandbox.key, &self.sandbox.call_id, sequence, body);
+        if !constant_time_eq(
+            envelope.get("auth").and_then(Value::as_str).unwrap_or(""),
+            &expected,
+        ) {
             self.respond(
                 sequence,
                 rpc_error("unauthorized RPC request", "unauthorized"),
@@ -1600,10 +2710,21 @@ impl<'a> RpcService<'a> {
             self.sequence.advance(sequence);
             return Ok(());
         }
+        let request: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(_) => {
+                self.respond(
+                    sequence,
+                    rpc_error("invalid authenticated RPC body JSON", "invalid_arguments"),
+                )?;
+                self.sequence.advance(sequence);
+                return Ok(());
+            }
+        };
         if request.get("seq").and_then(Value::as_u64) != Some(sequence) {
             self.respond(
                 sequence,
-                rpc_error("RPC request sequence mismatch", "invalid_arguments"),
+                rpc_error("RPC body sequence mismatch", "invalid_arguments"),
             )?;
             self.sequence.advance(sequence);
             return Ok(());
@@ -1664,7 +2785,7 @@ impl<'a> RpcService<'a> {
         self.calls += 1;
         let started = Instant::now();
         let result = if tool == "terminal" {
-            self.terminal(args)
+            self.terminal(args)?
         } else {
             self.dispatch_tool(&tool, args)
         };
@@ -1752,41 +2873,47 @@ impl<'a> RpcService<'a> {
         parse_rpc_result(&outcome.content)
     }
 
-    fn terminal(&self, args: &Map<String, Value>) -> Value {
+    fn terminal(&mut self, args: &Map<String, Value>) -> Result<Value, ToolError> {
         for key in args.keys() {
             if !matches!(key.as_str(), "command" | "timeout" | "workdir") {
-                return rpc_error(
+                return Ok(rpc_error(
                     "terminal() inside execute_code accepts only command, timeout, and workdir; background, pty, notify, handoff, and persistent parameters are not available",
                     "not_implemented",
-                );
+                ));
             }
         }
         let Some(command_text) = args.get("command").and_then(Value::as_str) else {
-            return rpc_error("terminal() requires a string command", "invalid_arguments");
+            return Ok(rpc_error(
+                "terminal() requires a string command",
+                "invalid_arguments",
+            ));
         };
         if command_text.trim().is_empty() {
-            return rpc_error("terminal() command must not be empty", "invalid_arguments");
+            return Ok(rpc_error(
+                "terminal() command must not be empty",
+                "invalid_arguments",
+            ));
         }
         if command_text.len() > MAX_TERMINAL_COMMAND_BYTES {
-            return rpc_error(
+            return Ok(rpc_error(
                 &format!("terminal() command exceeds the {MAX_TERMINAL_COMMAND_BYTES} byte limit"),
                 "argument_limit",
-            );
+            ));
         }
         if let Some(message) =
             terminal_policy_rejection(command_text, &self.root, &self.sandbox.root)
         {
-            return rpc_error(&message, "blocked");
+            return Ok(rpc_error(&message, "blocked"));
         }
         let requested_seconds = match args.get("timeout") {
             Some(Value::Null) | None => MAX_TERMINAL_SECONDS,
             Some(value) => match value.as_i64() {
                 Some(seconds) if seconds > 0 => (seconds as u64).min(MAX_TERMINAL_SECONDS),
                 _ => {
-                    return rpc_error(
+                    return Ok(rpc_error(
                         "terminal() timeout must be a positive integer number of seconds",
                         "invalid_arguments",
-                    )
+                    ))
                 }
             },
         };
@@ -1799,126 +2926,117 @@ impl<'a> RpcService<'a> {
         let workdir = match args.get("workdir") {
             None | Some(Value::Null) => self.root.clone(),
             Some(Value::String(raw)) if raw.is_empty() => {
-                return rpc_error("terminal() workdir must not be empty", "invalid_arguments")
+                return Ok(rpc_error(
+                    "terminal() workdir must not be empty",
+                    "invalid_arguments",
+                ))
             }
             Some(Value::String(raw)) => {
                 let path = PathBuf::from(raw);
                 if !path.is_absolute() {
-                    return rpc_error(
+                    return Ok(rpc_error(
                         "terminal() workdir must be an absolute path inside the script directory",
                         "invalid_arguments",
-                    );
+                    ));
                 }
                 let Ok(canonical) = fs::canonicalize(&path) else {
-                    return rpc_error(
+                    return Ok(rpc_error(
                         &format!("terminal() workdir '{}' does not exist", path.display()),
                         "invalid_arguments",
-                    );
+                    ));
                 };
                 if !canonical.is_dir() || !canonical.starts_with(&self.root) {
-                    return rpc_error(
+                    return Ok(rpc_error(
                         "terminal() workdir resolves outside the script directory; refusing",
                         "path_escape",
-                    );
+                    ));
                 }
                 canonical
             }
             Some(_) => {
-                return rpc_error(
+                return Ok(rpc_error(
                     "terminal() workdir must be a string path",
                     "invalid_arguments",
-                )
+                ))
             }
+        };
+        let workspace = if workdir == self.root {
+            Workspace::open(&workdir)?
+        } else {
+            Workspace::open_under(&self.root, &workdir)?
         };
         let mut command = match self.sandbox.command(
             &self.interpreter,
-            &workdir,
+            &workspace,
             SandboxMode::Shell(command_text),
         ) {
             Ok(command) => command,
-            Err(error) => return rpc_error(&error.message, "sandbox_error"),
+            Err(error) => return Ok(rpc_error(&error.message, "sandbox_error")),
         };
         command.stdin(Stdio::null());
-        let mut child = match ChildGuard::spawn(command) {
+        let mut child = match spawn_sandboxed(command, &self.sandbox.spawn_fds(&workspace)) {
             Ok(child) => child,
             Err(error) => {
-                return rpc_error(
+                return Ok(rpc_error(
                     &format!("terminal() could not start the sandboxed shell: {error}"),
                     "handler_error",
-                )
+                ))
             }
         };
-        let stdout = child.take_stdout();
-        let stderr = child.take_stderr();
-        let stdout_rx = stdout.map(|stream| {
-            spawn_capture_reader(
-                "execute-code-terminal-stdout",
-                stream,
-                MAX_EXECUTE_CODE_STDOUT_BYTES,
-                STDOUT_HEAD_BYTES,
-            )
-        });
-        let stderr_rx = stderr.map(|stream| {
-            spawn_capture_reader(
-                "execute-code-terminal-stderr",
-                stream,
-                MAX_EXECUTE_CODE_STDERR_BYTES,
-                STDERR_HEAD_BYTES,
-            )
-        });
-        let stdout_rx = match stdout_rx {
-            Some(Ok(reader)) => Some(reader),
-            Some(Err(error)) => {
-                child.terminate();
-                return rpc_error(&error.message, "handler_error");
-            }
-            None => None,
+        let Some(stdout) = child.take_stdout() else {
+            child.terminate();
+            return Ok(rpc_error(
+                "terminal() lost its stdout pipe",
+                "handler_error",
+            ));
         };
-        let stderr_rx = match stderr_rx {
-            Some(Ok(reader)) => Some(reader),
-            Some(Err(error)) => {
-                child.terminate();
-                if let Some(reader) = stdout_rx {
-                    let _ = reader.join();
+        let Some(stderr) = child.take_stderr() else {
+            child.terminate();
+            return Ok(rpc_error(
+                "terminal() lost its stderr pipe",
+                "handler_error",
+            ));
+        };
+        let mut stdout_pump =
+            match CapturePump::new(stdout, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES) {
+                Ok(pump) => pump,
+                Err(error) => {
+                    child.terminate();
+                    return Ok(rpc_error(&error.message, "handler_error"));
                 }
-                return rpc_error(&error.message, "handler_error");
-            }
-            None => None,
-        };
+            };
+        let mut stderr_pump =
+            match CapturePump::new(stderr, MAX_EXECUTE_CODE_STDERR_BYTES, STDERR_HEAD_BYTES) {
+                Ok(pump) => pump,
+                Err(error) => {
+                    child.terminate();
+                    return Ok(rpc_error(&error.message, "handler_error"));
+                }
+            };
         let started = Instant::now();
         let mut timed_out = false;
         let exit_status = loop {
+            stdout_pump.pump();
+            stderr_pump.pump();
             if self.context.is_cancelled() {
                 child.terminate();
-                if let Some(reader) = stdout_rx {
-                    let _ = reader.join();
-                }
-                if let Some(reader) = stderr_rx {
-                    let _ = reader.join();
-                }
-                return rpc_error(
+                return Ok(rpc_error(
                     "terminal() cancelled with the execute_code call",
                     "cancelled",
-                );
+                ));
             }
             match child.try_wait() {
-                Ok(Some(_status)) => {
+                Ok(Some(status)) => {
                     child.reap();
-                    break Some(_status);
+                    break Some(status);
                 }
                 Ok(None) => {}
                 Err(error) => {
                     child.terminate();
-                    if let Some(reader) = stdout_rx {
-                        let _ = reader.join();
-                    }
-                    if let Some(reader) = stderr_rx {
-                        let _ = reader.join();
-                    }
-                    return rpc_error(
+                    return Ok(rpc_error(
                         &format!("terminal() could not wait for the sandboxed shell: {error}"),
                         "handler_error",
-                    );
+                    ));
                 }
             }
             if started.elapsed() >= timeout {
@@ -1926,10 +3044,13 @@ impl<'a> RpcService<'a> {
                 child.terminate();
                 break None;
             }
+            if let Err(error) = self.quota.check(false) {
+                child.terminate();
+                return Err(error);
+            }
             thread::sleep(RPC_POLL_INTERVAL);
         };
-        let stdout_capture = stdout_rx.map(CaptureReader::join).unwrap_or_default();
-        let stderr_capture = stderr_rx.map(CaptureReader::join).unwrap_or_default();
+        let (stdout_capture, stderr_capture) = finish_captures(stdout_pump, stderr_pump);
         let stdout_rendered =
             render_capture(&stdout_capture, MAX_EXECUTE_CODE_STDOUT_BYTES, "STDOUT");
         let stderr_rendered =
@@ -1939,7 +3060,7 @@ impl<'a> RpcService<'a> {
             output.push_str("\n--- stderr ---\n");
             output.push_str(&stderr_rendered.text);
         }
-        redact_in_place(&mut output, &self.sandbox.token);
+        redact_in_place(&mut output, &self.sandbox.key);
         let exit_code: i64 = exit_status
             .and_then(|status| status.code())
             .unwrap_or(-1)
@@ -1955,7 +3076,7 @@ impl<'a> RpcService<'a> {
             } else {
                 output.push_str(&notice);
             }
-            return json!({
+            return Ok(json!({
                 "output": output,
                 "exit_code": exit_code,
                 "timed_out": true,
@@ -1963,15 +3084,15 @@ impl<'a> RpcService<'a> {
                 "code": "timeout",
                 "stdout_truncated": stdout_rendered.truncated,
                 "stderr_truncated": stderr_rendered.truncated,
-            });
+            }));
         }
-        json!({
+        Ok(json!({
             "output": output,
             "exit_code": exit_code,
             "timed_out": false,
             "stdout_truncated": stdout_rendered.truncated,
             "stderr_truncated": stderr_rendered.truncated,
-        })
+        }))
     }
 
     fn record_result(&mut self, tool: &str, result: &Value, elapsed: Duration) {
@@ -2028,7 +3149,7 @@ fn read_request_at(requests_dir: &std::fs::File, name: &str) -> Result<Vec<u8>, 
     let fd = rfs::openat(
         requests_dir,
         name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(|error| {
@@ -2274,43 +3395,155 @@ fn format_number(value: u64) -> String {
     formatted
 }
 
-struct CaptureReader {
-    handle: JoinHandle<Capture>,
+/// Nonblocking capture pump. The parent itself drains stdout/stderr on the
+/// same thread that waits for the child, so timeout and cancellation never
+/// leave a detached reader thread holding a pipe or a sandbox alive.
+struct CapturePump {
+    reader: Option<Box<dyn Read + Send>>,
+    capture: Capture,
+    cap: usize,
+    head_cap: usize,
+    eof: bool,
 }
 
-impl CaptureReader {
-    fn join(self) -> Capture {
-        self.handle.join().unwrap_or_default()
+impl CapturePump {
+    #[cfg(target_os = "linux")]
+    fn new<R: Read + AsFd + Send + 'static>(
+        reader: R,
+        cap: usize,
+        head_cap: usize,
+    ) -> Result<Self, ToolError> {
+        let flags = rfs::fcntl_getfl(&reader).map_err(|error| {
+            ToolError::internal(format!(
+                "execute_code could not inspect its capture pipe: {error}"
+            ))
+        })?;
+        rfs::fcntl_setfl(&reader, flags | OFlags::NONBLOCK).map_err(|error| {
+            ToolError::internal(format!(
+                "execute_code could not make its capture pipe nonblocking: {error}"
+            ))
+        })?;
+        Ok(Self {
+            reader: Some(Box::new(reader)),
+            capture: Capture::default(),
+            cap,
+            head_cap,
+            eof: false,
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn new<R: Read + Send + 'static>(
+        _reader: R,
+        _cap: usize,
+        _head_cap: usize,
+    ) -> Result<Self, ToolError> {
+        Err(ToolError::handler(
+            "execute_code capture requires the Linux bubblewrap backend",
+        ))
+    }
+
+    fn pump(&mut self) {
+        if self.eof {
+            return;
+        }
+        let Some(reader) = self.reader.as_mut() else {
+            self.eof = true;
+            return;
+        };
+        let mut buffer = [0u8; 8192];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => {
+                    self.eof = true;
+                    self.reader = None;
+                    break;
+                }
+                Ok(read) => self.capture.push(&buffer[..read], self.cap, self.head_cap),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    self.eof = true;
+                    self.reader = None;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn finish(self) -> Capture {
+        self.capture
     }
 }
 
-fn spawn_capture_reader<R: Read + Send + 'static>(
-    name: &str,
-    mut reader: R,
-    cap: usize,
-    head_cap: usize,
-) -> Result<CaptureReader, ToolError> {
-    let handle = thread::Builder::new()
-        .name(name.to_owned())
-        .spawn(move || {
-            let mut capture = Capture::default();
-            let mut buffer = [0u8; 8192];
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(read) => capture.push(&buffer[..read], cap, head_cap),
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
+fn finish_captures(mut stdout: CapturePump, mut stderr: CapturePump) -> (Capture, Capture) {
+    let deadline = Instant::now() + CAPTURE_SETTLE;
+    loop {
+        stdout.pump();
+        stderr.pump();
+        if (stdout.eof && stderr.eof) || Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    (stdout.finish(), stderr.finish())
+}
+
+fn run_capture(
+    command: Command,
+    context: &ToolContext,
+    window: Duration,
+    label: &str,
+) -> Result<(Option<ExitStatus>, Capture, Capture), ToolError> {
+    run_capture_with_fds(command, &[], context, window, label)
+}
+
+fn run_capture_with_fds(
+    command: Command,
+    fds: &[&std::fs::File],
+    context: &ToolContext,
+    window: Duration,
+    label: &str,
+) -> Result<(Option<ExitStatus>, Capture, Capture), ToolError> {
+    let mut child = spawn_sandboxed(command, fds).map_err(|error| {
+        ToolError::handler(format!("execute_code could not start {label}: {error}"))
+    })?;
+    let stdout = child
+        .take_stdout()
+        .ok_or_else(|| ToolError::internal(format!("execute_code lost {label} stdout")))?;
+    let stderr = child
+        .take_stderr()
+        .ok_or_else(|| ToolError::internal(format!("execute_code lost {label} stderr")))?;
+    let mut stdout_pump =
+        CapturePump::new(stdout, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES)?;
+    let mut stderr_pump =
+        CapturePump::new(stderr, MAX_EXECUTE_CODE_STDERR_BYTES, STDERR_HEAD_BYTES)?;
+    let deadline = Instant::now() + window;
+    let status = loop {
+        stdout_pump.pump();
+        stderr_pump.pump();
+        context.check()?;
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                child.reap();
+                break Some(status);
             }
-            capture
-        })
-        .map_err(|error| {
-            ToolError::internal(format!(
-                "execute_code could not start its capture reader: {error}"
-            ))
-        })?;
-    Ok(CaptureReader { handle })
+            Ok(None) => {}
+            Err(error) => {
+                child.terminate();
+                return Err(ToolError::handler(format!(
+                    "execute_code could not wait for {label}: {error}"
+                )));
+            }
+        }
+        if Instant::now() >= deadline {
+            child.terminate();
+            break None;
+        }
+        thread::sleep(WAIT_POLL_INTERVAL);
+    };
+    let (stdout_capture, stderr_capture) = finish_captures(stdout_pump, stderr_pump);
+    Ok((status, stdout_capture, stderr_capture))
 }
 
 fn truncate_chars(text: &str, limit: usize) -> String {
@@ -2411,6 +3644,124 @@ fn kill_group(pid: u32) {
 
 // ── Terminal policy and lifecycle guard ─────────────────────────────────────
 
+/// Words that may not appear anywhere in a terminal command, matched on the
+/// basename so `/usr/bin/kill`, `./setsid`, and `bin/nohup` are all refused.
+/// Shells and command wrappers are included because a nested `sh -c '... &'`
+/// or `xargs kill` would otherwise bypass a token-level operator check.
+const FORBIDDEN_TERMINAL_PROGRAMS: &[&str] = &[
+    "sh",
+    "bash",
+    "dash",
+    "zsh",
+    "ksh",
+    "fish",
+    "csh",
+    "tcsh",
+    "busybox",
+    "toybox",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "node",
+    "nodejs",
+    "php",
+    "lua",
+    "awk",
+    "gawk",
+    "mawk",
+    "setsid",
+    "nohup",
+    "disown",
+    "daemon",
+    "daemonize",
+    "start-stop-daemon",
+    "systemd-run",
+    "systemd-nspawn",
+    "systemctl",
+    "service",
+    "initctl",
+    "rc-service",
+    "supervisorctl",
+    "sv",
+    "runsv",
+    "launchctl",
+    "chkconfig",
+    "update-rc.d",
+    "at",
+    "atd",
+    "batch",
+    "crontab",
+    "anacron",
+    "schtasks",
+    "unshare",
+    "nsenter",
+    "chroot",
+    "bwrap",
+    "bubblewrap",
+    "firejail",
+    "proot",
+    "sudo",
+    "su",
+    "doas",
+    "pkexec",
+    "setpriv",
+    "capsh",
+    "machinectl",
+    "kill",
+    "killall",
+    "killall5",
+    "pkill",
+    "xkill",
+    "skill",
+    "tmux",
+    "screen",
+    "byobu",
+    "script",
+    "expect",
+    "socat",
+    "ssh",
+    "mosh",
+    "telnet",
+    "nc",
+    "ncat",
+    "netcat",
+    "env",
+    "nice",
+    "ionice",
+    "chrt",
+    "taskset",
+    "timeout",
+    "stdbuf",
+    "xargs",
+    "parallel",
+    "watch",
+    "eval",
+    "exec",
+    "command",
+    "builtin",
+    "source",
+    "alias",
+    "unalias",
+    "trap",
+    "wait",
+    "jobs",
+    "bg",
+    "fg",
+    "mount",
+    "umount",
+    "pivot_root",
+    "swapon",
+    "swapoff",
+];
+
+#[derive(Debug)]
+struct TerminalWord {
+    text: String,
+    is_redirect_target: bool,
+    is_command_start: bool,
+}
+
 fn terminal_policy_rejection(
     command: &str,
     workspace: &Path,
@@ -2419,79 +3770,267 @@ fn terminal_policy_rejection(
     if command.contains('\0') {
         return Some("terminal() refused: NUL bytes are not allowed in a command".to_owned());
     }
+    if command.contains('\n') || command.contains('\r') {
+        return Some(
+            "terminal() refused: newlines are not allowed; input one foreground command line"
+                .to_owned(),
+        );
+    }
     if let Some(message) = terminal_lifecycle_rejection(command) {
         return Some(message);
     }
-    let words = shell_words(command);
-    const FORBIDDEN: &[&str] = &[
-        "setsid",
-        "nohup",
-        "disown",
-        "daemon",
-        "daemonize",
-        "systemd-run",
-        "systemctl",
-        "launchctl",
-        "unshare",
-        "nsenter",
-        "chroot",
-        "mount",
-        "umount",
-        "pivot_root",
-        "bwrap",
-        "firejail",
-        "sudo",
-        "su",
-        "doas",
-        "kill",
-        "pkill",
-        "killall",
-        "at",
-        "batch",
-        "crontab",
-    ];
+    let words = match lex_terminal(command) {
+        Ok(words) => words,
+        Err(message) => return Some(message),
+    };
     for word in &words {
-        if FORBIDDEN.contains(&word.as_str()) {
+        if word.is_redirect_target {
+            if !terminal_redirect_target_allowed(&word.text, workspace, private_root) {
+                return Some(format!(
+                    "terminal() refused: redirection target '{}' is outside the mounted workspace, uses '..', or is a host path",
+                    word.text
+                ));
+            }
+            continue;
+        }
+        let text = word.text.trim();
+        if text.is_empty() || text.starts_with('-') {
+            continue;
+        }
+        if word.is_command_start && text == "." {
+            return Some(
+                "terminal() refused: sourcing shell scripts is not allowed inside execute_code"
+                    .to_owned(),
+            );
+        }
+        if text.starts_with('/') && !terminal_command_path_allowed(text, workspace, private_root) {
             return Some(format!(
-                "terminal() refused: '{word}' backgrounding, persistence, namespace, privilege, or signalling commands are not allowed inside execute_code"
+                "terminal() refused: absolute path '{}' is outside the mounted workspace/runtime; host paths are not visible",
+                text
             ));
         }
-    }
-    if let Some(reason) = unquoted_background_operator(command) {
-        return Some(reason);
-    }
-    if let Some(reason) = redirection_policy(command, workspace, private_root) {
-        return Some(reason);
-    }
-    for word in &words {
-        if word.starts_with('/') && !absolute_path_allowed(word, workspace, private_root) {
+        let basename = text.rsplit('/').next().unwrap_or(text);
+        if FORBIDDEN_TERMINAL_PROGRAMS.contains(&basename) {
             return Some(format!(
-                "terminal() refused: absolute path '{word}' is outside the mounted workspace/runtime; host paths are not visible"
+                "terminal() refused: '{basename}' backgrounding, signalling, persistence, PTY, interpreter, namespace, or privilege command is not allowed inside execute_code"
             ));
         }
     }
     None
 }
 
-fn absolute_path_allowed(word: &str, workspace: &Path, private_root: &Path) -> bool {
+fn lex_terminal(command: &str) -> Result<Vec<TerminalWord>, String> {
+    let chars: Vec<char> = command.chars().collect();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut pending_redirect = false;
+    let mut at_command_start = true;
+    let mut index = 0usize;
+
+    fn flush(
+        words: &mut Vec<TerminalWord>,
+        current: &mut String,
+        pending_redirect: &mut bool,
+        at_command_start: &mut bool,
+    ) {
+        if current.is_empty() {
+            return;
+        }
+        let text = std::mem::take(current);
+        let is_target = *pending_redirect;
+        let next_command_start = !is_target && is_assignment_word(&text);
+        words.push(TerminalWord {
+            is_redirect_target: is_target,
+            is_command_start: *at_command_start && !is_target,
+            text,
+        });
+        *pending_redirect = false;
+        *at_command_start = next_command_start;
+    }
+
+    fn is_assignment_word(text: &str) -> bool {
+        let Some((name, _)) = text.split_once('=') else {
+            return false;
+        };
+        let mut chars = name.chars();
+        matches!(chars.next(), Some(character) if character == '_' || character.is_ascii_alphabetic())
+            && chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
+    }
+
+    while index < chars.len() {
+        let character = chars[index];
+        if let Some(active) = quote {
+            if character == active {
+                quote = None;
+                index += 1;
+                continue;
+            }
+            if active == '"' && (character == '$' || character == '`') {
+                return Err(
+                    "terminal() refused: parameter and command substitution are not allowed"
+                        .to_owned(),
+                );
+            }
+            current.push(character);
+            index += 1;
+            continue;
+        }
+        match character {
+            '\'' | '"' => {
+                quote = Some(character);
+                index += 1;
+            }
+            '\\' => {
+                index += 1;
+                let Some(next) = chars.get(index) else {
+                    return Err("terminal() refused: trailing escape".to_owned());
+                };
+                current.push(*next);
+                index += 1;
+            }
+            '$' | '`' => {
+                return Err(
+                    "terminal() refused: parameter and command substitution are not allowed"
+                        .to_owned(),
+                )
+            }
+            ' ' | '\t' => {
+                flush(
+                    &mut words,
+                    &mut current,
+                    &mut pending_redirect,
+                    &mut at_command_start,
+                );
+                index += 1;
+            }
+            ';' | '|' | '&' => {
+                flush(
+                    &mut words,
+                    &mut current,
+                    &mut pending_redirect,
+                    &mut at_command_start,
+                );
+                if pending_redirect {
+                    return Err("terminal() refused: redirection is missing its target".to_owned());
+                }
+                at_command_start = true;
+                if character == '&' {
+                    if chars.get(index + 1) == Some(&'&') {
+                        index += 2;
+                        continue;
+                    }
+                    return Err(
+                        "terminal() refused: shell backgrounding ('&') is not allowed; commands must run and finish inside the sandbox"
+                            .to_owned(),
+                    );
+                }
+                if character == '|' {
+                    if chars.get(index + 1) == Some(&'&') {
+                        return Err(
+                            "terminal() refused: '|&' background piping is not allowed".to_owned()
+                        );
+                    }
+                    if chars.get(index + 1) == Some(&'|') {
+                        index += 1;
+                    }
+                }
+                index += 1;
+            }
+            '(' | ')' => {
+                return Err(
+                    "terminal() refused: subshells and process substitution are not allowed"
+                        .to_owned(),
+                )
+            }
+            '<' | '>' => {
+                flush(
+                    &mut words,
+                    &mut current,
+                    &mut pending_redirect,
+                    &mut at_command_start,
+                );
+                if pending_redirect {
+                    return Err("terminal() refused: redirection is missing its target".to_owned());
+                }
+                let doubled = chars.get(index + 1) == Some(&character);
+                if doubled {
+                    if character == '<' {
+                        return Err(
+                            "terminal() refused: heredocs are not supported by the strict terminal policy"
+                                .to_owned(),
+                        );
+                    }
+                    index += 1;
+                }
+                if chars.get(index + 1) == Some(&'(') {
+                    return Err(
+                        "terminal() refused: process substitution is not allowed".to_owned()
+                    );
+                }
+                if chars.get(index + 1) == Some(&'&') {
+                    index += 2;
+                    let mut fd = String::new();
+                    while let Some(next) = chars.get(index) {
+                        if next.is_ascii_digit() || *next == '-' {
+                            fd.push(*next);
+                            index += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if fd.is_empty() || !(fd == "-" || fd.chars().all(|c| c.is_ascii_digit())) {
+                        return Err(
+                            "terminal() refused: malformed file-descriptor redirection".to_owned()
+                        );
+                    }
+                    continue;
+                }
+                pending_redirect = true;
+                index += 1;
+            }
+            _ => {
+                current.push(character);
+                index += 1;
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err("terminal() refused: unterminated quote".to_owned());
+    }
+    flush(
+        &mut words,
+        &mut current,
+        &mut pending_redirect,
+        &mut at_command_start,
+    );
+    if pending_redirect {
+        return Err("terminal() refused: redirection is missing its target".to_owned());
+    }
+    Ok(words)
+}
+
+fn terminal_command_path_allowed(word: &str, workspace: &Path, private_root: &Path) -> bool {
     let path = Path::new(word);
     if path.starts_with(workspace) || path.starts_with(private_root) {
         return true;
     }
-    if word == "/dev/null"
-        || word == "/dev/zero"
-        || word == "/dev/random"
-        || word == "/dev/urandom"
-        || word == "/dev/stdin"
-        || word == "/dev/stdout"
-        || word == "/dev/stderr"
-    {
+    if matches!(
+        word,
+        "/dev/null"
+            | "/dev/zero"
+            | "/dev/random"
+            | "/dev/urandom"
+            | "/dev/stdin"
+            | "/dev/stdout"
+            | "/dev/stderr"
+    ) {
         return true;
     }
     if word.starts_with("/proc/self/") || word.starts_with("/proc/thread-self/") {
         return true;
     }
-    if path == Path::new("/usr")
+    path == Path::new("/usr")
         || path == Path::new("/bin")
         || path == Path::new("/sbin")
         || path.starts_with("/usr/")
@@ -2499,177 +4038,29 @@ fn absolute_path_allowed(word: &str, workspace: &Path, private_root: &Path) -> b
         || path.starts_with("/sbin/")
         || path.starts_with("/lib/")
         || path.starts_with("/lib64/")
+}
+
+fn terminal_redirect_target_allowed(target: &str, workspace: &Path, private_root: &Path) -> bool {
+    if target.is_empty() || target.starts_with('~') || target.starts_with('$') {
+        return false;
+    }
+    let path = Path::new(target);
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
     {
+        return false;
+    }
+    if !target.starts_with('/') {
         return true;
     }
-    false
-}
-
-fn shell_words(command: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for character in command.chars() {
-        if escaped {
-            current.push(character);
-            escaped = false;
-            continue;
-        }
-        if character == '\\' && quote != Some('\'') {
-            escaped = true;
-            continue;
-        }
-        if let Some(active) = quote {
-            if character == active {
-                quote = None;
-            } else {
-                current.push(character);
-            }
-            continue;
-        }
-        match character {
-            '\'' | '"' => quote = Some(character),
-            ' ' | '\t' | '\n' | '\r' | ';' | '|' | '&' | '(' | ')' | '<' | '>' => {
-                if !current.is_empty() {
-                    words.push(std::mem::take(&mut current));
-                }
-            }
-            _ => current.push(character),
-        }
+    if path.starts_with(workspace) || path.starts_with(private_root) {
+        return true;
     }
-    if !current.is_empty() {
-        words.push(current);
-    }
-    words
-}
-
-fn unquoted_background_operator(command: &str) -> Option<String> {
-    let bytes = command.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut escaped = false;
-    let mut index = 0usize;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if escaped {
-            escaped = false;
-            index += 1;
-            continue;
-        }
-        if byte == b'\\' && quote != Some(b'\'') {
-            escaped = true;
-            index += 1;
-            continue;
-        }
-        if let Some(active) = quote {
-            if byte == active {
-                quote = None;
-            }
-            index += 1;
-            continue;
-        }
-        if byte == b'\'' || byte == b'"' {
-            quote = Some(byte);
-            index += 1;
-            continue;
-        }
-        if byte == b'&' {
-            let next = bytes.get(index + 1).copied();
-            if next != Some(b'&') {
-                return Some(
-                    "terminal() refused: shell backgrounding ('&') is not allowed; commands must run and finish inside the sandbox".to_owned(),
-                );
-            }
-            index += 2;
-            continue;
-        }
-        index += 1;
-    }
-    None
-}
-
-fn redirection_policy(command: &str, workspace: &Path, private_root: &Path) -> Option<String> {
-    let bytes = command.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut escaped = false;
-    let mut index = 0usize;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if escaped {
-            escaped = false;
-            index += 1;
-            continue;
-        }
-        if byte == b'\\' && quote != Some(b'\'') {
-            escaped = true;
-            index += 1;
-            continue;
-        }
-        if let Some(active) = quote {
-            if byte == active {
-                quote = None;
-            }
-            index += 1;
-            continue;
-        }
-        if byte == b'\'' || byte == b'"' {
-            quote = Some(byte);
-            index += 1;
-            continue;
-        }
-        if byte == b'<' || byte == b'>' {
-            if byte == b'<' && bytes.get(index + 1) == Some(&b'<') {
-                return Some(
-                    "terminal() refused: heredocs are not supported by the strict terminal policy"
-                        .to_owned(),
-                );
-            }
-            let mut target_start = index + 1;
-            if byte == b'>' && bytes.get(target_start) == Some(&b'>') {
-                target_start += 1;
-            }
-            if bytes.get(target_start) == Some(&b'&') {
-                index = target_start + 1;
-                continue;
-            }
-            while bytes
-                .get(target_start)
-                .is_some_and(|value| value.is_ascii_whitespace())
-            {
-                target_start += 1;
-            }
-            let mut target_end = target_start;
-            while let Some(value) = bytes.get(target_end) {
-                if value.is_ascii_whitespace()
-                    || matches!(
-                        value,
-                        b';' | b'|' | b'&' | b'(' | b')' | b'<' | b'>' | b'\'' | b'"'
-                    )
-                {
-                    break;
-                }
-                target_end += 1;
-            }
-            if target_start < target_end {
-                let target = String::from_utf8_lossy(&bytes[target_start..target_end]).into_owned();
-                if target.starts_with('~') || target.starts_with('$') {
-                    index = target_end;
-                    continue;
-                }
-                if target.starts_with('/')
-                    && !absolute_path_allowed(&target, workspace, private_root)
-                {
-                    return Some(format!(
-                        "terminal() refused: redirection target '{target}' is outside the mounted workspace; host paths are not visible"
-                    ));
-                }
-            }
-            index = target_end.max(index + 1);
-            continue;
-        }
-        index += 1;
-    }
-    None
+    matches!(
+        target,
+        "/dev/null" | "/dev/zero" | "/dev/stdout" | "/dev/stderr" | "/dev/stdin"
+    ) || target.starts_with("/proc/self/fd/")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2903,6 +4294,88 @@ mod tests {
         .expect("oversized");
         let error = read_request_at(&dir, "req_000002.json").expect_err("oversize must be refused");
         assert!(error.message.contains("cap"), "{error}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn request_auth_binds_call_id_sequence_and_exact_body() {
+        let key = "ab".repeat(32);
+        let tag = request_auth(&key, "call-id", 7, r#"{"tool":"read_file"}"#);
+        assert_eq!(tag.len(), 64);
+        assert_eq!(
+            tag,
+            request_auth(&key, "call-id", 7, r#"{"tool":"read_file"}"#)
+        );
+        assert_ne!(
+            tag,
+            request_auth(&key, "other-call", 7, r#"{"tool":"read_file"}"#)
+        );
+        assert_ne!(
+            tag,
+            request_auth(&key, "call-id", 8, r#"{"tool":"read_file"}"#)
+        );
+        assert_ne!(
+            tag,
+            request_auth(&key, "call-id", 7, r#"{"tool":"write_file"}"#)
+        );
+        assert_ne!(tag, request_auth("not-hex", "call-id", 7, "body"));
+    }
+
+    #[test]
+    fn redaction_is_exact_string_only_and_documented_as_partial() {
+        let mut output = "full=SECRET split=SEC RET encoded=U0VDUkVU".to_owned();
+        redact_in_place(&mut output, "SECRET");
+        assert!(output.contains("full=[REDACTED]"), "{output}");
+        assert!(
+            output.starts_with("full=[REDACTED] split=SEC RET"),
+            "{output}"
+        );
+        assert!(output.contains("encoded=U0VDUkVU"), "{output}");
+    }
+
+    #[test]
+    fn bubblewrap_version_shape_is_exact() {
+        assert_eq!(
+            parse_bubblewrap_version("bubblewrap 0.11.0\n"),
+            Some("0.11.0".to_owned())
+        );
+        assert_eq!(parse_bubblewrap_version("bubblewrap 0.11"), None);
+        assert_eq!(parse_bubblewrap_version("fake 0.11.0"), None);
+        assert_eq!(parse_bubblewrap_version("bubblewrap 0.11.0.1"), None);
+    }
+
+    #[test]
+    fn terminal_policy_is_structural_for_direct_paths_and_nested_shells() {
+        let root = temp_dir("hermes-terminal-policy");
+        let workspace = root.join("workspace");
+        fs::create_dir(&workspace).expect("workspace");
+        for command in [
+            "sh -c 'sleep 10 &'",
+            "/usr/bin/kill -0 1",
+            "/usr/bin/setsid /bin/sleep 1",
+            "/bin/nohup /bin/sleep 1",
+            "echo $(sleep 1 &)",
+            "echo `sleep 1 &`",
+            "find . -exec sh -c 'sleep 10 &' ;",
+            "trap 'sleep 10 &' EXIT",
+            ". ./payload.sh",
+            "alias run='sleep 10 &'; run",
+            "echo x > /tmp/out",
+            "echo x > ../out",
+            "cat < /etc/passwd",
+        ] {
+            assert!(
+                terminal_policy_rejection(command, &workspace, &root).is_some(),
+                "{command} must be refused"
+            );
+        }
+        assert!(terminal_policy_rejection(
+            "printf ok; echo allowed > inside.txt",
+            &workspace,
+            &root
+        )
+        .is_none());
+        assert!(terminal_policy_rejection("/usr/bin/printf ok", &workspace, &root).is_none());
         let _ = fs::remove_dir_all(&root);
     }
 }

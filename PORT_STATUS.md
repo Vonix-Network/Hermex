@@ -16,7 +16,7 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Combined integration state
 
-This worktree is a wave-17 successor of the bounded tools-parity candidate with the
+This worktree is a wave-18 successor of the bounded tools-parity candidate with the
 self-owned terminal/process runtime, bounded persisted local cron registry, clarify tool-layer
 contract, session-bound interactive tool-turn executor, and the gateway-owned loopback
 provider/session turn runner integrated. It adds the separate, capability-gated local
@@ -29,12 +29,12 @@ winning cancellation claim, pending clarify controls are invalidated before a ca
 returns, submission aliases are validated atomically, and the final durable assistant row is
 committed only after the gateway quota/lifecycle decision.
 
-Fresh whole-tree gates on this wave-17 tree pass:
+Fresh whole-tree gates on this wave-18 tree pass:
 `cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (271 passed, 0 failed; one
+`cargo test --all-targets --offline --locked --no-fail-fast` (287 passed, 0 failed; one
 sandbox-dependent AF_UNIX test ignored), `cargo clippy --all-targets --all-features --offline
 --locked -- -D warnings`, and `cargo build --release --offline --locked`. Focused runs:
-`tests/execute_code.rs` (25 passed), six focused `code_execution` unit tests, and
+`tests/execute_code.rs` (37 passed), ten focused `code_execution` unit tests, and
 `tests/gateway_provider_turn.rs` (16 passed). No release, deployment, publication, push, or
 production effect was performed.
 
@@ -249,7 +249,7 @@ credential, live network, or provider fallback/rotation.
 | Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures; a gateway-owned loopback provider turn runs behind the explicit session capability | no live network provider, credential path, or streaming gateway deltas |
 | Bounded agent/tool-call loop | wired for six `port_probe_*` witnesses plus the real `todo_list`
   and local file/process handlers on the CLI/embedding paths; the negotiated gateway turn uses only its capability registry (`clarify`, `code_execution`, or both) | every other catalogued oracle tool remains fail-closed `not_implemented` on those paths |
-| Capability-gated `execute_code` | bounded per-call Python process inside a Linux bubblewrap user/mount/PID/network/IPC/UTS namespace set, read-only runtime mounts, private cwd/TMPDIR, one-call stdin RPC capability, sequence-checked atomic response publication, terminal policy, deterministic job cleanup, output caps, and explicit capability negotiation; adversarial tests pass | Linux-only bubblewrap backend; no persistent kernel, remote backend, web/network, per-call approval prompt, MCP/plugin, PTY, Windows job/app-container backend, or full oracle parity; unsupported platforms and unavailable namespaces fail closed |
+| Capability-gated `execute_code` | bounded per-call Python process inside a behaviorally verified Linux bubblewrap user/mount/PID/network/IPC/UTS namespace set, read-only runtime mounts, trusted symlink-free workspace opened with `openat2(NO_SYMLINKS)` and bound by descriptor, private TMPDIR, workspace byte/entry quotas, per-request HMAC RPC capability, no-follow nonblocking regular-file requests, sequence-checked atomic response publication, structural terminal policy, deterministic job/worker cleanup, output caps, and explicit capability negotiation; adversarial tests pass | Linux-only bubblewrap backend; the sandboxed script can recover its own RPC key and same-uid ptrace is not prevented; no persistent kernel, remote backend, web/network, per-call approval prompt, MCP/plugin, PTY, Windows job/app-container backend, or full oracle parity; unsupported platforms, unverifiable bubblewrap, failed sentinels, and unsafe workspaces fail closed |
 | Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results, including gateway provider tool rounds | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
 | Server-request/control push, replay, and interactive tool turns | bounded in-memory approval/clarify/sudo/secret producer plus the host-side and negotiated-gateway session-bound clarify turn; loopback fixtures pass | no vault prompt, approval-turn producer, multi-actor policy, or provider-triggered approval beyond clarify |
 | Provider/tool-triggered approvals (other than host-side clarify), live MCP execution, live plugin execution | unsupported | no approval-turn producer; MCP/plugin manifests are declarative and disabled by default |
@@ -312,53 +312,79 @@ the negotiated capability is the entire provider-turn tool surface. A plain
 `hermes tools call execute_code` remains a catalogued `not_implemented` refusal. There is no
 per-call approval prompt in this wave: the explicit capability is the authorization boundary.
 
-Each call is refused before any script runs unless a real Linux bubblewrap backend is available.
-The default is `/usr/bin/bwrap` (or `HERMES_EXECUTE_CODE_BWRAP`, an absolute executable); the
-handler probes it by creating new user, mount, PID, network, IPC, and UTS namespaces and running
-`/bin/true` inside them. Missing bubblewrap, a failed namespace probe, an unavailable interpreter,
-or a non-Linux/Windows platform fails closed with a handler error. There is no `systemd-run`,
-`unshare`, chroot, or unsandboxed same-user fallback, and no Windows job/app-container backend is
-implemented.
+Each call is refused before any script runs unless a Linux bubblewrap backend is available and
+behaviorally verified. The default is `/usr/bin/bwrap` (or `HERMES_EXECUTE_CODE_BWRAP`, an
+absolute executable). Identity checks require a root-owned (implicit path) or effective-uid-owned
+(explicit path) non-group/other-writable regular executable, a `bubblewrap N.N.N` `--version`
+shape, the required `--help` option surface, and a non-zero exit for an unknown option. The
+behavioral sentinel probe then runs inside the exact sandbox shape and requires all of: a host
+file and host AF_UNIX socket are invisible, `/etc/passwd`, `/etc/shadow`, `/root`, `/sys`,
+`/dev/mem`, and the parent PID are invisible, `/usr` is read-only, the declared workspace and
+private TMPDIR are writable, a host loopback listener is unreachable, and the process is in a
+fresh PID namespace. A `/bin/true`-style shim and a forged version/help shim that strips sandbox
+arguments and runs unsandboxed are both refused before user code. Missing bubblewrap, a failed
+probe, an unavailable interpreter, or a non-Linux/Windows platform fails closed with a handler
+error. There is no `systemd-run`, `unshare`, chroot, or unsandboxed same-user fallback, and no
+Windows job/app-container backend is implemented.
 
-The child runs with read-only `/usr` and interpreter-prefix mounts, `/proc` from the fresh PID
+The child runs with read-only `/usr`/interpreter-prefix mounts, `/proc` from the fresh PID
 namespace, bubblewrap's minimal `/dev`, a private `/tmp` tmpfs, a mode-0700 per-call directory
 under `HERMES_EXECUTE_CODE_TMPDIR` (or the process temp directory), and the explicit script
-workspace. The workspace is the private per-call directory by default or the canonical
-`HERMES_EXECUTE_CODE_CWD` when configured; a missing configured directory falls back with
-`cwd_fallback`. Binding the host root, the host home root, or a parent of the home is refused.
-Host home files (other than the mounted interpreter prefix), `/root`, `/etc` credential data,
-`/sys`, host devices, and ambient network are not mounted. A pyvenv `home = ...` base prefix is
-mounted read-only when present. Kernel-enforced per-process limits cover CPU time, file size, core
-dumps, file descriptors, and process count; a script cannot raise the hard limits.
+workspace. Only `/etc/ld.so.cache` and `/etc/localtime` are mounted from `/etc`; `/etc/passwd`,
+`/etc/shadow`, and other `/etc` data are not. The workspace is the private per-call directory by
+default or a configured `HERMES_EXECUTE_CODE_CWD` that is a real, absolute, symlink-free strict
+descendant of a trusted workspace root (`HERMES_EXECUTE_CODE_WORKSPACE_ROOT` or the profile
+`execute-code` directory; the private root is a test seam). The trusted root must be owned by the
+effective uid (or root), not group/other-writable, not a broad system/runtime/temp/credential
+directory, and mode 0700 under a temp root. `/etc`, `/root`, `/run`, `/tmp`, `/var`, the host
+root, home roots, credential directories, and broad system/runtime trees are refused. The
+workspace is opened with `openat2(NO_SYMLINKS|NO_MAGICLINKS)` and bind-mounted with `--bind-fd`
+rather than a replaceable host path; a symlinked cwd is refused. A missing configured directory
+falls back to the private directory with `cwd_fallback`. A pyvenv `home = ...` base prefix is
+mounted read-only when present. Kernel-enforced limits cover CPU time, per-file size (64 MiB),
+core dumps, file descriptors, and process count; parent-side metering also bounds new aggregate
+workspace bytes and entries per call (defaults 64 MiB / 2048), and a quota breach kills the job.
+Metering is a periodic tree walk plus a final check, so a transient write/delete burst is only
+approximately counted; the kernel per-file limit remains hard.
 
 The child environment is rebuilt from a non-secret allowlist (`PATH` derived from mounted runtime
-directories, private `HOME`/`TMPDIR`, locale/TZ, shell/user names, and Python UTF-8 settings). The
-one-call RPC token and call id are delivered as a single JSON line on the child's stdin, never in
-the environment or a readable path; the stub consumes them at import. The token is scrubbed from
-captured stdout/stderr and from RPC errors. File RPC requests are JSON files in a private
-directory; the parent holds directory file descriptors, opens requests with `O_NOFOLLOW`, rejects
-symlinks/oversize files, removes each request before dispatch, requires a strictly monotonic
-sequence and matching call id, and publishes responses through a mode-0600 temporary file plus
-`fsync` and atomic `renameat`. Replay, gaps, duplicates, wrong-operation files, cross-call files,
-queue overrun, and symlink replacement fail closed. The file tools themselves are the existing
-Rust handlers confined to the script's working directory.
+directories, private `HOME`/`TMPDIR`, locale/TZ, shell/user names, and Python UTF-8 settings). A
+per-call HMAC-SHA256 key and call id are delivered as a single JSON line on the child's stdin,
+never in the environment or the command line; each request file carries only `{seq, auth, body}`
+with a per-request HMAC tag, never the reusable key. The stub holds the key in module memory; the
+sandboxed script can recover it, and same-uid ptrace/memory access is not prevented where the
+kernel allows it. Redaction replaces exact key occurrences in captured output and RPC errors; it
+does not catch split, encoded, transformed, or child-recovered forms, and no complete secret
+protection is claimed. File RPC requests are JSON files in a private directory; the parent holds
+directory file descriptors, opens requests with `O_NOFOLLOW|O_NONBLOCK`, requires regular-file
+metadata before reading, rejects FIFOs/devices/directories/symlinks/oversize files, removes each
+request before dispatch, requires a strictly monotonic sequence and a valid HMAC tag, and
+publishes responses through a mode-0600 temporary file plus `fsync` and atomic `renameat`.
+Malformed JSON and bad tags are answered without blocking; a non-regular request file fails the
+call. Replay, gaps, duplicates, wrong-operation files, cross-call files, and queue overrun fail
+closed. The file tools themselves are the existing Rust handlers confined to the script's working
+directory.
 
 `terminal` is a foreground `/bin/sh -c` child in the same bubblewrap sandbox, with the same
-read-only runtime mounts, private writable roots, and no network. A strict policy refuses shell
-backgrounding (`&`), `setsid`/`nohup`/`disown`, process signalling (`kill`, `pkill`, `killall`),
-namespace/privilege tools (`unshare`, `nsenter`, `chroot`, bwrap), service managers, heredocs, and
-absolute paths or redirection targets outside the mounted workspace/runtime. Workdirs must
-resolve inside the script directory. These text checks are defense in depth; the OS sandbox is
-the confinement boundary. Web stubs return structured `not_implemented` results and never load a
-provider or make a network call.
+read-only runtime mounts, private writable roots, and no network. Its command line is validated
+by a structural lexer: NUL/newline, quotes/subshells, `$`/backtick substitution, background `&`,
+`|&`, heredocs, process substitution, and non-declared redirection targets are refused. Forbidden
+program basenames are matched after absolute paths, so `/usr/bin/kill -0 1`, `/usr/bin/setsid`,
+`/bin/nohup`, `sh -c 'sleep 10 &'`, `bash -c ...`, `find ... -exec sh ...`, `python3 -c ...`,
+`xargs`, `env`, `timeout`, service managers, namespace/privilege tools, persistence tools, and
+PTY/screen/tmux/script tools are refused before execution. Workdirs must resolve inside the
+script directory. These checks are defense in depth; a permitted executable can still run its own
+subprocesses, so the OS sandbox remains the confinement boundary. Web stubs return structured
+`not_implemented` results and never load a provider or make a network call.
 
 Every completion path kills and reaps the complete job process group: success, error, timeout,
-cancellation, malformed RPC, and normal parent exit (`--die-with-parent`). Capture readers are
-joined deterministically after the process group is gone; there are no detached capture threads.
-The script is capped at 12 KiB, the wall deadline at the caller's remaining time or 300 seconds,
-the tool-call budget at 50, and stdout/stderr at 50 KB/10 KB with exact
-`stdout_bytes_*`/`stderr_bytes_*` metadata and head/tail truncation. The private directory is
-removed after the job.
+cancellation, malformed RPC, quota breach, and normal parent exit (`--die-with-parent`).
+stdout/stderr are drained with nonblocking pipes on the dispatch thread; there are no detached
+capture reader threads, and the synchronous dispatcher joins the execute_code worker before
+returning a timeout or cancellation outcome. The script is capped at 12 KiB, the wall deadline at
+the caller's remaining time or 300 seconds, the tool-call budget at 50, and stdout/stderr at
+50 KB/10 KB with exact `stdout_bytes_*`/`stderr_bytes_*` metadata and head/tail truncation. The
+private directory is removed after the job.
 
 This is an OS-enforced local sandbox, not the oracle's whole-script approval, lifecycle identity,
 container/remote, or general secret-sanitizer design. Persistent kernels, remote/container
@@ -396,12 +422,15 @@ Live network providers and credentials, the remaining catalogued oracle tool han
 (`clarify` and `execute_code` are opt-in through a configured loopback gateway capability),
 provider/tool-triggered approvals beyond that seam, vault and multi-actor approval policy, live
 MCP/plugin execution, desktop completion, public binds, Windows named pipes, and external
-service/deployment behavior remain outside this candidate. `execute_code` runs behind a real
-Linux bubblewrap namespace sandbox with read-only runtime mounts, a private writable workspace,
-no ambient network, and deterministic job cleanup; it is not full parity for the oracle's
-persistent kernel, approval/lifecycle-identity cluster, remote/container backends, general
-secret sanitizer, or web tools. The backend is Linux-only and fails closed when bubblewrap or the
-required namespaces are unavailable; Windows job/app-container support is not implemented.
+service/deployment behavior remain outside this candidate. `execute_code` runs behind a
+behaviorally verified Linux bubblewrap namespace sandbox with read-only runtime mounts, a
+trusted symlink-free workspace, private TMPDIR, no ambient network, workspace quotas, and
+deterministic job/worker cleanup; it is not full parity for the oracle's persistent kernel,
+approval/lifecycle-identity cluster, remote/container backends, general secret sanitizer, or web
+tools. The backend is Linux-only and fails closed when bubblewrap, its identity/behavior probe,
+the required namespaces, or the isolation sentinels are unavailable. The sandboxed script can
+recover its own RPC key and same-uid ptrace/memory access is not prevented; redaction is exact
+string replacement only. Windows job/app-container support is not implemented.
 AF_UNIX listener/control bootstrap was unavailable in the managed sandbox; the loopback
 integration executed and passed in the fresh parent run. Ignored tests are unavailable, not
 passed.

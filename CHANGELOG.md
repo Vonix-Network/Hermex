@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Repaired the wave-17 independent-review findings for `execute_code`. The bubblewrap backend is
+  now accepted only after binary identity checks (regular executable, trusted owner/mode,
+  `bubblewrap N.N.N` version shape, required `--help` surface, unknown-option refusal) and a
+  behavioral sentinel probe run inside the exact sandbox shape. The probe proves a host file and
+  host AF_UNIX socket are hidden, `/etc/passwd`/`/etc/shadow`/`/root`/`/sys`/`/dev/mem`/the parent
+  PID are invisible, `/usr` is read-only, the declared workspace and TMPDIR are writable, a host
+  loopback listener is unreachable, and the process has a fresh PID namespace. `/bin/true` and a
+  forged version/help shim that strips sandbox arguments and runs unsandboxed are both refused
+  before user code. A configured cwd must now be a real, symlink-free strict descendant of a
+  trusted workspace root (`HERMES_EXECUTE_CODE_WORKSPACE_ROOT` or the profile `execute-code`
+  directory); `/etc`, `/root`, `/run`, `/tmp`, `/var`, home roots, credential directories, and
+  broad system roots are refused. Workspaces are opened with `openat2(NO_SYMLINKS|NO_MAGICLINKS)`
+  and bind-mounted with `--bind-fd`, and per-call workspace byte/entry quotas are metered in
+  addition to the kernel 64 MiB `RLIMIT_FSIZE`. RPC request files are opened
+  `O_NOFOLLOW|O_NONBLOCK` and must be regular files, so a FIFO/device/directory cannot block the
+  dispatcher; stdout/stderr are drained with nonblocking pumps instead of detached reader threads,
+  and the synchronous dispatcher joins the execute_code worker before returning a timeout or
+  cancellation outcome. The reusable RPC token was replaced by a per-call HMAC-SHA256 key and
+  per-request tags embedded in `{seq, auth, body}` files; the module documents that the script can
+  recover the key from its own memory, that same-uid ptrace/memory access is not prevented, and
+  that redaction covers only exact occurrences (not split/encoded forms). `terminal` now uses a
+  structural lexer: substitution, background operators, heredocs, process substitution,
+  subshells, nested shells/interpreters/wrappers, signalling, persistence, namespace/privilege,
+  PTY/handoff tools, and non-declared redirection targets are refused, with forbidden basenames
+  matched after absolute paths (`/usr/bin/kill`, `/usr/bin/setsid`, `/bin/nohup`). Added
+  adversarial tests for fake/forging bubblewrap shims, unsafe cwd roots and symlinked cwd, FIFO and
+  directory RPC requests, bad HMAC tags, timeout/cancel sandbox cleanup, direct-path and
+  nested-shell terminal bypasses, workspace byte/entry quotas, token non-exposure, and accurate
+  verified-sandbox metadata (37 `execute_code` integration tests plus 10 focused unit tests). No
+  release, full-parity, credential, external-network, deployment, push, or production effect was
+  added or performed; the lane remains Linux-only and fails closed.
+
 - Repaired the independent-review findings for the capability-gated `execute_code` lane. The child
   now runs inside a mandatory Linux bubblewrap sandbox with fresh user, mount, PID, network, IPC,
   and UTS namespaces; read-only `/usr` and interpreter-prefix mounts; a fresh namespace `/proc`,

@@ -40,19 +40,26 @@
 //! does not register it; only [`gateway_registry_for_toolsets`] does, and only
 //! when an authenticated session explicitly negotiated the separate
 //! [`CODE_EXECUTION_TOOLSET`] capability. Its handler runs one Python process
-//! per call inside a mandatory Linux bubblewrap sandbox with fresh user, mount,
-//! PID, network, IPC, and UTS namespaces, read-only runtime mounts, a private
-//! writable directory, a rebuilt non-secret environment, a one-call stdin RPC
-//! capability, sequence-checked atomic RPC publication, a sandboxed
-//! foreground-only terminal, a 300 s ceiling, deterministic job/process-tree
-//! cleanup on every exit path, and head/tail output caps. Missing bubblewrap or
-//! failed namespaces fail closed; unsupported platforms and Windows are not
-//! claimed. The explicit capability remains the authorization boundary; the
-//! sandbox is the confinement boundary.
+//! per call inside a mandatory Linux bubblewrap sandbox that is accepted only
+//! after binary identity checks and an in-sandbox namespace/mount/network/PID
+//! sentinel probe; it uses fresh user, mount, PID, network, IPC, and UTS
+//! namespaces, read-only runtime mounts, a trusted symlink-free workspace
+//! opened with `openat2(NO_SYMLINKS)`, a rebuilt non-secret environment, a
+//! per-request HMAC RPC capability, no-follow nonblocking regular-file RPC
+//! requests, sequence-checked atomic publication, workspace byte/entry
+//! quotas, a structurally validated foreground-only terminal, a 300 s ceiling,
+//! and deterministic job/process-tree cleanup on every exit path. Missing or
+//! unverifiable bubblewrap, a failed sentinel, or an unsafe workspace root
+//! fails closed; unsupported platforms and Windows are not claimed. The
+//! explicit capability remains the authorization boundary; the sandbox is the
+//! confinement boundary. The sandboxed script can recover its own RPC key, and
+//! same-uid ptrace is not prevented.
 //!
 //! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
 //! the shared token at the deadline, but a handler that never checks its
-//! [`ToolContext`] can outlive the call in a detached worker. The caller's
+//! [`ToolContext`] can outlive the call in a detached worker. `execute_code`
+//! opts into `cleanup_join`, so its deadline-unwindable worker is joined before
+//! the timeout/cancellation outcome is returned. The caller's
 //! result remains bounded either way.
 
 mod catalogue;
@@ -877,6 +884,11 @@ pub struct RegisteredTool {
     handler: ToolHandler,
     interactive: bool,
     raw_definition: Option<Value>,
+    /// A deadline-unwindable handler whose dispatch worker must be joined
+    /// before the runtime returns a timeout/cancellation outcome. This keeps
+    /// the sandbox child, RPC dirs, and pipes owned by the worker from
+    /// outliving the tool deadline.
+    cleanup_join: bool,
 }
 
 impl RegisteredTool {
@@ -997,6 +1009,19 @@ impl ToolRegistry {
         Ok(())
     }
 
+    /// Require the synchronous dispatcher to join the handler worker after a
+    /// timeout or cancellation. Only deadline-unwindable handlers (currently
+    /// `execute_code`) set this.
+    pub fn set_cleanup_join(&mut self, name: &str) -> Result<(), RegistryError> {
+        let Some(tool) = self.tools.get_mut(name) else {
+            return Err(RegistryError::InvalidLimits(format!(
+                "cannot enable cleanup join for unregistered tool '{name}'"
+            )));
+        };
+        tool.cleanup_join = true;
+        Ok(())
+    }
+
     /// Register a tool that may only run through [`ToolRuntime::dispatch_interactive`].
     /// `definition` is the exact OpenAI-format definition served to the provider; it must
     /// describe `name`.
@@ -1081,6 +1106,7 @@ impl ToolRegistry {
                 handler: Arc::new(handler),
                 interactive,
                 raw_definition,
+                cleanup_join: false,
             },
         );
         Ok(())
@@ -1410,6 +1436,7 @@ struct PreparedDispatch {
     timeout: Duration,
     cancel: CancelToken,
     context: ToolContext,
+    cleanup_join: bool,
 }
 
 fn interactive_timeout(requested: Option<Duration>) -> Duration {
@@ -1707,6 +1734,7 @@ impl ToolRuntime {
             timeout,
             cancel,
             context,
+            cleanup_join: tool.cleanup_join,
         })
     }
 
@@ -1718,10 +1746,11 @@ impl ToolRuntime {
             timeout,
             cancel,
             context,
+            cleanup_join,
         } = prepared;
         let worker_context = context.clone();
         let (sender, receiver) = mpsc::channel::<Result<Value, ToolError>>();
-        let worker = thread::Builder::new()
+        let worker = match thread::Builder::new()
             .name("hermes-tool-dispatch".to_owned())
             .spawn(move || {
                 let result =
@@ -1731,20 +1760,23 @@ impl ToolRuntime {
                     Err(_) => Err(ToolError::internal("tool handler panicked")),
                 };
                 let _ = sender.send(normalized);
-            });
-        if worker.is_err() {
-            return self.error_outcome(
-                &tool,
-                ToolError::internal("could not start tool execution worker"),
-            );
-        }
+            }) {
+            Ok(worker) => worker,
+            Err(_) => {
+                return self.error_outcome(
+                    &tool,
+                    ToolError::internal("could not start tool execution worker"),
+                )
+            }
+        };
         let hard_deadline = context
             .deadline
             .checked_add(grace)
             .unwrap_or(context.deadline);
-        loop {
+        let outcome = loop {
             if cancel.is_cancelled() {
-                return self.error_outcome(
+                context.cancel.cancel();
+                break self.error_outcome(
                     &tool,
                     ToolError::new(ToolErrorCode::Cancelled, "tool execution was cancelled"),
                 );
@@ -1752,7 +1784,7 @@ impl ToolRuntime {
             let now = Instant::now();
             if now >= hard_deadline {
                 context.cancel.cancel();
-                return self.error_outcome(
+                break self.error_outcome(
                     &tool,
                     ToolError::new(
                         ToolErrorCode::Timeout,
@@ -1764,17 +1796,26 @@ impl ToolRuntime {
                 .saturating_duration_since(now)
                 .min(POLL_INTERVAL);
             match receiver.recv_timeout(slice) {
-                Ok(Ok(value)) => return self.success_outcome(&tool, &value),
-                Ok(Err(error)) => return self.error_outcome(&tool, error),
+                Ok(Ok(value)) => break self.success_outcome(&tool, &value),
+                Ok(Err(error)) => break self.error_outcome(&tool, error),
                 Err(RecvTimeoutError::Disconnected) => {
-                    return self.error_outcome(
+                    break self.error_outcome(
                         &tool,
                         ToolError::internal("tool worker ended without a result"),
                     );
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
+        };
+        if cleanup_join {
+            // The handler contract for these tools is deadline-unwindable:
+            // every wait polls the shared cancellation token/remaining
+            // deadline and capture pipes are nonblocking. Joining here keeps
+            // the sandbox child, RPC dirs, and pipes from outliving the tool
+            // deadline on a detached worker.
+            let _ = worker.join();
         }
+        outcome
     }
 
     fn success_outcome(&self, tool: &str, value: &Value) -> DispatchOutcome {

@@ -341,6 +341,17 @@ fn timeout_kills_the_process_group_and_reports_metadata() {
         !workspace.join("survivor.txt").exists(),
         "timeout left a descendant that wrote to the workspace"
     );
+    let sandboxes = fs::read_dir(root.path())
+        .expect("private root")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("hermes-execute-code-")
+        })
+        .count();
+    assert_eq!(sandboxes, 0, "timeout left its private sandbox directory");
 }
 
 #[test]
@@ -398,26 +409,126 @@ fn deleted_configured_cwd_falls_back_to_private_directory() {
 }
 
 #[test]
-fn symlinked_configured_cwd_is_canonicalized() {
+fn symlinked_configured_cwd_is_refused() {
     let root = TestRoot::new("symlink-cwd");
     let real = root.path().join("real");
     fs::create_dir_all(&real).expect("real");
     let link = root.path().join("link");
     std::os::unix::fs::symlink(&real, &link).expect("cwd symlink");
     let runtime = runtime_with(config(&root).with_cwd(&link));
-    let outcome = call_code(&runtime, "import os\nprint(os.getcwd())", None);
-    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
-    let body = result(&outcome);
-    let canonical = fs::canonicalize(&real).expect("canonical real");
-    assert_eq!(body["cwd_source"], "configured");
+    let outcome = call_code(&runtime, "print('must-not-run')", None);
+    assert_eq!(outcome.status, DispatchStatus::Failed);
+    let error = result(&outcome)["error"]
+        .as_str()
+        .expect("error")
+        .to_owned();
+    assert!(error.contains("symlink"), "{error}");
+    assert!(!error.contains("must-not-run"), "{error}");
+
+    // A symlink in an intermediate component is refused too.
+    let nested_real = root.path().join("nested-real");
+    fs::create_dir_all(nested_real.join("child")).expect("nested real");
+    let nested_link = root.path().join("nested-link");
+    std::os::unix::fs::symlink(&nested_real, &nested_link).expect("nested symlink");
+    let runtime = runtime_with(config(&root).with_cwd(nested_link.join("child")));
+    let outcome = call_code(&runtime, "print('must-not-run')", None);
     assert_eq!(
-        body["cwd"].as_str().expect("cwd"),
-        canonical.to_string_lossy()
+        outcome.status,
+        DispatchStatus::Failed,
+        "{}",
+        outcome.content
     );
-    assert_eq!(
-        body["output"].as_str().unwrap().trim(),
-        canonical.to_string_lossy()
-    );
+    let error = result(&outcome)["error"]
+        .as_str()
+        .expect("error")
+        .to_owned();
+    assert!(error.contains("symlink"), "{error}");
+}
+
+#[test]
+fn unsafe_configured_cwd_roots_are_refused() {
+    let root = TestRoot::new("unsafe-cwd");
+    for path in ["/etc", "/root", "/run", "/tmp", "/var", "/"] {
+        let candidate = PathBuf::from(path);
+        if !candidate.is_dir() {
+            continue;
+        }
+        let runtime = runtime_with(config(&root).with_cwd(&candidate));
+        let outcome = call_code(&runtime, "print('must-not-run')", None);
+        assert_eq!(
+            outcome.status,
+            DispatchStatus::Failed,
+            "{path}: {}",
+            outcome.content
+        );
+        let error = result(&outcome)["error"]
+            .as_str()
+            .expect("error")
+            .to_owned();
+        assert!(
+            error.contains("workspace") || error.contains("refuses"),
+            "{path}: {error}"
+        );
+        assert!(!error.contains("must-not-run"), "{path}: {error}");
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if home.is_dir() {
+            let runtime = runtime_with(config(&root).with_cwd(&home));
+            let outcome = call_code(&runtime, "print('must-not-run')", None);
+            assert_eq!(outcome.status, DispatchStatus::Failed);
+            let error = result(&outcome)["error"]
+                .as_str()
+                .expect("error")
+                .to_owned();
+            assert!(
+                error.contains("home") || error.contains("workspace"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn broad_workspace_roots_are_refused_even_when_configured() {
+    let root = TestRoot::new("broad-root");
+    let mut candidates = vec![
+        (PathBuf::from("/usr"), PathBuf::from("/usr/bin")),
+        (PathBuf::from("/etc"), PathBuf::from("/etc")),
+        (PathBuf::from("/var"), PathBuf::from("/var/tmp")),
+        (PathBuf::from("/tmp"), PathBuf::from("/tmp")),
+    ];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        candidates.push((home.clone(), home));
+    }
+    for (workspace_root, cwd) in candidates {
+        if !workspace_root.is_dir() || !cwd.is_dir() {
+            continue;
+        }
+        let runtime = runtime_with(
+            config(&root)
+                .with_workspace_root(&workspace_root)
+                .with_cwd(&cwd),
+        );
+        let outcome = call_code(&runtime, "print('must-not-run')", None);
+        assert_eq!(
+            outcome.status,
+            DispatchStatus::Failed,
+            "{} / {}: {}",
+            workspace_root.display(),
+            cwd.display(),
+            outcome.content
+        );
+        let error = result(&outcome)["error"]
+            .as_str()
+            .expect("error")
+            .to_owned();
+        assert!(
+            error.contains("workspace") || error.contains("home") || error.contains("refuses"),
+            "{}: {error}",
+            workspace_root.display()
+        );
+        assert!(!error.contains("must-not-run"), "{error}");
+    }
 }
 
 #[test]
@@ -867,31 +978,41 @@ fn rpc_response_symlink_is_replaced_not_followed() {
 }
 
 #[test]
-fn rpc_capability_is_not_in_the_environment_or_process_files() {
+fn rpc_capability_is_not_in_the_environment_or_request_files() {
     let root = TestRoot::new("rpc-token");
     let runtime = runtime_with(config(&root));
     let code = concat!(
         "import json, os, hermes_tools\n",
         "print('ENV', json.dumps(dict(os.environ), sort_keys=True))\n",
-        "print('HAS_TOKEN_ENV', 'HERMES_RPC_TOKEN' in os.environ)\n",
+        "print('HAS_KEY_ENV', 'HERMES_RPC_KEY' in os.environ)\n",
         "try:\n",
-        "    raw = open('/proc/self/environ', 'rb').read()\n",
+        "    environ = open('/proc/self/environ', 'rb').read()\n",
         "except OSError:\n",
-        "    raw = b''\n",
-        "print('PROC_HAS_TOKEN', b'HERMES_RPC_TOKEN' in raw)\n",
-        "print('TOKEN_VALUE', hermes_tools._RPC_TOKEN)\n",
+        "    environ = b''\n",
+        "try:\n",
+        "    cmdline = open('/proc/self/cmdline', 'rb').read()\n",
+        "except OSError:\n",
+        "    cmdline = b''\n",
+        "print('PROC_HAS_KEY', b'HERMES_RPC_KEY' in environ or b'HERMES_RPC_KEY' in cmdline)\n",
+        "print('KEY_VALUE', hermes_tools._RPC_KEY)\n",
+        "request = hermes_tools._build_request(1, 'read_file', {'path': 'x'})\n",
+        "print('KEY_IN_REQUEST', hermes_tools._RPC_KEY in request.decode())\n",
+        "print('REQUEST_FIELDS', sorted(json.loads(request).keys()))\n",
     );
     let outcome = call_code(&runtime, code, None);
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
     let body = result(&outcome);
+    assert_eq!(body["sandbox"]["capability"], "stdin-hmac-per-request");
     let output = body["output"].as_str().expect("output");
-    assert!(output.contains("HAS_TOKEN_ENV False"), "{output}");
-    assert!(output.contains("PROC_HAS_TOKEN False"), "{output}");
-    assert!(output.contains("TOKEN_VALUE [REDACTED]"), "{output}");
+    assert!(output.contains("HAS_KEY_ENV False"), "{output}");
+    assert!(output.contains("PROC_HAS_KEY False"), "{output}");
+    assert!(output.contains("KEY_VALUE [REDACTED]"), "{output}");
+    assert!(output.contains("KEY_IN_REQUEST False"), "{output}");
     assert!(
-        !output.contains("HERMES_RPC_TOKEN"),
-        "RPC capability variable leaked into output: {output}"
+        output.contains("REQUEST_FIELDS ['auth', 'body', 'seq']"),
+        "{output}"
     );
+    assert!(!output.contains("HERMES_RPC_KEY"), "{output}");
     assert!(!output.contains("HERMES_RPC_DIR"), "{output}");
 }
 
@@ -928,17 +1049,11 @@ fn forged_out_of_order_rpc_request_fails_closed() {
     fs::write(workspace.join("note.txt"), "note").expect("note");
     let runtime = runtime_with(config(&root).with_cwd(&workspace));
     let code = concat!(
-        "import json, os, hermes_tools\n",
-        "payload = {\n",
-        "    'tool': 'read_file',\n",
-        "    'args': {'path': 'note.txt'},\n",
-        "    'seq': 99,\n",
-        "    'token': hermes_tools._RPC_TOKEN,\n",
-        "    'call': hermes_tools._RPC_CALL,\n",
-        "}\n",
+        "import os, hermes_tools\n",
+        "payload = hermes_tools._build_request(99, 'read_file', {'path': 'note.txt'})\n",
         "path = os.path.join(hermes_tools._RPC_DIR, 'req_000099.json')\n",
-        "with open(path, 'w', encoding='utf-8') as handle:\n",
-        "    json.dump(payload, handle)\n",
+        "with open(path, 'wb') as handle:\n",
+        "    handle.write(payload)\n",
         "print(hermes_tools.read_file('note.txt').get('content'))\n",
     );
     let outcome = call_code(&runtime, code, None);
@@ -956,4 +1071,356 @@ fn forged_out_of_order_rpc_request_fails_closed() {
         error.contains("non-monotonic") || error.contains("sequence"),
         "{error}"
     );
+}
+
+fn write_executable(path: &Path, contents: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, contents).expect("fake executable");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("fake mode");
+}
+
+#[test]
+fn fake_bwrap_that_ignores_arguments_is_refused() {
+    let root = TestRoot::new("fake-bwrap-true");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let marker = workspace.join("must-not-run.txt");
+    let fake = root.path().join("bwrap-shim");
+    write_executable(&fake, "#!/bin/sh\nexit 0\n");
+    let marker_literal = serde_json::to_string(marker.to_str().expect("utf-8 path")).unwrap();
+    let code = format!("open({marker_literal}, 'w', encoding='utf-8').write('ran')\n");
+    let runtime = runtime_with(config(&root).with_cwd(&workspace).with_bwrap(&fake));
+    let outcome = call_code(&runtime, &code, None);
+    assert_eq!(
+        outcome.status,
+        DispatchStatus::Failed,
+        "{}",
+        outcome.content
+    );
+    let error = result(&outcome)["error"]
+        .as_str()
+        .expect("error")
+        .to_owned();
+    assert!(
+        error.contains("bubblewrap") || error.contains("version"),
+        "{error}"
+    );
+    assert!(!marker.exists(), "the shim ran user code");
+}
+
+#[test]
+fn fake_bwrap_that_forges_identity_but_does_not_isolate_is_refused() {
+    let root = TestRoot::new("fake-bwrap-forge");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let marker = workspace.join("must-not-run.txt");
+    let fake = root.path().join("bwrap-forger");
+    let script = concat!(
+        "#!/bin/sh\n",
+        "case \"$1\" in\n",
+        "  --version) echo 'bubblewrap 0.11.0'; exit 0;;\n",
+        "  --help) echo '--unshare-user --unshare-ipc --unshare-pid --unshare-net --unshare-uts --die-with-parent --cap-drop --hostname --ro-bind --bind-fd --tmpfs --proc --dev --chdir'; exit 0;;\n",
+        "  --hermes-execute-code-unsupported-option) exit 1;;\n",
+        "esac\n",
+        "# Strip the sandbox arguments and run the command unsandboxed: this is\n",
+        "# the shim the behavioral sentinel must catch.\n",
+        "while [ \"$#\" -gt 0 ]; do\n",
+        "  if [ \"$1\" = \"--\" ]; then shift; exec \"$@\"; fi\n",
+        "  shift\n",
+        "done\n",
+        "exit 0\n",
+    );
+    write_executable(&fake, script);
+    let marker_literal = serde_json::to_string(marker.to_str().expect("utf-8 path")).unwrap();
+    let code = format!("open({marker_literal}, 'w', encoding='utf-8').write('ran')\n");
+    let runtime = runtime_with(config(&root).with_cwd(&workspace).with_bwrap(&fake));
+    let outcome = call_code(&runtime, &code, None);
+    assert_eq!(
+        outcome.status,
+        DispatchStatus::Failed,
+        "{}",
+        outcome.content
+    );
+    let error = result(&outcome)["error"]
+        .as_str()
+        .expect("error")
+        .to_owned();
+    assert!(
+        error.contains("isolation") || error.contains("sentinel"),
+        "{error}"
+    );
+    assert!(!marker.exists(), "the forging shim ran user code");
+}
+
+#[test]
+fn result_reports_verified_sandbox_identity_and_workspace_limits() {
+    let root = TestRoot::new("metadata");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let runtime = runtime_with(
+        config(&root)
+            .with_cwd(&workspace)
+            .with_write_quota(123_456, 42),
+    );
+    let outcome = call_code(&runtime, "print('metadata-ok')", None);
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    let body = result(&outcome);
+    assert_eq!(body["sandbox"]["verified"], true, "{body}");
+    assert_eq!(
+        body["sandbox"]["isolation_probe"],
+        "namespace-mount-network-pid-sentinel"
+    );
+    assert!(body["sandbox"]["bubblewrap_version"]
+        .as_str()
+        .is_some_and(|version| version.split('.').count() == 3));
+    assert_eq!(
+        body["sandbox"]["binary_sha256"]
+            .as_str()
+            .expect("digest")
+            .len(),
+        64
+    );
+    assert_eq!(body["workspace_limits"]["max_new_bytes"], 123_456);
+    assert_eq!(body["workspace_limits"]["max_new_entries"], 42);
+    assert_eq!(body["sandbox"]["capability"], "stdin-hmac-per-request");
+    assert!(body["sandbox"]["capability_note"]
+        .as_str()
+        .expect("capability note")
+        .contains("ptrace"));
+}
+
+#[test]
+fn configured_cwd_requires_a_trusted_workspace_root() {
+    let root = TestRoot::new("no-trusted-root");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let config = CodeExecutionConfig::default()
+        .with_python(python_path())
+        .with_cwd(&workspace);
+    let runtime = runtime_with(config);
+    let outcome = call_code(&runtime, "print('must-not-run')", None);
+    assert_eq!(outcome.status, DispatchStatus::Failed);
+    let error = result(&outcome)["error"]
+        .as_str()
+        .expect("error")
+        .to_owned();
+    assert!(error.contains("trusted workspace root"), "{error}");
+    assert!(!error.contains("must-not-run"), "{error}");
+}
+
+#[test]
+fn fifo_rpc_request_is_refused_without_blocking() {
+    let root = TestRoot::new("rpc-fifo");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let runtime = runtime_with(config(&root).with_cwd(&workspace));
+    let code = concat!(
+        "import os, time, hermes_tools\n",
+        "path = os.path.join(hermes_tools._RPC_DIR, 'req_000001.json')\n",
+        "os.mkfifo(path)\n",
+        "print('fifo-ready', flush=True)\n",
+        "time.sleep(10)\n",
+    );
+    let started = Instant::now();
+    let outcome = call_code(&runtime, code, Some(Duration::from_secs(5)));
+    let elapsed = started.elapsed();
+    assert_eq!(
+        outcome.status,
+        DispatchStatus::Failed,
+        "{}",
+        outcome.content
+    );
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    let error = result(&outcome)["error"]
+        .as_str()
+        .expect("error")
+        .to_owned();
+    assert!(
+        error.contains("not a regular file") || error.contains("non-regular"),
+        "{error}"
+    );
+}
+
+#[test]
+fn directory_rpc_request_is_refused() {
+    let root = TestRoot::new("rpc-directory");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let runtime = runtime_with(config(&root).with_cwd(&workspace));
+    let code = concat!(
+        "import os, time, hermes_tools\n",
+        "os.mkdir(os.path.join(hermes_tools._RPC_DIR, 'req_000001.json'))\n",
+        "print('directory-ready', flush=True)\n",
+        "time.sleep(10)\n",
+    );
+    let started = Instant::now();
+    let outcome = call_code(&runtime, code, Some(Duration::from_secs(5)));
+    let elapsed = started.elapsed();
+    assert_eq!(
+        outcome.status,
+        DispatchStatus::Failed,
+        "{}",
+        outcome.content
+    );
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+    let error = result(&outcome)["error"]
+        .as_str()
+        .expect("error")
+        .to_owned();
+    assert!(
+        error.contains("not a regular file") || error.contains("non-regular"),
+        "{error}"
+    );
+}
+
+#[test]
+fn invalid_request_authentication_is_answered_without_a_deadlock() {
+    let root = TestRoot::new("rpc-auth");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    fs::write(workspace.join("note.txt"), "note").expect("note");
+    let runtime = runtime_with(config(&root).with_cwd(&workspace));
+    let code = concat!(
+        "import json, os, time, hermes_tools\n",
+        "payload = json.loads(hermes_tools._build_request(1, 'read_file', {'path': 'note.txt'}))\n",
+        "payload['auth'] = '0' * 64\n",
+        "request = os.path.join(hermes_tools._RPC_DIR, 'req_000001.json')\n",
+        "temporary = request + '.test.tmp'\n",
+        "with open(temporary, 'w', encoding='utf-8') as handle:\n",
+        "    json.dump(payload, handle)\n",
+        "os.replace(temporary, request)\n",
+        "response = os.path.join(hermes_tools._RPC_RESPONSE_DIR, 'res_000001.json')\n",
+        "raw = None\n",
+        "for _ in range(300):\n",
+        "    try:\n",
+        "        with open(response, 'rb') as handle:\n",
+        "            raw = handle.read()\n",
+        "        break\n",
+        "    except FileNotFoundError:\n",
+        "        time.sleep(0.01)\n",
+        "print('AUTH', json.loads(raw)['result']['code'])\n",
+    );
+    let outcome = call_code(&runtime, code, Some(Duration::from_secs(5)));
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    let body = result(&outcome);
+    assert_eq!(body["status"], "success", "{body}");
+    assert!(
+        body["output"]
+            .as_str()
+            .expect("output")
+            .contains("AUTH unauthorized"),
+        "{body}"
+    );
+    assert_eq!(body["tool_calls_made"], 0);
+}
+
+#[test]
+fn terminal_structural_policy_refuses_direct_paths_and_nested_shells() {
+    let root = TestRoot::new("terminal-structural");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let runtime = runtime_with(config(&root).with_cwd(&workspace));
+    let code = concat!(
+        "from hermes_tools import terminal\n",
+        "commands = [\n",
+        "    \"/usr/bin/kill -0 1\",\n",
+        "    \"/usr/bin/setsid /bin/sleep 1\",\n",
+        "    \"/bin/nohup /bin/sleep 1\",\n",
+        "    \"sh -c 'sleep 10 &'\",\n",
+        "    \"bash -c 'sleep 10 &'\",\n",
+        "    \"echo $(sleep 1 &)\",\n",
+        "    \"echo `sleep 1 &`\",\n",
+        "    \"find . -exec sh -c 'sleep 10 &' ;\",\n",
+        "    \"python3 -c 'import os; os.system(\\\"sleep 1 &\\\")'\",\n",
+        "    \"trap 'sleep 10 &' EXIT\",\n",
+        "    \". ./payload.sh\",\n",
+        "    \"alias run='sleep 10 &'; run\",\n",
+        "    \"echo escaped > /tmp/escaped.txt\",\n",
+        "    \"echo escaped > ../escaped.txt\",\n",
+        "    \"cat < /etc/passwd\",\n",
+        "]\n",
+        "for command in commands:\n",
+        "    result = terminal(command)\n",
+        "    print('POLICY', command.split()[0], result.get('code'))\n",
+        "allowed = terminal('printf ok; echo allowed > inside.txt')\n",
+        "print('ALLOWED', allowed.get('exit_code'), allowed.get('output'))\n",
+    );
+    let outcome = call_code(&runtime, code, None);
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    let body = result(&outcome);
+    let output = body["output"].as_str().expect("output");
+    let policy_lines = output
+        .lines()
+        .filter(|line| line.starts_with("POLICY "))
+        .collect::<Vec<_>>();
+    assert_eq!(policy_lines.len(), 15, "{output}");
+    for line in policy_lines {
+        assert!(line.ends_with(" blocked"), "{output}");
+    }
+    assert!(output.contains("ALLOWED 0 ok"), "{output}");
+    assert_eq!(
+        fs::read_to_string(workspace.join("inside.txt")).expect("inside file"),
+        "allowed\n"
+    );
+    assert!(!workspace.join("escaped.txt").exists());
+    assert!(!Path::new("/tmp/escaped.txt").exists());
+}
+
+#[test]
+fn workspace_write_byte_quota_is_enforced() {
+    let root = TestRoot::new("write-quota-bytes");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let runtime = runtime_with(
+        config(&root)
+            .with_cwd(&workspace)
+            .with_write_quota(1024 * 1024, 1000),
+    );
+    let code = concat!(
+        "with open('large.bin', 'wb') as handle:\n",
+        "    handle.write(b'x' * (2 * 1024 * 1024))\n",
+        "print('wrote', flush=True)\n",
+    );
+    let outcome = call_code(&runtime, code, None);
+    assert_eq!(
+        outcome.status,
+        DispatchStatus::Failed,
+        "{}",
+        outcome.content
+    );
+    let error = result(&outcome)["error"]
+        .as_str()
+        .expect("error")
+        .to_owned();
+    assert!(error.contains("quota"), "{error}");
+}
+
+#[test]
+fn workspace_write_entry_quota_is_enforced() {
+    let root = TestRoot::new("write-quota-files");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let runtime = runtime_with(
+        config(&root)
+            .with_cwd(&workspace)
+            .with_write_quota(10 * 1024 * 1024, 4),
+    );
+    let code = concat!(
+        "for index in range(12):\n",
+        "    with open('entry-' + str(index), 'w', encoding='utf-8') as handle:\n",
+        "        handle.write('x')\n",
+        "print('wrote', 12, flush=True)\n",
+    );
+    let outcome = call_code(&runtime, code, None);
+    assert_eq!(
+        outcome.status,
+        DispatchStatus::Failed,
+        "{}",
+        outcome.content
+    );
+    let error = result(&outcome)["error"]
+        .as_str()
+        .expect("error")
+        .to_owned();
+    assert!(error.contains("quota"), "{error}");
 }

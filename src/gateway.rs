@@ -24,8 +24,8 @@ use crate::home::ProfileHome;
 use crate::persistence::{now_seconds, MessageInput, SessionStore};
 use crate::provider::{default_provider_registry, LocalOpenAiProvider, ProviderRoute};
 use crate::tools::{
-    gateway_registry_for_toolsets, CancelToken, DispatchLimits, Scope, ToolRuntime,
-    CLARIFY_TOOLSET, CODE_EXECUTION_TOOLSET,
+    gateway_registry_for_toolsets_with_code_config, CancelToken, CodeExecutionConfig,
+    DispatchLimits, Scope, ToolRuntime, CLARIFY_TOOLSET, CODE_EXECUTION_TOOLSET,
 };
 use crate::turns::{
     InteractiveControlOpener, InteractiveToolHost, PendingTurn, TurnBinding, TurnError,
@@ -6128,7 +6128,9 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<String, AppError> 
                 AppError::Gateway(format!("interactive host binding failed: {error}"))
             })?
     };
-    let registry = gateway_registry_for_toolsets(&job.toolsets)
+    let code_config =
+        CodeExecutionConfig::from_env().with_default_workspace_root(home.home.join("execute-code"));
+    let registry = gateway_registry_for_toolsets_with_code_config(&job.toolsets, code_config)
         .map_err(|error| AppError::Gateway(format!("capability registry unavailable: {error}")))?;
     let runtime = ToolRuntime::from_registry_with_limits(registry, DispatchLimits::default())
         .map_err(|error| AppError::Gateway(format!("tool runtime unavailable: {error}")))?

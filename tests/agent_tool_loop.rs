@@ -869,3 +869,41 @@ fn filesystem_tools_execute_through_chat_with_tools() {
     assert_eq!(content["total_lines"], 1);
     fs::remove_dir_all(root).expect("remove filesystem test home");
 }
+
+#[test]
+fn process_manage_list_executes_through_the_production_tool_loop() {
+    let server = fixture_server(vec![
+        tool_call_body(
+            &[(
+                "call_process_list",
+                "process_manage",
+                r#"{"action":"list"}"#,
+            )],
+            None,
+        ),
+        final_body("listed"),
+    ]);
+    let (root, home) = temp_home("process-manage");
+    let agent = custom_agent(&home, &server.base_url);
+
+    let (session, response) = agent
+        .chat_with_tools("list background processes", None, None)
+        .expect("process_manage call through the agent loop");
+    assert_eq!(response, "listed");
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+    let listed = request_tool_content(&requests, 1);
+    assert_eq!(listed, json!({"processes": []}));
+
+    let resumed = agent
+        .resume(&session)
+        .expect("resume process_manage transcript");
+    assert_eq!(roles(&resumed), ["user", "assistant", "tool", "assistant"]);
+    let tool_message = resumed
+        .messages
+        .iter()
+        .find(|message| message.role == "tool")
+        .expect("tool result message");
+    assert_eq!(result_content(tool_message), json!({"processes": []}));
+    fs::remove_dir_all(root).expect("remove process_manage test home");
+}

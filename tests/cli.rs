@@ -304,7 +304,7 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
 
     let listed = run_cli(&["hermes", "tools", "list"]).unwrap();
     let listed: Value = serde_json::from_str(&listed).unwrap();
-    assert_eq!(listed["count"], 19);
+    assert_eq!(listed["count"], 20);
     assert!(listed["names"]
         .as_array()
         .unwrap()
@@ -339,8 +339,8 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
         "string"
     );
     assert_eq!(listed["catalogue"]["oracle_tool_count"], 85);
-    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 72);
-    assert_eq!(listed["catalogue"]["classes"]["user_path_integrated"], 13);
+    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 71);
+    assert_eq!(listed["catalogue"]["classes"]["user_path_integrated"], 14);
     assert_eq!(
         listed["catalogue"]["classes"]
             .as_object()
@@ -400,6 +400,33 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
         todo_read_content["revision"], 0,
         "each tools call starts a fresh runtime store"
     );
+
+    let process_list = run_cli(&[
+        "hermes",
+        "tools",
+        "call",
+        "process_manage",
+        "--arguments",
+        r#"{"action":"list"}"#,
+    ])
+    .unwrap();
+    let process_list: Value = serde_json::from_str(&process_list).unwrap();
+    assert_eq!(process_list["tool"], "process_manage");
+    assert_eq!(process_list["status"], "ok");
+    let process_content: Value =
+        serde_json::from_str(process_list["content"].as_str().unwrap()).unwrap();
+    assert_eq!(process_content, json!({"processes": []}));
+    let error = run_cli(&[
+        "hermes",
+        "tools",
+        "call",
+        "process_manage",
+        "--arguments",
+        r#"{"action":"kill","session_id":"proc_4dae56ca81f6"}"#,
+    ])
+    .unwrap_err();
+    assert!(error.contains("not_implemented"), "{error}");
+    assert!(error.contains("kill"), "{error}");
 
     let error = run_cli(&["hermes", "tools", "call", "not_a_tool"]).unwrap_err();
     assert!(error.contains("unknown_tool"), "{error}");

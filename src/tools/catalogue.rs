@@ -9,12 +9,13 @@
 //! `tools.calls.handle_function_call` because `run_agent` owns them.
 //!
 //! `todo_list`, the file tools (`read_file`, `write_file`, `patch`,
-//! `search_files`), `web_search`, `web_extract`, and `jina_extract`, plus
+//! `search_files`), `web_search`, `web_extract`, and `jina_extract`, the
+//! local-scope `process_manage` lane (oracle schema, `list` only), plus
 //! the profile-backed lane (`memory`, `skills_list`, `skill_view`,
 //! `skill_manage`, `session_search` — these require a profile-bound runtime
 //! via [`ToolRuntime::production_for_home`] and fail closed on an unbound
 //! one) are `CatalogueClass::UserPathIntegrated` (real handlers reachable
-//! from `hermes chat --tools` and `hermes tools call`); the remaining 72
+//! from `hermes chat --tools` and `hermes tools call`); the remaining 71
 //! entries record the upstream identity and schema surface but register no
 //! handler, so none of them is dispatchable here.
 
@@ -456,7 +457,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "process_manage",
         toolset: "terminal",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -642,9 +643,8 @@ pub fn oracle_tool(name: &str) -> Option<&'static OracleTool> {
         .map(|index| &ORACLE_TOOLS[index])
 }
 
-/// Counts by port classification. This candidate has five
-/// user-path-integrated oracle tools (`todo_list` plus the four file tools)
-/// and 80 catalog-only entries.
+/// Counts by port classification. This candidate has 14
+/// user-path-integrated oracle tools and 71 catalog-only entries.
 pub fn catalogue_class_counts() -> BTreeMap<&'static str, usize> {
     let mut counts = BTreeMap::new();
     for tool in ORACLE_TOOLS {

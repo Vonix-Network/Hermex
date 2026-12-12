@@ -13,8 +13,11 @@
 //! see [`production_registry_with_workspace`]), and the web tools
 //! (`web_search`, `web_extract`, `jina_extract` in [`web`], running only
 //! against explicitly configured provider seams — `SEARXNG_URL`,
-//! `JINA_READER_URL` — or direct fetches under SSRF policy) are
-//! [`CatalogueClass::UserPathIntegrated`]. Every other oracle tool remains
+//! `JINA_READER_URL` — or direct fetches under SSRF policy), and the
+//! local-scope `process_manage` lane ([`process`]: the oracle schema with only
+//! `list` implemented, and every session-scoped action refused
+//! `not_implemented`) are [`CatalogueClass::UserPathIntegrated`]. Every other
+//! oracle tool remains
 //! [`CatalogueClass::CatalogOnly`]. No MCP bridge, plugin, approval, or
 //! other agent-loop integration is claimed.
 //!
@@ -26,6 +29,7 @@
 mod catalogue;
 mod filesystem;
 mod memory;
+mod process;
 mod profile;
 mod session_search;
 mod skills;
@@ -89,6 +93,7 @@ pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
     "jina_extract",
     "memory",
     "patch",
+    "process_manage",
     "read_file",
     "search_files",
     "session_search",
@@ -209,6 +214,14 @@ pub enum PropertySchema {
         minimum: i64,
         maximum: i64,
     },
+    /// An integer with a lower bound and no advertised upper bound, matching
+    /// oracle schemas such as `process_manage.timeout`.
+    IntegerAtLeast {
+        minimum: i64,
+    },
+    /// An integer with no advertised bounds, matching oracle schemas such as
+    /// `process_manage.offset`.
+    IntegerUnbounded,
     Boolean,
     StringArray {
         max_items: usize,
@@ -253,6 +266,16 @@ impl PropertySchema {
 
     pub fn integer(minimum: i64, maximum: i64) -> Self {
         Self::Integer { minimum, maximum }
+    }
+
+    /// An integer with the oracle's lower bound and no advertised maximum.
+    pub fn integer_at_least(minimum: i64) -> Self {
+        Self::IntegerAtLeast { minimum }
+    }
+
+    /// An integer with no advertised bounds.
+    pub fn integer_unbounded() -> Self {
+        Self::IntegerUnbounded
     }
 
     pub fn boolean() -> Self {
@@ -302,6 +325,11 @@ impl PropertySchema {
                 "minimum": minimum,
                 "maximum": maximum,
             }),
+            Self::IntegerAtLeast { minimum } => json!({
+                "type": "integer",
+                "minimum": minimum,
+            }),
+            Self::IntegerUnbounded => json!({"type": "integer"}),
             Self::Boolean => json!({"type": "boolean"}),
             Self::StringArray {
                 max_items,
@@ -387,6 +415,28 @@ impl PropertySchema {
                     return Err(ToolError::new(
                         ToolErrorCode::ArgumentRange,
                         format!("argument '{field}' is outside the allowed integer range"),
+                    ));
+                }
+            }
+            Self::IntegerAtLeast { minimum } => {
+                let Some(number) = value.as_i64() else {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be an integer"),
+                    ));
+                };
+                if number < *minimum {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!("argument '{field}' is outside the allowed integer range"),
+                    ));
+                }
+            }
+            Self::IntegerUnbounded => {
+                if value.as_i64().is_none() {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be an integer"),
                     ));
                 }
             }
@@ -1435,6 +1485,7 @@ pub fn production_registry_with_root_and_web(
     todo::register_todo_tool(&mut registry).expect("todo_list registration is valid");
     filesystem::register_filesystem_tools(&mut registry, root)
         .expect("filesystem tool registrations are valid");
+    process::register_process_tool(&mut registry).expect("process_manage registration is valid");
     web::register_web_tools(&mut registry, web_config).expect("web tool registrations are valid");
     memory::register_memory_tool(&mut registry).expect("memory tool registration is valid");
     skills::register_skills_tools(&mut registry).expect("skills tool registrations are valid");

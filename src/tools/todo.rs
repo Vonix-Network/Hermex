@@ -397,7 +397,7 @@ fn todo_schema() -> ToolSchema {
     ToolSchema::new()
         .property_documented(
             "todos",
-            PropertySchema::object_array(items, &["id", "content", "status"]),
+            PropertySchema::object_array_passthrough(items, &["id", "content", "status"]),
             "Task items to write.",
         )
         .property_default(

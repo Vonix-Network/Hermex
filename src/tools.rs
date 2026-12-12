@@ -40,12 +40,15 @@ mod catalogue;
 mod code_execution;
 mod connectors;
 mod cron;
+mod date;
 mod desktop_bridge;
 mod delegate;
 mod discord;
 mod filesystem;
 mod kanban;
+mod media;
 mod memory;
+mod mobile;
 mod onboarding;
 mod process;
 mod profile;
@@ -226,6 +229,9 @@ pub enum CatalogueClass {
     /// Discord REST client. Calls validate, then fail closed with an
     /// explicit unavailable/refusal result without that host.
     ContractCompleteHostUnavailable,
+    /// Handler registered for mobile/device or media semantics but no
+    /// external device/media bridge is available in this runtime.
+    ContractCompleteExternalUnavailable,
     /// Known to exist upstream but absent from this port's catalogue.
     Unimplemented,
 }
@@ -237,6 +243,7 @@ impl CatalogueClass {
             Self::Dispatchable => "dispatchable",
             Self::UserPathIntegrated => "user_path_integrated",
             Self::ContractCompleteHostUnavailable => "contract_complete_host_unavailable",
+            Self::ContractCompleteExternalUnavailable => "contract_complete_external_unavailable",
             Self::Unimplemented => "unimplemented",
         }
     }
@@ -2148,6 +2155,9 @@ pub fn production_registry_with_root_and_web_and_desktop(
     kanban::register_kanban_tools(&mut registry).expect("kanban tool registrations are valid");
     session_search::register_session_search_tool(&mut registry)
         .expect("session_search registration is valid");
+    mobile::register_mobile_tools(&mut registry)
+        .expect("mobile device tool registrations are valid");
+    media::register_media_tools(&mut registry).expect("media tool registrations are valid");
     registry
 }
 

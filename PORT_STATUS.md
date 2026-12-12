@@ -5,9 +5,9 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-full-port-wave2`
-- Candidate commit: `4975cd49fdd34f1f610b543b9450f13637300747`
-- Candidate tree: `ba8dc86cdf19ce884aebd4f93636a99cd539b618`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-gateway-provider-runner-wave7`
+- Candidate commit: `c10649e53810321c6e320dd9e282139f5825705f`
+- Candidate tree: `a8b82d131d415a1b03d280f0b76f7ccebefac016`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
@@ -15,18 +15,18 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 This worktree is the exact successor of the bounded tools-parity candidate with the
 self-owned terminal/process runtime, bounded persisted local cron registry, clarify tool-layer
-contract, and session-bound interactive tool-turn executor integrated. Existing provider,
-gateway, MCP, plugin, controls, and CLI behavior is unchanged except for these local contracts
-and their explicit execution boundaries.
+contract, session-bound interactive tool-turn executor, and the gateway-owned loopback
+provider/session turn runner integrated. Existing provider, gateway, MCP, plugin, controls, and
+CLI behavior is unchanged except for these local contracts and their explicit execution
+boundaries.
 
-Fresh whole-tree gates on commit `4975cd49fdd34f1f610b543b9450f13637300747` pass:
+Fresh whole-tree gates on `c10649e53810321c6e320dd9e282139f5825705f` pass:
 `cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (222 passed, 1 ignored),
+`cargo test --all-targets --offline --locked --no-fail-fast` (230 passed, 1 ignored),
 `cargo clippy --all-targets --all-features --offline --locked -- -D warnings`, and
-`cargo build --release --offline --locked`. The release `tests/tool_turn.rs` loopback smoke
-(seven tests: provider tool-loop resumption, host binding, foreign/malformed answers,
-timeout/close, cancellation withdrawal, display redaction, and no-host fail-closed) passed on
-the same tree. No release, deployment, publication, push, or production effect was performed.
+`cargo build --release --offline --locked`. The release `tests/tool_turn.rs` smoke (7 passed) and
+`tests/gateway_provider_turn.rs` smoke (8 passed) ran on the same tree. No release, deployment,
+publication, push, or production effect was performed.
 
 ## Tools parity wave 1
 
@@ -93,15 +93,44 @@ missing/closed session. `tests/cli.rs` proves the ordinary `hermes chat --tools`
 advertises nor executes `clarify`. `tests/turns.rs` covers identity binding, one-shot settlement,
 timeout/cancel, close/rebind, and pending limits.
 
-Wave 6 confirms the remaining boundary is owner-facing, not a wiring detail: the gateway does not
-execute provider turns. `session.submit` records a terminal `provider_unavailable` admission, and
-`hermes chat --tools` uses a separate local persistence session with no gateway session identity.
-`GatewayRuntime::tool_turn_handle()` is a host-only capability with no production caller, so no
-authenticated gateway session currently reaches `clarify` through a real user path. Exposing it
-honestly requires a gateway-owned provider/session turn runner that owns the provider route and
-deadline, attaches this host for the authenticated session, and emits the normal gateway events;
-until that runner exists, only an embedding host or the loopback tests can attach the host.
-No RPC endpoint, public bind, or credential path was added.
+Wave 6 identified the remaining boundary as gateway ownership of the provider turn. Wave 7 adds
+that owner for one explicitly bounded route. A gateway started with both an explicit loopback
+`--provider-base-url` and `--provider-model` (or the equivalent `GatewayConfig.provider` in an
+embedding host) can execute a provider turn for an authenticated session that negotiated the
+single `toolsets: ["clarify"]` capability. `GatewayProviderConfig::validate` rejects a public,
+non-loopback, TLS, query/fragment, or credential-bearing URL before the TCP listener exists, and
+the local provider adapter repeats the loopback check before every connection. No provider
+credential is accepted or sent: the loopback request carries no `Authorization` or cookie header.
+The route, model, toolset, subject, profile, session, control-binding generation, and execution
+generation are gateway-owned; `session.create` rejects a caller route/credential/client
+environment, a capability session may not name a different model, and `prompt.submit` rejects
+`model_override`, attachments, and unknown route fields before any provider request.
+
+`prompt.submit` for a capability session admits the turn as `started`, appends the user row,
+increments the session execution generation, and spawns one detached worker. The worker opens the
+existing durable store, binds an interactive host to the exact generation, runs the existing
+bounded agent tool loop over the production registry plus `clarify`, and commits back under the
+gateway lock exactly once if the session and generation still match. Provider calls, tool
+dispatch, and the clarify wait never hold the gateway event loop; a `ping` succeeds while the turn
+is parked. The loop is capped at four provider rounds, eight calls per turn, four calls per
+response, a bounded provider I/O timeout, and a whole-turn deadline that also clamps each
+dispatch to the remaining time. `prompt.cancel`, `session.close`, and runtime shutdown cancel the
+active token; close also closes the control binding and wakes a parked clarify, so a late answer
+cannot settle it. Success emits the existing `message.start` -> `message.complete` lifecycle;
+failure emits `error` -> `message.complete` with empty text and no fabricated assistant row;
+cancellation emits `message.complete` with status `cancelled`. No RPC method was added.
+
+The durable transcript is the process-random `gateway-<epoch>-<session-N>` row. A successful turn
+leaves user -> final-assistant rows; each tool round is one assistant tool-call row plus its paired
+tool-result rows in a single SQLite transaction, in provider call order. The gateway's in-memory
+snapshot mirrors the user row immediately and the final assistant row only after success; tool
+rounds are not mirrored into the in-memory transcript. `tests/gateway_provider_turn.rs` runs the
+real loopback gateway and provider fixture across eight tests covering default-path refusal,
+bounded capability negotiation, route-owned provider request/response, a clarify round trip with
+ping liveness and foreign/replay answer rejection, timeout with no partial text, close during
+clarify with no terminal event, per-session exclusivity/execution generation, and public/credential
+route rejection. This is loopback candidate evidence, not a live deployment, upstream acceptance, or
+provider credential path.
 
 Remaining deliberate limits: the control plane has no per-question `clarify.lock`, so timeout and
 cancel return no partial locked answers (`{answers: {}, outcome}`); its server-side bounds
@@ -111,8 +140,13 @@ bounds and a valid tool-layer prompt outside them fails before a control opens; 
 the conservative `redact_display` (token-shape masking) and other surfaces must supply their own
 `DisplayRedactor`. The tool-layer shaper echoes raw answers, but the dispatch result pipeline
 still scrubs configured secrets and token shapes; control frames, views, and replay metadata
-never carry answers. No provider default path registers `clarify`, and no
-approval/interactive tool besides `clarify` is wired to this seam yet.
+never carry answers. No provider default path registers `clarify`, and no approval/interactive
+tool besides `clarify` is wired to this seam yet. A provider operation that started before the
+whole-turn deadline can overrun it by at most one configured provider I/O timeout (bounded to
+30 s); the worker is detached rather than joined on close, so it exits after its current bounded
+step and may still persist a cancelled tool result. The durable row is left open on gateway close,
+and there is no streaming/token-delta path, provider credential, live network, or provider
+fallback/rotation.
 
 ## Candidate boundary
 
@@ -122,11 +156,11 @@ approval/interactive tool besides `clarify` is wired to this seam yet.
 | Unix control bootstrap | wired; private-root and inode checks added | AF_UNIX listener execution unavailable in this sandbox |
 | Loopback WebSocket | wired; handshake deadline and 64-connection ceiling added | fresh parent full-test and direct integration runs passed; AF_UNIX remains unavailable |
 | CLI/profile/config path | wired; selected home is ensured before command use | Unix adversarial symlink tests pass; Windows ACL/reparse behavior not executed |
-| Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures | no live network provider or credential path |
+| Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures; a gateway-owned loopback provider turn runs behind the explicit session capability | no live network provider, credential path, or streaming gateway deltas |
 | Bounded agent/tool-call loop | wired for six `port_probe_*` witnesses plus the real `todo_list`
-  and local file/process handlers; opt-in `clarify` runs through the interactive turn executor | every other catalogued oracle tool remains fail-closed `not_implemented` |
-| Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
-| Server-request/control push, replay, and interactive tool turns | bounded in-memory approval/clarify/sudo/secret producer plus the host-side session-bound clarify turn; loopback fixtures pass | host-side clarify trigger only; no vault prompt, persistence, provider default path, or multi-actor policy |
+  and local file/process handlers; opt-in `clarify` runs through the interactive turn executor on both the embedding host and the negotiated gateway turn | every other catalogued oracle tool remains fail-closed `not_implemented` |
+| Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results, including gateway provider tool rounds | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
+| Server-request/control push, replay, and interactive tool turns | bounded in-memory approval/clarify/sudo/secret producer plus the host-side and negotiated-gateway session-bound clarify turn; loopback fixtures pass | no vault prompt, approval-turn producer, multi-actor policy, or provider-triggered approval beyond clarify |
 | Provider/tool-triggered approvals (other than host-side clarify), live MCP execution, live plugin execution | unsupported | no approval-turn producer; MCP/plugin manifests are declarative and disabled by default |
 | Windows named pipes and official desktop behavior | unsupported | no Windows compatibility claim |
 
@@ -153,12 +187,14 @@ creation sequence, including for `session-9`/`session-10` ordering.
 
 ## Bounded tool-call loop
 
-`Agent::chat_with_tools_options` (and `hermes chat --tools`) is the only agent-facing production
-path that executes tools. It sends explicit `tools` definitions for the six `port_probe_*` witnesses
-and `todo_list`, accepts at most four calls per response and eight calls per turn by default, clamps
-every dispatch to the tool runtime's timeout, and stops on cancellation without a follow-up provider
-request. Each accepted round persists exactly one assistant tool-call row and one paired `tool` row
-per call in a single SQLite transaction before the next provider call. Unknown, catalogued-only,
+`Agent::chat_with_tools_options`, `hermes chat --tools`, and the negotiated gateway provider turn
+are the agent-facing production paths that execute tools. Each path sends explicit `tools`
+definitions for the registered registry (the six `port_probe_*` witnesses and `todo_list`, plus
+`clarify` only when negotiated), accepts at most four calls per response and eight calls per turn
+by default, clamps every dispatch to the tool runtime's timeout (and, on a gateway turn, to the
+whole-turn remainder), and stops on cancellation without a follow-up provider request. Each
+accepted round persists exactly one assistant tool-call row and one paired `tool` row per call in
+a single SQLite transaction before the next provider call. Unknown, catalogued-only,
 malformed, oversized, and out-of-scope calls are recorded as bounded tool errors and never reach a
 handler.
 
@@ -170,8 +206,9 @@ starts empty, so `hermes tools call todo_list` does not carry state between sepa
 
 The text `chat` path refuses a provider response that contains tool calls. The mock provider remains
 text-only. This is not full upstream tool parity: every other catalogued oracle tool remains
-non-dispatchable on this path (`clarify` is reachable only through the opt-in host-side
-interactive turn seam), and MCP/plugin execution is not implemented.
+non-dispatchable on these paths (`clarify` is reachable only through the opt-in host-side
+interactive turn seam or a negotiated gateway capability), and MCP/plugin execution is not
+implemented.
 
 ## Self-owned process runtime
 
@@ -200,9 +237,10 @@ are explicit `not_implemented` refusals and do not mutate stored bytes; there is
 provider execution, messaging delivery, or external network path in this candidate.
 
 Live network providers and credentials, the remaining catalogued oracle tool handlers
-(`clarify` is host-side opt-in only), provider/tool-triggered approvals beyond that seam, vault
-and multi-actor approval policy, live MCP/plugin execution, desktop completion, public binds,
-Windows named pipes, and external service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was
+(`clarify` is opt-in through the host seam or a configured loopback gateway capability),
+provider/tool-triggered approvals beyond that seam, vault and multi-actor approval policy, live
+MCP/plugin execution, desktop completion, public binds, Windows named pipes, and external
+service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was
 unavailable in the managed sandbox; the loopback integration executed and passed in the fresh parent
 run. Ignored tests are unavailable, not passed.
 

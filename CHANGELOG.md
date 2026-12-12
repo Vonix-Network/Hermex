@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Added the session-bound interactive tool-turn executor in `src/turns.rs` and wired `clarify`
+  through it. A pending turn is bound to profile, subject, session, control-binding generation,
+  execution generation, and the control plane's opaque `srq-` request id; the gateway settles a
+  parked worker only after `ControlPlane::resolve_frame` accepts the owner's answer. Timeout,
+  cancellation, viewer error, `session.close`, rebinding, and runtime shutdown end the turn
+  without an answer; foreign, stale, expired, malformed, and replayed answers fail closed; pending
+  counts are bounded. `ToolRuntime::dispatch_interactive` gives interactive tools an explicit
+  deadline separate from the unchanged synchronous 5 s cap. `register_clarify_tool` remains opt-in
+  (the default registry is unchanged), and `tests/tool_turn.rs` runs the real loopback gateway plus
+  a loopback provider fixture, proves a `ping` succeeds while a clarify worker is parked, and
+  checks durable assistant-tool-call -> tool-result ordering. No provider default path, approval
+  producer, release, deployment, publication, push, or production effect was performed.
+
 - Added a catalog-only `clarify` tool-layer contract in `src/clarify.rs`, ported from the
   pinned v1.0.2 `tools/clarify_tool.py`: exact schema, `q0`..`qN` normalization, 1-5 questions,
   4-choice and 8000-character bounds, blank/all-blank rejection, first-choice `(Recommended)`

@@ -9,24 +9,27 @@
 //!
 //! # Integration state
 //!
-//! **Catalog-only, no callback.** `clarify` is not registered in
-//! [`crate::tools::ToolRuntime`] and no agent, CLI, or gateway path invokes
-//! this module. The gateway's session-bound [`crate::controls::ControlPlane`]
-//! can open a clarify request and settle a response frame, but nothing links a
-//! running tool call to that control: [`crate::tools::ToolContext`] has no
-//! authenticated subject/session capability, [`crate::tools::ToolRuntime`]
-//! dispatches synchronously with a hard per-call deadline, and the gateway has
-//! no agent tool-turn executor. Inventing a synchronous callback or waiting for
-//! a viewer would either block a worker past its deadline or fabricate an
-//! answer. A valid call therefore has no honest success path here; the
-//! oracle's own unavailable error is preserved in [`UNAVAILABLE`].
+//! **Opt-in interactive tool; catalog-only by default.** A plain
+//! [`crate::tools::production_registry`] does not register `clarify`, so the
+//! synchronous dispatch boundary still reports `not_implemented`. A caller
+//! that has an authenticated gateway session attaches
+//! [`crate::turns::InteractiveToolHost`] to its runtime and registers this
+//! tool with [`crate::tools::register_clarify_tool`]; only
+//! [`crate::tools::ToolRuntime::dispatch_interactive`] may then run it. That
+//! path parks an explicit turn worker (not the gateway event loop) on the
+//! session-bound [`crate::turns::TurnExecutor`]; a control-plane response
+//! frame settles the turn, and a timeout/cancel/close ends it without an
+//! answer. The synchronous deadline is never extended: interactive dispatch
+//! has its own bounded deadline.
 //!
 //! The tool result intentionally echoes user answers (that is its purpose),
-//! so this module does not redact answers. Presentation redaction is a
-//! caller-supplied seam ([`present`]): the oracle's
-//! `agent.redact.redact_approval_display(..., prose=True)` implementation is
-//! not ported, and a caller must supply an equivalent display redactor before
-//! this module could be wired to a surface.
+//! so this module does not redact answers; the tool runtime's bounded result
+//! pipeline still scrubs configured secret values and high-signal token shapes.
+//! Presentation redaction is a caller-supplied seam ([`present`]); the gateway host supplies the
+//! conservative [`crate::tools::redact_display`], which masks token shapes but
+//! is not the full oracle `agent.redact.redact_approval_display(..., prose=True)`
+//! implementation. A surface that needs the full sanitizer must supply its
+//! own [`crate::turns::DisplayRedactor`].
 //!
 //! # Deliberate fail-closed deltas from the Python implementation
 //!
@@ -151,6 +154,16 @@ pub fn schema() -> Value {
             "required": ["questions"],
         },
     })
+}
+
+/// The exact model-facing OpenAI tool definition from the pinned oracle.
+pub fn definition() -> Value {
+    json!({"type": "function", "function": schema()})
+}
+
+/// The oracle's model-facing tool description.
+pub fn description() -> &'static str {
+    CLARIFY_DESCRIPTION
 }
 
 /// Normalize the tool's `questions` array. This mirrors

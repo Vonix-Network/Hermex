@@ -46,7 +46,7 @@ The other 69 entries remain `catalog_only`.
 | Session/memory/agent loop | 3 | `memory`, `session_search`, `delegate_task` |
 | Onboarding/project/skills state | 5 | `setup_beat`, `desktop_project`, `skill_manage`, `skill_view`, `skills_list` |
 | Scheduler | 1 | `cronjob_manage` |
-| User interaction | 1 | `clarify` — tool-layer contract only; no callback/session seam |
+| User interaction | 1 | `clarify` — tool layer plus opt-in session-bound interactive turn seam |
 
 Desktop-only tools were excluded because their only offline-observable behavior is an
 "unavailable in this host" error, not a successful handler. Filesystem and process tools were
@@ -55,7 +55,7 @@ process-lifecycle semantics outside the no-escape/no-spawn boundary. `skills_lis
 because the oracle creates and scans multiple skill roots and plugin sources; porting it would
 be a separate local-discovery subsystem, not a bounded utility.
 
-## Clarify tool-layer contract (catalog-only)
+## Clarify tool-layer contract and interactive turn seam
 
 `src/clarify.rs` ports the pinned v1.0.2 `tools/clarify_tool.py` tool-local contract: the exact
 model-facing schema; `q0`..`qN` normalization; 1-5 questions; 4 choices and 8000 characters per
@@ -66,25 +66,37 @@ parsing; `answered` / `skipped` / `unanswered` statuses; `submitted` / `timed_ou
 answers. The schema and result grammar are differentially checked against a fixture captured from
 the pinned oracle; the test never imports the oracle.
 
-`clarify` remains `catalog_only` and no handler is registered. The gateway's producer seam can
-push a session-bound clarify request and settle a response frame, and `tests/clarify.rs` exercises
-that control plane with the normalized qids, owner binding, timeout/cancel, redaction boundaries,
-and malformed/foreign answers. The missing seam is exact: `ToolRuntime::dispatch` is synchronous,
-has no authenticated subject/session capability or binding generation in `ToolContext`, and caps
-every call at a 2 s default / 5 s maximum; the gateway has no agent tool-turn executor and
-`ControlPlane::resolve_frame` settles a record without waking any tool call. A handler that waited
-would be killed at the deadline; a handler that returned without waiting would fabricate an
-answer. The control plane also lacks per-question `clarify.lock` and partial-answer retention on
-timeout/cancel, and its existing server-side bounds (512-byte choices, 4 KiB prompts, no duplicate
-choices) are stricter than the tool layer's oracle bounds. The tool-layer result shaper can
-consume the oracle `settle_batch` partial timeout/cancel reply, but the current control plane
-cannot produce it. Production display redaction
-(`agent.redact.redact_approval_display(..., prose=True)`) is not ported; `clarify::present`
-requires a caller-supplied display redactor.
+`clarify` is opt-in, not part of the default production registry. `register_clarify_tool` adds
+its exact definition, and only `ToolRuntime::dispatch_interactive` may run it; the synchronous
+`ToolRuntime::dispatch` path still reports `not_implemented`/refuses it, so the 2 s default / 5 s
+maximum deadline is never extended. An interactive tool without a host returns the oracle's
+`Clarify tool is not available in this execution context.` error and never fabricates an answer.
 
-A valid call therefore has no honest success path. The tool layer preserves the oracle's
-`Clarify tool is not available in this execution context.` error and never returns a fabricated
-`responses` object; the unregistered dispatch boundary reports `not_implemented`.
+`src/turns.rs` implements the bounded session-bound turn executor that was previously the missing
+seam. A pending turn is bound to the authenticated profile, subject, session, control-binding
+generation, session execution generation, and the control plane's opaque `srq-` request id. The
+gateway exposes a host-only `tool_turn_handle()` (no JSON-RPC method) that mints an
+`InteractiveToolHost` for one session. The handler parks its own dispatch worker on the pending
+turn; the gateway event loop stays free. A response frame accepted by `ControlPlane::resolve_frame`
+is copied into the matching pending turn under the same gateway-state lock, one-shot; foreign,
+stale-generation, expired, malformed, and replayed answers fail closed. `session.close`, rebinding,
+a viewer error, and runtime shutdown cancel pending turns without an answer. Counts are bounded
+per session/global, and the wait deadlines match the control TTL. `tests/tool_turn.rs` runs the
+real loopback gateway plus a loopback OpenAI-compatible provider fixture, answers a parked
+`clarify` turn while proving a `ping` still succeeds, and checks durable assistant-tool-call ->
+tool-result ordering. `tests/turns.rs` covers identity binding, one-shot settlement,
+timeout/cancel, close/rebind, and pending limits.
+
+Remaining deliberate limits: the control plane has no per-question `clarify.lock`, so timeout and
+cancel return no partial locked answers (`{answers: {}, outcome}`); its server-side bounds
+(512-byte choices, 4 KiB prompts, no duplicate choices) are stricter than the tool layer's oracle
+bounds and a valid tool-layer prompt outside them fails before a control opens; production
+`agent.redact.redact_approval_display(..., prose=True)` is not ported, so the gateway host supplies
+the conservative `redact_display` (token-shape masking) and other surfaces must supply their own
+`DisplayRedactor`. The tool-layer shaper echoes raw answers, but the dispatch result pipeline
+still scrubs configured secrets and token shapes; control frames, views, and replay metadata
+never carry answers. No provider default path registers `clarify`, and no
+approval/interactive tool besides `clarify` is wired to this seam yet.
 
 ## Candidate boundary
 
@@ -96,10 +108,10 @@ A valid call therefore has no honest success path. The tool layer preserves the 
 | CLI/profile/config path | wired; selected home is ensured before command use | Unix adversarial symlink tests pass; Windows ACL/reparse behavior not executed |
 | Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures | no live network provider or credential path |
 | Bounded agent/tool-call loop | wired for six `port_probe_*` witnesses plus the real `todo_list`
-  and local file/process handlers | the other 69 catalogued oracle tools remain fail-closed `not_implemented` |
+  and local file/process handlers; opt-in `clarify` runs through the interactive turn executor | every other catalogued oracle tool remains fail-closed `not_implemented` |
 | Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
-| Server-request/control push and replay | bounded in-memory approval/clarify/sudo/secret producer; loopback fixtures pass | no provider/tool trigger, vault prompt, persistence, or multi-actor policy |
-| Provider/tool-triggered approvals, live MCP execution, live plugin execution | unsupported | control state machine has no provider/tool producer; MCP/plugin manifests are declarative and disabled by default |
+| Server-request/control push, replay, and interactive tool turns | bounded in-memory approval/clarify/sudo/secret producer plus the host-side session-bound clarify turn; loopback fixtures pass | host-side clarify trigger only; no vault prompt, persistence, provider default path, or multi-actor policy |
+| Provider/tool-triggered approvals (other than host-side clarify), live MCP execution, live plugin execution | unsupported | no approval-turn producer; MCP/plugin manifests are declarative and disabled by default |
 | Windows named pipes and official desktop behavior | unsupported | no Windows compatibility claim |
 
 The control socket, pointer, and readiness paths must be absolute and under the validated private
@@ -141,8 +153,9 @@ and is never persisted or written to disk. Like the oracle's per-agent `TodoStor
 starts empty, so `hermes tools call todo_list` does not carry state between separate invocations.
 
 The text `chat` path refuses a provider response that contains tool calls. The mock provider remains
-text-only. This is not full upstream tool parity: the remaining 69 catalogued oracle tools remain
-non-dispatchable, and MCP/plugin execution is not implemented.
+text-only. This is not full upstream tool parity: every other catalogued oracle tool remains
+non-dispatchable on this path (`clarify` is reachable only through the opt-in host-side
+interactive turn seam), and MCP/plugin execution is not implemented.
 
 ## Self-owned process runtime
 
@@ -170,10 +183,10 @@ one-shot delay, ISO-8601, and pinned IANA timezone forms. `run`, `run_now`, `tri
 are explicit `not_implemented` refusals and do not mutate stored bytes; there is no scheduler,
 provider execution, messaging delivery, or external network path in this candidate.
 
-Live network providers and credentials, the other 69 catalogued oracle tool handlers,
-provider/tool-triggered approvals, vault and multi-actor approval policy, live MCP/plugin
-execution, desktop completion, public binds, Windows named pipes, and external
-service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was
+Live network providers and credentials, the remaining catalogued oracle tool handlers
+(`clarify` is host-side opt-in only), provider/tool-triggered approvals beyond that seam, vault
+and multi-actor approval policy, live MCP/plugin execution, desktop completion, public binds,
+Windows named pipes, and external service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was
 unavailable in the managed sandbox; the loopback integration executed and passed in the fresh parent
 run. Ignored tests are unavailable, not passed.
 

@@ -14,6 +14,10 @@ use crate::controls::{
     ApprovalPrompt, CancelReason, ClarifyPrompt, ControlError, ControlPlane, ControlView,
     SecretKind, SecretPrompt, SessionHandle,
 };
+use crate::turns::{
+    InteractiveControlOpener, InteractiveToolHost, PendingTurn, TurnBinding, TurnError,
+    TurnExecutor,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use futures_util::{SinkExt, StreamExt};
 use rand::{rngs::OsRng, RngCore};
@@ -1479,6 +1483,7 @@ struct GatewayState {
     total_event_bytes: usize,
     controls: ControlPlane,
     control_bindings: BTreeMap<String, SessionHandle>,
+    turns: Arc<TurnExecutor>,
 }
 
 #[derive(Debug)]
@@ -1652,6 +1657,18 @@ impl From<ControlError> for GatewayControlError {
     }
 }
 
+impl From<TurnError> for GatewayControlError {
+    fn from(error: TurnError) -> Self {
+        match error {
+            TurnError::Denied => Self::Denied,
+            TurnError::SessionClosed => Self::SessionClosed,
+            TurnError::TooManyOpen => Self::TooManyOpen,
+            TurnError::InvalidPayload => Self::InvalidPayload,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
 /// A bounded, state-owned probe for creating a server-initiated approval, clarify, or secret
 /// request on an attached authenticated session.
 ///
@@ -1735,6 +1752,52 @@ impl GatewayControlHandle {
     }
 }
 
+/// Host-side, session-bound interactive tool-turn seam. It is produced by
+/// [`GatewayRuntime::tool_turn_handle`] and handed to one agent/tool runtime; viewers cannot
+/// call it and it adds no RPC method.
+#[derive(Clone)]
+pub struct GatewayToolTurnHandle {
+    state: Arc<Mutex<GatewayState>>,
+}
+
+impl GatewayToolTurnHandle {
+    /// Bind one interactive tool host to the session's current authenticated owner, control
+    /// generation, and execution generation. The session must already exist and be owned by
+    /// `subject`; a closed or rebound session invalidates older hosts.
+    pub fn interactive_host(
+        &self,
+        subject: &str,
+        session_id: &str,
+    ) -> Result<InteractiveToolHost, GatewayControlError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| GatewayControlError::Unavailable)?;
+        state.interactive_host(subject, session_id, Arc::clone(&self.state))
+    }
+}
+
+struct GatewayTurnOpener {
+    state: Arc<Mutex<GatewayState>>,
+    subject: String,
+    session_id: String,
+}
+
+impl InteractiveControlOpener for GatewayTurnOpener {
+    fn open_clarify(
+        &self,
+        binding: &TurnBinding,
+        prompt: &ClarifyPrompt,
+        timeout: std::time::Duration,
+    ) -> Result<PendingTurn, TurnError> {
+        if binding.subject() != self.subject || binding.session() != self.session_id {
+            return Err(TurnError::Denied);
+        }
+        let mut state = self.state.lock().map_err(|_| TurnError::Unavailable)?;
+        state.open_bound_clarify(binding, prompt, timeout)
+    }
+}
+
 pub struct GatewayRuntime {
     listener: TcpListener,
     state: Arc<Mutex<GatewayState>>,
@@ -1810,6 +1873,7 @@ impl GatewayServer {
             total_event_bytes: 0,
             controls: ControlPlane::new(),
             control_bindings: BTreeMap::new(),
+            turns: Arc::new(TurnExecutor::new()),
         }));
         Ok(GatewayRuntime {
             listener,
@@ -1836,6 +1900,15 @@ impl GatewayRuntime {
     /// consumes the listener future.
     pub fn control_handle(&self) -> GatewayControlHandle {
         GatewayControlHandle {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// Cloneable host-side seam for bounded interactive tool turns. A turn host is bound to one
+    /// authenticated session and execution generation; it is not exposed to viewers and adds no
+    /// JSON-RPC method.
+    pub fn tool_turn_handle(&self) -> GatewayToolTurnHandle {
+        GatewayToolTurnHandle {
             state: Arc::clone(&self.state),
         }
     }
@@ -1982,6 +2055,9 @@ impl GatewayRuntime {
         tickets.revoke();
         children.abort_all();
         while children.join_next().await.is_some() {}
+        if let Ok(state) = state.lock() {
+            state.turns.shutdown();
+        }
         let control_result = control.stop().await;
         match (result, control_result) {
             (Err(error), _) => Err(error),
@@ -3017,12 +3093,26 @@ fn dispatch_control_response(
         }
     };
     let now_ms = unix_timestamp_ms();
+    let request_id = frame.get("id").and_then(Value::as_str).map(str::to_owned);
     for session_id in connection.attached_sessions.iter() {
         let Some(handle) = state.control_bindings.get(session_id).cloned() else {
             continue;
         };
         match state.controls.resolve_frame(&handle, &frame, now_ms) {
-            Ok(_) => break,
+            Ok(_) => {
+                if let Some(request_id) = &request_id {
+                    state.settle_interactive_turn(session_id, request_id, now_ms);
+                }
+                break;
+            }
+            Err(ControlError::Expired) => {
+                // The control already expired; scrape the terminal outcome so a parked tool
+                // turn ends now instead of waiting out the same deadline.
+                if let Some(request_id) = &request_id {
+                    state.settle_interactive_turn(session_id, request_id, now_ms);
+                }
+                break;
+            }
             Err(ControlError::UnknownRequest | ControlError::Denied) => continue,
             Err(_) => break,
         }
@@ -3599,6 +3689,169 @@ impl GatewayState {
         })
     }
 
+    /// Bind one interactive tool host to this session's current owner and generations.
+    fn interactive_host(
+        &mut self,
+        subject: &str,
+        session_id: &str,
+        state: Arc<Mutex<GatewayState>>,
+    ) -> Result<InteractiveToolHost, GatewayControlError> {
+        let session = self
+            .sessions
+            .get(session_id)
+            .ok_or(GatewayControlError::NotFound)?;
+        if session.owner_subject != subject {
+            return Err(GatewayControlError::Denied);
+        }
+        let execution_generation = session.execution_generation;
+        let handle = match self.control_bindings.get(session_id) {
+            Some(handle) => handle.clone(),
+            None => {
+                let handle = self
+                    .controls
+                    .bind_session(&self.config.profile_id, session_id)?;
+                self.control_bindings
+                    .insert(session_id.to_owned(), handle.clone());
+                handle
+            }
+        };
+        let binding = self.turns.bind(
+            &self.config.profile_id,
+            subject,
+            session_id,
+            handle.generation(),
+            execution_generation,
+        )?;
+        let opener = Arc::new(GatewayTurnOpener {
+            state,
+            subject: subject.to_owned(),
+            session_id: session_id.to_owned(),
+        });
+        Ok(InteractiveToolHost::new(
+            binding,
+            Arc::clone(&self.turns),
+            opener,
+            Arc::new(crate::tools::redact_display),
+        ))
+    }
+
+    /// Atomically create one clarify control and register its pending turn before the frame is
+    /// queued, so an answer cannot race registration. Called only through the host seam.
+    fn open_bound_clarify(
+        &mut self,
+        binding: &TurnBinding,
+        prompt: &ClarifyPrompt,
+        timeout: std::time::Duration,
+    ) -> Result<PendingTurn, TurnError> {
+        if binding.profile() != self.config.profile_id {
+            return Err(TurnError::Denied);
+        }
+        let session = self
+            .sessions
+            .get(binding.session())
+            .ok_or(TurnError::SessionClosed)?;
+        if session.owner_subject != binding.subject() {
+            return Err(TurnError::Denied);
+        }
+        if session.execution_generation != binding.execution_generation() {
+            return Err(TurnError::SessionClosed);
+        }
+        let handle = self
+            .control_bindings
+            .get(binding.session())
+            .cloned()
+            .ok_or(TurnError::SessionClosed)?;
+        if handle.generation() != binding.generation() {
+            return Err(TurnError::SessionClosed);
+        }
+        self.turns.validate(binding)?;
+        let targets = self
+            .connections
+            .iter()
+            .filter(|(_, record)| {
+                record.subject == binding.subject()
+                    && record.profile_id == self.config.profile_id
+                    && record.answers_server_requests
+                    && record.attached_sessions.contains(binding.session())
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        if targets.is_empty() {
+            return Err(TurnError::Unavailable);
+        }
+        let now_ms = unix_timestamp_ms();
+        let ttl_ms = timeout.as_millis().max(1).min(u64::MAX as u128) as u64;
+        let view = self
+            .controls
+            .request_clarify(&handle, prompt.clone(), now_ms, Some(ttl_ms))?;
+        let pending = match self.turns.register(binding, &view.id, timeout) {
+            Ok(pending) => pending,
+            Err(error) => {
+                let _ = self
+                    .controls
+                    .cancel(&handle, &view.id, CancelReason::ViewerError, now_ms);
+                return Err(error);
+            }
+        };
+        let frame = match view.frame() {
+            Ok(frame) => frame,
+            Err(_) => {
+                let _ = self
+                    .controls
+                    .cancel(&handle, &view.id, CancelReason::ViewerError, now_ms);
+                let _ = self
+                    .turns
+                    .cancel_turn(binding, &view.id, CancelReason::ViewerError);
+                return Err(TurnError::Unavailable);
+            }
+        };
+        let mut delivered = 0;
+        for id in targets {
+            let Some(record) = self.connections.get(&id) else {
+                continue;
+            };
+            if record.outbound.try_send(frame.clone()).is_ok() {
+                delivered += 1;
+            }
+        }
+        if delivered == 0 {
+            let _ = self
+                .controls
+                .cancel(&handle, &view.id, CancelReason::ViewerError, now_ms);
+            let _ = self
+                .turns
+                .cancel_turn(binding, &view.id, CancelReason::ViewerError);
+            return Err(TurnError::Unavailable);
+        }
+        Ok(pending)
+    }
+
+    /// After a control reaches a terminal state, wake the matching pending turn with the exact
+    /// settled outcome. A missing/foreign/stale turn is a no-op; the control answer itself was
+    /// already validated by [`ControlPlane::resolve_frame`].
+    fn settle_interactive_turn(&mut self, session_id: &str, request_id: &str, now_ms: u64) {
+        let Some(handle) = self.control_bindings.get(session_id).cloned() else {
+            return;
+        };
+        let Some(session) = self.sessions.get(session_id) else {
+            return;
+        };
+        let Some(binding) = self.turns.current_binding(
+            &self.config.profile_id,
+            &session.owner_subject,
+            session_id,
+            handle.generation(),
+            session.execution_generation,
+        ) else {
+            return;
+        };
+        let outcome = match self.controls.outcome(&handle, request_id, now_ms) {
+            Ok(Some(outcome)) => outcome.clone(),
+            _ => return,
+        };
+        let _ = self.turns.settle(&binding, request_id, outcome);
+    }
+
     fn runtime_describe(&self) -> RuntimeDescribeResult {
         RuntimeDescribeResult {
             instance_id: self.config.instance_id.clone(),
@@ -3946,6 +4199,9 @@ impl GatewayState {
         }
         if let Some(handle) = self.control_bindings.remove(&params.session_id) {
             let _ = self.controls.close_session(&handle);
+            let _ =
+                self.turns
+                    .close_session(handle.profile(), handle.session(), handle.generation());
         }
         let Some(session) = self.sessions.remove(&params.session_id) else {
             connection.attached_sessions.remove(&params.session_id);
@@ -4927,6 +5183,7 @@ mod tests {
             total_event_bytes: 0,
             controls: ControlPlane::new(),
             control_bindings: BTreeMap::new(),
+            turns: Arc::new(TurnExecutor::new()),
         }))
     }
 

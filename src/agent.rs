@@ -281,7 +281,13 @@ impl Agent {
                 if let Some(token) = &options.cancel {
                     request = request.cancel(token.clone());
                 }
-                let outcome = self.tools.dispatch(request);
+                let outcome = if self.tools.is_interactive_tool(&call.name) {
+                    // Interactive tools park an explicit turn worker; they never run on the
+                    // synchronous dispatch deadline.
+                    self.tools.dispatch_interactive(request)
+                } else {
+                    self.tools.dispatch(request)
+                };
                 if outcome.status == DispatchStatus::Cancelled {
                     cancelled = true;
                 }

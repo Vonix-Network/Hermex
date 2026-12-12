@@ -21,16 +21,20 @@
 //! profile-local `cronjob_manage` store ([`cron`]: create/list/update/pause/
 //! resume/remove only; no scheduler, agent, provider, network, process, or
 //! delivery path) are [`CatalogueClass::UserPathIntegrated`]. Every other oracle tool remains
-//! [`CatalogueClass::CatalogOnly`]. No MCP bridge, plugin, approval, or
-//! other agent-loop integration is claimed.
+//! [`CatalogueClass::CatalogOnly`]. No MCP bridge, plugin, live provider execution, or
+//! approval-triggered turn is claimed; the opt-in clarify turn is documented below.
 //!
-//! `clarify` is catalog-only. [`crate::clarify`] ports the tool-local schema,
+//! `clarify` is opt-in. [`crate::clarify`] ports the tool-local schema,
 //! normalization, recommended-label handling, multi-select parsing, and result
-//! grammar, but no session-bound callback/response seam connects
-//! [`ToolRuntime`] to the gateway control plane: dispatch has no authenticated
-//! subject/session identity and a hard per-call deadline, and the gateway has
-//! no agent turn executor. No clarify handler is registered, so the dispatch
-//! boundary still reports `not_implemented` rather than fabricating an answer.
+//! grammar, and [`register_clarify_tool`] registers the exact model-facing
+//! definition. A plain [`production_registry`] still omits it, so the
+//! synchronous boundary reports `not_implemented`. A runtime built with
+//! [`ToolRuntime::with_interactive_host`] can run it through
+//! [`ToolRuntime::dispatch_interactive`], which parks an explicit turn worker
+//! on the authenticated session binding in [`crate::turns`] without extending
+//! the synchronous per-call deadline. Every timeout, cancellation, close, and
+//! unavailability path returns a bounded tool result or error, never a
+//! synthesized answer.
 //!
 //! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
 //! the shared token at the deadline, but a handler that never checks its
@@ -61,6 +65,10 @@ pub use web::{
     MAX_SEARCH_RESULTS, MAX_WEB_BODY_BYTES, MIN_EXTRACT_CHAR_LIMIT,
 };
 
+use crate::controls::ControlOutcome;
+use crate::turns::{
+    ClarifyAsk, InteractiveToolHost, DEFAULT_INTERACTIVE_TIMEOUT, MAX_INTERACTIVE_TIMEOUT,
+};
 use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,6 +89,9 @@ pub const DEFAULT_MAX_RESULT_BYTES: usize = 64 * 1024;
 pub const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Hard upper bound a per-call deadline may request.
 pub const MAX_TOOL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Extra wall time the asynchronous interactive executor allows its worker to report a
+/// deadline-driven result before the runtime itself gives up.
+const INTERACTIVE_SETTLE_GRACE: Duration = Duration::from_millis(250);
 /// Absolute ceiling accepted by [`DispatchLimits::new`].
 const ABSOLUTE_MAX_TIMEOUT: Duration = Duration::from_secs(3600);
 const MAX_ERROR_BYTES: usize = 2048;
@@ -824,6 +835,8 @@ pub struct RegisteredTool {
     allowed_scopes: BTreeSet<Scope>,
     timeout: Option<Duration>,
     handler: ToolHandler,
+    interactive: bool,
+    raw_definition: Option<Value>,
 }
 
 impl RegisteredTool {
@@ -847,8 +860,17 @@ impl RegisteredTool {
         self.allowed_scopes.contains(&scope)
     }
 
-    /// The OpenAI-format definition served for this tool.
+    /// Whether this tool may only run through the asynchronous interactive executor.
+    pub fn is_interactive(&self) -> bool {
+        self.interactive
+    }
+
+    /// The OpenAI-format definition served for this tool. A tool registered with an exact
+    /// oracle definition (currently `clarify`) serves those bytes unchanged.
     pub fn definition(&self) -> Value {
+        if let Some(definition) = &self.raw_definition {
+            return definition.clone();
+        }
         json!({
             "type": "function",
             "function": {
@@ -900,6 +922,71 @@ impl ToolRegistry {
     where
         F: Fn(&ToolContext, &Value) -> Result<Value, ToolError> + Send + Sync + 'static,
     {
+        self.insert_tool(
+            name,
+            description,
+            schema,
+            scopes,
+            handler,
+            timeout,
+            false,
+            None,
+        )
+    }
+
+    /// Register a tool that may only run through [`ToolRuntime::dispatch_interactive`].
+    /// `definition` is the exact OpenAI-format definition served to the provider; it must
+    /// describe `name`.
+    pub fn register_interactive_with_definition<F>(
+        &mut self,
+        name: &str,
+        description: &str,
+        schema: ToolSchema,
+        scopes: &[Scope],
+        definition: Value,
+        handler: F,
+    ) -> Result<(), RegistryError>
+    where
+        F: Fn(&ToolContext, &Value) -> Result<Value, ToolError> + Send + Sync + 'static,
+    {
+        if definition
+            .get("function")
+            .and_then(|function| function.get("name"))
+            .and_then(Value::as_str)
+            != Some(name)
+        {
+            return Err(RegistryError::InvalidSchema {
+                tool: name.to_owned(),
+                reason: "exact definition does not describe this tool name".to_owned(),
+            });
+        }
+        self.insert_tool(
+            name,
+            description,
+            schema,
+            scopes,
+            handler,
+            None,
+            true,
+            Some(definition),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_tool<F>(
+        &mut self,
+        name: &str,
+        description: &str,
+        schema: ToolSchema,
+        scopes: &[Scope],
+        handler: F,
+        timeout: Option<Duration>,
+        interactive: bool,
+        raw_definition: Option<Value>,
+    ) -> Result<(), RegistryError>
+    where
+        F: Fn(&ToolContext, &Value) -> Result<Value, ToolError> + Send + Sync + 'static,
+    {
         if !valid_tool_name(name) {
             return Err(RegistryError::InvalidToolName);
         }
@@ -928,6 +1015,8 @@ impl ToolRegistry {
                 allowed_scopes: scopes.iter().copied().collect(),
                 timeout,
                 handler: Arc::new(handler),
+                interactive,
+                raw_definition,
             },
         );
         Ok(())
@@ -1016,6 +1105,7 @@ pub struct ToolContext {
     profile_home: Option<Arc<crate::home::ProfileHome>>,
     owner_id: String,
     background_processes: bool,
+    interactive: Option<Arc<InteractiveToolHost>>,
 }
 
 impl ToolContext {
@@ -1053,6 +1143,17 @@ impl ToolContext {
     /// report false so `terminal` cannot start an unmanageable child.
     pub(crate) fn background_processes_allowed(&self) -> bool {
         self.background_processes
+    }
+
+    /// The session-bound interactive host, present only on
+    /// [`ToolRuntime::dispatch_interactive`]. Synchronous dispatch never exposes it.
+    pub fn interactive(&self) -> Option<&InteractiveToolHost> {
+        self.interactive.as_deref()
+    }
+
+    /// Clone of the cooperative cancellation flag, for a handler that parks a worker.
+    pub fn cancel_token(&self) -> CancelToken {
+        self.cancel.clone()
     }
 
     /// Fail with [`ToolErrorCode::Cancelled`] or [`ToolErrorCode::Timeout`].
@@ -1225,6 +1326,28 @@ pub enum DispatchStatus {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DispatchMode {
+    Synchronous,
+    Interactive,
+}
+
+struct PreparedDispatch {
+    tool: String,
+    handler: ToolHandler,
+    arguments: Value,
+    timeout: Duration,
+    cancel: CancelToken,
+    context: ToolContext,
+}
+
+fn interactive_timeout(requested: Option<Duration>) -> Duration {
+    requested.unwrap_or(DEFAULT_INTERACTIVE_TIMEOUT).clamp(
+        crate::turns::MIN_INTERACTIVE_TIMEOUT,
+        MAX_INTERACTIVE_TIMEOUT,
+    )
+}
+
 impl DispatchStatus {
     /// Stable lowercase name for CLI and log output.
     pub fn as_str(self) -> &'static str {
@@ -1260,6 +1383,7 @@ pub struct ToolRuntime {
     profile_home: Option<Arc<crate::home::ProfileHome>>,
     owner: Arc<process::ProcessOwner>,
     background_processes: bool,
+    interactive: Option<Arc<InteractiveToolHost>>,
 }
 
 impl ToolRuntime {
@@ -1317,7 +1441,23 @@ impl ToolRuntime {
             profile_home: None,
             owner: Arc::new(process::ProcessOwner::generate()),
             background_processes: true,
+            interactive: None,
         })
+    }
+
+    /// Attach one authenticated session-bound interactive host. Only a runtime with a host can
+    /// park a turn; a registered interactive tool without one reports the oracle's
+    /// `not available in this execution context` error without blocking.
+    pub fn with_interactive_host(mut self, host: InteractiveToolHost) -> Self {
+        self.interactive = Some(Arc::new(host));
+        self
+    }
+
+    /// Whether `name` is registered as an interactive tool.
+    pub fn is_interactive_tool(&self, name: &str) -> bool {
+        self.registry
+            .get(name)
+            .is_some_and(RegisteredTool::is_interactive)
     }
 
     /// Mark this runtime as one that is torn down when a single call returns
@@ -1357,15 +1497,42 @@ impl ToolRuntime {
     }
 
     /// Execute one call through schema validation, scope checks, the handler,
-    /// and the bounded result pipeline.
+    /// and the bounded result pipeline. Interactive tools are refused here: they must use
+    /// [`Self::dispatch_interactive`] so the synchronous 5 s deadline can never park a tool
+    /// turn that is waiting for a human.
     pub fn dispatch(&self, request: DispatchRequest<'_>) -> DispatchOutcome {
-        if let Some(token) = &request.cancel {
-            if token.is_cancelled() {
-                return self.error_outcome(
-                    request.tool,
-                    ToolError::new(ToolErrorCode::Cancelled, "tool execution was cancelled"),
-                );
-            }
+        match self.prepare(&request, DispatchMode::Synchronous) {
+            Ok(prepared) => self.run_prepared(prepared, Duration::ZERO),
+            Err((tool, error)) => self.error_outcome(&tool, error),
+        }
+    }
+
+    /// Execute one interactive tool turn on its own explicit deadline. The handler runs on a
+    /// detached worker and may park that worker on the session-bound turn executor; the
+    /// caller's thread blocks, but no gateway worker is held. A registered interactive tool
+    /// without an attached host reports the oracle's unavailable error and never fabricates a
+    /// result.
+    pub fn dispatch_interactive(&self, request: DispatchRequest<'_>) -> DispatchOutcome {
+        match self.prepare(&request, DispatchMode::Interactive) {
+            Ok(prepared) => self.run_prepared(prepared, INTERACTIVE_SETTLE_GRACE),
+            Err((tool, error)) => self.error_outcome(&tool, error),
+        }
+    }
+
+    fn prepare(
+        &self,
+        request: &DispatchRequest<'_>,
+        mode: DispatchMode,
+    ) -> Result<PreparedDispatch, (String, ToolError)> {
+        if request
+            .cancel
+            .as_ref()
+            .is_some_and(CancelToken::is_cancelled)
+        {
+            return Err((
+                request.tool.to_owned(),
+                ToolError::new(ToolErrorCode::Cancelled, "tool execution was cancelled"),
+            ));
         }
         let Some(tool) = self.registry.get(request.tool) else {
             let error = if oracle_tool(request.tool).is_some() {
@@ -1382,11 +1549,23 @@ impl ToolRuntime {
                     format!("unknown tool '{}'", request.tool),
                 )
             };
-            return self.error_outcome(request.tool, error);
+            return Err((request.tool.to_owned(), error));
         };
+        let tool_name = tool.name().to_owned();
+        if tool.is_interactive() != matches!(mode, DispatchMode::Interactive) {
+            let message = if tool.is_interactive() {
+                "interactive tool requires the asynchronous turn executor"
+            } else {
+                "tool is not an interactive turn"
+            };
+            return Err((
+                tool_name,
+                ToolError::new(ToolErrorCode::NotImplemented, message),
+            ));
+        }
         if !tool.supports_scope(request.scope) {
-            return self.error_outcome(
-                tool.name(),
+            return Err((
+                tool_name,
                 ToolError::new(
                     ToolErrorCode::UnauthorizedScope,
                     format!(
@@ -1395,11 +1574,11 @@ impl ToolRuntime {
                         request.scope.as_str()
                     ),
                 ),
-            );
+            ));
         }
         if request.arguments.len() > self.limits.max_argument_bytes {
-            return self.error_outcome(
-                tool.name(),
+            return Err((
+                tool_name,
                 ToolError::new(
                     ToolErrorCode::ArgumentLimit,
                     format!(
@@ -1407,33 +1586,36 @@ impl ToolRuntime {
                         self.limits.max_argument_bytes
                     ),
                 ),
-            );
+            ));
         }
         let arguments = match serde_json::from_str::<Map<String, Value>>(request.arguments) {
             Ok(arguments) => arguments,
             Err(_) => {
-                return self.error_outcome(
-                    tool.name(),
+                return Err((
+                    tool_name,
                     ToolError::new(
                         ToolErrorCode::InvalidArguments,
                         "tool arguments must be a valid JSON object",
                     ),
-                );
+                ));
             }
         };
         if let Err(error) = tool.schema.validate(&arguments) {
-            return self.error_outcome(tool.name(), error);
+            return Err((tool_name, error));
         }
-        let cancel = request.cancel.unwrap_or_default();
+        let cancel = request.cancel.clone().unwrap_or_default();
         if cancel.is_cancelled() {
-            return self.error_outcome(
-                tool.name(),
+            return Err((
+                tool_name,
                 ToolError::new(ToolErrorCode::Cancelled, "tool execution was cancelled"),
-            );
+            ));
         }
-        let timeout = self
-            .limits
-            .effective_timeout(request.timeout.or(tool.timeout));
+        let timeout = match mode {
+            DispatchMode::Synchronous => self
+                .limits
+                .effective_timeout(request.timeout.or(tool.timeout)),
+            DispatchMode::Interactive => interactive_timeout(request.timeout),
+        };
         let context = ToolContext {
             cancel: cancel.clone(),
             deadline: Instant::now() + timeout,
@@ -1441,17 +1623,37 @@ impl ToolRuntime {
             profile_home: self.profile_home.clone(),
             owner_id: self.owner.id().to_owned(),
             background_processes: self.background_processes,
+            interactive: match mode {
+                DispatchMode::Synchronous => None,
+                DispatchMode::Interactive => self.interactive.clone(),
+            },
         };
-        let handler = Arc::clone(&tool.handler);
+        Ok(PreparedDispatch {
+            tool: tool_name,
+            handler: Arc::clone(&tool.handler),
+            arguments: Value::Object(arguments),
+            timeout,
+            cancel,
+            context,
+        })
+    }
+
+    fn run_prepared(&self, prepared: PreparedDispatch, grace: Duration) -> DispatchOutcome {
+        let PreparedDispatch {
+            tool,
+            handler,
+            arguments,
+            timeout,
+            cancel,
+            context,
+        } = prepared;
         let worker_context = context.clone();
-        let worker_arguments = Value::Object(arguments);
         let (sender, receiver) = mpsc::channel::<Result<Value, ToolError>>();
         let worker = thread::Builder::new()
             .name("hermes-tool-dispatch".to_owned())
             .spawn(move || {
-                let result = catch_unwind(AssertUnwindSafe(|| {
-                    handler(&worker_context, &worker_arguments)
-                }));
+                let result =
+                    catch_unwind(AssertUnwindSafe(|| handler(&worker_context, &arguments)));
                 let normalized = match result {
                     Ok(result) => result,
                     Err(_) => Err(ToolError::internal("tool handler panicked")),
@@ -1460,39 +1662,41 @@ impl ToolRuntime {
             });
         if worker.is_err() {
             return self.error_outcome(
-                tool.name(),
+                &tool,
                 ToolError::internal("could not start tool execution worker"),
             );
         }
-        let tool_name = tool.name().to_owned();
+        let hard_deadline = context
+            .deadline
+            .checked_add(grace)
+            .unwrap_or(context.deadline);
         loop {
-            if context.is_cancelled() {
+            if cancel.is_cancelled() {
                 return self.error_outcome(
-                    &tool_name,
+                    &tool,
                     ToolError::new(ToolErrorCode::Cancelled, "tool execution was cancelled"),
                 );
             }
             let now = Instant::now();
-            if now >= context.deadline {
+            if now >= hard_deadline {
                 context.cancel.cancel();
                 return self.error_outcome(
-                    &tool_name,
+                    &tool,
                     ToolError::new(
                         ToolErrorCode::Timeout,
                         format!("tool exceeded its {} ms deadline", timeout.as_millis()),
                     ),
                 );
             }
-            let slice = context
-                .deadline
+            let slice = hard_deadline
                 .saturating_duration_since(now)
                 .min(POLL_INTERVAL);
             match receiver.recv_timeout(slice) {
-                Ok(Ok(value)) => return self.success_outcome(&tool_name, &value),
-                Ok(Err(error)) => return self.error_outcome(&tool_name, error),
+                Ok(Ok(value)) => return self.success_outcome(&tool, &value),
+                Ok(Err(error)) => return self.error_outcome(&tool, error),
                 Err(RecvTimeoutError::Disconnected) => {
                     return self.error_outcome(
-                        &tool_name,
+                        &tool,
                         ToolError::internal("tool worker ended without a result"),
                     );
                 }
@@ -1620,6 +1824,82 @@ pub fn production_registry_with_root_and_web(
 /// and the default filesystem workspace root.
 pub fn production_registry_with_web_config(config: WebProviderConfig) -> ToolRegistry {
     production_registry_with_root_and_web(filesystem::resolve_production_root(), config)
+}
+
+/// Register the pinned `clarify` tool as an interactive turn. It is deliberately not part of
+/// [`production_registry`]: a caller must attach a session-bound
+/// [`crate::turns::InteractiveToolHost`] and dispatch it through
+/// [`ToolRuntime::dispatch_interactive`]. Without that host the handler reports the oracle's
+/// `Clarify tool is not available in this execution context.` and never synthesizes answers.
+pub fn register_clarify_tool(registry: &mut ToolRegistry) -> Result<(), RegistryError> {
+    let schema = ToolSchema::new()
+        .property(
+            "questions",
+            PropertySchema::object_array(
+                vec![
+                    ObjectProperty::new("question", PropertySchema::plain_string()),
+                    ObjectProperty::new("choices", PropertySchema::string_array(4, 8000)),
+                    ObjectProperty::new("multi_select", PropertySchema::boolean()),
+                ],
+                &["question"],
+            ),
+        )
+        .require("questions");
+    registry.register_interactive_with_definition(
+        "clarify",
+        crate::clarify::description(),
+        schema,
+        &[Scope::Local],
+        crate::clarify::definition(),
+        clarify_handler,
+    )
+}
+
+fn clarify_handler(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
+    let normalized = crate::clarify::normalize_arguments(arguments)
+        .map_err(|error| ToolError::invalid_argument(error.message()))?;
+    let host = context
+        .interactive()
+        .ok_or_else(|| ToolError::handler(crate::clarify::UNAVAILABLE))?;
+    let timeout = context.remaining();
+    if timeout.is_zero() {
+        return Err(ToolError::new(
+            ToolErrorCode::Timeout,
+            "clarify turn has no remaining deadline",
+        ));
+    }
+    let cancel = context.cancel_token();
+    let (shown, ask) = host
+        .ask_clarify(&normalized, timeout, Some(&cancel))
+        .map_err(|error| ToolError::handler(error.to_string()))?;
+    let reply = match ask {
+        ClarifyAsk::Settled(ControlOutcome::ClarifyAnswered { answers }) => {
+            json!({"answers": answers, "outcome": "submitted"})
+        }
+        ClarifyAsk::Settled(ControlOutcome::Expired) | ClarifyAsk::TimedOut => {
+            json!({"answers": {}, "outcome": "timed_out"})
+        }
+        ClarifyAsk::Settled(ControlOutcome::Cancelled { .. }) | ClarifyAsk::Cancelled(_) => {
+            json!({"answers": {}, "outcome": "cancelled"})
+        }
+        ClarifyAsk::Unavailable => json!({"answers": {}, "outcome": "undelivered"}),
+        ClarifyAsk::Settled(_) => {
+            return Err(ToolError::handler(
+                "clarify control settled with a non-clarify outcome",
+            ))
+        }
+    };
+    let result = crate::clarify::result_with_shown(&normalized, &shown, &reply)
+        .map_err(|error| ToolError::handler(error.message()))?;
+    serde_json::from_str(&result)
+        .map_err(|_| ToolError::internal("clarify result could not be encoded"))
+}
+
+/// Conservative display redactor for interactive prompts. It masks high-signal token shapes
+/// and Bearer values; the full oracle `agent.redact` prose sanitizer is not ported, so a
+/// surface that needs it must supply its own [`crate::turns::DisplayRedactor`].
+pub fn redact_display(text: &str) -> String {
+    redact_token_shapes(text).0
 }
 fn register_probe_tools(registry: &mut ToolRegistry) -> Result<(), RegistryError> {
     let echo_schema = ToolSchema::new()

@@ -133,6 +133,10 @@ pub struct GatewayEvent {
 pub enum IncomingRpc {
     Request(JsonRpcRequest),
     Notification(JsonRpcNotification),
+    /// A client's answer to a backend-initiated request. This candidate has no execution path that
+    /// emits one yet, so the transport only classifies and drops it (the oracle drops an answer for
+    /// an id that is no longer open instead of answering the frame with a JSON-RPC error).
+    Response(JsonRpcResponse),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,13 +164,27 @@ pub fn parse_rpc_frame(raw: &str) -> Result<IncomingRpc, RpcParseError> {
             message: "invalid request: jsonrpc must be \"2.0\"".to_owned(),
         });
     }
-    let method = object
-        .get("method")
-        .and_then(Value::as_str)
-        .ok_or_else(|| RpcParseError::InvalidRequest {
-            id: id.clone(),
+    let Some(method) = object.get("method").and_then(Value::as_str) else {
+        if !object.contains_key("method")
+            && object.contains_key("id")
+            && (object.contains_key("result") || object.contains_key("error"))
+        {
+            // A client answer to a backend-initiated request: no method member, an id, and a
+            // result or error member in the oracle's grammar (``is_response_frame``). The
+            // candidate has no open-request producer, so every id is unknown and is dropped
+            // without a reply.
+            return serde_json::from_value(value)
+                .map(IncomingRpc::Response)
+                .map_err(|_| RpcParseError::InvalidRequest {
+                    id,
+                    message: "invalid request".to_owned(),
+                });
+        }
+        return Err(RpcParseError::InvalidRequest {
+            id,
             message: "invalid request: method must be a non-empty string".to_owned(),
-        })?;
+        });
+    };
     if method.is_empty() {
         return Err(RpcParseError::InvalidRequest {
             id,
@@ -2617,11 +2635,15 @@ async fn serve_connection(
         attached_sessions: HashSet::new(),
         client_capabilities: None,
     };
-    let process_replay_epoch = state
-        .lock()
-        .map_err(|_| GatewayError::Protocol("gateway state unavailable".to_owned()))?
-        .replay_epoch
-        .clone();
+    // Oracle ``tui_gateway/ws.py`` ready: the resolved profile skin, the process replay epoch and
+    // per-connection capability flags. ``runtime.describe`` answers the same skin payload, so both
+    // are resolved from one descriptor here instead of drifting into different placeholder bodies.
+    let (process_describe, process_replay_epoch) = {
+        let state = state
+            .lock()
+            .map_err(|_| GatewayError::Protocol("gateway state unavailable".to_owned()))?;
+        (state.runtime_describe(), state.replay_epoch.clone())
+    };
 
     let ready = GatewayEvent {
         jsonrpc: "2.0".to_owned(),
@@ -2629,7 +2651,7 @@ async fn serve_connection(
         params: GatewayEventParams {
             event_type: "gateway.ready".to_owned(),
             payload: serde_json::to_value(GatewayReadyPayload {
-                skin: SkinPayload::default(),
+                skin: process_describe.skin.unwrap_or_default(),
                 change_events: true,
                 replay_epoch: process_replay_epoch,
                 heartbeat: Some(true),
@@ -2662,6 +2684,13 @@ async fn serve_connection(
                     Ok(IncomingRpc::Notification(request)) => {
                         dispatch_notification(&state, &mut connection, request)
                     }
+                    // Oracle ``server_requests.resolve_response`` drops an answer whose id is not
+                    // open; no response frame is written for the answer itself. This candidate has
+                    // no producer, so every client answer is an unknown id.
+                    Ok(IncomingRpc::Response(_)) => DispatchOutcome {
+                        response: None,
+                        events: Vec::new(),
+                    },
                     Err(RpcParseError::Parse) => DispatchOutcome {
                         response: Some(error_response(
                             JsonRpcId::Null,
@@ -2858,7 +2887,15 @@ fn typed_params<T: DeserializeOwned>(
         Some(value) => value,
     };
     if !value.is_object() {
-        return Err(invalid_params(id.clone(), "params must be an object"));
+        // Oracle ``tui_gateway/server.py::_normalize_request``: a non-object params member is a
+        // JSON-RPC invalid-params error (-32602), distinct from a valid envelope whose fields are
+        // domain-invalid (4001).
+        return Err(error_response(
+            id.clone(),
+            -32602,
+            "invalid params: expected an object",
+            None,
+        ));
     }
     serde_json::from_value(value).map_err(|error| invalid_params(id.clone(), error.to_string()))
 }
@@ -4057,6 +4094,18 @@ fn event_frame(event: CanonicalReplayEvent) -> GatewayEvent {
                 extra.insert("session_id".to_owned(), Value::String(event.session_id));
                 extra.insert("replay_epoch".to_owned(), Value::String(event.replay_epoch));
                 extra.insert("seq".to_owned(), Value::Number(event.seq.into()));
+                if let Some(authority_epoch) = event.authority_epoch {
+                    extra.insert(
+                        "authority_epoch".to_owned(),
+                        Value::Number(authority_epoch.into()),
+                    );
+                }
+                if let Some(execution_generation) = event.execution_generation {
+                    extra.insert(
+                        "execution_generation".to_owned(),
+                        Value::Number(execution_generation.into()),
+                    );
+                }
                 if let Some(admission_id) = event.admission_id {
                     extra.insert("admission_id".to_owned(), Value::String(admission_id));
                 }
@@ -4509,6 +4558,96 @@ mod tests {
     }
 
     #[test]
+    fn foreign_subject_and_profile_are_denied_before_mutation() {
+        let state = state(config());
+        let mut owner = connection();
+        let created = dispatch_request(
+            &state,
+            &mut owner,
+            request("session.create", 1, json!({"source": "tui"})),
+        );
+        let session_id = created.response.unwrap().result.unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut intruder = connection();
+        intruder.grant.subject = "intruder".to_owned();
+
+        let resume = dispatch_request(
+            &state,
+            &mut intruder,
+            request("session.resume", 2, json!({"session_id": session_id})),
+        );
+        assert_eq!(
+            resume.response.unwrap().error.unwrap().message,
+            "permission_denied"
+        );
+        let events = dispatch_request(
+            &state,
+            &mut intruder,
+            request(
+                "session.events.since",
+                3,
+                json!({"session_id": session_id, "last_sequence": 0}),
+            ),
+        );
+        assert_eq!(
+            events.response.unwrap().error.unwrap().message,
+            "permission_denied"
+        );
+        let receipt = dispatch_request(
+            &state,
+            &mut intruder,
+            request(
+                "prompt.receipt",
+                4,
+                json!({"session_id": session_id, "admission_id": "admission-1"}),
+            ),
+        );
+        assert_eq!(
+            receipt.response.unwrap().error.unwrap().message,
+            "permission_denied"
+        );
+        let close = dispatch_request(
+            &state,
+            &mut intruder,
+            request("session.close", 5, json!({"session_id": session_id})),
+        );
+        assert_eq!(
+            close.response.unwrap().error.unwrap().message,
+            "permission_denied"
+        );
+        assert!(state.lock().unwrap().sessions.contains_key(&session_id));
+
+        let mismatch = dispatch_request(
+            &state,
+            &mut owner,
+            request(
+                "session.resume",
+                6,
+                json!({"profile": "other", "session_id": session_id}),
+            ),
+        );
+        assert_eq!(
+            mismatch.response.unwrap().error.unwrap().message,
+            "profile_mismatch"
+        );
+        let create_mismatch = dispatch_request(
+            &state,
+            &mut owner,
+            request(
+                "session.create",
+                7,
+                json!({"profile": "other", "source": "tui"}),
+            ),
+        );
+        assert_eq!(
+            create_mismatch.response.unwrap().error.unwrap().message,
+            "profile_mismatch"
+        );
+    }
+
+    #[test]
     fn latest_resume_filters_owner_before_numeric_creation_selection() {
         let state = state(config());
         let mut owner = connection();
@@ -4693,8 +4832,8 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "manual: this environment denies AF_UNIX listener creation"]
-    async fn manual_unix_control_socket_publishes_records_and_mints_one_use_tickets() {
+    #[ignore = "sandbox-dependent: AF_UNIX listener creation; run explicitly with --ignored"]
+    async fn unix_control_socket_publishes_records_and_mints_one_use_tickets() {
         let root = std::env::temp_dir().join(format!(
             "hgcu-{}-{}",
             std::process::id(),
@@ -4867,6 +5006,82 @@ mod tests {
             storage.response.unwrap().error.unwrap().code,
             STORAGE_UNAVAILABLE_CODE
         );
+    }
+
+    #[test]
+    fn client_response_frames_are_classified_and_never_become_requests() {
+        // Oracle ``tui_gateway/server_requests.is_response_frame``: no method, an id, and a
+        // result/error member is the client answering a backend-initiated request.
+        let Ok(IncomingRpc::Response(response)) = parse_rpc_frame(
+            r#"{"jsonrpc":"2.0","id":"srq-000000000001","result":{"choice":"once"}}"#,
+        ) else {
+            panic!("result response was not classified");
+        };
+        assert_eq!(
+            response.id,
+            JsonRpcId::String("srq-000000000001".to_owned())
+        );
+        assert_eq!(response.result, Some(json!({"choice": "once"})));
+
+        let Ok(IncomingRpc::Response(response)) = parse_rpc_frame(
+            r#"{"jsonrpc":"2.0","id":"srq-000000000002","error":{"code":-32601,"message":"unsupported"}}"#,
+        ) else {
+            panic!("error response was not classified");
+        };
+        assert!(response.error.is_some_and(|error| error.code == -32601));
+
+        // A frame without a method and without an outcome is still an invalid request.
+        let missing_outcome =
+            parse_rpc_frame(r#"{"jsonrpc":"2.0","id":"srq-000000000003"}"#).unwrap_err();
+        assert!(matches!(
+            missing_outcome,
+            RpcParseError::InvalidRequest { .. }
+        ));
+        // A present-but-non-string method is an invalid request, not a response, even with a result.
+        let null_method = parse_rpc_frame(
+            r#"{"jsonrpc":"2.0","id":"srq-000000000004","method":null,"result":{}}"#,
+        )
+        .unwrap_err();
+        assert!(matches!(null_method, RpcParseError::InvalidRequest { .. }));
+    }
+
+    #[test]
+    fn non_object_params_use_json_rpc_invalid_params() {
+        let state = state(config());
+        let mut connection = connection();
+        let outcome = dispatch_request(
+            &state,
+            &mut connection,
+            request("ping", 1, json!(["not", "an", "object"])),
+        );
+        let error = outcome.response.unwrap().error.unwrap();
+        assert_eq!(error.code, -32602);
+        assert_eq!(error.message, "invalid params: expected an object");
+    }
+
+    #[test]
+    fn live_event_frames_carry_authority_and_execution_generation() {
+        let state = state(config());
+        let mut state = state.lock().unwrap();
+        let session_id = state.create_session(
+            &SessionCreateParams {
+                source: "tui".to_owned(),
+                ..SessionCreateParams::default()
+            },
+            "unit",
+        );
+        let replay = state.add_event(
+            &session_id,
+            "message.start",
+            json!({"turn_id": "admission-1"}),
+            Some("admission-1".to_owned()),
+        );
+        assert_eq!(replay.authority_epoch, Some(1));
+        assert_eq!(replay.execution_generation, Some(0));
+        let frame = event_frame(replay);
+        assert_eq!(frame.params.extra["authority_epoch"], json!(1));
+        assert_eq!(frame.params.extra["execution_generation"], json!(0));
+        assert_eq!(frame.params.extra["admission_id"], json!("admission-1"));
     }
 
     #[test]

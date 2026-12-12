@@ -3,10 +3,12 @@
 pub mod agent;
 pub mod cli;
 pub mod config;
+pub mod controls;
 pub mod error;
 pub mod gateway;
 pub mod home;
 pub mod persistence;
 pub mod provider;
+pub mod tools;
 
 pub use error::AppError;

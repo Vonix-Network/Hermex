@@ -1,0 +1,1351 @@
+//! Deterministic tool catalogue and bounded dispatch seam.
+//!
+//! This module is the first executable tools/runtime lane of the Rust port. It
+//! records the pinned oracle's built-in catalogue read-only (see
+//! [`catalogue`]), implements an explicit schema registry with fail-closed
+//! validation, and exposes a production-callable dispatcher with bounded
+//! arguments, results, timeouts, cancellation, and redaction.
+//!
+//! Boundary: the oracle tools are [`CatalogueClass::CatalogOnly`] here. No
+//! upstream handler, MCP bridge, plugin, approval, or agent-loop integration is
+//! claimed. Only the deterministic `port_probe_*` tools below are dispatchable,
+//! and they perform no external side effects.
+//!
+//! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
+//! the shared token at the deadline, but a handler that never checks its
+//! [`ToolContext`] can outlive the call in a detached worker. The caller's
+//! result remains bounded either way.
+
+mod catalogue;
+
+pub use catalogue::{
+    catalogue_class_counts, oracle_tool, oracle_tools, ORACLE_COMMIT, ORACLE_TAG, ORACLE_TOOLS,
+    ORACLE_TOOL_COUNT,
+};
+
+use serde_json::{json, Map, Value};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{Display, Formatter};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Default cap on the raw JSON argument bytes accepted by one call.
+pub const DEFAULT_MAX_ARGUMENT_BYTES: usize = 16 * 1024;
+/// Default cap on the result bytes returned by one call.
+pub const DEFAULT_MAX_RESULT_BYTES: usize = 64 * 1024;
+/// Default per-call deadline.
+pub const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Hard upper bound a per-call deadline may request.
+pub const MAX_TOOL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Absolute ceiling accepted by [`DispatchLimits::new`].
+const ABSOLUTE_MAX_TIMEOUT: Duration = Duration::from_secs(3600);
+const MAX_ERROR_BYTES: usize = 2048;
+const TRUNCATION_MARKER: &str = "\n... [TRUNCATED tool result]";
+const REDACTED_VALUE: &str = "[REDACTED]";
+const MIN_SECRET_CHARS: usize = 8;
+const POLL_INTERVAL: Duration = Duration::from_millis(2);
+const MAX_TOOL_NAME_BYTES: usize = 64;
+
+/// The deterministic probe tools registered by [`production_registry`].
+pub const PRODUCTION_PROBE_TOOLS: &[&str] = &[
+    "port_probe_big",
+    "port_probe_echo",
+    "port_probe_fail",
+    "port_probe_panic",
+    "port_probe_secret",
+    "port_probe_slow",
+];
+
+// ── Oracle catalogue ────────────────────────────────────────────────────────
+
+/// Port-state classification for one catalogue entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogueClass {
+    /// Recorded in the port catalogue, with no dispatchable handler.
+    CatalogOnly,
+    /// Registered with a handler and reachable through [`ToolRuntime::dispatch`].
+    Dispatchable,
+    /// Dispatchable and reached from a user-facing agent/CLI execution path.
+    UserPathIntegrated,
+    /// Known to exist upstream but absent from this port's catalogue.
+    Unimplemented,
+}
+
+impl CatalogueClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CatalogOnly => "catalog_only",
+            Self::Dispatchable => "dispatchable",
+            Self::UserPathIntegrated => "user_path_integrated",
+            Self::Unimplemented => "unimplemented",
+        }
+    }
+}
+
+/// How the pinned oracle reaches one registered tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OracleRoute {
+    /// Executed by `tools.registry.ToolRegistry.dispatch`.
+    Registry,
+    /// Refused at the dispatch boundary and handled by the agent loop.
+    AgentLoop,
+}
+
+impl OracleRoute {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Registry => "registry",
+            Self::AgentLoop => "agent_loop",
+        }
+    }
+}
+
+/// One row of the pinned oracle's built-in tool catalogue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OracleTool {
+    pub name: &'static str,
+    pub toolset: &'static str,
+    pub required: &'static [&'static str],
+    pub class: CatalogueClass,
+    pub oracle_route: OracleRoute,
+}
+
+// ── Schema model ────────────────────────────────────────────────────────────
+
+/// Explicit property schema. Every registered property is validated before a
+/// handler runs; undeclared argument names are always refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PropertySchema {
+    String {
+        min_len: usize,
+        max_len: usize,
+        allowed: Option<Vec<String>>,
+    },
+    Integer {
+        minimum: i64,
+        maximum: i64,
+    },
+    Boolean,
+    StringArray {
+        max_items: usize,
+        max_item_len: usize,
+    },
+}
+
+impl PropertySchema {
+    pub fn string(min_len: usize, max_len: usize) -> Self {
+        Self::String {
+            min_len,
+            max_len,
+            allowed: None,
+        }
+    }
+
+    pub fn string_enum(values: &[&str]) -> Self {
+        Self::String {
+            min_len: 0,
+            max_len: 256,
+            allowed: Some(values.iter().map(|value| (*value).to_owned()).collect()),
+        }
+    }
+
+    pub fn integer(minimum: i64, maximum: i64) -> Self {
+        Self::Integer { minimum, maximum }
+    }
+
+    pub fn boolean() -> Self {
+        Self::Boolean
+    }
+
+    pub fn string_array(max_items: usize, max_item_len: usize) -> Self {
+        Self::StringArray {
+            max_items,
+            max_item_len,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::String {
+                min_len,
+                max_len,
+                allowed,
+            } => {
+                let mut schema = Map::new();
+                schema.insert("type".to_owned(), json!("string"));
+                schema.insert("minLength".to_owned(), json!(min_len));
+                schema.insert("maxLength".to_owned(), json!(max_len));
+                if let Some(values) = allowed {
+                    schema.insert("enum".to_owned(), json!(values));
+                }
+                Value::Object(schema)
+            }
+            Self::Integer { minimum, maximum } => json!({
+                "type": "integer",
+                "minimum": minimum,
+                "maximum": maximum,
+            }),
+            Self::Boolean => json!({"type": "boolean"}),
+            Self::StringArray {
+                max_items,
+                max_item_len,
+            } => json!({
+                "type": "array",
+                "items": {"type": "string", "maxLength": max_item_len},
+                "maxItems": max_items,
+            }),
+        }
+    }
+
+    fn validate(&self, field: &str, value: &Value) -> Result<(), ToolError> {
+        match self {
+            Self::String {
+                min_len,
+                max_len,
+                allowed,
+            } => {
+                let Some(text) = value.as_str() else {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be a string"),
+                    ));
+                };
+                let length = text.chars().count();
+                if length < *min_len || length > *max_len {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!("argument '{field}' is outside the allowed string length"),
+                    ));
+                }
+                if let Some(values) = allowed {
+                    if !values.iter().any(|candidate| candidate == text) {
+                        return Err(ToolError::new(
+                            ToolErrorCode::ArgumentRange,
+                            format!("argument '{field}' is not an allowed value"),
+                        ));
+                    }
+                }
+            }
+            Self::Integer { minimum, maximum } => {
+                let Some(number) = value.as_i64() else {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be an integer"),
+                    ));
+                };
+                if number < *minimum || number > *maximum {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!("argument '{field}' is outside the allowed integer range"),
+                    ));
+                }
+            }
+            Self::Boolean => {
+                if !value.is_boolean() {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be a boolean"),
+                    ));
+                }
+            }
+            Self::StringArray {
+                max_items,
+                max_item_len,
+            } => {
+                let Some(items) = value.as_array() else {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be an array of strings"),
+                    ));
+                };
+                if items.len() > *max_items {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!("argument '{field}' has too many items"),
+                    ));
+                }
+                for item in items {
+                    let Some(text) = item.as_str() else {
+                        return Err(ToolError::new(
+                            ToolErrorCode::ArgumentType,
+                            format!("argument '{field}' must be an array of strings"),
+                        ));
+                    };
+                    if text.chars().count() > *max_item_len {
+                        return Err(ToolError::new(
+                            ToolErrorCode::ArgumentRange,
+                            format!("argument '{field}' contains an over-long item"),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Validated object schema for one tool call.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolSchema {
+    properties: BTreeMap<String, PropertySchema>,
+    required: BTreeSet<String>,
+}
+
+impl ToolSchema {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn property(mut self, name: &str, schema: PropertySchema) -> Self {
+        self.properties.insert(name.to_owned(), schema);
+        self
+    }
+
+    pub fn require(mut self, name: &str) -> Self {
+        self.required.insert(name.to_owned());
+        self
+    }
+
+    fn validate(&self, arguments: &Map<String, Value>) -> Result<(), ToolError> {
+        let missing = self
+            .required
+            .iter()
+            .filter(|name| !arguments.contains_key(*name))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Err(ToolError::new(
+                ToolErrorCode::MissingArgument,
+                format!("missing required argument(s): {}", missing.join(", ")),
+            ));
+        }
+        let mut unknown = arguments
+            .keys()
+            .filter(|name| !self.properties.contains_key(*name))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            return Err(ToolError::new(
+                ToolErrorCode::UnknownArgument,
+                format!("unknown argument(s): {}", unknown.join(", ")),
+            ));
+        }
+        for (name, schema) in &self.properties {
+            if let Some(value) = arguments.get(name) {
+                schema.validate(name, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn parameters_json(&self) -> Value {
+        let properties = self
+            .properties
+            .iter()
+            .map(|(name, schema)| (name.clone(), schema.to_json()))
+            .collect::<Map<_, _>>();
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": self.required.iter().cloned().collect::<Vec<_>>(),
+            "additionalProperties": false,
+        })
+    }
+}
+
+// ── Errors ──────────────────────────────────────────────────────────────────
+
+/// Stable error code carried by a rejected, cancelled, timed-out, or failed call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolErrorCode {
+    UnknownTool,
+    NotImplemented,
+    InvalidArguments,
+    MissingArgument,
+    UnknownArgument,
+    ArgumentType,
+    ArgumentRange,
+    ArgumentLimit,
+    UnauthorizedScope,
+    Cancelled,
+    Timeout,
+    HandlerError,
+    Internal,
+}
+
+impl ToolErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownTool => "unknown_tool",
+            Self::NotImplemented => "not_implemented",
+            Self::InvalidArguments => "invalid_arguments",
+            Self::MissingArgument => "missing_argument",
+            Self::UnknownArgument => "unknown_argument",
+            Self::ArgumentType => "argument_type",
+            Self::ArgumentRange => "argument_range",
+            Self::ArgumentLimit => "argument_limit",
+            Self::UnauthorizedScope => "unauthorized_scope",
+            Self::Cancelled => "cancelled",
+            Self::Timeout => "timeout",
+            Self::HandlerError => "handler_error",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+/// Tool failure carried across the registry/dispatch boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolError {
+    pub code: ToolErrorCode,
+    pub message: String,
+}
+
+impl ToolError {
+    pub fn new(code: ToolErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// A handler-reported failure; the runtime redacts and bounds the message.
+    pub fn handler(message: impl Into<String>) -> Self {
+        Self::new(ToolErrorCode::HandlerError, message)
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self::new(ToolErrorCode::Internal, message)
+    }
+}
+
+impl Display for ToolError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.code.as_str(), self.message)
+    }
+}
+
+impl std::error::Error for ToolError {}
+
+/// Registration-time failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistryError {
+    DuplicateTool(String),
+    InvalidToolName,
+    EmptyScopeSet(String),
+    InvalidSchema { tool: String, reason: String },
+    InvalidLimits(String),
+}
+
+impl Display for RegistryError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DuplicateTool(name) => write!(formatter, "tool '{name}' is already registered"),
+            Self::InvalidToolName => write!(formatter, "invalid tool name"),
+            Self::EmptyScopeSet(name) => write!(formatter, "tool '{name}' declares no scopes"),
+            Self::InvalidSchema { tool, reason } => {
+                write!(formatter, "tool '{tool}' has an invalid schema: {reason}")
+            }
+            Self::InvalidLimits(reason) => write!(formatter, "invalid dispatch limits: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for RegistryError {}
+
+// ── Tool registry ───────────────────────────────────────────────────────────
+
+/// Callable body for a registered tool. It receives only validated arguments
+/// and must be synchronous and racing-free; the runtime supplies the deadline
+/// and cancellation token through [`ToolContext`].
+pub type ToolHandler =
+    Arc<dyn Fn(&ToolContext, &Value) -> Result<Value, ToolError> + Send + Sync + 'static>;
+
+/// One validated tool registration.
+#[derive(Clone)]
+pub struct RegisteredTool {
+    name: String,
+    description: String,
+    schema: ToolSchema,
+    allowed_scopes: BTreeSet<Scope>,
+    timeout: Option<Duration>,
+    handler: ToolHandler,
+}
+
+impl RegisteredTool {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    pub fn schema(&self) -> &ToolSchema {
+        &self.schema
+    }
+
+    pub fn allowed_scopes(&self) -> &BTreeSet<Scope> {
+        &self.allowed_scopes
+    }
+
+    pub fn supports_scope(&self, scope: Scope) -> bool {
+        self.allowed_scopes.contains(&scope)
+    }
+
+    /// The OpenAI-format definition served for this tool.
+    pub fn definition(&self) -> Value {
+        json!({
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.schema.parameters_json(),
+            },
+        })
+    }
+}
+
+/// Deterministic, insertion-independent tool registry.
+#[derive(Clone, Default)]
+pub struct ToolRegistry {
+    tools: BTreeMap<String, RegisteredTool>,
+}
+
+impl ToolRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register<F>(
+        &mut self,
+        name: &str,
+        description: &str,
+        schema: ToolSchema,
+        scopes: &[Scope],
+        handler: F,
+    ) -> Result<(), RegistryError>
+    where
+        F: Fn(&ToolContext, &Value) -> Result<Value, ToolError> + Send + Sync + 'static,
+    {
+        if !valid_tool_name(name) {
+            return Err(RegistryError::InvalidToolName);
+        }
+        if self.tools.contains_key(name) {
+            return Err(RegistryError::DuplicateTool(name.to_owned()));
+        }
+        if scopes.is_empty() {
+            return Err(RegistryError::EmptyScopeSet(name.to_owned()));
+        }
+        if let Some(missing) = schema
+            .required
+            .iter()
+            .find(|required| !schema.properties.contains_key(*required))
+        {
+            return Err(RegistryError::InvalidSchema {
+                tool: name.to_owned(),
+                reason: format!("required argument '{missing}' is not declared"),
+            });
+        }
+        self.tools.insert(
+            name.to_owned(),
+            RegisteredTool {
+                name: name.to_owned(),
+                description: description.to_owned(),
+                schema,
+                allowed_scopes: scopes.iter().copied().collect(),
+                timeout: None,
+                handler: Arc::new(handler),
+            },
+        );
+        Ok(())
+    }
+
+    pub fn get(&self, name: &str) -> Option<&RegisteredTool> {
+        self.tools.get(name)
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.tools.contains_key(name)
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.tools.keys().map(String::as_str)
+    }
+
+    pub fn definitions(&self) -> Vec<Value> {
+        self.tools
+            .values()
+            .map(RegisteredTool::definition)
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tools.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty()
+    }
+}
+
+fn valid_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_TOOL_NAME_BYTES
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+// ── Scopes, cancellation, and context ───────────────────────────────────────
+
+/// Caller scope checked before a handler is selected or invoked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scope {
+    Local,
+    Hosted,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Hosted => "hosted",
+        }
+    }
+}
+
+/// Shareable cooperative cancellation flag.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+}
+
+/// Execution context handed to a tool handler.
+#[derive(Clone)]
+pub struct ToolContext {
+    cancel: CancelToken,
+    deadline: Instant,
+}
+
+impl ToolContext {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    pub fn is_expired(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    /// Fail with [`ToolErrorCode::Cancelled`] or [`ToolErrorCode::Timeout`].
+    pub fn check(&self) -> Result<(), ToolError> {
+        if self.is_cancelled() {
+            return Err(ToolError::new(
+                ToolErrorCode::Cancelled,
+                "tool execution was cancelled",
+            ));
+        }
+        if self.is_expired() {
+            return Err(ToolError::new(
+                ToolErrorCode::Timeout,
+                "tool execution deadline expired",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Sleep cooperatively, waking on cancellation or deadline.
+    pub fn interruptible_sleep(&self, duration: Duration) -> Result<(), ToolError> {
+        let end = Instant::now() + duration;
+        loop {
+            self.check()?;
+            let now = Instant::now();
+            if now >= end {
+                return Ok(());
+            }
+            let slice = end.saturating_duration_since(now).min(POLL_INTERVAL);
+            if !slice.is_zero() {
+                thread::sleep(slice);
+            }
+        }
+    }
+}
+
+// ── Dispatch ────────────────────────────────────────────────────────────────
+
+/// Bounds applied to every call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DispatchLimits {
+    pub max_argument_bytes: usize,
+    pub max_result_bytes: usize,
+    pub default_timeout: Duration,
+    pub max_timeout: Duration,
+}
+
+impl Default for DispatchLimits {
+    fn default() -> Self {
+        Self {
+            max_argument_bytes: DEFAULT_MAX_ARGUMENT_BYTES,
+            max_result_bytes: DEFAULT_MAX_RESULT_BYTES,
+            default_timeout: DEFAULT_TOOL_TIMEOUT,
+            max_timeout: MAX_TOOL_TIMEOUT,
+        }
+    }
+}
+
+impl DispatchLimits {
+    pub fn new(
+        max_argument_bytes: usize,
+        max_result_bytes: usize,
+        default_timeout: Duration,
+        max_timeout: Duration,
+    ) -> Result<Self, RegistryError> {
+        let limits = Self {
+            max_argument_bytes,
+            max_result_bytes,
+            default_timeout,
+            max_timeout,
+        };
+        limits.validate()?;
+        Ok(limits)
+    }
+
+    fn validate(&self) -> Result<(), RegistryError> {
+        if self.max_argument_bytes == 0 {
+            return Err(RegistryError::InvalidLimits(
+                "max_argument_bytes must be positive".to_owned(),
+            ));
+        }
+        if self.max_result_bytes <= TRUNCATION_MARKER.len() {
+            return Err(RegistryError::InvalidLimits(
+                "max_result_bytes must exceed the truncation marker".to_owned(),
+            ));
+        }
+        if self.default_timeout.is_zero() || self.max_timeout.is_zero() {
+            return Err(RegistryError::InvalidLimits(
+                "timeouts must be positive".to_owned(),
+            ));
+        }
+        if self.default_timeout > self.max_timeout {
+            return Err(RegistryError::InvalidLimits(
+                "default_timeout exceeds max_timeout".to_owned(),
+            ));
+        }
+        if self.max_timeout > ABSOLUTE_MAX_TIMEOUT {
+            return Err(RegistryError::InvalidLimits(
+                "max_timeout exceeds the absolute ceiling".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn effective_timeout(&self, requested: Option<Duration>) -> Duration {
+        requested
+            .unwrap_or(self.default_timeout)
+            .min(self.max_timeout)
+            .max(Duration::from_millis(1))
+    }
+}
+
+/// One production-callable tool invocation. Raw JSON is deliberately accepted
+/// so malformed input is rejected at the dispatch boundary.
+pub struct DispatchRequest<'a> {
+    tool: &'a str,
+    arguments: &'a str,
+    scope: Scope,
+    cancel: Option<CancelToken>,
+    timeout: Option<Duration>,
+}
+
+impl<'a> DispatchRequest<'a> {
+    pub fn new(tool: &'a str, arguments: &'a str) -> Self {
+        Self {
+            tool,
+            arguments,
+            scope: Scope::Local,
+            cancel: None,
+            timeout: None,
+        }
+    }
+
+    pub fn scope(mut self, scope: Scope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    pub fn cancel(mut self, token: CancelToken) -> Self {
+        self.cancel = Some(token);
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+}
+
+impl std::fmt::Debug for DispatchRequest<'_> {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DispatchRequest")
+            .field("tool", &self.tool)
+            .field("argument_bytes", &self.arguments.len())
+            .field("scope", &self.scope)
+            .field("has_cancel_token", &self.cancel.is_some())
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+/// High-level outcome of one dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchStatus {
+    Ok,
+    Rejected,
+    Cancelled,
+    Timeout,
+    Failed,
+}
+
+/// Bounded result returned to the caller. `content` is already redacted and
+/// capped; `truncated` reports whether the cap rewrote it. A truncated result
+/// is a bounded head, so it may no longer parse as JSON.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DispatchOutcome {
+    pub tool: String,
+    pub status: DispatchStatus,
+    pub code: Option<ToolErrorCode>,
+    pub content: String,
+    pub truncated: bool,
+    pub redacted: bool,
+}
+
+/// Registry plus limits and secret values used by one production runtime.
+#[derive(Clone)]
+pub struct ToolRuntime {
+    registry: Arc<ToolRegistry>,
+    limits: DispatchLimits,
+    secret_values: Arc<Vec<String>>,
+}
+
+impl ToolRuntime {
+    /// Production runtime with the deterministic probe registry and default limits.
+    pub fn production() -> Self {
+        Self::from_registry_with_limits(production_registry(), DispatchLimits::default())
+            .expect("production probe registry and limits are valid")
+    }
+
+    pub fn from_registry(registry: ToolRegistry) -> Result<Self, RegistryError> {
+        Self::from_registry_with_limits(registry, DispatchLimits::default())
+    }
+
+    pub fn from_registry_with_limits(
+        registry: ToolRegistry,
+        limits: DispatchLimits,
+    ) -> Result<Self, RegistryError> {
+        limits.validate()?;
+        Ok(Self {
+            registry: Arc::new(registry),
+            limits,
+            secret_values: Arc::new(Vec::new()),
+        })
+    }
+
+    pub fn registry(&self) -> &ToolRegistry {
+        &self.registry
+    }
+
+    pub fn limits(&self) -> DispatchLimits {
+        self.limits
+    }
+
+    /// Add an exact value the runtime must scrub from results and errors.
+    /// Empty values and the redaction placeholder itself are ignored.
+    pub fn with_secret_value(mut self, value: impl Into<String>) -> Self {
+        let value = value.into();
+        if value.is_empty() || value == REDACTED_VALUE || value.len() > 4096 {
+            return self;
+        }
+        let mut values = (*self.secret_values).clone();
+        if !values.contains(&value) {
+            values.push(value);
+        }
+        self.secret_values = Arc::new(values);
+        self
+    }
+
+    /// OpenAI-format definitions for every registered tool, sorted by name.
+    pub fn definitions(&self) -> Vec<Value> {
+        self.registry.definitions()
+    }
+
+    /// Execute one call through schema validation, scope checks, the handler,
+    /// and the bounded result pipeline.
+    pub fn dispatch(&self, request: DispatchRequest<'_>) -> DispatchOutcome {
+        if let Some(token) = &request.cancel {
+            if token.is_cancelled() {
+                return self.error_outcome(
+                    request.tool,
+                    ToolError::new(ToolErrorCode::Cancelled, "tool execution was cancelled"),
+                );
+            }
+        }
+        let Some(tool) = self.registry.get(request.tool) else {
+            let error = if oracle_tool(request.tool).is_some() {
+                ToolError::new(
+                    ToolErrorCode::NotImplemented,
+                    format!(
+                        "tool '{}' is catalogued but not implemented in this runtime lane",
+                        request.tool
+                    ),
+                )
+            } else {
+                ToolError::new(
+                    ToolErrorCode::UnknownTool,
+                    format!("unknown tool '{}'", request.tool),
+                )
+            };
+            return self.error_outcome(request.tool, error);
+        };
+        if !tool.supports_scope(request.scope) {
+            return self.error_outcome(
+                tool.name(),
+                ToolError::new(
+                    ToolErrorCode::UnauthorizedScope,
+                    format!(
+                        "tool '{}' is not available in {} scope",
+                        tool.name(),
+                        request.scope.as_str()
+                    ),
+                ),
+            );
+        }
+        if request.arguments.len() > self.limits.max_argument_bytes {
+            return self.error_outcome(
+                tool.name(),
+                ToolError::new(
+                    ToolErrorCode::ArgumentLimit,
+                    format!(
+                        "tool arguments exceed the {} byte limit",
+                        self.limits.max_argument_bytes
+                    ),
+                ),
+            );
+        }
+        let arguments = match serde_json::from_str::<Map<String, Value>>(request.arguments) {
+            Ok(arguments) => arguments,
+            Err(_) => {
+                return self.error_outcome(
+                    tool.name(),
+                    ToolError::new(
+                        ToolErrorCode::InvalidArguments,
+                        "tool arguments must be a valid JSON object",
+                    ),
+                );
+            }
+        };
+        if let Err(error) = tool.schema.validate(&arguments) {
+            return self.error_outcome(tool.name(), error);
+        }
+        let cancel = request.cancel.unwrap_or_default();
+        if cancel.is_cancelled() {
+            return self.error_outcome(
+                tool.name(),
+                ToolError::new(ToolErrorCode::Cancelled, "tool execution was cancelled"),
+            );
+        }
+        let timeout = self
+            .limits
+            .effective_timeout(request.timeout.or(tool.timeout));
+        let context = ToolContext {
+            cancel: cancel.clone(),
+            deadline: Instant::now() + timeout,
+        };
+        let handler = Arc::clone(&tool.handler);
+        let worker_context = context.clone();
+        let worker_arguments = Value::Object(arguments);
+        let (sender, receiver) = mpsc::channel::<Result<Value, ToolError>>();
+        let worker = thread::Builder::new()
+            .name("hermes-tool-dispatch".to_owned())
+            .spawn(move || {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    handler(&worker_context, &worker_arguments)
+                }));
+                let normalized = match result {
+                    Ok(result) => result,
+                    Err(_) => Err(ToolError::internal("tool handler panicked")),
+                };
+                let _ = sender.send(normalized);
+            });
+        if worker.is_err() {
+            return self.error_outcome(
+                tool.name(),
+                ToolError::internal("could not start tool execution worker"),
+            );
+        }
+        let tool_name = tool.name().to_owned();
+        loop {
+            if context.is_cancelled() {
+                return self.error_outcome(
+                    &tool_name,
+                    ToolError::new(ToolErrorCode::Cancelled, "tool execution was cancelled"),
+                );
+            }
+            let now = Instant::now();
+            if now >= context.deadline {
+                context.cancel.cancel();
+                return self.error_outcome(
+                    &tool_name,
+                    ToolError::new(
+                        ToolErrorCode::Timeout,
+                        format!("tool exceeded its {} ms deadline", timeout.as_millis()),
+                    ),
+                );
+            }
+            let slice = context
+                .deadline
+                .saturating_duration_since(now)
+                .min(POLL_INTERVAL);
+            match receiver.recv_timeout(slice) {
+                Ok(Ok(value)) => return self.success_outcome(&tool_name, &value),
+                Ok(Err(error)) => return self.error_outcome(&tool_name, error),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return self.error_outcome(
+                        &tool_name,
+                        ToolError::internal("tool worker ended without a result"),
+                    );
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    fn success_outcome(&self, tool: &str, value: &Value) -> DispatchOutcome {
+        let raw = match serde_json::to_string(value) {
+            Ok(raw) => raw,
+            Err(_) => {
+                return self.error_outcome(
+                    tool,
+                    ToolError::internal("tool result could not be serialized"),
+                );
+            }
+        };
+        let (redacted_content, redacted) = redact_text(&raw, &self.secret_values);
+        let (content, truncated) = truncate_result(redacted_content, self.limits.max_result_bytes);
+        let (tool, label_redacted) = self.safe_label(tool);
+        DispatchOutcome {
+            tool,
+            status: DispatchStatus::Ok,
+            code: None,
+            content,
+            truncated,
+            redacted: redacted || label_redacted,
+        }
+    }
+
+    fn error_outcome(&self, tool: &str, error: ToolError) -> DispatchOutcome {
+        let (message, redacted) = redact_text(&error.message, &self.secret_values);
+        let message = bound_text(message, MAX_ERROR_BYTES);
+        let payload = json!({
+            "error": message,
+            "code": error.code.as_str(),
+        });
+        let raw = serde_json::to_string(&payload).unwrap_or_else(|_| {
+            "{\"error\":\"internal encoding failure\",\"code\":\"internal\"}".to_owned()
+        });
+        let (content, truncated) = truncate_result(raw, self.limits.max_result_bytes);
+        let (tool, label_redacted) = self.safe_label(tool);
+        DispatchOutcome {
+            tool,
+            status: dispatch_status(error.code),
+            code: Some(error.code),
+            content,
+            truncated,
+            redacted: redacted || label_redacted,
+        }
+    }
+
+    fn safe_label(&self, label: &str) -> (String, bool) {
+        let (redacted, changed) = redact_text(label, &self.secret_values);
+        (truncate_label(redacted, MAX_TOOL_NAME_BYTES), changed)
+    }
+}
+
+fn dispatch_status(code: ToolErrorCode) -> DispatchStatus {
+    match code {
+        ToolErrorCode::Cancelled => DispatchStatus::Cancelled,
+        ToolErrorCode::Timeout => DispatchStatus::Timeout,
+        ToolErrorCode::HandlerError | ToolErrorCode::Internal => DispatchStatus::Failed,
+        _ => DispatchStatus::Rejected,
+    }
+}
+
+// ── Production probe registry ───────────────────────────────────────────────
+
+/// Build the deterministic probe registry without wrapping it in a runtime.
+pub fn production_registry() -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    register_probe_tools(&mut registry).expect("built-in probe registrations are valid");
+    registry
+}
+
+fn register_probe_tools(registry: &mut ToolRegistry) -> Result<(), RegistryError> {
+    let echo_schema = ToolSchema::new()
+        .property("message", PropertySchema::string(0, 4096))
+        .property("uppercase", PropertySchema::boolean())
+        .require("message");
+    registry.register(
+        "port_probe_echo",
+        "Echo a message. Deterministic local probe with no external effects.",
+        echo_schema,
+        &[Scope::Local, Scope::Hosted],
+        probe_echo,
+    )?;
+
+    let secret_schema = ToolSchema::new()
+        .property("token", PropertySchema::string(0, 256))
+        .require("token");
+    registry.register(
+        "port_probe_secret",
+        "Return a caller token and a fixed fake key for redaction checks. Local scope only.",
+        secret_schema,
+        &[Scope::Local],
+        probe_secret,
+    )?;
+
+    let slow_schema = ToolSchema::new()
+        .property("millis", PropertySchema::integer(0, 5000))
+        .require("millis");
+    registry.register(
+        "port_probe_slow",
+        "Sleep cooperatively for cancellation and deadline checks. No external effects.",
+        slow_schema,
+        &[Scope::Local, Scope::Hosted],
+        probe_slow,
+    )?;
+
+    registry.register(
+        "port_probe_panic",
+        "Panic deliberately. Verifies that handler panics are contained by dispatch.",
+        ToolSchema::new(),
+        &[Scope::Local, Scope::Hosted],
+        probe_panic,
+    )?;
+
+    registry.register(
+        "port_probe_fail",
+        "Return a fixed handler error containing a fake key for redaction checks.",
+        ToolSchema::new(),
+        &[Scope::Local, Scope::Hosted],
+        probe_fail,
+    )?;
+
+    let big_schema = ToolSchema::new()
+        .property("size", PropertySchema::integer(1, 100_000))
+        .require("size");
+    registry.register(
+        "port_probe_big",
+        "Return a deterministic oversized payload for result-cap checks.",
+        big_schema,
+        &[Scope::Local, Scope::Hosted],
+        probe_big,
+    )?;
+
+    Ok(())
+}
+
+fn probe_echo(_context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
+    let message = arguments
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let text = if arguments
+        .get("uppercase")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        message.to_uppercase()
+    } else {
+        message.to_owned()
+    };
+    Ok(json!({"echo": text}))
+}
+
+fn probe_secret(_context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
+    let token = arguments
+        .get("token")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Ok(json!({
+        "token": token,
+        "fixture": "sk-probe-000000000000000000000000",
+    }))
+}
+
+fn probe_slow(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
+    let millis = arguments
+        .get("millis")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    context.interruptible_sleep(Duration::from_millis(millis))?;
+    Ok(json!({"slept_ms": millis}))
+}
+
+fn probe_panic(_context: &ToolContext, _arguments: &Value) -> Result<Value, ToolError> {
+    panic!("port_probe_panic executed");
+}
+
+fn probe_fail(_context: &ToolContext, _arguments: &Value) -> Result<Value, ToolError> {
+    Err(ToolError::handler(
+        "synthetic handler failure: sk-fail-000000000000000000000000",
+    ))
+}
+
+fn probe_big(_context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
+    let size = arguments
+        .get("size")
+        .and_then(Value::as_u64)
+        .unwrap_or_default() as usize;
+    Ok(json!({
+        "payload": "x".repeat(size),
+        "fixture": "sk-big-000000000000000000000000",
+    }))
+}
+
+// ── Bounded text pipeline ───────────────────────────────────────────────────
+
+/// Redact configured exact values first, then high-signal token shapes. The
+/// bounded head-only truncation runs after this pass so a cut cannot expose a
+/// value the scrubber would otherwise have matched whole.
+fn redact_text(input: &str, secrets: &[String]) -> (String, bool) {
+    let mut text = input.to_owned();
+    let mut redacted = false;
+    let mut ordered = secrets
+        .iter()
+        .filter(|value| !value.is_empty() && value.as_str() != REDACTED_VALUE)
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|value| Reverse(value.len()));
+    for secret in ordered {
+        if text.contains(secret.as_str()) {
+            text = text.replace(secret.as_str(), REDACTED_VALUE);
+            redacted = true;
+        }
+    }
+    let (shaped, shaped_redacted) = redact_token_shapes(&text);
+    (shaped, redacted || shaped_redacted)
+}
+
+fn redact_token_shapes(input: &str) -> (String, bool) {
+    let bytes = input.as_bytes();
+    let mut output = String::with_capacity(input.len());
+    let mut redacted = false;
+    let mut index = 0;
+    while index < input.len() {
+        let rest = &input[index..];
+        if rest.len() >= 7 && rest.as_bytes()[..7].eq_ignore_ascii_case(b"bearer ") {
+            let token_start = index + 7;
+            let token_end = token_end(bytes, token_start);
+            if token_end.saturating_sub(token_start) >= MIN_SECRET_CHARS {
+                output.push_str(&input[index..token_start]);
+                output.push_str(REDACTED_VALUE);
+                index = token_end;
+                redacted = true;
+                continue;
+            }
+        }
+        let mut prefixed = false;
+        for prefix in ["sk-", "ghp_", "xoxb-", "AKIA"] {
+            if rest.starts_with(prefix) {
+                let token_end = token_end(bytes, index + prefix.len());
+                if token_end.saturating_sub(index + prefix.len()) >= MIN_SECRET_CHARS {
+                    output.push_str(REDACTED_VALUE);
+                    index = token_end;
+                    redacted = true;
+                    prefixed = true;
+                    break;
+                }
+            }
+        }
+        if prefixed {
+            continue;
+        }
+        let character = rest.chars().next().expect("rest is non-empty");
+        output.push(character);
+        index += character.len_utf8();
+    }
+    (output, redacted)
+}
+
+fn token_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() && is_token_byte(bytes[end]) {
+        end += 1;
+    }
+    end
+}
+
+fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(byte, b'_' | b'-' | b'.' | b'~' | b'+' | b'/' | b'=' | b':')
+}
+
+fn bound_text(mut text: String, limit: usize) -> String {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str("... [truncated]");
+    text
+}
+
+fn truncate_label(mut text: String, limit: usize) -> String {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text
+}
+
+fn truncate_result(mut text: String, limit: usize) -> (String, bool) {
+    if text.len() <= limit {
+        return (text, false);
+    }
+    let mut end = limit.saturating_sub(TRUNCATION_MARKER.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str(TRUNCATION_MARKER);
+    (text, true)
+}

@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCHEMA_VERSION: i64 = 2;
 const LEGACY_SCHEMA_VERSION: i64 = 1;
+const MAX_TITLE_LENGTH: usize = 100;
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -20,6 +21,10 @@ pub struct SessionSummary {
     pub ended_at: Option<i64>,
     pub end_reason: Option<String>,
     pub message_count: i64,
+    /// Freshest of the session start and its newest message timestamp, as the oracle's
+    /// `_sql_session_last_active` expression ranks a session. Message-write activity only:
+    /// the oracle's independent mid-turn heartbeat field is not modeled here.
+    pub last_active_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -93,14 +98,18 @@ impl SessionStore {
         title: Option<&str>,
         started_at: i64,
     ) -> Result<String, AppError> {
+        let title = sanitize_title(title)?;
         self.write_transaction(|connection| loop {
             let id = next_session_id(started_at);
             match connection.execute(
                 "INSERT INTO sessions (id, profile, model, title, started_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![&id, profile, model, title, started_at],
+                params![&id, profile, model, title.as_deref(), started_at],
             ) {
-                Ok(_) => return Ok(id),
+                Ok(_) => {
+                    claim_title(connection, &id, title.as_deref())?;
+                    return Ok(id);
+                }
                 Err(error) if is_constraint_error(&error) => continue,
                 Err(error) => return Err(error.into()),
             }
@@ -115,12 +124,14 @@ impl SessionStore {
         title: Option<&str>,
         started_at: i64,
     ) -> Result<(), AppError> {
+        let title = sanitize_title(title)?;
         self.write_transaction(|connection| {
             connection.execute(
                 "INSERT INTO sessions (id, profile, model, title, started_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, profile, model, title, started_at],
+                params![id, profile, model, title.as_deref(), started_at],
             )?;
+            claim_title(connection, id, title.as_deref())?;
             Ok(())
         })
     }
@@ -197,11 +208,13 @@ impl SessionStore {
         self.read_transaction(|connection| {
             let mut statement = connection.prepare(
                 "SELECT s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
-                        s.end_reason, COUNT(m.id)
+                        s.end_reason, COUNT(m.id),
+                        MAX(CASE WHEN m.created_at > s.started_at
+                                 THEN m.created_at ELSE s.started_at END) AS last_active_at
                  FROM sessions AS s
                  LEFT JOIN messages AS m ON m.session_id = s.id
                  GROUP BY s.id, s.profile, s.model, s.title, s.started_at, s.ended_at, s.end_reason
-                 ORDER BY s.started_at DESC, s.id DESC
+                 ORDER BY last_active_at DESC, s.started_at DESC, s.id DESC
                  LIMIT ?1",
             )?;
             let rows = statement.query_map(params![limit], session_summary_from_row)?;
@@ -348,7 +361,10 @@ fn query_session_summary(
         .query_row(
             "SELECT s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
                     s.end_reason,
-                    (SELECT COUNT(*) FROM messages AS m WHERE m.session_id = s.id)
+                    (SELECT COUNT(*) FROM messages AS m WHERE m.session_id = s.id),
+                    MAX(s.started_at, COALESCE(
+                        (SELECT MAX(m.created_at) FROM messages AS m WHERE m.session_id = s.id),
+                        s.started_at))
              FROM sessions AS s
              WHERE s.id = ?1",
             params![session_id],
@@ -368,12 +384,115 @@ fn session_summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session
         ended_at: row.get(5)?,
         end_reason: row.get(6)?,
         message_count: row.get(7)?,
+        last_active_at: row.get(8)?,
     })
 }
 
 fn next_session_id(started_at: i64) -> String {
     let counter = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("local-{started_at}-{}-{counter}", std::process::id())
+}
+
+/// Oracle `sanitize_title` (persistence/conversation/sessions.py): strip ASCII controls except
+/// tab/newline/return plus zero-width, bidi, BOM, object-replacement and interlinear mark code
+/// points, collapse whitespace runs, trim, normalize empty to `None`, and refuse a title longer
+/// than `MAX_TITLE_LENGTH` characters. Lone surrogates cannot reach a Rust `&str`; the oracle
+/// replaces them with U+FFFD before cleaning, so a replacement character is kept as ordinary text.
+fn sanitize_title(title: Option<&str>) -> Result<Option<String>, AppError> {
+    let Some(title) = title else {
+        return Ok(None);
+    };
+    let mut cleaned = String::with_capacity(title.len());
+    let mut pending_space = false;
+    for character in title.chars() {
+        if is_removed_title_character(character) {
+            continue;
+        }
+        if character.is_whitespace() {
+            pending_space = !cleaned.is_empty();
+            continue;
+        }
+        if pending_space {
+            cleaned.push(' ');
+            pending_space = false;
+        }
+        cleaned.push(character);
+    }
+    if cleaned.is_empty() {
+        return Ok(None);
+    }
+    let length = cleaned.chars().count();
+    if length > MAX_TITLE_LENGTH {
+        return Err(AppError::InvalidInput(format!(
+            "Title too long ({length} chars, max {MAX_TITLE_LENGTH})"
+        )));
+    }
+    Ok(Some(cleaned))
+}
+
+fn is_removed_title_character(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x00..=0x08
+            | 0x0b
+            | 0x0c
+            | 0x0e..=0x1f
+            | 0x7f
+            | 0x200b..=0x200f
+            | 0x2028..=0x202e
+            | 0x2060..=0x2069
+            | 0xfeff
+            | 0xfffc
+            | 0xfff9..=0xfffb
+    )
+}
+
+/// Oracle `_resolve_title_conflict`: a title is exclusive across sessions. Every holder that is
+/// ended, has never received a message and is visible yields its title to the new session; any
+/// other holder keeps it and the create is refused (the caller's insert rolls back). The oracle
+/// also exempts archived rows, hidden rows and compression ancestors; those states are not modeled
+/// by this bounded schema, so they cannot reach this branch. Legacy stores can hold duplicates
+/// because earlier candidates did not constrain titles, so the whole holder set is judged rather
+/// than a single row.
+fn claim_title(
+    connection: &Connection,
+    session_id: &str,
+    title: Option<&str>,
+) -> Result<(), AppError> {
+    let Some(title) = title else {
+        return Ok(());
+    };
+    let mut statement = connection.prepare(
+        "SELECT id, ended_at FROM sessions
+         WHERE title = ?1 AND id != ?2
+         ORDER BY started_at, id",
+    )?;
+    let rows = statement.query_map(params![title, session_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+    })?;
+    let holders = rows.collect::<Result<Vec<_>, _>>()?;
+    let mut ghosts = Vec::new();
+    for (holder_id, ended_at) in holders {
+        let empty = !connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE session_id = ?1)",
+            params![&holder_id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if ended_at.is_some() && empty {
+            ghosts.push(holder_id);
+        } else {
+            return Err(AppError::InvalidInput(format!(
+                "Title '{title}' is already in use by session {holder_id}"
+            )));
+        }
+    }
+    for holder_id in ghosts {
+        connection.execute(
+            "UPDATE sessions SET title = NULL WHERE id = ?1",
+            params![&holder_id],
+        )?;
+    }
+    Ok(())
 }
 
 fn is_constraint_error(error: &rusqlite::Error) -> bool {
@@ -636,11 +755,7 @@ fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
             "schema_version must contain exactly one version row",
         ));
     }
-    let (version, value_type): (i64, String) = connection.query_row(
-        "SELECT version, typeof(version) FROM schema_version",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let (version, value_type) = schema_version_cell(connection)?;
     if version != SCHEMA_VERSION || value_type != "integer" {
         return Err(schema_refusal(format!(
             "schema_version contains {version:?} ({value_type})"
@@ -816,15 +931,25 @@ fn read_schema_version(connection: &Connection) -> Result<i64, AppError> {
             "schema_version must contain exactly one version row",
         ));
     }
-    let (version, value_type): (i64, String) = connection.query_row(
-        "SELECT version, typeof(version) FROM schema_version",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let (version, value_type) = schema_version_cell(connection)?;
     if value_type != "integer" {
         return Err(schema_refusal("schema_version value is not an integer"));
     }
     Ok(version)
+}
+
+/// Read the single `schema_version.version` cell without letting a corrupt storage class surface as
+/// a raw rusqlite conversion error: a non-integer cell is a schema refusal with the table intact.
+fn schema_version_cell(connection: &Connection) -> Result<(i64, String), AppError> {
+    let (value, value_type): (rusqlite::types::Value, String) = connection.query_row(
+        "SELECT version, typeof(version) FROM schema_version",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    match value {
+        rusqlite::types::Value::Integer(version) => Ok((version, value_type)),
+        _ => Err(schema_refusal("schema_version value is not an integer")),
+    }
 }
 
 fn sqlite_user_version(connection: &Connection) -> Result<i64, AppError> {

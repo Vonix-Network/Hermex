@@ -123,34 +123,42 @@ Provider calls, tool dispatch, and the clarify wait never hold the gateway event
 succeeds while the turn is parked. The loop is capped at four provider rounds, eight calls per
 turn, four calls per response, a bounded provider I/O timeout, and a whole-turn deadline that also
 clamps each dispatch to the remaining time. `prompt.cancel`, `session.close`, and runtime shutdown
-cancel the active token; close also closes the control binding and wakes a parked clarify, so a
-late answer cannot settle it. Cancellation and completion share one terminal claim under the
-gateway lock: the first writer wins, a later completion observes the cancelled receipt and emits
-exactly one cancelled `message.complete` without an assistant row, and a late cancel observes the
-completed receipt without a second event. Success emits the existing `message.start` ->
-`message.complete` lifecycle; failure emits `error` -> `message.complete` with empty text and no
-fabricated assistant row; cancellation emits `message.complete` with status `cancelled`. No RPC
-method was added.
+cancel the active token; close also closes the control binding and wakes a parked clarify. The
+cancel path additionally invalidates every clarify control and parked turn opened by the
+admission, under the same gateway lock and before returning the cancel receipt, so a later
+response frame cannot pass `ControlPlane::resolve_frame` or settle an answer. Cancellation and
+completion share one terminal claim under the gateway lock: the first writer wins, a later
+completion observes the cancelled receipt and emits exactly one cancelled `message.complete`
+without an assistant row, and a late cancel observes the completed receipt without a second
+event. Success emits the existing `message.start` -> `message.complete` lifecycle; failure emits
+`error` -> `message.complete` with empty text and no fabricated assistant row; cancellation emits
+`message.complete` with status `cancelled`. No RPC method was added.
 
 The durable transcript is the process-random `gateway-<epoch>-<session-N>` row. A successful turn
 leaves user -> final-assistant rows; each tool round is one assistant tool-call row plus its paired
-tool-result rows in a single SQLite transaction, in provider call order. The gateway's in-memory
-snapshot mirrors the user row immediately and the final assistant row only after success; tool
-rounds are not mirrored into the in-memory transcript. The worker defers the final assistant row:
+tool-result rows in a single SQLite transaction, in provider call order. The gateway supplies an
+atomic tool-round commit fence: it checks the admission's terminal claim and performs that SQLite
+append under the gateway-state lock, so a round that completes after cancellation commits nothing.
+The gateway's in-memory snapshot mirrors the user row immediately and the final assistant row only
+after success; tool rounds are not mirrored into the in-memory transcript. The worker defers the
+final assistant row:
 `finish_gateway_turn` checks the terminal claim and the gateway quotas, then commits that row
 durably before writing the in-memory success row or the receipt, so a quota failure cannot report
 an error while SQLite retains a contradictory assistant success. Empty successful content is
 terminal with empty text and is stored in neither transcript, keeping resume and the live
 snapshot aligned. `tests/gateway_provider_turn.rs` runs the real loopback gateway and provider
-fixture across thirteen tests covering default-path refusal, bounded capability negotiation, the
+fixture across fifteen tests covering default-path refusal, bounded capability negotiation, the
 clarify-only tool surface with rejected `write_file` and `web_search` calls, no filesystem side
 effect, and a zero-connection ambient-web sentinel, route-owned provider request/response, a
-clarify round trip with ping liveness and foreign/replay answer rejection,
-cancellation-versus-completion ordering in both directions, an empty successful
-response, a final quota edge with no durable assistant row, timeout with no partial text, close
-during clarify with no terminal event, per-session exclusivity/execution generation, and
-public/credential route rejection. This is loopback candidate evidence, not a live deployment,
-upstream acceptance, or provider credential path.
+clarify round trip with ping liveness, answered-first completion, and foreign/replay answer
+rejection, cancellation-versus-completion ordering in both directions, a delayed tool-call round
+released after cancellation with no assistant tool-call/tool-result rows in either transcript,
+completion-first tool-round persistence, a cancelled clarify whose previously issued answer frame
+is rejected with exactly one cancelled lifecycle outcome, an empty successful response, a final
+quota edge with no durable assistant row, timeout with no partial text, close during clarify with
+no terminal event, per-session exclusivity/execution generation, and public/credential route
+rejection. This is loopback candidate evidence, not a live deployment, upstream acceptance, or
+provider credential path.
 
 ### Wave 8 independent-review repair
 
@@ -182,6 +190,32 @@ upstream acceptance, or provider credential path.
   capability-scoped provider-runner behavior and the reviewed base; no full-parity or live
   provider claim is made.
 
+### Wave 9 successor-review repair
+
+- **Tool-round persistence fence (high).** `AgentToolOptions` carries an optional
+  `ToolRoundCommitFence`. The gateway-owned turn supplies `GatewayToolRoundFence`, which takes
+  the gateway-state lock, verifies that the exact admission/execution generation is still the
+  active turn and has no terminal receipt, then appends the assistant tool-call and tool-result
+  rows on the worker's store before releasing the lock. `prompt.cancel` claims the terminal
+  receipt under the same lock, so a delayed tool-call round either commits before cancellation
+  or writes nothing. Ordinary non-gateway callers keep the direct append. A loopback test delays
+  a tool-call provider response, cancels, releases the response, and asserts the live and
+  durable transcripts contain only the user row; a second turn proves an uncancelled tool round
+  still commits both rows before the final assistant row.
+- **Late clarify settlement (high).** A gateway admission tracks the clarify controls it opened
+  in `ActiveTurn::pending_controls`. `prompt.cancel` collects them under the lock, writes the
+  terminal cancelled receipt, then cancels each control and each parked turn before returning
+  the receipt. `dispatch_control_response` also rejects a frame that names a tracked control
+  whose admission receipt is terminal. A previously issued answer frame therefore cannot pass
+  `resolve_frame` or settle the parked wait, and `open_bound_clarify` refuses to open a new
+  control for a terminal admission. The loopback test cancels a real clarify, submits the old
+  answer frame, and asserts the control stays cancelled, no answered tool row is durably
+  written, and exactly one cancelled `message.complete` exists. The answered-first
+  clarify round trip also replays a late cancel without a second lifecycle event.
+- **Host-seam comment (low).** The `tool_turn_handle` comment now distinguishes the host-only
+  embedding seam from the explicit authenticated loopback provider runner that installs it; no
+  provider, credential, or deployment claim was added.
+
 Remaining deliberate limits: the control plane has no per-question `clarify.lock`, so timeout and
 cancel return no partial locked answers (`{answers: {}, outcome}`); its server-side bounds
 (512-byte choices, 4 KiB prompts, no duplicate choices) are stricter than the tool layer's oracle
@@ -194,9 +228,10 @@ never carry answers. No provider default path registers `clarify`, and no approv
 tool besides `clarify` is wired to this seam yet. A provider operation that started before the
 whole-turn deadline can overrun it by at most one configured provider I/O timeout (bounded to
 30 s); the worker is detached rather than joined on close, so it exits after its current bounded
-step and may still persist a cancelled tool result. The durable row is left open on gateway close,
-and there is no streaming/token-delta path, provider credential, live network, or provider
-fallback/rotation.
+step. On a gateway-owned turn the tool-round commit fence then refuses any row after the terminal
+claim; the non-gateway host seam still records its own cooperatively cancelled tool result. The
+durable row is left open on gateway close, and there is no streaming/token-delta path, provider
+credential, live network, or provider fallback/rotation.
 
 ## Candidate boundary
 

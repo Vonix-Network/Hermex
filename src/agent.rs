@@ -12,6 +12,7 @@ use crate::tools::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Default maximum number of provider tool-call rounds in one user turn.
@@ -26,6 +27,23 @@ pub const MAX_TOOL_CALLS_LIMIT: u32 = 64;
 pub const DEFAULT_MAX_TOOL_CALLS_PER_ROUND: u32 = 4;
 /// Absolute ceiling accepted for [`AgentToolOptions::max_calls_per_round`].
 pub const MAX_TOOL_CALLS_PER_ROUND_LIMIT: u32 = 8;
+
+/// Atomic commit boundary for one tool-call round.
+///
+/// The ordinary agent path appends the assistant tool-call row and its tool results directly
+/// to its own store. A gateway also owns a session/admission terminal claim, so it supplies a
+/// fence that must check that claim and append the rows under the same lock that guards the
+/// claim. Returning an error aborts the turn before the rows are written. A fence that observes
+/// a cancelled admission must return the `tool loop cancelled` invalid-input error so the
+/// gateway reports one cancelled terminal outcome.
+pub trait ToolRoundCommitFence: Send + Sync + std::fmt::Debug {
+    fn commit_tool_round(
+        &self,
+        store: &SessionStore,
+        session_id: &str,
+        batch: &[MessageInput],
+    ) -> Result<(), AppError>;
+}
 
 /// Bounds and identity for one bounded tool-calling turn.
 #[derive(Clone, Debug)]
@@ -51,6 +69,10 @@ pub struct AgentToolOptions {
     /// can check its own quotas or lifecycle state first. Earlier tool-round rows are
     /// still persisted normally. Defaults to `false`.
     pub defer_final_assistant_commit: bool,
+    /// Optional atomic fence for tool-round rows. `None` keeps the ordinary direct append.
+    /// The gateway-owned provider turn supplies a fence bound to its session/admission
+    /// terminal claim so a round that completes after cancellation writes nothing.
+    pub tool_round_fence: Option<Arc<dyn ToolRoundCommitFence>>,
 }
 
 impl Default for AgentToolOptions {
@@ -64,6 +86,7 @@ impl Default for AgentToolOptions {
             timeout: None,
             deadline: None,
             defer_final_assistant_commit: false,
+            tool_round_fence: None,
         }
     }
 }
@@ -397,7 +420,12 @@ impl Agent {
                     created_at,
                 ));
             }
-            self.store.append_messages(session, &batch)?;
+            match &options.tool_round_fence {
+                Some(fence) => fence.commit_tool_round(&self.store, session, &batch)?,
+                None => {
+                    self.store.append_messages(session, &batch)?;
+                }
+            }
 
             messages.push(ProviderMessage::assistant_tool_calls(
                 &response.content,
@@ -438,7 +466,7 @@ struct ToolResultInput {
     content: String,
 }
 
-fn tool_loop_cancelled() -> AppError {
+pub(crate) fn tool_loop_cancelled() -> AppError {
     AppError::InvalidInput("tool loop cancelled; no follow-up provider request was made".to_owned())
 }
 

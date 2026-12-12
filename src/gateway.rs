@@ -14,14 +14,14 @@
 //! execution, or an external effect.
 #![allow(clippy::result_large_err)]
 
-use crate::agent::{Agent, AgentToolOptions};
+use crate::agent::{tool_loop_cancelled, Agent, AgentToolOptions, ToolRoundCommitFence};
 use crate::controls::{
     ApprovalPrompt, CancelReason, ClarifyPrompt, ControlError, ControlPlane, ControlView,
     SecretKind, SecretPrompt, SessionHandle,
 };
 use crate::error::AppError;
 use crate::home::ProfileHome;
-use crate::persistence::{now_seconds, SessionStore};
+use crate::persistence::{now_seconds, MessageInput, SessionStore};
 use crate::provider::{default_provider_registry, LocalOpenAiProvider, ProviderRoute};
 use crate::tools::{
     gateway_registry_for_toolsets, CancelToken, DispatchLimits, Scope, ToolRuntime, CLARIFY_TOOLSET,
@@ -37,7 +37,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Map, Number, Value};
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::{Display, Formatter};
 use std::future::Future;
 use std::net::SocketAddr;
@@ -1561,6 +1561,9 @@ struct ActiveTurn {
     admission_id: String,
     execution_generation: u64,
     cancel: CancelToken,
+    /// Clarify controls opened by this admission that have not reached a terminal state.
+    /// `prompt.cancel` invalidates every entry under the gateway lock before returning.
+    pending_controls: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1585,6 +1588,58 @@ struct GatewayTurnAdmission {
     frozen_params: Value,
     provider: GatewayProviderConfig,
     state: Arc<Mutex<GatewayState>>,
+}
+
+/// Tool-round commit fence owned by one gateway provider turn.
+///
+/// `prompt.cancel` and this fence take the same gateway-state lock. The fence checks the
+/// admission's terminal claim and appends the round before releasing that lock, so a round
+/// either commits before cancellation claims the admission or writes nothing. No separate
+/// cooperative-token observation is part of this decision.
+#[derive(Debug)]
+struct GatewayToolRoundFence {
+    state: Arc<Mutex<GatewayState>>,
+    session_id: String,
+    durable_session_id: String,
+    execution_generation: u64,
+    admission_id: String,
+}
+
+impl ToolRoundCommitFence for GatewayToolRoundFence {
+    fn commit_tool_round(
+        &self,
+        store: &SessionStore,
+        session_id: &str,
+        batch: &[MessageInput],
+    ) -> Result<(), AppError> {
+        if session_id != self.durable_session_id {
+            return Err(AppError::InvalidInput(
+                "gateway tool-round commit targeted a different durable session".to_owned(),
+            ));
+        }
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| AppError::Gateway("gateway state unavailable".to_owned()))?;
+        let active = state.sessions.get(&self.session_id).is_some_and(|session| {
+            let exact_turn = session.active_turn.as_ref().is_some_and(|turn| {
+                turn.admission_id == self.admission_id
+                    && turn.execution_generation == self.execution_generation
+            });
+            let terminal = session.submissions.values().any(|submission| {
+                submission.receipt.admission_id == self.admission_id
+                    && submission.receipt.status == "terminal"
+            });
+            exact_turn && !terminal
+        });
+        if !active {
+            return Err(tool_loop_cancelled());
+        }
+        // The same state lock still guards this append, so `prompt.cancel` cannot claim
+        // the admission between the check above and the durable rows.
+        store.append_messages(&self.durable_session_id, batch)?;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2068,8 +2123,9 @@ impl GatewayRuntime {
 
     /// Cloneable host-side seam for bounded interactive tool turns. A turn host is bound to one
     /// authenticated session and execution generation; it is not exposed to viewers and adds no
-    /// JSON-RPC method. No production caller installs it yet: the gateway does not execute
-    /// provider turns, so only an embedding host or the loopback integration tests can attach it.
+    /// JSON-RPC method. An embedding host can attach it directly, and the explicit authenticated
+    /// loopback provider runner installs one on each `prompt.submit` session that negotiated the
+    /// `clarify` capability. This handle itself starts no provider turn.
     pub fn tool_turn_handle(&self) -> GatewayToolTurnHandle {
         GatewayToolTurnHandle {
             state: Arc::clone(&self.state),
@@ -3262,6 +3318,15 @@ fn dispatch_control_response(
         let Some(handle) = state.control_bindings.get(session_id).cloned() else {
             continue;
         };
+        if request_id
+            .as_deref()
+            .is_some_and(|request_id| state.control_admission_is_terminal(session_id, request_id))
+        {
+            // The admission already has a terminal receipt (cancellation is the only path
+            // that can reach here with a still-tracked control). Reject the frame before
+            // `resolve_frame` regardless of the control's own state.
+            break;
+        }
         match state.controls.resolve_frame(&handle, &frame, now_ms) {
             Ok(_) => {
                 if let Some(request_id) = &request_id {
@@ -3960,6 +4025,27 @@ impl GatewayState {
             return Err(TurnError::SessionClosed);
         }
         self.turns.validate(binding)?;
+        // A gateway-owned turn is associated with its admission. Once that admission has a
+        // terminal claim, no new control may open for it; a host-surface session with no
+        // active gateway turn keeps the existing host-seam behavior.
+        let pending_admission = match self.sessions.get(binding.session()) {
+            Some(session) => match session.active_turn.as_ref() {
+                Some(turn) => {
+                    if turn.execution_generation != binding.execution_generation() {
+                        return Err(TurnError::SessionClosed);
+                    }
+                    if session.submissions.values().any(|submission| {
+                        submission.receipt.admission_id == turn.admission_id
+                            && submission.receipt.status == "terminal"
+                    }) {
+                        return Err(TurnError::Cancelled);
+                    }
+                    Some(turn.admission_id.clone())
+                }
+                None => None,
+            },
+            None => return Err(TurnError::SessionClosed),
+        };
         let targets = self
             .connections
             .iter()
@@ -4018,6 +4104,17 @@ impl GatewayState {
                 .cancel_turn(binding, &view.id, CancelReason::ViewerError);
             return Err(TurnError::Unavailable);
         }
+        if let Some(admission_id) = pending_admission {
+            if let Some(session) = self.sessions.get_mut(binding.session()) {
+                if let Some(turn) = session.active_turn.as_mut() {
+                    if turn.admission_id == admission_id
+                        && turn.execution_generation == binding.execution_generation()
+                    {
+                        turn.pending_controls.insert(view.id.clone());
+                    }
+                }
+            }
+        }
         Ok(pending)
     }
 
@@ -4039,7 +4136,7 @@ impl GatewayState {
         if handle.generation() != binding.generation() {
             return Ok(());
         }
-        match self
+        let result = match self
             .controls
             .cancel(&handle, request_id, reason, unix_timestamp_ms())
         {
@@ -4052,7 +4149,42 @@ impl GatewayState {
                 | ControlError::Denied,
             ) => Ok(()),
             Err(_) => Err(TurnError::Unavailable),
+        };
+        self.forget_pending_control(binding, request_id);
+        result
+    }
+
+    /// Remove a control from its admission's pending set after the control or its parked turn
+    /// reached a terminal state. This never changes the control or turn itself.
+    fn forget_pending_control(&mut self, binding: &TurnBinding, request_id: &str) {
+        let Some(session) = self.sessions.get_mut(binding.session()) else {
+            return;
+        };
+        let Some(turn) = session.active_turn.as_mut() else {
+            return;
+        };
+        if turn.execution_generation == binding.execution_generation() {
+            turn.pending_controls.remove(request_id);
         }
+    }
+
+    /// True when the frame names a control belonging to a gateway admission whose receipt is
+    /// already terminal. Cancellation uses this as an explicit dispatch fence in addition to
+    /// invalidating the control itself.
+    fn control_admission_is_terminal(&self, session_id: &str, request_id: &str) -> bool {
+        let Some(session) = self.sessions.get(session_id) else {
+            return true;
+        };
+        let Some(turn) = session.active_turn.as_ref() else {
+            return false;
+        };
+        if !turn.pending_controls.contains(request_id) {
+            return false;
+        }
+        session.submissions.values().any(|submission| {
+            submission.receipt.admission_id == turn.admission_id
+                && submission.receipt.status == "terminal"
+        })
     }
 
     /// After a control reaches a terminal state, wake the matching pending turn with the exact
@@ -4079,6 +4211,7 @@ impl GatewayState {
             _ => return,
         };
         let _ = self.turns.settle(&binding, request_id, outcome);
+        self.forget_pending_control(&binding, request_id);
     }
 
     fn runtime_describe(&self) -> RuntimeDescribeResult {
@@ -4609,20 +4742,27 @@ impl GatewayState {
             .sessions
             .get_mut(&params.session_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
-        if let Some(turn) = session.active_turn.as_ref() {
+        let owner_subject = session.owner_subject.clone();
+        let mut pending_controls = Vec::new();
+        let mut execution_generation = None;
+        if let Some(turn) = session.active_turn.as_mut() {
             if turn.admission_id == params.admission_id {
-                // The turn owner observes this token at its next provider/tool step and
-                // emits the one terminal `message.complete`; cancel itself never fabricates it.
+                // Cooperative fast path for the worker; the authoritative fence is the
+                // terminal receipt below, checked by the tool-round commit fence under this
+                // same gateway-state lock.
                 turn.cancel.cancel();
+                pending_controls = turn.pending_controls.iter().cloned().collect();
+                execution_generation = Some(turn.execution_generation);
             }
         }
         let mut cancelled_receipt = None;
         for submission in session.submissions.values_mut() {
             if submission.receipt.admission_id == params.admission_id {
-                // This write is the first terminal claim. `finish_gateway_turn` runs under
-                // the same lock, sees the terminal receipt, and never appends or overwrites
-                // a completed turn after this point. Every alias of the admission is
-                // updated so `prompt.receipt` has one outcome regardless of lookup order.
+                // This write is the first terminal claim. `finish_gateway_turn` and the
+                // tool-round commit fence run under the same lock, observe it, and never
+                // append a completed turn or a tool round after this point. Every alias of
+                // the admission is updated so `prompt.receipt` has one outcome regardless of
+                // lookup order.
                 submission.receipt.status = "terminal".to_owned();
                 submission.receipt.outcome = Some("cancelled".to_owned());
                 if cancelled_receipt.is_none() {
@@ -4632,6 +4772,39 @@ impl GatewayState {
         }
         let receipt = cancelled_receipt
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        // Invalidate the admission's pending controls and parked turns before returning the
+        // cancel receipt. A later response frame then fails the control's terminal state and
+        // the explicit terminal-admission dispatch check; it cannot settle an answer.
+        if !pending_controls.is_empty() {
+            let handle = self.control_bindings.get(&params.session_id).cloned();
+            let binding = execution_generation.and_then(|generation| {
+                let handle = handle.as_ref()?;
+                self.turns.current_binding(
+                    &self.config.profile_id,
+                    &owner_subject,
+                    &params.session_id,
+                    handle.generation(),
+                    generation,
+                )
+            });
+            if let Some(handle) = &handle {
+                for request_id in &pending_controls {
+                    let _ = self.controls.cancel(
+                        handle,
+                        request_id,
+                        CancelReason::Interrupted,
+                        unix_timestamp_ms(),
+                    );
+                }
+            }
+            if let Some(binding) = &binding {
+                for request_id in &pending_controls {
+                    let _ = self
+                        .turns
+                        .cancel_turn(binding, request_id, CancelReason::Interrupted);
+                }
+            }
+        }
         Ok((success_response(id, receipt), Vec::new()))
     }
 
@@ -5336,6 +5509,7 @@ impl GatewayState {
                 admission_id: admission_id.clone(),
                 execution_generation,
                 cancel,
+                pending_controls: BTreeSet::new(),
             });
             AdmissionStatus {
                 admission_id: admission_id.clone(),
@@ -5958,6 +6132,13 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<String, AppError> 
     )?;
     let provider = LocalOpenAiProvider::new(&job.provider.base_url, &job.provider.model)
         .with_timeout(job.provider.provider_timeout);
+    let tool_round_fence: Arc<dyn ToolRoundCommitFence> = Arc::new(GatewayToolRoundFence {
+        state: Arc::clone(&job.state),
+        session_id: job.session_id.clone(),
+        durable_session_id: job.durable_session_id.clone(),
+        execution_generation: job.execution_generation,
+        admission_id: job.admission_id.clone(),
+    });
     let options = AgentToolOptions {
         scope: Scope::Local,
         cancel: Some(job.cancel.clone()),
@@ -5967,6 +6148,7 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<String, AppError> 
         timeout: Some(job.provider.turn_timeout),
         deadline: Some(Instant::now() + job.provider.turn_timeout),
         defer_final_assistant_commit: true,
+        tool_round_fence: Some(tool_round_fence),
     };
     agent.chat_existing_with_tools_options_and_provider(
         &job.durable_session_id,

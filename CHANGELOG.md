@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Repaired the successor-review findings on the gateway provider turn. Tool-round persistence now
+  crosses an explicit `ToolRoundCommitFence` on a gateway-owned turn: the fence checks the exact
+  admission/execution-generation terminal claim and appends the assistant tool-call and paired
+  tool-result rows on the worker's store while holding the same gateway-state lock that
+  `prompt.cancel` uses to claim cancellation. A provider or tool round that finishes after the
+  cancel receipt therefore writes no rows. `prompt.cancel` also invalidates every clarify control
+  and parked turn tracked for the admission before returning the receipt, and response dispatch
+  rejects a frame for a terminal admission, so a previously issued late answer cannot settle an
+  answer. `open_bound_clarify` refuses new controls for a terminal admission. Added loopback tests
+  for a delayed tool-call round released after cancellation (live and durable transcripts contain
+  only the user row), an uncancelled completion-first tool round, and a cancelled clarify followed
+  by its old answer frame (control stays cancelled, no answered row, exactly one cancelled
+  `message.complete`), plus an answered-first late-cancel replay. No provider, credential,
+  deployment, publication, push, or production effect was added or performed.
+
 - Repaired the independent review findings on the gateway provider turn. A capability session
   now builds an explicit per-capability registry (`gateway_registry_for_toolsets`): a
   `toolsets: ["clarify"]` session exposes exactly the `clarify` definition, and no production

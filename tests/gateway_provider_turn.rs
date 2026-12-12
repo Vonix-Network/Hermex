@@ -883,6 +883,22 @@ async fn interactive_clarify_round_trip_keeps_ping_live_and_persists_in_order() 
     assert_eq!(rejected["code"], "unknown_tool");
     assert!(!rejected.to_string().contains("AFTER"));
 
+    // Answer-first remains valid: the completed admission replays its terminal receipt and
+    // a late cancel adds no second lifecycle event.
+    let late_cancel = call_ok(
+        &mut viewer,
+        7,
+        "prompt.cancel",
+        json!({"session_id": session_id, "admission_id": admission_id}),
+    )
+    .await;
+    assert_eq!(late_cancel["status"], "terminal");
+    assert_eq!(late_cancel["outcome"], "complete");
+    assert_eq!(
+        call_ok(&mut viewer, 8, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+
     let durable = wait_durable(&harness.root, 5);
     let roles = durable
         .messages
@@ -1212,6 +1228,268 @@ async fn prompt_cancel_and_completion_have_exactly_one_terminal_winner() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_tool_round_is_not_persisted_after_cancellation() {
+    let server = fixture_server(vec![
+        FixtureResponse {
+            body: tool_call_body(
+                &[(
+                    "call_cancelled",
+                    "port_probe_echo",
+                    r#"{"message":"late-round","uppercase":true}"#,
+                )],
+                None,
+            ),
+            delay: Duration::from_millis(400),
+        },
+        fixture_response(tool_call_body(
+            &[(
+                "call_completed",
+                "port_probe_echo",
+                r#"{"message":"after-cancel","uppercase":true}"#,
+            )],
+            None,
+        )),
+        fixture_response(final_body("completion-first")),
+    ]);
+    let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
+    let (mut viewer, session_id, _created) =
+        connect_session(&harness, Some(json!(["clarify"]))).await;
+
+    // Cancellation wins while the provider round that will return a tool call is delayed.
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "cancel this round", "input_id": "fence-1"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started");
+    let admission_id = receipt["result"]["admission_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        next_event(&mut viewer).await["params"]["type"],
+        "message.start"
+    );
+    server.wait_for_requests(1);
+    let cancelled = call_ok(
+        &mut viewer,
+        4,
+        "prompt.cancel",
+        json!({"session_id": session_id, "admission_id": admission_id}),
+    )
+    .await;
+    assert_eq!(cancelled["outcome"], "cancelled");
+
+    let (events, terminal) = terminal_events(&mut viewer).await;
+    assert_eq!(events.len(), 1, "cancel must emit one terminal event");
+    assert_eq!(terminal["params"]["payload"]["status"], "cancelled");
+    assert_eq!(terminal["params"]["admission_id"], admission_id);
+    assert_eq!(
+        call_ok(&mut viewer, 5, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+
+    // The delayed tool-call response is released after the cancel receipt. Neither the live
+    // snapshot nor the durable transcript may gain the assistant tool-call row or a tool result.
+    let live = call_ok(
+        &mut viewer,
+        6,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(live["running"], false);
+    assert_eq!(live["message_count"], 1);
+    assert_eq!(live["messages"][0]["role"], "user");
+
+    let durable = wait_durable(&harness.root, 1);
+    assert_eq!(durable.messages.len(), 1);
+    assert_eq!(durable.messages[0].role, "user");
+    assert!(durable.messages.iter().all(|message| {
+        message.tool_calls.is_none()
+            && message.tool_name.is_none()
+            && message.tool_call_id.is_none()
+    }));
+
+    // Completion-first remains valid: an ordinary tool round still commits both the assistant
+    // call row and its paired result before the final assistant row.
+    viewer
+        .send(request(
+            7,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "complete this round", "input_id": "fence-2"}),
+        ))
+        .await
+        .unwrap();
+    let second = next_json(&mut viewer).await;
+    assert_eq!(second["result"]["status"], "started");
+    assert_eq!(
+        next_event(&mut viewer).await["params"]["type"],
+        "message.start"
+    );
+    let complete = next_event(&mut viewer).await;
+    assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["payload"]["status"], "complete");
+    assert_eq!(complete["params"]["payload"]["text"], "completion-first");
+
+    let durable = wait_durable(&harness.root, 5);
+    let roles = durable
+        .messages
+        .iter()
+        .map(|message| message.role.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        roles,
+        vec!["user", "user", "assistant", "tool", "assistant"]
+    );
+    let calls = durable.messages[2]
+        .tool_calls
+        .as_ref()
+        .expect("assistant tool calls");
+    assert_eq!(calls[0]["id"], "call_completed");
+    assert_eq!(
+        durable.messages[3].tool_call_id.as_deref(),
+        Some("call_completed")
+    );
+    assert!(durable.messages.iter().all(|message| {
+        message.tool_call_id.as_deref() != Some("call_cancelled")
+            && message
+                .tool_calls
+                .as_ref()
+                .map_or(true, |calls| calls[0]["id"] != "call_cancelled")
+    }));
+    let requests = server.finish();
+    assert_eq!(requests.len(), 3);
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_clarify_rejects_a_late_answer_and_keeps_one_terminal_outcome() {
+    let server = fixture_server(vec![fixture_response(tool_call_body(
+        &[("call_clarify", "clarify", &clarify_arguments())],
+        None,
+    ))]);
+    let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
+    let (mut viewer, session_id, _created) =
+        connect_session(&harness, Some(json!(["clarify"]))).await;
+
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({
+                "session_id": session_id,
+                "text": "cancel the question",
+                "input_id": "clarify-cancel-1"
+            }),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started");
+    let admission_id = receipt["result"]["admission_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        next_event(&mut viewer).await["params"]["type"],
+        "message.start"
+    );
+    let frame = next_clarify_frame(&mut viewer).await;
+    let request_id = frame["id"].as_str().expect("clarify request id").to_owned();
+
+    let cancelled = call_ok(
+        &mut viewer,
+        4,
+        "prompt.cancel",
+        json!({"session_id": session_id, "admission_id": admission_id}),
+    )
+    .await;
+    assert_eq!(cancelled["status"], "terminal");
+    assert_eq!(cancelled["outcome"], "cancelled");
+
+    // Cancellation invalidated the pending control before returning the receipt.
+    let status = call_ok(
+        &mut viewer,
+        5,
+        "control.status",
+        json!({"session_id": session_id, "request_id": request_id}),
+    )
+    .await;
+    assert_eq!(status["state"], "cancelled");
+
+    let (events, terminal) = terminal_events(&mut viewer).await;
+    assert_eq!(events.len(), 1, "cancel must emit one terminal event");
+    assert_eq!(terminal["params"]["payload"]["status"], "cancelled");
+    assert_eq!(terminal["params"]["admission_id"], admission_id);
+
+    // The previously issued response frame arrives after the cancel receipt. It must be
+    // dropped without settling the control or writing an answered tool result.
+    answer(
+        &mut viewer,
+        &request_id,
+        json!({"outcome": "submitted", "answers": {"q0": "yes", "q1": null}}),
+    )
+    .await;
+    assert_eq!(
+        call_ok(&mut viewer, 6, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let status = call_ok(
+        &mut viewer,
+        7,
+        "control.status",
+        json!({"session_id": session_id, "request_id": request_id}),
+    )
+    .await;
+    assert_eq!(status["state"], "cancelled");
+
+    let replay = call_ok(
+        &mut viewer,
+        8,
+        "session.events.since",
+        json!({"session_id": session_id, "last_sequence": 0}),
+    )
+    .await;
+    let events = replay["events"].as_array().expect("replayed events");
+    let terminals = events
+        .iter()
+        .filter(|event| event["type"] == "message.complete")
+        .collect::<Vec<_>>();
+    assert_eq!(terminals.len(), 1, "exactly one terminal lifecycle outcome");
+    assert_eq!(terminals[0]["payload"]["status"], "cancelled");
+    assert_eq!(terminals[0]["admission_id"], admission_id);
+
+    let live = call_ok(
+        &mut viewer,
+        9,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(live["running"], false);
+    assert_eq!(live["message_count"], 1);
+    assert_eq!(live["open_requests"], json!([]));
+
+    let durable = wait_durable(&harness.root, 1);
+    assert_eq!(durable.messages.len(), 1);
+    assert_eq!(durable.messages[0].role, "user");
+    let persisted = durable
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect::<String>();
+    assert!(!persisted.contains("submitted"));
+    assert!(!persisted.contains("answered"));
+    let _ = server.finish();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_success_is_terminal_and_uses_one_transcript_policy() {
     let server = fixture_server(vec![fixture_response(final_body(""))]);
     let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
@@ -1479,28 +1757,18 @@ async fn session_close_during_clarify_cancels_without_completion_or_an_answer() 
         json!({"pong": true})
     );
 
-    let durable = wait_durable(&harness.root, 3);
+    // The close may land before the clarify handler opens (a prepare-stage refusal) or while it
+    // is parked (a cancelled control outcome). Neither is an answer, and the gateway tool-round
+    // fence refuses the cancelled round once the session/terminal claim has won.
+    let durable = wait_durable(&harness.root, 1);
     let roles = durable
         .messages
         .iter()
         .map(|message| message.role.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(roles, vec!["user", "assistant", "tool"]);
-    let result: Value =
-        serde_json::from_str(&durable.messages[2].content).expect("cancelled tool JSON");
-    // The close may land before the clarify handler opens (a prepare-stage refusal) or while it
-    // is parked (a cancelled control outcome). Neither is an answer.
-    assert!(
-        result["code"] == json!("cancelled") || result["outcome"] == json!("cancelled"),
-        "expected a cancelled tool result, got {result}"
-    );
-    assert!(!result.to_string().contains("\"answered\""));
-    if let Some(responses) = result["responses"].as_array() {
-        for response in responses {
-            assert_eq!(response["status"], "unanswered");
-            assert_eq!(response["user_response"], Value::Null);
-        }
-    }
+    assert_eq!(roles, vec!["user"]);
+    assert!(!durable.messages[0].content.contains("\"submitted\""));
+    assert!(!durable.messages[0].content.contains("\"answered\""));
     let _ = server.finish();
     harness.shutdown().await;
 }

@@ -830,6 +830,19 @@ pub enum DispatchStatus {
     Failed,
 }
 
+impl DispatchStatus {
+    /// Stable lowercase name for CLI and log output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Rejected => "rejected",
+            Self::Cancelled => "cancelled",
+            Self::Timeout => "timeout",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// Bounded result returned to the caller. `content` is already redacted and
 /// capped; `truncated` reports whether the cap rewrote it. A truncated result
 /// is a bounded head, so it may no longer parse as JSON.

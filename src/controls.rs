@@ -59,7 +59,7 @@
 //! oracle's server-side approval redaction step.
 
 use rand::{rngs::OsRng, RngCore};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{Debug, Display, Formatter};
@@ -193,7 +193,7 @@ pub enum CancelReason {
 }
 
 /// Approval card category.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalKind {
     Command,
@@ -202,7 +202,7 @@ pub enum ApprovalKind {
 }
 
 /// Sandbox access level for an access approval.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessLevel {
     Read,
@@ -220,11 +220,12 @@ pub enum ApprovalChoice {
 }
 
 /// Which one-string prompt a secret control represents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SecretKind {
     Sudo,
     Secret,
+    #[serde(rename = "vault.unlock_prompt")]
     VaultUnlock,
 }
 
@@ -240,7 +241,8 @@ impl SecretKind {
 }
 
 /// A dangerous-command, sandbox access, or network approval prompt.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApprovalPrompt {
     pub tool: Option<String>,
     pub kind: ApprovalKind,
@@ -295,7 +297,8 @@ impl ApprovalPrompt {
 }
 
 /// One clarify question.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClarifyQuestion {
     pub qid: String,
     pub question: String,
@@ -304,7 +307,8 @@ pub struct ClarifyQuestion {
 }
 
 /// A bounded clarify prompt.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClarifyPrompt {
     pub questions: Vec<ClarifyQuestion>,
 }
@@ -339,7 +343,8 @@ impl ClarifyPrompt {
 }
 
 /// A one-string secret prompt (`sudo`, `secret`, or `vault.unlock_prompt`).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SecretPrompt {
     pub kind: SecretKind,
     /// Display copy. The caller must redact secrets before creating the prompt.
@@ -1354,6 +1359,16 @@ impl ControlPlane {
 impl Default for ControlPlane {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl std::fmt::Debug for ControlPlane {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ControlPlane")
+            .field("sessions", &self.sessions.len())
+            .field("controls", &self.controls.len())
+            .finish()
     }
 }
 

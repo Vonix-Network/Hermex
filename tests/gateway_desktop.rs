@@ -724,3 +724,354 @@ async fn epoch_mismatch_requires_a_snapshot_on_reconnect() {
     replay_socket.close(None).await.unwrap();
     harness.shutdown().await;
 }
+
+fn approval_prompt() -> Value {
+    json!({
+        "tool": "terminal",
+        "kind": "command",
+        "command": "echo fixture",
+        "description": "run the fixture command",
+        "path": null,
+        "access": null,
+        "host": null,
+        "label": null,
+        "risk": null,
+        "allow_session": true,
+        "allow_always": false
+    })
+}
+
+fn approval_request(session_id: &str, ttl_ms: Option<u64>) -> Value {
+    let mut params = json!({
+        "session_id": session_id,
+        "method": "approval",
+        "prompt": approval_prompt(),
+    });
+    if let Some(ttl_ms) = ttl_ms {
+        params["ttl_ms"] = json!(ttl_ms);
+    }
+    params
+}
+
+#[tokio::test]
+async fn session_control_lifecycle_owns_requests_and_resolves_response_frames() {
+    let harness = Harness::start().await;
+    let mut owner = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut owner).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let created = call_ok(&mut owner, 1, "session.create", json!({"source": "gui"})).await;
+    let session_id = created["session_id"].as_str().unwrap().to_owned();
+
+    // A real approval request is opened on the attached session and returns the
+    // oracle-shaped server-request frame plus the binding generation.
+    let control = call_ok(
+        &mut owner,
+        2,
+        "control.request",
+        approval_request(&session_id, Some(60_000)),
+    )
+    .await;
+    let request_id = control["request_id"].as_str().unwrap().to_owned();
+    let generation = control["generation"].as_u64().unwrap();
+    assert!(request_id.starts_with("srq-"));
+    assert_eq!(control["state"], "pending");
+    assert_eq!(control["method"], "approval");
+    assert_eq!(control["frame"]["jsonrpc"], "2.0");
+    assert_eq!(control["frame"]["id"], request_id);
+    assert_eq!(control["frame"]["method"], "approval");
+    assert_eq!(control["frame"]["params"]["session_id"], session_id);
+
+    let list = call_ok(
+        &mut owner,
+        3,
+        "control.list",
+        json!({"session_id": session_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(list["count"], 1);
+    assert_eq!(list["generation"], generation);
+    assert_eq!(list["requests"][0]["request_id"], request_id);
+
+    // A stale binding generation fails closed instead of rebinding.
+    let stale = call_error(
+        &mut owner,
+        4,
+        "control.list",
+        json!({"session_id": session_id, "generation": generation + 1}),
+    )
+    .await;
+    assert_eq!(stale["data"]["reason"], "stale_generation");
+
+    // Ownership is the connection's attached session, not merely the profile.
+    let mut stranger = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut stranger).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let stranger_session = call_ok(&mut stranger, 1, "session.create", json!({"source": "gui"}))
+        .await["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let denied = call_error(
+        &mut owner,
+        5,
+        "control.list",
+        json!({"session_id": stranger_session}),
+    )
+    .await;
+    assert_eq!(denied["data"]["reason"], "permission_denied");
+    let denied = call_error(
+        &mut stranger,
+        2,
+        "control.status",
+        json!({"session_id": session_id, "request_id": request_id}),
+    )
+    .await;
+    assert_eq!(denied["data"]["reason"], "permission_denied");
+
+    // Malformed prompts and unimplemented methods are refused before any control opens.
+    let mut malformed = approval_request(&session_id, None);
+    malformed["prompt"]["unexpected"] = json!(true);
+    let error = call_error(&mut owner, 6, "control.request", malformed).await;
+    assert_eq!(error["message"], "invalid_params");
+    let error = call_error(
+        &mut owner,
+        7,
+        "control.request",
+        json!({"session_id": session_id, "method": "shell", "prompt": {}}),
+    )
+    .await;
+    assert_eq!(error["message"], "invalid_params");
+
+    // A bulk approval is unsupported: the answer frame is dropped and the control
+    // remains pending.
+    owner
+        .send(Message::Text(
+            json!({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {"choice": "once", "all": true}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        call_ok(&mut owner, 8, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let state = call_ok(
+        &mut owner,
+        9,
+        "control.status",
+        json!({"session_id": session_id, "request_id": request_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(state["state"], "pending");
+
+    // A valid response frame settles the approval exactly once.
+    owner
+        .send(Message::Text(
+            json!({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {"choice": "once", "all": false}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        call_ok(&mut owner, 10, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let state = call_ok(
+        &mut owner,
+        11,
+        "control.status",
+        json!({"session_id": session_id, "request_id": request_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(state["state"], "answered");
+    owner
+        .send(Message::Text(
+            json!({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {"choice": "once"}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        call_ok(&mut owner, 12, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let state = call_ok(
+        &mut owner,
+        13,
+        "control.status",
+        json!({"session_id": session_id, "request_id": request_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(state["state"], "answered");
+
+    // Clarify and secret controls use their own answer grammars; the secret value
+    // is never echoed by a status or list response.
+    let clarify = call_ok(
+        &mut owner,
+        14,
+        "control.request",
+        json!({
+            "session_id": session_id,
+            "method": "clarify",
+            "prompt": {"questions": [{
+                "qid": "q1",
+                "question": "Proceed?",
+                "choices": ["yes", "no"],
+                "multi_select": false
+            }]}
+        }),
+    )
+    .await;
+    let clarify_id = clarify["request_id"].as_str().unwrap().to_owned();
+    owner
+        .send(Message::Text(
+            json!({
+                "jsonrpc": "2.0",
+                "id": clarify_id,
+                "result": {"outcome": "submitted", "answers": {"q1": "yes"}}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        call_ok(&mut owner, 15, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let state = call_ok(
+        &mut owner,
+        16,
+        "control.status",
+        json!({"session_id": session_id, "request_id": clarify_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(state["state"], "answered");
+    assert!(state.get("value").is_none());
+    assert!(state.get("answers").is_none());
+
+    let mismatch = call_error(
+        &mut owner,
+        17,
+        "control.request",
+        json!({
+            "session_id": session_id,
+            "method": "sudo",
+            "prompt": {"kind": "secret", "prompt": "mismatched kind"}
+        }),
+    )
+    .await;
+    assert_eq!(mismatch["message"], "invalid_params");
+
+    let secret = call_ok(
+        &mut owner,
+        18,
+        "control.request",
+        json!({
+            "session_id": session_id,
+            "method": "sudo",
+            "prompt": {"kind": "sudo", "prompt": "Password required", "env_var": null, "label": null}
+        }),
+    )
+    .await;
+    let secret_id = secret["request_id"].as_str().unwrap().to_owned();
+    owner
+        .send(Message::Text(
+            json!({
+                "jsonrpc": "2.0",
+                "id": secret_id,
+                "result": {"value": "fixture-secret-value"}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        call_ok(&mut owner, 19, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let state = call_ok(
+        &mut owner,
+        20,
+        "control.status",
+        json!({"session_id": session_id, "request_id": secret_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(state["state"], "answered");
+    assert!(state.get("value").is_none());
+    assert_eq!(state["frame"]["params"].get("value"), None);
+
+    // Deadlines fail closed and an answer after expiry cannot revive the control.
+    let expiring = call_ok(
+        &mut owner,
+        21,
+        "control.request",
+        approval_request(&session_id, Some(1)),
+    )
+    .await;
+    let expiring_id = expiring["request_id"].as_str().unwrap().to_owned();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let state = call_ok(
+        &mut owner,
+        22,
+        "control.status",
+        json!({"session_id": session_id, "request_id": expiring_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(state["state"], "expired");
+    owner
+        .send(Message::Text(
+            json!({
+                "jsonrpc": "2.0",
+                "id": expiring_id,
+                "result": {"choice": "once"}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        call_ok(&mut owner, 23, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let state = call_ok(
+        &mut owner,
+        24,
+        "control.status",
+        json!({"session_id": session_id, "request_id": expiring_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(state["state"], "expired");
+
+    // Closing the session cancels its binding and detaches it from the connection.
+    call_ok(
+        &mut owner,
+        25,
+        "session.close",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    let closed = call_error(
+        &mut owner,
+        26,
+        "control.request",
+        approval_request(&session_id, None),
+    )
+    .await;
+    assert_eq!(closed["data"]["reason"], "permission_denied");
+
+    stranger.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    harness.shutdown().await;
+}

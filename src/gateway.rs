@@ -2,10 +2,16 @@
 //!
 //! The wire shapes in this module are copied from the v1.0.2 oracle's
 //! `tui_gateway/contracts` models.  The implementation deliberately stops at
-//! deterministic in-memory admission: it does not run providers, tools,
-//! approvals, MCP, or durable storage.
+//! deterministic in-memory admission: it does not run providers, tools, MCP, or
+//! durable storage. It does own a bounded, session-scoped approval / clarify /
+//! secret control lifecycle in memory; controls never perform vault access or an
+//! external effect.
 #![allow(clippy::result_large_err)]
 
+use crate::controls::{
+    ApprovalPrompt, ClarifyPrompt, ControlError, ControlPlane, ControlView, SecretPrompt,
+    SessionHandle,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use futures_util::{SinkExt, StreamExt};
 use rand::{rngs::OsRng, RngCore};
@@ -676,6 +682,45 @@ pub struct PromptCancelParams {
     pub profile: Option<String>,
     pub session_id: String,
     pub admission_id: String,
+}
+
+/// Open one bounded approval, clarify, or secret control on an attached session.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlOpenParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    pub method: String,
+    #[serde(default)]
+    pub prompt: Value,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+}
+
+/// List pending controls for an attached session.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlListParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    /// Optional binding generation returned by `control.request`.
+    #[serde(default)]
+    pub generation: Option<u64>,
+}
+
+/// Read one control's lifecycle state for an attached session.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlStatusParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    pub request_id: String,
+    /// Optional binding generation returned by `control.request`.
+    #[serde(default)]
+    pub generation: Option<u64>,
 }
 
 // ── Canonical snapshot/replay models ─────────────────────────────────────────────────────────
@@ -1409,6 +1454,8 @@ struct GatewayState {
     replay_epoch: String,
     total_text_bytes: usize,
     total_event_bytes: usize,
+    controls: ControlPlane,
+    control_bindings: BTreeMap<String, SessionHandle>,
 }
 
 #[derive(Debug)]
@@ -1579,6 +1626,8 @@ impl GatewayServer {
             replay_epoch: random_epoch(),
             total_text_bytes: 0,
             total_event_bytes: 0,
+            controls: ControlPlane::new(),
+            control_bindings: BTreeMap::new(),
         }));
         Ok(GatewayRuntime {
             listener,
@@ -2684,13 +2733,14 @@ async fn serve_connection(
                     Ok(IncomingRpc::Notification(request)) => {
                         dispatch_notification(&state, &mut connection, request)
                     }
-                    // Oracle ``server_requests.resolve_response`` drops an answer whose id is not
-                    // open; no response frame is written for the answer itself. This candidate has
-                    // no producer, so every client answer is an unknown id.
-                    Ok(IncomingRpc::Response(_)) => DispatchOutcome {
-                        response: None,
-                        events: Vec::new(),
-                    },
+                    // An answer frame resolves a control owned by one of this
+                    // connection's attached sessions. Unknown, foreign, settled,
+                    // expired, and malformed answers are dropped without a reply,
+                    // matching the oracle's response-frame behaviour while keeping
+                    // the control pending or terminal as already recorded.
+                    Ok(IncomingRpc::Response(response)) => {
+                        dispatch_control_response(&state, &connection, response)
+                    }
                     Err(RpcParseError::Parse) => DispatchOutcome {
                         response: Some(error_response(
                             JsonRpcId::Null,
@@ -2726,6 +2776,46 @@ async fn serve_connection(
             Message::Pong(_) => {}
             Message::Frame(_) => {}
         }
+    }
+}
+
+fn dispatch_control_response(
+    state: &Arc<Mutex<GatewayState>>,
+    connection: &ConnectionContext,
+    response: JsonRpcResponse,
+) -> DispatchOutcome {
+    let mut state = match state.lock() {
+        Ok(state) => state,
+        Err(_) => {
+            return DispatchOutcome {
+                response: None,
+                events: Vec::new(),
+            }
+        }
+    };
+    let frame = match serde_json::to_value(&response) {
+        Ok(frame) => frame,
+        Err(_) => {
+            return DispatchOutcome {
+                response: None,
+                events: Vec::new(),
+            }
+        }
+    };
+    let now_ms = unix_timestamp_ms();
+    for session_id in connection.attached_sessions.iter() {
+        let Some(handle) = state.control_bindings.get(session_id).cloned() else {
+            continue;
+        };
+        match state.controls.resolve_frame(&handle, &frame, now_ms) {
+            Ok(_) => break,
+            Err(ControlError::UnknownRequest | ControlError::Denied) => continue,
+            Err(_) => break,
+        }
+    }
+    DispatchOutcome {
+        response: None,
+        events: Vec::new(),
     }
 }
 
@@ -2824,6 +2914,60 @@ fn invalid_params(id: JsonRpcId, detail: impl Into<String>) -> JsonRpcResponse {
         "invalid_params",
         Some(json!({"reason": "invalid_params", "details": detail.into()})),
     )
+}
+
+fn control_view_payload(view: &ControlView, generation: u64, frame: Value) -> Value {
+    json!({
+        "request_id": &view.id,
+        "method": &view.method,
+        "session_id": &view.session_id,
+        "generation": generation,
+        "state": view.state.as_str(),
+        "created_at_ms": view.created_at_ms,
+        "deadline_ms": view.deadline_ms,
+        "frame": frame,
+    })
+}
+
+fn control_error_reason(error: ControlError) -> &'static str {
+    match error {
+        ControlError::UnknownRequest => "unknown_request",
+        ControlError::Denied => "denied",
+        ControlError::SessionClosed => "session_closed",
+        ControlError::AlreadySettled => "already_settled",
+        ControlError::Expired => "expired",
+        ControlError::InvalidPayload => "invalid_payload",
+        ControlError::UnsupportedChoice => "unsupported_choice",
+        ControlError::TooManyOpen => "too_many_open",
+        ControlError::TooManySessions => "too_many_sessions",
+        ControlError::UnknownQuestion => "unknown_question",
+        ControlError::Internal => "internal",
+    }
+}
+
+fn control_error_response(id: JsonRpcId, error: ControlError) -> JsonRpcResponse {
+    error_response(
+        id,
+        INVALID_PARAMS_CODE,
+        "invalid_params",
+        Some(json!({"reason": format!("control_{}", control_error_reason(error))})),
+    )
+}
+
+fn stale_generation(id: JsonRpcId) -> JsonRpcResponse {
+    error_response(
+        id,
+        INVALID_PARAMS_CODE,
+        "stale_generation",
+        Some(json!({"reason": "stale_generation"})),
+    )
+}
+
+fn unix_timestamp_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn storage_unavailable(id: JsonRpcId) -> JsonRpcResponse {
@@ -3020,6 +3164,18 @@ fn dispatch_request(
             Ok(params) => state.prompt_cancel(id, params, connection),
             Err(error) => Err(error),
         },
+        "control.request" => match typed_params::<ControlOpenParams>(&id, request.params) {
+            Ok(params) => state.control_open(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "control.list" => match typed_params::<ControlListParams>(&id, request.params) {
+            Ok(params) => state.control_list(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "control.status" => match typed_params::<ControlStatusParams>(&id, request.params) {
+            Ok(params) => state.control_status(id, params, connection),
+            Err(error) => Err(error),
+        },
         _ => Err(error_response(
             id,
             -32601,
@@ -3062,7 +3218,11 @@ impl GatewayState {
             instance_id: self.config.instance_id.clone(),
             profile_id: self.config.profile_id.clone(),
             authority_epoch: self.authority_epoch,
-            capabilities: vec!["event-replay-v1".to_owned(), "session-client-v1".to_owned()],
+            capabilities: vec![
+                "event-replay-v1".to_owned(),
+                "session-client-v1".to_owned(),
+                "session-controls-v1".to_owned(),
+            ],
             session_create: SessionCreateDescriptor {
                 sources: vec!["acp", "cli", "gui", "oneshot", "tool", "tui"]
                     .into_iter()
@@ -3398,6 +3558,9 @@ impl GatewayState {
         if let Some(session) = self.sessions.get(&params.session_id) {
             self.check_session_access(connection, session, &id)?;
         }
+        if let Some(handle) = self.control_bindings.remove(&params.session_id) {
+            let _ = self.controls.close_session(&handle);
+        }
         let Some(session) = self.sessions.remove(&params.session_id) else {
             connection.attached_sessions.remove(&params.session_id);
             return Ok((
@@ -3531,6 +3694,200 @@ impl GatewayState {
         submission.receipt.status = "terminal".to_owned();
         submission.receipt.outcome = Some("cancelled".to_owned());
         Ok((success_response(id, submission.receipt.clone()), Vec::new()))
+    }
+
+    /// Shared authorization for one session-owned control call. The caller must
+    /// hold `session:control`, be attached to the session on this connection, and
+    /// own the session subject. Binding is profile-scoped by the gateway config.
+    fn control_scope(
+        &self,
+        connection: &ConnectionContext,
+        id: &JsonRpcId,
+        profile: Option<&str>,
+        session_id: &str,
+    ) -> Result<(), JsonRpcResponse> {
+        self.authorize(connection, id, "session:control")?;
+        self.check_requested_profile(profile, connection, id)?;
+        if !connection.attached_sessions.contains(session_id) {
+            return Err(error_response(
+                id.clone(),
+                INVALID_PARAMS_CODE,
+                "permission_denied",
+                Some(json!({"reason": "permission_denied", "field": "session_id"})),
+            ));
+        }
+        let session = self
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, id)?;
+        Ok(())
+    }
+
+    /// Return the current binding generation for this session, minting the first
+    /// binding on demand. The handler map is the only source of live handles, so a
+    /// closed session's stale generation can never answer or list again.
+    fn control_handle(
+        &mut self,
+        id: &JsonRpcId,
+        session_id: &str,
+        bind: bool,
+    ) -> Result<Option<SessionHandle>, JsonRpcResponse> {
+        if let Some(handle) = self.control_bindings.get(session_id) {
+            return Ok(Some(handle.clone()));
+        }
+        if !bind {
+            return Ok(None);
+        }
+        let profile_id = self.config.profile_id.clone();
+        let handle = self
+            .controls
+            .bind_session(&profile_id, session_id)
+            .map_err(|error| control_error_response(id.clone(), error))?;
+        self.control_bindings
+            .insert(session_id.to_owned(), handle.clone());
+        Ok(Some(handle))
+    }
+
+    fn control_open(
+        &mut self,
+        id: JsonRpcId,
+        params: ControlOpenParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.control_scope(
+            connection,
+            &id,
+            params.profile.as_deref(),
+            &params.session_id,
+        )?;
+        let handle = self
+            .control_handle(&id, &params.session_id, true)?
+            .expect("binding is minted when requested");
+        let now_ms = unix_timestamp_ms();
+        let view = match params.method.as_str() {
+            "approval" => {
+                let prompt: ApprovalPrompt = serde_json::from_value(params.prompt).map_err(|_| {
+                    invalid_params(id.clone(), "approval prompt is malformed")
+                })?;
+                self.controls
+                    .request_approval(&handle, prompt, now_ms, params.ttl_ms)
+                    .map_err(|error| control_error_response(id.clone(), error))?
+            }
+            "clarify" => {
+                let prompt: ClarifyPrompt = serde_json::from_value(params.prompt)
+                    .map_err(|_| invalid_params(id.clone(), "clarify prompt is malformed"))?;
+                self.controls
+                    .request_clarify(&handle, prompt, now_ms, params.ttl_ms)
+                    .map_err(|error| control_error_response(id.clone(), error))?
+            }
+            method @ ("sudo" | "secret" | "vault.unlock_prompt") => {
+                let prompt: SecretPrompt = serde_json::from_value(params.prompt)
+                    .map_err(|_| invalid_params(id.clone(), "secret prompt is malformed"))?;
+                if prompt.kind.method() != method {
+                    return Err(invalid_params(
+                        id,
+                        "secret prompt kind does not match the requested method",
+                    ));
+                }
+                self.controls
+                    .request_secret(&handle, prompt, now_ms, params.ttl_ms)
+                    .map_err(|error| control_error_response(id.clone(), error))?
+            }
+            _ => {
+                return Err(invalid_params(
+                    id,
+                    "unsupported control method; expected approval, clarify, sudo, secret, or vault.unlock_prompt",
+                ))
+            }
+        };
+        let frame = view
+            .frame()
+            .map_err(|error| control_error_response(id.clone(), error))?;
+        Ok((
+            success_response(id, control_view_payload(&view, handle.generation(), frame)),
+            Vec::new(),
+        ))
+    }
+
+    fn control_list(
+        &mut self,
+        id: JsonRpcId,
+        params: ControlListParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.control_scope(
+            connection,
+            &id,
+            params.profile.as_deref(),
+            &params.session_id,
+        )?;
+        let handle = self
+            .control_handle(&id, &params.session_id, true)?
+            .expect("binding is minted when requested");
+        if params
+            .generation
+            .is_some_and(|generation| generation != handle.generation())
+        {
+            return Err(stale_generation(id));
+        }
+        let views = self
+            .controls
+            .list_open(&handle, unix_timestamp_ms())
+            .map_err(|error| control_error_response(id.clone(), error))?;
+        let mut requests = Vec::with_capacity(views.len());
+        for view in &views {
+            let frame = view
+                .frame()
+                .map_err(|error| control_error_response(id.clone(), error))?;
+            requests.push(control_view_payload(view, handle.generation(), frame));
+        }
+        Ok((
+            success_response(
+                id,
+                json!({
+                    "session_id": params.session_id,
+                    "generation": handle.generation(),
+                    "count": requests.len(),
+                    "requests": requests,
+                }),
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn control_status(
+        &mut self,
+        id: JsonRpcId,
+        params: ControlStatusParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.control_scope(
+            connection,
+            &id,
+            params.profile.as_deref(),
+            &params.session_id,
+        )?;
+        let Some(handle) = self.control_handle(&id, &params.session_id, false)? else {
+            return Err(control_error_response(id, ControlError::UnknownRequest));
+        };
+        if params
+            .generation
+            .is_some_and(|generation| generation != handle.generation())
+        {
+            return Err(stale_generation(id));
+        }
+        let view = self
+            .controls
+            .status(&handle, &params.request_id, unix_timestamp_ms())
+            .map_err(|error| control_error_response(id.clone(), error))?;
+        let frame = view
+            .frame()
+            .map_err(|error| control_error_response(id.clone(), error))?;
+        Ok((
+            success_response(id, control_view_payload(&view, handle.generation(), frame)),
+            Vec::new(),
+        ))
     }
 
     fn session_list(
@@ -4165,6 +4522,8 @@ mod tests {
             replay_epoch: "unit-epoch".to_owned(),
             total_text_bytes: 0,
             total_event_bytes: 0,
+            controls: ControlPlane::new(),
+            control_bindings: BTreeMap::new(),
         }))
     }
 

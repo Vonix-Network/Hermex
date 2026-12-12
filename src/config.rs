@@ -13,6 +13,25 @@ pub fn default_config() -> Value {
 }
 
 pub fn load(home: &ProfileHome, ignore_user: bool) -> Result<Value, AppError> {
+    let mut config = load_unexpanded(home, ignore_user)?;
+    // MCP declarations keep `${VAR}` references unresolved: validating or
+    // expanding them here would read credentials before an explicit activation.
+    // Every other configuration subtree retains the existing expansion behavior.
+    if let Value::Mapping(map) = &mut config {
+        for (key, value) in map.iter_mut() {
+            if key.as_str() == Some("mcp_servers") {
+                continue;
+            }
+            expand_environment(value)?;
+        }
+    }
+    Ok(config)
+}
+
+/// Load the merged configuration without resolving `${VAR}` references.
+/// This is the read path for declarative manifests that must preserve
+/// environment references instead of resolving or validating them.
+pub fn load_unexpanded(home: &ProfileHome, ignore_user: bool) -> Result<Value, AppError> {
     let mut config = default_config();
     if !ignore_user && home.config_path().exists() {
         let text = fs::read_to_string(home.config_path())?;
@@ -24,7 +43,6 @@ pub fn load(home: &ProfileHome, ignore_user: bool) -> Result<Value, AppError> {
         }
         merge(&mut config, user);
     }
-    expand_environment(&mut config)?;
     Ok(config)
 }
 

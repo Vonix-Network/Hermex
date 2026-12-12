@@ -2,12 +2,20 @@ use hermes_agent_rs::cli;
 use hermes_agent_rs::config;
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::provider;
+use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn run_cli(args: &[&str]) -> Result<String, String> {
+    let args = args.iter().map(OsString::from).collect::<Vec<_>>();
+    cli::parse(args)
+        .map_err(|error| error.to_string())
+        .and_then(|cli| cli::execute(cli).map_err(|error| error.to_string()))
+}
 
 fn temp_home(label: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("hermes-rs-{label}-{}", std::process::id()));
@@ -196,4 +204,379 @@ fn profile_root_validation_rejects_a_symlinked_configured_root() {
     let selected =
         ProfileHome::resolve_from(Some("alpha"), Some(alias.into_os_string()), None).unwrap();
     assert!(selected.ensure().is_err());
+}
+
+#[test]
+fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("tools-cli");
+    std::env::set_var("HERMES_HOME", &root);
+
+    let listed = run_cli(&["hermes", "tools", "list"]).unwrap();
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["count"], 6);
+    assert!(listed["names"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("port_probe_echo")));
+    let echo = listed["definitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|definition| definition["function"]["name"] == "port_probe_echo")
+        .expect("echo definition is listed");
+    assert_eq!(echo["type"], "function");
+    assert_eq!(
+        echo["function"]["parameters"]["additionalProperties"],
+        false
+    );
+    assert_eq!(
+        echo["function"]["parameters"]["required"],
+        json!(["message"])
+    );
+    assert_eq!(
+        echo["function"]["parameters"]["properties"]["message"]["type"],
+        "string"
+    );
+    assert_eq!(listed["catalogue"]["oracle_tool_count"], 85);
+    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 85);
+
+    let called = run_cli(&[
+        "hermes",
+        "tools",
+        "call",
+        "port_probe_echo",
+        "--arguments",
+        r#"{"message":"hello","uppercase":true}"#,
+    ])
+    .unwrap();
+    let called: Value = serde_json::from_str(&called).unwrap();
+    assert_eq!(called["tool"], "port_probe_echo");
+    assert_eq!(called["status"], "ok");
+    assert_eq!(called["truncated"], false);
+    let content: Value = serde_json::from_str(called["content"].as_str().unwrap()).unwrap();
+    assert_eq!(content["echo"], "HELLO");
+
+    let error = run_cli(&["hermes", "tools", "call", "not_a_tool"]).unwrap_err();
+    assert!(error.contains("unknown_tool"), "{error}");
+    let error = run_cli(&["hermes", "tools", "call", "read_file"]).unwrap_err();
+    assert!(error.contains("not_implemented"), "{error}");
+    let error = run_cli(&[
+        "hermes",
+        "tools",
+        "call",
+        "port_probe_echo",
+        "--arguments",
+        r#"{"message":"hello","unexpected":true}"#,
+    ])
+    .unwrap_err();
+    assert!(error.contains("unknown_argument"), "{error}");
+    let error = run_cli(&[
+        "hermes",
+        "tools",
+        "call",
+        "port_probe_echo",
+        "--arguments",
+        "not-json",
+    ])
+    .unwrap_err();
+    assert!(error.contains("invalid_arguments"), "{error}");
+    let error = run_cli(&[
+        "hermes",
+        "tools",
+        "call",
+        "port_probe_secret",
+        "--scope",
+        "hosted",
+        "--arguments",
+        r#"{"token":"fixture"}"#,
+    ])
+    .unwrap_err();
+    assert!(error.contains("unauthorized_scope"), "{error}");
+    let error = run_cli(&[
+        "hermes",
+        "tools",
+        "call",
+        "port_probe_slow",
+        "--timeout-ms",
+        "5",
+        "--arguments",
+        r#"{"millis":5000}"#,
+    ])
+    .unwrap_err();
+    assert!(error.contains("timeout"), "{error}");
+
+    let bounded = run_cli(&[
+        "hermes",
+        "tools",
+        "call",
+        "port_probe_big",
+        "--arguments",
+        r#"{"size":100000}"#,
+    ])
+    .unwrap();
+    let bounded: Value = serde_json::from_str(&bounded).unwrap();
+    assert_eq!(bounded["status"], "ok");
+    assert_eq!(bounded["truncated"], true);
+    assert_eq!(bounded["redacted"], true);
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
+fn unexpanded_config_preserves_environment_references_while_load_resolves_them() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("config-unexpanded");
+    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMES_RS_EXPANSION_FIXTURE", "resolved-value");
+    fs::write(
+        root.join("config.yaml"),
+        "model:\n  provider: ${HERMES_RS_EXPANSION_FIXTURE}\n",
+    )
+    .unwrap();
+    let home = ProfileHome::resolve(None).unwrap();
+    let unexpanded = config::load_unexpanded(&home, false).unwrap();
+    assert_eq!(
+        config::get(&unexpanded, "model.provider").unwrap().as_str(),
+        Some("${HERMES_RS_EXPANSION_FIXTURE}")
+    );
+    let expanded = config::load(&home, false).unwrap();
+    assert_eq!(
+        config::get(&expanded, "model.provider").unwrap().as_str(),
+        Some("resolved-value")
+    );
+    std::env::remove_var("HERMES_RS_EXPANSION_FIXTURE");
+    std::env::remove_var("HERMES_RS_MCP_UNSET_FIXTURE");
+    fs::write(
+        root.join("config.yaml"),
+        r#"
+mcp_servers:
+  fixture:
+    version: "1.0.0"
+    transport: stdio
+    capabilities: [tools]
+    command: fixture-server
+    env:
+      FIXTURE_TOKEN: "${HERMES_RS_MCP_UNSET_FIXTURE}"
+"#,
+    )
+    .unwrap();
+    let loaded = config::load(&home, false).unwrap();
+    assert_eq!(
+        config::get(&loaded, "mcp_servers.fixture.env.FIXTURE_TOKEN")
+            .unwrap()
+            .as_str(),
+        Some("${HERMES_RS_MCP_UNSET_FIXTURE}")
+    );
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
+fn mcp_cli_validates_profile_config_and_requires_explicit_enablement() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("mcp-cli");
+    std::env::set_var("HERMES_HOME", &root);
+    std::env::remove_var("FIXTURE_MCP_TOKEN");
+    fs::write(
+        root.join("config.yaml"),
+        r#"
+mcp_servers:
+  fixture-files:
+    version: "1.0.0"
+    transport: stdio
+    capabilities: [tools, resources]
+    command: fixture-server
+    args: ["--root", "workspace", "--token=${FIXTURE_MCP_TOKEN}"]
+    cwd: fixtures/files
+    env:
+      FIXTURE_MODE: readonly
+      FIXTURE_MCP_TOKEN: "${FIXTURE_MCP_TOKEN}"
+    enabled: true
+    timeout_seconds: 30
+    trust: untrusted
+  disabled-http:
+    version: "1.0.0"
+    transport: http
+    capabilities: [tools]
+    url: "https://mcp.example.invalid/rpc"
+    enabled: false
+"#,
+    )
+    .unwrap();
+
+    // The config read preserves ${FIXTURE_MCP_TOKEN} and never resolves it. Both
+    // manifests are registered and remain inactive without an explicit enable.
+    let status = run_cli(&["hermes", "mcp", "status"]).unwrap();
+    let status: Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["declarative"], true);
+    assert_eq!(status["external_effects"], false);
+    assert_eq!(status["count"], 2);
+    assert_eq!(status["active"], 0);
+    assert_eq!(status["servers"][0]["name"], "disabled-http");
+    assert_eq!(status["servers"][0]["state"], "disabled");
+    assert_eq!(status["servers"][0]["reason"], "manifest_disabled");
+    assert_eq!(status["servers"][0]["network_required"], true);
+    assert_eq!(status["servers"][1]["name"], "fixture-files");
+    assert_eq!(status["servers"][1]["state"], "disabled");
+    assert_eq!(status["servers"][1]["reason"], "not_explicitly_enabled");
+    assert_eq!(status["servers"][1]["external_process"], true);
+
+    let status = run_cli(&["hermes", "mcp", "status", "--enable", "fixture-files"]).unwrap();
+    let status: Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["active"], 1);
+    assert_eq!(status["servers"][0]["state"], "disabled");
+    assert_eq!(status["servers"][0]["reason"], "manifest_disabled");
+    assert_eq!(status["servers"][1]["state"], "active");
+    assert_eq!(status["servers"][1]["reason"], Value::Null);
+
+    let error = run_cli(&["hermes", "mcp", "status", "--enable", "unknown-server"]).unwrap_err();
+    assert!(error.contains("unknown MCP server"), "{error}");
+
+    fs::write(root.join("config.yaml"), "mcp_servers: [not-a-mapping]\n").unwrap();
+    let error = run_cli(&["hermes", "mcp", "status"]).unwrap_err();
+    assert!(error.contains("mcp_servers must be a mapping"), "{error}");
+
+    fs::write(
+        root.join("config.yaml"),
+        r#"
+mcp_servers:
+  leaky:
+    version: "1.0.0"
+    transport: stdio
+    capabilities: [tools]
+    command: fixture-server
+    env:
+      FIXTURE_TOKEN: "literal-secret-value"
+"#,
+    )
+    .unwrap();
+    let error = run_cli(&["hermes", "mcp", "status"]).unwrap_err();
+    assert!(error.contains("inline_secret"), "{error}");
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
+fn plugin_cli_validates_registers_and_requires_explicit_consent() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("plugin-cli");
+    std::env::set_var("HERMES_HOME", &root);
+    let plugin_dir = root.join("fixture-plugin");
+    fs::create_dir_all(plugin_dir.join("fixture_plugin")).unwrap();
+    let manifest = plugin_dir.join("plugin.yaml");
+    fs::write(
+        &manifest,
+        r#"
+name: fixture-plugin
+version: "0.1.0"
+description: "Synthetic fixture plugin."
+kind: standalone
+transport: in_process
+entrypoint: fixture_plugin/__init__.py
+capabilities: [conversation.cards]
+provides_tools: [fixture_echo]
+provides_hooks: [pre_tool_call]
+requires_env: [FIXTURE_TOKEN]
+"#,
+    )
+    .unwrap();
+    let manifest_path = manifest.to_str().unwrap();
+
+    let plan = run_cli(&["hermes", "plugins", "inspect", manifest_path]).unwrap();
+    let plan: Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(plan["declarative"], true);
+    assert_eq!(plan["loaded"], false);
+    assert_eq!(plan["imported"], false);
+    assert_eq!(plan["count"], 1);
+    assert_eq!(plan["active"], 0);
+    assert_eq!(plan["plugins"][0]["name"], "fixture-plugin");
+    assert_eq!(plan["plugins"][0]["state"], "disabled");
+    assert_eq!(plan["plugins"][0]["reason"], "not_explicitly_enabled");
+
+    let plan = run_cli(&[
+        "hermes",
+        "plugins",
+        "inspect",
+        manifest_path,
+        "--enable",
+        "fixture-plugin",
+    ])
+    .unwrap();
+    let plan: Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(plan["active"], 0);
+    assert_eq!(plan["plugins"][0]["state"], "denied");
+    assert_eq!(plan["plugins"][0]["reason"], "capabilities_not_granted");
+    assert_eq!(
+        plan["plugins"][0]["pending_capabilities"],
+        json!(["conversation.cards"])
+    );
+
+    let plan = run_cli(&[
+        "hermes",
+        "plugins",
+        "inspect",
+        manifest_path,
+        "--enable",
+        "fixture-plugin",
+        "--grant",
+        "fixture-plugin:conversation.cards",
+    ])
+    .unwrap();
+    let plan: Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(plan["active"], 1);
+    assert_eq!(plan["plugins"][0]["state"], "active");
+    assert_eq!(plan["plugins"][0]["reason"], Value::Null);
+    assert_eq!(plan["plugins"][0]["pending_capabilities"], json!([]));
+
+    let error = run_cli(&[
+        "hermes",
+        "plugins",
+        "inspect",
+        manifest_path,
+        "--grant",
+        "fixture-plugin:unknown.capability",
+    ])
+    .unwrap_err();
+    assert!(error.contains("unknown_capability"), "{error}");
+    let error = run_cli(&[
+        "hermes",
+        "plugins",
+        "inspect",
+        manifest_path,
+        "--enable",
+        "unknown-plugin",
+    ])
+    .unwrap_err();
+    assert!(error.contains("unknown plugin"), "{error}");
+    let error = run_cli(&[
+        "hermes",
+        "plugins",
+        "inspect",
+        manifest_path,
+        "--grant",
+        "fixture-plugin",
+    ])
+    .unwrap_err();
+    assert!(error.contains("<plugin>:<capability>"), "{error}");
+
+    let leaky = plugin_dir.join("leaky.yaml");
+    fs::write(
+        &leaky,
+        r#"
+name: leaky-plugin
+version: "0.1.0"
+description: "Inline secret fixture."
+transport: in_process
+entrypoint: fixture_plugin/__init__.py
+capabilities: [conversation.cards]
+requires_env:
+  - name: FIXTURE_TOKEN
+    value: fixture-secret
+"#,
+    )
+    .unwrap();
+    let error = run_cli(&["hermes", "plugins", "inspect", leaky.to_str().unwrap()]).unwrap_err();
+    assert!(error.contains("inline_secret"), "{error}");
+
+    std::env::remove_var("HERMES_HOME");
 }

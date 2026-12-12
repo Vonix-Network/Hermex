@@ -3,8 +3,11 @@ use crate::config;
 use crate::error::AppError;
 use crate::gateway::{GatewayConfig, GatewayServer};
 use crate::home::{validate_profile_name, ProfileHome};
+use crate::mcp;
 use crate::persistence::SessionStore;
+use crate::plugins;
 use crate::provider;
+use crate::tools;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rand::{rngs::OsRng, RngCore};
 use serde_json::json;
@@ -12,6 +15,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -35,8 +39,84 @@ pub enum Command {
     Profile(ProfileArgs),
     Sessions(SessionsArgs),
     Gateway(GatewayArgs),
+    Tools(ToolsArgs),
+    Mcp(McpArgs),
+    Plugins(PluginsArgs),
     Doctor,
     Status,
+}
+
+#[derive(Debug, Args)]
+pub struct ToolsArgs {
+    #[command(subcommand)]
+    pub command: ToolsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ToolsCommand {
+    /// List the dispatchable production registry and its explicit schemas.
+    List,
+    /// Dispatch one bounded tool call through the production runtime.
+    Call {
+        tool: String,
+        #[arg(long, default_value = "{}")]
+        arguments: String,
+        #[arg(long, value_enum, default_value_t = ToolScopeArg::Local)]
+        scope: ToolScopeArg,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ToolScopeArg {
+    Local,
+    Hosted,
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    #[command(subcommand)]
+    pub command: McpCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum McpCommand {
+    /// Validate and register configured MCP servers, then print a declarative plan.
+    Status {
+        /// Explicitly enable a registered server for this plan; nothing is enabled by default.
+        #[arg(long = "enable")]
+        enable: Vec<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct PluginsArgs {
+    #[command(subcommand)]
+    pub command: PluginsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PluginsCommand {
+    /// Validate and register one bounded plugin manifest, then print a declarative plan.
+    Inspect {
+        manifest: PathBuf,
+        #[arg(long, value_enum, default_value_t = PluginScopeArg::User)]
+        scope: PluginScopeArg,
+        /// Explicitly enable a registered plugin for this plan; nothing is enabled by default.
+        #[arg(long = "enable")]
+        enable: Vec<String>,
+        /// Grant one declared capability as <plugin>:<capability>.
+        #[arg(long = "grant")]
+        grant: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum PluginScopeArg {
+    Bundled,
+    User,
+    Project,
 }
 
 #[derive(Debug, Args)]
@@ -153,6 +233,9 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Profile(args)) => profile_command(&home, args.command),
         Some(Command::Sessions(args)) => sessions_command(&home, args.command),
         Some(Command::Gateway(args)) => gateway_command(&home, args),
+        Some(Command::Tools(args)) => tools_command(args),
+        Some(Command::Mcp(args)) => mcp_command(&home, cli.ignore_user_config, args),
+        Some(Command::Plugins(args)) => plugins_command(args),
         Some(Command::Doctor) => doctor(&home, cli.ignore_user_config),
         Some(Command::Status) => status(&home, cli.ignore_user_config),
         Some(Command::Chat(args)) => chat(&home, cli.ignore_user_config, args),
@@ -330,6 +413,272 @@ fn sessions_command(
                 + "\n")
         }
     }
+}
+
+fn tools_command(args: ToolsArgs) -> Result<String, AppError> {
+    let runtime = tools::ToolRuntime::production();
+    match args.command {
+        ToolsCommand::List => {
+            let names = runtime
+                .registry()
+                .names()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let limits = runtime.limits();
+            pretty_json(&json!({
+                "count": names.len(),
+                "names": names,
+                "definitions": runtime.definitions(),
+                "catalogue": {
+                    "oracle_tag": tools::ORACLE_TAG,
+                    "oracle_commit": tools::ORACLE_COMMIT,
+                    "oracle_tool_count": tools::ORACLE_TOOL_COUNT,
+                    "classes": tools::catalogue_class_counts(),
+                    "note": "catalogued oracle tools remain non-dispatchable; only the listed names are bound to handlers"
+                },
+                "limits": {
+                    "max_argument_bytes": limits.max_argument_bytes,
+                    "max_result_bytes": limits.max_result_bytes,
+                    "default_timeout_ms": limits.default_timeout.as_millis(),
+                    "max_timeout_ms": limits.max_timeout.as_millis(),
+                }
+            }))
+        }
+        ToolsCommand::Call {
+            tool,
+            arguments,
+            scope,
+            timeout_ms,
+        } => {
+            let scope = match scope {
+                ToolScopeArg::Local => tools::Scope::Local,
+                ToolScopeArg::Hosted => tools::Scope::Hosted,
+            };
+            let mut request = tools::DispatchRequest::new(&tool, &arguments).scope(scope);
+            if let Some(millis) = timeout_ms {
+                request = request.timeout(Duration::from_millis(millis));
+            }
+            let outcome = runtime.dispatch(request);
+            if outcome.status != tools::DispatchStatus::Ok {
+                let code = outcome.code.map(|code| code.as_str()).unwrap_or("internal");
+                return Err(AppError::InvalidInput(format!(
+                    "tool '{}' {} ({code}): {}",
+                    outcome.tool,
+                    outcome.status.as_str(),
+                    outcome.content
+                )));
+            }
+            pretty_json(&json!({
+                "tool": outcome.tool,
+                "status": outcome.status.as_str(),
+                "content": outcome.content,
+                "truncated": outcome.truncated,
+                "redacted": outcome.redacted,
+            }))
+        }
+    }
+}
+
+fn mcp_command(
+    home: &ProfileHome,
+    ignore_user_config: bool,
+    args: McpArgs,
+) -> Result<String, AppError> {
+    match args.command {
+        McpCommand::Status { enable } => {
+            let config = config::load_unexpanded(home, ignore_user_config)?;
+            let specs = configured_mcp_servers(&config)?;
+            let mut registry = mcp::McpRegistry::new();
+            for spec in specs {
+                registry
+                    .register(mcp::McpScope::User, &home.home, spec)
+                    .map_err(AppError::from)?;
+            }
+            for name in &enable {
+                if registry.get(name).is_none() {
+                    return Err(AppError::InvalidInput(format!(
+                        "unknown MCP server {name:?}; no activation plan was produced"
+                    )));
+                }
+            }
+            let mut policy = mcp::ActivationPolicy::new();
+            for name in enable {
+                policy.enable(name);
+            }
+            let plan = registry.activation_plan(&policy);
+            let active = plan
+                .iter()
+                .filter(|server| server.state == mcp::ServerActivationState::Active)
+                .count();
+            let servers = plan.iter().map(mcp_plan_json).collect::<Vec<_>>();
+            pretty_json(&json!({
+                "declarative": true,
+                "external_effects": false,
+                "profile": home.name,
+                "source_root": home.home.display().to_string(),
+                "count": servers.len(),
+                "active": active,
+                "servers": servers,
+            }))
+        }
+    }
+}
+
+fn plugins_command(args: PluginsArgs) -> Result<String, AppError> {
+    match args.command {
+        PluginsCommand::Inspect {
+            manifest,
+            scope,
+            enable,
+            grant,
+        } => {
+            let file = fs::File::open(&manifest)?;
+            let mut text = String::new();
+            file.take((plugins::MAX_PLUGIN_MANIFEST_BYTES as u64) + 1)
+                .read_to_string(&mut text)?;
+            if text.len() > plugins::MAX_PLUGIN_MANIFEST_BYTES {
+                return Err(AppError::InvalidInput(format!(
+                    "plugin manifest exceeds the {} byte limit",
+                    plugins::MAX_PLUGIN_MANIFEST_BYTES
+                )));
+            }
+            let manifest_value = plugins::parse_manifest(&text).map_err(AppError::from)?;
+            let parent = manifest
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let source_root = fs::canonicalize(parent)?;
+            let scope = match scope {
+                PluginScopeArg::Bundled => plugins::PluginScope::Bundled,
+                PluginScopeArg::User => plugins::PluginScope::User,
+                PluginScopeArg::Project => plugins::PluginScope::Project,
+            };
+            let mut registry = plugins::PluginRegistry::new();
+            registry
+                .register(scope, &source_root, manifest_value)
+                .map_err(AppError::from)?;
+            for name in &enable {
+                if registry.get(name).is_none() {
+                    return Err(AppError::InvalidInput(format!(
+                        "unknown plugin {name:?}; no activation plan was produced"
+                    )));
+                }
+            }
+            let mut policy = plugins::PluginActivationPolicy::new();
+            for name in enable {
+                policy.enable(name);
+            }
+            for value in grant {
+                let (name, capability) = value.split_once(':').ok_or_else(|| {
+                    AppError::InvalidInput(format!(
+                        "grant {value:?} must use the <plugin>:<capability> form"
+                    ))
+                })?;
+                if registry.get(name).is_none() {
+                    return Err(AppError::InvalidInput(format!(
+                        "unknown plugin {name:?}; no capability was granted"
+                    )));
+                }
+                let capability =
+                    plugins::PluginCapability::parse(capability).map_err(AppError::from)?;
+                policy.grant(name, capability);
+            }
+            let plan = registry.activation_plan(&policy);
+            let active = plan
+                .iter()
+                .filter(|plugin| plugin.state == plugins::PluginActivationState::Active)
+                .count();
+            let plugins = plan.iter().map(plugin_plan_json).collect::<Vec<_>>();
+            pretty_json(&json!({
+                "declarative": true,
+                "loaded": false,
+                "imported": false,
+                "manifest": source_root.join(manifest_value_path(&manifest)).display().to_string(),
+                "source_root": source_root.display().to_string(),
+                "scope": scope.as_str(),
+                "count": plugins.len(),
+                "active": active,
+                "plugins": plugins,
+            }))
+        }
+    }
+}
+
+fn configured_mcp_servers(config: &serde_yaml::Value) -> Result<Vec<mcp::McpServerSpec>, AppError> {
+    let Some(value) = config::get(config, "mcp_servers") else {
+        return Ok(Vec::new());
+    };
+    match value {
+        serde_yaml::Value::Null => Ok(Vec::new()),
+        serde_yaml::Value::Mapping(map) if map.is_empty() => Ok(Vec::new()),
+        serde_yaml::Value::Mapping(_) => {
+            let mut document = serde_yaml::Mapping::new();
+            document.insert(
+                serde_yaml::Value::String("mcp_servers".to_owned()),
+                value.clone(),
+            );
+            let manifest = serde_yaml::to_string(&serde_yaml::Value::Mapping(document))
+                .map_err(|error| AppError::Config(error.to_string()))?;
+            mcp::parse_manifest(&manifest).map_err(AppError::from)
+        }
+        _ => Err(AppError::Config(
+            "configuration key mcp_servers must be a mapping".to_owned(),
+        )),
+    }
+}
+
+fn mcp_plan_json(server: &mcp::PlannedMcpServer) -> serde_json::Value {
+    let (state, reason) = match server.state {
+        mcp::ServerActivationState::Active => ("active", None),
+        mcp::ServerActivationState::Disabled(mcp::ActivationDenial::ManifestDisabled) => {
+            ("disabled", Some("manifest_disabled"))
+        }
+        mcp::ServerActivationState::Disabled(mcp::ActivationDenial::NotExplicitlyEnabled) => {
+            ("disabled", Some("not_explicitly_enabled"))
+        }
+    };
+    json!({
+        "name": &server.name,
+        "transport": server.transport.as_str(),
+        "capabilities": server.capabilities.iter().map(|capability| capability.as_str()).collect::<Vec<_>>(),
+        "trust": match server.trust {
+            mcp::McpTrust::Untrusted => "untrusted",
+            mcp::McpTrust::Full => "full",
+        },
+        "external_process": server.external_process,
+        "network_required": server.network_required,
+        "state": state,
+        "reason": reason,
+    })
+}
+
+fn plugin_plan_json(plugin: &plugins::PlannedPlugin) -> serde_json::Value {
+    let (state, reason) = match plugin.state {
+        plugins::PluginActivationState::Active => ("active", None),
+        plugins::PluginActivationState::Disabled => ("disabled", Some("not_explicitly_enabled")),
+        plugins::PluginActivationState::Denied => ("denied", Some("capabilities_not_granted")),
+    };
+    json!({
+        "name": &plugin.name,
+        "version": &plugin.version,
+        "transport": plugin.transport.as_str(),
+        "capabilities": plugin.capabilities.iter().map(|capability| capability.as_str()).collect::<Vec<_>>(),
+        "pending_capabilities": plugin.pending_capabilities.iter().map(|capability| capability.as_str()).collect::<Vec<_>>(),
+        "state": state,
+        "reason": reason,
+    })
+}
+
+fn manifest_value_path(path: &Path) -> PathBuf {
+    path.file_name()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("plugin.yaml"))
+}
+
+fn pretty_json(value: &serde_json::Value) -> Result<String, AppError> {
+    serde_json::to_string_pretty(value)
+        .map(|text| text + "\n")
+        .map_err(|error| AppError::Config(error.to_string()))
 }
 
 fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppError> {
@@ -536,6 +885,6 @@ fn effective_uid_for_cli() -> Result<u32, AppError> {
 }
 
 fn help_text() -> String {
-    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, doctor, status\n"
+    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, mcp, plugins, doctor, status\n"
         .into()
 }

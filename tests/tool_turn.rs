@@ -5,16 +5,16 @@
 //! OpenAI-compatible fixture; no live network, credential, or external effect is used.
 
 use futures_util::{SinkExt, StreamExt};
-use hermes_agent_rs::agent::Agent;
+use hermes_agent_rs::agent::{Agent, AgentToolOptions};
 use hermes_agent_rs::gateway::{
-    GatewayConfig, GatewayServer, GatewayToolTurnHandle, GATEWAY_WS_PROTOCOL,
+    GatewayConfig, GatewayControlError, GatewayServer, GatewayToolTurnHandle, GATEWAY_WS_PROTOCOL,
     GATEWAY_WS_TICKET_PREFIX,
 };
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::provider::{default_provider_registry, ProviderRoute};
 use hermes_agent_rs::tools::{
-    production_registry, production_registry_with_root, register_clarify_tool, DispatchLimits,
-    DispatchRequest, DispatchStatus, ToolErrorCode, ToolRuntime,
+    production_registry, production_registry_with_root, register_clarify_tool, CancelToken,
+    DispatchLimits, DispatchRequest, DispatchStatus, ToolErrorCode, ToolRuntime,
 };
 use hermes_agent_rs::turns::InteractiveToolHost;
 use serde_json::{json, Value};
@@ -398,7 +398,17 @@ async fn provider_tool_loop_resumes_clarify_and_persists_in_order() {
         .interactive_host("local", &session_id)
         .expect("bind interactive host");
     let server = fixture_server(vec![
-        tool_call_body(&[("call_clarify", "clarify", &clarify_arguments())], None),
+        tool_call_body(
+            &[
+                ("call_clarify", "clarify", &clarify_arguments()),
+                (
+                    "call_echo",
+                    "port_probe_echo",
+                    r#"{"message":"after","uppercase":true}"#,
+                ),
+            ],
+            None,
+        ),
         final_body("done"),
     ]);
     let (root, home) = temp_home("loop");
@@ -476,6 +486,15 @@ async fn provider_tool_loop_resumes_clarify_and_persists_in_order() {
     assert_eq!(result["responses"][0]["status"], "answered");
     assert_eq!(result["responses"][1]["user_response"], json!(["prod"]));
     assert_eq!(result["responses"][1]["status"], "answered");
+    // The second call in the same provider response ran only after the parked turn settled,
+    // and its result follows the clarify result in call order.
+    let echo: Value = serde_json::from_str(
+        requests[1]["messages"][3]["content"]
+            .as_str()
+            .expect("echo result content"),
+    )
+    .expect("echo result JSON");
+    assert_eq!(echo, json!({"echo": "AFTER"}));
 
     let agent = Agent::open(home, custom_route(&base_url_for_reopen)).expect("reopen agent");
     let resumed = agent.resume(&session).expect("resume transcript");
@@ -484,10 +503,16 @@ async fn provider_tool_loop_resumes_clarify_and_persists_in_order() {
         .iter()
         .map(|message| message.role.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(roles, vec!["user", "assistant", "tool", "assistant"]);
+    assert_eq!(
+        roles,
+        vec!["user", "assistant", "tool", "tool", "assistant"]
+    );
     let persisted: Value =
         serde_json::from_str(&resumed.messages[2].content).expect("persisted tool result JSON");
     assert_eq!(persisted, result);
+    let persisted_echo: Value =
+        serde_json::from_str(&resumed.messages[3].content).expect("persisted echo result JSON");
+    assert_eq!(persisted_echo, echo);
     harness.shutdown().await;
 }
 
@@ -678,5 +703,183 @@ async fn timeout_and_session_close_end_the_turn_without_an_answer() {
     let error: Value = serde_json::from_str(&outcome.content).expect("tool error JSON");
     assert_eq!(error["code"], "handler_error");
     assert!(error.get("responses").is_none());
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_binding_refuses_foreign_and_closed_sessions_and_adds_no_rpc() {
+    let harness = Harness::start().await;
+    let (mut viewer, session_id) = connect_session(&harness).await;
+    let host = harness
+        .turns
+        .interactive_host("local", &session_id)
+        .expect("bind interactive host");
+    assert_eq!(host.binding().profile(), "default");
+    assert_eq!(host.binding().subject(), "local");
+    assert_eq!(host.binding().session(), session_id);
+    assert_eq!(
+        harness
+            .turns
+            .interactive_host("intruder", &session_id)
+            .unwrap_err(),
+        GatewayControlError::Denied
+    );
+    assert_eq!(
+        harness
+            .turns
+            .interactive_host("local", "session-missing")
+            .unwrap_err(),
+        GatewayControlError::NotFound
+    );
+
+    // No JSON-RPC method exposes the host capability itself.
+    viewer
+        .send(request(
+            3,
+            "interactive.host",
+            json!({"session_id": session_id}),
+        ))
+        .await
+        .unwrap();
+    let frame = next_json(&mut viewer).await;
+    assert_eq!(frame["error"]["code"], -32601);
+    assert!(frame["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown method"));
+
+    let closed = call_ok(
+        &mut viewer,
+        4,
+        "session.close",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(closed["closed"], true);
+    assert_eq!(
+        harness
+            .turns
+            .interactive_host("local", &session_id)
+            .unwrap_err(),
+        GatewayControlError::NotFound
+    );
+
+    let runtime = interactive_runtime(host);
+    let arguments = clarify_arguments();
+    let outcome = tokio::task::spawn_blocking(move || {
+        runtime.dispatch_interactive(DispatchRequest::new("clarify", &arguments))
+    })
+    .await
+    .expect("closed host task");
+    assert_eq!(outcome.status.as_str(), "failed");
+    let error: Value = serde_json::from_str(&outcome.content).expect("tool error JSON");
+    assert_eq!(error["code"], "handler_error");
+    assert!(error.get("responses").is_none());
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_provider_turn_retires_the_prompt_without_a_follow_up_request() {
+    let harness = Harness::start().await;
+    let (mut viewer, session_id) = connect_session(&harness).await;
+    let host = harness
+        .turns
+        .interactive_host("local", &session_id)
+        .expect("bind interactive host");
+    let server = fixture_server(vec![tool_call_body(
+        &[("call_clarify", "clarify", &clarify_arguments())],
+        None,
+    )]);
+    let (root, home) = temp_home("cancel");
+    let agent_home = home.clone();
+    let base_url = server.base_url.clone();
+    let base_url_for_reopen = server.base_url.clone();
+    let workspace = root.clone();
+    let cancel = CancelToken::new();
+    let turn_cancel = cancel.clone();
+    let turn = tokio::task::spawn_blocking(move || {
+        let mut registry = production_registry_with_root(Some(workspace));
+        register_clarify_tool(&mut registry).expect("clarify registration");
+        let runtime = ToolRuntime::from_registry_with_limits(registry, DispatchLimits::default())
+            .expect("tool runtime")
+            .with_interactive_host(host);
+        let agent = Agent::open_with_registry_and_tools(
+            agent_home,
+            custom_route(&base_url),
+            default_provider_registry(),
+            runtime,
+        )
+        .expect("agent");
+        let options = AgentToolOptions {
+            cancel: Some(turn_cancel),
+            ..AgentToolOptions::default()
+        };
+        agent.chat_with_tools_options("please ask", None, Some("cancel turn"), &options)
+    });
+
+    let frame = next_clarify_frame(&mut viewer).await;
+    let request_id = frame["id"].as_str().expect("clarify request id").to_owned();
+    assert_eq!(
+        call_ok(&mut viewer, 3, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    cancel.cancel();
+    let error = turn
+        .await
+        .expect("agent task")
+        .expect_err("a cancelled turn must not produce a final response");
+    assert!(error.to_string().contains("tool loop cancelled"), "{error}");
+
+    // The displayed control is retired, so a late answer is a no-op.
+    let mut state = String::new();
+    for attempt in 0..100 {
+        let status = call_ok(
+            &mut viewer,
+            4 + attempt,
+            "control.status",
+            json!({"session_id": session_id, "request_id": request_id}),
+        )
+        .await;
+        state = status["state"].as_str().unwrap_or_default().to_owned();
+        if state == "cancelled" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(state, "cancelled");
+    answer(
+        &mut viewer,
+        &request_id,
+        json!({"outcome": "submitted", "answers": {"q0": "yes", "q1": null}}),
+    )
+    .await;
+    assert_eq!(
+        call_ok(&mut viewer, 200, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+
+    let requests = server.finish();
+    assert_eq!(
+        requests.len(),
+        1,
+        "cancellation must not trigger a follow-up provider request"
+    );
+    let agent = Agent::open(home, custom_route(&base_url_for_reopen)).expect("reopen agent");
+    let sessions = agent.sessions(10).expect("sessions");
+    assert_eq!(sessions.len(), 1);
+    let resumed = agent.resume(&sessions[0].id).expect("resume transcript");
+    let roles = resumed
+        .messages
+        .iter()
+        .map(|message| message.role.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(roles, vec!["user", "assistant", "tool"]);
+    let persisted: Value =
+        serde_json::from_str(&resumed.messages[2].content).expect("persisted tool result JSON");
+    assert!(
+        persisted["code"] == json!("cancelled") || persisted["outcome"] == json!("cancelled"),
+        "cancelled tool result expected, got {persisted}"
+    );
+    assert!(!persisted.to_string().contains("\"answered\""));
     harness.shutdown().await;
 }

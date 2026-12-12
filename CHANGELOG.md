@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Verified the host-side interactive turn seam against the real loopback gateway and provider
+  tool loop, and kept `clarify` out of the default registry. A cooperative cancel now withdraws
+  the pending clarify control (best-effort, idempotent) once the parked wait observes it, so a
+  late viewer answer cannot settle a turn the provider loop already reported cancelled. Added
+  gateway host-binding negative controls (foreign subject, missing/closed session, no JSON-RPC
+  host method), a provider-cancellation persistence witness, a two-call ordering witness, and a
+  `hermes chat --tools` default-path refusal witness. No production gateway path executes a
+  provider turn (`session.submit` remains terminal `provider_unavailable`), so no authenticated
+  gateway session can yet reach `clarify`; the remaining owner integration is a gateway-owned
+  provider/session turn runner. No RPC endpoint, public bind, credential path, release,
+  deployment, publication, push, or production effect was added or performed.
+
 - Added the session-bound interactive tool-turn executor in `src/turns.rs` and wired `clarify`
   through it. A pending turn is bound to profile, subject, session, control-binding generation,
   execution generation, and the control plane's opaque `srq-` request id; the gateway settles a

@@ -1796,6 +1796,19 @@ impl InteractiveControlOpener for GatewayTurnOpener {
         let mut state = self.state.lock().map_err(|_| TurnError::Unavailable)?;
         state.open_bound_clarify(binding, prompt, timeout)
     }
+
+    fn withdraw_clarify(
+        &self,
+        binding: &TurnBinding,
+        request_id: &str,
+        reason: CancelReason,
+    ) -> Result<(), TurnError> {
+        if binding.subject() != self.subject || binding.session() != self.session_id {
+            return Err(TurnError::Denied);
+        }
+        let mut state = self.state.lock().map_err(|_| TurnError::Unavailable)?;
+        state.withdraw_bound_clarify(binding, request_id, reason)
+    }
 }
 
 pub struct GatewayRuntime {
@@ -1906,7 +1919,8 @@ impl GatewayRuntime {
 
     /// Cloneable host-side seam for bounded interactive tool turns. A turn host is bound to one
     /// authenticated session and execution generation; it is not exposed to viewers and adds no
-    /// JSON-RPC method.
+    /// JSON-RPC method. No production caller installs it yet: the gateway does not execute
+    /// provider turns, so only an embedding host or the loopback integration tests can attach it.
     pub fn tool_turn_handle(&self) -> GatewayToolTurnHandle {
         GatewayToolTurnHandle {
             state: Arc::clone(&self.state),
@@ -3824,6 +3838,40 @@ impl GatewayState {
             return Err(TurnError::Unavailable);
         }
         Ok(pending)
+    }
+
+    /// Retire one clarify control whose bound turn ended without an answer. This is
+    /// best-effort and idempotent: a closed session, a rebound generation, or an already
+    /// terminal control leaves nothing to withdraw. It never settles a turn.
+    fn withdraw_bound_clarify(
+        &mut self,
+        binding: &TurnBinding,
+        request_id: &str,
+        reason: CancelReason,
+    ) -> Result<(), TurnError> {
+        if binding.profile() != self.config.profile_id {
+            return Err(TurnError::Denied);
+        }
+        let Some(handle) = self.control_bindings.get(binding.session()).cloned() else {
+            return Ok(());
+        };
+        if handle.generation() != binding.generation() {
+            return Ok(());
+        }
+        match self
+            .controls
+            .cancel(&handle, request_id, reason, unix_timestamp_ms())
+        {
+            Ok(_) => Ok(()),
+            Err(
+                ControlError::UnknownRequest
+                | ControlError::AlreadySettled
+                | ControlError::Expired
+                | ControlError::SessionClosed
+                | ControlError::Denied,
+            ) => Ok(()),
+            Err(_) => Err(TurnError::Unavailable),
+        }
     }
 
     /// After a control reaches a terminal state, wake the matching pending turn with the exact

@@ -578,6 +578,65 @@ fn chat_tools_flag_executes_the_bounded_loop_and_persists_once() {
 }
 
 #[test]
+fn chat_tools_default_path_does_not_advertise_or_run_clarify() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("chat-tools-clarify-default");
+    std::env::set_var("HERMES_HOME", &root);
+    let server = cli_fixture_server(vec![
+        cli_tool_call_body(
+            "call_clarify",
+            "clarify",
+            r#"{"questions":[{"question":"Deploy?","choices":["yes","no"]}]}"#,
+        ),
+        cli_final_body("clarify blocked"),
+    ]);
+
+    // The provider asks for clarify on the ordinary `hermes chat --tools` path. The runtime
+    // must refuse it as a catalogued-but-not-implemented tool, record the bounded error, and
+    // continue the loop without parking on a control or fabricating an answer.
+    let output = run_cli(&[
+        "hermes",
+        "chat",
+        "-q",
+        "ask me",
+        "--provider",
+        "custom",
+        "--base-url",
+        &server.base_url,
+        "--model",
+        "fixture-model",
+        "--tools",
+        "--max-tool-rounds",
+        "2",
+        "-Q",
+    ])
+    .expect("chat --tools completes without a clarify host");
+    assert_eq!(output, "clarify blocked\n");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+    let definitions = requests[0]["tools"].as_array().expect("tools array");
+    assert!(
+        definitions
+            .iter()
+            .all(|definition| definition["function"]["name"] != "clarify"),
+        "the default tool path must not advertise clarify"
+    );
+    let result: Value = serde_json::from_str(
+        requests[1]["messages"][2]["content"]
+            .as_str()
+            .expect("tool result content"),
+    )
+    .expect("tool result JSON");
+    assert_eq!(result["code"], "not_implemented");
+    assert!(result["error"].as_str().unwrap().contains("catalogued"));
+    assert!(result.get("responses").is_none());
+
+    std::env::remove_var("HERMES_HOME");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn chat_tools_executes_todo_list_and_reads_its_state_in_the_same_turn() {
     let _env_guard = ENV_LOCK.lock().unwrap();
     let root = temp_home("chat-tools-todo");

@@ -81,12 +81,27 @@ gateway exposes a host-only `tool_turn_handle()` (no JSON-RPC method) that mints
 turn; the gateway event loop stays free. A response frame accepted by `ControlPlane::resolve_frame`
 is copied into the matching pending turn under the same gateway-state lock, one-shot; foreign,
 stale-generation, expired, malformed, and replayed answers fail closed. `session.close`, rebinding,
-a viewer error, and runtime shutdown cancel pending turns without an answer. Counts are bounded
-per session/global, and the wait deadlines match the control TTL. `tests/tool_turn.rs` runs the
-real loopback gateway plus a loopback OpenAI-compatible provider fixture, answers a parked
-`clarify` turn while proving a `ping` still succeeds, and checks durable assistant-tool-call ->
-tool-result ordering. `tests/turns.rs` covers identity binding, one-shot settlement,
+a viewer error, runtime shutdown, and a cooperative dispatch/agent cancel end pending turns without
+an answer. A cooperative cancel also withdraws the displayed clarify control (best-effort and
+idempotent), so a late answer cannot settle a turn whose cancelled tool result was already
+persisted. Counts are bounded per session/global, and the wait deadlines match the control TTL.
+`tests/tool_turn.rs` runs the real loopback gateway plus a loopback OpenAI-compatible provider
+fixture, answers a parked `clarify` turn while proving a `ping` still succeeds, checks a two-call
+round persists assistant-tool-call -> clarify result -> echo result -> assistant in order, covers a
+provider-loop cancel with no follow-up request, and refuses host binding for a foreign subject or
+missing/closed session. `tests/cli.rs` proves the ordinary `hermes chat --tools` path neither
+advertises nor executes `clarify`. `tests/turns.rs` covers identity binding, one-shot settlement,
 timeout/cancel, close/rebind, and pending limits.
+
+Wave 6 confirms the remaining boundary is owner-facing, not a wiring detail: the gateway does not
+execute provider turns. `session.submit` records a terminal `provider_unavailable` admission, and
+`hermes chat --tools` uses a separate local persistence session with no gateway session identity.
+`GatewayRuntime::tool_turn_handle()` is a host-only capability with no production caller, so no
+authenticated gateway session currently reaches `clarify` through a real user path. Exposing it
+honestly requires a gateway-owned provider/session turn runner that owns the provider route and
+deadline, attaches this host for the authenticated session, and emits the normal gateway events;
+until that runner exists, only an embedding host or the loopback tests can attach the host.
+No RPC endpoint, public bind, or credential path was added.
 
 Remaining deliberate limits: the control plane has no per-question `clarify.lock`, so timeout and
 cancel return no partial locked answers (`{answers: {}, outcome}`); its server-side bounds

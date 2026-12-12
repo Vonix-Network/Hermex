@@ -10,7 +10,9 @@
 //! session execution generation, and an opaque request id. A tool handler may park its own
 //! dispatch worker in [`PendingTurn::wait`]; the gateway event loop stays free and settles the
 //! turn after the control plane accepts a response frame. Foreign, stale, expired, and
-//! replayed settlements fail closed. A wait that ends without a response never invents one.
+//! replayed settlements fail closed. A wait that ends without a response never invents one;
+//! a cooperative cancel also retires the displayed control, so a late answer cannot settle a
+//! turn whose cancelled tool result was already persisted.
 //!
 //! The synchronous [`crate::tools::ToolRuntime::dispatch`] path is deliberately unrelated:
 //! interactive tools must use [`crate::tools::ToolRuntime::dispatch_interactive`], which has
@@ -163,6 +165,16 @@ pub trait InteractiveControlOpener: Send + Sync {
         prompt: &ClarifyPrompt,
         timeout: Duration,
     ) -> Result<PendingTurn, TurnError>;
+
+    /// Retire a control whose turn ended without an owner answer (cooperative cancel or runtime
+    /// shutdown) so a late viewer answer cannot settle a turn nobody waits on. Implementations
+    /// must be idempotent: an already-terminal, expired, or closed control is not an error.
+    fn withdraw_clarify(
+        &self,
+        binding: &TurnBinding,
+        request_id: &str,
+        reason: CancelReason,
+    ) -> Result<(), TurnError>;
 }
 
 /// A parked interactive turn. The owning tool handler blocks on [`PendingTurn::wait`], not the
@@ -257,7 +269,21 @@ impl InteractiveToolHost {
         let prompt = prompt_from_shown(&shown)?;
         let timeout = timeout.clamp(MIN_INTERACTIVE_TIMEOUT, MAX_INTERACTIVE_TIMEOUT);
         match self.opener.open_clarify(&self.binding, &prompt, timeout) {
-            Ok(pending) => Ok((shown, pending.wait(cancel).into())),
+            Ok(pending) => {
+                let wait = pending.wait(cancel);
+                if let TurnWait::Cancelled(reason) = &wait {
+                    // The wait already marked the turn terminal. Retire the displayed control
+                    // too, or a later answer would be accepted by the control plane after the
+                    // provider loop has already reported the cancelled tool result.
+                    let _ =
+                        self.opener
+                            .withdraw_clarify(&self.binding, pending.request_id(), *reason);
+                    let _ = self
+                        .executor
+                        .cancel_turn(&self.binding, pending.request_id(), *reason);
+                }
+                Ok((shown, wait.into()))
+            }
             Err(TurnError::Unavailable) => Ok((shown, ClarifyAsk::Unavailable)),
             Err(error) => Err(error),
         }

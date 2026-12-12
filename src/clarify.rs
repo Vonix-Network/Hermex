@@ -31,6 +31,16 @@
 //! implementation. A surface that needs the full sanitizer must supply its
 //! own [`crate::turns::DisplayRedactor`].
 //!
+//! # Host integration boundary
+//!
+//! The gateway host seam is host-side only: [`crate::gateway::GatewayRuntime::tool_turn_handle`]
+//! is not a JSON-RPC method, and the default `hermes chat --tools` runtime does not register this
+//! tool. No production gateway path executes a provider turn today (`session.submit` is terminal
+//! `provider_unavailable`), so no authenticated gateway session reaches `clarify` through a real
+//! user path yet. A future gateway-owned provider/session turn runner must attach the host and
+//! call [`crate::tools::ToolRuntime::dispatch_interactive`]; until then the seam is exercised only
+//! by loopback integration tests.
+//!
 //! # Deliberate fail-closed deltas from the Python implementation
 //!
 //! - Answer values are accepted as JSON `null`, a string, or (multi-select

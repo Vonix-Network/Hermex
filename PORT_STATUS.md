@@ -5,27 +5,28 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-full-port-wave2`
-- Candidate commit: `a22aa854f7ba39a6fb8e78edd8497faf4a0cc7a6`
-- Candidate tree: `808001fda6b916e57d682af0b1783df77fba9316`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-control-tool-turn-wave5`
+- Candidate commit: `90e57add5dd1a92b8350b9523c27a467e191a0cb`
+- Candidate tree: `95c4c6ec83e85271e1761b45a3556665c2dd6c78`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
 ## Combined integration state
 
 This worktree is the exact successor of the bounded tools-parity candidate with the
-self-owned terminal/process runtime, bounded persisted local cron registry, and catalog-only
-clarify tool-layer contract integrated. Existing provider, gateway, MCP, plugin, controls, and
-CLI behavior is unchanged except for these local contracts and their explicit execution boundaries.
+self-owned terminal/process runtime, bounded persisted local cron registry, clarify tool-layer
+contract, and session-bound interactive tool-turn executor integrated. Existing provider,
+gateway, MCP, plugin, controls, and CLI behavior is unchanged except for these local contracts
+and their explicit execution boundaries.
 
-Fresh whole-tree gates on commit `a22aa854f7ba39a6fb8e78edd8497faf4a0cc7a6` pass on rerun:
+Fresh whole-tree gates on commit `90e57add5dd1a92b8350b9523c27a467e191a0cb` pass:
 `cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (209 passed, 1 ignored),
+`cargo test --all-targets --offline --locked --no-fail-fast` (218 passed, 1 ignored),
 `cargo clippy --all-targets --all-features --offline --locked -- -D warnings`, and
-`cargo build --release --offline --locked`. A fresh mode-0700 isolated-home smoke passed for
-cron create/list/update/pause/resume/remove, rejected run/cancel, private store modes, and final
-empty state; clarify negative smoke returned `not_implemented` without responses. No release,
-deployment, publication, push, or production effect was performed.
+`cargo build --release --offline --locked`. The release `tests/tool_turn.rs` loopback smoke
+(five tests: provider tool-loop resumption, foreign/malformed answers, timeout/close,
+display redaction, and no-host fail-closed) passed on the same tree. No release, deployment,
+publication, push, or production effect was performed.
 
 ## Tools parity wave 1
 

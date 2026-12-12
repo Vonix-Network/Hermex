@@ -12,12 +12,13 @@
 //! `search_files`), `web_search`, `web_extract`, and `jina_extract`, the
 //! local-scope `process_manage` lane and the background-only `terminal`
 //! spawner, plus the profile-backed lane (`memory`, `skills_list`,
-//! `skill_view`, `skill_manage`, `session_search` — these require a
-//! profile-bound runtime via [`ToolRuntime::production_for_home`] and fail
-//! closed on an unbound one) are `CatalogueClass::UserPathIntegrated` (real
-//! handlers reachable from `hermes chat --tools` and `hermes tools call`; the
-//! one-call CLI runtime refuses `terminal(background=true)` because it cannot
-//! own the child after the call returns). The remaining 70 entries record the
+//! `skill_view`, `skill_manage`, `session_search`, and the bounded
+//! `cronjob_manage` store — these require a profile-bound runtime via
+//! [`ToolRuntime::production_for_home`] and fail closed on an unbound one) are
+//! `CatalogueClass::UserPathIntegrated` (real handlers reachable from
+//! `hermes chat --tools` and `hermes tools call`; the one-call CLI runtime
+//! refuses `terminal(background=true)` because it cannot own the child after
+//! the call returns). The remaining 69 entries record the
 //! upstream identity and schema surface but register no handler, so none of
 //! them is dispatchable here.
 
@@ -130,7 +131,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "cronjob_manage",
         toolset: "cronjob",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -645,8 +646,8 @@ pub fn oracle_tool(name: &str) -> Option<&'static OracleTool> {
         .map(|index| &ORACLE_TOOLS[index])
 }
 
-/// Counts by port classification. This candidate has 14
-/// user-path-integrated oracle tools and 71 catalog-only entries.
+/// Counts by port classification. This candidate has 16
+/// user-path-integrated oracle tools and 69 catalog-only entries.
 pub fn catalogue_class_counts() -> BTreeMap<&'static str, usize> {
     let mut counts = BTreeMap::new();
     for tool in ORACLE_TOOLS {

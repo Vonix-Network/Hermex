@@ -1,0 +1,192 @@
+{
+  "oracle": {
+    "tag": "v1.0.2",
+    "commit": "750c82d8c6ea29fe0d431cd71d4baef86692eb64",
+    "path": "tools/cronjob_tools.py",
+    "schema_sha256": "ca677680c6f47916790db9a90724ca625bbde1f8c2188f58ff119664b057e889"
+  },
+  "schema": {
+    "name": "cronjob_manage",
+    "description_sha256": "74a03de7ac0262b8c05ea566abcce246e0f330c1eef78c33951d4f6ae66b893a",
+    "required": [
+      "action"
+    ],
+    "properties": {
+      "paused": {
+        "type": "boolean",
+        "description_sha256": "190361586d775c6803879d9eaefcea14af93f60a719bc1d7023b3f79b9545cf7"
+      },
+      "paused_reason": {
+        "type": "string",
+        "description_sha256": "5769e6744be35b7c6a578cb0c2bf6514dbe768ade401dfc9981fdbc39c8f05fb"
+      },
+      "action": {
+        "type": "string",
+        "description_sha256": "f42562bf3d15bc79f61d9ba9cdc3ba3387b088b5b978d7f8953b081c8b8ad87d"
+      },
+      "job_id": {
+        "type": "string",
+        "description_sha256": "7a68a961cff57aabf9295f8bdc4462f27f26b32499d843b5e75d2e2ba82bb043"
+      },
+      "pinned": {
+        "type": "boolean",
+        "description_sha256": "3df92c0a8c9ee68f58d8aa9c9fa7271fbb3508e6446355cfb9b3cb5d2af210d9"
+      },
+      "prompt": {
+        "type": "string",
+        "description_sha256": "0269afa7f15e1596b23e8e617c2d55e78f055ecb14e9181d35c6ad40237604b6"
+      },
+      "schedule": {
+        "type": "string",
+        "description_sha256": "50e0549ac481fe3dd7e4844bdb9e03b97d31b1a8993fcbb72d48845e57099e13"
+      },
+      "name": {
+        "type": "string",
+        "description_sha256": "6f40c6f01f85ac56d1efbc5ed0edc7a7de1b8d5721cd828a1656b961f209da85"
+      },
+      "repeat": {
+        "type": "integer",
+        "description_sha256": "2349443e568cfb67950fedb881271d0850e021f5310aa930dfd12a75524eb4a0"
+      },
+      "deliver": {
+        "type": "string",
+        "description_sha256": "4fbb9095243b2818856cd96a1eb0029abeb6460be1774e3223d02e8a55e899e2"
+      },
+      "failure_deliver": {
+        "type": "string",
+        "description_sha256": "e5637868fac5af0f849867798fc0e0fb3a0dd596371df68d86b7941014dd6401"
+      },
+      "skills": {
+        "type": "array",
+        "items_type": "string",
+        "description_sha256": "b2304902a02c285137b5b27ddff76ad753d00bb093da823d3b7b8bfefe13ad03"
+      },
+      "catch_up": {
+        "type": "boolean",
+        "description_sha256": "d1da30ded07636b9a3081a9fc24539d5afb7b54d75be2571b042bd949af22399"
+      },
+      "wrap_response": {
+        "type": "string",
+        "enum": [
+          "on",
+          "off",
+          "inherit"
+        ],
+        "description_sha256": "456b3bb78d0d52adbb5a6bdb15367b2e49d3bf137443e08c54754a98c1a3d1ec"
+      },
+      "script": {
+        "type": "string",
+        "description_sha256": "fadaaa55f1b4a79fa477cf5b2f2b0e4ff7a62c41763a51bbbda0e38ee748359e"
+      },
+      "monitor": {
+        "type": "string",
+        "description_sha256": "3cf5399d6c1d7a4e0ea1c769191f8f19d2c41933b7d7578cae14004f863483b3"
+      },
+      "no_agent": {
+        "type": "boolean",
+        "default": false,
+        "description_sha256": "49d60c2f41e9cf1d0be751ef91124d6dd2b0fd044cd241c1f586fa70a01a18db"
+      },
+      "context_from": {
+        "type": "array",
+        "items_type": "string",
+        "description_sha256": "cf3de29f8f7905f993c005d758f3af0ac94cbd31f429378f7ac8127d6eb555ba"
+      },
+      "continuity": {
+        "type": "boolean",
+        "description_sha256": "e1f5da6f20d6c38ffd104a17f27beae8d0d57b8978770c7f24311b6ae12e4cb5"
+      },
+      "enabled_toolsets": {
+        "type": "array",
+        "items_type": "string",
+        "description_sha256": "22c5b208b101a3e7352ac56fff792ccbe82499266122c97b7f9ed74f0149108d"
+      },
+      "workdir": {
+        "type": "string",
+        "description_sha256": "deb7c95445ca456489a154d3ef15457bbd0951abd7cadf29b664b6e95544dd8e"
+      },
+      "timezone": {
+        "type": "string",
+        "description_sha256": "dfcb48e76bcb096232bd7c9268c808765ad0af82d95fb01ad0edbfbb2e4b0a27"
+      },
+      "attach_to_session": {
+        "type": "boolean",
+        "description_sha256": "b9f61ea2bfe6c6565e07fb748ca577ea8b104829f461fb365c3322d7ef7c4638"
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "unknown_action_without_job_id",
+      "arguments": {
+        "action": "bogus"
+      },
+      "expected_error": "job_id is required for action 'bogus'"
+    },
+    {
+      "name": "unknown_action_missing_job",
+      "arguments": {
+        "action": "bogus",
+        "job_id": "nope"
+      },
+      "expected_error": "Job with ID or name 'nope' not found. Use cronjob(action='list') to inspect jobs."
+    },
+    {
+      "name": "create_without_schedule",
+      "arguments": {
+        "action": "create",
+        "prompt": "hello"
+      },
+      "expected_error": "schedule is required for create"
+    },
+    {
+      "name": "create_without_payload",
+      "arguments": {
+        "action": "create",
+        "schedule": "30m"
+      },
+      "expected_error": "create requires either prompt or at least one skill"
+    },
+    {
+      "name": "create_invalid_schedule",
+      "arguments": {
+        "action": "create",
+        "schedule": "tomorrowish",
+        "prompt": "hello"
+      },
+      "expected_error_prefix": "Invalid schedule 'tomorrowish'."
+    },
+    {
+      "name": "create_invalid_timestamp",
+      "arguments": {
+        "action": "create",
+        "schedule": "2026-13-40T99:99:99",
+        "prompt": "hello"
+      },
+      "expected_error_prefix": "Invalid timestamp '2026-13-40T99:99:99':"
+    },
+    {
+      "name": "create_past_oneshot",
+      "arguments": {
+        "action": "create",
+        "schedule": "2020-01-01T00:00:00",
+        "prompt": "hello"
+      },
+      "expected_error_prefix": "Requested one-shot time"
+    },
+    {
+      "name": "pause_missing_job",
+      "arguments": {
+        "action": "pause",
+        "job_id": "nope"
+      },
+      "expected_error": "Job with ID or name 'nope' not found. Use cronjob(action='list') to inspect jobs."
+    }
+  ],
+  "port_divergences": [
+    "default deliver is local (no chat origin is captured in this offline lane)",
+    "run/run_now/trigger/cancel return not_implemented instead of executing",
+    "cron expressions and natural day/time phrases are rejected",
+    "pinned=true is rejected because no main-agent model resolution exists"
+  ]
+}

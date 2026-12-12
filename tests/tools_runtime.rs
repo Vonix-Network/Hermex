@@ -71,11 +71,11 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
             .collect::<BTreeSet<_>>()
     );
 
-    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&70));
+    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&69));
     assert_eq!(catalogue_class_counts().get("dispatchable"), None);
     assert_eq!(
         catalogue_class_counts().get("user_path_integrated"),
-        Some(&15)
+        Some(&16)
     );
     assert_eq!(catalogue_class_counts().get("unimplemented"), None);
     assert_eq!(

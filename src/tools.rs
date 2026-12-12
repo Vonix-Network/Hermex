@@ -14,11 +14,13 @@
 //! (`web_search`, `web_extract`, `jina_extract` in [`web`], running only
 //! against explicitly configured provider seams — `SEARXNG_URL`,
 //! `JINA_READER_URL` — or direct fetches under SSRF policy), and the
-//! local-scope `process_manage` lane and the background-only `terminal`
+//! local-scope `process_manage` lane, the background-only `terminal`
 //! spawner ([`process`]: a process-local registry owned by one runtime, with
 //! self-owned poll/log/wait/kill/write/submit/close and explicit refusal for
-//! handoff, foreground execution, PTY, and notifications) are
-//! [`CatalogueClass::UserPathIntegrated`]. Every other oracle tool remains
+//! handoff, foreground execution, PTY, and notifications), and the bounded
+//! profile-local `cronjob_manage` store ([`cron`]: create/list/update/pause/
+//! resume/remove only; no scheduler, agent, provider, network, process, or
+//! delivery path) are [`CatalogueClass::UserPathIntegrated`]. Every other oracle tool remains
 //! [`CatalogueClass::CatalogOnly`]. No MCP bridge, plugin, approval, or
 //! other agent-loop integration is claimed.
 //!
@@ -28,6 +30,7 @@
 //! result remains bounded either way.
 
 mod catalogue;
+mod cron;
 mod filesystem;
 mod memory;
 mod process;
@@ -91,6 +94,7 @@ pub const PRODUCTION_PROBE_TOOLS: &[&str] = &[
 
 /// Oracle-named tools with a real handler in [`production_registry`].
 pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
+    "cronjob_manage",
     "jina_extract",
     "memory",
     "patch",
@@ -1596,6 +1600,7 @@ pub fn production_registry_with_root_and_web(
     process::register_process_tool(&mut registry).expect("process_manage registration is valid");
     process::register_terminal_tool(&mut registry).expect("terminal registration is valid");
     web::register_web_tools(&mut registry, web_config).expect("web tool registrations are valid");
+    cron::register_cronjob_tool(&mut registry).expect("cronjob_manage registration is valid");
     memory::register_memory_tool(&mut registry).expect("memory tool registration is valid");
     skills::register_skills_tools(&mut registry).expect("skills tool registrations are valid");
     session_search::register_session_search_tool(&mut registry)

@@ -45,7 +45,7 @@ The other 69 entries remain `catalog_only`.
 | Session/memory/agent loop | 3 | `memory`, `session_search`, `delegate_task` |
 | Onboarding/project/skills state | 5 | `setup_beat`, `desktop_project`, `skill_manage`, `skill_view`, `skills_list` |
 | Scheduler | 1 | `cronjob_manage` |
-| User interaction | 1 | `clarify` |
+| User interaction | 1 | `clarify` — tool-layer contract only; no callback/session seam |
 
 Desktop-only tools were excluded because their only offline-observable behavior is an
 "unavailable in this host" error, not a successful handler. Filesystem and process tools were
@@ -53,6 +53,37 @@ excluded from this wave because their upstream contracts include broad path/appr
 process-lifecycle semantics outside the no-escape/no-spawn boundary. `skills_list` was excluded
 because the oracle creates and scans multiple skill roots and plugin sources; porting it would
 be a separate local-discovery subsystem, not a bounded utility.
+
+## Clarify tool-layer contract (catalog-only)
+
+`src/clarify.rs` ports the pinned v1.0.2 `tools/clarify_tool.py` tool-local contract: the exact
+model-facing schema; `q0`..`qN` normalization; 1-5 questions; 4 choices and 8000 characters per
+choice; blank-choice and all-blank rejection; first-choice `(Recommended)` decoration and
+case-insensitive stripping; multi-select only with choices; list and JSON-array-string answer
+parsing; `answered` / `skipped` / `unanswered` statuses; `submitted` / `timed_out` / `cancelled` /
+`undelivered` outcomes; `notice` passthrough; and fail-closed rejection of malformed or unknown
+answers. The schema and result grammar are differentially checked against a fixture captured from
+the pinned oracle; the test never imports the oracle.
+
+`clarify` remains `catalog_only` and no handler is registered. The gateway's producer seam can
+push a session-bound clarify request and settle a response frame, and `tests/clarify.rs` exercises
+that control plane with the normalized qids, owner binding, timeout/cancel, redaction boundaries,
+and malformed/foreign answers. The missing seam is exact: `ToolRuntime::dispatch` is synchronous,
+has no authenticated subject/session capability or binding generation in `ToolContext`, and caps
+every call at a 2 s default / 5 s maximum; the gateway has no agent tool-turn executor and
+`ControlPlane::resolve_frame` settles a record without waking any tool call. A handler that waited
+would be killed at the deadline; a handler that returned without waiting would fabricate an
+answer. The control plane also lacks per-question `clarify.lock` and partial-answer retention on
+timeout/cancel, and its existing server-side bounds (512-byte choices, 4 KiB prompts, no duplicate
+choices) are stricter than the tool layer's oracle bounds. The tool-layer result shaper can
+consume the oracle `settle_batch` partial timeout/cancel reply, but the current control plane
+cannot produce it. Production display redaction
+(`agent.redact.redact_approval_display(..., prose=True)`) is not ported; `clarify::present`
+requires a caller-supplied display redactor.
+
+A valid call therefore has no honest success path. The tool layer preserves the oracle's
+`Clarify tool is not available in this execution context.` error and never returns a fabricated
+`responses` object; the unregistered dispatch boundary reports `not_implemented`.
 
 ## Candidate boundary
 

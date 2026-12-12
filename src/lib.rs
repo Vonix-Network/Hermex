@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+pub mod clarify;
 pub mod cli;
 pub mod config;
 pub mod controls;

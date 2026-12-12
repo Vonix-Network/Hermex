@@ -1,0 +1,939 @@
+{
+  "oracle": {
+    "tag": "v1.0.2",
+    "commit": "750c82d8c6ea29fe0d431cd71d4baef86692eb64",
+    "path": "tools/clarify_tool.py",
+    "schema": {
+      "name": "clarify",
+      "description": "Ask the user one or more questions when you need a decision or feedback. Pass every question in `questions` — a single question is a one-entry array, and several INDEPENDENT questions belong in ONE call (one form beats a chain of clarify calls; if one answer would change another question, ask separately). Per question: single-select (put your recommended option FIRST, the UI marks it '(Recommended)' and auto-appends an 'Other' free-text row), multi-select (multi_select=true), or open-ended (omit choices). Options go ONLY in `choices`, never enumerated inside the question text (choices render as pickable rows; options written into the question are dead prose the user can't click). Result: {responses: [...], outcome} in question order. Each response has status answered, skipped or unanswered (user_response is null unless answered); outcome is submitted, cancelled, timed_out or undelivered, with a notice saying why when the wait ended without a submit. Prefer deciding low-stakes questions yourself; don't use this for dangerous-command confirmation (the terminal tool handles that).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "questions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "The question(s). Each: question text (options excluded), optional choices (recommended first; omit for free-text), optional multi_select. Responses come back in question order with the question text echoed.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "question": {
+                  "type": "string"
+                },
+                "choices": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 4
+                },
+                "multi_select": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "question"
+              ]
+            }
+          }
+        },
+        "required": [
+          "questions"
+        ]
+      }
+    }
+  },
+  "normalization_cases": [
+    {
+      "name": "open_ended_trims_question",
+      "questions": [
+        {
+          "question": "  What color?  "
+        }
+      ],
+      "normalized": [
+        {
+          "qid": "q0",
+          "question": "What color?",
+          "choices": null,
+          "choices_offered": null,
+          "multi_select": false
+        }
+      ]
+    },
+    {
+      "name": "choices_stripped_capped_and_first_labeled",
+      "questions": [
+        {
+          "question": " Pick ",
+          "choices": [
+            " a ",
+            "",
+            "b",
+            "c",
+            "d",
+            "e"
+          ]
+        }
+      ],
+      "normalized": [
+        {
+          "qid": "q0",
+          "question": "Pick",
+          "choices": [
+            "a (Recommended)",
+            "b",
+            "c",
+            "d"
+          ],
+          "choices_offered": [
+            "a",
+            "b",
+            "c",
+            "d"
+          ],
+          "multi_select": false
+        }
+      ]
+    },
+    {
+      "name": "already_recommended_label_not_doubled",
+      "questions": [
+        {
+          "question": "Pick",
+          "choices": [
+            "Rebase (recommended)",
+            "Merge"
+          ]
+        }
+      ],
+      "normalized": [
+        {
+          "qid": "q0",
+          "question": "Pick",
+          "choices": [
+            "Rebase (recommended)",
+            "Merge"
+          ],
+          "choices_offered": [
+            "Rebase (recommended)",
+            "Merge"
+          ],
+          "multi_select": false
+        }
+      ]
+    },
+    {
+      "name": "single_choice_not_labeled",
+      "questions": [
+        {
+          "question": "Confirm",
+          "choices": [
+            "Ship it"
+          ]
+        }
+      ],
+      "normalized": [
+        {
+          "qid": "q0",
+          "question": "Confirm",
+          "choices": [
+            "Ship it"
+          ],
+          "choices_offered": [
+            "Ship it"
+          ],
+          "multi_select": false
+        }
+      ]
+    },
+    {
+      "name": "empty_choices_is_open_ended",
+      "questions": [
+        {
+          "question": "Anything?",
+          "choices": []
+        }
+      ],
+      "normalized": [
+        {
+          "qid": "q0",
+          "question": "Anything?",
+          "choices": null,
+          "choices_offered": null,
+          "multi_select": false
+        }
+      ]
+    },
+    {
+      "name": "multi_select_requires_choices",
+      "questions": [
+        {
+          "question": "Thoughts?",
+          "multi_select": true
+        }
+      ],
+      "normalized": [
+        {
+          "qid": "q0",
+          "question": "Thoughts?",
+          "choices": null,
+          "choices_offered": null,
+          "multi_select": false
+        }
+      ]
+    },
+    {
+      "name": "multi_select_with_choices",
+      "questions": [
+        {
+          "question": "Colors?",
+          "choices": [
+            "red",
+            "blue",
+            "green"
+          ],
+          "multi_select": true
+        }
+      ],
+      "normalized": [
+        {
+          "qid": "q0",
+          "question": "Colors?",
+          "choices": [
+            "red (Recommended)",
+            "blue",
+            "green"
+          ],
+          "choices_offered": [
+            "red",
+            "blue",
+            "green"
+          ],
+          "multi_select": true
+        }
+      ]
+    },
+    {
+      "name": "max_questions",
+      "questions": [
+        {
+          "question": "Q0?"
+        },
+        {
+          "question": "Q1?"
+        },
+        {
+          "question": "Q2?"
+        },
+        {
+          "question": "Q3?"
+        },
+        {
+          "question": "Q4?"
+        }
+      ],
+      "normalized": [
+        {
+          "qid": "q0",
+          "question": "Q0?",
+          "choices": null,
+          "choices_offered": null,
+          "multi_select": false
+        },
+        {
+          "qid": "q1",
+          "question": "Q1?",
+          "choices": null,
+          "choices_offered": null,
+          "multi_select": false
+        },
+        {
+          "qid": "q2",
+          "question": "Q2?",
+          "choices": null,
+          "choices_offered": null,
+          "multi_select": false
+        },
+        {
+          "qid": "q3",
+          "question": "Q3?",
+          "choices": null,
+          "choices_offered": null,
+          "multi_select": false
+        },
+        {
+          "qid": "q4",
+          "question": "Q4?",
+          "choices": null,
+          "choices_offered": null,
+          "multi_select": false
+        }
+      ]
+    },
+    {
+      "name": "stable_qids",
+      "questions": [
+        {
+          "question": "Which approach?"
+        },
+        {
+          "question": "Timeline?"
+        }
+      ],
+      "normalized": [
+        {
+          "qid": "q0",
+          "question": "Which approach?",
+          "choices": null,
+          "choices_offered": null,
+          "multi_select": false
+        },
+        {
+          "qid": "q1",
+          "question": "Timeline?",
+          "choices": null,
+          "choices_offered": null,
+          "multi_select": false
+        }
+      ]
+    },
+    {
+      "name": "too_many_questions",
+      "questions": [
+        {
+          "question": "Q0?"
+        },
+        {
+          "question": "Q1?"
+        },
+        {
+          "question": "Q2?"
+        },
+        {
+          "question": "Q3?"
+        },
+        {
+          "question": "Q4?"
+        },
+        {
+          "question": "Q5?"
+        }
+      ],
+      "error": "questions supports at most 5 items."
+    },
+    {
+      "name": "blank_question",
+      "questions": [
+        {
+          "question": "Real?"
+        },
+        {
+          "question": "   "
+        }
+      ],
+      "error": "questions[1].question must be non-empty text."
+    },
+    {
+      "name": "all_blank_choices",
+      "questions": [
+        {
+          "question": "Pick one?",
+          "choices": [
+            "",
+            "   "
+          ]
+        }
+      ],
+      "error": "questions[0].choices has 2 entries but all are blank. Send real labels, or omit choices to ask open-ended."
+    },
+    {
+      "name": "choice_too_long",
+      "questions": [
+        {
+          "question": "Pick?",
+          "choices": [
+            "short",
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          ]
+        }
+      ],
+      "error": "questions[0].choices[1] is 8001 characters; the limit is 8000. Move detail into the question text and resend."
+    },
+    {
+      "name": "non_list_questions",
+      "questions": {
+        "question": "Q?"
+      },
+      "error": "questions must be a non-empty array. Pass questions=[{question, choices?, multi_select?}]; a single question is a one-entry array."
+    },
+    {
+      "name": "non_object_item",
+      "questions": [
+        "Q?"
+      ],
+      "error": "questions[0] must be an object. Pass questions=[{question, choices?, multi_select?}]; a single question is a one-entry array."
+    },
+    {
+      "name": "non_string_choice",
+      "questions": [
+        {
+          "question": "Pick?",
+          "choices": [
+            "ok",
+            3
+          ]
+        }
+      ],
+      "error": "questions[0].choices must be a list of strings."
+    },
+    {
+      "name": "empty_questions",
+      "questions": [],
+      "error": "questions must be a non-empty array. Pass questions=[{question, choices?, multi_select?}]; a single question is a one-entry array."
+    }
+  ],
+  "result_cases": [
+    {
+      "name": "open_ended_answered_trims_answer",
+      "questions": [
+        {
+          "question": "What color?"
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": "  blue  "
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "What color?",
+            "choices_offered": null,
+            "status": "answered",
+            "user_response": "blue"
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "recommended_label_stripped",
+      "questions": [
+        {
+          "question": "Pick",
+          "choices": [
+            "Rebase",
+            "Merge"
+          ]
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": "Rebase (Recommended)"
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "Pick",
+            "choices_offered": [
+              "Rebase",
+              "Merge"
+            ],
+            "status": "answered",
+            "user_response": "Rebase"
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "multi_select_list",
+      "questions": [
+        {
+          "question": "Which colors?",
+          "choices": [
+            "red",
+            "blue",
+            "green"
+          ],
+          "multi_select": true
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": [
+            "red",
+            "blue"
+          ]
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "Which colors?",
+            "choices_offered": [
+              "red",
+              "blue",
+              "green"
+            ],
+            "status": "answered",
+            "user_response": [
+              "red",
+              "blue"
+            ]
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "multi_select_json_string",
+      "questions": [
+        {
+          "question": "Which colors?",
+          "choices": [
+            "red",
+            "blue",
+            "green"
+          ],
+          "multi_select": true
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": "[\"red\", \"green\"]"
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "Which colors?",
+            "choices_offered": [
+              "red",
+              "blue",
+              "green"
+            ],
+            "status": "answered",
+            "user_response": [
+              "red",
+              "green"
+            ]
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "multi_select_label_stripped",
+      "questions": [
+        {
+          "question": "Pick some",
+          "choices": [
+            "Rebase",
+            "Merge",
+            "Squash"
+          ],
+          "multi_select": true
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": [
+            "Rebase (Recommended)",
+            "Merge"
+          ]
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "Pick some",
+            "choices_offered": [
+              "Rebase",
+              "Merge",
+              "Squash"
+            ],
+            "status": "answered",
+            "user_response": [
+              "Rebase",
+              "Merge"
+            ]
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "single_select_json_string_stays_text",
+      "questions": [
+        {
+          "question": "Pick",
+          "choices": [
+            "Red",
+            "Blue"
+          ]
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": "[\"Red\"]"
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "Pick",
+            "choices_offered": [
+              "Red",
+              "Blue"
+            ],
+            "status": "answered",
+            "user_response": "[\"Red\"]"
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "skipped_vs_unanswered",
+      "questions": [
+        {
+          "question": "One?"
+        },
+        {
+          "question": "Two?"
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": null
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "One?",
+            "choices_offered": null,
+            "status": "skipped",
+            "user_response": null
+          },
+          {
+            "question": "Two?",
+            "choices_offered": null,
+            "status": "unanswered",
+            "user_response": null
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "empty_string_is_skipped",
+      "questions": [
+        {
+          "question": "One?"
+        },
+        {
+          "question": "Two?"
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": ""
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "One?",
+            "choices_offered": null,
+            "status": "skipped",
+            "user_response": null
+          },
+          {
+            "question": "Two?",
+            "choices_offered": null,
+            "status": "unanswered",
+            "user_response": null
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "timed_out_partial_with_notice",
+      "questions": [
+        {
+          "question": "One?"
+        },
+        {
+          "question": "Two?"
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": "kept"
+        },
+        "outcome": "timed_out",
+        "notice": "no reply"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "One?",
+            "choices_offered": null,
+            "status": "answered",
+            "user_response": "kept"
+          },
+          {
+            "question": "Two?",
+            "choices_offered": null,
+            "status": "unanswered",
+            "user_response": null
+          }
+        ],
+        "outcome": "timed_out",
+        "notice": "no reply"
+      }
+    },
+    {
+      "name": "cancelled_no_answers",
+      "questions": [
+        {
+          "question": "One?"
+        },
+        {
+          "question": "Two?"
+        }
+      ],
+      "reply": {
+        "answers": {},
+        "outcome": "cancelled"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "One?",
+            "choices_offered": null,
+            "status": "unanswered",
+            "user_response": null
+          },
+          {
+            "question": "Two?",
+            "choices_offered": null,
+            "status": "unanswered",
+            "user_response": null
+          }
+        ],
+        "outcome": "cancelled"
+      }
+    },
+    {
+      "name": "undelivered_with_notice",
+      "questions": [
+        {
+          "question": "One?"
+        }
+      ],
+      "reply": {
+        "answers": {},
+        "outcome": "undelivered",
+        "notice": "no card"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "One?",
+            "choices_offered": null,
+            "status": "unanswered",
+            "user_response": null
+          }
+        ],
+        "outcome": "undelivered",
+        "notice": "no card"
+      }
+    },
+    {
+      "name": "typed_other_answer",
+      "questions": [
+        {
+          "question": "Pick",
+          "choices": [
+            "A",
+            "B"
+          ]
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": "Other"
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "Pick",
+            "choices_offered": [
+              "A",
+              "B"
+            ],
+            "status": "answered",
+            "user_response": "Other"
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "empty_multi_list_skipped",
+      "questions": [
+        {
+          "question": "Pick",
+          "choices": [
+            "A",
+            "B"
+          ],
+          "multi_select": true
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": []
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "Pick",
+            "choices_offered": [
+              "A",
+              "B"
+            ],
+            "status": "skipped",
+            "user_response": null
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "empty_multi_json_array_skipped",
+      "questions": [
+        {
+          "question": "Pick",
+          "choices": [
+            "A",
+            "B"
+          ],
+          "multi_select": true
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": "[]"
+        },
+        "outcome": "submitted"
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "Pick",
+            "choices_offered": [
+              "A",
+              "B"
+            ],
+            "status": "skipped",
+            "user_response": null
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "empty_notice_omitted",
+      "questions": [
+        {
+          "question": "One?"
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": "ok"
+        },
+        "outcome": "submitted",
+        "notice": ""
+      },
+      "result": {
+        "responses": [
+          {
+            "question": "One?",
+            "choices_offered": null,
+            "status": "answered",
+            "user_response": "ok"
+          }
+        ],
+        "outcome": "submitted"
+      }
+    },
+    {
+      "name": "presentation_copy_maps_back_to_raw",
+      "questions": [
+        {
+          "question": "Pick token sk-live-abcdefghijklmnopqrstuvwxyz",
+          "choices": [
+            "sk-live-abcdefghijklmnopqrstuvwxyz",
+            "ok"
+          ]
+        }
+      ],
+      "reply": {
+        "answers": {
+          "q0": "sk-liv...wxyz (Recommended)"
+        },
+        "outcome": "submitted"
+      },
+      "shown": [
+        {
+          "qid": "q0",
+          "question": "Pick token sk-liv...wxyz",
+          "choices": [
+            "sk-liv...wxyz (Recommended)",
+            "ok"
+          ],
+          "choices_offered": [
+            "sk-liv...wxyz",
+            "ok"
+          ],
+          "multi_select": false
+        }
+      ],
+      "result": {
+        "responses": [
+          {
+            "question": "Pick token sk-live-abcdefghijklmnopqrstuvwxyz",
+            "choices_offered": [
+              "sk-live-abcdefghijklmnopqrstuvwxyz",
+              "ok"
+            ],
+            "status": "answered",
+            "user_response": "sk-live-abcdefghijklmnopqrstuvwxyz"
+          }
+        ],
+        "outcome": "submitted"
+      }
+    }
+  ]
+}

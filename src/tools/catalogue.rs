@@ -20,7 +20,9 @@
 //! refuses `terminal(background=true)` because it cannot own the child after
 //! the call returns). The remaining 69 entries record the
 //! upstream identity and schema surface but register no handler, so none of
-//! them is dispatchable here.
+//! them is dispatchable here. `clarify` additionally has a tool-layer contract
+//! in [`crate::clarify`] (schema, normalization, result shaping) but no
+//! callback/session seam, so it stays catalog-only.
 
 use super::{CatalogueClass, OracleRoute, OracleTool};
 use std::collections::BTreeMap;

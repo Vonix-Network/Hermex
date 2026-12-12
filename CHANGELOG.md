@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added a catalog-only `clarify` tool-layer contract in `src/clarify.rs`, ported from the
+  pinned v1.0.2 `tools/clarify_tool.py`: exact schema, `q0`..`qN` normalization, 1-5 questions,
+  4-choice and 8000-character bounds, blank/all-blank rejection, first-choice `(Recommended)`
+  decoration and stripping, multi-select list/JSON-array parsing, skipped/unanswered statuses,
+  timeout/cancel/undelivered outcomes with notice passthrough, and fail-closed malformed/foreign
+  answer rejection. It is deliberately not registered or reachable: the agent `ToolRuntime` has
+  no authenticated session identity or long-lived callback wait, and the gateway control plane
+  has no agent tool-turn executor or tool waiter. `clarify` remains catalog-only; tests use an
+  oracle-captured fixture and a negative no-callback smoke, and no answer is fabricated. No
+  release, deployment, publication, push, or production effect was performed.
+
 - Added a bounded persisted local `cronjob_manage` handler. It supports `create`, `list`,
   `update`, `pause`, `resume`, and `remove` with private profile-local atomic storage and bounded
   interval, delay, ISO-8601, and IANA timezone validation. `run`, `run_now`, `trigger`, and

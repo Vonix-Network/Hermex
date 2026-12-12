@@ -24,6 +24,14 @@
 //! [`CatalogueClass::CatalogOnly`]. No MCP bridge, plugin, approval, or
 //! other agent-loop integration is claimed.
 //!
+//! `clarify` is catalog-only. [`crate::clarify`] ports the tool-local schema,
+//! normalization, recommended-label handling, multi-select parsing, and result
+//! grammar, but no session-bound callback/response seam connects
+//! [`ToolRuntime`] to the gateway control plane: dispatch has no authenticated
+//! subject/session identity and a hard per-call deadline, and the gateway has
+//! no agent turn executor. No clarify handler is registered, so the dispatch
+//! boundary still reports `not_implemented` rather than fabricating an answer.
+//!
 //! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
 //! the shared token at the deadline, but a handler that never checks its
 //! [`ToolContext`] can outlive the call in a detached worker. The caller's

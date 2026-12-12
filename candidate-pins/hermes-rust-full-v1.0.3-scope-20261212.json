@@ -1,0 +1,110 @@
+{
+  "schema": "hermes-agent-rust/candidate-pin@1",
+  "pin_id": "hermes-rust-full-v1.0.3-scope-20261212",
+  "created_at": "2026-12-12T17:18:50-05:00",
+  "risk": "R3",
+  "data_class": "unclassified-source",
+  "mission": "Port the entire Hermes Agent v1.0.3 release to native Rust. Bounded slices are candidates only and must not be reported as full parity.",
+  "candidate": {
+    "root": "/home/vibegonex/DEV/hermes-agent-rust",
+    "base_commit": "9ae5fe6d2d78cf816df277f0f6d58a00dd7e6e50",
+    "base_tree": "bb1a02d3b0e4128804ddbe9a0e3d6a9a85c12626",
+    "branch": "main",
+    "dirty_tree_policy": "candidate source and evidence changes only; pinned upstream oracle remains ignored and read-only"
+  },
+  "oracle": {
+    "root": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3",
+    "tag": "v1.0.3",
+    "tag_object": "be3ead9c1f29aa2236dfcc5f46f33122f15cb95a",
+    "commit": "0d1146454c1f98757ec420f14ab480c29dc8367e",
+    "tree": "e457870982bb1b3092ad159e3d94a2a58d070a46",
+    "read_only": true
+  },
+  "required_scope": [
+    "CLI and setup/update/doctor/packaging",
+    "agent turn loop, providers, context, approvals, and recovery",
+    "profiles, configuration, persistence, sessions, memory, and skills",
+    "tools, toolsets, MCP, plugins, delegation, and background jobs",
+    "gateway and all supported platform adapters",
+    "TUI, ACP, web dashboard, and desktop integration contracts",
+    "supported terminal backends and runtime environments",
+    "tests, fixtures, documentation, licensing, and release artifacts needed for the Rust distribution"
+  ],
+  "explicit_exclusions": [
+    "deployment, publication, external push, credentials, messaging effects, billing, DNS, and production mutation",
+    "silent feature removal or redesign of upstream user-visible behavior",
+    "claiming parity from source presence, compilation, catalog listings, or worker self-report"
+  ],
+  "source_inventory": {
+    "tracked_files": 31253,
+    "python_files": 13835,
+    "typescript_javascript_files": 7501,
+    "rust_files": 13,
+    "top_level_tests": 10090,
+    "javascript_tests": 71,
+    "principal_runtime_families": {
+      "apps": 7843,
+      "hermes_cli": 1011,
+      "agent": 535,
+      "plugins": 480,
+      "gateway": 456,
+      "skills": 300,
+      "web": 298,
+      "tools": 288,
+      "persistence": 183,
+      "tui_gateway": 140,
+      "cron": 71,
+      "ui_tui": 690,
+      "terminal_backends": 51,
+      "speech": 48,
+      "acp_adapter": 22,
+      "bots": 22
+    }
+  },
+  "parent_gates": [
+    "cargo fmt --all -- --check",
+    "cargo check --all-targets --offline --locked",
+    "cargo test --all-targets --offline --locked --no-fail-fast",
+    "cargo clippy --all-targets --all-features --offline --locked -- -D warnings",
+    "upstream-to-Rust differential captures for every required user-visible surface",
+    "negative controls proving parity gates reject a mutated candidate",
+    "real user-path runtime probes in disposable homes and isolated loopback fixtures"
+  ],
+  "baseline": {
+    "worktree": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-rust-baseline-v1.0.3",
+    "run_count": 2,
+    "gate_results": {
+      "fmt": 0,
+      "check": 0,
+      "test": 0,
+      "clippy": 0
+    },
+    "test_results_per_run": {
+      "unit": 2,
+      "integration_empty_target": 0,
+      "cli_integration": 3,
+      "total_passed": 5,
+      "failed": 0,
+      "ignored": 0
+    },
+    "evidence_dir": "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-baseline-v1.0.3"
+  },
+  "acceptance": {
+    "required_state": "full-v1.0.3-parity",
+    "states": [
+      "SOURCE_PRESENT",
+      "WIRED",
+      "EXECUTED",
+      "VERIFIED"
+    ],
+    "required_verifier": "independent read-only verifier for this R3 correctness-sensitive port before Hermes acceptance",
+    "owner_effect_authority": "none"
+  },
+  "stop_conditions": [
+    "missing or conflicting upstream evidence",
+    "a required user path reaches a stub, generic fallback, or unverified route",
+    "a gate is unavailable or reports a pre-existing failure that is not recorded",
+    "any requested protected effect appears in the candidate scope"
+  ],
+  "pin_digest": "sha256:c39fab8a32d273dab1ff821c529b8ff8eaf5889b747344d40ce1b8f4c13ff94c"
+}

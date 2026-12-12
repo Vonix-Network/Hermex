@@ -1,30 +1,33 @@
 # Hermes Agent Rust Port — Candidate Contract
 
-This repository is a clean-room Rust port candidate targeting the pinned Hermes Agent v1.0.2 release.
-The Python/TypeScript release remains the behavioral oracle; no functionality is considered complete
-from source presence or compilation alone.
+This repository is a clean-room Rust port candidate for the exact Hermes Agent **v1.0.3** release.
+The pinned Python/TypeScript release remains the behavioral oracle; no functionality is considered
+complete from source presence or compilation alone.
 
 ## Pinned references
 
-- Hermes Agent release tag: `v1.0.2`
-- Hermes Agent tag/target commit: `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
-- Local Hermes snapshot: `hermes-agent-upstream-v1.0.2/`
-- Rust Anything reference: `43c0a4c4f9398091feb05762e6a51acc02fb65d8`
-- Local Rust Anything snapshot: `_reference/rust-anything/`
+- Hermes Agent release tag: `v1.0.3`
+- Hermes Agent tag object: `be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`
+- Hermes Agent target commit: `0d1146454c1f98757ec420f14ab480c29dc8367e`
+- Hermes Agent target tree: `e457870982bb1b3092ad159e3d94a2a58d070a46`
+- Local Hermes snapshot: `hermes-agent-upstream-v1.0.3/`
+- Full-port scope pin: `candidate-pins/hermes-rust-full-v1.0.3-scope-20261212.json`
+- Full-port scope pin digest: `sha256:c39fab8a32d273dab1ff821c529b8ff8eaf5889b747344d40ce1b8f4c13ff94c`
+- Historical v1.0.0 and v1.0.2 snapshots remain read-only references only.
 
 ## Parity contract
 
 The target is full user-visible behavior of the pinned Hermes release across its supported CLI,
 agent core, tools, profiles, persistence, gateway, MCP, TUI, desktop/web integration points,
-plugins, skills, scheduling, and supported platform adapters. Rust is an implementation change,
-not a product redesign. Any intentionally deferred or platform-limited surface must be recorded
-with an exact reason and must not be reported as 100% parity.
+plugins, skills, scheduling, supported platform adapters, packaging, and release workflows. Rust is
+an implementation change, not a product redesign. Any intentionally deferred or platform-limited
+surface must be recorded with an exact reason and must not be reported as full parity.
 
 Behavioral evidence must come from the real pinned upstream: command help and errors, recorded
 CLI/gateway protocol fixtures, persistence/config round trips, and supported runtime probes.
-Rust Anything is the recording/diff/gate reference, not a substitute for exercising the product.
-REA is an optional read-only investigation aid for opaque runtime behavior; it must never be used
-to infer behavior when source or a reproducible upstream probe is available.
+Source catalogs and worker reports are inventory evidence only. A bounded slice, compatibility
+bridge, schema, or compiling handler is not full-port evidence until the real user path executes
+natively in Rust.
 
 ## Effects boundary
 

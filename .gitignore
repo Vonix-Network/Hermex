@@ -1,6 +1,7 @@
 # Reference inputs are pinned snapshots, not candidate source.
 /hermes-agent-upstream/
 /hermes-agent-upstream-v1.0.2/
+/hermes-agent-upstream-v1.0.3/
 /_reference/
 /target/
 /.codex/

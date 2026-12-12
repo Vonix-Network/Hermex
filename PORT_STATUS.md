@@ -5,7 +5,7 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-integration-tools-wave1`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-release-package-wave1`
 - Base commit: `80ea2dab9fa75cea5b81ada0feb4845303dfcc57`
 - Base tree: `eb047582e30b82301075a9ca4ec8c31f46b0ae13`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`

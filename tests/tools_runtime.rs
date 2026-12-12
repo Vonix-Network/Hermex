@@ -131,7 +131,7 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
             .collect::<BTreeSet<_>>()
     );
 
-    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&36));
+    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&35));
     assert_eq!(catalogue_class_counts().get("dispatchable"), Some(&1));
     assert_eq!(
         catalogue_class_counts().get("user_path_integrated"),
@@ -139,7 +139,7 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
     );
     assert_eq!(
         catalogue_class_counts().get("contract_complete_host_unavailable"),
-        Some(&16)
+        Some(&17)
     );
     assert_eq!(
         oracle_tool("execute_code").expect("execute_code").class,

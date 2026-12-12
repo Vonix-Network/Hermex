@@ -1,7 +1,8 @@
-//! `process_manage` and the bounded `terminal(background=true)` spawner.
+//! `process_manage` plus the bounded `terminal` foreground/background runner.
 //!
 //! Ported from the pinned oracle's `tools/process_manage_tool.py`,
-//! `tools/terminal_tool_background.py`, and
+//! `tools/terminal_tool.py`, `tools/terminal_tool_background.py`,
+//! `tools/terminal_tool_result.py`, and
 //! `terminal_backends/process_registry.py` at oracle commit
 //! `750c82d8c6ea29fe0d431cd71d4baef86692eb64`.
 //!
@@ -19,11 +20,17 @@
 //! - Each command runs through `/bin/sh -c` in a sanitized environment with a
 //!   private `HOME`/`TMPDIR`; no parent secret environment entries are
 //!   inherited. The child gets its own process group.
-//! - Output is a rolling 200,000-byte tail. Poll previews are 1,000 bytes,
-//!   wait/kill snapshots 2,000 bytes, and log pages at most 16,000 bytes /
-//!   2,000 lines so a result stays inside the dispatch result cap. ANSI escape
-//!   sequences are stripped from logs. The runtime's redaction pipeline runs
-//!   over every result after the handler returns.
+//! - Foreground commands are supervised under the tool's own deadline, capture
+//!   a 40/60 head+tail window (50,000 bytes), strip ANSI, and return the
+//!   oracle envelope (`output`/`exit_code`/`error` plus optional `cwd` and
+//!   `exit_code_meaning`). A shell marker records the session cwd for the next
+//!   call; `workdir` is per-command and never recorded. A timeout kills the
+//!   child and returns `exit_code: 124`.
+//! - Background output is a rolling 200,000-byte tail. Poll previews are 1,000
+//!   bytes, wait/kill snapshots 2,000 bytes, and log pages at most 16,000
+//!   bytes / 2,000 lines so a result stays inside the dispatch result cap. ANSI
+//!   escape sequences are stripped from logs. The runtime's redaction pipeline
+//!   runs over every result after the handler returns.
 //! - Finished records stay readable for 30 minutes and the registry holds at
 //!   most 64 records. Pruning happens on spawn and on list; a full registry
 //!   refuses a new spawn rather than evicting a live process.
@@ -36,15 +43,16 @@
 //!   removes its records, so a one-shot `hermes tools call` runtime cannot
 //!   leave an unmanageable process behind. `terminal` therefore only spawns
 //!   when the dispatch context reports a persistent runtime.
-//! - The oracle's `handoff`, foreground terminal execution, PTY sessions,
-//!   completion/watch notifications, and retained receipts are not implemented
-//!   here; they are refused explicitly instead of being simulated.
+//! - The oracle's `handoff`, PTY sessions, completion/watch notifications,
+//!   `persist_on_release`, exported-environment snapshots, and retained
+//!   receipts are not implemented here; they are refused explicitly instead
+//!   of being simulated.
 
 use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
     ToolSchema, MAX_TOOL_TIMEOUT,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -70,13 +78,42 @@ const PROCESS_DESCRIPTION: &str = concat!(
     "killed when the subagent finishes and their notifications never reach the parent."
 );
 
-/// Candidate-accurate description for the background-only terminal spawner.
+/// Exact model-facing description from the pinned oracle.
 const TERMINAL_DESCRIPTION: &str = concat!(
-    "Run a shell command as a tracked local background process (background=true only). ",
-    "Returns a session_id for process_manage poll/log/wait/kill/write/submit/close. ",
-    "Commands run through /bin/sh -c in a sanitized environment with a private HOME. ",
-    "Foreground execution, PTY sessions, completion notifications, and persist_on_release ",
-    "are not implemented in this runtime lane and are refused explicitly."
+    "Run shell commands on the OS/shell/backend named in your environment section. ",
+    "The cwd and env persist between calls: activate a virtualenv or export once. ",
+    "Output is truncated, full text saved to a file; never pipe through head/tail just ",
+    "to shorten output.\n\nForeground (default) returns when done; to wait a fixed time, ",
+    "sleep in the foreground, never a background or polling loop. Health-check background ",
+    "servers separately; use process_manage for jobs. Trust the result's \"cwd\" after a cd."
+);
+
+/// Oracle foreground timeout default and ceiling (seconds).
+const DEFAULT_FOREGROUND_TIMEOUT_SECONDS: u64 = 180;
+const FOREGROUND_MAX_TIMEOUT_SECONDS: u64 = 600;
+/// The tool supervises its own command deadline, so the dispatch worker gets
+/// the oracle's foreground ceiling rather than the generic five-second cap.
+const TERMINAL_DISPATCH_TIMEOUT: Duration = Duration::from_secs(FOREGROUND_MAX_TIMEOUT_SECONDS + 5);
+/// Model-facing foreground capture window, matching `tools/results.py`
+/// (`DEFAULT_MAX_BYTES` 50,000 with a 40/60 head/tail split).
+const FOREGROUND_CAPTURE_BYTES: usize = 50_000;
+const FOREGROUND_HEAD_BYTES: usize = FOREGROUND_CAPTURE_BYTES * 2 / 5;
+const FOREGROUND_TAIL_BYTES: usize = FOREGROUND_CAPTURE_BYTES - FOREGROUND_HEAD_BYTES;
+/// How long the supervisor polls a foreground child.
+const FOREGROUND_POLL: Duration = Duration::from_millis(5);
+/// Time reserved before the dispatch deadline to build and return a timeout
+/// result instead of being cut off by the runtime.
+const FOREGROUND_DEADLINE_MARGIN: Duration = Duration::from_millis(250);
+
+/// Oracle's silent-background hint, verbatim.
+const SILENT_BACKGROUND_HINT: &str = concat!(
+    "background=true without notify_on_complete=true means this process runs SILENTLY — you ",
+    "will not be told when it exits. If this is a bounded task (test suite, build, CI poller, ",
+    "deploy, anything with a defined end), you almost certainly wanted notify_on_complete=true ",
+    "so the system pings you on exit. Re-launch with notify_on_complete=true, or call ",
+    "process_manage(action='poll') / process_manage(action='wait') yourself to learn the outcome. ",
+    "Only ignore this hint for genuine long-lived processes that never exit (servers, watchers, ",
+    "daemons)."
 );
 
 /// Oracle action enum, in oracle order.
@@ -116,6 +153,8 @@ const FINISHED_TTL: Duration = Duration::from_secs(1_800);
 /// leaves room for the handler to return a `timeout` result instead of being
 /// cut off by the runtime.
 const MAX_WAIT_SECONDS: u64 = 4;
+/// Bound on remembered per-session foreground working directories.
+const MAX_CWD_RECORDS: usize = 256;
 /// How often the supervisor polls the child for an exit.
 const REAP_INTERVAL: Duration = Duration::from_millis(20);
 /// Slice used while waiting on the exit condition so cancellation is observed.
@@ -142,6 +181,7 @@ impl ProcessOwner {
 impl Drop for ProcessOwner {
     fn drop(&mut self) {
         reap_owner(&self.id);
+        clear_owner_cwds(&self.id);
     }
 }
 
@@ -1158,13 +1198,13 @@ fn terminal_schema() -> ToolSchema {
         .property_default(
             "background",
             PropertySchema::boolean(),
-            "Only for commands that must keep running after this call returns; returns a session_id. This lane requires true.",
+            "Only for commands that must keep running after this call returns; returns a session_id.",
             json!(false),
         )
         .property_documented(
             "timeout",
             PropertySchema::integer_at_least(1),
-            "Accepted for oracle schema parity; background spawns return immediately and ignore it.",
+            "Max seconds (default 180, foreground max 600). Finishing early returns at once, so set it generously. Above 600s the command runs as a tracked background process with notify_on_complete=true (the result says so; do not re-run it).",
         )
         .property_documented(
             "workdir",
@@ -1174,25 +1214,25 @@ fn terminal_schema() -> ToolSchema {
         .property_default(
             "pty",
             PropertySchema::boolean(),
-            "Not implemented in this lane; pty=true is refused.",
+            "With background=true: pseudo-terminal for interactive CLIs (REPLs, coding agents); drive it with process_manage write/submit. Local backend only.",
             json!(false),
         )
         .property_default(
             "notify",
             PropertySchema::boolean_or_string_array(16, 128),
-            "Not implemented in this lane; only notify=false is accepted.",
+            "With background=true. true: one notification on exit; use it for anything that ends (builds, tests, deploys), or the job runs silently. ['pattern', ...]: notify when a line matches, only for one-shot readiness on processes that never exit; rate-limited. Omit for servers/daemons.",
             json!(false),
         )
         .property_default(
             "heartbeat",
             PropertySchema::integer_at_least(0),
-            "Not implemented in this lane; only 0 is accepted.",
+            "With background=true: also notify every N seconds (min 60) with new output; quiet ticks are skipped. For bounded jobs you must react to mid-run, never servers. Implies notify=true; 0 = off.",
             json!(0),
         )
         .property_default(
             "persist_on_release",
             PropertySchema::boolean(),
-            "Not implemented in this lane; processes are killed when their owning runtime is dropped.",
+            "With background=true: survive session end, /new, compression and other cleanup (not host exit). Only for jobs the user explicitly wants to outlive the conversation.",
             json!(false),
         )
         .require("command")
@@ -1211,14 +1251,15 @@ pub(super) fn register_process_tool(registry: &mut ToolRegistry) -> Result<(), R
     )
 }
 
-/// Register the background-only `terminal` spawner.
+/// Register `terminal` (foreground execution plus tracked background spawns).
 pub(super) fn register_terminal_tool(registry: &mut ToolRegistry) -> Result<(), RegistryError> {
-    registry.register(
+    registry.register_with_extended_deadline(
         "terminal",
         TERMINAL_DESCRIPTION,
         terminal_schema(),
         &[Scope::Local],
         terminal_handler,
+        TERMINAL_DISPATCH_TIMEOUT,
     )
 }
 
@@ -1313,12 +1354,6 @@ fn process_handler(context: &ToolContext, arguments: &Value) -> Result<Value, To
 
 fn terminal_handler(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
     context.check()?;
-    if !context.background_processes_allowed() {
-        return Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
-            "terminal background processes require a persistent agent runtime; this one-call CLI runtime is torn down when the call returns. Use `hermes chat --tools` to spawn and manage a background process.",
-        ));
-    }
     let command = arguments
         .get("command")
         .and_then(Value::as_str)
@@ -1326,51 +1361,122 @@ fn terminal_handler(context: &ToolContext, arguments: &Value) -> Result<Value, T
     if command.trim().is_empty() {
         return Err(ToolError::invalid_argument("command must not be empty"));
     }
+    if command.len() > MAX_COMMAND_BYTES {
+        return Err(ToolError::new(
+            ToolErrorCode::ArgumentLimit,
+            format!("command exceeds the {MAX_COMMAND_BYTES} byte limit"),
+        ));
+    }
     let background = arguments
         .get("background")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !background {
-        return Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
-            "foreground terminal execution is not implemented in this runtime lane; retry with background=true and manage the process with process_manage",
-        ));
-    }
-    if arguments
+    let pty = arguments
         .get("pty")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    let heartbeat = arguments
+        .get("heartbeat")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let persist_on_release = arguments
+        .get("persist_on_release")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let notify = arguments.get("notify");
+    let notify_requested = match notify {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Array(_)) => true,
+        Some(_) => {
+            return Ok(json!({
+                "error": "notify must be true/false (notify on exit) or a list of strings (notify on output pattern match)."
+            }))
+        }
+    };
+
+    if !background {
+        if notify_requested {
+            return Ok(json!({
+                "error": "notify only applies to background commands (foreground results return directly). Either drop it, or run as terminal(command=..., background=true, notify=...)."
+            }));
+        }
+        if pty {
+            return Ok(json!({
+                "error": "pty requires background=true (a PTY session is interacted with via process_manage(action='write'/'submit'), which needs a tracked background process). Retry as terminal(command=..., background=true, pty=true)."
+            }));
+        }
+        if persist_on_release {
+            return Ok(json!({
+                "error": "persist_on_release only applies to background commands (a foreground process is awaited inline and has nothing to persist). Retry as terminal(command=..., background=true, persist_on_release=true)."
+            }));
+        }
+        // A foreground heartbeat carries no execution meaning; normalize it
+        // away rather than refusing a call whose command is otherwise valid.
+        let requested = arguments
+            .get("timeout")
+            .and_then(Value::as_i64)
+            .filter(|seconds| *seconds > 0)
+            .map(|seconds| seconds as u64)
+            .unwrap_or(DEFAULT_FOREGROUND_TIMEOUT_SECONDS);
+        let workdir = arguments.get("workdir").and_then(Value::as_str);
+        if requested > FOREGROUND_MAX_TIMEOUT_SECONDS {
+            if !context.background_processes_allowed() {
+                return Err(ToolError::new(
+                    ToolErrorCode::NotImplemented,
+                    format!(
+                        "timeout {requested}s exceeds the {FOREGROUND_MAX_TIMEOUT_SECONDS}s foreground maximum, and this one-call CLI runtime cannot own the promoted background process; use a shorter timeout or `hermes chat --tools`"
+                    ),
+                ));
+            }
+            if pty || notify_requested || heartbeat != 0 || persist_on_release {
+                return Err(ToolError::new(
+                    ToolErrorCode::NotImplemented,
+                    "a promoted background process cannot carry pty, notify, heartbeat, or persist_on_release in this runtime lane",
+                ));
+            }
+            let spawned = spawn_background(context, command, workdir)?;
+            return Ok(json!({
+                "output": "Background process started",
+                "session_id": spawned.id,
+                "pid": spawned.pid,
+                "exit_code": 0,
+                "error": null,
+                "promoted_from_foreground_timeout": requested,
+                "notify_on_complete": false,
+                "note": format!(
+                    "Requested timeout {requested}s exceeds the {FOREGROUND_MAX_TIMEOUT_SECONDS}s foreground maximum, so the command was started as a tracked background process. Completion notifications are not implemented in this runtime lane; use process_manage(action='poll'|'wait'|'log') with the session_id above."
+                ),
+            }));
+        }
+        return run_foreground(context, command, requested, workdir);
+    }
+
+    if !context.background_processes_allowed() {
+        return Err(ToolError::new(
+            ToolErrorCode::NotImplemented,
+            "terminal background processes require a persistent agent runtime; this one-call CLI runtime is torn down when the call returns. Use `hermes chat --tools` to spawn and manage a background process.",
+        ));
+    }
+    if pty {
         return Err(ToolError::new(
             ToolErrorCode::NotImplemented,
             "PTY background sessions are not implemented in this runtime lane; omit pty",
         ));
     }
-    match arguments.get("notify") {
-        None | Some(Value::Bool(false)) => {}
-        Some(_) => {
-            return Err(ToolError::new(
-                ToolErrorCode::NotImplemented,
-                "completion and watch notifications are not implemented in this runtime lane; use process_manage poll/wait to observe the process",
-            ))
-        }
+    if notify_requested {
+        return Err(ToolError::new(
+            ToolErrorCode::NotImplemented,
+            "completion and watch notifications are not implemented in this runtime lane; use process_manage poll/wait to observe the process",
+        ));
     }
-    if arguments
-        .get("heartbeat")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
-        != 0
-    {
+    if heartbeat != 0 {
         return Err(ToolError::new(
             ToolErrorCode::NotImplemented,
             "heartbeat notifications are not implemented in this runtime lane; use 0",
         ));
     }
-    if arguments
-        .get("persist_on_release")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if persist_on_release {
         return Err(ToolError::new(
             ToolErrorCode::NotImplemented,
             "persist_on_release is not implemented in this runtime lane; processes are killed when their owning runtime is dropped",
@@ -1384,8 +1490,482 @@ fn terminal_handler(context: &ToolContext, arguments: &Value) -> Result<Value, T
         "pid": spawned.pid,
         "exit_code": 0,
         "error": null,
-        "hint": "Completion notifications are not implemented in this runtime lane; use process_manage(action='poll'|'wait') to observe it and kill it when done.",
+        "hint": SILENT_BACKGROUND_HINT,
     }))
+}
+
+// ── Foreground execution ────────────────────────────────────────────────────
+
+struct ForegroundCapture {
+    head: String,
+    tail: String,
+    total: u64,
+}
+
+impl ForegroundCapture {
+    fn new() -> Self {
+        Self {
+            head: String::new(),
+            tail: String::new(),
+            total: 0,
+        }
+    }
+
+    fn push(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.total = self.total.saturating_add(text.len() as u64);
+        let mut rest = text;
+        if self.head.len() < FOREGROUND_HEAD_BYTES {
+            let take = (FOREGROUND_HEAD_BYTES - self.head.len()).min(rest.len());
+            let mut end = take;
+            while end > 0 && !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.head.push_str(&rest[..end]);
+            rest = &rest[end..];
+        }
+        if rest.is_empty() {
+            return;
+        }
+        self.tail.push_str(rest);
+        if self.tail.len() > FOREGROUND_TAIL_BYTES {
+            let mut cut = self.tail.len() - FOREGROUND_TAIL_BYTES;
+            while cut < self.tail.len() && !self.tail.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.tail.drain(..cut);
+        }
+    }
+
+    fn is_truncated(&self) -> bool {
+        self.total > (self.head.len() + self.tail.len()) as u64
+    }
+
+    fn render(&self) -> String {
+        if !self.is_truncated() {
+            let mut text = self.head.clone();
+            text.push_str(&self.tail);
+            return text;
+        }
+        let omitted = self
+            .total
+            .saturating_sub((self.head.len() + self.tail.len()) as u64);
+        format!(
+            "{}\n\n... [OUTPUT TRUNCATED - {} chars omitted out of {} total] ...\n\n{}",
+            self.head,
+            format_count(omitted),
+            format_count(self.total),
+            self.tail
+        )
+    }
+}
+
+fn format_count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, character) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(character);
+    }
+    grouped
+}
+
+fn recorded_cwd(context: &ToolContext) -> Option<PathBuf> {
+    let key = cwd_key(context);
+    let map = lock_mutex(cwd_store());
+    map.get(&key).cloned()
+}
+
+fn remember_cwd(context: &ToolContext, path: &Path) {
+    if !path.is_dir() {
+        return;
+    }
+    let key = cwd_key(context);
+    let mut map = lock_mutex(cwd_store());
+    if !map.contains_key(&key) && map.len() >= MAX_CWD_RECORDS {
+        if let Some(oldest) = map.keys().next().cloned() {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, path.to_path_buf());
+}
+
+fn cwd_key(context: &ToolContext) -> String {
+    format!(
+        "{}\u{0}{}",
+        context.owner_id(),
+        context.session_key().unwrap_or("")
+    )
+}
+
+fn clear_owner_cwds(owner: &str) {
+    let prefix = format!("{owner}\u{0}");
+    let mut map = lock_mutex(cwd_store());
+    map.retain(|key, _| !key.starts_with(&prefix));
+}
+
+fn cwd_store() -> &'static Mutex<BTreeMap<String, PathBuf>> {
+    static CWD_STORE: OnceLock<Mutex<BTreeMap<String, PathBuf>>> = OnceLock::new();
+    CWD_STORE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn foreground_cwd(
+    context: &ToolContext,
+    workdir: Option<&str>,
+) -> Result<(PathBuf, Option<String>), ToolError> {
+    if let Some(value) = workdir {
+        if value.is_empty() {
+            return Err(ToolError::invalid_argument(
+                "workdir must not be empty when supplied",
+            ));
+        }
+        let path = PathBuf::from(value);
+        if !path.is_absolute() {
+            return Err(ToolError::invalid_argument(
+                "workdir must be an absolute path",
+            ));
+        }
+        let canonical = fs::canonicalize(&path)
+            .map_err(|_| ToolError::invalid_argument(format!("workdir {path:?} does not exist")))?;
+        if !canonical.is_dir() {
+            return Err(ToolError::invalid_argument(format!(
+                "workdir {canonical:?} is not a directory"
+            )));
+        }
+        return Ok((canonical, None));
+    }
+    let recorded = recorded_cwd(context);
+    if let Some(recorded) = recorded.as_ref().filter(|path| path.is_dir()) {
+        return Ok((recorded.clone(), None));
+    }
+    let fallback = std::env::current_dir()
+        .ok()
+        .filter(|path| path.is_dir())
+        .or_else(|| {
+            context
+                .profile_home()
+                .map(|home| home.home.clone())
+                .filter(|path| path.is_dir())
+        })
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let note = recorded.and_then(|path| {
+        context.session_key().map(|session| {
+            format!(
+                "Working directory {} recorded for session {session} no longer exists; this command ran in {}.",
+                path.display(),
+                fallback.display()
+            )
+        })
+    });
+    Ok((fallback, note))
+}
+
+fn run_foreground(
+    context: &ToolContext,
+    command_text: &str,
+    requested_seconds: u64,
+    workdir: Option<&str>,
+) -> Result<Value, ToolError> {
+    context.check()?;
+    let (cwd, cwd_fallback_note) = foreground_cwd(context, workdir)?;
+    let remaining = context.remaining();
+    if remaining <= FOREGROUND_DEADLINE_MARGIN {
+        return Err(ToolError::new(
+            ToolErrorCode::Timeout,
+            "the dispatch deadline left no room to start the command",
+        ));
+    }
+    let requested = Duration::from_secs(requested_seconds);
+    let deadline = Instant::now() + requested.min(remaining - FOREGROUND_DEADLINE_MARGIN);
+    let home = create_private_home("fg")?;
+    let marker = format!("__HERMES_CWD_{:016x}__", rand::random::<u64>());
+    let script = format!(
+        "{command_text}\n__hermes_rc=$?\nprintf '\\n{marker}%s\\n' \"$PWD\"\nexit $__hermes_rc"
+    );
+    let mut command = sanitized_command(&home);
+    command
+        .arg("-c")
+        .arg(script)
+        .current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            remove_home(&home);
+            return Err(ToolError::handler(format!(
+                "could not start foreground command: {error}"
+            )));
+        }
+    };
+    let capture = Arc::new(Mutex::new(ForegroundCapture::new()));
+    let (done_sender, done_receiver) = std::sync::mpsc::channel::<()>();
+    if let Some(stdout) = child.stdout.take() {
+        spawn_capture_reader(stdout, Arc::clone(&capture), done_sender.clone());
+    } else {
+        let _ = done_sender.send(());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        spawn_capture_reader(stderr, Arc::clone(&capture), done_sender);
+    }
+    let mut timed_out = false;
+    let status = loop {
+        if context.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            remove_home(&home);
+            return Err(ToolError::new(
+                ToolErrorCode::Cancelled,
+                "tool execution was cancelled",
+            ));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                remove_home(&home);
+                return Err(ToolError::handler(format!(
+                    "could not supervise foreground command: {error}"
+                )));
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let status = match child.wait() {
+                Ok(status) => status,
+                Err(error) => {
+                    remove_home(&home);
+                    return Err(ToolError::handler(format!(
+                        "could not reap the timed-out foreground command: {error}"
+                    )));
+                }
+            };
+            timed_out = true;
+            break status;
+        }
+        if let Err(error) = context.interruptible_sleep(FOREGROUND_POLL) {
+            let _ = child.kill();
+            let _ = child.wait();
+            remove_home(&home);
+            return Err(error);
+        }
+    };
+    // Give the pipe readers a short chance to drain. A command that left a
+    // child holding the pipe (`cmd &`) may keep them alive; detach them and
+    // return the output captured so far instead of blocking the tool call.
+    let _ = done_receiver.recv_timeout(Duration::from_millis(150));
+    let _ = done_receiver.recv_timeout(Duration::from_millis(150));
+    let (raw_output, capture_truncated) = {
+        let capture = lock_mutex(&capture);
+        (capture.render(), capture.is_truncated())
+    };
+    remove_home(&home);
+
+    let (mut output, observed_cwd) = split_cwd_marker(&raw_output, &marker);
+    output = strip_ansi(&output);
+    let output = truncate_foreground_output(&output);
+    let output = output.trim().to_owned();
+
+    let mut result = Map::new();
+    result.insert("output".to_owned(), json!(output));
+    if timed_out {
+        result.insert("exit_code".to_owned(), json!(124));
+        result.insert(
+            "error".to_owned(),
+            json!(format!(
+                "Command timed out after {} seconds",
+                requested_seconds
+            )),
+        );
+        result.insert("status".to_owned(), json!("error"));
+        if let Some(note) = cwd_fallback_note {
+            result.insert("cwd_fallback".to_owned(), json!(note));
+        }
+        return Ok(Value::Object(result));
+    }
+    let code = exit_code(status);
+    result.insert("exit_code".to_owned(), json!(code));
+    result.insert("error".to_owned(), Value::Null);
+    if let Some(path) = observed_cwd {
+        if workdir.is_none() {
+            remember_cwd(context, &path);
+        }
+        let changed = fs::canonicalize(&path)
+            .ok()
+            .map(|canonical| canonical != cwd)
+            .unwrap_or_else(|| path != cwd);
+        if changed {
+            result.insert("cwd".to_owned(), json!(path.to_string_lossy().into_owned()));
+        }
+    }
+    if let Some(note) = cwd_fallback_note {
+        result.insert("cwd_fallback".to_owned(), json!(note));
+    }
+    if let Some(note) = interpret_exit_code(command_text, code.unwrap_or_default()) {
+        result.insert("exit_code_meaning".to_owned(), json!(note));
+    }
+    if capture_truncated {
+        result.insert(
+            "truncation_note".to_owned(),
+            json!(format!(
+                "Output exceeded the {FOREGROUND_CAPTURE_BYTES}-byte capture window; the head and tail are shown. Full output was not spilled to disk by this runtime lane."
+            )),
+        );
+    }
+    Ok(Value::Object(result))
+}
+
+fn spawn_capture_reader(
+    mut stream: impl Read + Send + 'static,
+    capture: Arc<Mutex<ForegroundCapture>>,
+    done: std::sync::mpsc::Sender<()>,
+) {
+    let _ = spawn_named("hermes-terminal-reader".to_owned(), move || {
+        let mut buffer = [0u8; 8 * 1024];
+        let mut pending = Vec::new();
+        loop {
+            match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    pending.extend_from_slice(&buffer[..read]);
+                    let text = decode_available(&mut pending);
+                    if !text.is_empty() {
+                        lock_mutex(&capture).push(&text);
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        if !pending.is_empty() {
+            lock_mutex(&capture).push(&String::from_utf8_lossy(&pending));
+        }
+        let _ = done.send(());
+    });
+}
+
+fn split_cwd_marker(output: &str, marker: &str) -> (String, Option<PathBuf>) {
+    let Some(index) = output.rfind(marker) else {
+        return (output.to_owned(), None);
+    };
+    let mut clean = output[..index].to_owned();
+    if clean.ends_with('\n') {
+        clean.pop();
+    }
+    let remainder = &output[index + marker.len()..];
+    let path = remainder.split('\n').next().unwrap_or("").trim().to_owned();
+    let observed = if path.is_empty() {
+        None
+    } else {
+        let candidate = PathBuf::from(&path);
+        candidate.is_dir().then_some(candidate)
+    };
+    (clean, observed)
+}
+
+fn truncate_foreground_output(output: &str) -> String {
+    if output.len() <= FOREGROUND_CAPTURE_BYTES {
+        return output.to_owned();
+    }
+    let mut head_end = FOREGROUND_HEAD_BYTES;
+    while head_end > 0 && !output.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = output.len() - FOREGROUND_TAIL_BYTES;
+    while tail_start < output.len() && !output.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    format!(
+        "{}\n\n... [OUTPUT TRUNCATED - {} chars omitted out of {} total] ...\n\n{}",
+        &output[..head_end],
+        format_count((tail_start - head_end) as u64),
+        format_count(output.len() as u64),
+        &output[tail_start..]
+    )
+}
+
+fn interpret_exit_code(command: &str, code: i32) -> Option<String> {
+    if code == 0 {
+        return None;
+    }
+    let signal = if code < 0 {
+        Some(-code)
+    } else if code > 128 {
+        Some(code - 128)
+    } else {
+        None
+    };
+    if let Some(signum) = signal {
+        let note = match signum {
+            3 => Some("SIGQUIT (quit from keyboard)"),
+            4 => Some("SIGILL (illegal instruction — corrupt binary or wrong architecture)"),
+            6 => Some("SIGABRT (abort — assertion failure, fatal runtime error, or glibc abort)"),
+            7 => Some("SIGBUS (bus error — misaligned or unmapped memory access)"),
+            8 => Some("SIGFPE (fatal arithmetic error, e.g. integer division by zero)"),
+            9 => Some("SIGKILL — often the kernel OOM killer on memory exhaustion, or an explicit kill -9"),
+            11 => Some("SIGSEGV (segmentation fault — the program crashed)"),
+            13 => Some("SIGPIPE (wrote to a closed pipe — e.g. output piped to a reader that exited)"),
+            15 => Some("SIGTERM (terminated — kill/timeout or shutdown requested it to stop)"),
+            24 => Some("SIGXCPU (CPU time limit exceeded)"),
+            25 => Some("SIGXFSZ (file size limit exceeded)"),
+            _ => None,
+        };
+        if let Some(note) = note {
+            return Some(if code < 0 {
+                format!("Command terminated by signal {signum}: {note}")
+            } else {
+                format!("Exit code {code} usually means the command was terminated by signal {signum}: {note}")
+            });
+        }
+        return Some(if code < 0 {
+            format!("Command terminated by signal {signum}")
+        } else {
+            format!("Exit code {code} usually means the command was terminated by signal {signum}")
+        });
+    }
+    let last_segment = command
+        .split(['|', ';'])
+        .flat_map(|segment| segment.split("&&"))
+        .flat_map(|segment| segment.split("||"))
+        .last()
+        .unwrap_or(command)
+        .trim();
+    let base = last_segment
+        .split_whitespace()
+        .find(|word| !word.contains('=') || word.starts_with('-'))
+        .map(|word| word.rsplit('/').next().unwrap_or(word))
+        .unwrap_or("");
+    let meaning = match base {
+        "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" if code == 1 => {
+            Some("No matches found (not an error)")
+        }
+        "diff" | "colordiff" if code == 1 => Some("Files differ (expected, not an error)"),
+        "test" | "[" if code == 1 => Some("Condition evaluated to false (expected, not an error)"),
+        "find" if code == 1 => {
+            Some("Some directories were inaccessible (partial results may still be valid)")
+        }
+        "curl" => match code {
+            6 => Some("Could not resolve host"),
+            7 => Some("Failed to connect to host"),
+            22 => Some("HTTP response code indicated error (e.g. 404, 500)"),
+            28 => Some("Operation timed out"),
+            _ => None,
+        },
+        "git" if code == 1 => {
+            Some("Non-zero exit (often normal — e.g. 'git diff' returns 1 when files differ)")
+        }
+        _ => None,
+    };
+    meaning.map(str::to_owned)
 }
 
 fn validate_session_id(session_id: &str) -> Result<(), ToolError> {

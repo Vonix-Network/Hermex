@@ -4,7 +4,8 @@
     "commit": "750c82d8c6ea29fe0d431cd71d4baef86692eb64",
     "paths": [
       "tools/terminal_tool.py",
-      "tools/terminal_tool_background.py"
+      "tools/terminal_tool_background.py",
+      "tools/terminal_tool_result.py"
     ],
     "route": "registry",
     "schema": {
@@ -61,81 +62,53 @@
         ]
       }
     },
+    "foreground_result": {
+      "output": "<combined stdout+stderr, ANSI-stripped, head+tail truncated>",
+      "exit_code": "<process exit status; negative for signal death>",
+      "error": null,
+      "cwd": "<present only when the command changed directory>"
+    },
     "background_spawn_result": {
       "output": "Background process started",
-      "session_id": "proc_<12 hex>",
+      "session_id": "proc_<16 hex>",
       "pid": "<owned child pid>",
       "exit_code": 0,
       "error": null
     },
     "notes": [
-      "The oracle spawns through terminal_backends.process_registry.spawn_local; a one-shot CLI lingers for notify_on_complete processes, and persist_on_release opts out of agent-lifecycle cleanup.",
-      "The candidate implements only background=true. Foreground execution, PTY sessions, notify/watch/heartbeat delivery, persist_on_release, and retained receipts are absent and are refused with not_implemented instead of being simulated.",
-      "The candidate runs /bin/sh -c with env_clear plus a PATH/LANG/TERM/USER/SHELL allowlist, a private mode-0700 HOME/TMPDIR, and its own process group. Parent secret environment entries are not inherited.",
-      "The candidate registry is process-local and owned by one ToolRuntime; dropping the last runtime clone kills its live children. A one-call `hermes tools call` runtime therefore refuses terminal(background=true)."
+      "The oracle spawns through terminal_backends.process_registry.spawn_local and captures foreground output with a 40/60 head/tail window (default 50,000 bytes).",
+      "The candidate runs foreground commands through /bin/sh -c under its own supervisor, captures a 50,000-byte head+tail window, records the session cwd from a shell marker, and returns the oracle's output/exit_code/error envelope.",
+      "The candidate refuses PTY sessions, notify/watch/heartbeat delivery, persist_on_release, and process handoff with not_implemented instead of simulating them.",
+      "The candidate runs /bin/sh -c with env_clear plus a PATH/LANG/TERM/USER/SHELL allowlist, a private mode-0700 HOME/TMPDIR, and its own process group. Parent secret environment entries are not inherited. Exported shell variables are not persisted between calls.",
+      "The candidate registry is process-local and owned by one ToolRuntime; dropping the last runtime clone kills its live children. A one-call `hermes tools call` runtime therefore refuses terminal(background=true).",
+      "Output is not spilled to a file by this lane; the result carries a truncation_note instead of a full_output_path."
     ]
   },
   "candidate": {
-    "name": "terminal",
-    "description": "Run a shell command as a tracked local background process (background=true only). Returns a session_id for process_manage poll/log/wait/kill/write/submit/close. Commands run through /bin/sh -c in a sanitized environment with a private HOME. Foreground execution, PTY sessions, completion notifications, and persist_on_release are not implemented in this runtime lane and are refused explicitly.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "background": {
-          "type": "boolean",
-          "description": "Only for commands that must keep running after this call returns; returns a session_id. This lane requires true.",
-          "default": false
-        },
-        "command": {
-          "type": "string"
-        },
-        "heartbeat": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Not implemented in this lane; only 0 is accepted.",
-          "default": 0
-        },
-        "notify": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "maxLength": 128
-              },
-              "maxItems": 16
-            }
-          ],
-          "description": "Not implemented in this lane; only notify=false is accepted.",
-          "default": false
-        },
-        "persist_on_release": {
-          "type": "boolean",
-          "description": "Not implemented in this lane; processes are killed when their owning runtime is dropped.",
-          "default": false
-        },
-        "pty": {
-          "type": "boolean",
-          "description": "Not implemented in this lane; pty=true is refused.",
-          "default": false
-        },
-        "timeout": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "Accepted for oracle schema parity; background spawns return immediately and ignore it."
-        },
-        "workdir": {
-          "type": "string",
-          "description": "Absolute working directory for this command only."
-        }
-      },
-      "required": [
-        "command"
-      ],
-      "additionalProperties": false
+    "description": "Exact oracle TERMINAL_TOOL_DESCRIPTION.",
+    "supports": [
+      "foreground execution",
+      "background execution",
+      "workdir",
+      "per-session cwd persistence",
+      "timeout > 600s promoted to a tracked background process"
+    ],
+    "refuses": [
+      "pty",
+      "notify",
+      "heartbeat",
+      "persist_on_release",
+      "process_manage handoff"
+    ],
+    "foreground": {
+      "default_timeout_seconds": 180,
+      "max_timeout_seconds": 600,
+      "capture_bytes": 50000
+    },
+    "background": {
+      "max_tracked_processes": 64,
+      "rolling_output_bytes": 200000,
+      "finished_ttl_seconds": 1800
     }
   }
 }

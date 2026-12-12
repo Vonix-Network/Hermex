@@ -525,14 +525,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "setup_beat",
         toolset: "onboarding",
         required: &["beat"],
-        class: CatalogueClass::CatalogOnly,
-        oracle_route: OracleRoute::Registry,
-    },
-    OracleTool {
-        name: "show_tip",
-        toolset: "desktop_ui",
-        required: &["text", "selector"],
-        class: CatalogueClass::UserPathIntegrated,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {

@@ -1,5 +1,5 @@
 //! Differential witnesses for the self-owned `process_manage` / `terminal`
-//! background runtime.
+//! process runtime (foreground supervision plus tracked background children).
 //!
 //! `tests/fixtures/process_manage_oracle.json` records the pinned v1.0.2
 //! oracle schema and the candidate's documented limits; every assertion
@@ -14,6 +14,7 @@ use hermes_agent_rs::tools::{
     ORACLE_TAG,
 };
 use serde_json::{json, Value};
+use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -175,21 +176,44 @@ fn process_schema_matches_the_pinned_oracle_fixture() {
 }
 
 #[test]
-fn terminal_schema_matches_the_recorded_background_contract() {
+fn terminal_schema_matches_the_pinned_oracle_fixture() {
     let fixture = terminal_fixture();
     assert_eq!(fixture["oracle"]["tag"], ORACLE_TAG);
     assert_eq!(fixture["oracle"]["commit"], ORACLE_COMMIT);
-    let expected = &fixture["candidate"];
+    let oracle = &fixture["oracle"]["schema"];
     let runtime = ToolRuntime::production();
     let definition = terminal_definition(&runtime);
     let function = &definition["function"];
-    assert_eq!(function["name"], expected["name"]);
-    assert_eq!(function["description"], expected["description"]);
-    assert_eq!(function["parameters"]["required"], json!(["command"]));
+    assert_eq!(function["name"], oracle["name"]);
+    assert_eq!(function["description"], oracle["description"]);
+    assert_eq!(
+        function["parameters"]["required"],
+        oracle["parameters"]["required"]
+    );
     assert_eq!(function["parameters"]["additionalProperties"], false);
     let properties = &function["parameters"]["properties"];
-    assert_eq!(properties["background"]["type"], "boolean");
+    let expected = &oracle["parameters"]["properties"];
+    for name in [
+        "command",
+        "background",
+        "timeout",
+        "workdir",
+        "pty",
+        "notify",
+        "heartbeat",
+        "persist_on_release",
+    ] {
+        assert!(properties[name].is_object(), "property {name}");
+    }
     assert_eq!(properties["background"]["default"], false);
+    assert_eq!(
+        properties["background"]["description"],
+        expected["background"]["description"]
+    );
+    assert_eq!(
+        properties["workdir"]["description"],
+        expected["workdir"]["description"]
+    );
     assert_eq!(properties["notify"]["anyOf"][0]["type"], "boolean");
     assert_eq!(properties["notify"]["anyOf"][1]["type"], "array");
     assert_eq!(properties["notify"]["anyOf"][1]["maxItems"], 16);
@@ -197,10 +221,7 @@ fn terminal_schema_matches_the_recorded_background_contract() {
     assert_eq!(properties["persist_on_release"]["default"], false);
     assert_eq!(properties["heartbeat"]["minimum"], 0);
     assert_eq!(properties["timeout"]["minimum"], 1);
-    assert!(function["description"]
-        .as_str()
-        .expect("description")
-        .contains("background=true only"));
+    assert_eq!(fixture["candidate"]["foreground"]["capture_bytes"], 50_000);
 }
 
 #[test]
@@ -796,19 +817,9 @@ fn terminal_output_and_environment_are_bounded() {
 }
 
 #[test]
-fn terminal_refuses_unsupported_modes_and_ephemeral_runtimes() {
+fn terminal_refuses_unsupported_modes_and_ephemeral_backgrounds() {
     let runtime = ToolRuntime::production();
     let cases = [
-        (
-            json!({"command": "true"}),
-            ToolErrorCode::NotImplemented,
-            "foreground",
-        ),
-        (
-            json!({"command": "true", "background": false}),
-            ToolErrorCode::NotImplemented,
-            "foreground",
-        ),
         (
             json!({"command": "true", "background": true, "pty": true}),
             ToolErrorCode::NotImplemented,
@@ -888,6 +899,139 @@ fn terminal_refuses_unsupported_modes_and_ephemeral_runtimes() {
     assert_eq!(outcome.code, Some(ToolErrorCode::NotImplemented));
     assert!(outcome.content.contains("persistent agent runtime"));
     assert!(outcome.content.contains("hermes chat --tools"));
+}
+
+#[test]
+fn terminal_foreground_returns_the_oracle_envelope() {
+    let runtime = ToolRuntime::production();
+    let (outcome, parsed) = dispatch_json_tool(
+        &runtime,
+        "terminal",
+        &json!({"command": "printf 'hello\\n'; printf 'oops\\n' >&2; exit 3"}),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    assert_eq!(parsed["exit_code"], 3);
+    assert_eq!(parsed["error"], Value::Null);
+    let output = parsed["output"].as_str().expect("output");
+    assert!(output.contains("hello"), "{output}");
+    assert!(output.contains("oops"), "{output}");
+}
+
+#[test]
+fn terminal_foreground_tracks_cwd_per_session() {
+    let runtime = ToolRuntime::production();
+    let root = std::env::temp_dir().join(format!(
+        "hermes-terminal-cwd-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).expect("temp cwd");
+    let root_text = root.to_string_lossy().into_owned();
+
+    let first = runtime.dispatch(
+        DispatchRequest::new(
+            "terminal",
+            &json!({"command": format!("cd {} && pwd", shell_quote(&root_text))}).to_string(),
+        )
+        .session("session-a"),
+    );
+    let first: Value = serde_json::from_str(&first.content).expect("first result");
+    assert_eq!(first["exit_code"], 0, "{first}");
+    assert_eq!(first["cwd"], json!(root_text), "{first}");
+
+    let second = runtime
+        .dispatch(DispatchRequest::new("terminal", r#"{"command":"pwd"}"#).session("session-a"));
+    let second: Value = serde_json::from_str(&second.content).expect("second result");
+    assert_eq!(second["exit_code"], 0, "{second}");
+    assert!(second["output"]
+        .as_str()
+        .expect("output")
+        .contains(&root_text));
+
+    let other = runtime
+        .dispatch(DispatchRequest::new("terminal", r#"{"command":"pwd"}"#).session("session-b"));
+    let other: Value = serde_json::from_str(&other.content).expect("other result");
+    assert!(!other["output"]
+        .as_str()
+        .expect("output")
+        .contains(&root_text));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn terminal_foreground_timeout_returns_124_and_partial_output() {
+    let runtime = ToolRuntime::production();
+    let started = Instant::now();
+    let (outcome, parsed) = dispatch_json_tool(
+        &runtime,
+        "terminal",
+        &json!({"command": "printf 'before\\n'; sleep 5", "timeout": 1}),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    assert_eq!(parsed["exit_code"], 124);
+    assert_eq!(parsed["status"], "error");
+    assert!(parsed["error"]
+        .as_str()
+        .expect("error")
+        .contains("timed out after 1 seconds"));
+    assert!(parsed["output"]
+        .as_str()
+        .expect("output")
+        .contains("before"));
+    assert!(
+        elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(3),
+        "{elapsed:?}"
+    );
+}
+
+#[test]
+fn terminal_foreground_truncates_head_and_tail() {
+    let runtime = ToolRuntime::production();
+    let (outcome, parsed) = dispatch_json_tool(
+        &runtime,
+        "terminal",
+        &json!({"command": "head -c 60000 /dev/zero | tr '\\0' 'a'; printf 'END\\n'"}),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    let output = parsed["output"].as_str().expect("output");
+    assert!(output.contains("[OUTPUT TRUNCATED"), "{}", output.len());
+    assert!(output.contains("chars omitted out of"), "{}", output.len());
+    assert!(output.ends_with("END"), "{}", output.len());
+    assert!(output.len() <= 50_200, "{}", output.len());
+}
+
+#[test]
+fn terminal_foreground_runs_on_an_ephemeral_runtime() {
+    let runtime = ToolRuntime::production().without_background_processes();
+    let (outcome, parsed) = dispatch_json_tool(
+        &runtime,
+        "terminal",
+        &json!({"command": "printf 'ephemeral\\n'"}),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    assert_eq!(parsed["exit_code"], 0);
+    assert!(parsed["output"]
+        .as_str()
+        .expect("output")
+        .contains("ephemeral"));
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn dispatch_json_tool(
+    runtime: &ToolRuntime,
+    tool: &str,
+    arguments: &Value,
+) -> (DispatchOutcome, Value) {
+    let outcome = dispatch_tool(runtime, tool, arguments);
+    let parsed = serde_json::from_str(&outcome.content).unwrap_or(Value::Null);
+    (outcome, parsed)
 }
 
 #[test]

@@ -44,6 +44,7 @@ mod discord;
 mod filesystem;
 mod kanban;
 mod memory;
+mod onboarding;
 mod process;
 mod profile;
 mod session_search;
@@ -149,6 +150,7 @@ pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
     "patch",
     "process_manage",
     "read_file",
+    "setup_beat",
     "search_files",
     "session_search",
     "set_theme",
@@ -2119,6 +2121,7 @@ pub fn production_registry_with_root_and_web_and_desktop(
     process::register_terminal_tool(&mut registry).expect("terminal registration is valid");
     web::register_web_tools(&mut registry, web_config).expect("web tool registrations are valid");
     cron::register_cronjob_tool(&mut registry).expect("cronjob_manage registration is valid");
+    onboarding::register_setup_beat_tool(&mut registry).expect("setup_beat registration is valid");
     memory::register_memory_tool(&mut registry).expect("memory tool registration is valid");
     skills::register_skills_tools(&mut registry).expect("skills tool registrations are valid");
     desktop_bridge::register_desktop_tools(&mut registry, &desktop_config)

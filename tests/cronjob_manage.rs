@@ -881,8 +881,8 @@ fn catalogue_count_and_tool_listing_expose_the_new_dispatch_path() {
         json!(["action"])
     );
     let counts = hermes_agent_rs::tools::catalogue_class_counts();
-    assert_eq!(counts.get("user_path_integrated"), Some(&16));
-    assert_eq!(counts.get("catalog_only"), Some(&68));
+    assert_eq!(counts.get("user_path_integrated"), Some(&34));
+    assert_eq!(counts.get("catalog_only"), Some(&42));
     let tool = oracle_tool("cronjob_manage").expect("catalogued");
     assert_eq!(tool.required, &["action"]);
     assert_eq!(tool.toolset, "cronjob");

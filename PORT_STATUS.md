@@ -12,6 +12,22 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
+## Combined integration state
+
+This worktree is the exact successor of the agent tool-loop candidate and the durable gateway
+controls candidate on the runtime-wiring base. The candidates touch disjoint source and test
+files; only the `CHANGELOG.md` and `PORT_STATUS.md` entries overlapped and both were preserved.
+No source behavior was rewritten during integration.
+
+Fresh whole-tree gates on this combined tree pass: `cargo fmt --all -- --check`,
+`cargo check --all-targets --offline --locked`,
+`cargo test --all-targets --offline --locked --no-fail-fast` (141 passed, 1 ignored),
+and `cargo clippy --all-targets --all-features --offline --locked -- -D warnings`.
+An isolated `HERMES_HOME` user-path smoke covered mock chat, `chat --tools` through a loopback
+provider, `tools call`, the gateway loopback server-request push/answer fixture, MCP status,
+plugin inspect, sessions list, and doctor. This remains a candidate-only source integration; no
+release, deployment, publication, push, or production effect was performed.
+
 ## Candidate boundary
 
 | Surface | Candidate state | Evidence boundary |

@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Added the bounded, capability-gated `execute_code` lane (`src/tools/code_execution.rs` and the
+  private `src/tools/execute_code_stub.py` RPC module). `execute_code` is absent from the default
+  production registry; a gateway session must negotiate the separate explicit
+  `toolsets: ["code_execution"]` capability (optionally together with `clarify`), and `clarify`
+  never implies it. The handler runs one Python 3.8+ process per call in a private mode-0700
+  directory, rebuilds the child environment from a non-secret allowlist (no ambient `HERMES_*`,
+  tokens, passwords, or provider credentials), resolves the interpreter and cwd explicitly,
+  reports a deleted configured cwd as `cwd_fallback`, canonicalizes a symlinked cwd, caps the
+  script at 12 KiB, and enforces the caller deadline/300-second ceiling, cancellation, a 50-call
+  budget, and exact head/tail stdout/stderr truncation metadata. On timeout or cancellation the
+  child process group is killed and reaped, and the private directory is removed.
+  Scripts can call `read_file`, `write_file`, `search_files`, `patch`, and a foreground-only
+  `terminal` through a token-authenticated file RPC bridge. The file tools are the existing
+  workspace-confined Rust handlers; terminal workdirs and arguments are confined, and lifecycle
+  commands are refused conservatively. Web stubs return structured `not_implemented` results and
+  never touch the network. There is no persistent kernel, remote backend, MCP/plugin loading,
+  PTY/background terminal, per-call approval prompt, or OS isolation claim; `clarify`-only and
+  ordinary sessions keep their existing surfaces. Added 15 adversarial execute_code tests plus a
+  loopback gateway capability/tool-round witness, and updated the catalogue classification to 16
+  user-path-integrated, one capability-gated dispatchable (`execute_code`), and 68 catalog-only
+  entries. No live provider, credential, external network, release, deployment, publication,
+  push, service restart, or production effect was added or performed.
+
 - Repaired the successor-review findings on the gateway provider turn. Tool-round persistence now
   crosses an explicit `ToolRoundCommitFence` on a gateway-owned turn: the fence checks the exact
   admission/execution-generation terminal claim and appends the assistant tool-call and paired

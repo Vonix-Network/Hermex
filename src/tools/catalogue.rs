@@ -18,11 +18,14 @@
 //! `CatalogueClass::UserPathIntegrated` (real handlers reachable from
 //! `hermes chat --tools` and `hermes tools call`; the one-call CLI runtime
 //! refuses `terminal(background=true)` because it cannot own the child after
-//! the call returns). The remaining 69 entries record the
-//! upstream identity and schema surface but register no handler, so none of
-//! them is dispatchable here. `clarify` additionally has a tool-layer contract
-//! in [`crate::clarify`] (schema, normalization, result shaping) but no
-//! callback/session seam, so it stays catalog-only.
+//! the call returns). `execute_code` is
+//! `CatalogueClass::Dispatchable`: it has a bounded handler but is absent from
+//! the default registry and reachable only after an authenticated gateway
+//! session negotiates the explicit `code_execution` capability. The remaining
+//! 68 entries record the upstream identity and schema surface but register no
+//! handler. `clarify` additionally has a tool-layer contract in
+//! [`crate::clarify`] and an opt-in interactive turn seam; it is registered
+//! only for the explicit `clarify` capability.
 
 use super::{CatalogueClass, OracleRoute, OracleTool};
 use std::collections::BTreeMap;
@@ -182,7 +185,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "execute_code",
         toolset: "code_execution",
         required: &["code"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::Dispatchable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -649,7 +652,8 @@ pub fn oracle_tool(name: &str) -> Option<&'static OracleTool> {
 }
 
 /// Counts by port classification. This candidate has 16
-/// user-path-integrated oracle tools and 69 catalog-only entries.
+/// user-path-integrated tools, one capability-gated dispatchable tool
+/// (`execute_code`), and 68 catalog-only entries.
 pub fn catalogue_class_counts() -> BTreeMap<&'static str, usize> {
     let mut counts = BTreeMap::new();
     for tool in ORACLE_TOOLS {

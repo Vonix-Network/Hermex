@@ -24,7 +24,8 @@ use crate::home::ProfileHome;
 use crate::persistence::{now_seconds, MessageInput, SessionStore};
 use crate::provider::{default_provider_registry, LocalOpenAiProvider, ProviderRoute};
 use crate::tools::{
-    gateway_registry_for_toolsets, CancelToken, DispatchLimits, Scope, ToolRuntime, CLARIFY_TOOLSET,
+    gateway_registry_for_toolsets, CancelToken, DispatchLimits, Scope, ToolRuntime,
+    CLARIFY_TOOLSET, CODE_EXECUTION_TOOLSET,
 };
 use crate::turns::{
     InteractiveControlOpener, InteractiveToolHost, PendingTurn, TurnBinding, TurnError,
@@ -86,9 +87,10 @@ const MAX_EVENT_BYTES_PER_SESSION: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_EVENT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SESSION_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_TEXT_BYTES: usize = 64 * 1024 * 1024;
-/// The only session toolset this candidate negotiates. It is also the gateway provider-turn
-/// opt-in: a session without it keeps the ordinary terminal `provider_unavailable` admission.
+/// The bounded session toolsets this candidate negotiates. Either one is an
+/// explicit provider-turn opt-in; `clarify` never implies `code_execution`.
 const GATEWAY_TOOLSET_CLARIFY: &str = CLARIFY_TOOLSET;
+const GATEWAY_TOOLSET_CODE_EXECUTION: &str = CODE_EXECUTION_TOOLSET;
 const GATEWAY_MAX_TOOL_ROUNDS: u32 = 4;
 const GATEWAY_MAX_TOOL_CALLS: u32 = 8;
 const GATEWAY_MAX_TOOL_CALLS_PER_ROUND: u32 = 4;
@@ -1060,19 +1062,34 @@ fn normalized_submission_params(params: &SessionSubmitParams) -> Result<Value, S
     Ok(value)
 }
 
-/// The candidate negotiates exactly one optional session capability. An absent or empty
-/// list is the ordinary no-capability session; any other value fails closed.
+/// The candidate negotiates at most the two explicit session capabilities.
+/// An absent or empty list is the ordinary no-capability session; duplicates,
+/// unknown values, and anything outside this set fail closed.
 fn normalize_toolsets(toolsets: Option<&[String]>) -> Result<Vec<String>, &'static str> {
-    match toolsets {
-        None => Ok(Vec::new()),
-        Some([]) => Ok(Vec::new()),
-        Some([only]) if only == GATEWAY_TOOLSET_CLARIFY => {
-            Ok(vec![GATEWAY_TOOLSET_CLARIFY.to_owned()])
-        }
-        Some(_) => {
-            Err("toolsets may only contain the single bounded session capability \"clarify\"")
+    let Some(toolsets) = toolsets.filter(|toolsets| !toolsets.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut clarify = false;
+    let mut code_execution = false;
+    for toolset in toolsets {
+        if toolset == GATEWAY_TOOLSET_CLARIFY && !clarify {
+            clarify = true;
+        } else if toolset == GATEWAY_TOOLSET_CODE_EXECUTION && !code_execution {
+            code_execution = true;
+        } else {
+            return Err(
+                "toolsets may contain only the distinct bounded session capabilities \"clarify\" and \"code_execution\"",
+            );
         }
     }
+    let mut normalized = Vec::with_capacity(2);
+    if clarify {
+        normalized.push(GATEWAY_TOOLSET_CLARIFY.to_owned());
+    }
+    if code_execution {
+        normalized.push(GATEWAY_TOOLSET_CODE_EXECUTION.to_owned());
+    }
+    Ok(normalized)
 }
 
 // ── Ticket/auth foundation ─────────────────────────────────────────────────────────────────
@@ -4406,10 +4423,7 @@ impl GatewayState {
         }
         let toolsets = normalize_toolsets(params.toolsets.as_deref())
             .map_err(|detail| invalid_params(id.clone(), detail))?;
-        if toolsets
-            .iter()
-            .any(|toolset| toolset == GATEWAY_TOOLSET_CLARIFY)
-        {
+        if !toolsets.is_empty() {
             let Some(provider) = self.config.provider.as_ref() else {
                 return Err(invalid_params(
                     id,
@@ -4492,9 +4506,7 @@ impl GatewayState {
         let durable_session_id = format!("gateway-{}-{}", self.replay_epoch, session_id);
         let title = params.title.clone().unwrap_or_default();
         let model = params.model.clone().or_else(|| {
-            toolsets
-                .iter()
-                .any(|toolset| toolset == GATEWAY_TOOLSET_CLARIFY)
+            (!toolsets.is_empty())
                 .then(|| {
                     self.config
                         .provider
@@ -5330,10 +5342,7 @@ impl GatewayState {
         {
             return Err(quota_response(id, "text quota exceeded"));
         }
-        let gateway_capability = session
-            .toolsets
-            .iter()
-            .any(|toolset| toolset == GATEWAY_TOOLSET_CLARIFY);
+        let gateway_capability = !session.toolsets.is_empty();
         if let Some(provider) = self.config.provider.clone().filter(|_| gateway_capability) {
             return self.prompt_submit_gateway_turn(
                 id,

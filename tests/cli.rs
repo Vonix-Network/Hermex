@@ -381,7 +381,7 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
         "string"
     );
     assert_eq!(listed["catalogue"]["oracle_tool_count"], 85);
-    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 69);
+    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 68);
     assert_eq!(listed["catalogue"]["classes"]["user_path_integrated"], 16);
     assert_eq!(
         listed["catalogue"]["classes"]

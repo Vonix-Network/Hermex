@@ -36,12 +36,23 @@
 //! unavailability path returns a bounded tool result or error, never a
 //! synthesized answer.
 //!
+//! `execute_code` is also opt-in and doubly gated. [`production_registry`]
+//! does not register it; only [`gateway_registry_for_toolsets`] does, and only
+//! when an authenticated session explicitly negotiated the separate
+//! [`CODE_EXECUTION_TOOLSET`] capability. Its handler runs one Python process
+//! per call in a private directory with a rebuilt non-secret environment, a
+//! bounded tool-call RPC bridge over the existing confined file handlers, a
+//! foreground-only terminal, a 300 s ceiling, cancellation-driven process-
+//! group kill, and head/tail output caps. It is a process-level bound, not an
+//! OS isolation jail; the capability is the authorization boundary.
+//!
 //! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
 //! the shared token at the deadline, but a handler that never checks its
 //! [`ToolContext`] can outlive the call in a detached worker. The caller's
 //! result remains bounded either way.
 
 mod catalogue;
+mod code_execution;
 mod cron;
 mod filesystem;
 mod memory;
@@ -55,6 +66,11 @@ mod web;
 pub use catalogue::{
     catalogue_class_counts, oracle_tool, oracle_tools, ORACLE_COMMIT, ORACLE_TAG, ORACLE_TOOLS,
     ORACLE_TOOL_COUNT,
+};
+pub use code_execution::{
+    register_code_execution_tool, CodeExecutionConfig, CODE_EXECUTION_TOOLSET,
+    EXECUTE_CODE_LOCAL_TOOLS, EXECUTE_CODE_TIMEOUT, MAX_EXECUTE_CODE_SCRIPT_BYTES,
+    MAX_EXECUTE_CODE_STDERR_BYTES, MAX_EXECUTE_CODE_STDOUT_BYTES, MAX_EXECUTE_CODE_TOOL_CALLS,
 };
 pub use filesystem::{
     DEFAULT_READ_LIMIT, MAX_READ_CHARS, MAX_READ_FILE_BYTES, MAX_SEARCH_LIMIT, MAX_WRITE_BYTES,
@@ -111,9 +127,14 @@ pub const PRODUCTION_PROBE_TOOLS: &[&str] = &[
     "port_probe_slow",
 ];
 
-/// The only gateway session capability this candidate negotiates. The capability
-/// name is also the toolset entry in the oracle's `tools.toolsets` table.
+/// The interactive clarify gateway session capability. It is separate from
+/// [`CODE_EXECUTION_TOOLSET`] and never implies it.
 pub const CLARIFY_TOOLSET: &str = "clarify";
+
+/// Oracle-named tools that have a real handler only behind the explicit
+/// [`CODE_EXECUTION_TOOLSET`] capability. They are absent from
+/// [`production_registry`] and from the `clarify` surface.
+pub const CAPABILITY_GATED_ORACLE_TOOLS: &[&str] = &["execute_code"];
 
 /// Oracle-named tools with a real handler in [`production_registry`].
 pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
@@ -845,6 +866,10 @@ pub struct RegisteredTool {
     schema: ToolSchema,
     allowed_scopes: BTreeSet<Scope>,
     timeout: Option<Duration>,
+    /// Per-tool ceiling for a synchronous call. `None` uses the runtime's
+    /// [`DispatchLimits::max_timeout`]. Only tools with their own bounded
+    /// long-running work (currently `execute_code`) raise it.
+    timeout_ceiling: Option<Duration>,
     handler: ToolHandler,
     interactive: bool,
     raw_definition: Option<Value>,
@@ -945,6 +970,29 @@ impl ToolRegistry {
         )
     }
 
+    /// Raise (or lower) the synchronous deadline ceiling for one registered
+    /// tool. The runtime's global `max_timeout` would otherwise clamp a
+    /// deliberately long-running handler to the per-call default.
+    pub fn set_timeout_ceiling(
+        &mut self,
+        name: &str,
+        ceiling: Duration,
+    ) -> Result<(), RegistryError> {
+        if ceiling.is_zero() || ceiling > ABSOLUTE_MAX_TIMEOUT {
+            return Err(RegistryError::InvalidLimits(format!(
+                "timeout ceiling for '{name}' must be positive and at most {} seconds",
+                ABSOLUTE_MAX_TIMEOUT.as_secs()
+            )));
+        }
+        let Some(tool) = self.tools.get_mut(name) else {
+            return Err(RegistryError::InvalidLimits(format!(
+                "cannot set a timeout ceiling for unregistered tool '{name}'"
+            )));
+        };
+        tool.timeout_ceiling = Some(ceiling);
+        Ok(())
+    }
+
     /// Register a tool that may only run through [`ToolRuntime::dispatch_interactive`].
     /// `definition` is the exact OpenAI-format definition served to the provider; it must
     /// describe `name`.
@@ -1025,6 +1073,7 @@ impl ToolRegistry {
                 schema,
                 allowed_scopes: scopes.iter().copied().collect(),
                 timeout,
+                timeout_ceiling: None,
                 handler: Arc::new(handler),
                 interactive,
                 raw_definition,
@@ -1269,10 +1318,17 @@ impl DispatchLimits {
         Ok(())
     }
 
-    fn effective_timeout(&self, requested: Option<Duration>) -> Duration {
+    fn effective_timeout_with_ceiling(
+        &self,
+        requested: Option<Duration>,
+        tool_ceiling: Option<Duration>,
+    ) -> Duration {
+        let ceiling = tool_ceiling
+            .unwrap_or(self.max_timeout)
+            .min(ABSOLUTE_MAX_TIMEOUT);
         requested
             .unwrap_or(self.default_timeout)
-            .min(self.max_timeout)
+            .min(ceiling)
             .max(Duration::from_millis(1))
     }
 }
@@ -1622,9 +1678,10 @@ impl ToolRuntime {
             ));
         }
         let timeout = match mode {
-            DispatchMode::Synchronous => self
-                .limits
-                .effective_timeout(request.timeout.or(tool.timeout)),
+            DispatchMode::Synchronous => self.limits.effective_timeout_with_ceiling(
+                request.timeout.or(tool.timeout),
+                tool.timeout_ceiling,
+            ),
             DispatchMode::Interactive => interactive_timeout(request.timeout),
         };
         let context = ToolContext {
@@ -1842,15 +1899,30 @@ pub fn production_registry_with_web_config(config: WebProviderConfig) -> ToolReg
 ///
 /// The capability list is the whole surface: nothing from
 /// [`production_registry`] is registered implicitly, so a `clarify`-only
-/// session exposes exactly the `clarify` definition. An unknown capability
-/// fails closed. This constructor never reads the web/filesystem/process
-/// environment, so no ambient `SEARXNG_URL`, `JINA_READER_URL`, or
-/// `JINA_API_KEY` credential is loaded for a capability turn.
+/// session exposes exactly the `clarify` definition and a `code_execution`
+/// session exposes exactly `execute_code`. An unknown capability fails closed.
+/// This constructor never reads the web/filesystem/process registry
+/// environment or a credential-bearing variable, so no ambient `SEARXNG_URL`,
+/// `JINA_READER_URL`, or `JINA_API_KEY` is loaded for a capability turn. The
+/// code capability reads only its explicit non-secret `HERMES_EXECUTE_CODE_*`
+/// path seams.
 pub fn gateway_registry_for_toolsets(toolsets: &[String]) -> Result<ToolRegistry, RegistryError> {
+    gateway_registry_for_toolsets_with_code_config(toolsets, CodeExecutionConfig::from_env())
+}
+
+/// [`gateway_registry_for_toolsets`] with an explicit execute_code
+/// configuration. Deterministic tests use this instead of mutating process
+/// environment.
+pub fn gateway_registry_for_toolsets_with_code_config(
+    toolsets: &[String],
+    code_config: CodeExecutionConfig,
+) -> Result<ToolRegistry, RegistryError> {
     let mut registry = ToolRegistry::new();
     for toolset in toolsets {
         if toolset == CLARIFY_TOOLSET {
             register_clarify_tool(&mut registry)?;
+        } else if toolset == CODE_EXECUTION_TOOLSET {
+            register_code_execution_tool(&mut registry, code_config.clone())?;
         } else {
             return Err(RegistryError::UnsupportedToolset(toolset.clone()));
         }

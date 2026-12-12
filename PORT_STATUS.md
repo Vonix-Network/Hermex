@@ -5,8 +5,8 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-wave8-repair-wave9`
-- Branch: `omp/wave8-repair-wave9`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-execute-code-wave16`
+- Branch: `omp/execute-code-wave16`
 - Immediate base: resolved from the candidate's Git parent; this status file intentionally does not
   duplicate a self-referential commit/tree that would become stale on the next metadata successor.
 - Successor repair: this worktree. Its exact final commit/tree are recorded in the completion
@@ -16,25 +16,26 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Combined integration state
 
-This worktree is the wave-9 successor repair of the bounded tools-parity candidate with the
+This worktree is a wave-16 successor of the bounded tools-parity candidate with the
 self-owned terminal/process runtime, bounded persisted local cron registry, clarify tool-layer
 contract, session-bound interactive tool-turn executor, and the gateway-owned loopback
-provider/session turn runner integrated. Existing provider, gateway, MCP, plugin, controls, and
-CLI behavior is unchanged except for these local contracts and their explicit execution
-boundaries. The wave-9 repair hardens the gateway provider turn: the negotiated capability is the
-entire tool surface, cancellation/completion have one terminal claim, gateway tool-round rows are
-fenced against a winning cancellation claim, pending clarify controls are invalidated before a
-cancel receipt returns, submission aliases are validated atomically, and the final durable
-assistant row is committed only after the gateway quota/lifecycle decision.
+provider/session turn runner integrated. It adds the separate, capability-gated local
+`execute_code` lane; ordinary and `clarify`-only sessions keep their existing surfaces. Existing
+provider, gateway, MCP, plugin, controls, and CLI behavior is unchanged except for these local
+contracts and their explicit execution boundaries. The wave-9 repair (retained here) hardens the
+gateway provider turn: the negotiated capability is the entire tool surface,
+cancellation/completion have one terminal claim, gateway tool-round rows are fenced against a
+winning cancellation claim, pending clarify controls are invalidated before a cancel receipt
+returns, submission aliases are validated atomically, and the final durable assistant row is
+committed only after the gateway quota/lifecycle decision.
 
-Fresh whole-tree gates on the wave-9 successor repair tree pass:
+Fresh whole-tree gates on this wave-16 tree pass:
 `cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (239 passed, 0 failed; one
+`cargo test --all-targets --offline --locked --no-fail-fast` (255 passed, 0 failed; one
 sandbox-dependent AF_UNIX test ignored), `cargo clippy --all-targets --all-features --offline
---locked -- -D warnings`, and `cargo build --release --offline --locked`. Release test smokes on
-the same tree: `tests/tool_turn.rs` (7 passed) and `tests/gateway_provider_turn.rs` (15 passed,
-run single-threaded). No release, deployment, publication, push, or production effect was
-performed.
+--locked -- -D warnings`, and `cargo build --release --offline --locked`. Focused runs:
+`tests/execute_code.rs` (15 passed) and `tests/gateway_provider_turn.rs` (16 passed). No release,
+deployment, publication, push, or production effect was performed.
 
 ## Tools parity wave 1
 
@@ -43,7 +44,9 @@ handlers now reachable on the real user path are `jina_extract`, `memory`, `patc
 `process_manage`, `read_file`, `search_files`, `session_search`, `skill_manage`, `skill_view`,
 `skills_list`, `todo_list`, `web_extract`, `web_search`, and `write_file`; `terminal` and its
 self-owned background-process path, plus `cronjob_manage`, are now also user-path-integrated.
-The other 69 entries remain `catalog_only`.
+The other 68 entries remain `catalog_only`; `execute_code` is different: it is
+`dispatchable` only through the explicit `code_execution` gateway capability and is absent from
+the default CLI/registry surface.
 
 | Class | Count | Examples / reason |
 |---|---|---|
@@ -244,7 +247,8 @@ credential, live network, or provider fallback/rotation.
 | CLI/profile/config path | wired; selected home is ensured before command use | Unix adversarial symlink tests pass; Windows ACL/reparse behavior not executed |
 | Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures; a gateway-owned loopback provider turn runs behind the explicit session capability | no live network provider, credential path, or streaming gateway deltas |
 | Bounded agent/tool-call loop | wired for six `port_probe_*` witnesses plus the real `todo_list`
-  and local file/process handlers on the CLI/embedding paths; the negotiated gateway turn uses only its capability registry (`clarify` for the sole negotiated capability) | every other catalogued oracle tool remains fail-closed `not_implemented` on those paths |
+  and local file/process handlers on the CLI/embedding paths; the negotiated gateway turn uses only its capability registry (`clarify`, `code_execution`, or both) | every other catalogued oracle tool remains fail-closed `not_implemented` on those paths |
+| Capability-gated `execute_code` | bounded local per-call Python process with private cwd, sanitized env, RPC file/terminal tools, deadline/cancel group kill, output caps, and explicit capability negotiation; adversarial tests pass | no persistent kernel, remote backend, web/network, per-call approval prompt, MCP/plugin, PTY, or OS isolation jail; arbitrary script code is not filesystem-sandboxed |
 | Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results, including gateway provider tool rounds | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
 | Server-request/control push, replay, and interactive tool turns | bounded in-memory approval/clarify/sudo/secret producer plus the host-side and negotiated-gateway session-bound clarify turn; loopback fixtures pass | no vault prompt, approval-turn producer, multi-actor policy, or provider-triggered approval beyond clarify |
 | Provider/tool-triggered approvals (other than host-side clarify), live MCP execution, live plugin execution | unsupported | no approval-turn producer; MCP/plugin manifests are declarative and disabled by default |
@@ -278,7 +282,8 @@ are the agent-facing production paths that execute tools. The CLI and embedding 
 `tools` definitions for the production registry (the six `port_probe_*` witnesses, `todo_list`, and
 the local file/process/web/cron/memory/skill handlers). The negotiated gateway turn is different:
 `gateway_registry_for_toolsets` sends only the session capability's definitions, so a
-`toolsets: ["clarify"]` turn offers exactly `clarify` and exposes no production tool. Both surfaces
+`toolsets: ["clarify"]` turn offers exactly `clarify`, a `toolsets: ["code_execution"]` turn offers
+exactly `execute_code`, and both may be negotiated together. Both surfaces
 accept at most four calls per response and eight calls per turn by default, clamp every dispatch to
 the tool runtime's timeout (and, on a gateway turn, to the whole-turn remainder), and stop on
 cancellation without a follow-up provider request. Each accepted round persists exactly one
@@ -297,6 +302,43 @@ text-only. This is not full upstream tool parity: every other catalogued oracle 
 non-dispatchable on these paths (`clarify` is reachable only through the opt-in host-side
 interactive turn seam or a negotiated gateway capability), and MCP/plugin execution is not
 implemented.
+
+## Capability-gated execute_code
+
+`execute_code` is not in the default production registry and `clarify` never implies it. A gateway
+session must explicitly negotiate `toolsets: ["code_execution"]` (optionally with `clarify`), and
+the negotiated capability is the entire provider-turn tool surface. A plain
+`hermes tools call execute_code` remains a catalogued `not_implemented` refusal. There is no
+per-call approval prompt in this wave: the explicit capability is the authorization boundary.
+
+Each call starts exactly one Python 3.8+ process (explicit `HERMES_EXECUTE_CODE_PYTHON`, else
+`python3`/`python` resolved from PATH) in a fresh mode-0700 directory under
+`HERMES_EXECUTE_CODE_TMPDIR` or the process temp directory. The child environment is rebuilt from
+a non-secret allowlist (`PATH`, `HOME`, `TMPDIR`, locale/terminal names, Python UTF-8 settings, and
+the RPC endpoint/token); no ambient `HERMES_*`, provider key, password, token, or DSN is inherited.
+Scripts run in that private directory unless the operator sets `HERMES_EXECUTE_CODE_CWD`; an
+existing directory is canonicalized, a symlink resolves to its target, and a missing directory
+falls back to the private directory with a `cwd_fallback` field. The script is capped at 12 KiB,
+the wall deadline at the caller's remaining time or 300 seconds, the tool-call budget at 50, and
+stdout/stderr at 50 KB/10 KB with exact `stdout_bytes_*`/`stderr_bytes_*` metadata and head/tail
+truncation. On timeout or cancellation the child process group is killed and reaped and the
+private directory is removed; there is no spilled output file.
+
+Scripts import `read_file`, `write_file`, `search_files`, `patch`, `terminal`, `json_parse`,
+`shell_quote`, and `retry` from `hermes_tools`. File RPC requests are JSON files in a private
+directory, authenticated by a per-call token, size-capped, sequence-checked, and budgeted. The file
+tools are the existing Rust handlers confined to the script's working directory (absolute paths,
+`..`, and symlink targets outside it are refused; credential paths are refused). `terminal` is a
+bounded foreground `/bin/sh -c` child in the same sanitized environment; workdirs must resolve
+inside the script directory and background/PTY/notify/handoff parameters are refused. Web stubs
+return structured `not_implemented` results and never load a provider or make a network call.
+Obvious gateway restart/stop and interpreter-kill commands are refused by a conservative textual
+guard; it is not a security boundary.
+
+This is a process-level bound, not an OS isolation jail: arbitrary Python runs as the same user and
+can reach host paths directly, exactly as the oracle's `project` mode can. Persistent session
+kernels, remote/container backends, per-call approval, MCP/plugin loading, web tools, credential
+injection, PTY/background terminal, and cross-session state are not implemented.
 
 ## Self-owned process runtime
 
@@ -325,11 +367,13 @@ are explicit `not_implemented` refusals and do not mutate stored bytes; there is
 provider execution, messaging delivery, or external network path in this candidate.
 
 Live network providers and credentials, the remaining catalogued oracle tool handlers
-(`clarify` is opt-in through the host seam or a configured loopback gateway capability),
+(`clarify` and `execute_code` are opt-in through a configured loopback gateway capability),
 provider/tool-triggered approvals beyond that seam, vault and multi-actor approval policy, live
 MCP/plugin execution, desktop completion, public binds, Windows named pipes, and external
-service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was
-unavailable in the managed sandbox; the loopback integration executed and passed in the fresh parent
-run. Ignored tests are unavailable, not passed.
+service/deployment behavior remain outside this candidate. `execute_code` is a bounded local
+process runner, not an isolation jail or a parity claim for the oracle's persistent kernel,
+approval cluster, remote backends, or web tools. AF_UNIX listener/control bootstrap was unavailable
+in the managed sandbox; the loopback integration executed and passed in the fresh parent run.
+Ignored tests are unavailable, not passed.
 
 `UPSTREAM_PARITY=false`, `OFFICIAL_DESKTOP=false`, and `EFFECTS=NOT_PERFORMED` are intentional.

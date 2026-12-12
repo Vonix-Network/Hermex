@@ -8,9 +8,9 @@ use hermes_agent_rs::tools::{
     catalogue_class_counts, gateway_registry_for_toolsets, oracle_tool, oracle_tools,
     production_registry, CancelToken, CatalogueClass, DispatchLimits, DispatchOutcome,
     DispatchRequest, DispatchStatus, OracleRoute, PropertySchema, RegistryError, Scope,
-    ToolContext, ToolError, ToolErrorCode, ToolRuntime, ToolSchema, CLARIFY_TOOLSET,
-    DEFAULT_MAX_RESULT_BYTES, ORACLE_COMMIT, ORACLE_TAG, ORACLE_TOOL_COUNT,
-    PRODUCTION_IMPLEMENTED_ORACLE_TOOLS, PRODUCTION_PROBE_TOOLS,
+    ToolContext, ToolError, ToolErrorCode, ToolRuntime, ToolSchema, CAPABILITY_GATED_ORACLE_TOOLS,
+    CLARIFY_TOOLSET, CODE_EXECUTION_TOOLSET, DEFAULT_MAX_RESULT_BYTES, ORACLE_COMMIT, ORACLE_TAG,
+    ORACLE_TOOL_COUNT, PRODUCTION_IMPLEMENTED_ORACLE_TOOLS, PRODUCTION_PROBE_TOOLS,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -49,6 +49,7 @@ fn gateway_registry_is_capability_scoped_and_fails_closed() {
         "cronjob_manage",
         "memory",
         "skills_list",
+        "execute_code",
     ] {
         assert!(
             !registry.contains(disallowed),
@@ -58,6 +59,26 @@ fn gateway_registry_is_capability_scoped_and_fails_closed() {
     let definitions = registry.definitions();
     assert_eq!(definitions.len(), 1);
     assert_eq!(definitions[0]["function"]["name"], "clarify");
+
+    let code = gateway_registry_for_toolsets(&[CODE_EXECUTION_TOOLSET.to_owned()])
+        .expect("code_execution registry");
+    assert_eq!(code.names().collect::<Vec<_>>(), vec!["execute_code"]);
+    assert!(!code.contains("clarify"));
+    assert!(!code.contains("read_file"));
+    assert!(!code.contains("terminal"));
+    assert!(!code.contains("web_search"));
+    let code_definitions = code.definitions();
+    assert_eq!(code_definitions.len(), 1);
+    assert_eq!(code_definitions[0]["function"]["name"], "execute_code");
+    let both = gateway_registry_for_toolsets(&[
+        CLARIFY_TOOLSET.to_owned(),
+        CODE_EXECUTION_TOOLSET.to_owned(),
+    ])
+    .expect("combined registry");
+    assert_eq!(
+        both.names().collect::<Vec<_>>(),
+        vec!["clarify", "execute_code"]
+    );
 
     match gateway_registry_for_toolsets(&["web".to_owned()]) {
         Err(RegistryError::UnsupportedToolset(toolset)) => assert_eq!(toolset, "web"),
@@ -109,20 +130,26 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
             .collect::<BTreeSet<_>>()
     );
 
-    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&69));
-    assert_eq!(catalogue_class_counts().get("dispatchable"), None);
+    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&68));
+    assert_eq!(catalogue_class_counts().get("dispatchable"), Some(&1));
     assert_eq!(
         catalogue_class_counts().get("user_path_integrated"),
         Some(&16)
     );
     assert_eq!(catalogue_class_counts().get("unimplemented"), None);
+    let mut implemented = PRODUCTION_IMPLEMENTED_ORACLE_TOOLS.to_vec();
+    implemented.extend_from_slice(CAPABILITY_GATED_ORACLE_TOOLS);
+    implemented.sort_unstable();
+    let mut classified = oracle_tools()
+        .iter()
+        .filter(|tool| tool.class != CatalogueClass::CatalogOnly)
+        .map(|tool| tool.name)
+        .collect::<Vec<_>>();
+    classified.sort_unstable();
+    assert_eq!(classified, implemented);
     assert_eq!(
-        oracle_tools()
-            .iter()
-            .filter(|tool| tool.class != CatalogueClass::CatalogOnly)
-            .map(|tool| tool.name)
-            .collect::<Vec<_>>(),
-        PRODUCTION_IMPLEMENTED_ORACLE_TOOLS
+        oracle_tool("execute_code").expect("execute_code").class,
+        CatalogueClass::Dispatchable
     );
 
     let read_file = oracle_tool("read_file").expect("read_file is catalogued");

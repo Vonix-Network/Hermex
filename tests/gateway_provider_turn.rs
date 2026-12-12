@@ -583,22 +583,43 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
     )
     .await;
     assert_eq!(created["messages"], json!([]));
+
+    // code_execution is a separate explicit capability; both bounded
+    // capabilities may be requested together without implying each other.
+    let code = call_ok(
+        &mut viewer,
+        19,
+        "session.create",
+        json!({"source": "gui", "toolsets": ["code_execution"]}),
+    )
+    .await;
+    assert!(code["session_id"].is_string());
+    let both = call_ok(
+        &mut viewer,
+        20,
+        "session.create",
+        json!({"source": "gui", "toolsets": ["code_execution", "clarify"]}),
+    )
+    .await;
+    assert!(both["session_id"].is_string());
     harness.shutdown().await;
 
     let harness = Harness::start(None).await;
     let (mut viewer, _session_id, _created) = connect_session(&harness, None).await;
-    let error = call_error(
-        &mut viewer,
-        19,
-        "session.create",
-        json!({"source": "gui", "toolsets": ["clarify"]}),
-    )
-    .await;
-    assert_eq!(error["code"], 4001);
-    assert!(error["data"]["details"]
-        .as_str()
-        .unwrap()
-        .contains("requires a configured gateway provider route"));
+    for (id, toolset) in [(19, "clarify"), (20, "code_execution")] {
+        let error = call_error(
+            &mut viewer,
+            id,
+            "session.create",
+            json!({"source": "gui", "toolsets": [toolset]}),
+        )
+        .await;
+        assert_eq!(error["code"], 4001);
+        assert!(error["data"]["details"]
+            .as_str()
+            .unwrap()
+            .contains("requires a configured gateway provider route"));
+    }
     harness.shutdown().await;
 }
 
@@ -991,6 +1012,83 @@ async fn capability_surface_is_clarify_only_and_rejects_filesystem_tools() {
         .collect::<Vec<_>>();
     assert_eq!(roles, vec!["user", "assistant", "tool", "assistant"]);
     assert_eq!(durable.messages[2].tool_name.as_deref(), Some("write_file"));
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_execution_capability_exposes_and_runs_execute_code() {
+    // The separate code_execution capability is the only surface: execute_code
+    // is defined, the call runs in the bounded local sandbox, and the provider
+    // sees a real tool result before its final answer. `clarify` is not implied.
+    let execute_arguments = json!({"code": "print('script-ok')"}).to_string();
+    let server = fixture_server(vec![
+        fixture_response(tool_call_body(
+            &[("call_code", "execute_code", &execute_arguments)],
+            None,
+        )),
+        fixture_response(final_body("after-script")),
+    ]);
+    let harness = Harness::start(Some(
+        GatewayProviderConfig::new(server.base_url.clone(), "gateway-fixture")
+            .with_timeouts(Duration::from_secs(5), Duration::from_secs(30)),
+    ))
+    .await;
+    let (mut viewer, session_id, created) =
+        connect_session(&harness, Some(json!(["code_execution"]))).await;
+    assert_eq!(created["info"]["model"], "gateway-fixture");
+
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "run code", "input_id": "code-1"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started");
+    let (events, terminal) = terminal_events(&mut viewer).await;
+    assert_eq!(events.len(), 2, "unexpected lifecycle: {events:?}");
+    assert_eq!(events[0]["params"]["type"], "message.start");
+    assert_eq!(terminal["params"]["payload"]["status"], "complete");
+    assert_eq!(terminal["params"]["payload"]["text"], "after-script");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+    let definitions = requests[0]["tools"].as_array().expect("tools array");
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0]["function"]["name"], "execute_code");
+    assert!(!requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["function"]["name"] == "clarify"));
+    let script_result: Value = serde_json::from_str(
+        requests[1]["messages"][2]["content"]
+            .as_str()
+            .expect("tool result content"),
+    )
+    .expect("execute_code result JSON");
+    assert_eq!(script_result["status"], "success", "{script_result}");
+    assert_eq!(script_result["exit_code"], 0);
+    assert_eq!(script_result["tool_calls_made"], 0);
+    assert_eq!(script_result["kernel"]["persistent"], false);
+    assert!(script_result["output"]
+        .as_str()
+        .expect("script output")
+        .contains("script-ok"));
+
+    let durable = wait_durable(&harness.root, 4);
+    let roles = durable
+        .messages
+        .iter()
+        .map(|message| message.role.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(roles, vec!["user", "assistant", "tool", "assistant"]);
+    assert_eq!(
+        durable.messages[2].tool_name.as_deref(),
+        Some("execute_code")
+    );
     harness.shutdown().await;
 }
 

@@ -5,8 +5,8 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/gateway-foundation`
-- Repair base commit: `007387470e3e2124b6127b2bd9cd68eac3571700`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-agent-tool-loop`
+- Lane base commit: `f34f23a4ea4fbd358c3c4d01fa57e8c01f858151`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
@@ -18,7 +18,10 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 | Unix control bootstrap | wired; private-root and inode checks added | AF_UNIX listener execution unavailable in this sandbox |
 | Loopback WebSocket | wired; handshake deadline and 64-connection ceiling added | fresh parent full-test and direct integration runs passed; AF_UNIX remains unavailable |
 | CLI/profile/config path | wired; selected home is ensured before command use | Unix adversarial symlink tests pass; Windows ACL/reparse behavior not executed |
-| Provider execution, tools, approvals, MCP, durable persistence | unsupported | not wired or claimed |
+| Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures | no live network provider or credential path |
+| Bounded agent tool-call loop | wired for the six dispatchable `port_probe_*` tools only | catalogued oracle tools remain fail-closed `not_implemented`; no upstream tool parity |
+| Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
+| Approvals, live MCP execution, live plugin execution | unsupported | MCP/plugin manifests are declarative and disabled by default |
 | Windows named pipes and official desktop behavior | unsupported | no Windows compatibility claim |
 
 The control socket, pointer, and readiness paths must be absolute and under the validated private
@@ -42,10 +45,24 @@ are rejected before request-id state is frozen.
 authenticated owner first, maps the CLI family to both `cli` and `oneshot`, and uses a monotonic
 creation sequence, including for `session-9`/`session-10` ordering.
 
+## Bounded tool-call loop
+
+`Agent::chat_with_tools_options` (and `hermes chat --tools`) is the only agent-facing production
+path that executes tools. It sends explicit `tools` definitions for the six `port_probe_*` handlers,
+accepts at most four calls per response and eight calls per turn by default, clamps every dispatch
+to the tool runtime's timeout, and stops on cancellation without a follow-up provider request. Each
+accepted round persists exactly one assistant tool-call row and one paired `tool` row per call in a
+single SQLite transaction before the next provider call. Unknown, catalogued-only, malformed,
+oversized, and out-of-scope calls are recorded as bounded tool errors and never reach a handler.
+
+The text `chat` path refuses a provider response that contains tool calls. The mock provider remains
+text-only. This is not upstream tool parity: the 85 catalogued oracle tools remain non-dispatchable,
+and MCP/plugin execution is not implemented.
+
 ## Unsupported or unavailable behavior
 
-Provider execution, assistant generation, approvals, tools/toolsets, MCP, plugins, durable session
-storage, restart persistence, desktop completion, public binds, Windows named pipes, and external
+Live network providers and credentials, the 85 catalogued oracle tool handlers, approvals, live
+MCP/plugin execution, desktop completion, public binds, Windows named pipes, and external
 service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was
 unavailable in the managed sandbox; the loopback integration executed and passed in the fresh parent
 run. Ignored tests are unavailable, not passed.

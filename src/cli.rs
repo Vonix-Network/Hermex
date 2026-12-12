@@ -1,4 +1,4 @@
-use crate::agent::Agent;
+use crate::agent::{Agent, AgentToolOptions};
 use crate::config;
 use crate::error::AppError;
 use crate::gateway::{GatewayConfig, GatewayServer};
@@ -139,6 +139,21 @@ pub struct ChatArgs {
     pub format: OutputFormat,
     #[arg(long)]
     pub resume: Option<String>,
+    /// Enable the bounded tool-call loop for dispatchable port_probe tools.
+    #[arg(long)]
+    pub tools: bool,
+    /// Maximum provider tool-call rounds when --tools is enabled.
+    #[arg(long, requires = "tools")]
+    pub max_tool_rounds: Option<u32>,
+    /// Maximum total tool calls in one turn when --tools is enabled.
+    #[arg(long, requires = "tools")]
+    pub max_tool_calls: Option<u32>,
+    /// Tool scope for the bounded loop when --tools is enabled.
+    #[arg(long, value_enum, requires = "tools")]
+    pub tool_scope: Option<ToolScopeArg>,
+    /// Per-call tool timeout in milliseconds when --tools is enabled.
+    #[arg(long, requires = "tools")]
+    pub tool_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, ValueEnum)]
@@ -704,7 +719,27 @@ fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppE
         args.base_url.as_deref(),
     )?;
     let agent = Agent::open(home.clone(), route)?;
-    let (session, response) = agent.chat(&query, args.resume.as_deref(), None)?;
+    let (session, response) = if args.tools {
+        let mut options = AgentToolOptions::default();
+        if let Some(rounds) = args.max_tool_rounds {
+            options.max_rounds = rounds;
+        }
+        if let Some(calls) = args.max_tool_calls {
+            options.max_calls = calls;
+        }
+        if let Some(scope) = args.tool_scope {
+            options.scope = match scope {
+                ToolScopeArg::Local => tools::Scope::Local,
+                ToolScopeArg::Hosted => tools::Scope::Hosted,
+            };
+        }
+        if let Some(millis) = args.tool_timeout_ms {
+            options.timeout = Some(Duration::from_millis(millis));
+        }
+        agent.chat_with_tools_options(&query, args.resume.as_deref(), None, &options)?
+    } else {
+        agent.chat(&query, args.resume.as_deref(), None)?
+    };
     match args.format {
         OutputFormat::Text if args.quiet || args.oneshot => Ok(format!("{response}\n")),
         OutputFormat::Text => Ok(format!("{response}\nSession: {session}\n")),

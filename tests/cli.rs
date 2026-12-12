@@ -1,12 +1,17 @@
 use hermes_agent_rs::cli;
 use hermes_agent_rs::config;
 use hermes_agent_rs::home::ProfileHome;
+use hermes_agent_rs::persistence::SessionStore;
 use hermes_agent_rs::provider;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
+use std::thread::{self, JoinHandle};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -27,6 +32,91 @@ fn temp_home(label: &str) -> PathBuf {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     }
     path
+}
+
+struct CliFixtureServer {
+    base_url: String,
+    requests: Receiver<Vec<u8>>,
+    join: JoinHandle<()>,
+}
+
+impl CliFixtureServer {
+    fn finish(self) -> Vec<Value> {
+        self.join.join().expect("loopback fixture server failed");
+        self.requests
+            .try_iter()
+            .map(|request| {
+                let header_end = request
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .expect("captured request headers");
+                serde_json::from_slice(&request[header_end + 4..]).expect("captured request JSON")
+            })
+            .collect()
+    }
+}
+
+fn cli_fixture_server(responses: Vec<String>) -> CliFixtureServer {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback fixture");
+    let port = listener
+        .local_addr()
+        .expect("loopback fixture address")
+        .port();
+    let (sender, requests) = mpsc::channel();
+    let join = thread::spawn(move || {
+        for response in responses {
+            let (mut stream, _) = listener.accept().expect("accept provider request");
+            let mut request = Vec::new();
+            stream
+                .read_to_end(&mut request)
+                .expect("read provider request");
+            sender.send(request).expect("capture provider request");
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    CliFixtureServer {
+        base_url: format!("http://127.0.0.1:{port}"),
+        requests,
+        join,
+    }
+}
+
+fn cli_http_response(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn cli_tool_call_body(id: &str, name: &str, arguments: &str) -> String {
+    cli_http_response(
+        &json!({
+            "choices": [{
+                "message": {
+                    "content": null,
+                    "tool_calls": [{
+                        "id": id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": arguments}
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        })
+        .to_string(),
+    )
+}
+
+fn cli_final_body(content: &str) -> String {
+    cli_http_response(
+        &json!({
+            "choices": [{
+                "message": {"content": content},
+                "finish_reason": "stop"
+            }]
+        })
+        .to_string(),
+    )
 }
 
 #[test]
@@ -321,6 +411,71 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
     assert_eq!(bounded["redacted"], true);
 
     std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
+fn chat_tools_flag_executes_the_bounded_loop_and_persists_once() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("chat-tools");
+    std::env::set_var("HERMES_HOME", &root);
+    let server = cli_fixture_server(vec![
+        cli_tool_call_body(
+            "call_cli",
+            "port_probe_echo",
+            r#"{"message":"cli","uppercase":true}"#,
+        ),
+        cli_final_body("cli tool done"),
+    ]);
+
+    let output = run_cli(&[
+        "hermes",
+        "chat",
+        "-q",
+        "echo please",
+        "--provider",
+        "custom",
+        "--base-url",
+        &server.base_url,
+        "--model",
+        "fixture-model",
+        "--tools",
+        "--max-tool-rounds",
+        "2",
+        "-Q",
+    ])
+    .expect("chat --tools succeeds");
+    assert_eq!(output, "cli tool done\n");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1]["messages"][1]["role"], "assistant");
+    assert_eq!(requests[1]["messages"][2]["role"], "tool");
+    let content: Value = serde_json::from_str(
+        requests[1]["messages"][2]["content"]
+            .as_str()
+            .expect("tool content"),
+    )
+    .expect("tool content JSON");
+    assert_eq!(content["echo"], "CLI");
+
+    let home =
+        ProfileHome::resolve_from(Some("default"), Some(root.clone().into_os_string()), None)
+            .unwrap();
+    let store = SessionStore::open(&home).unwrap();
+    let session = store.list(10).unwrap()[0].id.clone();
+    let resumed = store.resume(&session).unwrap();
+    assert_eq!(
+        resumed
+            .messages
+            .iter()
+            .map(|message| message.role.as_str())
+            .collect::<Vec<_>>(),
+        ["user", "assistant", "tool", "assistant"]
+    );
+    assert_eq!(resumed.messages[3].content, "cli tool done");
+
+    std::env::remove_var("HERMES_HOME");
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

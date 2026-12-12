@@ -1,8 +1,8 @@
 use crate::config;
 use crate::error::AppError;
-use serde_json::json;
+use serde_json::{json, Map};
 use serde_yaml::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -13,6 +13,20 @@ const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
 const MAX_SSE_EVENTS: usize = 16_384;
 const MAX_ASSISTANT_CONTENT_BYTES: usize = 1024 * 1024;
+
+/// Hard cap on tool calls accepted in one provider response.
+pub const MAX_PROVIDER_TOOL_CALLS: usize = 8;
+/// Hard cap on one tool-call argument string accepted from a provider.
+pub const MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES: usize = 16 * 1024;
+/// Hard cap on all tool-call argument strings in one response.
+pub const MAX_PROVIDER_TOOL_ARGUMENTS_TOTAL_BYTES: usize = 64 * 1024;
+/// Hard cap on a tool name accepted from a provider.
+pub const MAX_PROVIDER_TOOL_NAME_BYTES: usize = 64;
+/// Hard cap on a provider tool-call id accepted in one response.
+pub const MAX_PROVIDER_TOOL_CALL_ID_BYTES: usize = 128;
+/// Hard cap on the number of conversation messages sent in one tool-calling request.
+pub const MAX_TOOL_CONVERSATION_MESSAGES: usize = 64;
+const MAX_TOOL_CONVERSATION_CONTENT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRoute {
@@ -35,6 +49,188 @@ pub struct CompletionResponse {
 pub enum CompletionMode {
     NonStreaming,
     Streaming,
+}
+
+/// One tool call returned by a provider. `arguments` is the raw JSON string from
+/// the wire, deliberately unparsed so the dispatch boundary rejects malformed
+/// input instead of a provider adapter repairing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+impl ProviderToolCall {
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        arguments: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            arguments: arguments.into(),
+        }
+    }
+
+    /// OpenAI-compatible wire object used in assistant messages and persistence.
+    pub fn wire_value(&self) -> serde_json::Value {
+        json!({
+            "id": self.id,
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "arguments": self.arguments,
+            }
+        })
+    }
+}
+
+/// Role of one message in the explicit tool-calling request seam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderMessageRole {
+    User,
+    Assistant,
+    Tool,
+}
+
+impl ProviderMessageRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::Tool => "tool",
+        }
+    }
+}
+
+/// One bounded conversation message sent back to a tool-calling provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderMessage {
+    pub role: ProviderMessageRole,
+    pub content: String,
+    pub tool_calls: Vec<ProviderToolCall>,
+    pub tool_call_id: Option<String>,
+    pub name: Option<String>,
+}
+
+impl ProviderMessage {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: ProviderMessageRole::User,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn assistant_tool_calls(
+        content: impl Into<String>,
+        tool_calls: Vec<ProviderToolCall>,
+    ) -> Self {
+        Self {
+            role: ProviderMessageRole::Assistant,
+            content: content.into(),
+            tool_calls,
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn tool(
+        tool_call_id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            role: ProviderMessageRole::Tool,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(tool_call_id.into()),
+            name: Some(name.into()),
+        }
+    }
+
+    fn to_wire(&self) -> Result<serde_json::Value, ProviderError> {
+        if self.content.len() > MAX_TOOL_CONVERSATION_CONTENT_BYTES {
+            return Err(ProviderError::invalid_request(
+                "tool-calling message content exceeds the bounded message size",
+            ));
+        }
+        match self.role {
+            ProviderMessageRole::User => {
+                if !self.tool_calls.is_empty() || self.tool_call_id.is_some() || self.name.is_some()
+                {
+                    return Err(ProviderError::invalid_request(
+                        "user tool-calling message carries tool-call fields",
+                    ));
+                }
+                Ok(json!({"role": "user", "content": self.content}))
+            }
+            ProviderMessageRole::Assistant => {
+                if self.tool_call_id.is_some() || self.name.is_some() {
+                    return Err(ProviderError::invalid_request(
+                        "assistant tool-calling message carries tool-result fields",
+                    ));
+                }
+                if self.tool_calls.len() > MAX_PROVIDER_TOOL_CALLS {
+                    return Err(ProviderError::invalid_request(
+                        "assistant tool-calling message exceeds the tool-call cap",
+                    ));
+                }
+                let mut wire = Map::new();
+                wire.insert("role".into(), json!("assistant"));
+                wire.insert("content".into(), json!(self.content));
+                if !self.tool_calls.is_empty() {
+                    let mut total = 0usize;
+                    let mut seen = BTreeSet::new();
+                    let mut calls = Vec::with_capacity(self.tool_calls.len());
+                    for (index, call) in self.tool_calls.iter().enumerate() {
+                        validate_tool_call(call, index, &mut total, &mut seen)?;
+                        calls.push(call.wire_value());
+                    }
+                    wire.insert("tool_calls".into(), serde_json::Value::Array(calls));
+                }
+                Ok(serde_json::Value::Object(wire))
+            }
+            ProviderMessageRole::Tool => {
+                if !self.tool_calls.is_empty() || self.name.is_none() {
+                    return Err(ProviderError::invalid_request(
+                        "tool result message is missing its bounded identity",
+                    ));
+                }
+                let call_id = self.tool_call_id.as_deref().unwrap_or_default();
+                if call_id.is_empty()
+                    || call_id.len() > MAX_PROVIDER_TOOL_CALL_ID_BYTES
+                    || !call_id.bytes().all(|byte| byte.is_ascii_graphic())
+                {
+                    return Err(ProviderError::invalid_request(
+                        "tool result message has an invalid tool_call_id",
+                    ));
+                }
+                let name = self.name.as_deref().unwrap_or_default();
+                validate_tool_name(name)?;
+                Ok(json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": name,
+                    "content": self.content,
+                }))
+            }
+        }
+    }
+}
+
+/// Explicit, bounded tool-calling request. No live provider adapter is inferred
+/// from presence of text-only support; a provider must opt in by overriding
+/// [`Provider::execute_tool_calling`].
+#[derive(Debug, Clone, Copy)]
+pub struct ProviderToolCallingRequest<'a> {
+    pub model: &'a str,
+    pub messages: &'a [ProviderMessage],
+    pub tools: &'a [serde_json::Value],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +263,9 @@ pub struct ProviderResponse {
     pub content: String,
     pub mode: CompletionMode,
     pub finish_reason: Option<String>,
+    /// Empty for text-only responses. Non-empty responses are only executed by
+    /// the explicit tool-calling agent path; the text chat path refuses them.
+    pub tool_calls: Vec<ProviderToolCall>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,7 +387,20 @@ pub trait Provider {
             content: response.content,
             mode: request.mode,
             finish_reason: None,
+            tool_calls: Vec::new(),
         })
+    }
+
+    /// Explicit opt-in seam for provider tool-call responses. The default is a
+    /// capability refusal, not a silent text fallback: a provider that cannot
+    /// return tool calls must not look like one the agent loop can drive.
+    fn execute_tool_calling(
+        &self,
+        _request: &ProviderToolCallingRequest<'_>,
+    ) -> Result<ProviderResponse, ProviderError> {
+        Err(ProviderError::unsupported(
+            "tool-calling completions are unsupported by this provider",
+        ))
     }
 }
 
@@ -329,6 +541,34 @@ impl Provider for MockProvider {
             .unwrap_or_else(|| format!("mock: {}", request.user_message));
         Ok(CompletionResponse { content })
     }
+
+    /// The deterministic mock never emits tool calls. It answers the last user
+    /// message so `chat --tools --provider mock` remains the same text-only
+    /// fixture as the existing mock chat contract.
+    fn execute_tool_calling(
+        &self,
+        request: &ProviderToolCallingRequest<'_>,
+    ) -> Result<ProviderResponse, ProviderError> {
+        if request.model.trim().is_empty() {
+            return Err(ProviderError::invalid_request(
+                "provider request model must not be empty",
+            ));
+        }
+        let user_message = request
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == ProviderMessageRole::User)
+            .map(|message| message.content.as_str())
+            .unwrap_or_default();
+        let response = self.complete(&CompletionRequest { user_message })?;
+        Ok(ProviderResponse {
+            content: response.content,
+            mode: CompletionMode::NonStreaming,
+            finish_reason: None,
+            tool_calls: Vec::new(),
+        })
+    }
 }
 
 pub struct LocalOpenAiProvider {
@@ -355,11 +595,15 @@ impl LocalOpenAiProvider {
 impl Provider for LocalOpenAiProvider {
     fn complete(&self, request: &CompletionRequest<'_>) -> Result<CompletionResponse, AppError> {
         let request = ProviderRequest::non_streaming(&self.model, request.user_message);
-        self.execute(&request)
-            .map(|response| CompletionResponse {
-                content: response.content,
-            })
-            .map_err(AppError::from)
+        let response = self.execute(&request).map_err(AppError::from)?;
+        if !response.tool_calls.is_empty() {
+            return Err(AppError::Provider(
+                "local provider returned tool calls on the text-only completion path".into(),
+            ));
+        }
+        Ok(CompletionResponse {
+            content: response.content,
+        })
     }
 
     fn execute(&self, request: &ProviderRequest<'_>) -> Result<ProviderResponse, ProviderError> {
@@ -369,23 +613,67 @@ impl Provider for LocalOpenAiProvider {
             ));
         }
         let streaming = request.mode == CompletionMode::Streaming;
-        let endpoint = LoopbackEndpoint::parse(&self.base_url)?;
         let body = serde_json::to_vec(&json!({
             "model": request.model,
             "messages": [{"role": "user", "content": request.user_message}],
             "stream": streaming
         }))
-        .map_err(|error| {
-            ProviderError::new(
-                ProviderErrorKind::Internal,
-                format!("cannot encode local request: {error}"),
-            )
-        })?;
+        .map_err(encode_error)?;
+        self.send_json(body, request.mode)
+    }
+
+    fn execute_tool_calling(
+        &self,
+        request: &ProviderToolCallingRequest<'_>,
+    ) -> Result<ProviderResponse, ProviderError> {
+        if request.model.trim().is_empty() {
+            return Err(ProviderError::invalid_request(
+                "provider request model must not be empty",
+            ));
+        }
+        if request.messages.is_empty() {
+            return Err(ProviderError::invalid_request(
+                "tool-calling request must contain at least one message",
+            ));
+        }
+        if request.messages.len() > MAX_TOOL_CONVERSATION_MESSAGES {
+            return Err(ProviderError::invalid_request(
+                "tool-calling request exceeds the bounded conversation length",
+            ));
+        }
+        if request.tools.len() > 128 {
+            return Err(ProviderError::invalid_request(
+                "tool-calling request exceeds the bounded tool definition count",
+            ));
+        }
+        let messages = request
+            .messages
+            .iter()
+            .map(ProviderMessage::to_wire)
+            .collect::<Result<Vec<_>, _>>()?;
+        let body = serde_json::to_vec(&json!({
+            "model": request.model,
+            "messages": messages,
+            "tools": request.tools,
+            "stream": false
+        }))
+        .map_err(encode_error)?;
+        self.send_json(body, CompletionMode::NonStreaming)
+    }
+}
+
+impl LocalOpenAiProvider {
+    fn send_json(
+        &self,
+        body: Vec<u8>,
+        mode: CompletionMode,
+    ) -> Result<ProviderResponse, ProviderError> {
         if body.len() > MAX_REQUEST_BODY_BYTES {
             return Err(ProviderError::invalid_request(
                 "local provider request exceeds the bounded request size",
             ));
         }
+        let endpoint = LoopbackEndpoint::parse(&self.base_url)?;
         let socket_address = endpoint.socket_address();
         let addresses = socket_address
             .to_socket_addrs()
@@ -456,8 +744,65 @@ impl Provider for LocalOpenAiProvider {
                 "local provider response exceeds the bounded response size",
             ));
         }
-        parse_provider_response(&response, request.mode)
+        parse_provider_response(&response, mode)
     }
+}
+
+fn encode_error(error: serde_json::Error) -> ProviderError {
+    ProviderError::new(
+        ProviderErrorKind::Internal,
+        format!("cannot encode local request: {error}"),
+    )
+}
+
+fn validate_tool_name(name: &str) -> Result<(), ProviderError> {
+    if name.is_empty()
+        || name.len() > MAX_PROVIDER_TOOL_NAME_BYTES
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Err(ProviderError::invalid_request(
+            "provider tool call has an invalid tool name",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_tool_call(
+    call: &ProviderToolCall,
+    index: usize,
+    total_argument_bytes: &mut usize,
+    seen_ids: &mut BTreeSet<String>,
+) -> Result<(), ProviderError> {
+    if call.id.is_empty()
+        || call.id.len() > MAX_PROVIDER_TOOL_CALL_ID_BYTES
+        || !call.id.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(ProviderError::invalid_request(format!(
+            "provider tool call {index} has an invalid id"
+        )));
+    }
+    if !seen_ids.insert(call.id.clone()) {
+        return Err(ProviderError::invalid_request(format!(
+            "provider tool call {index} repeats an earlier id"
+        )));
+    }
+    validate_tool_name(&call.name).map_err(|_| {
+        ProviderError::invalid_request(format!("provider tool call {index} has an invalid name"))
+    })?;
+    if call.arguments.len() > MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES {
+        return Err(ProviderError::invalid_request(format!(
+            "provider tool call {index} arguments exceed the bounded argument size"
+        )));
+    }
+    *total_argument_bytes = total_argument_bytes.saturating_add(call.arguments.len());
+    if *total_argument_bytes > MAX_PROVIDER_TOOL_ARGUMENTS_TOTAL_BYTES {
+        return Err(ProviderError::invalid_request(
+            "provider tool-call arguments exceed the bounded response total",
+        ));
+    }
+    Ok(())
 }
 
 pub fn route(
@@ -880,14 +1225,26 @@ fn parse_json_completion(
             "local provider response has no choices[0].message object",
         )
     })?;
-    let content = message
-        .get("content")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            ProviderError::malformed_response(
+    let tool_calls = parse_provider_tool_calls(message.get("tool_calls"))?;
+    let content = match message.get("content") {
+        Some(serde_json::Value::String(content)) => content.as_str(),
+        Some(serde_json::Value::Null) | None if !tool_calls.is_empty() => "",
+        Some(serde_json::Value::Null) => {
+            return Err(ProviderError::malformed_response(
+                "local provider response content is null and carries no tool calls",
+            ));
+        }
+        None => {
+            return Err(ProviderError::malformed_response(
                 "local provider response has no choices[0].message.content",
-            )
-        })?;
+            ));
+        }
+        Some(_) => {
+            return Err(ProviderError::malformed_response(
+                "local provider response message.content is not a string or null",
+            ));
+        }
+    };
     if content.len() > MAX_ASSISTANT_CONTENT_BYTES {
         return Err(ProviderError::malformed_response(
             "local provider assistant content exceeds the bounded response size",
@@ -901,7 +1258,86 @@ fn parse_json_completion(
         content: content.into(),
         mode,
         finish_reason,
+        tool_calls,
     })
+}
+
+fn parse_provider_tool_calls(
+    value: Option<&serde_json::Value>,
+) -> Result<Vec<ProviderToolCall>, ProviderError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let calls = value.as_array().ok_or_else(|| {
+        ProviderError::malformed_response("provider message.tool_calls is not an array")
+    })?;
+    if calls.len() > MAX_PROVIDER_TOOL_CALLS {
+        return Err(ProviderError::malformed_response(
+            "provider tool-call response exceeds the bounded call count",
+        ));
+    }
+    let mut parsed = Vec::with_capacity(calls.len());
+    let mut total_argument_bytes = 0;
+    let mut seen_ids = BTreeSet::new();
+    for (index, call) in calls.iter().enumerate() {
+        let object = call.as_object().ok_or_else(|| {
+            ProviderError::malformed_response(format!(
+                "provider tool call {index} is not an object"
+            ))
+        })?;
+        let kind = object
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("function");
+        if kind != "function" {
+            return Err(ProviderError::malformed_response(format!(
+                "provider tool call {index} has an unsupported type"
+            )));
+        }
+        let id = object
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                ProviderError::malformed_response(format!(
+                    "provider tool call {index} has no string id"
+                ))
+            })?;
+        let function = object
+            .get("function")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| {
+                ProviderError::malformed_response(format!(
+                    "provider tool call {index} has no function object"
+                ))
+            })?;
+        let name = function
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                ProviderError::malformed_response(format!(
+                    "provider tool call {index} has no string function.name"
+                ))
+            })?;
+        let arguments = function
+            .get("arguments")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                ProviderError::malformed_response(format!(
+                    "provider tool call {index} has no string function.arguments"
+                ))
+            })?;
+        let call = ProviderToolCall::new(id, name, arguments);
+        if let Err(error) =
+            validate_tool_call(&call, index, &mut total_argument_bytes, &mut seen_ids)
+        {
+            return Err(ProviderError::malformed_response(error.message));
+        }
+        parsed.push(call);
+    }
+    Ok(parsed)
 }
 
 pub fn parse_streaming_sse(body: &[u8]) -> Result<ProviderResponse, ProviderError> {
@@ -1073,6 +1509,7 @@ impl StreamingAccumulator {
             content: self.content,
             mode: CompletionMode::Streaming,
             finish_reason: self.finish_reason,
+            tool_calls: Vec::new(),
         })
     }
 }

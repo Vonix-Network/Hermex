@@ -1,14 +1,96 @@
 use crate::error::AppError;
 use crate::home::ProfileHome;
-use crate::persistence::SessionStore;
+use crate::persistence::{now_seconds, MessageInput, SessionStore};
 use crate::provider::{
-    default_provider_registry, CompletionMode, ProviderRegistry, ProviderRequest, ProviderRoute,
+    default_provider_registry, CompletionMode, ProviderMessage, ProviderRegistry, ProviderRequest,
+    ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
+    MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES, MAX_PROVIDER_TOOL_CALL_ID_BYTES,
+    MAX_PROVIDER_TOOL_NAME_BYTES,
 };
+use crate::tools::{
+    CancelToken, DispatchRequest, DispatchStatus, Scope, ToolErrorCode, ToolRuntime,
+};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+/// Default maximum number of provider tool-call rounds in one user turn.
+pub const DEFAULT_MAX_TOOL_ROUNDS: u32 = 3;
+/// Absolute ceiling accepted for [`AgentToolOptions::max_rounds`].
+pub const MAX_TOOL_ROUNDS_LIMIT: u32 = 16;
+/// Default maximum number of tool calls in one user turn.
+pub const DEFAULT_MAX_TOOL_CALLS: u32 = 8;
+/// Absolute ceiling accepted for [`AgentToolOptions::max_calls`].
+pub const MAX_TOOL_CALLS_LIMIT: u32 = 64;
+/// Default maximum number of tool calls in one provider response.
+pub const DEFAULT_MAX_TOOL_CALLS_PER_ROUND: u32 = 4;
+/// Absolute ceiling accepted for [`AgentToolOptions::max_calls_per_round`].
+pub const MAX_TOOL_CALLS_PER_ROUND_LIMIT: u32 = 8;
+
+/// Bounds and identity for one bounded tool-calling turn.
+#[derive(Clone, Debug)]
+pub struct AgentToolOptions {
+    /// Scope checked by [`ToolRuntime::dispatch`] before any handler runs.
+    pub scope: Scope,
+    /// Optional cooperative cancellation token shared with every dispatch.
+    pub cancel: Option<CancelToken>,
+    /// Maximum provider tool-call rounds. A final text response may follow the
+    /// last round; another tool-call round is refused.
+    pub max_rounds: u32,
+    /// Maximum total tool calls across all rounds in this turn.
+    pub max_calls: u32,
+    /// Maximum calls accepted in one provider response.
+    pub max_calls_per_round: u32,
+    /// Optional per-dispatch timeout. The runtime still clamps it to its own cap.
+    pub timeout: Option<Duration>,
+}
+
+impl Default for AgentToolOptions {
+    fn default() -> Self {
+        Self {
+            scope: Scope::Local,
+            cancel: None,
+            max_rounds: DEFAULT_MAX_TOOL_ROUNDS,
+            max_calls: DEFAULT_MAX_TOOL_CALLS,
+            max_calls_per_round: DEFAULT_MAX_TOOL_CALLS_PER_ROUND,
+            timeout: None,
+        }
+    }
+}
+
+impl AgentToolOptions {
+    pub fn validate(&self) -> Result<(), AppError> {
+        if self.max_rounds > MAX_TOOL_ROUNDS_LIMIT {
+            return Err(AppError::InvalidInput(format!(
+                "max tool rounds must be at most {MAX_TOOL_ROUNDS_LIMIT}"
+            )));
+        }
+        if self.max_calls == 0 || self.max_calls > MAX_TOOL_CALLS_LIMIT {
+            return Err(AppError::InvalidInput(format!(
+                "max tool calls must be between 1 and {MAX_TOOL_CALLS_LIMIT}"
+            )));
+        }
+        if self.max_calls_per_round == 0
+            || self.max_calls_per_round > MAX_TOOL_CALLS_PER_ROUND_LIMIT
+        {
+            return Err(AppError::InvalidInput(format!(
+                "max tool calls per round must be between 1 and {MAX_TOOL_CALLS_PER_ROUND_LIMIT}"
+            )));
+        }
+        if matches!(self.timeout, Some(timeout) if timeout.is_zero()) {
+            return Err(AppError::InvalidInput(
+                "tool timeout must be positive".into(),
+            ));
+        }
+        Ok(())
+    }
+}
 
 pub struct Agent {
     home: ProfileHome,
     route: ProviderRoute,
     registry: ProviderRegistry,
+    tools: ToolRuntime,
     store: SessionStore,
 }
 
@@ -22,11 +104,21 @@ impl Agent {
         route: ProviderRoute,
         registry: ProviderRegistry,
     ) -> Result<Self, AppError> {
+        Self::open_with_registry_and_tools(home, route, registry, ToolRuntime::production())
+    }
+
+    pub fn open_with_registry_and_tools(
+        home: ProfileHome,
+        route: ProviderRoute,
+        registry: ProviderRegistry,
+        tools: ToolRuntime,
+    ) -> Result<Self, AppError> {
         let store = SessionStore::open(&home)?;
         Ok(Self {
             home,
             route,
             registry,
+            tools,
             store,
         })
     }
@@ -64,11 +156,177 @@ impl Agent {
                 user_message: message,
                 mode,
             })
-            .map_err(AppError::from)?
-            .content;
+            .map_err(AppError::from)?;
+        if !response.tool_calls.is_empty() {
+            return Err(AppError::InvalidInput(
+                "provider returned tool calls on the text chat path; use chat with tools".into(),
+            ));
+        }
         self.store
-            .append_message(&session, "assistant", &response)?;
-        Ok((session, response))
+            .append_message(&session, "assistant", &response.content)?;
+        Ok((session, response.content))
+    }
+
+    /// Run one user turn through the explicitly bounded tool-calling loop with
+    /// default limits and local scope.
+    pub fn chat_with_tools(
+        &self,
+        message: &str,
+        session_id: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<(String, String), AppError> {
+        self.chat_with_tools_options(message, session_id, title, &AgentToolOptions::default())
+    }
+
+    /// Production tool-call loop over the runtime's registered tools.
+    ///
+    /// Invariants:
+    /// - malformed, duplicate, oversized, unknown, catalog-only, and
+    ///   unauthorized calls never reach a handler;
+    /// - every executed or refused call is paired with exactly one tool result
+    ///   row, persisted atomically with its assistant tool-call row;
+    /// - no follow-up provider request is made after cancellation;
+    /// - an over-limit provider round is refused before any row is written.
+    pub fn chat_with_tools_options(
+        &self,
+        message: &str,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        options: &AgentToolOptions,
+    ) -> Result<(String, String), AppError> {
+        if message.trim().is_empty() {
+            return Err(AppError::InvalidInput("query must not be empty".into()));
+        }
+        options.validate()?;
+        let session = match session_id {
+            Some(value) if !value.trim().is_empty() => value.to_owned(),
+            _ => self
+                .store
+                .create_session(&self.home.name, &self.route.model, title)?,
+        };
+        self.store.append_message(&session, "user", message)?;
+
+        let provider = self.registry.resolve(&self.route)?;
+        let definitions = self.tools.definitions();
+        let mut messages = vec![ProviderMessage::user(message)];
+        let mut seen_call_ids = BTreeSet::new();
+        let mut total_calls = 0u32;
+        let mut rounds = 0u32;
+
+        loop {
+            if options
+                .cancel
+                .as_ref()
+                .is_some_and(CancelToken::is_cancelled)
+            {
+                return Err(tool_loop_cancelled());
+            }
+            let response = provider
+                .execute_tool_calling(&ProviderToolCallingRequest {
+                    model: &self.route.model,
+                    messages: &messages,
+                    tools: &definitions,
+                })
+                .map_err(AppError::from)?;
+
+            if response.tool_calls.is_empty() {
+                if response.finish_reason.as_deref() == Some("tool_calls") {
+                    return Err(AppError::Provider(
+                        "provider declared a tool-call finish reason without tool calls".into(),
+                    ));
+                }
+                self.store
+                    .append_message(&session, "assistant", &response.content)?;
+                return Ok((session, response.content));
+            }
+
+            if rounds >= options.max_rounds {
+                return Err(AppError::InvalidInput(format!(
+                    "tool loop refused a tool-call round after the maximum of {} round(s); no calls were persisted or executed",
+                    options.max_rounds
+                )));
+            }
+            validate_tool_batch(
+                &response.tool_calls,
+                options,
+                total_calls,
+                &mut seen_call_ids,
+            )?;
+            total_calls = total_calls.saturating_add(response.tool_calls.len() as u32);
+
+            let mut results = Vec::with_capacity(response.tool_calls.len());
+            let mut cancelled = options
+                .cancel
+                .as_ref()
+                .is_some_and(CancelToken::is_cancelled);
+            for call in &response.tool_calls {
+                if cancelled {
+                    results.push(ToolResultInput {
+                        call_id: call.id.clone(),
+                        tool_name: call.name.clone(),
+                        content: skipped_tool_result(),
+                    });
+                    continue;
+                }
+                let mut request =
+                    DispatchRequest::new(&call.name, &call.arguments).scope(options.scope);
+                if let Some(timeout) = options.timeout {
+                    request = request.timeout(timeout);
+                }
+                if let Some(token) = &options.cancel {
+                    request = request.cancel(token.clone());
+                }
+                let outcome = self.tools.dispatch(request);
+                if outcome.status == DispatchStatus::Cancelled {
+                    cancelled = true;
+                }
+                results.push(ToolResultInput {
+                    call_id: call.id.clone(),
+                    tool_name: outcome.tool,
+                    content: outcome.content,
+                });
+            }
+
+            let created_at = now_seconds();
+            let tool_calls = Value::Array(
+                response
+                    .tool_calls
+                    .iter()
+                    .map(ProviderToolCall::wire_value)
+                    .collect(),
+            );
+            let mut batch = Vec::with_capacity(1 + results.len());
+            batch.push(MessageInput::assistant_tool_calls(
+                &response.content,
+                tool_calls,
+                created_at,
+            ));
+            for result in &results {
+                batch.push(MessageInput::tool_result(
+                    &result.call_id,
+                    &result.tool_name,
+                    &result.content,
+                    created_at,
+                ));
+            }
+            self.store.append_messages(&session, &batch)?;
+
+            messages.push(ProviderMessage::assistant_tool_calls(
+                &response.content,
+                response.tool_calls.clone(),
+            ));
+            for result in results {
+                messages.push(ProviderMessage::tool(
+                    result.call_id,
+                    result.tool_name,
+                    result.content,
+                ));
+            }
+            rounds = rounds.saturating_add(1);
+            if cancelled {
+                return Err(tool_loop_cancelled());
+            }
+        }
     }
 
     pub fn sessions(
@@ -81,6 +339,83 @@ impl Agent {
     pub fn resume(&self, session_id: &str) -> Result<crate::persistence::SessionResume, AppError> {
         self.store.resume(session_id)
     }
+}
+
+struct ToolResultInput {
+    call_id: String,
+    tool_name: String,
+    content: String,
+}
+
+fn tool_loop_cancelled() -> AppError {
+    AppError::InvalidInput("tool loop cancelled; no follow-up provider request was made".to_owned())
+}
+
+fn skipped_tool_result() -> String {
+    json!({
+        "error": "tool not executed: turn cancelled before dispatch",
+        "code": ToolErrorCode::Cancelled.as_str(),
+    })
+    .to_string()
+}
+
+fn valid_tool_call_identity(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn valid_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_PROVIDER_TOOL_NAME_BYTES
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+fn validate_tool_batch(
+    calls: &[ProviderToolCall],
+    options: &AgentToolOptions,
+    total_calls: u32,
+    seen_call_ids: &mut BTreeSet<String>,
+) -> Result<(), AppError> {
+    if calls.len() > options.max_calls_per_round as usize {
+        return Err(AppError::InvalidInput(format!(
+            "provider response exceeds the {}-call per-round limit; no calls were persisted or executed",
+            options.max_calls_per_round
+        )));
+    }
+    if total_calls.saturating_add(calls.len() as u32) > options.max_calls {
+        return Err(AppError::InvalidInput(format!(
+            "tool turn would exceed the {} total call limit; no calls were persisted or executed",
+            options.max_calls
+        )));
+    }
+    let mut batch_ids = BTreeSet::new();
+    for (index, call) in calls.iter().enumerate() {
+        if !valid_tool_call_identity(&call.id, MAX_PROVIDER_TOOL_CALL_ID_BYTES) {
+            return Err(AppError::InvalidInput(format!(
+                "provider tool call {index} has an invalid id; no calls were persisted or executed"
+            )));
+        }
+        if seen_call_ids.contains(&call.id) || !batch_ids.insert(call.id.clone()) {
+            return Err(AppError::InvalidInput(format!(
+                "provider tool call {index} repeats a tool-call id; no calls were persisted or executed"
+            )));
+        }
+        if !valid_tool_name(&call.name) {
+            return Err(AppError::InvalidInput(format!(
+                "provider tool call {index} has an invalid name; no calls were persisted or executed"
+            )));
+        }
+        if call.arguments.len() > MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES {
+            return Err(AppError::InvalidInput(format!(
+                "provider tool call {index} arguments exceed the bounded argument size; no calls were persisted or executed"
+            )));
+        }
+    }
+    for call in calls {
+        seen_call_ids.insert(call.id.clone());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

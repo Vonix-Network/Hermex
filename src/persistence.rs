@@ -2,13 +2,19 @@ use crate::error::AppError;
 use crate::home::ProfileHome;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
+use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const LEGACY_SCHEMA_VERSION: i64 = 1;
+const PREVIOUS_SCHEMA_VERSION: i64 = 2;
 const MAX_TITLE_LENGTH: usize = 100;
+const MAX_MESSAGE_TOOL_CALLS: usize = 8;
+const MAX_MESSAGE_TOOL_CALLS_BYTES: usize = 64 * 1024;
+const MAX_TOOL_NAME_BYTES: usize = 64;
+const MAX_TOOL_CALL_ID_BYTES: usize = 128;
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -34,6 +40,15 @@ pub struct SessionMessage {
     pub role: String,
     pub content: String,
     pub created_at: i64,
+    /// Tool name for a `tool` result row; `None` for user/assistant rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    /// Provider call id pairing a `tool` result with its assistant tool-call row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// OpenAI-shaped assistant tool-call array; `None` for other rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,6 +62,139 @@ pub struct MessageInput {
     pub role: String,
     pub content: String,
     pub created_at: i64,
+    pub tool_name: Option<String>,
+    pub tool_call_id: Option<String>,
+    pub tool_calls: Option<Value>,
+}
+
+fn bounded_identity(value: Option<&str>, label: &str, limit: usize) -> Result<(), AppError> {
+    let value = value
+        .ok_or_else(|| AppError::InvalidInput(format!("tool rows require a non-empty {label}")))?;
+    if value.is_empty() || value.len() > limit || value.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput(format!(
+            "tool rows require a bounded, non-control {label}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_tool_calls_value(value: &Value) -> Result<String, AppError> {
+    let calls = value.as_array().ok_or_else(|| {
+        AppError::InvalidInput("assistant tool_calls must be a JSON array".to_owned())
+    })?;
+    if calls.is_empty() || calls.len() > MAX_MESSAGE_TOOL_CALLS {
+        return Err(AppError::InvalidInput(format!(
+            "assistant tool_calls must contain between 1 and {MAX_MESSAGE_TOOL_CALLS} calls"
+        )));
+    }
+    let mut total_argument_bytes = 0usize;
+    let mut ids = std::collections::BTreeSet::new();
+    for call in calls {
+        let object = call.as_object().ok_or_else(|| {
+            AppError::InvalidInput("assistant tool_calls entries must be objects".to_owned())
+        })?;
+        let id = object
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::InvalidInput("tool call is missing a string id".to_owned()))?;
+        bounded_identity(Some(id), "tool call id", MAX_TOOL_CALL_ID_BYTES)?;
+        if !ids.insert(id) {
+            return Err(AppError::InvalidInput(
+                "assistant tool_calls contain duplicate ids".to_owned(),
+            ));
+        }
+        if object.get("type").and_then(Value::as_str) != Some("function") {
+            return Err(AppError::InvalidInput(
+                "assistant tool_calls entries must have type 'function'".to_owned(),
+            ));
+        }
+        let function = object
+            .get("function")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                AppError::InvalidInput("tool call is missing a function object".to_owned())
+            })?;
+        let name = function
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AppError::InvalidInput("tool call is missing a string function name".to_owned())
+            })?;
+        bounded_identity(Some(name), "tool name", MAX_TOOL_NAME_BYTES)?;
+        let arguments = function
+            .get("arguments")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AppError::InvalidInput("tool call is missing string arguments".to_owned())
+            })?;
+        total_argument_bytes = total_argument_bytes.saturating_add(arguments.len());
+        if total_argument_bytes > MAX_MESSAGE_TOOL_CALLS_BYTES {
+            return Err(AppError::InvalidInput(
+                "assistant tool_calls exceed the bounded argument size".to_owned(),
+            ));
+        }
+    }
+    let serialized = serde_json::to_string(value).map_err(|error| {
+        AppError::InvalidInput(format!(
+            "assistant tool_calls cannot be serialized: {error}"
+        ))
+    })?;
+    if serialized.len() > MAX_MESSAGE_TOOL_CALLS_BYTES {
+        return Err(AppError::InvalidInput(
+            "assistant tool_calls exceed the bounded stored size".to_owned(),
+        ));
+    }
+    Ok(serialized)
+}
+
+fn prepare_message(message: &MessageInput) -> Result<Option<String>, AppError> {
+    match message.role.as_str() {
+        "user" => {
+            if message.tool_name.is_some()
+                || message.tool_call_id.is_some()
+                || message.tool_calls.is_some()
+            {
+                return Err(AppError::InvalidInput(
+                    "user rows cannot carry tool fields".to_owned(),
+                ));
+            }
+            Ok(None)
+        }
+        "assistant" => {
+            if message.tool_name.is_some() || message.tool_call_id.is_some() {
+                return Err(AppError::InvalidInput(
+                    "assistant rows cannot carry tool-result fields".to_owned(),
+                ));
+            }
+            message
+                .tool_calls
+                .as_ref()
+                .map(validate_tool_calls_value)
+                .transpose()
+        }
+        "tool" => {
+            if message.tool_calls.is_some() {
+                return Err(AppError::InvalidInput(
+                    "tool rows cannot carry assistant tool_calls".to_owned(),
+                ));
+            }
+            bounded_identity(
+                message.tool_call_id.as_deref(),
+                "tool_call_id",
+                MAX_TOOL_CALL_ID_BYTES,
+            )?;
+            bounded_identity(
+                message.tool_name.as_deref(),
+                "tool_name",
+                MAX_TOOL_NAME_BYTES,
+            )?;
+            Ok(None)
+        }
+        _ => Err(AppError::InvalidInput(format!(
+            "unsupported message role: {:?}",
+            message.role
+        ))),
+    }
 }
 
 impl MessageInput {
@@ -55,6 +203,43 @@ impl MessageInput {
             role: role.into(),
             content: content.into(),
             created_at,
+            tool_name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    /// One assistant turn that carries provider tool calls. `content` may be
+    /// empty; `tool_calls` must be an OpenAI-shaped JSON array.
+    pub fn assistant_tool_calls(
+        content: impl Into<String>,
+        tool_calls: Value,
+        created_at: i64,
+    ) -> Self {
+        Self {
+            role: "assistant".into(),
+            content: content.into(),
+            created_at,
+            tool_name: None,
+            tool_call_id: None,
+            tool_calls: Some(tool_calls),
+        }
+    }
+
+    /// One tool result paired with the assistant call id that requested it.
+    pub fn tool_result(
+        tool_call_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        content: impl Into<String>,
+        created_at: i64,
+    ) -> Self {
+        Self {
+            role: "tool".into(),
+            content: content.into(),
+            created_at,
+            tool_name: Some(tool_name.into()),
+            tool_call_id: Some(tool_call_id.into()),
+            tool_calls: None,
         }
     }
 }
@@ -182,21 +367,23 @@ impl SessionStore {
                 )));
             }
 
+            let mut prepared = Vec::with_capacity(messages.len());
             for message in messages {
-                if !matches!(message.role.as_str(), "user" | "assistant") {
-                    return Err(AppError::InvalidInput(format!(
-                        "unsupported message role: {:?}",
-                        message.role
-                    )));
-                }
+                prepared.push(prepare_message(message)?);
+            }
+            for (message, tool_calls) in messages.iter().zip(prepared.iter()) {
                 connection.execute(
-                    "INSERT INTO messages (session_id, role, content, created_at)
-                     VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO messages
+                         (session_id, role, content, created_at, tool_name, tool_call_id, tool_calls)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         session_id,
                         &message.role,
                         &message.content,
-                        message.created_at
+                        message.created_at,
+                        message.tool_name.as_deref(),
+                        message.tool_call_id.as_deref(),
+                        tool_calls.as_deref(),
                     ],
                 )?;
             }
@@ -336,18 +523,33 @@ fn read_messages_from(
     session_id: &str,
 ) -> Result<Vec<SessionMessage>, AppError> {
     let mut statement = connection.prepare(
-        "SELECT id, session_id, role, content, created_at
+        "SELECT id, session_id, role, content, created_at, tool_name, tool_call_id, tool_calls
          FROM messages
          WHERE session_id = ?1
          ORDER BY id ASC",
     )?;
     let rows = statement.query_map(params![session_id], |row| {
+        let tool_calls: Option<String> = row.get(7)?;
+        let tool_calls = tool_calls
+            .map(|value| {
+                serde_json::from_str(&value).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        7,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })
+            })
+            .transpose()?;
         Ok(SessionMessage {
             id: row.get(0)?,
             session_id: row.get(1)?,
             role: row.get(2)?,
             content: row.get(3)?,
             created_at: row.get(4)?,
+            tool_name: row.get(5)?,
+            tool_call_id: row.get(6)?,
+            tool_calls,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -503,7 +705,7 @@ fn is_constraint_error(error: &rusqlite::Error) -> bool {
     )
 }
 
-fn now_seconds() -> i64 {
+pub fn now_seconds() -> i64 {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -602,9 +804,16 @@ fn initialize_schema_in_transaction(connection: &Connection) -> Result<(), AppEr
                 "unsupported database version {version}"
             )));
         }
-        if version == LEGACY_SCHEMA_VERSION {
-            validate_legacy_schema(connection)?;
-            migrate_legacy_schema(connection)?;
+        match version {
+            LEGACY_SCHEMA_VERSION => {
+                validate_legacy_schema(connection)?;
+                migrate_legacy_schema(connection)?;
+            }
+            PREVIOUS_SCHEMA_VERSION => {
+                validate_previous_schema(connection)?;
+                migrate_previous_schema(connection)?;
+            }
+            _ => {}
         }
         validate_current_schema(connection)?;
         return Ok(());
@@ -627,7 +836,7 @@ fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
         "CREATE TABLE schema_version (
              version INTEGER NOT NULL CHECK (version > 0)
          );
-         INSERT INTO schema_version (version) VALUES (2);
+         INSERT INTO schema_version (version) VALUES (3);
          CREATE TABLE sessions (
              id TEXT PRIMARY KEY,
              profile TEXT NOT NULL,
@@ -640,13 +849,16 @@ fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
          CREATE TABLE messages (
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-             role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+             role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
              content TEXT NOT NULL,
-             created_at INTEGER NOT NULL
+             created_at INTEGER NOT NULL,
+             tool_name TEXT,
+             tool_call_id TEXT,
+             tool_calls TEXT
          );
          CREATE INDEX idx_messages_session ON messages(session_id, id);
          CREATE INDEX idx_sessions_started ON sessions(started_at DESC);
-         PRAGMA user_version = 2;",
+         PRAGMA user_version = 3;",
     )?;
     Ok(())
 }
@@ -662,23 +874,62 @@ fn migrate_unversioned_schema(connection: &Connection) -> Result<(), AppError> {
     if session_columns.len() == 6 {
         connection.execute("ALTER TABLE sessions ADD COLUMN end_reason TEXT", [])?;
     }
+    migrate_messages_to_current(connection)?;
     connection.execute_batch(
         "CREATE TABLE schema_version (
              version INTEGER NOT NULL CHECK (version > 0)
          );
-         INSERT INTO schema_version (version) VALUES (2);
-         PRAGMA user_version = 2;",
+         INSERT INTO schema_version (version) VALUES (3);
+         PRAGMA user_version = 3;",
     )?;
     Ok(())
 }
 
 fn migrate_legacy_schema(connection: &Connection) -> Result<(), AppError> {
     connection.execute("ALTER TABLE sessions ADD COLUMN end_reason TEXT", [])?;
+    migrate_messages_to_current(connection)?;
     connection.execute(
         "UPDATE schema_version SET version = ?1 WHERE version = ?2",
         params![SCHEMA_VERSION, LEGACY_SCHEMA_VERSION],
     )?;
-    connection.execute_batch("PRAGMA user_version = 2;")?;
+    connection.execute_batch("PRAGMA user_version = 3;")?;
+    Ok(())
+}
+
+fn migrate_previous_schema(connection: &Connection) -> Result<(), AppError> {
+    migrate_messages_to_current(connection)?;
+    connection.execute(
+        "UPDATE schema_version SET version = ?1 WHERE version = ?2",
+        params![SCHEMA_VERSION, PREVIOUS_SCHEMA_VERSION],
+    )?;
+    connection.execute_batch("PRAGMA user_version = 3;")?;
+    Ok(())
+}
+
+/// Rebuild the messages table with the v3 role vocabulary and tool columns.
+/// A rebuild (rather than only ALTER ADD COLUMN) is required because SQLite
+/// cannot widen a CHECK constraint in place.
+fn migrate_messages_to_current(connection: &Connection) -> Result<(), AppError> {
+    connection.execute_batch(
+        "CREATE TABLE messages_v3 (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+             role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
+             content TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             tool_name TEXT,
+             tool_call_id TEXT,
+             tool_calls TEXT
+         );
+         INSERT INTO messages_v3 (id, session_id, role, content, created_at)
+             SELECT id, session_id, role, content, created_at FROM messages;
+         DROP TABLE messages;
+         ALTER TABLE messages_v3 RENAME TO messages;
+         CREATE INDEX idx_messages_session ON messages(session_id, id);
+         UPDATE sqlite_sequence
+             SET seq = COALESCE((SELECT MAX(id) FROM messages), 0)
+             WHERE name = 'messages';",
+    )?;
     Ok(())
 }
 
@@ -711,7 +962,31 @@ fn validate_legacy_schema(connection: &Connection) -> Result<(), AppError> {
             ("ended_at", "INTEGER", false, false),
         ],
     )?;
-    validate_message_table(connection)?;
+    validate_legacy_message_table(connection)?;
+    validate_common_objects(connection)?;
+    Ok(())
+}
+
+fn validate_previous_schema(connection: &Connection) -> Result<(), AppError> {
+    validate_table_layout(
+        connection,
+        "schema_version",
+        &[("version", "INTEGER", true, false)],
+    )?;
+    validate_table_layout(
+        connection,
+        "sessions",
+        &[
+            ("id", "TEXT", false, true),
+            ("profile", "TEXT", true, false),
+            ("model", "TEXT", true, false),
+            ("title", "TEXT", false, false),
+            ("started_at", "INTEGER", true, false),
+            ("ended_at", "INTEGER", false, false),
+            ("end_reason", "TEXT", false, false),
+        ],
+    )?;
+    validate_legacy_message_table(connection)?;
     validate_common_objects(connection)?;
     Ok(())
 }
@@ -774,8 +1049,30 @@ fn validate_message_table(connection: &Connection) -> Result<(), AppError> {
             ("role", "TEXT", true, false),
             ("content", "TEXT", true, false),
             ("created_at", "INTEGER", true, false),
+            ("tool_name", "TEXT", false, false),
+            ("tool_call_id", "TEXT", false, false),
+            ("tool_calls", "TEXT", false, false),
         ],
     )?;
+    validate_message_constraints(connection, "check(rolein('user','assistant','tool'))")
+}
+
+fn validate_legacy_message_table(connection: &Connection) -> Result<(), AppError> {
+    validate_table_layout(
+        connection,
+        "messages",
+        &[
+            ("id", "INTEGER", false, true),
+            ("session_id", "TEXT", true, false),
+            ("role", "TEXT", true, false),
+            ("content", "TEXT", true, false),
+            ("created_at", "INTEGER", true, false),
+        ],
+    )?;
+    validate_message_constraints(connection, "check(rolein('user','assistant'))")
+}
+
+fn validate_message_constraints(connection: &Connection, role_check: &str) -> Result<(), AppError> {
     let sql: String = connection.query_row(
         "SELECT lower(sql) FROM sqlite_master WHERE type = 'table' AND name = 'messages'",
         [],
@@ -783,7 +1080,7 @@ fn validate_message_table(connection: &Connection) -> Result<(), AppError> {
     )?;
     let normalized: String = sql.split_whitespace().collect();
     if !normalized.contains("autoincrement")
-        || !normalized.contains("check(rolein('user','assistant'))")
+        || !normalized.contains(role_check)
         || !normalized.contains("session_idtextnotnullreferencessessions(id)ondeletecascade")
     {
         return Err(schema_refusal(

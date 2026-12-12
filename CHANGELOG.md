@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added an explicitly bounded agent/provider tool-call loop over the six dispatchable
+  `port_probe_*` tools. Provider tool-call and tool-result message shapes are a new
+  opt-in seam; the text and mock chat paths stay text-only, and a provider that returns
+  tool calls on the text path is refused. `hermes chat --tools` exposes the loop without
+  changing existing chat output contracts.
+- Extended durable sessions to schema v3 with assistant tool-call and paired `tool`
+  result rows. A tool round is persisted atomically after a bounded dispatch, so an
+  assistant call cannot be stored without its result; v1 and v2 stores migrate forward
+  without losing rows. Catalogued oracle tools remain `not_implemented` and are never
+  dispatched.
 - Repaired the pinned v1.0.2 candidate boundary: cancellation-safe runtime cleanup, bounded and
   deadline-protected WebSocket admission, private-root control publication, randomized CLI profile
   writes, strict forwarded-subject parsing, owner-filtered numeric latest selection (including the

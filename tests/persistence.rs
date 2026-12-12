@@ -1,6 +1,7 @@
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::persistence::{MessageInput, SessionStore};
 use rusqlite::Connection;
+use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -624,11 +625,14 @@ fn oracle_append_conflicts_and_insertion_order() {
         .unwrap_err();
     assert!(error.to_string().contains("session not found: missing"));
 
-    // Negative control: the bounded role vocabulary rejects tool/system rows.
+    // Negative control: a tool row without its pairing identity is refused, and
+    // the bounded role vocabulary still rejects unknown roles.
     let error = store
         .append_message_at("append", "tool", "result", 1)
         .unwrap_err();
-    assert!(error.to_string().contains("unsupported message role"));
+    assert!(error
+        .to_string()
+        .contains("tool rows require a non-empty tool_call_id"));
     let batch = [
         MessageInput::new("user", "would commit", 1000),
         MessageInput::new("system", "refused", 1001),
@@ -693,7 +697,7 @@ fn oracle_v1_schema_migrates_forward_without_losing_rows() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (2, 2));
+    assert_eq!((version, user_version), (3, 3));
     drop(connection);
 
     let reopened = SessionStore::open(&home).unwrap();
@@ -766,6 +770,139 @@ fn oracle_v1_schema_migrates_forward_without_losing_rows() {
 
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(bad_root).unwrap();
+}
+
+#[test]
+fn v2_schema_migrates_to_tool_rows_without_losing_history() {
+    let (root, home) = test_home("v2-migration");
+    let connection = Connection::open(home.state_path()).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE schema_version (
+                 version INTEGER NOT NULL CHECK (version > 0)
+             );
+             INSERT INTO schema_version (version) VALUES (2);
+             CREATE TABLE sessions (
+                 id TEXT PRIMARY KEY,
+                 profile TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 title TEXT,
+                 started_at INTEGER NOT NULL,
+                 ended_at INTEGER,
+                 end_reason TEXT
+             );
+             CREATE TABLE messages (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                 content TEXT NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+             CREATE INDEX idx_messages_session ON messages(session_id, id);
+             CREATE INDEX idx_sessions_started ON sessions(started_at DESC);
+             PRAGMA user_version = 2;
+             INSERT INTO sessions (id, profile, model, started_at)
+                 VALUES ('v2-session', 'default', 'model', 11);
+             INSERT INTO messages (session_id, role, content, created_at)
+                 VALUES ('v2-session', 'user', 'old v2 data', 12);",
+        )
+        .unwrap();
+    drop(connection);
+
+    let store = SessionStore::open(&home).unwrap();
+    let resumed = store.resume("v2-session").unwrap();
+    assert_eq!(resumed.messages.len(), 1);
+    assert_eq!(resumed.messages[0].content, "old v2 data");
+    let calls = json!([{
+        "id": "call_v2",
+        "type": "function",
+        "function": {"name": "port_probe_echo", "arguments": "{}"}
+    }]);
+    store
+        .append_messages(
+            "v2-session",
+            &[
+                MessageInput::assistant_tool_calls("", calls.clone(), 13),
+                MessageInput::tool_result("call_v2", "port_probe_echo", "{\"echo\":\"\"}", 13),
+            ],
+        )
+        .unwrap();
+    let resumed = store.resume("v2-session").unwrap();
+    assert_eq!(
+        resumed
+            .messages
+            .iter()
+            .map(|message| message.role.as_str())
+            .collect::<Vec<_>>(),
+        ["user", "assistant", "tool"]
+    );
+    assert_eq!(resumed.messages[1].tool_calls.as_ref(), Some(&calls));
+    drop(store);
+
+    let connection = Connection::open(home.state_path()).unwrap();
+    let version: i64 = connection
+        .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+        .unwrap();
+    let user_version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!((version, user_version), (3, 3));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tool_call_and_result_rows_round_trip_atomically() {
+    let (root, home) = test_home("tool-rows");
+    let store = SessionStore::open(&home).unwrap();
+    store
+        .create_session_with_id("tool-session", "default", "model", None, 10)
+        .unwrap();
+    let calls = json!([{
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "port_probe_echo", "arguments": "{\"message\":\"x\"}"}
+    }]);
+    let round = [
+        MessageInput::assistant_tool_calls("", calls.clone(), 20),
+        MessageInput::tool_result("call_1", "port_probe_echo", r#"{"echo":"x"}"#, 20),
+    ];
+    assert_eq!(store.append_messages("tool-session", &round).unwrap(), 2);
+
+    let resumed = store.resume("tool-session").unwrap();
+    assert_eq!(
+        resumed
+            .messages
+            .iter()
+            .map(|message| message.role.as_str())
+            .collect::<Vec<_>>(),
+        ["assistant", "tool"]
+    );
+    assert_eq!(resumed.messages[0].tool_calls.as_ref(), Some(&calls));
+    assert_eq!(
+        resumed.messages[1].tool_name.as_deref(),
+        Some("port_probe_echo")
+    );
+    assert_eq!(resumed.messages[1].tool_call_id.as_deref(), Some("call_1"));
+
+    // Negative control: a malformed second row rolls the whole round back, so
+    // an assistant call can never be stored without its paired result.
+    let invalid = [
+        MessageInput::assistant_tool_calls("", calls.clone(), 21),
+        MessageInput::tool_result("", "port_probe_echo", "missing id", 21),
+    ];
+    assert!(store.append_messages("tool-session", &invalid).is_err());
+    assert_eq!(store.read_messages("tool-session").unwrap().len(), 2);
+
+    // Negative control: malformed assistant tool_calls are refused before insert.
+    let malformed = [MessageInput::assistant_tool_calls(
+        "",
+        json!({"not": "an array"}),
+        22,
+    )];
+    assert!(store.append_messages("tool-session", &malformed).is_err());
+    assert_eq!(store.read_messages("tool-session").unwrap().len(), 2);
+
+    fs::remove_dir_all(root).unwrap();
 }
 
 fn raw_state(home: &ProfileHome, sql: &str) {

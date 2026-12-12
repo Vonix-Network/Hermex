@@ -91,7 +91,7 @@ fn gateway_registry_is_capability_scoped_and_fails_closed() {
 
 #[test]
 fn oracle_catalogue_inventory_is_pinned_and_classified() {
-    assert_eq!(ORACLE_TAG, "v1.0.2");
+    assert_eq!(ORACLE_TAG, "v1.0.3");
     assert_eq!(ORACLE_COMMIT.len(), 40);
     assert_eq!(ORACLE_TOOL_COUNT, 85);
     assert_eq!(oracle_tools().len(), ORACLE_TOOL_COUNT);

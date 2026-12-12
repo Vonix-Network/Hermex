@@ -257,6 +257,16 @@ impl<'a> ProviderRequest<'a> {
         }
     }
 }
+/// Explicit conversation request used when a durable session is resumed.
+///
+/// Providers that cannot replay prior turns must refuse this request instead
+/// of silently sending only the newest user message.
+#[derive(Debug, Clone, Copy)]
+pub struct ProviderConversationRequest<'a> {
+    pub model: &'a str,
+    pub messages: &'a [ProviderMessage],
+    pub mode: CompletionMode,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderResponse {
@@ -388,6 +398,45 @@ pub trait Provider {
             mode: request.mode,
             finish_reason: None,
             tool_calls: Vec::new(),
+        })
+    }
+    /// Execute a durable conversation without dropping replayed context.
+    ///
+    /// The default implementation only accepts a new one-message turn. A
+    /// provider must opt in to replaying a longer transcript explicitly.
+    fn execute_conversation(
+        &self,
+        request: &ProviderConversationRequest<'_>,
+    ) -> Result<ProviderResponse, ProviderError> {
+        if request.messages.is_empty() {
+            return Err(ProviderError::invalid_request(
+                "conversation request must contain at least one message",
+            ));
+        }
+        if request.messages.len() > MAX_TOOL_CONVERSATION_MESSAGES {
+            return Err(ProviderError::invalid_request(
+                "conversation request exceeds the bounded conversation length",
+            ));
+        }
+        if request.messages.len() != 1 {
+            return Err(ProviderError::unsupported(
+                "provider does not support replaying conversation history",
+            ));
+        }
+        let message = &request.messages[0];
+        if message.role != ProviderMessageRole::User
+            || !message.tool_calls.is_empty()
+            || message.tool_call_id.is_some()
+            || message.name.is_some()
+        {
+            return Err(ProviderError::invalid_request(
+                "single-message conversation requests must contain one user message",
+            ));
+        }
+        self.execute(&ProviderRequest {
+            model: request.model,
+            user_message: &message.content,
+            mode: request.mode,
         })
     }
 
@@ -569,6 +618,45 @@ impl Provider for MockProvider {
             tool_calls: Vec::new(),
         })
     }
+    fn execute_conversation(
+        &self,
+        request: &ProviderConversationRequest<'_>,
+    ) -> Result<ProviderResponse, ProviderError> {
+        if request.model.trim().is_empty() {
+            return Err(ProviderError::invalid_request(
+                "provider request model must not be empty",
+            ));
+        }
+        if request.messages.is_empty() {
+            return Err(ProviderError::invalid_request(
+                "conversation request must contain at least one message",
+            ));
+        }
+        if request.messages.len() > MAX_TOOL_CONVERSATION_MESSAGES {
+            return Err(ProviderError::invalid_request(
+                "conversation request exceeds the bounded conversation length",
+            ));
+        }
+        if request.mode == CompletionMode::Streaming {
+            return Err(ProviderError::unsupported(
+                "streaming completion is unsupported by the mock provider",
+            ));
+        }
+        let user_message = request
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == ProviderMessageRole::User)
+            .map(|message| message.content.as_str())
+            .unwrap_or_default();
+        let response = self.complete(&CompletionRequest { user_message })?;
+        Ok(ProviderResponse {
+            content: response.content,
+            mode: request.mode,
+            finish_reason: None,
+            tool_calls: Vec::new(),
+        })
+    }
 }
 
 pub struct LocalOpenAiProvider {
@@ -607,16 +695,42 @@ impl Provider for LocalOpenAiProvider {
     }
 
     fn execute(&self, request: &ProviderRequest<'_>) -> Result<ProviderResponse, ProviderError> {
+        let message = ProviderMessage::user(request.user_message);
+        self.execute_conversation(&ProviderConversationRequest {
+            model: request.model,
+            messages: std::slice::from_ref(&message),
+            mode: request.mode,
+        })
+    }
+
+    fn execute_conversation(
+        &self,
+        request: &ProviderConversationRequest<'_>,
+    ) -> Result<ProviderResponse, ProviderError> {
         if request.model.trim().is_empty() {
             return Err(ProviderError::invalid_request(
                 "provider request model must not be empty",
             ));
         }
-        let streaming = request.mode == CompletionMode::Streaming;
+        if request.messages.is_empty() {
+            return Err(ProviderError::invalid_request(
+                "conversation request must contain at least one message",
+            ));
+        }
+        if request.messages.len() > MAX_TOOL_CONVERSATION_MESSAGES {
+            return Err(ProviderError::invalid_request(
+                "conversation request exceeds the bounded conversation length",
+            ));
+        }
+        let messages = request
+            .messages
+            .iter()
+            .map(ProviderMessage::to_wire)
+            .collect::<Result<Vec<_>, _>>()?;
         let body = serde_json::to_vec(&json!({
             "model": request.model,
-            "messages": [{"role": "user", "content": request.user_message}],
-            "stream": streaming
+            "messages": messages,
+            "stream": request.mode == CompletionMode::Streaming
         }))
         .map_err(encode_error)?;
         self.send_json(body, request.mode)

@@ -1,11 +1,12 @@
 use hermes_agent_rs::agent::Agent;
 use hermes_agent_rs::error::AppError;
 use hermes_agent_rs::home::ProfileHome;
+use hermes_agent_rs::persistence::SessionStore;
 use hermes_agent_rs::provider::{
     parse_streaming_sse, resolve_route, CompletionMode, LocalOpenAiProvider, MockProvider,
     Provider, ProviderRegistry, ProviderRoute,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -194,6 +195,42 @@ fn mock_chat_appends_one_assistant_and_resume_reads_the_durable_transcript() {
     assert_eq!(restarted_resume.messages[1].content, "mock: hello");
 
     fs::remove_dir_all(root).expect("remove mock provider test home");
+}
+#[test]
+fn resumed_chat_replays_durable_history_to_provider_wire() {
+    let (root, home) = temp_home("resume-history");
+    let store = SessionStore::open(&home).expect("open session store");
+    let session_id = store
+        .create_session("default", "fixture-model", Some("history fixture"))
+        .expect("create history session");
+    store
+        .append_message(&session_id, "user", "first question")
+        .expect("append first question");
+    store
+        .append_message(&session_id, "assistant", "first answer")
+        .expect("append first answer");
+    drop(store);
+
+    let response_body =
+        r#"{"choices":[{"message":{"content":"second answer"},"finish_reason":"stop"}]}"#;
+    let server = fixture_server(http_response(200, "application/json", response_body));
+    let agent = custom_agent(home.clone(), &server.base_url);
+    let (returned_session, response) = agent
+        .chat("second question", Some(&session_id), None)
+        .expect("resumed custom chat");
+    assert_eq!(returned_session, session_id);
+    assert_eq!(response, "second answer");
+
+    let request = request_body(&server.finish());
+    assert_eq!(
+        request["messages"],
+        json!([
+            {"role": "user", "content": "first question"},
+            {"role": "assistant", "content": "first answer"},
+            {"role": "user", "content": "second question"}
+        ])
+    );
+    fs::remove_dir_all(root).expect("remove resumed history fixture home");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Read-only inventory of the pinned oracle's registered built-in tools.
 //!
-//! Extracted from the v1.0.2 oracle by importing `tools.registry`, running
+//! Extracted from the v1.0.3 oracle by importing `tools.registry`, running
 //! `discover_builtin_tools()`, and reading `registry.get_all_entries()`. The
 //! upstream plugin/MCP layers were not loaded, so this is the built-in
 //! catalogue only. Each row records the registered name, toolset, required
@@ -34,10 +34,10 @@ use std::collections::BTreeMap;
 pub const ORACLE_TOOL_COUNT: usize = 85;
 
 /// Pinned oracle tag.
-pub const ORACLE_TAG: &str = "v1.0.2";
+pub const ORACLE_TAG: &str = "v1.0.3";
 
 /// Pinned oracle commit.
-pub const ORACLE_COMMIT: &str = "750c82d8c6ea29fe0d431cd71d4baef86692eb64";
+pub const ORACLE_COMMIT: &str = "0d1146454c1f98757ec420f14ab480c29dc8367e";
 
 /// The oracle's built-in catalogue, sorted by tool name.
 pub const ORACLE_TOOLS: &[OracleTool] = &[

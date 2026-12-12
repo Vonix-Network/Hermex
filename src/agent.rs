@@ -1,11 +1,12 @@
 use crate::error::AppError;
 use crate::home::ProfileHome;
-use crate::persistence::{now_seconds, MessageInput, SessionStore};
+use crate::persistence::{now_seconds, MessageInput, SessionMessage, SessionStore};
 use crate::provider::{
-    default_provider_registry, CompletionMode, Provider, ProviderMessage, ProviderRegistry,
-    ProviderRequest, ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
+    default_provider_registry, CompletionMode, Provider, ProviderConversationRequest,
+    ProviderMessage, ProviderRegistry, ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
+    MAX_PROVIDER_TOOL_ARGUMENTS_TOTAL_BYTES, MAX_PROVIDER_TOOL_CALLS,
     MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES, MAX_PROVIDER_TOOL_CALL_ID_BYTES,
-    MAX_PROVIDER_TOOL_NAME_BYTES,
+    MAX_PROVIDER_TOOL_NAME_BYTES, MAX_TOOL_CONVERSATION_MESSAGES,
 };
 use crate::tools::{
     CancelToken, DispatchRequest, DispatchStatus, Scope, ToolErrorCode, ToolRuntime,
@@ -180,18 +181,14 @@ impl Agent {
         if message.trim().is_empty() {
             return Err(AppError::InvalidInput("query must not be empty".into()));
         }
-        let session = match session_id {
-            Some(value) if !value.trim().is_empty() => value.to_owned(),
-            _ => self
-                .store
-                .create_session(&self.home.name, &self.route.model, title)?,
-        };
+        let session = self.resolve_session(session_id, title)?;
         self.store.append_message(&session, "user", message)?;
+        let transcript = provider_messages(&self.store.read_messages(&session)?)?;
         let provider = self.registry.resolve(&self.route)?;
         let response = provider
-            .execute(&ProviderRequest {
+            .execute_conversation(&ProviderConversationRequest {
                 model: &self.route.model,
-                user_message: message,
+                messages: &transcript,
                 mode,
             })
             .map_err(AppError::from)?;
@@ -203,6 +200,29 @@ impl Agent {
         self.store
             .append_message(&session, "assistant", &response.content)?;
         Ok((session, response.content))
+    }
+    fn resolve_session(
+        &self,
+        session_id: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<String, AppError> {
+        match session_id {
+            Some(value) if !value.trim().is_empty() => {
+                let summary = self
+                    .store
+                    .get(value)?
+                    .ok_or_else(|| AppError::InvalidInput(format!("session not found: {value}")))?;
+                if summary.profile != self.home.name {
+                    return Err(AppError::InvalidInput(
+                        "durable session belongs to another profile".into(),
+                    ));
+                }
+                Ok(value.to_owned())
+            }
+            _ => self
+                .store
+                .create_session(&self.home.name, &self.route.model, title),
+        }
     }
 
     /// Run one user turn through the explicitly bounded tool-calling loop with
@@ -236,15 +256,10 @@ impl Agent {
             return Err(AppError::InvalidInput("query must not be empty".into()));
         }
         options.validate()?;
-        let session = match session_id {
-            Some(value) if !value.trim().is_empty() => value.to_owned(),
-            _ => self
-                .store
-                .create_session(&self.home.name, &self.route.model, title)?,
-        };
+        let session = self.resolve_session(session_id, title)?;
         self.store.append_message(&session, "user", message)?;
         let provider = self.registry.resolve(&self.route)?;
-        let content = self.run_tool_turn(&session, message, &*provider, options)?;
+        let content = self.run_tool_turn(&session, &*provider, options)?;
         Ok((session, content))
     }
 
@@ -277,18 +292,17 @@ impl Agent {
             ));
         }
         self.store.append_message(session_id, "user", message)?;
-        self.run_tool_turn(session_id, message, provider, options)
+        self.run_tool_turn(session_id, provider, options)
     }
 
     fn run_tool_turn(
         &self,
         session: &str,
-        message: &str,
         provider: &dyn Provider,
         options: &AgentToolOptions,
     ) -> Result<String, AppError> {
         let definitions = self.tools.definitions();
-        let mut messages = vec![ProviderMessage::user(message)];
+        let mut messages = provider_messages(&self.store.read_messages(session)?)?;
         let mut seen_call_ids = BTreeSet::new();
         let mut total_calls = 0u32;
         let mut rounds = 0u32;
@@ -464,6 +478,144 @@ struct ToolResultInput {
     call_id: String,
     tool_name: String,
     content: String,
+}
+fn provider_messages(messages: &[SessionMessage]) -> Result<Vec<ProviderMessage>, AppError> {
+    let mut converted = Vec::with_capacity(messages.len());
+    for message in messages {
+        match message.role.as_str() {
+            "user" => {
+                if message.tool_name.is_some()
+                    || message.tool_call_id.is_some()
+                    || message.tool_calls.is_some()
+                {
+                    return Err(AppError::InvalidInput(
+                        "durable user message carries tool fields".into(),
+                    ));
+                }
+                converted.push(ProviderMessage::user(&message.content));
+            }
+            "assistant" => {
+                if message.tool_name.is_some() || message.tool_call_id.is_some() {
+                    return Err(AppError::InvalidInput(
+                        "durable assistant message carries tool-result fields".into(),
+                    ));
+                }
+                let calls = message
+                    .tool_calls
+                    .as_ref()
+                    .map(parse_provider_tool_calls)
+                    .transpose()?
+                    .unwrap_or_default();
+                converted.push(ProviderMessage::assistant_tool_calls(
+                    &message.content,
+                    calls,
+                ));
+            }
+            "tool" => {
+                let tool_call_id = message.tool_call_id.as_deref().ok_or_else(|| {
+                    AppError::InvalidInput("durable tool message is missing tool_call_id".into())
+                })?;
+                let tool_name = message.tool_name.as_deref().ok_or_else(|| {
+                    AppError::InvalidInput("durable tool message is missing tool_name".into())
+                })?;
+                converted.push(ProviderMessage::tool(
+                    tool_call_id,
+                    tool_name,
+                    &message.content,
+                ));
+            }
+            role => {
+                return Err(AppError::InvalidInput(format!(
+                    "unsupported durable message role: {role:?}"
+                )));
+            }
+        }
+    }
+    if converted.is_empty() {
+        return Err(AppError::InvalidInput(
+            "durable session has no messages to send".into(),
+        ));
+    }
+    if converted.len() > MAX_TOOL_CONVERSATION_MESSAGES {
+        return Err(AppError::InvalidInput(
+            "durable session exceeds the bounded conversation length".into(),
+        ));
+    }
+    Ok(converted)
+}
+
+fn parse_provider_tool_calls(value: &Value) -> Result<Vec<ProviderToolCall>, AppError> {
+    let entries = value.as_array().ok_or_else(|| {
+        AppError::InvalidInput("durable assistant tool_calls must be an array".into())
+    })?;
+    if entries.is_empty() || entries.len() > MAX_PROVIDER_TOOL_CALLS {
+        return Err(AppError::InvalidInput(
+            "durable assistant tool_calls exceed the bounded call count".into(),
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    let mut total_arguments = 0usize;
+    let mut calls = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let object = entry.as_object().ok_or_else(|| {
+            AppError::InvalidInput(format!("durable tool call {index} is not an object"))
+        })?;
+        let id = object.get("id").and_then(Value::as_str).ok_or_else(|| {
+            AppError::InvalidInput(format!("durable tool call {index} has no string id"))
+        })?;
+        if !valid_tool_call_identity(id, MAX_PROVIDER_TOOL_CALL_ID_BYTES)
+            || !ids.insert(id.to_owned())
+        {
+            return Err(AppError::InvalidInput(format!(
+                "durable tool call {index} has an invalid or duplicate id"
+            )));
+        }
+        if object.get("type").and_then(Value::as_str) != Some("function") {
+            return Err(AppError::InvalidInput(format!(
+                "durable tool call {index} has an unsupported type"
+            )));
+        }
+        let function = object
+            .get("function")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                AppError::InvalidInput(format!("durable tool call {index} has no function object"))
+            })?;
+        let name = function
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AppError::InvalidInput(format!(
+                    "durable tool call {index} has no string function name"
+                ))
+            })?;
+        if !valid_tool_name(name) {
+            return Err(AppError::InvalidInput(format!(
+                "durable tool call {index} has an invalid function name"
+            )));
+        }
+        let arguments = function
+            .get("arguments")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AppError::InvalidInput(format!(
+                    "durable tool call {index} has no string function arguments"
+                ))
+            })?;
+        if arguments.len() > MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES {
+            return Err(AppError::InvalidInput(format!(
+                "durable tool call {index} arguments exceed the bounded size"
+            )));
+        }
+        total_arguments = total_arguments.saturating_add(arguments.len());
+        if total_arguments > MAX_PROVIDER_TOOL_ARGUMENTS_TOTAL_BYTES {
+            return Err(AppError::InvalidInput(
+                "durable tool-call arguments exceed the bounded total".into(),
+            ));
+        }
+        calls.push(ProviderToolCall::new(id, name, arguments));
+    }
+    Ok(calls)
 }
 
 pub(crate) fn tool_loop_cancelled() -> AppError {

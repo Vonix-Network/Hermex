@@ -7,8 +7,8 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-wave8-repair-wave9`
 - Branch: `omp/wave8-repair-wave9`
-- Reviewed base commit: `e86335eafe3d76f87978ff1d5bda99e1859c67c7`
-- Reviewed base tree: `3e722f2660c33fb73636f77eb510a7fce429e84c`
+- Reviewed base commit: `82972368a39ba6a2a269cf8dbcc38b503a59ff67`
+- Reviewed base tree: `830e207f209918a2ab48331b0de77f130fed64b9`
 - Successor repair: this worktree. Its exact final commit/tree are recorded in the completion
   packet rather than self-referentially in this file.
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`

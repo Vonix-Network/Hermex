@@ -1,0 +1,85 @@
+{
+  "schema": "hermes-agent-rust/candidate-pin@1",
+  "pin_id": "hermes-rust-full-v1.0.3-wave1-20261212",
+  "supersedes_pin_id": "hermes-rust-full-v1.0.3-scope-20261212",
+  "created_at": "2026-12-12T17:36:12-05:00",
+  "risk": "R3",
+  "data_class": "unclassified-source",
+  "mission": "Advance the complete Hermes Agent v1.0.3 native Rust port from the most complete local candidate without narrowing the product scope. Preserve explicit candidate-only status until all release surfaces are wired, executed, differentially verified, and independently reviewed.",
+  "candidate": {
+    "root": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3",
+    "branch": "port/full-v1.0.3",
+    "base_commit": "f82cc4682e6742c9b218d78f18c59298341b2280",
+    "base_tree": "8351082362af4c423fedf6ab2928defced3b9508",
+    "inherited_candidate": "79b40ae6f1c76eee74c2146e8872cf75cdc44158",
+    "dirty_tree_policy": "write only the full-port worktree; preserve prior candidate branches and the read-only oracle"
+  },
+  "oracle": {
+    "root": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3",
+    "tag": "v1.0.3",
+    "tag_object": "be3ead9c1f29aa2236dfcc5f46f33122f15cb95a",
+    "commit": "0d1146454c1f98757ec420f14ab480c29dc8367e",
+    "tree": "e457870982bb1b3092ad159e3d94a2a58d070a46",
+    "read_only": true
+  },
+  "required_scope": "entire Hermes Agent v1.0.3 release; prior tool/gateway slices are reusable candidates, never exclusions",
+  "allowed_effects": [
+    "local source edits",
+    "local candidate commits",
+    "offline builds/tests",
+    "disposable loopback fixtures",
+    "read-only upstream extraction"
+  ],
+  "forbidden_effects": [
+    "deployment",
+    "publication",
+    "external push",
+    "credentials",
+    "messaging",
+    "billing",
+    "DNS",
+    "production mutation",
+    "destructive cleanup",
+    "claiming acceptance"
+  ],
+  "required_state_fields": [
+    "SOURCE_PRESENT",
+    "WIRED",
+    "EXECUTED",
+    "VERIFIED",
+    "HERMES_ACCEPTED"
+  ],
+  "parent_gates": [
+    "cargo fmt --all -- --check",
+    "cargo check --all-targets --offline --locked",
+    "cargo test --all-targets --offline --locked --no-fail-fast",
+    "cargo clippy --all-targets --all-features --offline --locked -- -D warnings",
+    "full upstream-v1.0.3 differential and mutation-negative suites",
+    "real disposable user-path probes"
+  ],
+  "preflight": {
+    "inherited_candidate_gate_worktree": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-execute-code-wave19",
+    "inherited_candidate_commit": "79b40ae6f1c76eee74c2146e8872cf75cdc44158",
+    "fmt": 0,
+    "check": 0,
+    "test": 0,
+    "clippy": 0,
+    "tests_targets": 21,
+    "tests_passed": 298,
+    "tests_failed": 0,
+    "tests_ignored": 1,
+    "evidence_dir": "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/omp-wave19-baseline-20261212"
+  },
+  "acceptance": {
+    "required_state": "full-v1.0.3-parity",
+    "required_verifier": "independent read-only verifier",
+    "owner_effect_authority": "none"
+  },
+  "stop_conditions": [
+    "missing or conflicting oracle evidence",
+    "any required surface remains catalog-only or generic fallback",
+    "gate unavailable or pre-existing failure not recorded",
+    "scope/effect authority changes"
+  ],
+  "pin_digest": "sha256:1b92162da879a9edba61714627ea498beb954f8e6e7e8495536da0e703c7a526"
+}

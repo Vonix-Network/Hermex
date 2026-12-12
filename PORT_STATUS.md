@@ -6,15 +6,18 @@ candidate and is not accepted as the product.
 
 ## Pinned identity
 
-- Candidate scope base: `9ae5fe6d2d78cf816df277f0f6d58a00dd7e6e50`
-- Candidate base tree: `bb1a02d3b0e4128804ddbe9a0e3d6a9a85c12626`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3`
+- Branch: `port/full-v1.0.3`
+- Candidate base: `f82cc4682e6742c9b218d78f18c59298341b2280`
+- Candidate base tree: `8351082362af4c423fedf6ab2928defced3b9508`
+- Inherited implementation candidate: `79b40ae6f1c76eee74c2146e8872cf75cdc44158` (not accepted)
 - Upstream tag: `v1.0.3`
 - Upstream tag object: `be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`
 - Upstream commit: `0d1146454c1f98757ec420f14ab480c29dc8367e`
 - Upstream tree: `e457870982bb1b3092ad159e3d94a2a58d070a46`
-- Read-only upstream snapshot: `hermes-agent-upstream-v1.0.3/`
-- Scope pin: `candidate-pins/hermes-rust-full-v1.0.3-scope-20261212.json`
-- Scope pin digest: `sha256:c39fab8a32d273dab1ff821c529b8ff8eaf5889b747344d40ce1b8f4c13ff94c`
+- Read-only upstream snapshot: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3/`
+- Wave pin: `candidate-pins/hermes-rust-full-v1.0.3-wave1-20261212.json`
+- Wave pin digest: `sha256:1b92162da879a9edba61714627ea498beb954f8e6e7e8495536da0e703c7a526`
 
 ## Oracle inventory
 
@@ -59,19 +62,22 @@ No row is `VERIFIED`. The full-release candidate is not accepted.
 
 ## Parent baseline
 
-The untouched candidate base was checked twice in an isolated worktree:
-`hermes-rust-baseline-v1.0.3/` at the pinned candidate base.
+The inherited implementation candidate was checked once in its own isolated worktree at
+`79b40ae6f1c76eee74c2146e8872cf75cdc44158`. This is candidate evidence, not v1.0.3 parity.
 
-| Gate | Run 1 | Run 2 |
-|---|---:|---:|
-| `cargo fmt --all -- --check` | 0 | 0 |
-| `cargo check --all-targets --offline --locked` | 0 | 0 |
-| `cargo test --all-targets --offline --locked --no-fail-fast` | 0 | 0 |
-| `cargo clippy --all-targets --all-features --offline --locked -- -D warnings` | 0 | 0 |
+| Gate | Exit |
+|---|---:|
+| `cargo fmt --all -- --check` | 0 |
+| `cargo check --all-targets --offline --locked` | 0 |
+| `cargo test --all-targets --offline --locked --no-fail-fast` | 0 |
+| `cargo clippy --all-targets --all-features --offline --locked -- -D warnings` | 0 |
 
-The test run had 3 test targets: 2 unit tests, 0 tests in the empty target, and 3 CLI
-integration tests; total 5 passed, 0 failed, 0 ignored. Raw logs are retained at
-`/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-baseline-v1.0.3/`.
+The test run had 21 test targets: 298 passed, 0 failed, and 1 ignored. Raw logs are retained at
+`/home/vibegonex/.hermes/profiles/murphy/cache/scratch/omp-wave19-baseline-20261212/`.
+
+The current full-port worktree contains the inherited bounded tools/gateway implementation plus
+27 Rust source files and 19 Rust integration-test files. Those counts describe the candidate tree,
+not coverage of the 31,253-file v1.0.3 oracle.
 
 ## Historical bounded slice
 

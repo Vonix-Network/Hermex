@@ -2,15 +2,15 @@
   "schema": "hermes-agent-rust/migration-ledger@2",
   "scope_state": "FULL_V1.0.3_REQUIRED",
   "candidate": {
-    "root": "/home/vibegonex/DEV/hermes-agent-rust",
-    "base_commit": "9ae5fe6d2d78cf816df277f0f6d58a00dd7e6e50",
-    "base_tree": "bb1a02d3b0e4128804ddbe9a0e3d6a9a85c12626",
-    "branch": "main",
+    "root": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3",
+    "base_commit": "f82cc4682e6742c9b218d78f18c59298341b2280",
+    "base_tree": "8351082362af4c423fedf6ab2928defced3b9508",
+    "branch": "port/full-v1.0.3",
     "status": "CANDIDATE_SCOPE_PINNED_NOT_ACCEPTED"
   },
   "candidate_pin": {
-    "path": "candidate-pins/hermes-rust-full-v1.0.3-scope-20261212.json",
-    "digest": "sha256:c39fab8a32d273dab1ff821c529b8ff8eaf5889b747344d40ce1b8f4c13ff94c"
+    "path": "candidate-pins/hermes-rust-full-v1.0.3-wave1-20261212.json",
+    "digest": "sha256:1b92162da879a9edba61714627ea498beb954f8e6e7e8495536da0e703c7a526"
   },
   "oracle": {
     "root": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3",
@@ -69,19 +69,20 @@
     {"id":"tests-fixtures-docs-release","upstream":"tests/; tests-js/; docs; LICENSE; release metadata","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"}
   ],
   "baseline": {
-    "worktree": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-rust-baseline-v1.0.3",
-    "runs": 2,
-    "evidence_dir": "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-baseline-v1.0.3",
+    "worktree": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-execute-code-wave19",
+    "commit": "79b40ae6f1c76eee74c2146e8872cf75cdc44158",
+    "runs": 1,
+    "evidence_dir": "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/omp-wave19-baseline-20261212",
     "gates": {
       "cargo fmt --all -- --check": 0,
       "cargo check --all-targets --offline --locked": 0,
       "cargo test --all-targets --offline --locked --no-fail-fast": 0,
       "cargo clippy --all-targets --all-features --offline --locked -- -D warnings": 0
     },
-    "test_targets": 3,
-    "tests_passed": 5,
+    "test_targets": 21,
+    "tests_passed": 298,
     "tests_failed": 0,
-    "tests_ignored": 0
+    "tests_ignored": 1
   },
   "acceptance": {
     "required_state": "full-v1.0.3-parity",

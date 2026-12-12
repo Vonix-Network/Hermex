@@ -723,6 +723,8 @@ fn http_get(
             context,
             &current,
             &addresses,
+            "GET",
+            None,
             extra_headers,
             accept,
             max_body_bytes,
@@ -756,10 +758,58 @@ struct RawResponse {
     body: Vec<u8>,
 }
 
+/// One plain-HTTP JSON request for the A2A client lane.
+///
+/// Peers are operator-configured (or an explicit model-passed URL), so the
+/// operator SSRF policy applies: private/loopback peers are legitimate,
+/// the cloud-metadata floor stays blocked. Redirects are not followed here;
+/// a peer that redirects is reported by status instead of having its
+/// credential-bearing request replayed to another origin.
+pub(super) fn a2a_http_request(
+    context: &ToolContext,
+    raw_url: &str,
+    method: &str,
+    body: Option<&[u8]>,
+    extra_headers: &[(String, String)],
+    max_body_bytes: usize,
+) -> Result<(u16, Vec<u8>, Option<String>), String> {
+    let parsed = parse_url(raw_url)?;
+    if parsed.scheme == "https" {
+        return Err(
+            "https is not supported by the built-in transport in this build; use an http peer"
+                .to_owned(),
+        );
+    }
+    if parsed.scheme != "http" {
+        return Err(format!("unsupported URL scheme '{}'", parsed.scheme));
+    }
+    let addresses = resolve_checked(&parsed, SsrfMode::Operator)?;
+    let response = http_get_once(
+        context,
+        &parsed,
+        &addresses,
+        method,
+        body,
+        extra_headers,
+        "application/json",
+        max_body_bytes,
+    )?;
+    if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+        return Err(format!(
+            "peer redirected with HTTP {}; redirects are not followed",
+            response.status
+        ));
+    }
+    Ok((response.status, response.body, response.content_type))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn http_get_once(
     context: &ToolContext,
     url: &ParsedUrl,
     addresses: &[SocketAddr],
+    method: &str,
+    body: Option<&[u8]>,
     extra_headers: &[(String, String)],
     accept: &str,
     max_body_bytes: usize,
@@ -793,7 +843,7 @@ fn http_get_once(
         .set_write_timeout(Some(remaining))
         .map_err(|error| io_error("could not set write timeout", &error))?;
     let mut request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs-web/1.0\r\nAccept: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs-web/1.0\r\nAccept: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
         url.request_target(),
         url.host_header(),
         accept,
@@ -801,10 +851,19 @@ fn http_get_once(
     for (name, value) in extra_headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
+    if let Some(body) = body {
+        request.push_str("Content-Type: application/json\r\n");
+        request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
     request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
         .map_err(|error| io_error("request write failed", &error))?;
+    if let Some(body) = body {
+        stream
+            .write_all(body)
+            .map_err(|error| io_error("request write failed", &error))?;
+    }
     let mut reader = BufReader::with_capacity(SIXTEEN_KIB, stream);
     let (status, headers) = read_status_and_headers(context, &mut reader)?;
     let body = read_body(context, &mut reader, &headers, max_body_bytes)?;

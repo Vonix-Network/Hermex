@@ -429,6 +429,52 @@ impl SessionStore {
         self.read_transaction(|connection| read_messages_from(connection, session_id))
     }
 
+    /// The newest non-empty `role` message row of a session, `offset` rows
+    /// back. Mirrors the oracle message repository's `latest_row_id`, whose
+    /// default read skips rows without text; negative offsets are treated as
+    /// zero.
+    pub fn latest_message_row(
+        &self,
+        session_id: &str,
+        role: &str,
+        offset: i64,
+    ) -> Result<Option<i64>, AppError> {
+        let offset = offset.max(0);
+        self.read_transaction(|connection| {
+            connection
+                .query_row(
+                    "SELECT id FROM messages
+                     WHERE session_id = ?1 AND role = ?2 AND content != ''
+                     ORDER BY id DESC
+                     LIMIT 1 OFFSET ?3",
+                    params![session_id, role, offset],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(AppError::from)
+        })
+    }
+
+    /// The role of a message row in its session, or `None` when the row does
+    /// not belong to that session. Mirrors `message_role` in the oracle's
+    /// reduced store.
+    pub fn message_role(
+        &self,
+        session_id: &str,
+        message_id: i64,
+    ) -> Result<Option<String>, AppError> {
+        self.read_transaction(|connection| {
+            connection
+                .query_row(
+                    "SELECT role FROM messages WHERE id = ?1 AND session_id = ?2",
+                    params![message_id, session_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(AppError::from)
+        })
+    }
+
     pub fn resume(&self, session_id: &str) -> Result<SessionResume, AppError> {
         self.read_transaction(|connection| {
             let session = query_session_summary(connection, session_id)?.ok_or_else(|| {

@@ -34,12 +34,14 @@
 //! the timeout/cancellation outcome is returned. The caller's
 //! result remains bounded either way.
 
+mod a2a;
 mod browser;
 mod catalogue;
 mod code_execution;
 mod connectors;
 mod cron;
 mod desktop_bridge;
+mod delegate;
 mod discord;
 mod filesystem;
 mod kanban;
@@ -47,6 +49,8 @@ mod memory;
 mod onboarding;
 mod process;
 mod profile;
+mod project;
+mod react;
 mod session_search;
 mod skills;
 mod todo;
@@ -128,8 +132,14 @@ pub const CAPABILITY_GATED_ORACLE_TOOLS: &[&str] = &["execute_code"];
 
 /// Oracle-named tools with a real handler in [`production_registry`].
 pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
+    "a2a_call",
+    "a2a_discover",
+    "a2a_history",
+    "a2a_list",
+    "a2a_orchestrate",
     "cronjob_manage",
     "desktop_preview",
+    "desktop_project",
     "jina_extract",
     "kanban_attach",
     "kanban_attach_url",
@@ -149,6 +159,7 @@ pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
     "memory",
     "patch",
     "process_manage",
+    "react_to_message",
     "read_file",
     "setup_beat",
     "search_files",
@@ -2126,10 +2137,14 @@ pub fn production_registry_with_root_and_web_and_desktop(
     skills::register_skills_tools(&mut registry).expect("skills tool registrations are valid");
     desktop_bridge::register_desktop_tools(&mut registry, &desktop_config)
         .expect("desktop-bridge tool registrations are valid");
+    a2a::register_a2a_tools(&mut registry).expect("a2a tool registrations are valid");
     browser::register_browser_tools(&mut registry).expect("browser tool registrations are valid");
     connectors::register_connector_tools(&mut registry)
         .expect("connector tool registrations are valid");
     discord::register_discord_tools(&mut registry).expect("discord tool registrations are valid");
+    delegate::register_delegate_tool(&mut registry).expect("delegate_task registration is valid");
+    project::register_project_tool(&mut registry).expect("desktop_project registration is valid");
+    react::register_react_tool(&mut registry).expect("react_to_message registration is valid");
     kanban::register_kanban_tools(&mut registry).expect("kanban tool registrations are valid");
     session_search::register_session_search_tool(&mut registry)
         .expect("session_search registration is valid");

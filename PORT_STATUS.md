@@ -5,10 +5,10 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-wave7-repair-wave8`
-- Branch: `omp/wave7-repair-wave8`
-- Reviewed base commit: `7592253ac38b5dadd7757138fd1cbd66c9ba97f9`
-- Reviewed base tree: `26d6132976f0ac90270eea10271e3b8b248b9d1a`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-wave8-repair-wave9`
+- Branch: `omp/wave8-repair-wave9`
+- Reviewed base commit: `2fad259fe60b4aff9a8d74584453667eb8e8e0a6`
+- Reviewed base tree: `2d31218317f089db66c5a1b9d855ad4721196ec7`
 - Successor repair: this worktree. Its exact final commit/tree are recorded in the completion
   packet rather than self-referentially in this file.
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
@@ -16,22 +16,23 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Combined integration state
 
-This worktree is the wave-8 successor repair of the bounded tools-parity candidate with the
+This worktree is the wave-9 successor repair of the bounded tools-parity candidate with the
 self-owned terminal/process runtime, bounded persisted local cron registry, clarify tool-layer
 contract, session-bound interactive tool-turn executor, and the gateway-owned loopback
 provider/session turn runner integrated. Existing provider, gateway, MCP, plugin, controls, and
 CLI behavior is unchanged except for these local contracts and their explicit execution
-boundaries. The wave-8 repair hardens the gateway provider turn: the negotiated capability is the
-entire tool surface, cancellation/completion have one terminal claim, submission aliases are
-validated atomically, and the final durable assistant row is committed only after the gateway
-quota/lifecycle decision.
+boundaries. The wave-9 repair hardens the gateway provider turn: the negotiated capability is the
+entire tool surface, cancellation/completion have one terminal claim, gateway tool-round rows are
+fenced against a winning cancellation claim, pending clarify controls are invalidated before a
+cancel receipt returns, submission aliases are validated atomically, and the final durable
+assistant row is committed only after the gateway quota/lifecycle decision.
 
-Fresh whole-tree gates on the wave-8 successor repair tree pass:
+Fresh whole-tree gates on the wave-9 successor repair tree pass:
 `cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (all targets passed, 0 failed; one
+`cargo test --all-targets --offline --locked --no-fail-fast` (239 passed, 0 failed; one
 sandbox-dependent AF_UNIX test ignored), `cargo clippy --all-targets --all-features --offline
 --locked -- -D warnings`, and `cargo build --release --offline --locked`. Release test smokes on
-the same tree: `tests/tool_turn.rs` (7 passed) and `tests/gateway_provider_turn.rs` (13 passed,
+the same tree: `tests/tool_turn.rs` (7 passed) and `tests/gateway_provider_turn.rs` (15 passed,
 run single-threaded). No release, deployment, publication, push, or production effect was
 performed.
 

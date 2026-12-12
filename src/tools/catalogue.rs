@@ -9,20 +9,20 @@
 //! `tools.calls.handle_function_call` because `run_agent` owns them.
 //!
 //! `todo_list`, the file tools (`read_file`, `write_file`, `patch`,
-//! `search_files`), `web_search`, `web_extract`, and `jina_extract`, the
-//! local-scope `process_manage` lane and the background-only `terminal`
-//! spawner, plus the profile-backed lane (`memory`, `skills_list`,
-//! `skill_view`, `skill_manage`, `session_search`, and the bounded
-//! `cronjob_manage` store — these require a profile-bound runtime via
-//! [`ToolRuntime::production_for_home`] and fail closed on an unbound one) are
-//! `CatalogueClass::UserPathIntegrated` (real handlers reachable from
-//! `hermes chat --tools` and `hermes tools call`; the one-call CLI runtime
-//! refuses `terminal(background=true)` because it cannot own the child after
-//! the call returns). `execute_code` is
-//! `CatalogueClass::Dispatchable`: it has a bounded handler but is absent from
-//! the default registry and reachable only after an authenticated gateway
+//! `search_files`), `web_search`, `web_extract`, and `jina_extract`, plus
+//! the local-scope `process_manage` lane and the background-only `terminal`
+//! spawner, the profile-backed lane (`memory`, `skills_list`, `skill_view`,
+//! `skill_manage`, `session_search`, and the bounded `cronjob_manage` store —
+//! these require a profile-bound runtime via [`ToolRuntime::production_for_home`]
+//! and fail closed on an unbound one), plus the desktop-bridge state tools
+//! (`set_theme`, `show_tip`, `desktop_preview`) are `CatalogueClass::UserPathIntegrated`.
+//! The other eight desktop-bridge tools are
+//! `CatalogueClass::ContractCompleteHostUnavailable` (validated handlers
+//! that fail closed `unsupported_host` without a desktop host). `execute_code`
+//! is `CatalogueClass::Dispatchable`: it has a bounded handler but is absent
+//! from the default registry and reachable only after an authenticated gateway
 //! session negotiates the explicit `code_execution` capability. The remaining
-//! 68 entries record the upstream identity and schema surface but register no
+//! entries record the upstream identity and schema surface but register no
 //! handler. `clarify` additionally has a tool-layer contract in
 //! [`crate::clarify`] and an opt-in interactive turn seam; it is registered
 //! only for the explicit `clarify` capability.
@@ -80,7 +80,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "annotate_preview",
         toolset: "desktop_ui",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -122,14 +122,14 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "close_terminal",
         toolset: "desktop_ui",
         required: &["process_id"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "computer_use",
         toolset: "computer_use",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -150,7 +150,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "desktop_preview",
         toolset: "desktop_ui",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -178,7 +178,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "drive_preview",
         toolset: "desktop_ui",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -192,14 +192,14 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "focus_pane",
         toolset: "desktop_ui",
         required: &["pane"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "gui_tour",
         toolset: "desktop_ui",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -486,14 +486,14 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "read_terminal",
         toolset: "desktop_ui",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "read_window_below",
         toolset: "desktop_ui",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -514,7 +514,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "set_theme",
         toolset: "desktop_ui",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -528,7 +528,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "show_tip",
         toolset: "desktop_ui",
         required: &["text", "selector"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {

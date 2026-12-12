@@ -346,7 +346,7 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
 
     let listed = run_cli(&["hermes", "tools", "list"]).unwrap();
     let listed: Value = serde_json::from_str(&listed).unwrap();
-    assert_eq!(listed["count"], 22);
+    assert_eq!(listed["count"], 31);
     assert!(listed["names"]
         .as_array()
         .unwrap()
@@ -381,8 +381,13 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
         "string"
     );
     assert_eq!(listed["catalogue"]["oracle_tool_count"], 85);
-    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 68);
-    assert_eq!(listed["catalogue"]["classes"]["user_path_integrated"], 16);
+    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 59);
+    assert_eq!(listed["catalogue"]["classes"]["user_path_integrated"], 17);
+    assert_eq!(
+        listed["catalogue"]["classes"]["contract_complete_host_unavailable"],
+        8
+    );
+    assert_eq!(listed["catalogue"]["classes"]["dispatchable"], 1);
     assert_eq!(
         listed["catalogue"]["classes"]
             .as_object()

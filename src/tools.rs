@@ -20,9 +20,15 @@
 //! handoff, foreground execution, PTY, and notifications), and the bounded
 //! profile-local `cronjob_manage` store ([`cron`]: create/list/update/pause/
 //! resume/remove only; no scheduler, agent, provider, network, process, or
-//! delivery path) are [`CatalogueClass::UserPathIntegrated`]. Every other oracle tool remains
-//! [`CatalogueClass::CatalogOnly`]. No MCP bridge, plugin, live provider execution, or
-//! approval-triggered turn is claimed; the opt-in clarify turn is documented below.
+//! delivery path), the profile lane (`memory`, `skills_list`, `skill_view`,
+//! `skill_manage`, `session_search`, requiring a profile-bound runtime), and
+//! the desktop-bridge state tools (`set_theme`, `show_tip`, `desktop_preview`)
+//! are [`CatalogueClass::UserPathIntegrated`]. The other eight desktop-bridge
+//! tools are [`CatalogueClass::ContractCompleteHostUnavailable`]: schema- and
+//! semantics-validated, then deterministically `unsupported_host` without a
+//! desktop host. Every remaining oracle tool remains [`CatalogueClass::CatalogOnly`].
+//! No MCP bridge, plugin, live provider execution, approval-triggered turn, or
+//! other agent-loop integration is claimed; the opt-in clarify turn is documented below.
 //!
 //! `clarify` is opt-in. [`crate::clarify`] ports the tool-local schema,
 //! normalization, recommended-label handling, multi-select parsing, and result
@@ -67,6 +73,7 @@
 mod catalogue;
 mod code_execution;
 mod cron;
+mod desktop_bridge;
 mod filesystem;
 mod memory;
 mod process;
@@ -85,6 +92,7 @@ pub use code_execution::{
     EXECUTE_CODE_LOCAL_TOOLS, EXECUTE_CODE_TIMEOUT, MAX_EXECUTE_CODE_SCRIPT_BYTES,
     MAX_EXECUTE_CODE_STDERR_BYTES, MAX_EXECUTE_CODE_STDOUT_BYTES, MAX_EXECUTE_CODE_TOOL_CALLS,
 };
+pub use desktop_bridge::DesktopBridgeConfig;
 pub use filesystem::{
     DEFAULT_READ_LIMIT, MAX_READ_CHARS, MAX_READ_FILE_BYTES, MAX_SEARCH_LIMIT, MAX_WRITE_BYTES,
 };
@@ -152,6 +160,7 @@ pub const CAPABILITY_GATED_ORACLE_TOOLS: &[&str] = &["execute_code"];
 /// Oracle-named tools with a real handler in [`production_registry`].
 pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
     "cronjob_manage",
+    "desktop_preview",
     "jina_extract",
     "memory",
     "patch",
@@ -159,6 +168,8 @@ pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
     "read_file",
     "search_files",
     "session_search",
+    "set_theme",
+    "show_tip",
     "skill_manage",
     "skill_view",
     "skills_list",
@@ -167,6 +178,21 @@ pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
     "web_extract",
     "web_search",
     "write_file",
+];
+
+/// Desktop-bridge tools registered with a real handler whose oracle
+/// semantics need a live desktop host. They validate arguments, probe for a
+/// desktop-host bridge socket, and fail closed with `unsupported_host` when
+/// none is reachable; they never synthesize desktop input or UI success.
+pub const DESKTOP_HOST_CONTRACT_TOOLS: &[&str] = &[
+    "annotate_preview",
+    "close_terminal",
+    "computer_use",
+    "drive_preview",
+    "focus_pane",
+    "gui_tour",
+    "read_terminal",
+    "read_window_below",
 ];
 
 // ── Oracle catalogue ────────────────────────────────────────────────────────
@@ -180,6 +206,10 @@ pub enum CatalogueClass {
     Dispatchable,
     /// Dispatchable and reached from a user-facing agent/CLI execution path.
     UserPathIntegrated,
+    /// Handler registered and reachable, but its oracle semantics need a
+    /// live desktop host (renderer callback/emitter or OS desktop). Calls
+    /// validate, then fail closed `unsupported_host` without a host bridge.
+    ContractCompleteHostUnavailable,
     /// Known to exist upstream but absent from this port's catalogue.
     Unimplemented,
 }
@@ -190,6 +220,7 @@ impl CatalogueClass {
             Self::CatalogOnly => "catalog_only",
             Self::Dispatchable => "dispatchable",
             Self::UserPathIntegrated => "user_path_integrated",
+            Self::ContractCompleteHostUnavailable => "contract_complete_host_unavailable",
             Self::Unimplemented => "unimplemented",
         }
     }
@@ -226,7 +257,7 @@ pub struct OracleTool {
 // ── Schema model ────────────────────────────────────────────────────────────
 
 /// One documented property of an object item inside an array property.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ObjectProperty {
     name: String,
     schema: PropertySchema,
@@ -261,7 +292,7 @@ impl ObjectProperty {
 
 /// Explicit property schema. Every registered property is validated before a
 /// handler runs; undeclared argument names are always refused.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PropertySchema {
     String {
         min_len: usize,
@@ -303,6 +334,20 @@ pub enum PropertySchema {
     BooleanOrStringArray {
         max_items: usize,
         max_item_len: usize,
+    },
+    /// A bounded number (int or float), advertised with a range and
+    /// enforced by the JSON numeric value.
+    Number {
+        minimum: f64,
+        maximum: f64,
+    },
+    /// An array of integers of an exact advertised length (e.g. a 2-item
+    /// pixel coordinate). Callers use `integer_array_bounded(min, max)`;
+    /// equal bounds mean an exact length. Item values are normalized by
+    /// the handler.
+    IntegerArray {
+        min_items: usize,
+        max_items: usize,
     },
 }
 
@@ -369,6 +414,27 @@ impl PropertySchema {
         Self::BooleanOrStringArray {
             max_items,
             max_item_len,
+        }
+    }
+
+    pub fn number(minimum: f64, maximum: f64) -> Self {
+        Self::Number { minimum, maximum }
+    }
+
+    pub fn integer_array(exact_len: usize) -> Self {
+        Self::IntegerArray {
+            min_items: exact_len,
+            max_items: exact_len,
+        }
+    }
+
+    /// Bounded integer array: at least `min_items` and at most `max_items`
+    /// items; advertises both bounds. Equal bounds mean an exact length.
+    pub fn integer_array_bounded(min_items: usize, max_items: usize) -> Self {
+        debug_assert!(min_items <= max_items);
+        Self::IntegerArray {
+            min_items,
+            max_items,
         }
     }
 
@@ -444,6 +510,20 @@ impl PropertySchema {
                         "maxItems": max_items,
                     },
                 ],
+            }),
+            Self::Number { minimum, maximum } => json!({
+                "type": "number",
+                "minimum": minimum,
+                "maximum": maximum,
+            }),
+            Self::IntegerArray {
+                min_items,
+                max_items,
+            } => json!({
+                "type": "array",
+                "items": {"type": "integer"},
+                "minItems": min_items,
+                "maxItems": max_items,
             }),
         }
     }
@@ -576,6 +656,7 @@ impl PropertySchema {
                     ));
                 }
             }
+
             Self::BooleanOrStringArray {
                 max_items,
                 max_item_len,
@@ -608,6 +689,45 @@ impl PropertySchema {
                             format!("argument '{field}' contains an over-long item"),
                         ));
                     }
+                }
+            }
+            Self::Number { minimum, maximum } => {
+                let Some(number) = value.as_f64() else {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be a number"),
+                    ));
+                };
+                if !(number >= *minimum && number <= *maximum) {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!("argument '{field}' is outside the allowed number range"),
+                    ));
+                }
+            }
+            Self::IntegerArray {
+                min_items,
+                max_items,
+            } => {
+                let Some(items) = value.as_array() else {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be an array of integers"),
+                    ));
+                };
+                if items.len() < *min_items || items.len() > *max_items {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!(
+                            "argument '{field}' must have between {min_items} and {max_items} item(s)"
+                        ),
+                    ));
+                }
+                if items.iter().any(|item| item.as_i64().is_none()) {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must contain only integers"),
+                    ));
                 }
             }
         }
@@ -769,6 +889,13 @@ pub enum ToolErrorCode {
     Timeout,
     HandlerError,
     Internal,
+    /// A required persisted-state slice is absent (e.g. the desktop-bridge
+    /// state file has no entry for the requested surface). Distinct from a
+    /// handler failure so callers can tell "nothing stored yet" apart.
+    MissingState,
+    /// The handler is real but its oracle semantics need a live desktop
+    /// host that is not reachable in this runtime (headless CLI).
+    UnsupportedHost,
 }
 
 impl ToolErrorCode {
@@ -787,6 +914,8 @@ impl ToolErrorCode {
             Self::Timeout => "timeout",
             Self::HandlerError => "handler_error",
             Self::Internal => "internal",
+            Self::MissingState => "missing_state",
+            Self::UnsupportedHost => "unsupported_host",
         }
     }
 }
@@ -1520,7 +1649,15 @@ impl ToolRuntime {
     /// directory).
     pub fn production_for_home(home: crate::home::ProfileHome) -> Self {
         let arc = Arc::new(home);
-        let mut runtime = Self::production();
+        let desktop = DesktopBridgeConfig::new(arc.home.join("desktop-bridge"));
+        let registry = production_registry_with_root_and_web_and_desktop(
+            None,
+            WebProviderConfig::from_env(),
+            desktop,
+        );
+        let runtime = Self::from_registry_with_limits(registry, DispatchLimits::default())
+            .expect("production registry and limits are valid");
+        let mut runtime = runtime;
         runtime.profile_home = Some(arc);
         runtime
     }
@@ -1919,6 +2056,22 @@ pub fn production_registry_with_root_and_web(
     root: Option<PathBuf>,
     web_config: WebProviderConfig,
 ) -> ToolRegistry {
+    production_registry_with_root_and_web_and_desktop(
+        root,
+        web_config,
+        DesktopBridgeConfig::from_env(),
+    )
+}
+
+/// Build the production registry with explicit filesystem, web, and
+/// desktop-bridge configurations. A profile-bound runtime supplies a
+/// desktop config rooted at `<profile>/desktop-bridge`; the env-resolved
+/// constructor above is used for standalone registries.
+pub fn production_registry_with_root_and_web_and_desktop(
+    root: Option<PathBuf>,
+    web_config: WebProviderConfig,
+    desktop_config: DesktopBridgeConfig,
+) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     register_probe_tools(&mut registry).expect("built-in probe registrations are valid");
     todo::register_todo_tool(&mut registry).expect("todo_list registration is valid");
@@ -1930,6 +2083,8 @@ pub fn production_registry_with_root_and_web(
     cron::register_cronjob_tool(&mut registry).expect("cronjob_manage registration is valid");
     memory::register_memory_tool(&mut registry).expect("memory tool registration is valid");
     skills::register_skills_tools(&mut registry).expect("skills tool registrations are valid");
+    desktop_bridge::register_desktop_tools(&mut registry, &desktop_config)
+        .expect("desktop-bridge tool registrations are valid");
     session_search::register_session_search_tool(&mut registry)
         .expect("session_search registration is valid");
     registry

@@ -1,6 +1,6 @@
 use crate::error::AppError;
 use crate::home::ProfileHome;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
@@ -55,6 +55,22 @@ pub struct SessionMessage {
 pub struct SessionResume {
     pub session: SessionSummary,
     pub messages: Vec<SessionMessage>,
+}
+
+/// One bounded full-text hit for profile-scoped session search. The message
+/// row plus the owning session's display metadata, joined in SQL so callers
+/// never open the database themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMessageHit {
+    pub session_id: String,
+    pub message_id: i64,
+    pub role: String,
+    pub content: String,
+    pub created_at: i64,
+    pub title: Option<String>,
+    pub model: String,
+    pub session_started_at: i64,
+    pub session_profile: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

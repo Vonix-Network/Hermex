@@ -337,37 +337,39 @@ directory), a size-bounded home/TMPDIR tmpfs, and the explicit script workspace.
 `/etc/ld.so.cache` and `/etc/localtime` are mounted from `/etc`; `/etc/passwd`, `/etc/shadow`,
 and other `/etc` data are not. The workspace is the private per-call directory by default or a
 configured `HERMES_EXECUTE_CODE_CWD` that is a real, absolute, symlink-free strict descendant of
-a trusted workspace root (`HERMES_EXECUTE_CODE_WORKSPACE_ROOT` or the profile `execute-code`
-directory; the private root is a test seam). The trusted root must be owned by the effective uid
-(or root), not group/other-writable, not a broad system/runtime/temp/credential directory, and
-mode 0700 under a temp root. Credential/config/socket components (`.ssh`, `.aws`, `.gnupg`,
-`.kube`, `.docker`, `.azure`, `.config`, `*.sock`) are rejected throughout the trusted root,
-configured cwd, write paths, and the private root. The private root itself is checked for a
-symlinked or non-directory final component, effective-uid/root ownership, group/other access,
-broad system/runtime prefixes, and home containment; exact host temp roots (`/tmp`, `/var/tmp`,
-`$TMPDIR`) are the only allowed world-accessible bases and the 0700 random child is the isolation
-unit. `/etc`, `/root`, `/run`, `/tmp`, `/var`, the host root, home roots, credential directories,
-and broad system/runtime trees are refused as workspace roots. The workspace is opened with
-`openat2(NO_SYMLINKS|NO_MAGICLINKS)` and bind-mounted read-only with `--ro-bind-fd` rather than a
-replaceable host path; a symlinked cwd is refused. A missing configured directory falls back to
-the private directory with `cwd_fallback`. A pyvenv `home = ...` base prefix is mounted read-only
-when present.
+a trusted workspace root (`HERMES_EXECUTE_CODE_WORKSPACE_ROOT` or the profile
+`execute-code` directory; the private root is a test seam). The trusted root must be owned by the
+effective uid (or root), not group/other-writable, not a broad system/runtime/temp/credential
+directory, and mode 0700 under a temp root. Credential/config/socket components (`.ssh`, `.aws`,
+`.gnupg`, `.kube`, `.docker`, `.azure`, `.config`, `*.sock`) are rejected throughout the trusted
+root, configured cwd, write paths, and the private root. The private root itself is checked for
+symlink-free components, a real directory, effective-uid/root ownership, group/other access, broad
+system/runtime prefixes, and home containment; exact host temp roots (`/tmp`, `/var/tmp`, `$TMPDIR`)
+are the only allowed world-accessible bases and the 0700 random child is the isolation unit.
+`/etc`, `/root`, `/run`, `/tmp`, `/var`, the host root, home roots, credential directories, and
+broad system/runtime trees are refused as workspace roots. The workspace is opened with
+descriptor-relative no-follow walks plus `openat2(NO_SYMLINKS|NO_MAGICLINKS|BENEATH)` and
+bind-mounted read-only with `--ro-bind-fd` rather than a replaceable host path; a symlinked cwd is
+refused. A missing configured directory falls back to the private directory with `cwd_fallback`.
+A pyvenv `home = ...` base prefix is mounted read-only when present.
 
 The script cannot write the host workspace directly: it is mounted read-only, as is the private
-script/RPC tree. `read_file`, `search_files`, and `patch` run inside the sandbox (reads/searches
-against the read-only mount; `patch` applies its replacement locally). The only host mutation
-path is `write_file`, which starts from the already-open workspace directory fd and walks each
-component with `openat`/`openat2(O_NOFOLLOW|O_DIRECTORY)`, never re-resolving a host path. It
-refuses symlinked or non-directory parents and charges bytes and new entries at write time
-(defaults 64 MiB / 2048); a quota breach is fatal and kills the call. This is hard accounting,
-not a periodic tree sample: overwrites count every byte written and there is no sampler window.
-The private home and `/tmp` tmpfs mounts are additionally size-bounded by the kernel, so scratch
-writes cannot grow an unbounded host tree; directory-entry count in that volatile scratch is not
-separately capped. Kernel-enforced limits also cover CPU time, per-file size (64 MiB), core dumps,
-file descriptors, and process count.
+script/RPC tree except for the request directory. `read_file`, `search_files`, and `patch` run
+inside the sandbox (reads/searches against the read-only mount; `patch` applies its replacement
+locally). The only host mutation path is `write_file`, which starts from the already-open workspace
+directory fd and walks each component with `openat`/`openat2(O_NOFOLLOW|O_DIRECTORY)`, never
+re-resolving a host path. It refuses symlinked or non-directory parents and charges bytes and new
+entries at write time (defaults 64 MiB / 2048; operator values are clamped to those hard ceilings);
+a quota breach is fatal and kills the call. This is hard accounting, not a periodic tree sample:
+overwrites count every byte written and there is no sampler window.
+The private home and `/tmp` tmpfs mounts are kernel-size-bounded scratch. The child request queue is
+also bounded at RPC time: at most 32 entries and 67,364,864 bytes, with each request capped at
+2,105,152 bytes; the stub preflights the queue and the parent rechecks it from its pinned directory
+descriptor. Kernel-enforced limits also cover CPU time, per-file size (3 MiB), core dumps, file
+descriptors, and process count.
 
-The child environment is rebuilt from a non-secret allowlist (`PATH` derived from mounted runtime
-directories, private `HOME`/`TMPDIR`, locale/TZ, shell/user names, and Python UTF-8 settings). A
+The child environment is rebuilt from a non-secret allowlist (`PATH=/usr/bin:/bin:/usr/sbin:/sbin`,
+private `HOME`/`TMPDIR`, locale/TZ, shell/user names, and Python UTF-8 settings). A
 per-call HMAC-SHA256 key and call id are delivered as a single JSON line on the child's stdin,
 never in the environment or the command line; each request file carries only `{seq, auth, body}`
 with a per-request HMAC tag, never the reusable key. The stub holds the key in module memory; the
@@ -393,10 +395,11 @@ validated by a structural lexer plus a fixed simple-utility allowlist (`cat`, `h
 `grep`, `printf`, `echo`, `wc`, checksum tools, and similar non-executing utilities; utilities
 whose options execute another program, such as `sort --compress-program` or `diff --paginate`,
 are not allowlisted).
-NUL/newline, quotes/subshells, `$`/backtick substitution, background `&`, `|&`, heredocs,
-process substitution, and non-declared redirection targets are refused. Every command-start word
-must be in the allowlist; absolute command paths are accepted only under `/usr/bin`, `/bin`,
-`/usr/sbin`, or `/sbin`, and workspace/relative executables (`./payload.sh`, `payload.sh`,
+NUL/newline, quotes/subshells, `$`/backtick substitution, command separators/pipelines,
+background `&`, heredocs, process substitution, environment assignments, and non-declared
+redirection targets are refused. Every command-start word must be in the allowlist; absolute
+command paths are accepted only under `/usr/bin`, `/bin`, `/usr/sbin`, or `/sbin`, and path
+traversal (`..`) plus workspace/relative executables (`./payload.sh`, `payload.sh`,
 `/tmp/payload.sh`) are refused before execution. Forbidden basenames remain refused after
 absolute paths (`/usr/bin/kill -0 1`, `/usr/bin/setsid`, `/bin/nohup`, shells, interpreters,
 `find`/`xargs`, `env`/`timeout`, service managers, namespace/privilege tools, persistence tools,
@@ -405,13 +408,13 @@ re-canonicalized by path. These checks are defense in depth; a permitted utility
 own code, so the OS sandbox remains the confinement boundary. Web stubs return structured
 `not_implemented` results and never load a provider or make a network call.
 
-Every completion path kills and reaps the complete job: success, error, timeout, cancellation,
+Every completion path owns and joins/reaps the complete job: success, error, timeout, cancellation,
 malformed RPC, quota breach, and normal parent exit (`--die-with-parent`). On Linux the direct
-child is observed with `waitid(WNOWAIT|WNOHANG)`: the zombie leader pins the PID/PGID while the
-group is signalled, and the child is reaped only afterward, so a recycled PID/PGID is never
-signalled. A pidfd, when the kernel provides one, is used for the identity-safe direct signal;
-otherwise the group signal is issued only while this guard still owns the unreaped leader. The
-fresh PID namespace plus `--die-with-parent` bounds descendants that escaped the process group.
+child is observed with `waitid(WNOWAIT|WNOHANG)`, keeping its PID unrecycled until `wait()` reaps
+it. Normal completion does not signal an old process group; cancellation and timeout signal only
+the unreaped direct child through its pidfd when available (otherwise `Child::kill`), then wait.
+The fresh PID namespace plus `--die-with-parent` bounds descendants without an unrelated-process
+group broadcast.
 stdout/stderr are drained with nonblocking pipes on the dispatch thread; there are no detached
 capture reader threads and no internal filesystem-dispatch workers, and the synchronous dispatcher
 joins the execute_code worker before returning a timeout or cancellation outcome. The script is

@@ -21,7 +21,7 @@
 //!   code. Unsupported platforms fail closed; this is not a Windows backend.
 //! - The child environment is rebuilt from an explicit non-secret allowlist.
 //!   No ambient `HERMES_*`, provider key, token, password, or other credential
-//!   name is inherited. `PATH` is rebuilt from the mounted interpreter/runtime
+//!   name is inherited. `PATH` is fixed to the audited system utility
 //!   directories. A per-call HMAC-SHA256 key and call id are delivered on the
 //!   child's stdin; each request file carries only a sequence, a body string,
 //!   and a per-request HMAC tag, never the reusable key. The sandboxed script
@@ -56,7 +56,8 @@
 //!   `openat`/`openat2(O_NOFOLLOW)` from the already-open workspace directory
 //!   descriptor, never re-resolves a host path, refuses symlinked or
 //!   non-directory parents, and accounts bytes and new entries at write time
-//!   (defaults 64 MiB and 2048). A quota breach is fatal and kills the call.
+//!   (defaults 64 MiB and 2048, operator values are clamped to those hard
+//!   ceilings). A quota breach is fatal and kills the call.
 //!   `read_file`, `search_files`, and `patch` execute inside the sandbox:
 //!   reads/searches use the read-only bind mount, and `patch` applies its
 //!   replacement locally then sends the full new content through the same
@@ -85,13 +86,13 @@
 //!   are drained nonblocking on the dispatch thread; there are no detached
 //!   capture readers and no internal filesystem-dispatch workers. Every
 //!   execute_code child is owned by a [`ChildGuard`] that observes exit with
-//!   `waitid(WNOWAIT)` (so the zombie leader pins the PID/PGID), kills the
-//!   process group only while that identity is live, and reaps afterward.
-//!   The complete bubblewrap job is killed and reaped on success, error,
-//!   timeout, cancellation, malformed RPC, and quota breach;
-//!   `--die-with-parent`, the fresh PID namespace, and the process group bound
-//!   every exit path, and the synchronous dispatcher joins the execute_code
-//!   worker before returning a timeout or cancellation outcome.
+//!   `waitid(WNOWAIT)`, reaps it without signaling a recycled PID/PGID, and
+//!   signals only the unreaped direct child through its pidfd on cancellation
+//!   or timeout. The complete bubblewrap job is killed and reaped on success,
+//!   error, timeout, cancellation, malformed RPC, and quota breach;
+//!   `--die-with-parent` and the fresh PID namespace tear down descendants,
+//!   and the synchronous dispatcher joins the execute_code worker before
+//!   returning a timeout or cancellation outcome.
 //!
 //! This is an OS-enforced local sandbox, but it is not the oracle's full
 //! approval, identity, secret-sanitizer, container, or remote-backend design.
@@ -123,15 +124,12 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
 
 #[cfg(target_os = "linux")]
 use rustix::fs::{self as rfs, AtFlags, Dir, Mode, OFlags};
 #[cfg(target_os = "linux")]
 use rustix::process::{
-    kill_process_group, pidfd_open, pidfd_send_signal, waitid, Pid, PidfdFlags, Signal, WaitId,
-    WaitIdOptions,
+    pidfd_open, pidfd_send_signal, waitid, Pid, PidfdFlags, Signal, WaitId, WaitIdOptions,
 };
 
 /// The explicit gateway session capability for this lane. It is intentionally
@@ -169,6 +167,9 @@ const MAX_TERMINAL_SECONDS: u64 = 30;
 const MAX_RPC_REQUEST_BYTES: usize = MAX_WRITE_BYTES * 2 + 8 * 1024;
 const MAX_RPC_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_RPC_QUEUE_ENTRIES: usize = 32;
+// The child has a smaller hard per-file limit than the workspace quota. This
+// bounds the host-visible request queue even before the dispatcher observes it.
+const MAX_RPC_QUEUE_BYTES: u64 = MAX_RPC_REQUEST_BYTES as u64 * MAX_RPC_QUEUE_ENTRIES as u64;
 const RPC_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const RESULT_MARGIN: Duration = Duration::from_millis(75);
@@ -218,7 +219,7 @@ const REQUIRED_BWRAP_OPTIONS: &[&str] = &[
 const SANDBOX_RUNTIME_WRAPPER: &str = r#"import os, resource, sys
 LIMITS = (
     (resource.RLIMIT_CPU, 300),
-    (resource.RLIMIT_FSIZE, 64 * 1024 * 1024),
+    (resource.RLIMIT_FSIZE, 3 * 1024 * 1024),
     (resource.RLIMIT_CORE, 0),
     (resource.RLIMIT_NOFILE, 256),
     (resource.RLIMIT_NPROC, 128),
@@ -391,12 +392,12 @@ impl CodeExecutionConfig {
             if self.max_write_bytes == 0 {
                 MAX_EXECUTE_CODE_WRITE_BYTES
             } else {
-                self.max_write_bytes
+                self.max_write_bytes.min(MAX_EXECUTE_CODE_WRITE_BYTES)
             },
             if self.max_write_files == 0 {
                 MAX_EXECUTE_CODE_WRITE_FILES
             } else {
-                self.max_write_files
+                self.max_write_files.min(MAX_EXECUTE_CODE_WRITE_FILES)
             },
         )
     }
@@ -592,9 +593,9 @@ fn execute_code_handler(
         }
         match child.poll_exited() {
             Ok(true) => {
-                // The child has exited but is still a zombie: its PID/PGID
-                // cannot be reused, so the group can be cleaned up safely
-                // before wait() reaps it. Never signal after the reap.
+                // The child has exited but is still a zombie: its PID cannot
+                // be recycled before the direct child is reaped. Normal
+                // completion does not signal its old process group.
                 match child.finish_exited() {
                     Ok(status) => break Some(status),
                     Err(error) => {
@@ -711,8 +712,14 @@ fn execute_code_handler(
             "max_new_entries": max_write_files,
             "bytes_written": rpc.bytes_written(),
             "entries_created": rpc.entries_created(),
-            "enforcement": "hard descriptor-relative write-time accounting in the write_file RPC; the host workspace is mounted read-only to the script, and scratch home//tmp are kernel size-bounded tmpfs mounts",
+            "enforcement": "hard descriptor-relative write-time accounting in the write_file RPC; the host workspace is mounted read-only to the script, and scratch home and /tmp are kernel size-bounded tmpfs mounts",
             "metering": "none (no periodic tree walk)"
+        },
+        "rpc_queue": {
+            "max_entries": MAX_RPC_QUEUE_ENTRIES,
+            "max_bytes": MAX_RPC_QUEUE_BYTES,
+            "max_request_bytes": MAX_RPC_REQUEST_BYTES,
+            "enforcement": "child preflight and parent descriptor enumeration before dispatch; no periodic host-tree metering"
         },
         "file_rpc": {
             "surface": EXECUTE_CODE_LOCAL_TOOLS,
@@ -892,8 +899,6 @@ impl SandboxBackend {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(unix)]
-        command.process_group(0);
         command
     }
 
@@ -960,6 +965,18 @@ fn pinned_exec_path(file: &File) -> String {
 }
 
 fn open_pinned_executable(path: &Path, label: &str) -> Result<PinnedExecutable, ToolError> {
+    if !path.is_absolute() {
+        return Err(ToolError::handler(format!(
+            "execute_code {label} '{}' must be an absolute path",
+            path.display()
+        )));
+    }
+    let before = fs::metadata(path).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code {label} '{}' is unavailable: {error}",
+            path.display()
+        ))
+    })?;
     let canonical = fs::canonicalize(path).map_err(|error| {
         ToolError::handler(format!(
             "execute_code {label} '{}' is unavailable: {error}",
@@ -967,17 +984,33 @@ fn open_pinned_executable(path: &Path, label: &str) -> Result<PinnedExecutable, 
         ))
     })?;
     #[cfg(target_os = "linux")]
-    let fd = rfs::open(
-        &canonical,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| {
-        ToolError::handler(format!(
-            "execute_code {label} '{}' is unavailable: {error}",
-            canonical.display()
-        ))
-    })?;
+    let fd = {
+        let parent = canonical.parent().ok_or_else(|| {
+            ToolError::handler(format!(
+                "execute_code {label} '{}' has no parent directory",
+                canonical.display()
+            ))
+        })?;
+        let name = canonical.file_name().ok_or_else(|| {
+            ToolError::handler(format!(
+                "execute_code {label} '{}' has no file name",
+                canonical.display()
+            ))
+        })?;
+        let parent_fd = open_directory_no_symlinks(parent, OFlags::PATH)?;
+        rfs::openat(
+            &parent_fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code {label} '{}' is unavailable: {error}",
+                canonical.display()
+            ))
+        })?
+    };
     #[cfg(not(target_os = "linux"))]
     let fd = File::open(&canonical).map_err(|error| {
         ToolError::handler(format!(
@@ -992,6 +1025,16 @@ fn open_pinned_executable(path: &Path, label: &str) -> Result<PinnedExecutable, 
             canonical.display()
         ))
     })?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != metadata.dev() || before.ino() != metadata.ino() {
+            return Err(ToolError::handler(format!(
+                "execute_code {label} '{}' changed during descriptor acquisition",
+                path.display()
+            )));
+        }
+    }
     if !metadata.is_file() {
         return Err(ToolError::handler(format!(
             "execute_code {label} '{}' is not a regular file",
@@ -1259,6 +1302,12 @@ fn validate_trusted_workspace_root(root: &Path) -> Result<PathBuf, ToolError> {
             root.display()
         ))
     })?;
+    if canonical != root {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses workspace root '{}': every path component must be symlink-free",
+            root.display()
+        )));
+    }
     if canonical == Path::new("/") {
         return Err(ToolError::handler(
             "execute_code refuses the host root as a workspace root",
@@ -1392,6 +1441,12 @@ fn validate_private_root(root: &Path) -> Result<PathBuf, ToolError> {
             root.display()
         ))
     })?;
+    if canonical != root {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses private temp root '{}': every path component must be symlink-free",
+            root.display()
+        )));
+    }
     if canonical == Path::new("/") {
         return Err(ToolError::handler(
             "execute_code refuses the host root as its private temp root",
@@ -1784,8 +1839,13 @@ fn verify_sandbox_isolation(
     #[cfg(target_os = "linux")]
     {
         let temp = validate_private_root(&std::env::temp_dir())?;
-        let probe_base = create_random_private_dir(&temp, "hermes-execute-code-probe")?;
-        let _cleanup = ProbeCleanup(probe_base.clone());
+        let (probe_base, probe_name, probe_parent, probe_dir) =
+            create_random_private_dir_with_fd(&temp, "hermes-execute-code-probe")?;
+        let _cleanup = ProbeCleanup {
+            parent: probe_parent,
+            name: probe_name,
+            directory: probe_dir,
+        };
         let outside_file = probe_base.join("outside-sentinel.txt");
         write_private_file(&outside_file, b"HOST-SENTINEL")?;
         // AF_UNIX paths are limited to ~108 bytes; the private sandbox root
@@ -1889,8 +1949,38 @@ fn verify_sandbox_isolation(
     }
 }
 
+#[cfg(target_os = "linux")]
+struct ProbeCleanup {
+    parent: std::fs::File,
+    name: OsString,
+    directory: std::fs::File,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ProbeCleanup {
+    fn drop(&mut self) {
+        cleanup_private_tree(&self.directory);
+        let same_directory = self
+            .directory
+            .metadata()
+            .ok()
+            .and_then(|metadata| {
+                use std::os::unix::fs::MetadataExt;
+                rfs::statat(&self.parent, &self.name, AtFlags::SYMLINK_NOFOLLOW)
+                    .ok()
+                    .map(|stat| stat.st_dev == metadata.dev() && stat.st_ino == metadata.ino())
+            })
+            .unwrap_or(false);
+        if same_directory {
+            let _ = rfs::unlinkat(&self.parent, &self.name, AtFlags::REMOVEDIR);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 struct ProbeCleanup(PathBuf);
 
+#[cfg(not(target_os = "linux"))]
 impl Drop for ProbeCleanup {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -2129,6 +2219,73 @@ fn resolve_script_cwd(
     validate_workspace_bind(&canonical)?;
     Ok((canonical, "configured", None, Some(root)))
 }
+#[cfg(target_os = "linux")]
+fn open_directory_no_symlinks(path: &Path, flags: OFlags) -> Result<std::fs::File, ToolError> {
+    if !path.is_absolute() {
+        return Err(ToolError::handler(format!(
+            "execute_code directory '{}' must be absolute",
+            path.display()
+        )));
+    }
+    let mut current = std::fs::File::from(
+        rfs::open(
+            Path::new("/"),
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not open the filesystem root safely: {error}"
+            ))
+        })?,
+    );
+    for component in path.components() {
+        let Component::Normal(name) = component else {
+            if matches!(component, Component::RootDir) {
+                continue;
+            }
+            return Err(ToolError::handler(format!(
+                "execute_code directory '{}' contains a relative component",
+                path.display()
+            )));
+        };
+        let fd = rfs::openat(
+            &current,
+            name,
+            flags | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not open directory '{}' without following symlinks: {error}",
+                path.display()
+            ))
+        })?;
+        current = std::fs::File::from(fd);
+    }
+    if !current
+        .metadata()
+        .map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not inspect directory '{}': {error}",
+                path.display()
+            ))
+        })?
+        .is_dir()
+    {
+        return Err(ToolError::handler(format!(
+            "execute_code path '{}' is not a directory",
+            path.display()
+        )));
+    }
+    Ok(current)
+}
+
+#[cfg(target_os = "linux")]
+fn same_directory_identity(expected: &std::fs::Metadata, actual: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    expected.dev() == actual.dev() && expected.ino() == actual.ino()
+}
 
 // ── Private sandbox and workspace handles ───────────────────────────────────
 
@@ -2151,30 +2308,7 @@ impl Workspace {
         }
         #[cfg(target_os = "linux")]
         {
-            let fd = rfs::open(
-                path,
-                OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(|error| {
-                ToolError::handler(format!(
-                    "execute_code could not open its workspace '{}' safely: {error}",
-                    path.display()
-                ))
-            })?;
-            let file = std::fs::File::from(fd);
-            let metadata = file.metadata().map_err(|error| {
-                ToolError::handler(format!(
-                    "execute_code could not inspect its workspace '{}': {error}",
-                    path.display()
-                ))
-            })?;
-            if !metadata.is_dir() {
-                return Err(ToolError::handler(format!(
-                    "execute_code workspace '{}' is not a directory",
-                    path.display()
-                )));
-            }
+            let file = open_directory_no_symlinks(path, OFlags::PATH)?;
             Ok(Self {
                 path: path.to_path_buf(),
                 fd: file,
@@ -2200,17 +2334,24 @@ impl Workspace {
                 root.display()
             )));
         }
-        let root_fd = rfs::open(
-            root,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|error| {
+        let expected_root = fs::metadata(root).map_err(|error| {
             ToolError::handler(format!(
-                "execute_code could not open trusted workspace root '{}': {error}",
+                "execute_code could not inspect trusted workspace root '{}': {error}",
                 root.display()
             ))
         })?;
+        let root_fd = open_directory_no_symlinks(root, OFlags::PATH)?;
+        let actual_root = root_fd.metadata().map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not inspect trusted workspace root '{}': {error}",
+                root.display()
+            ))
+        })?;
+        if !same_directory_identity(&expected_root, &actual_root) {
+            return Err(ToolError::handler(
+                "execute_code trusted workspace root changed during descriptor acquisition",
+            ));
+        }
         if relative
             .components()
             .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
@@ -2368,12 +2509,41 @@ struct Sandbox {
     #[cfg(target_os = "linux")]
     requests_dir: std::fs::File,
     #[cfg(target_os = "linux")]
+    root_parent: std::fs::File,
+    #[cfg(target_os = "linux")]
+    root_name: OsString,
+    #[cfg(target_os = "linux")]
     responses_dir: std::fs::File,
 }
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        #[cfg(target_os = "linux")]
+        {
+            cleanup_private_tree(&self.root_fd);
+            let same_root = self
+                .root_fd
+                .metadata()
+                .ok()
+                .and_then(|metadata| {
+                    use std::os::unix::fs::MetadataExt;
+                    rfs::statat(
+                        &self.root_parent,
+                        &self.root_name,
+                        AtFlags::SYMLINK_NOFOLLOW,
+                    )
+                    .ok()
+                    .map(|stat| stat.st_dev == metadata.dev() && stat.st_ino == metadata.ino())
+                })
+                .unwrap_or(false);
+            if same_root {
+                let _ = rfs::unlinkat(&self.root_parent, &self.root_name, AtFlags::REMOVEDIR);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = fs::remove_dir_all(&self.root);
+        }
     }
 }
 
@@ -2383,69 +2553,72 @@ impl Sandbox {
         backend: &SandboxBackend,
         code: &str,
     ) -> Result<Self, ToolError> {
-        let base = config
-            .private_root
-            .clone()
-            .unwrap_or_else(std::env::temp_dir);
-        let base = validate_private_root(&base)?;
-        let root = create_random_private_dir(&base, "hermes-execute-code")?;
-        let canonical_root = match fs::canonicalize(&root) {
-            Ok(path) => path,
-            Err(error) => {
-                let _ = fs::remove_dir_all(&root);
-                return Err(ToolError::handler(format!(
-                    "execute_code could not canonicalize its private directory: {error}"
-                )));
-            }
-        };
-        if !canonical_root.starts_with(&base) {
-            let _ = fs::remove_dir_all(&root);
-            return Err(ToolError::handler(
-                "execute_code private directory resolved outside its temp root",
-            ));
-        }
-        if !fs::symlink_metadata(&canonical_root)
-            .map(|metadata| metadata.file_type().is_dir())
-            .unwrap_or(false)
+        #[cfg(not(target_os = "linux"))]
         {
-            let _ = fs::remove_dir_all(&root);
+            let _ = (config, backend, code);
             return Err(ToolError::handler(
-                "execute_code private directory is not a real directory",
+                "execute_code private sandboxes require the Linux bubblewrap backend",
             ));
         }
-        let created = (|| -> Result<Sandbox, ToolError> {
-            let rpc = create_private_subdir(&canonical_root, "rpc")?;
-            let requests = create_private_subdir(&rpc, "requests")?;
-            let responses = create_private_subdir(&rpc, "responses")?;
-            let home = create_private_subdir(&canonical_root, "home")?;
-            let script = canonical_root.join("script.py");
-            write_private_file(&script, code.as_bytes())?;
-            write_private_file(
-                &canonical_root.join("hermes_tools.py"),
-                EXECUTE_CODE_STUB.as_bytes(),
-            )?;
-            Ok(Sandbox {
-                root: canonical_root.clone(),
-                requests,
-                responses,
-                home,
-                script,
-                scratch_bytes: config.write_quota().0.max(1),
-                key: random_hex(32),
-                call_id: random_hex(16),
-                backend: backend.clone(),
-                #[cfg(target_os = "linux")]
-                root_fd: open_bind_dir(&canonical_root)?,
-                #[cfg(target_os = "linux")]
-                requests_dir: open_rpc_dir(&canonical_root.join("rpc").join("requests"))?,
-                #[cfg(target_os = "linux")]
-                responses_dir: open_rpc_dir(&canonical_root.join("rpc").join("responses"))?,
-            })
-        })();
-        if created.is_err() {
-            let _ = fs::remove_dir_all(&root);
+        #[cfg(target_os = "linux")]
+        {
+            let base = config
+                .private_root
+                .clone()
+                .unwrap_or_else(std::env::temp_dir);
+            let base = validate_private_root(&base)?;
+            let (root, root_name, parent_fd, directory_fd) =
+                create_random_private_dir_with_fd(&base, "hermes-execute-code")?;
+            let mut directory_fd = Some(directory_fd);
+            let mut parent_fd = Some(parent_fd);
+            let created = (|| -> Result<Sandbox, ToolError> {
+                let directory = directory_fd
+                    .as_ref()
+                    .expect("private directory descriptor is present");
+                ensure_private_directory(directory, "sandbox root")?;
+                let (rpc, rpc_fd) = create_private_subdir_at(directory, &root, "rpc")?;
+                let (requests, _) = create_private_subdir_at(&rpc_fd, &rpc, "requests")?;
+                let (responses, _) = create_private_subdir_at(&rpc_fd, &rpc, "responses")?;
+                let (home, _) = create_private_subdir_at(directory, &root, "home")?;
+                let script = root.join("script.py");
+                write_private_file_at(directory, "script.py", code.as_bytes())?;
+                write_private_file_at(directory, "hermes_tools.py", EXECUTE_CODE_STUB.as_bytes())?;
+                let requests_dir = open_rpc_dir_at(&rpc_fd, "requests")?;
+                let responses_dir = open_rpc_dir_at(&rpc_fd, "responses")?;
+                Ok(Sandbox {
+                    root: root.clone(),
+                    requests,
+                    responses,
+                    home,
+                    script,
+                    scratch_bytes: config.write_quota().0.max(1),
+                    key: random_hex(32),
+                    call_id: random_hex(16),
+                    backend: backend.clone(),
+                    root_fd: directory_fd
+                        .take()
+                        .expect("private directory descriptor is present"),
+                    requests_dir,
+                    responses_dir,
+                    root_parent: parent_fd
+                        .take()
+                        .expect("private parent descriptor is present"),
+                    root_name: root_name.clone(),
+                })
+            })();
+            match created {
+                Ok(sandbox) => Ok(sandbox),
+                Err(error) => {
+                    if let Some(directory) = directory_fd.as_ref() {
+                        cleanup_private_tree(directory);
+                    }
+                    if let Some(parent) = parent_fd.as_ref() {
+                        let _ = rfs::unlinkat(parent, &root_name, AtFlags::REMOVEDIR);
+                    }
+                    Err(error)
+                }
+            }
         }
-        created
     }
 
     fn rpc_config_line(&self) -> String {
@@ -2609,8 +2782,6 @@ impl Sandbox {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             configure_child_env(&mut command, &self.home, &self.root, &interpreter.path);
-            #[cfg(unix)]
-            command.process_group(0);
             Ok(command)
         }
     }
@@ -2622,18 +2793,34 @@ enum SandboxMode<'a> {
     Shell(&'a str),
 }
 
-fn create_random_private_dir(base: &Path, prefix: &str) -> Result<PathBuf, ToolError> {
+#[cfg(target_os = "linux")]
+fn create_random_private_dir_with_fd(
+    base: &Path,
+    prefix: &str,
+) -> Result<(PathBuf, OsString, std::fs::File, std::fs::File), ToolError> {
+    let parent = open_directory_no_symlinks(base, OFlags::PATH)?;
     for _ in 0..16 {
-        let path = base.join(format!("{prefix}-{:016x}", rand::random::<u64>()));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+        let name = OsString::from(format!("{prefix}-{:016x}", rand::random::<u64>()));
+        match rfs::mkdirat(&parent, &name, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
+            Ok(()) => {
+                let fd = match rfs::openat(
+                    &parent,
+                    &name,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                ) {
+                    Ok(fd) => fd,
+                    Err(error) => {
+                        let _ = rfs::unlinkat(&parent, &name, AtFlags::REMOVEDIR);
+                        return Err(ToolError::handler(format!(
+                            "execute_code could not open private directory under '{}': {error}",
+                            base.display()
+                        )));
+                    }
+                };
+                return Ok((base.join(&name), name, parent, std::fs::File::from(fd)));
+            }
+            Err(error) if error == rustix::io::Errno::EXIST => continue,
             Err(error) => {
                 return Err(ToolError::handler(format!(
                     "execute_code could not create a private directory under '{}': {error}",
@@ -2647,43 +2834,94 @@ fn create_random_private_dir(base: &Path, prefix: &str) -> Result<PathBuf, ToolE
     ))
 }
 
-fn create_private_subdir(parent: &Path, name: &str) -> Result<PathBuf, ToolError> {
-    let path = parent.join(name);
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
+#[cfg(test)]
+fn create_random_private_dir(base: &Path, prefix: &str) -> Result<PathBuf, ToolError> {
+    #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        let (path, _, _, _) = create_random_private_dir_with_fd(base, prefix)?;
+        Ok(path)
     }
-    builder.create(&path).map_err(|error| {
+    #[cfg(not(target_os = "linux"))]
+    {
+        for _ in 0..16 {
+            let path = base.join(format!("{prefix}-{:016x}", rand::random::<u64>()));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(ToolError::handler(format!(
+                        "execute_code could not create a private directory under '{}': {error}",
+                        base.display()
+                    )))
+                }
+            }
+        }
+        Err(ToolError::handler(
+            "execute_code could not create a private directory after 16 attempts",
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_private_directory(directory: &std::fs::File, label: &str) -> Result<(), ToolError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let metadata = directory.metadata().map_err(|error| {
+        ToolError::handler(format!("execute_code could not inspect {label}: {error}"))
+    })?;
+    let effective = rustix::process::geteuid().as_raw();
+    if !metadata.is_dir()
+        || (metadata.uid() != effective && metadata.uid() != 0)
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses {label}: it must be an effective-uid/root-owned mode-0700 directory"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn create_private_subdir_at(
+    parent: &std::fs::File,
+    parent_path: &Path,
+    name: &str,
+) -> Result<(PathBuf, std::fs::File), ToolError> {
+    rfs::mkdirat(parent, name, Mode::RUSR | Mode::WUSR | Mode::XUSR).map_err(|error| {
         ToolError::handler(format!(
             "execute_code could not create private directory '{}': {error}",
-            path.display()
+            parent_path.join(name).display()
         ))
     })?;
-    Ok(path)
+    let fd = rfs::openat(
+        parent,
+        name,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code could not open private directory '{}': {error}",
+            parent_path.join(name).display()
+        ))
+    })?;
+    let file = std::fs::File::from(fd);
+    ensure_private_directory(
+        &file,
+        &format!("private directory '{}'", parent_path.join(name).display()),
+    )?;
+    Ok((parent_path.join(name), file))
 }
 
 fn random_hex(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     rand::thread_rng().fill_bytes(&mut buffer);
     buffer.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-#[cfg(target_os = "linux")]
-fn open_bind_dir(path: &Path) -> Result<std::fs::File, ToolError> {
-    let fd = rfs::open(
-        path,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| {
-        ToolError::handler(format!(
-            "execute_code could not open its sandbox directory '{}' safely: {error}",
-            path.display()
-        ))
-    })?;
-    Ok(std::fs::File::from(fd))
 }
 
 /// Temporarily clear `FD_CLOEXEC` on exactly the directory descriptors that
@@ -2734,26 +2972,70 @@ fn spawn_sandboxed(command: Command, fds: &[&std::fs::File]) -> std::io::Result<
 }
 
 #[cfg(target_os = "linux")]
-fn open_rpc_dir(path: &Path) -> Result<std::fs::File, ToolError> {
-    let fd = rfs::open(
-        path,
+fn open_rpc_dir_at(parent: &std::fs::File, name: &str) -> Result<std::fs::File, ToolError> {
+    let fd = rfs::openat(
+        parent,
+        name,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(|error| {
         ToolError::handler(format!(
-            "execute_code could not open its RPC directory '{}' safely: {error}",
-            path.display()
+            "execute_code could not open its RPC directory '{name}' safely: {error}"
         ))
     })?;
     Ok(std::fs::File::from(fd))
 }
 
+#[cfg(all(test, target_os = "linux"))]
+fn open_rpc_dir(path: &Path) -> Result<std::fs::File, ToolError> {
+    open_directory_no_symlinks(path, OFlags::RDONLY)
+}
+
+#[cfg(target_os = "linux")]
+fn write_private_file_at(
+    parent: &std::fs::File,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), ToolError> {
+    let fd = rfs::openat(
+        parent,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code could not write private file '{name}': {error}"
+        ))
+    })?;
+    let mut file = File::from(fd);
+    file.write_all(bytes).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code could not write private file '{name}': {error}"
+        ))
+    })
+}
+
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
     #[cfg(target_os = "linux")]
-    let mut file = {
-        let fd = rfs::open(
-            path,
+    {
+        let parent = path.parent().ok_or_else(|| {
+            ToolError::handler(format!(
+                "execute_code private file '{}' has no parent",
+                path.display()
+            ))
+        })?;
+        let name = path.file_name().ok_or_else(|| {
+            ToolError::handler(format!(
+                "execute_code private file '{}' has no name",
+                path.display()
+            ))
+        })?;
+        let directory = open_directory_no_symlinks(parent, OFlags::PATH)?;
+        let fd = rfs::openat(
+            &directory,
+            name,
             OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )
@@ -2763,41 +3045,67 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
                 path.display()
             ))
         })?;
-        File::from(fd)
-    };
-    #[cfg(not(target_os = "linux"))]
-    let mut file = {
-        // The non-Linux path is unreachable: the sandbox backend refuses
-        // before this point. It exists only so the module compiles off Linux.
-        fs::File::create(path).map_err(|error| {
+        let mut file = File::from(fd);
+        file.write_all(bytes).map_err(|error| {
             ToolError::handler(format!(
                 "execute_code could not write '{}': {error}",
                 path.display()
             ))
-        })?
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut file = fs::File::create(path).map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not write '{}': {error}",
+                path.display()
+            ))
+        })?;
+        file.write_all(bytes).map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not write '{}': {error}",
+                path.display()
+            ))
+        })
+    }
+}
+#[cfg(target_os = "linux")]
+fn cleanup_private_tree(directory: &std::fs::File) {
+    let Ok(entries) = Dir::read_from(directory) else {
+        return;
     };
-    file.write_all(bytes).map_err(|error| {
-        ToolError::handler(format!(
-            "execute_code could not write '{}': {error}",
-            path.display()
-        ))
-    })
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        match rfs::openat(
+            directory,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => {
+                let child = std::fs::File::from(fd);
+                cleanup_private_tree(&child);
+                let _ = rfs::unlinkat(directory, name, AtFlags::REMOVEDIR);
+            }
+            Err(_) => {
+                let _ = rfs::unlinkat(directory, name, AtFlags::empty());
+            }
+        }
+    }
 }
 
 fn configure_child_env(command: &mut Command, home: &Path, root: &Path, interpreter: &Path) {
     command.env_clear();
-    let mut path_entries: Vec<PathBuf> = Vec::new();
-    if let Some(parent) = interpreter.parent() {
-        path_entries.push(parent.to_path_buf());
-    }
-    for entry in ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
-        path_entries.push(PathBuf::from(entry));
-    }
-    if let Ok(joined) = std::env::join_paths(path_entries) {
-        command.env("PATH", joined);
-    } else {
-        command.env("PATH", "/usr/local/bin:/usr/bin:/bin");
-    }
+    // The terminal policy accepts only these mounted system directories. Do
+    // not put an operator-selected interpreter directory first: it may contain
+    // an executable named like an allow-listed utility.
+    command.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     command.env("HOME", home);
     command.env("TMPDIR", home);
     command.env("TMP", home);
@@ -3098,6 +3406,7 @@ impl<'a> RpcService<'a> {
             ))
         })?;
         let mut entries = 0usize;
+        let mut queue_bytes = 0u64;
         for entry in dir {
             entries += 1;
             if entries > MAX_RPC_QUEUE_ENTRIES {
@@ -3110,6 +3419,23 @@ impl<'a> RpcService<'a> {
                     "execute_code could not read an RPC queue entry: {error}"
                 ))
             })?;
+            let entry_name = entry.file_name();
+            let stat = rfs::statat(
+                &self.sandbox.requests_dir,
+                entry_name,
+                AtFlags::SYMLINK_NOFOLLOW,
+            )
+            .map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not inspect an RPC queue entry: {error}"
+                ))
+            })?;
+            queue_bytes = queue_bytes.saturating_add(stat.st_size as u64);
+            if queue_bytes > MAX_RPC_QUEUE_BYTES {
+                return Err(ToolError::handler(format!(
+                    "execute_code RPC queue exceeded its {MAX_RPC_QUEUE_BYTES} byte cap"
+                )));
+            }
             let name = match entry.file_name().to_str() {
                 Ok(name) => name,
                 Err(_) => continue,
@@ -4168,12 +4494,11 @@ fn truncate_chars(text: &str, limit: usize) -> String {
 
 // ── Process control ─────────────────────────────────────────────────────────
 
-/// Owns one spawned process and its process group. The direct child is the
-/// group leader. On Linux, exit is observed with `waitid(WNOWAIT|WNOHANG)`, so
-/// the leader stays a zombie and its PID/PGID cannot be recycled while the
-/// group is signalled; only then is it reaped. No signal is ever sent after a
-/// successful reap. The fresh PID namespace kills descendants when the
-/// bubblewrap PID 1 exits even if a descendant escaped the process group.
+/// Owns one spawned process. On Linux, exit is observed with
+/// `waitid(WNOWAIT|WNOHANG)`, so the direct child remains a zombie and its PID
+/// cannot be recycled while cancellation/timeout cleanup signals its pidfd.
+/// Normal completion only reaps the child; the fresh PID namespace and
+/// `--die-with-parent` tear down descendants without a process-group broadcast.
 struct ChildGuard {
     child: Child,
     pid: u32,
@@ -4189,10 +4514,6 @@ enum ChildState {
     Running,
     Reaped,
 }
-
-#[cfg(test)]
-static GROUP_SIGNAL_ATTEMPTS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
 
 impl ChildGuard {
     fn spawn(mut command: Command) -> std::io::Result<Self> {
@@ -4254,9 +4575,9 @@ impl ChildGuard {
         }
     }
 
-    /// The child has exited and is still a zombie. Kill any remaining members
-    /// of its process group while the zombie pins the PGID, then reap. This is
-    /// the only normal-exit group cleanup and it never runs after `wait`.
+    /// Reap an observed zombie without signalling its old process group.
+    /// Normal completion lets the bubblewrap PID namespace tear down any
+    /// descendants when its init process exits; no recycled PGID is touched.
     fn finish_exited(&mut self) -> std::io::Result<ExitStatus> {
         if self.state == ChildState::Reaped {
             return Err(std::io::Error::new(
@@ -4266,9 +4587,10 @@ impl ChildGuard {
         }
         #[cfg(target_os = "linux")]
         {
-            kill_group(self.pid);
             let status = self.child.wait();
-            self.state = ChildState::Reaped;
+            if status.is_ok() {
+                self.state = ChildState::Reaped;
+            }
             status
         }
         #[cfg(not(target_os = "linux"))]
@@ -4283,29 +4605,51 @@ impl ChildGuard {
         }
     }
 
-    /// Kill and reap a running (or already-exited but not yet reaped) child.
-    /// A pidfd, when available, cannot signal a recycled PID; the group signal
-    /// is issued only while this guard still owns the unreaped leader.
+    /// Kill the owned direct child through its pidfd when available, then wait
+    /// for that same child. Bubblewrap's die-with-parent and fresh PID
+    /// namespace tear down descendants; no process-group broadcast can hit a
+    /// recycled PGID.
     fn kill_job(&mut self) {
         if self.state == ChildState::Reaped {
             return;
         }
         #[cfg(target_os = "linux")]
         {
-            kill_group(self.pid);
             if let Some(pidfd) = &self.pidfd {
-                let _ = pidfd_send_signal(pidfd, Signal::KILL);
+                if pidfd_send_signal(pidfd, Signal::KILL).is_err() {
+                    let _ = self.child.kill();
+                }
             } else {
                 let _ = self.child.kill();
             }
-            let _ = self.child.wait();
-            self.state = ChildState::Reaped;
+            loop {
+                match self.child.wait() {
+                    Ok(_) => {
+                        self.state = ChildState::Reaped;
+                        break;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => {
+                        let _ = self.child.kill();
+                    }
+                }
+            }
         }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = self.child.kill();
-            let _ = self.child.wait();
-            self.state = ChildState::Reaped;
+            loop {
+                match self.child.wait() {
+                    Ok(_) => {
+                        self.state = ChildState::Reaped;
+                        break;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => {
+                        let _ = self.child.kill();
+                    }
+                }
+            }
         }
     }
 }
@@ -4315,30 +4659,6 @@ impl Drop for ChildGuard {
         if self.state != ChildState::Reaped {
             self.kill_job();
         }
-    }
-}
-
-fn kill_group(pid: u32) {
-    #[cfg(test)]
-    GROUP_SIGNAL_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    #[cfg(target_os = "linux")]
-    if let Some(pid) = Pid::from_raw(pid as i32) {
-        let _ = kill_process_group(pid, Signal::KILL);
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        let _ = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!("kill -9 -{pid}"))
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
     }
 }
 
@@ -4530,7 +4850,7 @@ fn terminal_policy_rejection(
     };
     for word in &words {
         if word.is_redirect_target {
-            if !terminal_redirect_target_allowed(&word.text, workspace, private_root) {
+            if !terminal_redirect_target_allowed(&word.text, workspace) {
                 return Some(format!(
                     "terminal() refused: redirection target '{}' is outside the mounted workspace, uses '..', or is a host path",
                     word.text
@@ -4539,11 +4859,27 @@ fn terminal_policy_rejection(
             continue;
         }
         let text = word.text.trim();
-        if text.is_empty() || text.starts_with('-') {
+        if text.is_empty() {
             continue;
         }
         if is_assignment_word(text) {
+            return Some(
+                "terminal() refused: environment assignments are not allowed; use the fixed sandbox environment"
+                    .to_owned(),
+            );
+        }
+        if text.starts_with('-') {
             continue;
+        }
+        if !word.is_command_start
+            && Path::new(text)
+                .components()
+                .any(|component| matches!(component, Component::ParentDir))
+        {
+            return Some(format!(
+                "terminal() refused: argument '{}' uses '..' outside the declared workdir",
+                text
+            ));
         }
         if word.is_command_start {
             if let Some(message) = terminal_command_word_rejection(text) {
@@ -4581,12 +4917,15 @@ fn terminal_command_word_rejection(text: &str) -> Option<String> {
         ));
     }
     if text.contains('/') {
+        let has_parent_component = Path::new(text)
+            .components()
+            .any(|component| matches!(component, Component::ParentDir | Component::CurDir));
         let system_path = ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"]
             .iter()
             .any(|prefix| text.starts_with(prefix));
-        if !system_path {
+        if has_parent_component || !system_path {
             return Some(format!(
-                "terminal() refused: '{text}' is a workspace or relative executable; only the fixed simple-utility allowlist on the mounted system paths may be executed"
+                "terminal() refused: '{text}' is a workspace, relative, or path-traversal executable; only the fixed simple-utility allowlist on the mounted system paths may be executed"
             ));
         }
     }
@@ -4684,37 +5023,10 @@ fn lex_terminal(command: &str) -> Result<Vec<TerminalWord>, String> {
                 index += 1;
             }
             ';' | '|' | '&' => {
-                flush(
-                    &mut words,
-                    &mut current,
-                    &mut pending_redirect,
-                    &mut at_command_start,
-                );
-                if pending_redirect {
-                    return Err("terminal() refused: redirection is missing its target".to_owned());
-                }
-                at_command_start = true;
-                if character == '&' {
-                    if chars.get(index + 1) == Some(&'&') {
-                        index += 2;
-                        continue;
-                    }
-                    return Err(
-                        "terminal() refused: shell backgrounding ('&') is not allowed; commands must run and finish inside the sandbox"
-                            .to_owned(),
-                    );
-                }
-                if character == '|' {
-                    if chars.get(index + 1) == Some(&'&') {
-                        return Err(
-                            "terminal() refused: '|&' background piping is not allowed".to_owned()
-                        );
-                    }
-                    if chars.get(index + 1) == Some(&'|') {
-                        index += 1;
-                    }
-                }
-                index += 1;
+                return Err(
+                    "terminal() refused: command separators, pipelines, and background operators are not allowed; submit one foreground utility"
+                        .to_owned(),
+                )
             }
             '(' | ')' => {
                 return Err(
@@ -4791,6 +5103,12 @@ fn lex_terminal(command: &str) -> Result<Vec<TerminalWord>, String> {
 
 fn terminal_command_path_allowed(word: &str, workspace: &Path, private_root: &Path) -> bool {
     let path = Path::new(word);
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
     if path.starts_with(workspace) || path.starts_with(private_root) {
         return true;
     }
@@ -4819,7 +5137,7 @@ fn terminal_command_path_allowed(word: &str, workspace: &Path, private_root: &Pa
         || path.starts_with("/lib64/")
 }
 
-fn terminal_redirect_target_allowed(target: &str, workspace: &Path, private_root: &Path) -> bool {
+fn terminal_redirect_target_allowed(target: &str, workspace: &Path) -> bool {
     if target.is_empty() || target.starts_with('~') || target.starts_with('$') {
         return false;
     }
@@ -4833,13 +5151,21 @@ fn terminal_redirect_target_allowed(target: &str, workspace: &Path, private_root
     if !target.starts_with('/') {
         return true;
     }
-    if path.starts_with(workspace) || path.starts_with(private_root) {
+    if path.starts_with(workspace) {
         return true;
     }
     matches!(
         target,
         "/dev/null" | "/dev/zero" | "/dev/stdout" | "/dev/stderr" | "/dev/stdin"
-    ) || target.starts_with("/proc/self/fd/")
+    ) || matches!(
+        target,
+        "/proc/self/fd/0"
+            | "/proc/self/fd/1"
+            | "/proc/self/fd/2"
+            | "/proc/thread-self/fd/0"
+            | "/proc/thread-self/fd/1"
+            | "/proc/thread-self/fd/2"
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5151,6 +5477,10 @@ mod tests {
             "sed -n 1p note.txt",
             "cp note.txt copy.txt",
             "date",
+            "PATH=/tmp cat note.txt",
+            "/usr/bin/../bin/cat note.txt",
+            "cat ../payload.sh",
+            "printf ok; echo allowed > inside.txt",
         ] {
             assert!(
                 terminal_policy_rejection(command, &workspace, &root).is_some(),
@@ -5158,7 +5488,8 @@ mod tests {
             );
         }
         for command in [
-            "printf ok; echo allowed > inside.txt",
+            "printf ok",
+            "echo allowed > inside.txt",
             "/usr/bin/printf ok",
             "cat note.txt",
             "grep -n note note.txt",
@@ -5213,33 +5544,17 @@ mod tests {
     }
 
     #[test]
-    fn child_guard_never_signals_after_reap() {
+    fn child_guard_reaps_and_drop_is_inert_after_normal_exit() {
         let mut guard = ChildGuard::spawn(Command::new("/bin/true")).expect("spawn true");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !guard.poll_exited().expect("poll") {
             assert!(Instant::now() < deadline, "child did not exit");
             thread::sleep(Duration::from_millis(2));
         }
-        let before = GROUP_SIGNAL_ATTEMPTS.load(Ordering::SeqCst);
-        guard.finish_exited().expect("finish");
-        let after = GROUP_SIGNAL_ATTEMPTS.load(Ordering::SeqCst);
-        assert_eq!(
-            after,
-            before + 1,
-            "normal-exit cleanup must signal the group exactly once while the zombie pins it"
-        );
+        let status = guard.finish_exited().expect("finish");
+        assert!(status.success(), "{status:?}");
         guard.kill_job();
-        assert_eq!(
-            GROUP_SIGNAL_ATTEMPTS.load(Ordering::SeqCst),
-            after,
-            "a second cleanup must not signal a reaped PID/PGID"
-        );
         drop(guard);
-        assert_eq!(
-            GROUP_SIGNAL_ATTEMPTS.load(Ordering::SeqCst),
-            after,
-            "drop must not signal a reaped PID/PGID"
-        );
     }
 
     #[test]

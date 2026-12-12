@@ -252,7 +252,7 @@ fn tool_stubs_stay_confined_to_the_script_directory() {
     assert!(output.contains("search True"), "{output}");
     assert!(output.contains("terminal terminal-ok"), "{output}");
     assert!(output.contains("escape path_escape"), "{output}");
-    assert!(output.contains("symlink handler_error"), "{output}");
+    assert!(output.contains("symlink access_denied"), "{output}");
     assert!(output.contains("absolute path_escape"), "{output}");
     assert!(output.contains("write_escape path_escape"), "{output}");
     assert_eq!(
@@ -313,7 +313,7 @@ fn missing_interpreter_fails_closed_without_running() {
 }
 
 #[test]
-fn timeout_kills_the_process_group_and_reports_metadata() {
+fn timeout_kills_the_owned_job_and_reports_metadata() {
     let root = TestRoot::new("timeout");
     let workspace = root.path().join("workspace");
     fs::create_dir_all(&workspace).expect("workspace");
@@ -908,7 +908,7 @@ fn terminal_policy_refuses_background_absolute_and_signal_commands() {
         "for command in commands:\n",
         "    result = terminal(command)\n",
         "    print('POLICY', result.get('code'))\n",
-        "allowed = terminal('printf ok; echo allowed')\n",
+        "allowed = terminal('printf ok')\n",
         "print('ALLOWED', allowed.get('exit_code'), allowed.get('output'))\n",
     );
     let outcome = call_code(&runtime, code, None);
@@ -924,7 +924,6 @@ fn terminal_policy_refuses_background_absolute_and_signal_commands() {
         assert_eq!(line, "POLICY blocked", "{output}");
     }
     assert!(output.contains("ALLOWED 0 ok"), "{output}");
-    assert!(output.contains("allowed"), "{output}");
     assert!(!workspace.join("inside.txt").exists());
     assert!(!workspace.join("escaped.txt").exists());
 }
@@ -1377,7 +1376,7 @@ fn terminal_structural_policy_refuses_direct_paths_and_nested_shells() {
         "for command in commands:\n",
         "    result = terminal(command)\n",
         "    print('POLICY', command.split()[0], result.get('code'))\n",
-        "allowed = terminal('printf ok; echo allowed')\n",
+        "allowed = terminal('printf ok')\n",
         "print('ALLOWED', allowed.get('exit_code'), allowed.get('output'))\n",
     );
     let outcome = call_code(&runtime, code, None);
@@ -1393,7 +1392,6 @@ fn terminal_structural_policy_refuses_direct_paths_and_nested_shells() {
         assert!(line.ends_with(" blocked"), "{output}");
     }
     assert!(output.contains("ALLOWED 0 ok"), "{output}");
-    assert!(output.contains("allowed"), "{output}");
     assert!(!workspace.join("inside.txt").exists());
     assert!(!workspace.join("escaped.txt").exists());
     assert!(!Path::new("/tmp/escaped.txt").exists());

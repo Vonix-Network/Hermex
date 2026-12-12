@@ -2,28 +2,23 @@
 
 ## Unreleased
 
-- Repaired the wave-18 independent-review findings for `execute_code`. The host workspace, the
-  private script tree, and the RPC responses directory are now mounted read-only to the script;
-  `read_file`, `search_files`, and `patch` run inside the sandbox against that mount, and the only
-  host mutation path is a descriptor-relative `write_file` RPC that walks each component with
-  `openat`/`openat2(O_NOFOLLOW|O_DIRECTORY)` from the already-open workspace fd. Workspace byte
-  and new-entry quotas are charged at write time (defaults 64 MiB / 2048) with no periodic tree
-  walk; a breach is fatal, overwrites count every byte, and the old path-based filesystem-dispatch
-  workers are gone. The verified bubblewrap binary and resolved interpreter are pinned by opened
-  fds and executed through `/proc/self/fd`, and the behavioral isolation probe (including the
-  Python 3.8+ check) runs before any user code. Child cleanup uses `waitid(WNOWAIT)` so the zombie
-  leader pins the PID/PGID while the group is signalled and the child is reaped afterward; a
-  pidfd is used where available, and no signal is sent after a successful reap. Trusted workspace
-  roots, configured cwds, write paths, and the private root reject credential/config/socket
-  components; the private root also gets symlink, ownership, mode, broad-prefix, and
-  home-containment checks. `terminal` now requires a fixed simple-utility allowlist and refuses
-  workspace/relative executables such as `./payload.sh` in addition to its structural operator
-  checks. Added adversarial tests for component replacement races, write-time byte/entry quota
-  bursts, read-only workspace mutation, payload-script rejection, unsafe private roots,
-  self-deleting verified executables, post-reap PID/PGID behaviour, FIFO/directory RPC requests,
-  timeout/cancellation cleanup, and updated metadata. No release, full-parity, live-provider,
-  deployment, push, restart, or production effect was added or performed; the lane remains
-  Linux-only and fails closed.
+- Repaired the wave-19 independent-review findings for `execute_code`. Trusted workspaces and
+  per-call private trees now use descriptor-relative no-follow walks and identity checks rather
+  than path-based creation/cleanup; the pinned bubblewrap/interpreter descriptors are opened
+  through no-follow parent walks and verified against the pre-open inode. Normal completion only
+  reaps the direct child; cancellation and timeout use its pidfd when available (or
+  `Child::kill`) and never broadcast to a recycled process group. The request queue is bounded at
+  RPC time by 32 entries, 67,364,864 total bytes, and 2,105,152 bytes per request, with child
+  preflight plus parent descriptor enumeration; workspace quotas remain hard, overwrite-aware,
+  and clamped to their ceilings.
+- The child `PATH` is fixed to audited system directories and environment assignments and path
+  traversal are refused by `terminal`; command separators/pipelines, nested shells, payload
+  executables, redirection escapes, persistence, signalling, PTY, namespace, and privilege
+  tools remain blocked. Local read/search paths reject credential names and symlink components,
+  and `.env` is protected. Metadata documents the retained `write_file`/`terminal` RPC surface,
+  explicit capability negotiation, Linux-only bubblewrap/HMAC/ptrace limits, and the absence of
+  parity, live-provider, deployment, publication, or release acceptance. No production effect
+  was performed.
 
 - Repaired the wave-17 independent-review findings for `execute_code`. The bubblewrap backend is
   now accepted only after binary identity checks (regular executable, trusted owner/mode,

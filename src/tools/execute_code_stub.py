@@ -34,7 +34,9 @@ import threading
 import time
 
 _MAX_CONFIG_BYTES = 8192
-
+_MAX_RPC_REQUEST_BYTES = 2 * 1024 * 1024 + 8 * 1024
+_MAX_RPC_QUEUE_ENTRIES = 32
+_MAX_RPC_QUEUE_BYTES = _MAX_RPC_REQUEST_BYTES * _MAX_RPC_QUEUE_ENTRIES
 _RPC_DIR = ""
 _RPC_RESPONSE_DIR = ""
 _RPC_KEY = ""
@@ -100,6 +102,23 @@ def _build_request(seq, tool_name, args):
         separators=(",", ":"),
     ).encode("utf-8")
 
+def _rpc_queue_usage():
+    entries = 0
+    total_bytes = 0
+    try:
+        iterator = os.scandir(_RPC_DIR)
+        with iterator:
+            for entry in iterator:
+                try:
+                    metadata = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                entries += 1
+                total_bytes += max(0, metadata.st_size)
+    except OSError as error:
+        raise RuntimeError("cannot inspect the RPC request queue: %s" % error)
+    return entries, total_bytes
+
 
 def _call(tool_name, args):
     """Send one tool request to the parent and return its parsed result."""
@@ -116,6 +135,13 @@ def _call(tool_name, args):
         res_file = os.path.join(_RPC_RESPONSE_DIR, f"res_{stem}.json")
         tmp = req_file + f".{os.getpid()}.tmp"
         payload = _build_request(seq, tool_name, args)
+        if len(payload) > _MAX_RPC_REQUEST_BYTES:
+            raise RuntimeError("RPC request exceeds its size cap")
+        entries, queue_bytes = _rpc_queue_usage()
+        if entries >= _MAX_RPC_QUEUE_ENTRIES:
+            raise RuntimeError("RPC request queue exceeds its entry cap")
+        if queue_bytes + len(payload) > _MAX_RPC_QUEUE_BYTES:
+            raise RuntimeError("RPC request queue exceeds its byte cap")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             with os.fdopen(fd, "wb") as handle:
@@ -228,6 +254,7 @@ _CREDENTIAL_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".co
 _CREDENTIAL_NAMES = {
     "auth.json",
     "auth.lock",
+    ".env",
     ".netrc",
     "_netrc",
     ".pgpass",
@@ -256,10 +283,9 @@ def _local_path(raw):
     """Lexically resolve a read path under the script directory.
 
     The read-only bind mount is the confinement boundary; this check keeps the
-    tool contract (no `..` escapes, no host-looking absolute paths) and avoids
-    reading the private RPC/script tree through a `..` traversal. A symlink
-    inside the workspace is followed by open(2) but resolves inside the
-    sandbox's mount namespace, never to a host path outside the mount.
+    tool contract (no `..` escapes, no host-looking absolute paths), rejects
+    symlink components, and avoids reading the private RPC/script tree through
+    a path replacement.
     """
     if not isinstance(raw, str) or not raw:
         return None, _error("path must not be empty", "invalid_arguments")
@@ -290,6 +316,25 @@ def _local_path(raw):
                 "access denied: '%s' is a socket path" % raw,
                 "access_denied",
             )
+    probe = root
+    relative = os.path.relpath(normalized, root)
+    if relative != ".":
+        for component in relative.split(os.sep):
+            probe = os.path.join(probe, component)
+            try:
+                metadata = os.lstat(probe)
+            except OSError as error:
+                if error.errno in (errno.ENOENT, errno.ENOTDIR):
+                    break
+                return None, _error(
+                    "cannot inspect '%s': %s" % (raw, error),
+                    "handler_error",
+                )
+            if stat.S_ISLNK(metadata.st_mode):
+                return None, _error(
+                    "access denied: '%s' contains a symlink component" % raw,
+                    "access_denied",
+                )
     return normalized, None
 
 
@@ -297,11 +342,23 @@ def _read_text(raw, size_cap=_MAX_READ_FILE_BYTES):
     path, error = _local_path(raw)
     if error is not None:
         return None, error
+    fd = -1
     try:
-        with open(path, "rb") as handle:
+        nofollow = getattr(os, "O_NOFOLLOW", None)
+        if nofollow is None:
+            raise OSError(errno.ENOTSUP, "O_NOFOLLOW is unavailable")
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | nofollow)
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise OSError(errno.EISDIR, "path is not a regular file")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
             data = handle.read(size_cap + 1)
     except OSError as read_error:
         return None, _error("cannot read '%s': %s" % (raw, read_error), "handler_error")
+    finally:
+        if fd >= 0:
+            os.close(fd)
     if len(data) > size_cap:
         return None, _error(
             "file '%s' exceeds the %d byte read cap" % (raw, size_cap),
@@ -471,20 +528,35 @@ def search_files(
                     truncated = True
             return
         try:
-            size = os.path.getsize(abs_path)
+            metadata = os.lstat(abs_path)
         except OSError:
             return
+        if not stat.S_ISREG(metadata.st_mode):
+            return
+        size = metadata.st_size
         if size > _MAX_SEARCH_FILE_BYTES:
             omitted += 1
             return
         if scanned_bytes + size > _MAX_SEARCH_SCAN_BYTES:
             truncated = True
             return
+        fd = -1
         try:
-            with open(abs_path, "rb") as handle:
+            nofollow = getattr(os, "O_NOFOLLOW", None)
+            if nofollow is None:
+                return
+            fd = os.open(abs_path, os.O_RDONLY | os.O_CLOEXEC | nofollow)
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
+                return
+            with os.fdopen(fd, "rb") as handle:
+                fd = -1
                 data = handle.read(_MAX_SEARCH_FILE_BYTES + 1)
         except OSError:
             return
+        finally:
+            if fd >= 0:
+                os.close(fd)
         scanned_bytes += len(data)
         if b"\x00" in data:
             omitted += 1

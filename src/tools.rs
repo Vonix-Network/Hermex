@@ -624,6 +624,12 @@ impl ToolError {
         Self::new(ToolErrorCode::HandlerError, message)
     }
 
+    /// An invalid-argument failure for handlers that validate their own
+    /// arguments (schema validation normally catches these first).
+    pub fn invalid_argument(message: impl Into<String>) -> Self {
+        Self::new(ToolErrorCode::InvalidArguments, message)
+    }
+
     fn internal(message: impl Into<String>) -> Self {
         Self::new(ToolErrorCode::Internal, message)
     }

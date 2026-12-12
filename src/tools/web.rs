@@ -494,7 +494,7 @@ fn embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
 
 fn v4_in(ip: Ipv4Addr, base: (u8, u8, u8, u8), prefix_bits: u32) -> bool {
     let value = u32::from(ip);
-    let base_value = u32::from(Ipv4Addr::from(base));
+    let base_value = u32::from(Ipv4Addr::new(base.0, base.1, base.2, base.3));
     if prefix_bits == 0 {
         return true;
     }
@@ -503,7 +503,8 @@ fn v4_in(ip: Ipv4Addr, base: (u8, u8, u8, u8), prefix_bits: u32) -> bool {
 }
 
 fn v4_always_blocked(ip: Ipv4Addr) -> bool {
-    BLOCKED_V4_METADATA.contains(&ip.octets())
+    let o = ip.octets();
+    BLOCKED_V4_METADATA.contains(&(o[0], o[1], o[2], o[3]))
 }
 
 fn v4_block_reason(ip: Ipv4Addr, mode: SsrfMode) -> Option<&'static str> {
@@ -1223,7 +1224,7 @@ fn parse_provider_endpoint(raw: &str) -> Result<ParsedUrl, String> {
         return Err("provider endpoint must not contain a fragment".to_owned());
     }
     let parsed = parse_url(raw)?;
-    if parsed.query.is_some_and(|query| !query.is_empty()) {
+    if parsed.query.as_ref().is_some_and(|query| !query.is_empty()) {
         return Err("provider endpoint must not contain a query".to_owned());
     }
     Ok(parsed)

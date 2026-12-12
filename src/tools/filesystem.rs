@@ -11,7 +11,7 @@
 //! it. Credential stores (`.env*`, `.ssh/`, `auth.json`, ...) and device or
 //! other special files are always refused, even inside the root.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -502,7 +502,8 @@ fn read_file_handler(
             (clamped, 0usize)
         } else {
             let kept = formatted[..cut].to_owned();
-            (kept, kept.matches('\n').count() + 1)
+            let lines = kept.matches('\n').count() + 1;
+            (kept, lines)
         };
         let full_len = formatted.len();
         formatted = kept;
@@ -584,16 +585,15 @@ fn prepare_write(workspace: &Workspace, root: &Path, raw: &str) -> Result<WriteP
     }
     // Nearest existing ancestor must canonicalize inside the root before
     // any directories are created through it.
-    let mut ancestor = parent_lexical.as_path();
-    loop {
-        if fs::symlink_metadata(ancestor).is_ok() {
-            break;
-        }
+    let mut ancestor = parent_lexical.clone();
+    while fs::symlink_metadata(&ancestor).is_err() {
         ancestor = ancestor
             .parent()
+            .map(Path::to_path_buf)
             .ok_or_else(|| handler_err(format!("path '{raw}' has no existing ancestor inside the workspace")))?;
     }
-    let canonical_ancestor = fs::canonicalize(ancestor)
+    let dirs_created = ancestor != parent_lexical;
+    let canonical_ancestor = fs::canonicalize(&ancestor)
         .map_err(|error| handler_err(format!("cannot resolve parent of '{raw}': {error}")))?;
     if !canonical_ancestor.starts_with(root) {
         return Err(escape_err(raw));
@@ -607,7 +607,7 @@ fn prepare_write(workspace: &Workspace, root: &Path, raw: &str) -> Result<WriteP
         existing_final: None,
         parent_lexical,
         file_name,
-        dirs_created: ancestor != parent_lexical.as_path(),
+        dirs_created,
     })
 }
 
@@ -1734,7 +1734,7 @@ fn expand_repeats(node: &Ast) -> Ast {
                 parts.push(inner.clone());
             }
             match max {
-                None => parts.push(Ast::Star(inner)),
+                None => parts.push(Ast::Star(Box::new(inner))),
                 Some(cap) => {
                     for _ in *min..*cap {
                         parts.push(Ast::Question(Box::new(inner.clone())));
@@ -2049,7 +2049,7 @@ const PATCH_DESCRIPTION: &str =
 const SEARCH_DESCRIPTION: &str =
     "Search file contents or find files by name. Use this instead of grep/rg/find/ls in terminal. Confined to the workspace root; credential files and ignored heavy directories are skipped.";
 
-fn register_filesystem_tools(
+pub(super) fn register_filesystem_tools(
     registry: &mut ToolRegistry,
     root: Option<PathBuf>,
 ) -> Result<(), RegistryError> {

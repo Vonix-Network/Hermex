@@ -85,7 +85,7 @@ fn schemas_match_oracle_and_register_in_production() {
             .find(|definition| definition["function"]["name"] == name)
             .expect("definition is exported");
         let parameters = &definition["function"]["parameters"];
-        let required: Vec<&str> = parameters["required"]
+        let mut required: Vec<&str> = parameters["required"]
             .as_array()
             .expect("required array")
             .iter()

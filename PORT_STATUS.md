@@ -5,9 +5,9 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-control-tool-turn-wave5`
-- Candidate commit: `90e57add5dd1a92b8350b9523c27a467e191a0cb`
-- Candidate tree: `95c4c6ec83e85271e1761b45a3556665c2dd6c78`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-full-port-wave2`
+- Candidate commit: `4be3e66ce45ebed33b6f7da4e6af8f2292c4d949`
+- Candidate tree: `090d170bdcb89ba08e36808196b51cdccf61bb90`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 

@@ -10,9 +10,18 @@
 //! provider execution, or an external effect.
 #![allow(clippy::result_large_err)]
 
+use crate::agent::{Agent, AgentToolOptions};
 use crate::controls::{
     ApprovalPrompt, CancelReason, ClarifyPrompt, ControlError, ControlPlane, ControlView,
     SecretKind, SecretPrompt, SessionHandle,
+};
+use crate::error::AppError;
+use crate::home::ProfileHome;
+use crate::persistence::{now_seconds, SessionStore};
+use crate::provider::{default_provider_registry, LocalOpenAiProvider, ProviderRoute};
+use crate::tools::{
+    production_registry_with_root, register_clarify_tool, CancelToken, DispatchLimits, Scope,
+    ToolRuntime,
 };
 use crate::turns::{
     InteractiveControlOpener, InteractiveToolHost, PendingTurn, TurnBinding, TurnError,
@@ -74,6 +83,14 @@ const MAX_EVENT_BYTES_PER_SESSION: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_EVENT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SESSION_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_TEXT_BYTES: usize = 64 * 1024 * 1024;
+/// The only session toolset this candidate negotiates. It is also the gateway provider-turn
+/// opt-in: a session without it keeps the ordinary terminal `provider_unavailable` admission.
+const GATEWAY_TOOLSET_CLARIFY: &str = "clarify";
+const GATEWAY_MAX_TOOL_ROUNDS: u32 = 4;
+const GATEWAY_MAX_TOOL_CALLS: u32 = 8;
+const GATEWAY_MAX_TOOL_CALLS_PER_ROUND: u32 = 4;
+const MAX_GATEWAY_PROVIDER_MODEL_BYTES: usize = 128;
+const MAX_GATEWAY_FAILURE_BYTES: usize = 2048;
 const INTERACTIVE_CAPABILITIES: &[&str] = &[
     "session:create",
     "session:read",
@@ -1040,6 +1057,21 @@ fn normalized_submission_params(params: &SessionSubmitParams) -> Result<Value, S
     Ok(value)
 }
 
+/// The candidate negotiates exactly one optional session capability. An absent or empty
+/// list is the ordinary no-capability session; any other value fails closed.
+fn normalize_toolsets(toolsets: Option<&[String]>) -> Result<Vec<String>, &'static str> {
+    match toolsets {
+        None => Ok(Vec::new()),
+        Some([]) => Ok(Vec::new()),
+        Some([only]) if only == GATEWAY_TOOLSET_CLARIFY => {
+            Ok(vec![GATEWAY_TOOLSET_CLARIFY.to_owned()])
+        }
+        Some(_) => {
+            Err("toolsets may only contain the single bounded session capability \"clarify\"")
+        }
+    }
+}
+
 // ── Ticket/auth foundation ─────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1374,6 +1406,70 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 // ── In-memory authority and WebSocket runtime ───────────────────────────────────────────────
 
+/// Explicit, gateway-owned OpenAI-compatible provider route. Only a loopback `http://`
+/// endpoint with an explicit port is accepted; no credential or client-supplied route exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewayProviderConfig {
+    pub base_url: String,
+    pub model: String,
+    pub provider_timeout: Duration,
+    pub turn_timeout: Duration,
+}
+
+impl GatewayProviderConfig {
+    pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            model: model.into(),
+            provider_timeout: Duration::from_secs(5),
+            turn_timeout: Duration::from_secs(60),
+        }
+    }
+
+    pub fn with_timeouts(mut self, provider_timeout: Duration, turn_timeout: Duration) -> Self {
+        self.provider_timeout = provider_timeout;
+        self.turn_timeout = turn_timeout;
+        self
+    }
+
+    pub fn route(&self) -> ProviderRoute {
+        ProviderRoute {
+            provider: "custom".to_owned(),
+            model: self.model.clone(),
+            base_url: Some(self.base_url.clone()),
+        }
+    }
+
+    /// Reject a non-loopback endpoint, a credential-bearing URL, or an out-of-bounds
+    /// deadline before any listener or provider connection exists.
+    pub fn validate(&self) -> Result<(), GatewayError> {
+        if self.model.trim().is_empty()
+            || self.model.len() > MAX_GATEWAY_PROVIDER_MODEL_BYTES
+            || self.model.chars().any(char::is_control)
+        {
+            return Err(GatewayError::Protocol(
+                "gateway provider model is empty, too long, or contains control characters"
+                    .to_owned(),
+            ));
+        }
+        if self.provider_timeout.is_zero() || self.provider_timeout > Duration::from_secs(30) {
+            return Err(GatewayError::Protocol(
+                "gateway provider timeout must be between 1 ms and 30 s".to_owned(),
+            ));
+        }
+        if self.turn_timeout.is_zero() || self.turn_timeout > Duration::from_secs(600) {
+            return Err(GatewayError::Protocol(
+                "gateway turn timeout must be between 1 ms and 600 s".to_owned(),
+            ));
+        }
+        default_provider_registry()
+            .validate_route(&self.route())
+            .map_err(|error| {
+                GatewayError::Protocol(format!("gateway provider route rejected: {error}"))
+            })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct GatewayConfig {
     pub bind_addr: SocketAddr,
@@ -1385,6 +1481,9 @@ pub struct GatewayConfig {
     pub control_socket_path: PathBuf,
     pub control_pointer_path: PathBuf,
     pub readiness_path: PathBuf,
+    /// Gateway-owned provider turn route. `None` keeps every `session.submit` terminal
+    /// `provider_unavailable`, including a session that negotiated a toolset.
+    pub provider: Option<GatewayProviderConfig>,
 }
 
 #[derive(Debug)]
@@ -1446,6 +1545,49 @@ struct SessionRecord {
     revision: u64,
     next_sequence: u64,
     execution_generation: u64,
+    /// The exact negotiated session capability. Empty for an ordinary session.
+    toolsets: Vec<String>,
+    /// Durable row id owned by this live gateway session (process-random, so two gateway
+    /// processes never share a durable transcript for the same `session-N`).
+    durable_session_id: String,
+    active_turn: Option<ActiveTurn>,
+}
+
+#[derive(Debug)]
+struct ActiveTurn {
+    admission_id: String,
+    execution_generation: u64,
+    cancel: CancelToken,
+}
+
+#[derive(Clone, Debug)]
+struct GatewayTurnJob {
+    state: Arc<Mutex<GatewayState>>,
+    provider: GatewayProviderConfig,
+    profile_id: String,
+    subject: String,
+    session_id: String,
+    execution_generation: u64,
+    admission_id: String,
+    durable_session_id: String,
+    text: String,
+    title: String,
+    cancel: CancelToken,
+    profile_home: PathBuf,
+}
+
+struct GatewayTurnAdmission {
+    request_id: String,
+    frozen_params: Value,
+    provider: GatewayProviderConfig,
+    state: Arc<Mutex<GatewayState>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GatewayTurnFinish {
+    Completed(String),
+    Failed { reason: String, message: String },
+    Cancelled { reason: String },
 }
 
 #[derive(Clone, Debug)]
@@ -1867,6 +2009,9 @@ impl GatewayServer {
                 "non-loopback TCP binds are rejected in this candidate".to_owned(),
             ));
         }
+        if let Some(provider) = &self.config.provider {
+            provider.validate()?;
+        }
         let listener = TcpListener::bind(self.config.bind_addr).await?;
         let tickets = Arc::new(TicketStore::new(
             self.config.instance_id.clone(),
@@ -2069,7 +2214,8 @@ impl GatewayRuntime {
         tickets.revoke();
         children.abort_all();
         while children.join_next().await.is_some() {}
-        if let Ok(state) = state.lock() {
+        if let Ok(mut state) = state.lock() {
+            state.cancel_all_active_turns();
             state.turns.shutdown();
         }
         let control_result = control.stop().await;
@@ -3399,6 +3545,7 @@ fn dispatch_request(
 ) -> DispatchOutcome {
     let id = request.id.clone();
     let event_watermark = event_watermark(request.params.as_ref());
+    let state_arc = Arc::clone(state);
     let mut state = match state.lock() {
         Ok(state) => state,
         Err(_) => {
@@ -3483,7 +3630,7 @@ fn dispatch_request(
             }
         }
         "prompt.submit" => match typed_params::<PromptSubmitParams>(&id, request.params) {
-            Ok(params) => state.prompt_submit(id, params, connection),
+            Ok(params) => state.prompt_submit(id, params, connection, &state_arc),
             Err(error) => Err(error),
         },
         "prompt.receipt" => match typed_params::<PromptReceiptParams>(&id, request.params) {
@@ -3710,6 +3857,33 @@ impl GatewayState {
         session_id: &str,
         state: Arc<Mutex<GatewayState>>,
     ) -> Result<InteractiveToolHost, GatewayControlError> {
+        self.interactive_host_at_generation_inner(subject, session_id, None, state)
+    }
+
+    /// Bind a host only when the session still carries the execution generation the caller
+    /// admitted. A newer turn, close, or session removal makes an older worker fail closed.
+    fn interactive_host_at_generation(
+        &mut self,
+        subject: &str,
+        session_id: &str,
+        execution_generation: u64,
+        state: Arc<Mutex<GatewayState>>,
+    ) -> Result<InteractiveToolHost, GatewayControlError> {
+        self.interactive_host_at_generation_inner(
+            subject,
+            session_id,
+            Some(execution_generation),
+            state,
+        )
+    }
+
+    fn interactive_host_at_generation_inner(
+        &mut self,
+        subject: &str,
+        session_id: &str,
+        expected_generation: Option<u64>,
+        state: Arc<Mutex<GatewayState>>,
+    ) -> Result<InteractiveToolHost, GatewayControlError> {
         let session = self
             .sessions
             .get(session_id)
@@ -3718,6 +3892,9 @@ impl GatewayState {
             return Err(GatewayControlError::Denied);
         }
         let execution_generation = session.execution_generation;
+        if expected_generation.is_some_and(|expected| expected != execution_generation) {
+            return Err(GatewayControlError::SessionClosed);
+        }
         let handle = match self.control_bindings.get(session_id) {
             Some(handle) => handle.clone(),
             None => {
@@ -3923,6 +4100,7 @@ impl GatewayState {
                     "request_id",
                     "source",
                     "title",
+                    "toolsets",
                 ]
                 .into_iter()
                 .map(str::to_owned)
@@ -4083,12 +4261,34 @@ impl GatewayState {
             || params.client_env.is_some()
             || params.provider.is_some()
             || params.base_url.is_some()
-            || params.toolsets.is_some()
         {
             return Err(invalid_params(
                 id,
-                "provider, base_url, toolsets, api_key, and client_env are unsupported by this candidate",
+                "provider, base_url, api_key, and client_env are unsupported by this candidate",
             ));
+        }
+        let toolsets = normalize_toolsets(params.toolsets.as_deref())
+            .map_err(|detail| invalid_params(id.clone(), detail))?;
+        if toolsets
+            .iter()
+            .any(|toolset| toolset == GATEWAY_TOOLSET_CLARIFY)
+        {
+            let Some(provider) = self.config.provider.as_ref() else {
+                return Err(invalid_params(
+                    id,
+                    "the requested session capability requires a configured gateway provider route",
+                ));
+            };
+            if params
+                .model
+                .as_deref()
+                .is_some_and(|model| model != provider.model)
+            {
+                return Err(invalid_params(
+                    id,
+                    "the session model is owned by the configured gateway provider route",
+                ));
+            }
         }
         let frozen_params = json!({
             "profile": params.profile.as_deref(),
@@ -4097,6 +4297,7 @@ impl GatewayState {
             "cwd": params.cwd.as_deref(),
             "project_id": params.project_id.as_deref(),
             "model": params.model.as_deref(),
+            "toolsets": &toolsets,
             "title": params.title.as_deref(),
             "hidden": params.hidden
         });
@@ -4122,7 +4323,7 @@ impl GatewayState {
             if self.sessions.len() >= MAX_SESSIONS {
                 return Err(quota_response(id, "maximum session count reached"));
             }
-            let session_id = self.create_session(&params, &connection.grant.subject);
+            let session_id = self.create_session(&params, &connection.grant.subject, &toolsets);
             self.create_requests
                 .insert(key, (frozen_params, session_id.clone()));
             let snapshot = self
@@ -4134,7 +4335,7 @@ impl GatewayState {
         if self.sessions.len() >= MAX_SESSIONS {
             return Err(quota_response(id, "maximum session count reached"));
         }
-        let session_id = self.create_session(&params, &connection.grant.subject);
+        let session_id = self.create_session(&params, &connection.grant.subject, &toolsets);
         let snapshot = self
             .snapshot(&session_id, false)
             .map_err(|reason| invalid_params(id.clone(), reason))?;
@@ -4142,11 +4343,29 @@ impl GatewayState {
         Ok((success_response(id, snapshot), Vec::new()))
     }
 
-    fn create_session(&mut self, params: &SessionCreateParams, owner_subject: &str) -> String {
+    fn create_session(
+        &mut self,
+        params: &SessionCreateParams,
+        owner_subject: &str,
+        toolsets: &[String],
+    ) -> String {
         let creation_sequence = self.next_session;
         let session_id = format!("session-{}", creation_sequence);
         self.next_session += 1;
+        let durable_session_id = format!("gateway-{}-{}", self.replay_epoch, session_id);
         let title = params.title.clone().unwrap_or_default();
+        let model = params.model.clone().or_else(|| {
+            toolsets
+                .iter()
+                .any(|toolset| toolset == GATEWAY_TOOLSET_CLARIFY)
+                .then(|| {
+                    self.config
+                        .provider
+                        .as_ref()
+                        .map(|provider| provider.model.clone())
+                })
+                .flatten()
+        });
         self.sessions.insert(
             session_id.clone(),
             SessionRecord {
@@ -4159,7 +4378,7 @@ impl GatewayState {
                 hidden: params.hidden,
                 owner_subject: owner_subject.to_owned(),
                 started_at: unix_timestamp(),
-                model: params.model.clone(),
+                model,
                 replay_epoch: random_epoch(),
                 messages: Vec::new(),
                 events: VecDeque::new(),
@@ -4168,6 +4387,9 @@ impl GatewayState {
                 revision: 1,
                 next_sequence: 0,
                 execution_generation: 0,
+                toolsets: toolsets.to_vec(),
+                durable_session_id,
+                active_turn: None,
             },
         );
         session_id
@@ -4244,6 +4466,13 @@ impl GatewayState {
         self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
         if let Some(session) = self.sessions.get(&params.session_id) {
             self.check_session_access(connection, session, &id)?;
+        }
+        if let Some(session) = self.sessions.get_mut(&params.session_id) {
+            if let Some(turn) = session.active_turn.take() {
+                // The worker may still be blocked in a bounded provider read or tool wait.
+                // Its terminal transition is dropped because the session is about to vanish.
+                turn.cancel.cancel();
+            }
         }
         if let Some(handle) = self.control_bindings.remove(&params.session_id) {
             let _ = self.controls.close_session(&handle);
@@ -4376,6 +4605,13 @@ impl GatewayState {
             .sessions
             .get_mut(&params.session_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        if let Some(turn) = session.active_turn.as_ref() {
+            if turn.admission_id == params.admission_id {
+                // The turn owner observes this token at its next provider/tool step and
+                // emits the one terminal `message.complete`; cancel itself never fabricates it.
+                turn.cancel.cancel();
+            }
+        }
         let submission = session
             .submissions
             .values_mut()
@@ -4645,7 +4881,7 @@ impl GatewayState {
                 title: session.title.clone(),
                 source: Some(session.source.clone()),
                 message_count: session.messages.len() as u64,
-                running: false,
+                running: session.active_turn.is_some(),
                 model: session.model.clone(),
                 resolved_id: Some(session.id.clone()),
                 root_title: Some(session.title.clone()),
@@ -4825,6 +5061,7 @@ impl GatewayState {
         id: JsonRpcId,
         params: SessionSubmitParams,
         connection: &ConnectionContext,
+        state_arc: &Arc<Mutex<GatewayState>>,
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
         self.authorize(connection, &id, "session:submit")?;
         self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
@@ -4846,6 +5083,7 @@ impl GatewayState {
             .as_deref()
             .or(params.input_id.as_deref())
             .filter(|value| !value.is_empty())
+            .map(str::to_owned)
             .ok_or_else(|| invalid_params(id.clone(), "submission_id or input_id is required"))?;
         for identifier in [params.submission_id.as_deref(), params.input_id.as_deref()]
             .into_iter()
@@ -4866,7 +5104,7 @@ impl GatewayState {
             .get(&params.session_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
         self.check_session_access(connection, session, &id)?;
-        if let Some(existing) = session.submissions.get(request_id) {
+        if let Some(existing) = session.submissions.get(&request_id) {
             if existing.frozen_params == frozen_params {
                 return Ok((
                     success_response(
@@ -4899,6 +5137,23 @@ impl GatewayState {
             || self.total_text_bytes.saturating_add(text_bytes) > MAX_TOTAL_TEXT_BYTES
         {
             return Err(quota_response(id, "text quota exceeded"));
+        }
+        let gateway_capability = session
+            .toolsets
+            .iter()
+            .any(|toolset| toolset == GATEWAY_TOOLSET_CLARIFY);
+        if let Some(provider) = self.config.provider.clone().filter(|_| gateway_capability) {
+            return self.prompt_submit_gateway_turn(
+                id,
+                params,
+                connection,
+                GatewayTurnAdmission {
+                    request_id,
+                    frozen_params,
+                    provider,
+                    state: Arc::clone(state_arc),
+                },
+            );
         }
         let admission_id = format!("admission-{}", self.next_admission);
         self.next_admission += 1;
@@ -4952,36 +5207,158 @@ impl GatewayState {
                 Some(admission_id),
             ),
         ];
-        if let Some(session) = self.sessions.get_mut(&params.session_id) {
-            let stored = StoredSubmission {
-                frozen_params,
-                receipt: receipt.clone(),
-            };
-            if let Some(submission_id) = params.submission_id.as_deref() {
-                session.submissions.insert(
-                    submission_id.to_owned(),
-                    StoredSubmission {
-                        frozen_params: stored.frozen_params.clone(),
-                        receipt: stored.receipt.clone(),
-                    },
-                );
-            }
-            if let Some(input_id) = params.input_id.as_deref() {
-                session.submissions.insert(
-                    input_id.to_owned(),
-                    StoredSubmission {
-                        frozen_params: stored.frozen_params.clone(),
-                        receipt: stored.receipt.clone(),
-                    },
-                );
-            }
-            if params.submission_id.is_none() && params.input_id.is_none() {
-                session.submissions.insert(request_id.to_owned(), stored);
-            }
-        }
+        self.store_submission_receipts(
+            &params.session_id,
+            params.submission_id.as_deref(),
+            params.input_id.as_deref(),
+            &request_id,
+            frozen_params,
+            receipt.clone(),
+        );
         Ok((
             success_response(id, CanonicalSubmitResult::Admission(receipt)),
             events.into_iter().map(event_frame).collect(),
+        ))
+    }
+
+    fn prompt_submit_gateway_turn(
+        &mut self,
+        id: JsonRpcId,
+        params: SessionSubmitParams,
+        connection: &ConnectionContext,
+        admission: GatewayTurnAdmission,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        let GatewayTurnAdmission {
+            request_id,
+            frozen_params,
+            provider,
+            state,
+        } = admission;
+        if params.model_override.is_some() {
+            return Err(invalid_params(
+                id,
+                "model_override is not accepted on a gateway-owned provider turn",
+            ));
+        }
+        if params
+            .attachments
+            .as_ref()
+            .is_some_and(|attachments| !attachments.is_empty())
+        {
+            return Err(invalid_params(
+                id,
+                "attachments are unsupported on a gateway-owned provider turn",
+            ));
+        }
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        if session.active_turn.is_some() {
+            return Err(error_response(
+                id,
+                INVALID_PARAMS_CODE,
+                "session_busy",
+                Some(json!({"reason": "session_busy"})),
+            ));
+        }
+        let sequence = session.next_sequence + 1;
+        let execution_generation = session.execution_generation.saturating_add(1);
+        let durable_session_id = session.durable_session_id.clone();
+        let title = session.title.clone();
+        let admission_id = format!("admission-{}", self.next_admission);
+        self.next_admission += 1;
+        let text_bytes = params.text.len();
+        let cancel = CancelToken::new();
+        let job = GatewayTurnJob {
+            state: Arc::clone(&state),
+            provider: provider.clone(),
+            profile_id: self.config.profile_id.clone(),
+            subject: connection.grant.subject.clone(),
+            session_id: params.session_id.clone(),
+            execution_generation,
+            admission_id: admission_id.clone(),
+            durable_session_id,
+            text: params.text.clone(),
+            title,
+            cancel: cancel.clone(),
+            profile_home: self.config.profile_home.clone(),
+        };
+        let (start_tx, start_rx) = std::sync::mpsc::channel::<()>();
+        let spawned = std::thread::Builder::new()
+            .name("hermes-gw-turn".to_owned())
+            .spawn(move || {
+                if start_rx.recv().is_ok() {
+                    run_gateway_turn(job);
+                }
+            });
+        if spawned.is_err() {
+            return Err(error_response(
+                id,
+                INTERNAL_ERROR_CODE,
+                "provider turn worker unavailable",
+                Some(json!({"reason": "provider_turn_worker_unavailable"})),
+            ));
+        }
+        let receipt = {
+            let session = self.sessions.get_mut(&params.session_id).ok_or_else(|| {
+                error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+            })?;
+            session.messages.push(TranscriptMessage {
+                role: "user".to_owned(),
+                text: Some(params.text.clone()),
+                ..TranscriptMessage::default()
+            });
+            session.revision += 1;
+            session.execution_generation = execution_generation;
+            session.active_turn = Some(ActiveTurn {
+                admission_id: admission_id.clone(),
+                execution_generation,
+                cancel,
+            });
+            AdmissionStatus {
+                admission_id: admission_id.clone(),
+                reference: CanonicalSessionRef {
+                    profile_id: self.config.profile_id.clone(),
+                    session_id: params.session_id.clone(),
+                },
+                sequence,
+                status: "started".to_owned(),
+                outcome: None,
+                authority_epoch: self.authority_epoch,
+                execution_generation: Some(execution_generation),
+            }
+        };
+        self.total_text_bytes += text_bytes;
+        self.store_submission_receipts(
+            &params.session_id,
+            params.submission_id.as_deref(),
+            params.input_id.as_deref(),
+            &request_id,
+            frozen_params,
+            receipt.clone(),
+        );
+        self.emit_session_event(
+            &params.session_id,
+            "message.start",
+            json!({"turn_id": admission_id}),
+            Some(admission_id.clone()),
+        );
+        if start_tx.send(()).is_err() {
+            self.finish_gateway_turn(
+                &params.session_id,
+                execution_generation,
+                &admission_id,
+                GatewayTurnFinish::Failed {
+                    reason: "provider_turn_worker_unavailable".to_owned(),
+                    message: "provider turn worker ended before start".to_owned(),
+                },
+            );
+        }
+        Ok((
+            success_response(id, CanonicalSubmitResult::Admission(receipt)),
+            Vec::new(),
         ))
     }
 
@@ -5003,7 +5380,7 @@ impl GatewayState {
             messages_omitted: omit_messages.then_some(true),
             display_messages: None,
             message_count: session.messages.len() as u64,
-            running: false,
+            running: session.active_turn.is_some(),
             authority_epoch: self.authority_epoch,
             replay_epoch: session.replay_epoch.clone(),
             last_sequence: session.next_sequence,
@@ -5136,6 +5513,317 @@ impl GatewayState {
         }
         event
     }
+
+    fn store_submission_receipts(
+        &mut self,
+        session_id: &str,
+        submission_id: Option<&str>,
+        input_id: Option<&str>,
+        request_id: &str,
+        frozen_params: Value,
+        receipt: AdmissionStatus,
+    ) {
+        let Some(session) = self.sessions.get_mut(session_id) else {
+            return;
+        };
+        for identifier in [submission_id, input_id].into_iter().flatten() {
+            session.submissions.insert(
+                identifier.to_owned(),
+                StoredSubmission {
+                    frozen_params: frozen_params.clone(),
+                    receipt: receipt.clone(),
+                },
+            );
+        }
+        if submission_id.is_none() && input_id.is_none() {
+            session.submissions.insert(
+                request_id.to_owned(),
+                StoredSubmission {
+                    frozen_params,
+                    receipt,
+                },
+            );
+        }
+    }
+
+    /// Append a gateway lifecycle event and best-effort deliver it to every attached
+    /// authenticated viewer for the session. The replay ring is authoritative; a full
+    /// connection queue never fails the turn and a reconnect can replay the same event.
+    fn emit_session_event(
+        &mut self,
+        session_id: &str,
+        event_type: &str,
+        payload: Value,
+        admission_id: Option<String>,
+    ) {
+        let Some(owner) = self
+            .sessions
+            .get(session_id)
+            .map(|session| session.owner_subject.clone())
+        else {
+            return;
+        };
+        let Ok(frame) = serde_json::to_value(event_frame(self.add_event(
+            session_id,
+            event_type,
+            payload,
+            admission_id,
+        ))) else {
+            return;
+        };
+        for record in self.connections.values() {
+            if record.profile_id == self.config.profile_id
+                && record.subject == owner
+                && record.attached_sessions.contains(session_id)
+            {
+                let _ = record.outbound.try_send(frame.clone());
+            }
+        }
+    }
+
+    /// One-shot terminal transition for a gateway-owned provider turn. A closed, rebound, or
+    /// superseded session makes this a no-op: no event and no fabricated assistant row.
+    fn finish_gateway_turn(
+        &mut self,
+        session_id: &str,
+        execution_generation: u64,
+        admission_id: &str,
+        finish: GatewayTurnFinish,
+    ) {
+        let mut finish = finish;
+        let mut assistant_bytes = 0usize;
+        {
+            let Some(session) = self.sessions.get_mut(session_id) else {
+                return;
+            };
+            let matches = session.active_turn.as_ref().is_some_and(|turn| {
+                turn.admission_id == admission_id
+                    && turn.execution_generation == execution_generation
+            });
+            if !matches {
+                return;
+            }
+            session.active_turn = None;
+            if let GatewayTurnFinish::Completed(text) = finish.clone() {
+                if !text.is_empty() {
+                    let current_bytes = session
+                        .messages
+                        .iter()
+                        .filter_map(|message| message.text.as_deref())
+                        .map(str::len)
+                        .sum::<usize>();
+                    if session.messages.len() < MAX_MESSAGES_PER_SESSION
+                        && current_bytes.saturating_add(text.len()) <= MAX_SESSION_TEXT_BYTES
+                        && self.total_text_bytes.saturating_add(text.len()) <= MAX_TOTAL_TEXT_BYTES
+                    {
+                        session.messages.push(TranscriptMessage {
+                            role: "assistant".to_owned(),
+                            text: Some(text),
+                            ..TranscriptMessage::default()
+                        });
+                        session.revision += 1;
+                        assistant_bytes = finish_text_len(&finish);
+                    } else {
+                        finish = GatewayTurnFinish::Failed {
+                            reason: "quota_exceeded".to_owned(),
+                            message: "assistant response exceeds the session text quota".to_owned(),
+                        };
+                    }
+                }
+            }
+            let outcome = match &finish {
+                GatewayTurnFinish::Completed(_) => "complete",
+                GatewayTurnFinish::Failed { reason, .. } => reason.as_str(),
+                GatewayTurnFinish::Cancelled { .. } => "cancelled",
+            };
+            for submission in session.submissions.values_mut() {
+                if submission.receipt.admission_id == admission_id {
+                    submission.receipt.status = "terminal".to_owned();
+                    submission.receipt.outcome = Some(outcome.to_owned());
+                    submission.receipt.execution_generation = Some(execution_generation);
+                }
+            }
+        }
+        self.total_text_bytes = self.total_text_bytes.saturating_add(assistant_bytes);
+        match finish {
+            GatewayTurnFinish::Completed(text) => self.emit_session_event(
+                session_id,
+                "message.complete",
+                json!({"text": text, "status": "complete"}),
+                Some(admission_id.to_owned()),
+            ),
+            GatewayTurnFinish::Failed { reason, message } => {
+                let message = bounded_failure(&message);
+                self.emit_session_event(
+                    session_id,
+                    "error",
+                    json!({"message": message, "code": reason}),
+                    Some(admission_id.to_owned()),
+                );
+                self.emit_session_event(
+                    session_id,
+                    "message.complete",
+                    json!({
+                        "text": "",
+                        "status": "error",
+                        "error": message,
+                        "failure_reason": reason,
+                    }),
+                    Some(admission_id.to_owned()),
+                );
+            }
+            GatewayTurnFinish::Cancelled { reason } => self.emit_session_event(
+                session_id,
+                "message.complete",
+                json!({
+                    "text": "",
+                    "status": "cancelled",
+                    "failure_reason": reason,
+                }),
+                Some(admission_id.to_owned()),
+            ),
+        }
+    }
+
+    fn cancel_all_active_turns(&mut self) {
+        for session in self.sessions.values_mut() {
+            if let Some(turn) = session.active_turn.take() {
+                turn.cancel.cancel();
+            }
+        }
+    }
+}
+
+fn finish_text_len(finish: &GatewayTurnFinish) -> usize {
+    match finish {
+        GatewayTurnFinish::Completed(text) => text.len(),
+        _ => 0,
+    }
+}
+
+fn bounded_failure(message: &str) -> String {
+    message.chars().take(MAX_GATEWAY_FAILURE_BYTES).collect()
+}
+
+/// One detached provider turn. The gateway event loop only enqueues this job; the worker
+/// owns the durable store, provider socket, and tool loop. Its terminal state is committed
+/// back under the gateway lock exactly once, if the session and generation still match.
+fn run_gateway_turn(job: GatewayTurnJob) {
+    let finish =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute_gateway_turn(&job)))
+            .unwrap_or_else(|_| GatewayTurnFinish::Failed {
+                reason: "internal_error".to_owned(),
+                message: "provider turn worker panicked".to_owned(),
+            });
+    let mut state = match job.state.lock() {
+        Ok(state) => state,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    state.finish_gateway_turn(
+        &job.session_id,
+        job.execution_generation,
+        &job.admission_id,
+        finish,
+    );
+}
+
+fn execute_gateway_turn(job: &GatewayTurnJob) -> GatewayTurnFinish {
+    if job.cancel.is_cancelled() {
+        return GatewayTurnFinish::Cancelled {
+            reason: "cancelled".to_owned(),
+        };
+    }
+    match execute_gateway_turn_inner(job) {
+        Ok(text) => GatewayTurnFinish::Completed(text),
+        Err(_error) if job.cancel.is_cancelled() => GatewayTurnFinish::Cancelled {
+            reason: "cancelled".to_owned(),
+        },
+        Err(AppError::Deadline(message)) => GatewayTurnFinish::Failed {
+            reason: "timeout".to_owned(),
+            message,
+        },
+        Err(AppError::InvalidInput(message)) if message.contains("tool loop cancelled") => {
+            GatewayTurnFinish::Cancelled {
+                reason: "cancelled".to_owned(),
+            }
+        }
+        Err(AppError::Provider(message)) => GatewayTurnFinish::Failed {
+            reason: "provider_error".to_owned(),
+            message,
+        },
+        Err(AppError::Persistence(error)) => GatewayTurnFinish::Failed {
+            reason: "persistence_error".to_owned(),
+            message: error.to_string(),
+        },
+        Err(error) => GatewayTurnFinish::Failed {
+            reason: "turn_error".to_owned(),
+            message: error.to_string(),
+        },
+    }
+}
+
+fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<String, AppError> {
+    let home = ProfileHome {
+        root: job.profile_home.clone(),
+        home: job.profile_home.clone(),
+        name: job.profile_id.clone(),
+    };
+    home.ensure()?;
+    let store = SessionStore::open(&home)?;
+    if store.get(&job.durable_session_id)?.is_none() {
+        store.create_session_with_id(
+            &job.durable_session_id,
+            &job.profile_id,
+            &job.provider.model,
+            (!job.title.is_empty()).then_some(job.title.as_str()),
+            now_seconds(),
+        )?;
+    }
+    let host = {
+        let mut state = job
+            .state
+            .lock()
+            .map_err(|_| AppError::Gateway("gateway state unavailable".to_owned()))?;
+        state
+            .interactive_host_at_generation(
+                &job.subject,
+                &job.session_id,
+                job.execution_generation,
+                Arc::clone(&job.state),
+            )
+            .map_err(|error| {
+                AppError::Gateway(format!("interactive host binding failed: {error}"))
+            })?
+    };
+    let mut registry = production_registry_with_root(Some(job.profile_home.clone()));
+    register_clarify_tool(&mut registry)
+        .map_err(|error| AppError::Gateway(format!("clarify registration failed: {error}")))?;
+    let runtime = ToolRuntime::from_registry_with_limits(registry, DispatchLimits::default())
+        .map_err(|error| AppError::Gateway(format!("tool runtime unavailable: {error}")))?
+        .with_interactive_host(host);
+    let agent = Agent::open_with_registry_and_tools(
+        home,
+        job.provider.route(),
+        default_provider_registry(),
+        runtime,
+    )?;
+    let provider = LocalOpenAiProvider::new(&job.provider.base_url, &job.provider.model)
+        .with_timeout(job.provider.provider_timeout);
+    let options = AgentToolOptions {
+        scope: Scope::Local,
+        cancel: Some(job.cancel.clone()),
+        max_rounds: GATEWAY_MAX_TOOL_ROUNDS,
+        max_calls: GATEWAY_MAX_TOOL_CALLS,
+        max_calls_per_round: GATEWAY_MAX_TOOL_CALLS_PER_ROUND,
+        timeout: Some(job.provider.turn_timeout),
+        deadline: Some(Instant::now() + job.provider.turn_timeout),
+    };
+    agent.chat_existing_with_tools_options_and_provider(
+        &job.durable_session_id,
+        &job.text,
+        &provider,
+        &options,
+    )
 }
 
 fn event_frame(event: CanonicalReplayEvent) -> GatewayEvent {
@@ -5191,6 +5879,7 @@ mod tests {
             control_socket_path: base.join("gateway.sock"),
             control_pointer_path: base.join("gateway.sock.path"),
             readiness_path: base.join("gateway.ready.json"),
+            provider: None,
         }
     }
 
@@ -5732,6 +6421,7 @@ mod tests {
                 ..SessionCreateParams::default()
             },
             "foreign-subject",
+            &[],
         );
         let resumed = dispatch_request(
             &state,
@@ -5917,6 +6607,7 @@ mod tests {
             control_socket_path: root.join("gateway.sock"),
             control_pointer_path: root.join("gateway.sock.path"),
             readiness_path: root.join("gateway.ready.json"),
+            provider: None,
         };
         let tickets = Arc::new(TicketStore::new("control-instance", "default"));
         let runtime = start_control(
@@ -6136,6 +6827,7 @@ mod tests {
                 ..SessionCreateParams::default()
             },
             "unit",
+            &[],
         );
         let replay = state.add_event(
             &session_id,

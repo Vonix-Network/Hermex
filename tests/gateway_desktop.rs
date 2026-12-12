@@ -64,6 +64,7 @@ impl Harness {
             control_socket_path: root.join("gateway.sock"),
             control_pointer_path: root.join("gateway.sock.path"),
             readiness_path: root.join("gateway.ready.json"),
+            provider: None,
         });
         let runtime = server.bind().await.expect("loopback bind failed");
         let controls = runtime.control_handle();
@@ -246,7 +247,8 @@ async fn ready_profile_session_prompt_replay_and_cleanup_fixture() {
             "project_id",
             "request_id",
             "source",
-            "title"
+            "title",
+            "toolsets"
         ])
     );
     let authority_epoch = describe["authority_epoch"].as_u64().unwrap();

@@ -65,6 +65,7 @@ async fn loopback_handshake_ready_and_admission_contract() {
         control_socket_path: control_socket.clone(),
         control_pointer_path: control_root.join("gateway.sock.path"),
         readiness_path: control_root.join("gateway.ready.json"),
+        provider: None,
     });
     let runtime = server.bind().await.expect("loopback bind failed");
     let ticket = runtime.issue_ticket().unwrap();

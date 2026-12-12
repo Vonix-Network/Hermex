@@ -1,7 +1,7 @@
 use crate::agent::{Agent, AgentToolOptions};
 use crate::config;
 use crate::error::AppError;
-use crate::gateway::{GatewayConfig, GatewayServer};
+use crate::gateway::{GatewayConfig, GatewayProviderConfig, GatewayServer};
 use crate::home::{validate_profile_name, ProfileHome};
 use crate::mcp;
 use crate::persistence::SessionStore;
@@ -218,6 +218,19 @@ pub struct GatewayArgs {
     /// Stable instance identity included in gateway contract responses.
     #[arg(long, default_value = "gateway-foundation")]
     pub instance_id: String,
+    /// Explicit loopback OpenAI-compatible base URL for gateway-owned provider turns.
+    /// Requires --provider-model. No public, TLS, or credential-bearing endpoint is accepted.
+    #[arg(long, requires = "provider_model")]
+    pub provider_base_url: Option<String>,
+    /// Provider model owned by the gateway route. Requires --provider-base-url.
+    #[arg(long, requires = "provider_base_url")]
+    pub provider_model: Option<String>,
+    /// Per provider HTTP operation timeout in milliseconds.
+    #[arg(long, default_value_t = 5000, requires = "provider_base_url")]
+    pub provider_timeout_ms: u64,
+    /// Whole gateway provider turn deadline in milliseconds.
+    #[arg(long, default_value_t = 60000, requires = "provider_base_url")]
+    pub turn_timeout_ms: u64,
 }
 
 #[derive(Debug, Subcommand)]
@@ -281,6 +294,15 @@ fn gateway_command(home: &ProfileHome, args: GatewayArgs) -> Result<String, AppE
             control_socket_path: args.control_socket,
             control_pointer_path: control_pointer,
             readiness_path: args.readiness,
+            provider: args
+                .provider_base_url
+                .zip(args.provider_model)
+                .map(|(base_url, model)| {
+                    GatewayProviderConfig::new(base_url, model).with_timeouts(
+                        Duration::from_millis(args.provider_timeout_ms),
+                        Duration::from_millis(args.turn_timeout_ms),
+                    )
+                }),
         });
         let gateway = server
             .bind()

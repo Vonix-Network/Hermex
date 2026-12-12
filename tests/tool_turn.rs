@@ -67,6 +67,7 @@ impl Harness {
             control_socket_path: root.join("gateway.sock"),
             control_pointer_path: root.join("gateway.sock.path"),
             readiness_path: root.join("gateway.ready.json"),
+            provider: None,
         });
         let runtime = server.bind().await.expect("loopback bind failed");
         let turns = runtime.tool_turn_handle();

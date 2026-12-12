@@ -2,8 +2,8 @@ use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::persistence::{now_seconds, MessageInput, SessionStore};
 use crate::provider::{
-    default_provider_registry, CompletionMode, ProviderMessage, ProviderRegistry, ProviderRequest,
-    ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
+    default_provider_registry, CompletionMode, Provider, ProviderMessage, ProviderRegistry,
+    ProviderRequest, ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
     MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES, MAX_PROVIDER_TOOL_CALL_ID_BYTES,
     MAX_PROVIDER_TOOL_NAME_BYTES,
 };
@@ -12,7 +12,7 @@ use crate::tools::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Default maximum number of provider tool-call rounds in one user turn.
 pub const DEFAULT_MAX_TOOL_ROUNDS: u32 = 3;
@@ -43,6 +43,9 @@ pub struct AgentToolOptions {
     pub max_calls_per_round: u32,
     /// Optional per-dispatch timeout. The runtime still clamps it to its own cap.
     pub timeout: Option<Duration>,
+    /// Optional absolute deadline for the whole turn. When set, no provider request or
+    /// dispatch starts after it, and each dispatch timeout is clamped to the remaining time.
+    pub deadline: Option<Instant>,
 }
 
 impl Default for AgentToolOptions {
@@ -54,6 +57,7 @@ impl Default for AgentToolOptions {
             max_calls: DEFAULT_MAX_TOOL_CALLS,
             max_calls_per_round: DEFAULT_MAX_TOOL_CALLS_PER_ROUND,
             timeout: None,
+            deadline: None,
         }
     }
 }
@@ -210,8 +214,50 @@ impl Agent {
                 .create_session(&self.home.name, &self.route.model, title)?,
         };
         self.store.append_message(&session, "user", message)?;
-
         let provider = self.registry.resolve(&self.route)?;
+        let content = self.run_tool_turn(&session, message, &*provider, options)?;
+        Ok((session, content))
+    }
+
+    /// Run one tool-calling turn on an already-created durable session with an explicit
+    /// provider. The session must exist and belong to this agent's profile. The caller owns
+    /// the provider route and its bounds; this method never resolves or overrides it.
+    pub fn chat_existing_with_tools_options_and_provider(
+        &self,
+        session_id: &str,
+        message: &str,
+        provider: &dyn Provider,
+        options: &AgentToolOptions,
+    ) -> Result<String, AppError> {
+        if session_id.trim().is_empty() {
+            return Err(AppError::InvalidInput(
+                "session_id must not be empty".into(),
+            ));
+        }
+        if message.trim().is_empty() {
+            return Err(AppError::InvalidInput("query must not be empty".into()));
+        }
+        options.validate()?;
+        let summary = self
+            .store
+            .get(session_id)?
+            .ok_or_else(|| AppError::InvalidInput(format!("session not found: {session_id}")))?;
+        if summary.profile != self.home.name {
+            return Err(AppError::InvalidInput(
+                "durable session belongs to another profile".into(),
+            ));
+        }
+        self.store.append_message(session_id, "user", message)?;
+        self.run_tool_turn(session_id, message, provider, options)
+    }
+
+    fn run_tool_turn(
+        &self,
+        session: &str,
+        message: &str,
+        provider: &dyn Provider,
+        options: &AgentToolOptions,
+    ) -> Result<String, AppError> {
         let definitions = self.tools.definitions();
         let mut messages = vec![ProviderMessage::user(message)];
         let mut seen_call_ids = BTreeSet::new();
@@ -219,13 +265,7 @@ impl Agent {
         let mut rounds = 0u32;
 
         loop {
-            if options
-                .cancel
-                .as_ref()
-                .is_some_and(CancelToken::is_cancelled)
-            {
-                return Err(tool_loop_cancelled());
-            }
+            check_turn_stop(options)?;
             let response = provider
                 .execute_tool_calling(&ProviderToolCallingRequest {
                     model: &self.route.model,
@@ -233,6 +273,8 @@ impl Agent {
                     tools: &definitions,
                 })
                 .map_err(AppError::from)?;
+            // A provider call that straddled the turn deadline must not commit its text.
+            check_turn_deadline(options)?;
 
             if response.tool_calls.is_empty() {
                 if response.finish_reason.as_deref() == Some("tool_calls") {
@@ -241,8 +283,8 @@ impl Agent {
                     ));
                 }
                 self.store
-                    .append_message(&session, "assistant", &response.content)?;
-                return Ok((session, response.content));
+                    .append_message(session, "assistant", &response.content)?;
+                return Ok(response.content);
             }
 
             if rounds >= options.max_rounds {
@@ -264,6 +306,9 @@ impl Agent {
                 .cancel
                 .as_ref()
                 .is_some_and(CancelToken::is_cancelled);
+            let mut deadline_hit = options
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline);
             for call in &response.tool_calls {
                 if cancelled {
                     results.push(ToolResultInput {
@@ -273,9 +318,31 @@ impl Agent {
                     });
                     continue;
                 }
+                if deadline_hit {
+                    results.push(ToolResultInput {
+                        call_id: call.id.clone(),
+                        tool_name: call.name.clone(),
+                        content: deadline_tool_result(),
+                    });
+                    continue;
+                }
                 let mut request =
                     DispatchRequest::new(&call.name, &call.arguments).scope(options.scope);
-                if let Some(timeout) = options.timeout {
+                if let Some(remaining) = remaining_turn_time(options) {
+                    if remaining.is_zero() {
+                        deadline_hit = true;
+                        results.push(ToolResultInput {
+                            call_id: call.id.clone(),
+                            tool_name: call.name.clone(),
+                            content: deadline_tool_result(),
+                        });
+                        continue;
+                    }
+                    let timeout = options
+                        .timeout
+                        .map_or(remaining, |configured| configured.min(remaining));
+                    request = request.timeout(timeout);
+                } else if let Some(timeout) = options.timeout {
                     request = request.timeout(timeout);
                 }
                 if let Some(token) = &options.cancel {
@@ -290,6 +357,8 @@ impl Agent {
                 };
                 if outcome.status == DispatchStatus::Cancelled {
                     cancelled = true;
+                } else if outcome.status == DispatchStatus::Timeout && options.deadline.is_some() {
+                    deadline_hit = true;
                 }
                 results.push(ToolResultInput {
                     call_id: call.id.clone(),
@@ -320,7 +389,7 @@ impl Agent {
                     created_at,
                 ));
             }
-            self.store.append_messages(&session, &batch)?;
+            self.store.append_messages(session, &batch)?;
 
             messages.push(ProviderMessage::assistant_tool_calls(
                 &response.content,
@@ -336,6 +405,9 @@ impl Agent {
             rounds = rounds.saturating_add(1);
             if cancelled {
                 return Err(tool_loop_cancelled());
+            }
+            if deadline_hit {
+                return Err(turn_deadline_expired());
             }
         }
     }
@@ -360,6 +432,47 @@ struct ToolResultInput {
 
 fn tool_loop_cancelled() -> AppError {
     AppError::InvalidInput("tool loop cancelled; no follow-up provider request was made".to_owned())
+}
+
+fn turn_deadline_expired() -> AppError {
+    AppError::Deadline(
+        "tool turn deadline expired; no follow-up provider request was made".to_owned(),
+    )
+}
+
+fn check_turn_deadline(options: &AgentToolOptions) -> Result<(), AppError> {
+    if options
+        .deadline
+        .is_some_and(|deadline| Instant::now() >= deadline)
+    {
+        return Err(turn_deadline_expired());
+    }
+    Ok(())
+}
+
+fn check_turn_stop(options: &AgentToolOptions) -> Result<(), AppError> {
+    if options
+        .cancel
+        .as_ref()
+        .is_some_and(CancelToken::is_cancelled)
+    {
+        return Err(tool_loop_cancelled());
+    }
+    check_turn_deadline(options)
+}
+
+fn remaining_turn_time(options: &AgentToolOptions) -> Option<Duration> {
+    options
+        .deadline
+        .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+}
+
+fn deadline_tool_result() -> String {
+    json!({
+        "error": "tool not executed: turn deadline expired before dispatch",
+        "code": ToolErrorCode::Timeout.as_str(),
+    })
+    .to_string()
 }
 
 fn skipped_tool_result() -> String {

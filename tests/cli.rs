@@ -211,6 +211,48 @@ fn gateway_cli_requires_explicit_bind_and_supports_ticket_issue_flag() {
 }
 
 #[test]
+fn gateway_cli_requires_provider_base_and_model_together() {
+    let base = vec![
+        "hermes",
+        "gateway",
+        "--bind",
+        "127.0.0.1:8765",
+        "--control-socket",
+        "/tmp/hermes-test-gateway.sock",
+        "--readiness",
+        "/tmp/hermes-test-readiness.json",
+    ];
+    assert!(cli::parse(base.clone()).is_ok());
+    let mut missing_model = base.clone();
+    missing_model.extend(["--provider-base-url", "http://127.0.0.1:8080"]);
+    assert!(cli::parse(missing_model).is_err());
+    let mut missing_base = base.clone();
+    missing_base.extend(["--provider-model", "gateway-fixture"]);
+    assert!(cli::parse(missing_base).is_err());
+
+    let mut configured = base;
+    configured.extend([
+        "--provider-base-url",
+        "http://127.0.0.1:8080",
+        "--provider-model",
+        "gateway-fixture",
+    ]);
+    let parsed = cli::parse(configured).unwrap();
+    match parsed.command {
+        Some(cli::Command::Gateway(args)) => {
+            assert_eq!(
+                args.provider_base_url.as_deref(),
+                Some("http://127.0.0.1:8080")
+            );
+            assert_eq!(args.provider_model.as_deref(), Some("gateway-fixture"));
+            assert_eq!(args.provider_timeout_ms, 5000);
+            assert_eq!(args.turn_timeout_ms, 60000);
+        }
+        _ => panic!("gateway command expected"),
+    }
+}
+
+#[test]
 fn gateway_issue_ticket_rejects_unprotected_cli_handoff_without_exposing_a_token() {
     let _env_guard = ENV_LOCK.lock().unwrap();
     let root = temp_home("ticket-output");

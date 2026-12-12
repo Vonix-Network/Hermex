@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Added the bounded gateway-owned provider/session turn runner. A gateway started with an
+  explicit loopback OpenAI-compatible `--provider-base-url` and `--provider-model` can execute a
+  provider turn for an authenticated session that negotiated the single `toolsets: ["clarify"]`
+  capability. The provider route, model, toolset, subject, session, control generation, and
+  execution generation are gateway-owned; prompt-level `model_override`, attachments, and any
+  unknown route/credential/client-environment field fail closed. The provider call and the
+  bounded tool loop run on a detached thread with provider/tool/round caps and a whole-turn
+  deadline, so the gateway event loop keeps answering `ping` while a clarify turn is parked.
+  `prompt.cancel`, `session.close`, and runtime shutdown cancel the active turn; a closed or
+  rebound generation emits no terminal event. Success emits the existing `message.start` ->
+  `message.complete` lifecycle; failure emits `error` -> `message.complete` with empty text and
+  no fabricated assistant row. Tool rounds persist the assistant tool-call row and its paired
+  tool results atomically through the existing durable store. Ordinary `session.submit`, the
+  default production registry (which still omits `clarify`), and existing RPC methods are
+  unchanged when the capability is absent. No public bind, external network, credential path,
+  release, deployment, publication, push, or production effect was added or performed.
+
 - Verified the host-side interactive turn seam against the real loopback gateway and provider
   tool loop, and kept `clarify` out of the default registry. A cooperative cancel now withdraws
   the pending clarify control (best-effort, idempotent) once the parked wait observes it, so a

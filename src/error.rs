@@ -8,6 +8,8 @@ pub enum AppError {
     Persistence(rusqlite::Error),
     Provider(String),
     Gateway(String),
+    /// A bounded turn deadline elapsed. The turn made no follow-up provider request.
+    Deadline(String),
 }
 
 impl Display for AppError {
@@ -19,6 +21,7 @@ impl Display for AppError {
             Self::Persistence(error) => write!(f, "error: persistence: {error}"),
             Self::Provider(message) => write!(f, "error: provider: {message}"),
             Self::Gateway(message) => write!(f, "error: gateway: {message}"),
+            Self::Deadline(message) => write!(f, "error: {message}"),
         }
     }
 }

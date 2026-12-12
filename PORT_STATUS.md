@@ -5,9 +5,9 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-gateway-provider-runner-wave7`
-- Candidate commit: `c10649e53810321c6e320dd9e282139f5825705f`
-- Candidate tree: `a8b82d131d415a1b03d280f0b76f7ccebefac016`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-full-port-wave2`
+- Candidate commit: `62cfc0847091f30dd5af0b37ccc786ead13c3422`
+- Candidate tree: `856b1e23e47109d804ae563afbf0edafc45e582d`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
@@ -20,7 +20,7 @@ provider/session turn runner integrated. Existing provider, gateway, MCP, plugin
 CLI behavior is unchanged except for these local contracts and their explicit execution
 boundaries.
 
-Fresh whole-tree gates on `c10649e53810321c6e320dd9e282139f5825705f` pass:
+Fresh whole-tree gates on `62cfc0847091f30dd5af0b37ccc786ead13c3422` pass:
 `cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
 `cargo test --all-targets --offline --locked --no-fail-fast` (230 passed, 1 ignored),
 `cargo clippy --all-targets --all-features --offline --locked -- -D warnings`, and

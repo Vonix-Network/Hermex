@@ -8,9 +8,10 @@
 //! `registry.dispatch`; `AgentLoop` tools are refused by
 //! `tools.calls.handle_function_call` because `run_agent` owns them.
 //!
-//! Every entry is `CatalogueClass::CatalogOnly` except `todo_list`, which has
-//! a real offline handler and is reachable from `hermes chat --tools`. The
-//! remaining 84 entries record the upstream identity and schema surface but
+//! Every entry is `CatalogueClass::CatalogOnly` except `todo_list` and the
+//! file tools (`read_file`, `write_file`, `patch`, `search_files`), which
+//! have real offline handlers reachable from `hermes chat --tools`. The
+//! remaining 80 entries record the upstream identity and schema surface but
 //! register no handler, so none of them is dispatchable here.
 
 use super::{CatalogueClass, OracleRoute, OracleTool};
@@ -444,7 +445,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "patch",
         toolset: "file",
         required: &["path", "old_string", "new_string"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -465,7 +466,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "read_file",
         toolset: "file",
         required: &["path"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -486,7 +487,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "search_files",
         toolset: "file",
         required: &["pattern"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -598,7 +599,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "write_file",
         toolset: "file",
         required: &["path", "content"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -637,8 +638,9 @@ pub fn oracle_tool(name: &str) -> Option<&'static OracleTool> {
         .map(|index| &ORACLE_TOOLS[index])
 }
 
-/// Counts by port classification. This candidate has one user-path-integrated
-/// oracle tool (`todo_list`) and 84 catalog-only entries.
+/// Counts by port classification. This candidate has five
+/// user-path-integrated oracle tools (`todo_list` plus the four file tools)
+/// and 80 catalog-only entries.
 pub fn catalogue_class_counts() -> BTreeMap<&'static str, usize> {
     let mut counts = BTreeMap::new();
     for tool in ORACLE_TOOLS {

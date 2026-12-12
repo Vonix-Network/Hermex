@@ -71,11 +71,11 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
             .collect::<BTreeSet<_>>()
     );
 
-    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&84));
+    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&80));
     assert_eq!(catalogue_class_counts().get("dispatchable"), None);
     assert_eq!(
         catalogue_class_counts().get("user_path_integrated"),
-        Some(&1)
+        Some(&5)
     );
     assert_eq!(catalogue_class_counts().get("unimplemented"), None);
     assert_eq!(
@@ -110,7 +110,7 @@ fn production_registration_exports_deterministic_probe_definitions() {
     assert_eq!(names, expected);
     assert_eq!(runtime.registry().len(), expected.len());
     assert_eq!(production_registry().names().collect::<Vec<_>>(), expected);
-    assert!(runtime.registry().get("read_file").is_none());
+    assert!(runtime.registry().get("read_file").is_some());
 
     let definitions = runtime.definitions();
     assert_eq!(definitions.len(), expected.len());
@@ -153,7 +153,7 @@ fn echo_dispatches_through_the_production_runtime() {
 fn unknown_and_catalogued_but_unimplemented_tools_fail_closed() {
     let runtime = ToolRuntime::production();
 
-    let catalogued = runtime.dispatch(DispatchRequest::new("read_file", r#"{"path":"x"}"#));
+    let catalogued = runtime.dispatch(DispatchRequest::new("terminal", "{}"));
     assert_eq!(catalogued.status, DispatchStatus::Rejected);
     assert_eq!(catalogued.code, Some(ToolErrorCode::NotImplemented));
     assert!(error_json(&catalogued)["error"]

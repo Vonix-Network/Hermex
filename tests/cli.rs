@@ -304,7 +304,7 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
 
     let listed = run_cli(&["hermes", "tools", "list"]).unwrap();
     let listed: Value = serde_json::from_str(&listed).unwrap();
-    assert_eq!(listed["count"], 7);
+    assert_eq!(listed["count"], 11);
     assert!(listed["names"]
         .as_array()
         .unwrap()
@@ -333,8 +333,8 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
         "string"
     );
     assert_eq!(listed["catalogue"]["oracle_tool_count"], 85);
-    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 84);
-    assert_eq!(listed["catalogue"]["classes"]["user_path_integrated"], 1);
+    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 80);
+    assert_eq!(listed["catalogue"]["classes"]["user_path_integrated"], 5);
     assert_eq!(
         listed["catalogue"]["classes"]
             .as_object()
@@ -397,7 +397,7 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
 
     let error = run_cli(&["hermes", "tools", "call", "not_a_tool"]).unwrap_err();
     assert!(error.contains("unknown_tool"), "{error}");
-    let error = run_cli(&["hermes", "tools", "call", "read_file"]).unwrap_err();
+    let error = run_cli(&["hermes", "tools", "call", "terminal"]).unwrap_err();
     assert!(error.contains("not_implemented"), "{error}");
     let error = run_cli(&[
         "hermes",

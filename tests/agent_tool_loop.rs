@@ -262,7 +262,7 @@ fn unknown_and_catalog_only_tools_fail_closed_without_execution() {
     let server = fixture_server(vec![
         tool_call_body(
             &[
-                ("call_read", "read_file", r#"{"path":"x"}"#),
+                ("call_terminal", "terminal", "{}"),
                 ("call_unknown", "not_a_tool", "{}"),
             ],
             None,
@@ -831,4 +831,44 @@ fn request_tool_content(requests: &[Value], index: usize) -> Value {
         .as_str()
         .expect("tool content");
     serde_json::from_str(content).expect("tool content is JSON")
+}
+
+#[test]
+fn filesystem_tools_execute_through_chat_with_tools() {
+    let server = fixture_server(vec![
+        tool_call_body(
+            &[(
+                "call_read",
+                "read_file",
+                r#"{"path":"notes.txt"}"#,
+            )],
+            None,
+        ),
+        final_body("read it"),
+    ]);
+    let (root, home) = temp_home("filesystem");
+    let workspace = root.join("ws");
+    fs::create_dir_all(&workspace).expect("create agent workspace");
+    fs::write(workspace.join("notes.txt"), "hello from workspace\n")
+        .expect("seed workspace note");
+    let tools = ToolRuntime::production_with_workspace(&workspace);
+    let agent = custom_agent_with_tools(&home, &server.base_url, tools);
+
+    let (session, response) = agent
+        .chat_with_tools("read the note", None, None)
+        .expect("filesystem call through the agent loop");
+    assert_eq!(response, "read it");
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+
+    let resumed = agent.resume(&session).expect("resume filesystem transcript");
+    let tool_message = resumed
+        .messages
+        .iter()
+        .find(|message| message.role == "tool")
+        .expect("tool result message");
+    let content = result_content(tool_message);
+    assert_eq!(content["content"], "1|hello from workspace");
+    assert_eq!(content["total_lines"], 1);
+    fs::remove_dir_all(root).expect("remove filesystem test home");
 }

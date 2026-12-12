@@ -7,9 +7,14 @@
 //! arguments, results, timeouts, cancellation, and redaction.
 //!
 //! Boundary: every oracle tool is [`CatalogueClass::CatalogOnly`] except
-//! `todo_list`, which is [`CatalogueClass::UserPathIntegrated`] and backed by
-//! the in-memory store in [`todo`]. No other upstream handler, MCP bridge,
-//! plugin, approval, or agent-loop integration is claimed.
+//! `todo_list`, backed by the in-memory store in [`todo`], and the file
+//! tools (`read_file`, `write_file`, `patch`, `search_files`) backed by
+//! [`filesystem`], which are [`CatalogueClass::UserPathIntegrated`]. The
+//! filesystem tools are confined to one canonical workspace root captured
+//! at registry construction (`HERMES_WORKSPACE`, else the process working
+//! directory; see [`production_registry_with_workspace`]). No other
+//! upstream handler, MCP bridge, plugin, approval, or agent-loop
+//! integration is claimed.
 //!
 //! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
 //! the shared token at the deadline, but a handler that never checks its
@@ -17,11 +22,15 @@
 //! result remains bounded either way.
 
 mod catalogue;
+mod filesystem;
 mod todo;
 
 pub use catalogue::{
     catalogue_class_counts, oracle_tool, oracle_tools, ORACLE_COMMIT, ORACLE_TAG, ORACLE_TOOLS,
     ORACLE_TOOL_COUNT,
+};
+pub use filesystem::{
+    DEFAULT_READ_LIMIT, MAX_READ_CHARS, MAX_READ_FILE_BYTES, MAX_SEARCH_LIMIT, MAX_WRITE_BYTES,
 };
 
 use serde_json::{json, Map, Value};
@@ -33,6 +42,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Default cap on the raw JSON argument bytes accepted by one call.
@@ -63,7 +73,8 @@ pub const PRODUCTION_PROBE_TOOLS: &[&str] = &[
 ];
 
 /// Oracle-named tools with a real handler in [`production_registry`].
-pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &["todo_list"];
+pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] =
+    &["patch", "read_file", "search_files", "todo_list", "write_file"];
 
 // ── Oracle catalogue ────────────────────────────────────────────────────────
 
@@ -828,6 +839,7 @@ impl CancelToken {
 pub struct ToolContext {
     cancel: CancelToken,
     deadline: Instant,
+    max_result_bytes: usize,
 }
 
 impl ToolContext {
@@ -841,6 +853,11 @@ impl ToolContext {
 
     pub fn remaining(&self) -> Duration {
         self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    /// Result-size cap for this call; handlers budget output against it.
+    pub fn max_result_bytes(&self) -> usize {
+        self.max_result_bytes
     }
 
     /// Fail with [`ToolErrorCode::Cancelled`] or [`ToolErrorCode::Timeout`].
@@ -1049,10 +1066,27 @@ pub struct ToolRuntime {
 
 impl ToolRuntime {
     /// Production runtime with the deterministic probe registry, the in-memory
-    /// `todo_list` store, and default limits.
+    /// `todo_list` store, and default limits. The filesystem tools are
+    /// confined to the workspace root resolved by [`production_registry`]
+    /// (`HERMES_WORKSPACE`, else the process working directory).
     pub fn production() -> Self {
         Self::from_registry_with_limits(production_registry(), DispatchLimits::default())
             .expect("production registry and limits are valid")
+    }
+
+    /// Production runtime whose filesystem tools are confined to `root`
+    /// (`None` registers them fail-closed with no workspace root).
+    pub fn production_with_root(root: Option<PathBuf>) -> Self {
+        Self::from_registry_with_limits(
+            production_registry_with_root(root),
+            DispatchLimits::default(),
+        )
+        .expect("production registry and limits are valid")
+    }
+
+    /// Production runtime whose filesystem tools are confined to `root`.
+    pub fn production_with_workspace(root: impl Into<PathBuf>) -> Self {
+        Self::production_with_root(Some(root.into()))
     }
 
     pub fn from_registry(registry: ToolRegistry) -> Result<Self, RegistryError> {
@@ -1180,6 +1214,7 @@ impl ToolRuntime {
         let context = ToolContext {
             cancel: cancel.clone(),
             deadline: Instant::now() + timeout,
+            max_result_bytes: self.limits.max_result_bytes,
         };
         let handler = Arc::clone(&tool.handler);
         let worker_context = context.clone();
@@ -1305,12 +1340,28 @@ fn dispatch_status(code: ToolErrorCode) -> DispatchStatus {
 /// Build the deterministic production registry without wrapping it in a runtime.
 ///
 /// The six `port_probe_*` tools are synthetic runtime witnesses. `todo_list`
-/// is the first oracle-named tool with a real, offline handler in this lane.
+/// and the four file tools are oracle-named tools with real offline
+/// handlers. The file tools' workspace root is resolved from
+/// `HERMES_WORKSPACE` when set and non-empty, otherwise the process
+/// working directory (canonicalized); with no usable root they fail closed.
 pub fn production_registry() -> ToolRegistry {
+    production_registry_with_root(filesystem::resolve_production_root())
+}
+
+/// Production registry with the file tools confined to `root` (`None`
+/// registers them fail-closed with no workspace root).
+pub fn production_registry_with_root(root: Option<PathBuf>) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     register_probe_tools(&mut registry).expect("built-in probe registrations are valid");
     todo::register_todo_tool(&mut registry).expect("todo_list registration is valid");
+    filesystem::register_filesystem_tools(&mut registry, root)
+        .expect("filesystem tool registrations are valid");
     registry
+}
+
+/// Production registry with the file tools confined to `root`.
+pub fn production_registry_with_workspace(root: impl Into<PathBuf>) -> ToolRegistry {
+    production_registry_with_root(Some(root.into()))
 }
 
 fn register_probe_tools(registry: &mut ToolRegistry) -> Result<(), RegistryError> {

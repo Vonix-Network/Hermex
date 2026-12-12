@@ -11,8 +11,12 @@
 //! They do not claim provider execution, AF_UNIX transport here, or official Desktop parity.
 
 use futures_util::{SinkExt, StreamExt};
+use hermes_agent_rs::controls::{
+    ApprovalKind, ApprovalPrompt, ClarifyPrompt, ClarifyQuestion, SecretKind, SecretPrompt,
+};
 use hermes_agent_rs::gateway::{
-    GatewayConfig, GatewayServer, GATEWAY_WS_PROTOCOL, GATEWAY_WS_TICKET_PREFIX,
+    GatewayConfig, GatewayControlError, GatewayControlHandle, GatewayServer, GATEWAY_WS_PROTOCOL,
+    GATEWAY_WS_TICKET_PREFIX,
 };
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -33,6 +37,7 @@ static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
 struct Harness {
     address: std::net::SocketAddr,
     tickets: Arc<Mutex<VecDeque<String>>>,
+    controls: GatewayControlHandle,
     root: std::path::PathBuf,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
@@ -61,6 +66,7 @@ impl Harness {
             readiness_path: root.join("gateway.ready.json"),
         });
         let runtime = server.bind().await.expect("loopback bind failed");
+        let controls = runtime.control_handle();
         let tickets = (0..8)
             .map(|_| runtime.issue_ticket().unwrap())
             .collect::<VecDeque<_>>();
@@ -77,6 +83,7 @@ impl Harness {
         Self {
             address,
             tickets: Arc::new(Mutex::new(tickets)),
+            controls,
             root,
             stop: Some(stop_tx),
             task: Some(task),
@@ -382,8 +389,9 @@ async fn ready_profile_session_prompt_replay_and_cleanup_fixture() {
     assert_eq!(replay["count"], 1);
     assert_eq!(replay["events"][0]["seq"], 3);
 
-    // Oracle `client.hello`: capabilities + per-session replay in one round trip. The candidate
-    // has no server-request producer, so `server_requests` and `open_requests` stay empty.
+    // Oracle `client.hello`: capabilities + per-session replay in one round trip. This fixture
+    // opens no controls, so `open_requests` stays empty while the supported server-request
+    // methods are advertised.
     let hello = call_ok(
         &mut socket,
         9,
@@ -394,7 +402,10 @@ async fn ready_profile_session_prompt_replay_and_cleanup_fixture() {
         }),
     )
     .await;
-    assert_eq!(hello["capabilities_result"]["server_requests"], json!([]));
+    assert_eq!(
+        hello["capabilities_result"]["server_requests"],
+        json!(["approval", "clarify", "secret", "sudo"])
+    );
     assert_eq!(
         hello["capabilities_result"]["canonical_clarify_batch"],
         false
@@ -741,6 +752,42 @@ fn approval_prompt() -> Value {
     })
 }
 
+fn server_approval_prompt() -> ApprovalPrompt {
+    ApprovalPrompt {
+        tool: Some("terminal".to_owned()),
+        kind: ApprovalKind::Command,
+        command: "echo server-request".to_owned(),
+        description: "run the server-request fixture".to_owned(),
+        path: None,
+        access: None,
+        host: None,
+        label: None,
+        risk: None,
+        allow_session: true,
+        allow_always: false,
+    }
+}
+
+fn server_clarify_prompt() -> ClarifyPrompt {
+    ClarifyPrompt {
+        questions: vec![ClarifyQuestion {
+            qid: "q1".to_owned(),
+            question: "Proceed?".to_owned(),
+            choices: Some(vec!["yes".to_owned(), "no".to_owned()]),
+            multi_select: false,
+        }],
+    }
+}
+
+fn server_secret_prompt() -> SecretPrompt {
+    SecretPrompt {
+        kind: SecretKind::Sudo,
+        prompt: "Password required".to_owned(),
+        env_var: None,
+        label: None,
+    }
+}
+
 fn approval_request(session_id: &str, ttl_ms: Option<u64>) -> Value {
     let mut params = json!({
         "session_id": session_id,
@@ -1073,5 +1120,364 @@ async fn session_control_lifecycle_owns_requests_and_resolves_response_frames() 
 
     stranger.close(None).await.unwrap();
     owner.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn server_request_push_open_requests_and_owner_settlement_fixture() {
+    let harness = Harness::start().await;
+    let mut owner = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut owner).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let created = call_ok(&mut owner, 1, "session.create", json!({"source": "gui"})).await;
+    let session_id = created["session_id"].as_str().unwrap().to_owned();
+
+    // A producer cannot store a request before an attached viewer advertises the
+    // server-request half of the protocol, for a foreign subject, or for a missing session.
+    assert_eq!(
+        harness
+            .controls
+            .open_approval("local", &session_id, server_approval_prompt(), Some(60_000))
+            .unwrap_err(),
+        GatewayControlError::NoAttachedViewer
+    );
+    assert_eq!(
+        harness
+            .controls
+            .open_approval("other", &session_id, server_approval_prompt(), Some(60_000))
+            .unwrap_err(),
+        GatewayControlError::Denied
+    );
+    assert_eq!(
+        harness
+            .controls
+            .open_approval(
+                "local",
+                "session-missing",
+                server_approval_prompt(),
+                Some(60_000)
+            )
+            .unwrap_err(),
+        GatewayControlError::NotFound
+    );
+
+    let capabilities = call_ok(
+        &mut owner,
+        2,
+        "client.capabilities",
+        json!({"server_requests": true}),
+    )
+    .await;
+    assert_eq!(
+        capabilities["server_requests"],
+        json!(["approval", "clarify", "secret", "sudo"])
+    );
+
+    // The server-side seam stores one control and emits a real JSON-RPC request frame.
+    let opened = harness
+        .controls
+        .open_approval("local", &session_id, server_approval_prompt(), Some(60_000))
+        .unwrap();
+    assert_eq!(opened.session_id, session_id);
+    assert_eq!(opened.method, "approval");
+    assert_eq!(opened.delivered, 1);
+    assert!(opened.request_id.starts_with("srq-"));
+    let pushed = next_json(&mut owner).await;
+    assert_eq!(pushed["jsonrpc"], "2.0");
+    assert_eq!(pushed["id"], opened.request_id);
+    assert_eq!(pushed["method"], "approval");
+    assert_eq!(pushed["params"]["session_id"], session_id);
+    assert!(pushed.get("result").is_none());
+    assert!(pushed["params"].get("value").is_none());
+    assert!(pushed["params"].get("answers").is_none());
+
+    // The open request is replay-visible in the resume snapshot.
+    let resumed = call_ok(
+        &mut owner,
+        3,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(resumed["open_requests"].as_array().unwrap().len(), 1);
+    let entry = &resumed["open_requests"][0];
+    assert_eq!(entry["id"], opened.request_id);
+    assert_eq!(entry["method"], "approval");
+    assert_eq!(entry["params"]["session_id"], session_id);
+    assert!(entry["params"].get("value").is_none());
+    assert!(entry["params"].get("answers").is_none());
+    let generation = opened.generation;
+    let stale = call_error(
+        &mut owner,
+        4,
+        "control.list",
+        json!({"session_id": session_id, "generation": generation + 1}),
+    )
+    .await;
+    assert_eq!(stale["data"]["reason"], "stale_generation");
+
+    // Malformed and unknown answer frames are dropped without settling the request.
+    for answer in [
+        json!({"jsonrpc": "2.0", "id": opened.request_id, "result": {"choice": "bogus"}}),
+        json!({"jsonrpc": "2.0", "id": "srq-ffffffffffff", "result": {"choice": "once"}}),
+    ] {
+        owner.send(Message::Text(answer.to_string())).await.unwrap();
+    }
+    assert_eq!(
+        call_ok(&mut owner, 5, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let status = call_ok(
+        &mut owner,
+        6,
+        "control.status",
+        json!({"session_id": session_id, "request_id": opened.request_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(status["state"], "pending");
+
+    // A foreign connection with its own control binding cannot settle another session's request.
+    let mut stranger = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut stranger).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let stranger_session = call_ok(&mut stranger, 1, "session.create", json!({"source": "gui"}))
+        .await["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call_ok(
+        &mut stranger,
+        2,
+        "control.request",
+        approval_request(&stranger_session, None),
+    )
+    .await;
+    stranger
+        .send(Message::Text(
+            json!({
+                "jsonrpc": "2.0",
+                "id": opened.request_id,
+                "result": {"choice": "once"}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        call_ok(&mut stranger, 3, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let status = call_ok(
+        &mut owner,
+        7,
+        "control.status",
+        json!({"session_id": session_id, "request_id": opened.request_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(status["state"], "pending");
+
+    // Disconnect the opener: the pending control is not tied to one socket and must be replayed.
+    owner.close(None).await.unwrap();
+    let mut viewer = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut viewer).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let resumed = call_ok(
+        &mut viewer,
+        1,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(resumed["open_requests"].as_array().unwrap().len(), 1);
+    assert_eq!(resumed["open_requests"][0]["id"], opened.request_id);
+
+    let hello = call_ok(
+        &mut viewer,
+        2,
+        "client.hello",
+        json!({
+            "capabilities": {"server_requests": true},
+            "watermarks": {session_id.clone(): 0}
+        }),
+    )
+    .await;
+    assert_eq!(
+        hello["capabilities_result"]["server_requests"],
+        json!(["approval", "clarify", "secret", "sudo"])
+    );
+    assert_eq!(hello["open_requests"].as_array().unwrap().len(), 1);
+    assert_eq!(hello["open_requests"][0]["id"], opened.request_id);
+    assert!(hello["open_requests"][0]["params"].get("value").is_none());
+
+    let since = call_ok(
+        &mut viewer,
+        3,
+        "session.events.since",
+        json!({"session_id": session_id, "last_sequence": 0}),
+    )
+    .await;
+    assert_eq!(since["open_requests"].as_array().unwrap().len(), 1);
+    assert_eq!(since["open_requests"][0]["id"], opened.request_id);
+
+    // The owner answer settles exactly once; a duplicate is dropped and changes nothing.
+    for id in [4, 6] {
+        viewer
+            .send(Message::Text(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": opened.request_id,
+                    "result": {"choice": "once", "all": false}
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            call_ok(&mut viewer, id, "ping", json!({})).await,
+            json!({"pong": true})
+        );
+        let status = call_ok(
+            &mut viewer,
+            id + 1,
+            "control.status",
+            json!({"session_id": session_id, "request_id": opened.request_id, "generation": generation}),
+        )
+        .await;
+        assert_eq!(status["state"], "answered");
+        assert!(status["frame"]["params"].get("value").is_none());
+    }
+    let resumed = call_ok(
+        &mut viewer,
+        8,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(resumed["open_requests"], json!([]));
+
+    // The producer seam covers clarify as well; its request is replayed and answered with the
+    // structured submitted grammar.
+    let clarify = harness
+        .controls
+        .open_clarify("local", &session_id, server_clarify_prompt(), Some(60_000))
+        .unwrap();
+    assert_eq!(clarify.method, "clarify");
+    let pushed = next_json(&mut viewer).await;
+    assert_eq!(pushed["id"], clarify.request_id);
+    assert_eq!(pushed["method"], "clarify");
+    assert_eq!(pushed["params"]["session_id"], session_id);
+    assert_eq!(pushed["params"]["questions"][0]["qid"], "q1");
+    let resumed = call_ok(
+        &mut viewer,
+        9,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(resumed["open_requests"].as_array().unwrap().len(), 1);
+    assert_eq!(resumed["open_requests"][0]["id"], clarify.request_id);
+    viewer
+        .send(Message::Text(
+            json!({
+                "jsonrpc": "2.0",
+                "id": clarify.request_id,
+                "result": {"outcome": "submitted", "answers": {"q1": "yes"}}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        call_ok(&mut viewer, 10, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let status = call_ok(
+        &mut viewer,
+        11,
+        "control.status",
+        json!({"session_id": session_id, "request_id": clarify.request_id, "generation": generation}),
+    )
+    .await;
+    assert_eq!(status["state"], "answered");
+    assert!(status["frame"]["params"].get("answers").is_none());
+
+    // A producer-created secret request is pushed with its prompt only; the answer value is never
+    // copied into replay metadata or control views.
+    let secret = harness
+        .controls
+        .open_secret("local", &session_id, server_secret_prompt(), Some(60_000))
+        .unwrap();
+    assert_eq!(secret.method, "sudo");
+    let pushed = next_json(&mut viewer).await;
+    assert_eq!(pushed["id"], secret.request_id);
+    assert_eq!(pushed["method"], "sudo");
+    assert_eq!(pushed["params"]["session_id"], session_id);
+    assert_eq!(pushed["params"]["prompt"], "Password required");
+    assert!(pushed["params"].get("value").is_none());
+    assert!(pushed["params"].get("answers").is_none());
+
+    viewer.close(None).await.unwrap();
+    let mut closer = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut closer).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let resumed = call_ok(
+        &mut closer,
+        1,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(resumed["open_requests"].as_array().unwrap().len(), 1);
+    let entry = &resumed["open_requests"][0];
+    assert_eq!(entry["id"], secret.request_id);
+    assert_eq!(entry["method"], "sudo");
+    assert_eq!(entry["params"]["prompt"], "Password required");
+    assert!(entry["params"].get("value").is_none());
+    assert!(entry["params"].get("answers").is_none());
+
+    // Closing the session cancels the pending secret control; its answer cannot revive it.
+    let closed = call_ok(
+        &mut closer,
+        2,
+        "session.close",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(closed, json!({"closed": true, "messages": []}));
+    closer
+        .send(Message::Text(
+            json!({
+                "jsonrpc": "2.0",
+                "id": secret.request_id,
+                "result": {"value": "late-secret"}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        call_ok(&mut closer, 3, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+    let missing = call_error(
+        &mut closer,
+        4,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(missing["message"], "not_found");
+    let hello = call_ok(
+        &mut closer,
+        5,
+        "client.hello",
+        json!({"watermarks": {session_id.clone(): 0}}),
+    )
+    .await;
+    assert_eq!(hello["open_requests"], json!([]));
+    assert_eq!(hello["per_session_replay"][0]["error"], "not_found");
+
+    stranger.close(None).await.unwrap();
+    closer.close(None).await.unwrap();
     harness.shutdown().await;
 }

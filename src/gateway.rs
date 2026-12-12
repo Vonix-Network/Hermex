@@ -4,13 +4,15 @@
 //! `tui_gateway/contracts` models.  The implementation deliberately stops at
 //! deterministic in-memory admission: it does not run providers, tools, MCP, or
 //! durable storage. It does own a bounded, session-scoped approval / clarify /
-//! secret control lifecycle in memory; controls never perform vault access or an
-//! external effect.
+//! secret control lifecycle in memory, including a producer seam that pushes one
+//! JSON-RPC server request to attached authenticated viewers and replays unanswered
+//! requests in resume/events/hello metadata. Controls never perform vault access,
+//! provider execution, or an external effect.
 #![allow(clippy::result_large_err)]
 
 use crate::controls::{
-    ApprovalPrompt, ClarifyPrompt, ControlError, ControlPlane, ControlView, SecretPrompt,
-    SessionHandle,
+    ApprovalPrompt, CancelReason, ClarifyPrompt, ControlError, ControlPlane, ControlView,
+    SecretKind, SecretPrompt, SessionHandle,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use futures_util::{SinkExt, StreamExt};
@@ -31,7 +33,7 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, watch, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -54,6 +56,11 @@ const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PENDING_CONNECTIONS: usize = 64;
 const MAX_PENDING_CONTROL_CONNECTIONS: usize = 32;
+/// Bounded server-to-client request/notification queue per WebSocket connection. A viewer that
+/// stops reading cannot make the gateway allocate without limit; at least one successful enqueue
+/// is required before a producer-created control is kept open.
+const MAX_SERVER_REQUEST_QUEUE: usize = 64;
+const SERVER_REQUEST_METHODS: &[&str] = &["approval", "clarify", "secret", "sudo"];
 const MAX_OUTBOUND_BYTES: usize = 512 * 1024;
 const OUTBOUND_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_SESSIONS: usize = 256;
@@ -1443,11 +1450,27 @@ struct StoredSubmission {
     receipt: AdmissionStatus,
 }
 
+/// One authenticated WebSocket connection that can receive a server-initiated request.
+///
+/// The record is state-owned so a producer can enqueue a frame without holding the socket. It is
+/// removed by the connection's own drop guard; pending controls deliberately survive a viewer
+/// disconnect so `session.resume` / `client.hello` can replay them, matching the oracle.
+#[derive(Debug)]
+struct ConnectionRecord {
+    profile_id: String,
+    subject: String,
+    attached_sessions: HashSet<String>,
+    answers_server_requests: bool,
+    outbound: mpsc::Sender<Value>,
+}
+
 #[derive(Debug)]
 struct GatewayState {
     config: GatewayConfig,
     sessions: BTreeMap<String, SessionRecord>,
     create_requests: HashMap<(String, String, String), (Value, String)>,
+    connections: BTreeMap<u64, ConnectionRecord>,
+    next_connection: u64,
     next_session: u64,
     next_admission: u64,
     authority_epoch: u64,
@@ -1570,6 +1593,148 @@ impl ControlProtocol {
         Ok(())
     }
 }
+
+/// Result of a producer-created control request. `delivered` is the number of attached
+/// connections whose bounded queue accepted the request frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewayControlOpened {
+    pub request_id: String,
+    pub session_id: String,
+    pub generation: u64,
+    pub method: String,
+    pub delivered: usize,
+}
+
+/// Fail-closed outcomes of the producer-created control seam. No variant carries prompt text,
+/// an answer, or a secret value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayControlError {
+    /// No live session has that id.
+    NotFound,
+    /// The session exists but belongs to another authenticated subject.
+    Denied,
+    /// The control binding was closed or replaced.
+    SessionClosed,
+    /// No attached connection for this subject advertised `server_requests`.
+    NoAttachedViewer,
+    /// The control open/retention bound was reached.
+    TooManyOpen,
+    /// The prompt was malformed or out of bounds.
+    InvalidPayload,
+    /// Every attached viewer's bounded queue refused the frame.
+    Unavailable,
+}
+
+impl Display for GatewayControlError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::NotFound => "control session not found",
+            Self::Denied => "control session is owned by another subject",
+            Self::SessionClosed => "control session binding is closed",
+            Self::NoAttachedViewer => "no attached viewer answers server requests",
+            Self::TooManyOpen => "control retention limit reached",
+            Self::InvalidPayload => "control prompt is malformed",
+            Self::Unavailable => "server request frame could not be delivered",
+        })
+    }
+}
+
+impl std::error::Error for GatewayControlError {}
+
+impl From<ControlError> for GatewayControlError {
+    fn from(error: ControlError) -> Self {
+        match error {
+            ControlError::SessionClosed => Self::SessionClosed,
+            ControlError::TooManyOpen => Self::TooManyOpen,
+            ControlError::InvalidPayload => Self::InvalidPayload,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+/// A bounded, state-owned probe for creating a server-initiated approval, clarify, or secret
+/// request on an attached authenticated session.
+///
+/// This is deliberately not a provider/tool hook: no production path calls it. It exists for the
+/// gateway runtime seam (and loopback tests) to exercise the same in-memory `ControlPlane` rules
+/// the client-initiated `control.request` RPC uses. The request is delivered only to attached
+/// connections that advertised `client.capabilities {server_requests: true}`; unanswered requests
+/// remain visible through `session.resume`, `session.events.since`, and `client.hello`.
+#[derive(Clone)]
+pub struct GatewayControlHandle {
+    state: Arc<Mutex<GatewayState>>,
+}
+
+enum ServerControlRequest {
+    Approval(ApprovalPrompt),
+    Clarify(ClarifyPrompt),
+    Secret(SecretPrompt),
+}
+
+impl GatewayControlHandle {
+    /// Create one server-side approval request for `session_id`, owned by `subject`.
+    pub fn open_approval(
+        &self,
+        subject: &str,
+        session_id: &str,
+        prompt: ApprovalPrompt,
+        ttl_ms: Option<u64>,
+    ) -> Result<GatewayControlOpened, GatewayControlError> {
+        self.open(
+            subject,
+            session_id,
+            ServerControlRequest::Approval(prompt),
+            ttl_ms,
+        )
+    }
+
+    /// Create one server-side clarify request for `session_id`, owned by `subject`.
+    pub fn open_clarify(
+        &self,
+        subject: &str,
+        session_id: &str,
+        prompt: ClarifyPrompt,
+        ttl_ms: Option<u64>,
+    ) -> Result<GatewayControlOpened, GatewayControlError> {
+        self.open(
+            subject,
+            session_id,
+            ServerControlRequest::Clarify(prompt),
+            ttl_ms,
+        )
+    }
+
+    /// Create one server-side one-string secret request for `session_id`, owned by `subject`.
+    pub fn open_secret(
+        &self,
+        subject: &str,
+        session_id: &str,
+        prompt: SecretPrompt,
+        ttl_ms: Option<u64>,
+    ) -> Result<GatewayControlOpened, GatewayControlError> {
+        self.open(
+            subject,
+            session_id,
+            ServerControlRequest::Secret(prompt),
+            ttl_ms,
+        )
+    }
+
+    fn open(
+        &self,
+        subject: &str,
+        session_id: &str,
+        request: ServerControlRequest,
+        ttl_ms: Option<u64>,
+    ) -> Result<GatewayControlOpened, GatewayControlError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| GatewayControlError::Unavailable)?;
+        state.open_server_control(subject, session_id, request, ttl_ms)
+    }
+}
+
 pub struct GatewayRuntime {
     listener: TcpListener,
     state: Arc<Mutex<GatewayState>>,
@@ -1589,9 +1754,24 @@ impl Drop for RuntimeCleanup {
 
 #[derive(Clone, Debug)]
 struct ConnectionContext {
+    id: u64,
     grant: TicketGrant,
     attached_sessions: HashSet<String>,
     client_capabilities: Option<ClientCapabilitiesParams>,
+}
+
+/// Removes the state-owned connection record on every exit path, including task cancellation.
+struct ConnectionRegistration {
+    state: Arc<Mutex<GatewayState>>,
+    id: u64,
+}
+
+impl Drop for ConnectionRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.remove_connection(self.id);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1620,6 +1800,8 @@ impl GatewayServer {
             config: self.config.clone(),
             sessions: BTreeMap::new(),
             create_requests: HashMap::new(),
+            connections: BTreeMap::new(),
+            next_connection: 1,
             next_session: 1,
             next_admission: 1,
             authority_epoch: random_nonzero_u64(),
@@ -1647,6 +1829,15 @@ impl GatewayRuntime {
         self.tickets
             .mint(TicketPurpose::Interactive)
             .map_err(Into::into)
+    }
+
+    /// Cloneable producer seam for server-initiated controls. It shares the runtime's bounded
+    /// in-memory state, performs no I/O or persistence itself, and stays valid after `run*`
+    /// consumes the listener future.
+    pub fn control_handle(&self) -> GatewayControlHandle {
+        GatewayControlHandle {
+            state: Arc::clone(&self.state),
+        }
     }
 
     pub async fn run(self) -> Result<(), GatewayError> {
@@ -2679,7 +2870,19 @@ async fn serve_connection(
         .map_err(|_| GatewayError::Protocol("gateway authorization unavailable".to_owned()))?
         .take()
         .ok_or_else(|| GatewayError::Protocol("gateway authorization unavailable".to_owned()))?;
+    let (outbound, mut outbound_frames) = mpsc::channel::<Value>(MAX_SERVER_REQUEST_QUEUE);
+    let connection_id = {
+        let mut state = state
+            .lock()
+            .map_err(|_| GatewayError::Protocol("gateway state unavailable".to_owned()))?;
+        state.register_connection(&grant, outbound)
+    };
+    let _registration = ConnectionRegistration {
+        state: Arc::clone(&state),
+        id: connection_id,
+    };
     let mut connection = ConnectionContext {
+        id: connection_id,
         grant,
         attached_sessions: HashSet::new(),
         client_capabilities: None,
@@ -2717,7 +2920,18 @@ async fn serve_connection(
     send_json(&mut socket, &ready).await?;
 
     loop {
-        let next = timeout(REQUEST_TIMEOUT, socket.next()).await;
+        let next = tokio::select! {
+            queued = outbound_frames.recv() => {
+                match queued {
+                    Some(frame) => {
+                        send_json(&mut socket, &frame).await?;
+                        continue;
+                    }
+                    None => return Ok(()),
+                }
+            }
+            next = timeout(REQUEST_TIMEOUT, socket.next()) => next,
+        };
         let message = match next {
             Ok(Some(Ok(message))) => message,
             Ok(Some(Err(error))) => return Err(GatewayError::Protocol(error.to_string())),
@@ -2926,6 +3140,18 @@ fn control_view_payload(view: &ControlView, generation: u64, frame: Value) -> Va
         "created_at_ms": view.created_at_ms,
         "deadline_ms": view.deadline_ms,
         "frame": frame,
+    })
+}
+
+/// The replay entry is the request frame's params only. `ControlView` carries no answer, and the
+/// prompt serializer excludes secret values, so no settlement payload can enter `open_requests`.
+fn open_request_entry(view: &ControlView) -> Option<OpenRequestEntry> {
+    let frame = view.frame().ok()?;
+    let params = frame.get("params")?.as_object()?.clone();
+    Some(OpenRequestEntry {
+        id: view.id.clone(),
+        method: view.method.clone(),
+        params: params.into_iter().collect(),
     })
 }
 
@@ -3186,6 +3412,7 @@ fn dispatch_request(
             None,
         )),
     };
+    state.sync_connection(connection);
     match result {
         Ok((response, events)) => DispatchOutcome {
             response: Some(response),
@@ -3200,7 +3427,10 @@ fn dispatch_request(
 
 fn client_capabilities_result() -> ClientCapabilitiesResult {
     ClientCapabilitiesResult {
-        server_requests: Vec::new(),
+        server_requests: SERVER_REQUEST_METHODS
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect(),
         declines_not_shown: false,
         canonical_clarify_batch: false,
         client_activity: false,
@@ -3213,6 +3443,162 @@ fn client_capabilities_result() -> ClientCapabilitiesResult {
 }
 
 impl GatewayState {
+    fn register_connection(&mut self, grant: &TicketGrant, outbound: mpsc::Sender<Value>) -> u64 {
+        let id = self.next_connection;
+        self.next_connection += 1;
+        self.connections.insert(
+            id,
+            ConnectionRecord {
+                profile_id: grant.profile_id.clone(),
+                subject: grant.subject.clone(),
+                attached_sessions: HashSet::new(),
+                answers_server_requests: false,
+                outbound,
+            },
+        );
+        id
+    }
+
+    fn remove_connection(&mut self, id: u64) {
+        self.connections.remove(&id);
+    }
+
+    fn sync_connection(&mut self, connection: &ConnectionContext) {
+        if let Some(record) = self.connections.get_mut(&connection.id) {
+            record.attached_sessions = connection.attached_sessions.clone();
+            record.answers_server_requests = connection
+                .client_capabilities
+                .as_ref()
+                .is_some_and(|capabilities| capabilities.server_requests);
+        }
+    }
+
+    /// Pending controls for one session, applying deadline expiry under the control plane's lock.
+    /// A closed or missing binding is not an error for replay metadata: it contributes nothing.
+    fn open_request_views(&mut self, session_id: &str, now_ms: u64) -> Vec<ControlView> {
+        let Some(handle) = self.control_bindings.get(session_id).cloned() else {
+            return Vec::new();
+        };
+        self.controls.list_open(&handle, now_ms).unwrap_or_default()
+    }
+
+    fn open_request_entries_for(&mut self, session_id: &str, now_ms: u64) -> Vec<OpenRequestEntry> {
+        self.open_request_views(session_id, now_ms)
+            .iter()
+            .filter_map(open_request_entry)
+            .collect()
+    }
+
+    /// Deduped union for `client.hello`, oldest first by the control's creation deadline order.
+    fn open_request_entries_union(
+        &mut self,
+        session_ids: &[String],
+        now_ms: u64,
+    ) -> Vec<OpenRequestEntry> {
+        let mut views = Vec::new();
+        for session_id in session_ids {
+            views.extend(self.open_request_views(session_id, now_ms));
+        }
+        views.sort_by(|left, right| {
+            left.created_at_ms
+                .cmp(&right.created_at_ms)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let mut seen = HashSet::with_capacity(views.len());
+        views
+            .iter()
+            .filter(|view| seen.insert(view.id.clone()))
+            .filter_map(open_request_entry)
+            .collect()
+    }
+
+    /// Create one control on behalf of the server and enqueue its JSON-RPC request frame on every
+    /// attached connection for `subject` that advertised `server_requests`.
+    ///
+    /// The session must exist and be owned by `subject`; at least one attached answering viewer is
+    /// required before anything is stored. If no bounded queue accepts the frame the new control
+    /// is cancelled again and the call fails closed.
+    fn open_server_control(
+        &mut self,
+        subject: &str,
+        session_id: &str,
+        request: ServerControlRequest,
+        ttl_ms: Option<u64>,
+    ) -> Result<GatewayControlOpened, GatewayControlError> {
+        let Some(session) = self.sessions.get(session_id) else {
+            return Err(GatewayControlError::NotFound);
+        };
+        if session.owner_subject != subject {
+            return Err(GatewayControlError::Denied);
+        }
+        let targets = self
+            .connections
+            .iter()
+            .filter(|(_, record)| {
+                record.subject == subject
+                    && record.profile_id == self.config.profile_id
+                    && record.answers_server_requests
+                    && record.attached_sessions.contains(session_id)
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        if targets.is_empty() {
+            return Err(GatewayControlError::NoAttachedViewer);
+        }
+        let now_ms = unix_timestamp_ms();
+        let handle = match self.control_bindings.get(session_id) {
+            Some(handle) => handle.clone(),
+            None => {
+                let handle = self
+                    .controls
+                    .bind_session(&self.config.profile_id, session_id)?;
+                self.control_bindings
+                    .insert(session_id.to_owned(), handle.clone());
+                handle
+            }
+        };
+        let view = match request {
+            ServerControlRequest::Approval(prompt) => self
+                .controls
+                .request_approval(&handle, prompt, now_ms, ttl_ms),
+            ServerControlRequest::Clarify(prompt) => self
+                .controls
+                .request_clarify(&handle, prompt, now_ms, ttl_ms),
+            ServerControlRequest::Secret(prompt) => {
+                // The producer seam does not claim vault parity: a vault unlock prompt is only
+                // reachable through the existing client-initiated control RPC, never pushed here.
+                if prompt.kind == SecretKind::VaultUnlock {
+                    return Err(GatewayControlError::InvalidPayload);
+                }
+                self.controls
+                    .request_secret(&handle, prompt, now_ms, ttl_ms)
+            }
+        }?;
+        let frame = view.frame()?;
+        let mut delivered = 0;
+        for id in targets {
+            let Some(record) = self.connections.get(&id) else {
+                continue;
+            };
+            if record.outbound.try_send(frame.clone()).is_ok() {
+                delivered += 1;
+            }
+        }
+        if delivered == 0 {
+            let _ = self
+                .controls
+                .cancel(&handle, &view.id, CancelReason::ViewerError, now_ms);
+            return Err(GatewayControlError::Unavailable);
+        }
+        Ok(GatewayControlOpened {
+            request_id: view.id,
+            session_id: session_id.to_owned(),
+            generation: handle.generation(),
+            method: view.method,
+            delivered,
+        })
+    }
+
     fn runtime_describe(&self) -> RuntimeDescribeResult {
         RuntimeDescribeResult {
             instance_id: self.config.instance_id.clone(),
@@ -3422,12 +3808,12 @@ impl GatewayState {
                 self.config.profile_id.clone(),
                 request_id.to_owned(),
             );
-            if let Some((original, session_id)) = self.create_requests.get(&key) {
-                if original == &frozen_params {
+            if let Some((original, session_id)) = self.create_requests.get(&key).cloned() {
+                if original == frozen_params {
                     let snapshot = self
-                        .snapshot(session_id, false)
+                        .snapshot(&session_id, false)
                         .map_err(|reason| invalid_params(id.clone(), reason))?;
-                    connection.attached_sessions.insert(session_id.clone());
+                    connection.attached_sessions.insert(session_id);
                     return Ok((success_response(id, snapshot), Vec::new()));
                 }
                 return Err(conflict_response(id, "request_id"));
@@ -3980,7 +4366,7 @@ impl GatewayState {
     }
 
     fn session_events_since(
-        &self,
+        &mut self,
         id: JsonRpcId,
         params: SessionEventsSinceParams,
         watermark: u64,
@@ -3988,17 +4374,24 @@ impl GatewayState {
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
         self.authorize(connection, &id, "session:read")?;
         self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
-        let session = self
-            .sessions
-            .get(&params.session_id)
-            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
-        self.check_session_access(connection, session, &id)?;
-        let result = self.events_since(session, watermark, params.replay_epoch.as_deref());
+        {
+            let session = self.sessions.get(&params.session_id).ok_or_else(|| {
+                error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+            })?;
+            self.check_session_access(connection, session, &id)?;
+        }
+        let result = self
+            .events_since(
+                &params.session_id,
+                watermark,
+                params.replay_epoch.as_deref(),
+            )
+            .map_err(|reason| invalid_params(id.clone(), reason))?;
         Ok((success_response(id, result), Vec::new()))
     }
 
     fn client_hello(
-        &self,
+        &mut self,
         id: JsonRpcId,
         params: ClientHelloParams,
         connection: &mut ConnectionContext,
@@ -4011,6 +4404,7 @@ impl GatewayState {
             return Err(invalid_params(id, "client.hello maps exceed 256 entries"));
         }
         let mut replay = Vec::new();
+        let mut replayed_sessions = Vec::new();
         for (session_id, watermark) in params.watermarks {
             let error_id = id.clone();
             if watermark < 0 {
@@ -4030,37 +4424,40 @@ impl GatewayState {
                 let _ = error_id;
                 continue;
             }
-            let Some(session) = self.sessions.get(&session_id) else {
-                replay.push(SessionReplaySnapshot {
-                    session_id,
-                    events: Vec::new(),
-                    latest_seq: 0,
-                    last_sequence: 0,
-                    epoch: String::new(),
-                    replay_epoch: String::new(),
-                    truncated: false,
-                    snapshot_required: false,
-                    count: 0,
-                    open_requests: None,
-                    error: Some("not_found".to_owned()),
-                });
-                continue;
-            };
-            if session.owner_subject != connection.grant.subject {
-                replay.push(SessionReplaySnapshot {
-                    session_id,
-                    events: Vec::new(),
-                    latest_seq: 0,
-                    last_sequence: 0,
-                    epoch: String::new(),
-                    replay_epoch: String::new(),
-                    truncated: false,
-                    snapshot_required: false,
-                    count: 0,
-                    open_requests: None,
-                    error: Some("permission_denied".to_owned()),
-                });
-                continue;
+            match self.sessions.get(&session_id) {
+                None => {
+                    replay.push(SessionReplaySnapshot {
+                        session_id,
+                        events: Vec::new(),
+                        latest_seq: 0,
+                        last_sequence: 0,
+                        epoch: String::new(),
+                        replay_epoch: String::new(),
+                        truncated: false,
+                        snapshot_required: false,
+                        count: 0,
+                        open_requests: None,
+                        error: Some("not_found".to_owned()),
+                    });
+                    continue;
+                }
+                Some(session) if session.owner_subject != connection.grant.subject => {
+                    replay.push(SessionReplaySnapshot {
+                        session_id,
+                        events: Vec::new(),
+                        latest_seq: 0,
+                        last_sequence: 0,
+                        epoch: String::new(),
+                        replay_epoch: String::new(),
+                        truncated: false,
+                        snapshot_required: false,
+                        count: 0,
+                        open_requests: None,
+                        error: Some("permission_denied".to_owned()),
+                    });
+                    continue;
+                }
+                Some(_) => {}
             }
             if let Some(profile) = params.session_profiles.get(&session_id) {
                 if profile != &self.config.profile_id {
@@ -4080,10 +4477,14 @@ impl GatewayState {
                     continue;
                 }
             }
-            let epoch = params.session_epochs.get(&session.id).map(String::as_str);
-            let result = self.events_since(session, watermark as u64, epoch);
+            let epoch = params.session_epochs.get(&session_id).map(String::as_str);
+            let result = match self.events_since(&session_id, watermark as u64, epoch) {
+                Ok(result) => result,
+                Err(_) => continue,
+            };
+            replayed_sessions.push(session_id.clone());
             replay.push(SessionReplaySnapshot {
-                session_id: session.id.clone(),
+                session_id,
                 events: result.events,
                 latest_seq: result.latest_seq,
                 last_sequence: result.last_sequence,
@@ -4097,22 +4498,18 @@ impl GatewayState {
             });
         }
         connection.client_capabilities = params.capabilities.clone();
-        // This candidate has no server-to-client request dispatcher. Applying the capability
-        // object above still binds the client's negotiated identity to this connection, while the
-        // empty list remains honest about what the server can send.
-        let server_requests = Vec::new();
+        // A producer-created control is replayed once at the top level (oldest first), never per
+        // session window, matching the oracle's folded-handshake contract.
+        let open_requests =
+            self.open_request_entries_union(&replayed_sessions, unix_timestamp_ms());
         Ok((
             success_response(
                 id,
                 SessionResumedResult {
-                    capabilities_result: {
-                        let mut result = client_capabilities_result();
-                        result.server_requests = server_requests;
-                        result
-                    },
+                    capabilities_result: client_capabilities_result(),
                     skin_etag: String::new(),
                     per_session_replay: replay,
-                    open_requests: Vec::new(),
+                    open_requests,
                 },
             ),
             Vec::new(),
@@ -4285,10 +4682,11 @@ impl GatewayState {
     }
 
     fn snapshot(
-        &self,
+        &mut self,
         session_id: &str,
         omit_messages: bool,
     ) -> Result<CanonicalSnapshot, &'static str> {
+        let open_requests = self.open_request_entries_for(session_id, unix_timestamp_ms());
         let session = self.sessions.get(session_id).ok_or("not_found")?;
         Ok(CanonicalSnapshot {
             session_id: session.id.clone(),
@@ -4325,16 +4723,18 @@ impl GatewayState {
             },
             pending_connection: None,
             todo_state: None,
-            open_requests: Some(Vec::new()),
+            open_requests: Some(open_requests),
         })
     }
 
     fn events_since(
-        &self,
-        session: &SessionRecord,
+        &mut self,
+        session_id: &str,
         watermark: u64,
         epoch: Option<&str>,
-    ) -> CanonicalEventsResult {
+    ) -> Result<CanonicalEventsResult, &'static str> {
+        let open_requests = self.open_request_entries_for(session_id, unix_timestamp_ms());
+        let session = self.sessions.get(session_id).ok_or("not_found")?;
         let replay_epoch = session.replay_epoch.clone();
         let epoch_mismatch = epoch.is_some_and(|value| value != replay_epoch);
         let oldest_gap = session.events.front().map_or_else(
@@ -4354,7 +4754,7 @@ impl GatewayState {
                 .map(|event| event.event.clone())
                 .collect::<Vec<_>>()
         };
-        CanonicalEventsResult {
+        Ok(CanonicalEventsResult {
             count: events.len(),
             events,
             latest_seq: session.next_sequence,
@@ -4363,8 +4763,8 @@ impl GatewayState {
             replay_epoch,
             truncated,
             snapshot_required,
-            open_requests: Some(Vec::new()),
-        }
+            open_requests: Some(open_requests),
+        })
     }
 
     fn add_event(
@@ -4492,6 +4892,7 @@ mod tests {
 
     fn connection() -> ConnectionContext {
         ConnectionContext {
+            id: 0,
             grant: TicketGrant {
                 instance_id: "test-instance".to_owned(),
                 profile_id: "default".to_owned(),
@@ -4516,6 +4917,8 @@ mod tests {
             config,
             sessions: BTreeMap::new(),
             create_requests: HashMap::new(),
+            connections: BTreeMap::new(),
+            next_connection: 1,
             next_session: 1,
             next_admission: 1,
             authority_epoch: 1,
@@ -4623,7 +5026,7 @@ mod tests {
         );
         assert_eq!(
             client_capabilities.response.unwrap().result.unwrap()["server_requests"],
-            json!([])
+            json!(["approval", "clarify", "secret", "sudo"])
         );
 
         let create: SessionCreateParams = serde_json::from_value(json!({
@@ -4695,7 +5098,7 @@ mod tests {
         );
         assert_eq!(
             hello.response.unwrap().result.unwrap()["capabilities_result"]["server_requests"],
-            json!([])
+            json!(["approval", "clarify", "secret", "sudo"])
         );
         assert!(connection
             .client_capabilities
@@ -5661,12 +6064,19 @@ mod tests {
                 None,
             );
         }
-        let session = state_guard.sessions.get(&session_id).unwrap();
-        assert!(session.events.len() <= MAX_EVENT_RING_ENTRIES);
-        let old = state_guard.events_since(session, 0, Some(&session.replay_epoch));
+        let (epoch, next_sequence) = {
+            let session = state_guard.sessions.get(&session_id).unwrap();
+            assert!(session.events.len() <= MAX_EVENT_RING_ENTRIES);
+            (session.replay_epoch.clone(), session.next_sequence)
+        };
+        let old = state_guard
+            .events_since(&session_id, 0, Some(&epoch))
+            .unwrap();
         assert!(old.truncated);
         assert!(old.snapshot_required);
-        let wrong_epoch = state_guard.events_since(session, session.next_sequence, Some("old"));
+        let wrong_epoch = state_guard
+            .events_since(&session_id, next_sequence, Some("old"))
+            .unwrap();
         assert!(wrong_epoch.truncated);
         assert!(wrong_epoch.snapshot_required);
     }

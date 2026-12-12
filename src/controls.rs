@@ -6,18 +6,20 @@
 //! The pinned oracle is `750c82d8c6ea29fe0d431cd71d4baef86692eb64`. Classification
 //! below keeps `SOURCE_PRESENT`, `WIRED`, `EXECUTED`, and `VERIFIED` separate:
 //!
-//! - `tui_gateway/contracts/server_requests.py`: **source-present**. Its approval,
-//!   clarify, sudo/secret/vault result shapes and the `srq-` request id convention are
-//!   mirrored here. No Rust gateway code executes those contracts yet.
-//! - `tui_gateway/server_requests.py`: **source-present, wired**; the oracle's own test
-//!   suite exercises it, but it was not re-run for this lane. Its `send` /
-//!   `resolve_response` / `cancel` / `lock_answer` behavior informs this state machine.
-//!   It is **not wired** into the Rust gateway.
-//! - `gateway/session_server_requests.py`: **source-present, wired**; the oracle's own
-//!   suite exercises it, not re-run here. Its owner/stream binding, one-shot
-//!   pop-on-resolve, and replay drop are mirrored as profile+session+generation binding
-//!   and one-shot settlement. Event-stream identity and per-question `clarify.lock` are
-//!   not implemented in this lane.
+//! - `tui_gateway/contracts/server_requests.py`: **source-present, subset wired**. Its
+//!   approval, clarify, and sudo/secret result shapes and the `srq-` request id
+//!   convention are mirrored here. The gateway's `GatewayControlHandle` emits bounded
+//!   approval/clarify/secret frames; vault prompts are deliberately not produced.
+//! - `tui_gateway/server_requests.py`: **source-present, subset wired**; the oracle's own
+//!   test suite exercises it, but it was not re-run for this lane. Its `send` /
+//!   `resolve_response` / `cancel` behavior informs this state machine. The Rust gateway
+//!   now pushes frames, replays unanswered requests in resume/events/hello metadata, and
+//!   settles response frames through the owning session binding.
+//! - `gateway/session_server_requests.py`: **source-present, subset wired**; the oracle's
+//!   own suite exercises it, not re-run here. Its owner binding, one-shot
+//!   pop-on-resolve, and replay visibility are mirrored as profile+session+generation
+//!   binding and one-shot settlement. Event-stream identity and per-question
+//!   `clarify.lock` are not implemented in this lane.
 //! - `approval/clarify_batch.py`: **source-present, wired**; the oracle's own suite
 //!   exercises it, not re-run here. Its `submitted` / `timed_out` / `cancelled`
 //!   outcomes map to `Answered` / `Expired` / `Cancelled`.
@@ -32,9 +34,9 @@
 //!   This lane only stores an opaque [`SecretValue`] answer; it performs no vault or
 //!   credential access.
 //!
-//! `VERIFIED` in this lane means exercised by `tests/controls.rs` through the public
-//! API. It does not claim gateway wiring, upstream parity, vault parity, or release
-//! acceptance.
+//! `VERIFIED` in this lane means exercised by `tests/controls.rs` and the loopback
+//! gateway fixtures through public APIs. It does not claim upstream parity, vault
+//! parity, multi-actor approval policy, or release acceptance.
 //!
 //! # Invariants
 //!

@@ -5,8 +5,10 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-agent-tool-loop`
-- Lane base commit: `f34f23a4ea4fbd358c3c4d01fa57e8c01f858151`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-integration-runtime`
+- Integration base commit: `f34f23a4ea4fbd358c3c4d01fa57e8c01f858151`
+- Combined candidates: agent tool loop `6ad94f3636b746b2c3cf11a1b563995450ceb4a8`,
+  durable gateway controls `7fd9fbda4b213245d50dd12f70d9994230fcd84b`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
@@ -21,7 +23,8 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 | Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures | no live network provider or credential path |
 | Bounded agent tool-call loop | wired for the six dispatchable `port_probe_*` tools only | catalogued oracle tools remain fail-closed `not_implemented`; no upstream tool parity |
 | Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
-| Approvals, live MCP execution, live plugin execution | unsupported | MCP/plugin manifests are declarative and disabled by default |
+| Server-request/control push and replay | bounded in-memory approval/clarify/sudo/secret producer; loopback fixtures pass | no provider/tool trigger, vault prompt, persistence, or multi-actor policy |
+| Provider/tool-triggered approvals, live MCP execution, live plugin execution | unsupported | control state machine has no provider/tool producer; MCP/plugin manifests are declarative and disabled by default |
 | Windows named pipes and official desktop behavior | unsupported | no Windows compatibility claim |
 
 The control socket, pointer, and readiness paths must be absolute and under the validated private
@@ -61,8 +64,9 @@ and MCP/plugin execution is not implemented.
 
 ## Unsupported or unavailable behavior
 
-Live network providers and credentials, the 85 catalogued oracle tool handlers, approvals, live
-MCP/plugin execution, desktop completion, public binds, Windows named pipes, and external
+Live network providers and credentials, the 85 catalogued oracle tool handlers,
+provider/tool-triggered approvals, vault and multi-actor approval policy, live MCP/plugin
+execution, desktop completion, public binds, Windows named pipes, and external
 service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was
 unavailable in the managed sandbox; the loopback integration executed and passed in the fresh parent
 run. Ignored tests are unavailable, not passed.

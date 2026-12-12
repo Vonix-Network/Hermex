@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added a bounded in-memory server-request producer seam (`GatewayRuntime::control_handle`)
+  that pushes approval, clarify, sudo, and secret JSON-RPC request frames to attached,
+  authenticated viewers that advertised `server_requests`. Unanswered producer requests are
+  replay-visible through `session.resume` / `session.create` snapshots, `session.events.since`,
+  and the folded `client.hello` result. Subject/session/generation ownership, one-shot
+  settlement, close cancellation, bounded pending limits, and fail-closed malformed/foreign/
+  duplicate/expired answers are enforced; no provider/tool trigger, vault prompt, secret
+  persistence, or multi-actor approval policy is added.
 - Added an explicitly bounded agent/provider tool-call loop over the six dispatchable
   `port_probe_*` tools. Provider tool-call and tool-result message shapes are a new
   opt-in seam; the text and mock chat paths stay text-only, and a provider that returns

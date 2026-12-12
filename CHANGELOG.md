@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added a bounded persisted local `cronjob_manage` handler. It supports `create`, `list`,
+  `update`, `pause`, `resume`, and `remove` with private profile-local atomic storage and bounded
+  interval, delay, ISO-8601, and IANA timezone validation. `run`, `run_now`, `trigger`, and
+  `cancel` remain explicit `not_implemented` refusals because scheduler/provider/delivery paths
+  are not present. Catalogue classification is now 16 user-path-integrated and 69 catalog-only
+  entries. No release, deployment, publication, push, or production effect was performed.
+
 - Extended the bounded process lane with a self-owned terminal background runtime. `terminal(background=true)`
   now starts sanitized, process-group-isolated children and returns opaque runtime-owned IDs;
   `process_manage` implements `list`, `poll`, `log`, `wait`, `kill`, `write`, `submit`, and

@@ -6,25 +6,25 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 ## Pinned identity
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-full-port-wave2`
-- Candidate commit: `275cde6c6416dbaeba541347d827b278ff029249`
-- Candidate tree: `29ee40627e7924528d61a0f82148c77c9573e2ed`
+- Candidate commit: `36c746eb60cc1e301507c9be1f594ed7af8360e9`
+- Candidate tree: `f19b2feccda7891865c1524364ce58ecdbdf6db9`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
 ## Combined integration state
 
 This worktree is the exact successor of the bounded tools-parity candidate with the
-self-owned terminal/process runtime integrated. Existing provider, persistence, gateway, MCP,
-plugin, controls, and CLI behavior is unchanged except for the oracle-shaped process-management
-handler and the bounded background terminal runtime.
+self-owned terminal/process runtime and bounded persisted local cron registry integrated. Existing
+provider, gateway, MCP, plugin, controls, and CLI behavior is unchanged except for these local
+handlers and their explicit execution boundaries.
 
-Fresh whole-tree gates on commit `275cde6c6416dbaeba541347d827b278ff029249` pass:
+Fresh whole-tree gates on commit `36c746eb60cc1e301507c9be1f594ed7af8360e9` pass:
 `cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (185 passed, 1 ignored),
-and `cargo clippy --all-targets --all-features --offline --locked -- -D warnings`.
-A fresh release build and mode-0700 isolated-home CLI smoke also passed for version, help,
-`tools list`, and `process_manage:list`. No release, deployment, publication, push, or production
-effect was performed.
+`cargo test --all-targets --offline --locked --no-fail-fast` (198 passed, 1 ignored),
+`cargo clippy --all-targets --all-features --offline --locked -- -D warnings`, and
+`cargo build --release --offline --locked`. A fresh mode-0700 isolated-home smoke passed for
+cron create/list/update/pause/resume/remove, rejected run/cancel, private store modes, and final
+empty state. No release, deployment, publication, push, or production effect was performed.
 
 ## Tools parity wave 1
 
@@ -32,8 +32,8 @@ The 85-entry pinned catalogue was classified by side effect and context. The bou
 handlers now reachable on the real user path are `jina_extract`, `memory`, `patch`,
 `process_manage`, `read_file`, `search_files`, `session_search`, `skill_manage`, `skill_view`,
 `skills_list`, `todo_list`, `web_extract`, `web_search`, and `write_file`; `terminal` and its
-self-owned background-process path are now also user-path-integrated. The other 70 entries
-remain `catalog_only`.
+self-owned background-process path, plus `cronjob_manage`, are now also user-path-integrated.
+The other 69 entries remain `catalog_only`.
 
 | Class | Count | Examples / reason |
 |---|---|---|
@@ -64,7 +64,7 @@ be a separate local-discovery subsystem, not a bounded utility.
 | CLI/profile/config path | wired; selected home is ensured before command use | Unix adversarial symlink tests pass; Windows ACL/reparse behavior not executed |
 | Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures | no live network provider or credential path |
 | Bounded agent/tool-call loop | wired for six `port_probe_*` witnesses plus the real `todo_list`
-  and local file/process handlers | the other 70 catalogued oracle tools remain fail-closed `not_implemented` |
+  and local file/process handlers | the other 69 catalogued oracle tools remain fail-closed `not_implemented` |
 | Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
 | Server-request/control push and replay | bounded in-memory approval/clarify/sudo/secret producer; loopback fixtures pass | no provider/tool trigger, vault prompt, persistence, or multi-actor policy |
 | Provider/tool-triggered approvals, live MCP execution, live plugin execution | unsupported | control state machine has no provider/tool producer; MCP/plugin manifests are declarative and disabled by default |
@@ -109,7 +109,7 @@ and is never persisted or written to disk. Like the oracle's per-agent `TodoStor
 starts empty, so `hermes tools call todo_list` does not carry state between separate invocations.
 
 The text `chat` path refuses a provider response that contains tool calls. The mock provider remains
-text-only. This is not full upstream tool parity: the remaining 70 catalogued oracle tools remain
+text-only. This is not full upstream tool parity: the remaining 69 catalogued oracle tools remain
 non-dispatchable, and MCP/plugin execution is not implemented.
 
 ## Self-owned process runtime
@@ -128,8 +128,17 @@ retention, crash recovery, completion notifications, PTYs, foreground terminal c
 `persist_on_release`, and `handoff` remain unsupported. `kill` targets only the direct child;
 descendants that keep pipes open are not signalled.
 
+## Bounded local cron registry
 
-Live network providers and credentials, the other 70 catalogued oracle tool handlers,
+`cronjob_manage` persists profile-local job records in `<HERMES_HOME>/cron/jobs.json` with a
+private mode-0700 directory and mode-0600 file, symlink/mode checks, staged fsync, atomic rename,
+read-back verification, and an in-process per-home writer lock. The implemented offline actions
+are `create`, `list`, `update`, `pause`, `resume`, and `remove`. It validates bounded interval,
+one-shot delay, ISO-8601, and pinned IANA timezone forms. `run`, `run_now`, `trigger`, and `cancel`
+are explicit `not_implemented` refusals and do not mutate stored bytes; there is no scheduler,
+provider execution, messaging delivery, or external network path in this candidate.
+
+Live network providers and credentials, the other 69 catalogued oracle tool handlers,
 provider/tool-triggered approvals, vault and multi-actor approval policy, live MCP/plugin
 execution, desktop completion, public binds, Windows named pipes, and external
 service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was

@@ -6,8 +6,8 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 ## Pinned identity
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-full-port-wave2`
-- Candidate commit: `4be3e66ce45ebed33b6f7da4e6af8f2292c4d949`
-- Candidate tree: `090d170bdcb89ba08e36808196b51cdccf61bb90`
+- Candidate commit: `4975cd49fdd34f1f610b543b9450f13637300747`
+- Candidate tree: `ba8dc86cdf19ce884aebd4f93636a99cd539b618`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
@@ -19,14 +19,14 @@ contract, and session-bound interactive tool-turn executor integrated. Existing 
 gateway, MCP, plugin, controls, and CLI behavior is unchanged except for these local contracts
 and their explicit execution boundaries.
 
-Fresh whole-tree gates on commit `90e57add5dd1a92b8350b9523c27a467e191a0cb` pass:
+Fresh whole-tree gates on commit `4975cd49fdd34f1f610b543b9450f13637300747` pass:
 `cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (218 passed, 1 ignored),
+`cargo test --all-targets --offline --locked --no-fail-fast` (222 passed, 1 ignored),
 `cargo clippy --all-targets --all-features --offline --locked -- -D warnings`, and
 `cargo build --release --offline --locked`. The release `tests/tool_turn.rs` loopback smoke
-(five tests: provider tool-loop resumption, foreign/malformed answers, timeout/close,
-display redaction, and no-host fail-closed) passed on the same tree. No release, deployment,
-publication, push, or production effect was performed.
+(seven tests: provider tool-loop resumption, host binding, foreign/malformed answers,
+timeout/close, cancellation withdrawal, display redaction, and no-host fail-closed) passed on
+the same tree. No release, deployment, publication, push, or production effect was performed.
 
 ## Tools parity wave 1
 

@@ -40,11 +40,15 @@
 //! does not register it; only [`gateway_registry_for_toolsets`] does, and only
 //! when an authenticated session explicitly negotiated the separate
 //! [`CODE_EXECUTION_TOOLSET`] capability. Its handler runs one Python process
-//! per call in a private directory with a rebuilt non-secret environment, a
-//! bounded tool-call RPC bridge over the existing confined file handlers, a
-//! foreground-only terminal, a 300 s ceiling, cancellation-driven process-
-//! group kill, and head/tail output caps. It is a process-level bound, not an
-//! OS isolation jail; the capability is the authorization boundary.
+//! per call inside a mandatory Linux bubblewrap sandbox with fresh user, mount,
+//! PID, network, IPC, and UTS namespaces, read-only runtime mounts, a private
+//! writable directory, a rebuilt non-secret environment, a one-call stdin RPC
+//! capability, sequence-checked atomic RPC publication, a sandboxed
+//! foreground-only terminal, a 300 s ceiling, deterministic job/process-tree
+//! cleanup on every exit path, and head/tail output caps. Missing bubblewrap or
+//! failed namespaces fail closed; unsupported platforms and Windows are not
+//! claimed. The explicit capability remains the authorization boundary; the
+//! sandbox is the confinement boundary.
 //!
 //! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
 //! the shared token at the deadline, but a handler that never checks its

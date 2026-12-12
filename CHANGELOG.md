@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Repaired the independent-review findings for the capability-gated `execute_code` lane. The child
+  now runs inside a mandatory Linux bubblewrap sandbox with fresh user, mount, PID, network, IPC,
+  and UTS namespaces; read-only `/usr` and interpreter-prefix mounts; a fresh namespace `/proc`,
+  minimal `/dev`, private `/tmp`, and only the private call directory plus the explicit script
+  workspace writable. Host home (except the interpreter prefix), `/root`, `/etc` credential data,
+  `/sys`, host devices, and ambient network are not mounted. Kernel-enforced CPU/file-size/core/
+  fd/process limits are installed by a pre-exec wrapper. Missing bubblewrap, failed namespaces,
+  unsupported platforms, and unavailable sandboxed interpreters fail closed before any script
+  runs; there is no unsandboxed or `unshare`/`systemd-run` fallback and no Windows claim.
+
+  The RPC token/call capability is delivered on the child's stdin instead of the environment and
+  is scrubbed from captured output. The parent holds no-follow directory descriptors, opens
+  requests with `O_NOFOLLOW`, removes each request before dispatch, enforces a monotonic sequence
+  and call id, caps queue enumeration, and publishes responses through a mode-0600 temporary file
+  plus `fsync` and atomic `renameat`, rejecting replay, gaps, duplicates, cross-call files,
+  symlink replacement, and queue overrun. `terminal` now runs in the same bubblewrap sandbox with
+  a strict foreground policy that refuses `&`, `setsid`/`nohup`/`disown`, signalling, namespace/
+  privilege tools, service managers, heredocs, and host-absolute redirection targets. The complete
+  sandbox job is killed and reaped on success, error, timeout, cancellation, and malformed RPC;
+  `--die-with-parent` covers parent exit, and capture readers are joined deterministically. The
+  interpreter probe now cleans up its child on cancellation. Added adversarial tests for missing
+  bubblewrap, host-file/network/subprocess escape, terminal policy, descendant cleanup, probe
+  cancellation, atomic and symlink-safe response publication, sequence replay/gaps, token
+  non-exposure, and repeated complete responses (25 `execute_code` tests plus six focused unit
+  tests). Documentation now describes the real sandbox backend and refusal conditions. No live
+  provider, credentials, external network, release, deployment, publication, push, or production
+  effect was added or performed.
+
 - Added the bounded, capability-gated `execute_code` lane (`src/tools/code_execution.rs` and the
   private `src/tools/execute_code_stub.py` RPC module). `execute_code` is absent from the default
   production registry; a gateway session must negotiate the separate explicit

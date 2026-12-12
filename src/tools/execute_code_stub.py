@@ -1,77 +1,163 @@
 """Auto-generated Hermes tools RPC stubs for the bounded execute_code sandbox.
 
-The parent writes this module into a private per-call directory and sets
-HERMES_RPC_DIR, HERMES_RPC_RESPONSE_DIR, and HERMES_RPC_TOKEN. Requests are
-newline-free JSON files with owner-only permissions; the parent answers each
-one after its token, allow-list, and call-budget checks.
+The parent writes this module into a private per-call directory and passes the
+one-call RPC capability to the child on stdin: a single JSON line containing
+the token, call id, request/response directories, and timeout. The capability
+is not placed in the environment. Requests are newline-free JSON files with
+owner-only permissions; the parent answers each one after its token, call-id,
+sequence, allow-list, and call-budget checks. Responses are published by
+atomic rename, so this module never observes a partial JSON response.
 
 Only the bounded local set is implemented. Web stubs return a structured
 not_implemented result and never touch the network.
 """
 
+import errno
 import json
 import os
+import stat
+import sys
 import shlex
 import threading
 import time
 
-_RPC_DIR = os.environ.get("HERMES_RPC_DIR", "")
-_RPC_RESPONSE_DIR = os.environ.get("HERMES_RPC_RESPONSE_DIR", "")
-_RPC_TOKEN = os.environ.get("HERMES_RPC_TOKEN", "")
-try:
-    _RPC_TIMEOUT = float(os.environ.get("HERMES_RPC_TIMEOUT", "300") or "300")
-except ValueError:
-    _RPC_TIMEOUT = 300.0
+_MAX_CONFIG_BYTES = 8192
 
+_RPC_DIR = ""
+_RPC_RESPONSE_DIR = ""
+_RPC_TOKEN = ""
+_RPC_CALL = ""
+_RPC_TIMEOUT = 300.0
+_RPC_ERROR = None
+_RPC_LOCK = threading.Lock()
 _seq = 0
-_seq_lock = threading.Lock()
+
+
+def _load_config():
+    global _RPC_DIR, _RPC_RESPONSE_DIR, _RPC_TOKEN, _RPC_CALL, _RPC_TIMEOUT, _RPC_ERROR
+    if _RPC_ERROR is not None or _RPC_TOKEN:
+        return
+    try:
+        raw = sys.stdin.buffer.readline(_MAX_CONFIG_BYTES + 1)
+        if len(raw) > _MAX_CONFIG_BYTES:
+            raise ValueError("RPC capability line exceeds its size cap")
+        if not raw:
+            raise ValueError("RPC capability was not delivered on stdin")
+        config = json.loads(raw.decode("utf-8"))
+        token = config.get("token")
+        call = config.get("call")
+        requests = config.get("requests")
+        responses = config.get("responses")
+        timeout = config.get("timeout", 300)
+        if (
+            not isinstance(token, str)
+            or len(token) != 32
+            or not isinstance(call, str)
+            or len(call) != 32
+            or not isinstance(requests, str)
+            or not isinstance(responses, str)
+            or not isinstance(timeout, (int, float))
+        ):
+            raise ValueError("RPC capability is malformed")
+        _RPC_DIR = requests
+        _RPC_RESPONSE_DIR = responses
+        _RPC_TOKEN = token
+        _RPC_CALL = call
+        _RPC_TIMEOUT = float(timeout)
+    except Exception as error:  # noqa: BLE001 - retained for _call to fail closed
+        _RPC_ERROR = str(error)
+
+
+_load_config()
 
 
 def _call(tool_name, args):
     """Send one tool request to the parent and return its parsed result."""
-    if not _RPC_DIR or not _RPC_RESPONSE_DIR or not _RPC_TOKEN:
+    if _RPC_ERROR is not None:
+        raise RuntimeError(f"hermes_tools RPC is not configured: {_RPC_ERROR}")
+    if not _RPC_DIR or not _RPC_RESPONSE_DIR or not _RPC_TOKEN or not _RPC_CALL:
         raise RuntimeError("hermes_tools RPC is not configured in this process")
     global _seq
-    with _seq_lock:
+    with _RPC_LOCK:
         _seq += 1
         seq = _seq
-    stem = f"{seq:06d}"
-    req_file = os.path.join(_RPC_DIR, f"req_{stem}.json")
-    res_file = os.path.join(_RPC_RESPONSE_DIR, f"res_{stem}.json")
-    tmp = req_file + f".{os.getpid()}.tmp"
-    payload = json.dumps(
-        {"tool": tool_name, "args": args, "seq": seq, "token": _RPC_TOKEN},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-    except BaseException:
+        stem = f"{seq:06d}"
+        req_file = os.path.join(_RPC_DIR, f"req_{stem}.json")
+        res_file = os.path.join(_RPC_RESPONSE_DIR, f"res_{stem}.json")
+        tmp = req_file + f".{os.getpid()}.tmp"
+        payload = json.dumps(
+            {
+                "tool": tool_name,
+                "args": args,
+                "seq": seq,
+                "token": _RPC_TOKEN,
+                "call": _RPC_CALL,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    os.replace(tmp, req_file)
-
-    deadline = time.monotonic() + _RPC_TIMEOUT
-    delay = 0.01
-    while True:
-        try:
-            with open(res_file, "rb") as handle:
-                raw = handle.read()
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+        except BaseException:
             try:
-                os.unlink(res_file)
+                os.unlink(tmp)
             except OSError:
                 pass
-            break
-        except FileNotFoundError:
-            if time.monotonic() > deadline:
-                raise RuntimeError(f"RPC timeout: no response for {tool_name}")
-            time.sleep(delay)
-            delay = min(delay * 1.5, 0.1)
+            raise
+        os.replace(tmp, req_file)
+
+        deadline = time.monotonic() + _RPC_TIMEOUT
+        delay = 0.01
+        raw = None
+        while True:
+            try:
+                # O_NOFOLLOW prevents a replaced response path from being read
+                # through a symlink. The parent publishes with an atomic
+                # rename, so a successful open always sees complete JSON.
+                nofollow = getattr(os, "O_NOFOLLOW", None)
+                if nofollow is None:
+                    raise RuntimeError(
+                        "platform cannot protect the execute_code RPC capability (O_NOFOLLOW unavailable)"
+                    )
+                fd = os.open(
+                    res_file,
+                    os.O_RDONLY | os.O_CLOEXEC | nofollow,
+                )
+                try:
+                    metadata = os.fstat(fd)
+                    if not stat.S_ISREG(metadata.st_mode):
+                        raise RuntimeError("RPC response is not a regular file")
+                    with os.fdopen(fd, "rb") as handle:
+                        fd = -1
+                        raw = handle.read()
+                finally:
+                    if fd >= 0:
+                        os.close(fd)
+                try:
+                    os.unlink(res_file)
+                except OSError:
+                    pass
+                break
+            except FileNotFoundError:
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"RPC timeout: no response for {tool_name}")
+                time.sleep(delay)
+                delay = min(delay * 1.5, 0.1)
+            except OSError as error:
+                # A symlink at the final response path is replaced by the
+                # parent's atomic rename. Retry rather than reading through it
+                # (O_NOFOLLOW reports ELOOP until the rename lands).
+                if error.errno == errno.ELOOP:
+                    if time.monotonic() > deadline:
+                        raise RuntimeError(
+                            f"RPC timeout: response path for {tool_name} was never published"
+                        )
+                    time.sleep(delay)
+                    delay = min(delay * 1.5, 0.1)
+                    continue
+                raise
 
     envelope = json.loads(raw.decode("utf-8"))
     if isinstance(envelope, dict) and "result" in envelope:

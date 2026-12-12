@@ -1,18 +1,34 @@
 use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::persistence::SessionStore;
-use crate::provider::{provider_for, CompletionMode, ProviderRequest, ProviderRoute};
+use crate::provider::{
+    default_provider_registry, CompletionMode, ProviderRegistry, ProviderRequest, ProviderRoute,
+};
 
 pub struct Agent {
     home: ProfileHome,
     route: ProviderRoute,
+    registry: ProviderRegistry,
     store: SessionStore,
 }
 
 impl Agent {
     pub fn open(home: ProfileHome, route: ProviderRoute) -> Result<Self, AppError> {
+        Self::open_with_registry(home, route, default_provider_registry())
+    }
+
+    pub fn open_with_registry(
+        home: ProfileHome,
+        route: ProviderRoute,
+        registry: ProviderRegistry,
+    ) -> Result<Self, AppError> {
         let store = SessionStore::open(&home)?;
-        Ok(Self { home, route, store })
+        Ok(Self {
+            home,
+            route,
+            registry,
+            store,
+        })
     }
 
     pub fn chat(
@@ -41,7 +57,7 @@ impl Agent {
                 .create_session(&self.home.name, &self.route.model, title)?,
         };
         self.store.append_message(&session, "user", message)?;
-        let provider = provider_for(&self.route)?;
+        let provider = self.registry.resolve(&self.route)?;
         let response = provider
             .execute(&ProviderRequest {
                 model: &self.route.model,
@@ -60,6 +76,10 @@ impl Agent {
         limit: u32,
     ) -> Result<Vec<crate::persistence::SessionSummary>, AppError> {
         self.store.list(limit)
+    }
+
+    pub fn resume(&self, session_id: &str) -> Result<crate::persistence::SessionResume, AppError> {
+        self.store.resume(session_id)
     }
 }
 

@@ -2,10 +2,17 @@ use crate::config;
 use crate::error::AppError;
 use serde_json::json;
 use serde_yaml::Value;
+use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
+
+const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
+const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
+const MAX_SSE_EVENTS: usize = 16_384;
+const MAX_ASSISTANT_CONTENT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRoute {
@@ -185,6 +192,133 @@ pub trait Provider {
     }
 }
 
+pub type ProviderBuilder = fn(&ProviderRoute) -> Result<Box<dyn Provider>, AppError>;
+pub type RouteValidator = fn(&ProviderRoute) -> Result<(), AppError>;
+
+#[derive(Clone, Copy)]
+struct ProviderRegistration {
+    validate: RouteValidator,
+    build: ProviderBuilder,
+    default_model: &'static str,
+}
+
+#[derive(Clone, Default)]
+pub struct ProviderRegistry {
+    registrations: BTreeMap<String, ProviderRegistration>,
+}
+
+impl ProviderRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(
+        &mut self,
+        provider: impl Into<String>,
+        build: ProviderBuilder,
+    ) -> Result<(), AppError> {
+        self.register_with_validator_and_default(provider, "mock", validate_any_route, build)
+    }
+
+    pub fn register_with_validator(
+        &mut self,
+        provider: impl Into<String>,
+        validate: RouteValidator,
+        build: ProviderBuilder,
+    ) -> Result<(), AppError> {
+        self.register_with_validator_and_default(provider, "local", validate, build)
+    }
+
+    pub fn register_with_validator_and_default(
+        &mut self,
+        provider: impl Into<String>,
+        default_model: &'static str,
+        validate: RouteValidator,
+        build: ProviderBuilder,
+    ) -> Result<(), AppError> {
+        let provider = normalize_provider_name(&provider.into());
+        if provider.is_empty() {
+            return Err(AppError::Provider(
+                "provider registry entries must have a non-empty name".into(),
+            ));
+        }
+        self.registrations.insert(
+            provider,
+            ProviderRegistration {
+                validate,
+                build,
+                default_model,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn default_model(&self, provider: &str) -> Result<&'static str, AppError> {
+        Ok(self.registration(provider)?.default_model)
+    }
+
+    pub fn validate_route(&self, route: &ProviderRoute) -> Result<(), AppError> {
+        let registration = self.registration(&route.provider)?;
+        (registration.validate)(route)
+    }
+
+    pub fn resolve(&self, route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+        let registration = self.registration(&route.provider)?;
+        (registration.validate)(route)?;
+        (registration.build)(route)
+    }
+
+    fn registration(&self, provider: &str) -> Result<ProviderRegistration, AppError> {
+        self.registrations
+            .get(&normalize_provider_name(provider))
+            .copied()
+            .ok_or_else(|| {
+                AppError::Provider(format!(
+                    "unsupported provider {:?}",
+                    normalize_provider_name(provider)
+                ))
+            })
+    }
+}
+
+fn normalize_provider_name(provider: &str) -> String {
+    provider.trim().to_ascii_lowercase()
+}
+
+fn validate_any_route(_route: &ProviderRoute) -> Result<(), AppError> {
+    Ok(())
+}
+
+fn validate_custom_route(route: &ProviderRoute) -> Result<(), AppError> {
+    LoopbackEndpoint::parse(route.base_url.as_deref().unwrap_or_default())
+        .map(|_| ())
+        .map_err(AppError::from)
+}
+
+fn build_mock_provider(_route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    Ok(Box::new(MockProvider))
+}
+
+fn build_custom_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    Ok(Box::new(LocalOpenAiProvider::new(
+        route.base_url.clone().ok_or_else(|| {
+            AppError::Provider("custom provider requires a loopback base URL".into())
+        })?,
+        route.model.clone(),
+    )))
+}
+
+pub fn default_provider_registry() -> ProviderRegistry {
+    let mut registry = ProviderRegistry::new();
+    registry
+        .register("mock", build_mock_provider)
+        .expect("built-in mock provider name is valid");
+    registry
+        .register_with_validator("custom", validate_custom_route, build_custom_provider)
+        .expect("built-in custom provider name is valid");
+    registry
+}
+
 pub struct MockProvider;
 
 impl Provider for MockProvider {
@@ -229,21 +363,17 @@ impl Provider for LocalOpenAiProvider {
     }
 
     fn execute(&self, request: &ProviderRequest<'_>) -> Result<ProviderResponse, ProviderError> {
-        if request.mode == CompletionMode::Streaming {
-            return Err(ProviderError::unsupported(
-                "streaming completion is unsupported by the localhost provider",
-            ));
-        }
         if request.model.trim().is_empty() {
             return Err(ProviderError::invalid_request(
                 "provider request model must not be empty",
             ));
         }
+        let streaming = request.mode == CompletionMode::Streaming;
         let endpoint = LoopbackEndpoint::parse(&self.base_url)?;
         let body = serde_json::to_vec(&json!({
             "model": request.model,
             "messages": [{"role": "user", "content": request.user_message}],
-            "stream": false
+            "stream": streaming
         }))
         .map_err(|error| {
             ProviderError::new(
@@ -251,14 +381,32 @@ impl Provider for LocalOpenAiProvider {
                 format!("cannot encode local request: {error}"),
             )
         })?;
+        if body.len() > MAX_REQUEST_BODY_BYTES {
+            return Err(ProviderError::invalid_request(
+                "local provider request exceeds the bounded request size",
+            ));
+        }
         let socket_address = endpoint.socket_address();
-        let addresses = socket_address.to_socket_addrs().map_err(|error| {
-            ProviderError::connection(format!("local provider address failed: {error}"))
-        })?;
+        let addresses = socket_address
+            .to_socket_addrs()
+            .map_err(|error| {
+                ProviderError::connection(format!("local provider address failed: {error}"))
+            })?
+            .collect::<Vec<_>>();
+        if addresses.is_empty() {
+            return Err(ProviderError::connection(
+                "local provider resolved no loopback address",
+            ));
+        }
+        if addresses.iter().any(|address| !address.ip().is_loopback()) {
+            return Err(ProviderError::invalid_request(
+                "local provider URL resolved outside loopback",
+            ));
+        }
         let mut stream = None;
         let mut last_error = None;
-        for address in addresses {
-            match TcpStream::connect_timeout(&address, self.timeout) {
+        for address in &addresses {
+            match TcpStream::connect_timeout(address, self.timeout) {
                 Ok(value) => {
                     stream = Some(value);
                     break;
@@ -300,8 +448,14 @@ impl Provider for LocalOpenAiProvider {
             .map_err(|error| ProviderError::from_io("request shutdown", error))?;
         let mut response = Vec::new();
         stream
+            .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
             .read_to_end(&mut response)
             .map_err(|error| ProviderError::from_io("response read", error))?;
+        if response.len() > MAX_HTTP_RESPONSE_BYTES {
+            return Err(ProviderError::malformed_response(
+                "local provider response exceeds the bounded response size",
+            ));
+        }
         parse_provider_response(&response, request.mode)
     }
 }
@@ -311,10 +465,47 @@ pub fn route(
     provider_override: Option<&str>,
     model_override: Option<&str>,
 ) -> Result<ProviderRoute, AppError> {
-    route_with_base_url(config_value, provider_override, model_override, None)
+    resolve_route_with_base_url(
+        &default_provider_registry(),
+        config_value,
+        provider_override,
+        model_override,
+        None,
+    )
 }
 
 pub fn route_with_base_url(
+    config_value: &Value,
+    provider_override: Option<&str>,
+    model_override: Option<&str>,
+    base_url_override: Option<&str>,
+) -> Result<ProviderRoute, AppError> {
+    resolve_route_with_base_url(
+        &default_provider_registry(),
+        config_value,
+        provider_override,
+        model_override,
+        base_url_override,
+    )
+}
+
+pub fn resolve_route(
+    registry: &ProviderRegistry,
+    config_value: &Value,
+    provider_override: Option<&str>,
+    model_override: Option<&str>,
+) -> Result<ProviderRoute, AppError> {
+    resolve_route_with_base_url(
+        registry,
+        config_value,
+        provider_override,
+        model_override,
+        None,
+    )
+}
+
+pub fn resolve_route_with_base_url(
+    registry: &ProviderRegistry,
     config_value: &Value,
     provider_override: Option<&str>,
     model_override: Option<&str>,
@@ -357,18 +548,8 @@ pub fn route_with_base_url(
         .unwrap_or(&configured_base_url)
         .trim()
         .to_owned();
-    if provider != "mock" && provider != "custom" {
-        return Err(AppError::Provider(format!("unsupported provider {provider:?}; this candidate enables only mock or localhost-only custom routing")));
-    }
-    if provider == "custom" {
-        LoopbackEndpoint::parse(&base_url)?;
-    }
-    let default_model = if provider == "custom" {
-        "local"
-    } else {
-        "mock"
-    };
-    Ok(ProviderRoute {
+    let default_model = registry.default_model(&provider)?;
+    let route = ProviderRoute {
         provider,
         model: if model.is_empty() {
             default_model.into()
@@ -376,22 +557,13 @@ pub fn route_with_base_url(
             model
         },
         base_url: (!base_url.is_empty()).then_some(base_url),
-    })
+    };
+    registry.validate_route(&route)?;
+    Ok(route)
 }
 
 pub fn provider_for(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
-    match route.provider.as_str() {
-        "mock" => Ok(Box::new(MockProvider)),
-        "custom" => Ok(Box::new(LocalOpenAiProvider::new(
-            route.base_url.clone().ok_or_else(|| {
-                AppError::Provider("custom provider requires a loopback base URL".into())
-            })?,
-            route.model.clone(),
-        ))),
-        other => Err(AppError::Provider(format!(
-            "unsupported provider {other:?}"
-        ))),
-    }
+    default_provider_registry().resolve(route)
 }
 
 struct LoopbackEndpoint {
@@ -408,6 +580,14 @@ impl LoopbackEndpoint {
         if rest.contains('@') || rest.contains('?') || rest.contains('#') {
             return Err(ProviderError::invalid_request(
                 "local provider URL contains unsupported components",
+            ));
+        }
+        if rest
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+        {
+            return Err(ProviderError::invalid_request(
+                "local provider URL contains whitespace or control characters",
             ));
         }
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -471,27 +651,220 @@ fn parse_provider_response(
     response: &[u8],
     mode: CompletionMode,
 ) -> Result<ProviderResponse, ProviderError> {
-    let header_end = response
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| {
-            ProviderError::malformed_response("local provider returned an incomplete HTTP response")
-        })?;
+    if response.len() > MAX_HTTP_RESPONSE_BYTES {
+        return Err(ProviderError::malformed_response(
+            "local provider response exceeds the bounded response size",
+        ));
+    }
+    let (header_end, delimiter_len) = find_http_header_end(response).ok_or_else(|| {
+        ProviderError::malformed_response("local provider returned an incomplete HTTP response")
+    })?;
     let headers = std::str::from_utf8(&response[..header_end]).map_err(|_| {
         ProviderError::malformed_response("local provider returned invalid HTTP headers")
     })?;
-    let status = headers
-        .lines()
+    let status_line = headers.lines().next().ok_or_else(|| {
+        ProviderError::malformed_response("local provider returned an empty HTTP status line")
+    })?;
+    let mut status_parts = status_line.split_whitespace();
+    let version = status_parts.next().unwrap_or_default();
+    let status = status_parts
         .next()
-        .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
+        .filter(|code| (100..=999).contains(code))
         .ok_or_else(|| {
             ProviderError::malformed_response("local provider returned an invalid HTTP status")
         })?;
+    if !version.starts_with("HTTP/") {
+        return Err(ProviderError::malformed_response(
+            "local provider returned an invalid HTTP protocol",
+        ));
+    }
+    let framing = response_framing(headers)?;
+    let raw_body = &response[header_end + delimiter_len..];
+    let decoded_body = match framing {
+        ResponseFraming::ContentLength(length) => {
+            if raw_body.len() != length {
+                return Err(ProviderError::malformed_response(
+                    "local provider returned a truncated or oversized HTTP body",
+                ));
+            }
+            None
+        }
+        ResponseFraming::Chunked => Some(decode_chunked_body(raw_body)?),
+        ResponseFraming::UntilClose => None,
+    };
     if !(200..300).contains(&status) {
         return Err(ProviderError::http_status(status));
     }
-    let body = &response[header_end + 4..];
+    let body = decoded_body.as_deref().unwrap_or(raw_body);
+    match mode {
+        CompletionMode::Streaming => parse_streaming_sse(body),
+        CompletionMode::NonStreaming => parse_json_completion(body, mode),
+    }
+}
+
+fn find_http_header_end(response: &[u8]) -> Option<(usize, usize)> {
+    response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|position| (position, 4))
+        .or_else(|| {
+            response
+                .windows(2)
+                .position(|window| window == b"\n\n")
+                .map(|position| (position, 2))
+        })
+}
+
+enum ResponseFraming {
+    ContentLength(usize),
+    Chunked,
+    UntilClose,
+}
+
+fn response_framing(headers: &str) -> Result<ResponseFraming, ProviderError> {
+    let mut content_length = None;
+    let mut transfer_encoding: Option<Vec<String>> = None;
+    for line in headers.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                return Err(ProviderError::malformed_response(
+                    "local provider returned duplicate content-length headers",
+                ));
+            }
+            let value = value.trim().parse::<usize>().map_err(|_| {
+                ProviderError::malformed_response(
+                    "local provider returned an invalid content length",
+                )
+            })?;
+            if value > MAX_HTTP_RESPONSE_BYTES {
+                return Err(ProviderError::malformed_response(
+                    "local provider content length exceeds the bounded response size",
+                ));
+            }
+            content_length = Some(value);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if transfer_encoding.is_some() {
+                return Err(ProviderError::malformed_response(
+                    "local provider returned duplicate transfer-encoding headers",
+                ));
+            }
+            transfer_encoding = Some(
+                value
+                    .split(',')
+                    .map(|token| token.trim().to_ascii_lowercase())
+                    .filter(|token| !token.is_empty())
+                    .collect(),
+            );
+        }
+    }
+    match (content_length, transfer_encoding) {
+        (Some(_), Some(_)) => Err(ProviderError::malformed_response(
+            "local provider returned ambiguous content-length and transfer-encoding headers",
+        )),
+        (Some(length), None) => Ok(ResponseFraming::ContentLength(length)),
+        (None, Some(tokens)) if tokens.len() == 1 && tokens[0] == "chunked" => {
+            Ok(ResponseFraming::Chunked)
+        }
+        (None, Some(_)) => Err(ProviderError::malformed_response(
+            "local provider returned an unsupported transfer encoding",
+        )),
+        (None, None) => Ok(ResponseFraming::UntilClose),
+    }
+}
+
+fn decode_chunked_body(body: &[u8]) -> Result<Vec<u8>, ProviderError> {
+    let mut decoded = Vec::new();
+    let mut remaining = body;
+    loop {
+        let (line, rest) = take_http_line(remaining, "chunk size")?;
+        let text = std::str::from_utf8(line).map_err(|_| {
+            ProviderError::malformed_response("local provider chunk size is not UTF-8")
+        })?;
+        let size_text = text.split(';').next().unwrap_or_default().trim();
+        if size_text.is_empty() {
+            return Err(ProviderError::malformed_response(
+                "local provider returned an empty chunk size",
+            ));
+        }
+        let size = usize::from_str_radix(size_text, 16).map_err(|_| {
+            ProviderError::malformed_response("local provider returned an invalid chunk size")
+        })?;
+        if size == 0 {
+            consume_chunk_trailers(rest)?;
+            return Ok(decoded);
+        }
+        if decoded.len().saturating_add(size) > MAX_HTTP_RESPONSE_BYTES {
+            return Err(ProviderError::malformed_response(
+                "local provider chunked response exceeds the bounded response size",
+            ));
+        }
+        let required = size.checked_add(2).ok_or_else(|| {
+            ProviderError::malformed_response("local provider returned an oversized chunk")
+        })?;
+        if rest.len() < required {
+            return Err(ProviderError::malformed_response(
+                "local provider returned a truncated chunked response",
+            ));
+        }
+        decoded.extend_from_slice(&rest[..size]);
+        if &rest[size..required] != b"\r\n" {
+            return Err(ProviderError::malformed_response(
+                "local provider returned a malformed chunk boundary",
+            ));
+        }
+        remaining = &rest[required..];
+    }
+}
+
+fn consume_chunk_trailers(rest: &[u8]) -> Result<(), ProviderError> {
+    let mut remaining = rest;
+    let mut trailer_bytes = 0usize;
+    for _ in 0..64 {
+        let (line, after) = take_http_line(remaining, "chunk trailer")?;
+        trailer_bytes = trailer_bytes.saturating_add(line.len().saturating_add(2));
+        if trailer_bytes > 64 * 1024 {
+            return Err(ProviderError::malformed_response(
+                "local provider chunked trailers exceed the bounded size",
+            ));
+        }
+        remaining = after;
+        if line.is_empty() {
+            if !remaining.is_empty() {
+                return Err(ProviderError::malformed_response(
+                    "local provider returned data after the chunked response",
+                ));
+            }
+            return Ok(());
+        }
+    }
+    Err(ProviderError::malformed_response(
+        "local provider returned too many chunked trailers",
+    ))
+}
+
+fn take_http_line<'a>(
+    input: &'a [u8],
+    context: &str,
+) -> Result<(&'a [u8], &'a [u8]), ProviderError> {
+    input
+        .windows(2)
+        .position(|window| window == b"\r\n")
+        .map(|position| (&input[..position], &input[position + 2..]))
+        .ok_or_else(|| {
+            ProviderError::malformed_response(format!(
+                "local provider chunked response has no complete {context} line"
+            ))
+        })
+}
+
+fn parse_json_completion(
+    body: &[u8],
+    mode: CompletionMode,
+) -> Result<ProviderResponse, ProviderError> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|error| {
         ProviderError::malformed_response(format!("local provider returned invalid JSON: {error}"))
     })?;
@@ -515,6 +888,11 @@ fn parse_provider_response(
                 "local provider response has no choices[0].message.content",
             )
         })?;
+    if content.len() > MAX_ASSISTANT_CONTENT_BYTES {
+        return Err(ProviderError::malformed_response(
+            "local provider assistant content exceeds the bounded response size",
+        ));
+    }
     let finish_reason = choice
         .get("finish_reason")
         .and_then(serde_json::Value::as_str)
@@ -524,6 +902,201 @@ fn parse_provider_response(
         mode,
         finish_reason,
     })
+}
+
+pub fn parse_streaming_sse(body: &[u8]) -> Result<ProviderResponse, ProviderError> {
+    let mut accumulator = StreamingAccumulator::default();
+    let mut data = Vec::new();
+    let mut event_name = None;
+
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = if raw_line.ends_with(b"\r") {
+            &raw_line[..raw_line.len() - 1]
+        } else {
+            raw_line
+        };
+        if line.is_empty() {
+            accumulator.consume_event(event_name.as_deref(), &data)?;
+            data.clear();
+            event_name = None;
+            continue;
+        }
+        if line.starts_with(b":") {
+            continue;
+        }
+        if line == b"data" || line.starts_with(b"data:") {
+            let mut value = if line == b"data" {
+                &line[4..]
+            } else {
+                &line[5..]
+            };
+            if value.starts_with(b" ") {
+                value = &value[1..];
+            }
+            let required = data
+                .len()
+                .saturating_add(value.len())
+                .saturating_add(usize::from(!data.is_empty()));
+            if required > MAX_SSE_EVENT_BYTES {
+                return Err(ProviderError::malformed_response(
+                    "local provider SSE event exceeds the bounded event size",
+                ));
+            }
+            if !data.is_empty() {
+                data.push(b'\n');
+            }
+            data.extend_from_slice(value);
+        } else if line == b"event" || line.starts_with(b"event:") {
+            let mut value = if line == b"event" {
+                &line[5..]
+            } else {
+                &line[6..]
+            };
+            if value.starts_with(b" ") {
+                value = &value[1..];
+            }
+            let value = std::str::from_utf8(value).map_err(|_| {
+                ProviderError::malformed_response("local provider SSE event name is not UTF-8")
+            })?;
+            event_name = Some(value.to_owned());
+        }
+    }
+    accumulator.consume_event(event_name.as_deref(), &data)?;
+    accumulator.finish()
+}
+
+#[derive(Default)]
+struct StreamingAccumulator {
+    content: String,
+    finish_reason: Option<String>,
+    saw_choice: bool,
+    terminal: bool,
+    done: bool,
+    events: usize,
+}
+
+impl StreamingAccumulator {
+    fn consume_event(
+        &mut self,
+        event_name: Option<&str>,
+        data: &[u8],
+    ) -> Result<(), ProviderError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        self.events = self.events.saturating_add(1);
+        if self.events > MAX_SSE_EVENTS {
+            return Err(ProviderError::malformed_response(
+                "local provider SSE stream exceeds the bounded event count",
+            ));
+        }
+        let text = std::str::from_utf8(data).map_err(|_| {
+            ProviderError::malformed_response("local provider SSE data is not UTF-8")
+        })?;
+        if text.trim() == "[DONE]" {
+            self.done = true;
+            return Ok(());
+        }
+        if self.done {
+            return Ok(());
+        }
+        if event_name == Some("error") {
+            return Err(ProviderError::malformed_response(
+                "local provider returned an SSE error event",
+            ));
+        }
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
+            ProviderError::malformed_response(format!(
+                "local provider returned invalid SSE JSON: {error}"
+            ))
+        })?;
+        if value.get("error").is_some() {
+            return Err(ProviderError::malformed_response(
+                "local provider returned an SSE error payload",
+            ));
+        }
+        let Some(choices) = value.get("choices") else {
+            return Ok(());
+        };
+        let choices = choices.as_array().ok_or_else(|| {
+            ProviderError::malformed_response("local provider SSE choices is not an array")
+        })?;
+        let Some(choice) = choices.first() else {
+            return Ok(());
+        };
+        let choice = choice.as_object().ok_or_else(|| {
+            ProviderError::malformed_response("local provider SSE choices[0] is not an object")
+        })?;
+        self.saw_choice = true;
+        if let Some(reason) = choice.get("finish_reason") {
+            if reason.is_null() {
+                // A null finish reason is the normal non-terminal delta shape.
+            } else if let Some(reason) = reason.as_str() {
+                self.finish_reason = Some(reason.to_owned());
+                self.terminal = true;
+            } else {
+                return Err(ProviderError::malformed_response(
+                    "local provider SSE finish_reason is not a string or null",
+                ));
+            }
+        }
+        if let Some(delta) = choice.get("delta") {
+            let delta = delta.as_object().ok_or_else(|| {
+                ProviderError::malformed_response("local provider SSE delta is not an object")
+            })?;
+            append_stream_content(&mut self.content, delta.get("content"))?;
+        } else if let Some(message) = choice.get("message") {
+            let message = message.as_object().ok_or_else(|| {
+                ProviderError::malformed_response("local provider SSE message is not an object")
+            })?;
+            append_stream_content(&mut self.content, message.get("content"))?;
+        } else if !self.terminal {
+            return Err(ProviderError::malformed_response(
+                "local provider SSE choice has no delta or message",
+            ));
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<ProviderResponse, ProviderError> {
+        if !self.saw_choice {
+            return Err(ProviderError::malformed_response(
+                "local provider SSE stream has no choices[0] entry",
+            ));
+        }
+        if !self.terminal && !self.done {
+            return Err(ProviderError::malformed_response(
+                "local provider SSE stream ended without a terminal completion event",
+            ));
+        }
+        Ok(ProviderResponse {
+            content: self.content,
+            mode: CompletionMode::Streaming,
+            finish_reason: self.finish_reason,
+        })
+    }
+}
+
+fn append_stream_content(
+    content: &mut String,
+    value: Option<&serde_json::Value>,
+) -> Result<(), ProviderError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    if value.is_null() {
+        return Ok(());
+    }
+    let value = value.as_str().ok_or_else(|| {
+        ProviderError::malformed_response("local provider SSE content is not a string or null")
+    })?;
+    if content.len().saturating_add(value.len()) > MAX_ASSISTANT_CONTENT_BYTES {
+        return Err(ProviderError::malformed_response(
+            "local provider streamed content exceeds the bounded response size",
+        ));
+    }
+    content.push_str(value);
+    Ok(())
 }
 
 #[cfg(test)]

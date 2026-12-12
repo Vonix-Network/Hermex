@@ -1,0 +1,432 @@
+use hermes_agent_rs::agent::Agent;
+use hermes_agent_rs::error::AppError;
+use hermes_agent_rs::home::ProfileHome;
+use hermes_agent_rs::provider::{
+    parse_streaming_sse, resolve_route, CompletionMode, LocalOpenAiProvider, MockProvider,
+    Provider, ProviderRegistry, ProviderRoute,
+};
+use serde_json::Value;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const STREAMING_SSE_BODY: &str = concat!(
+    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"hel\"},\"finish_reason\":null}]}\n\n",
+    "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}\n\n",
+    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: [DONE]\n\n"
+);
+
+struct FixtureServer {
+    base_url: String,
+    request: Receiver<Vec<u8>>,
+    join: JoinHandle<()>,
+}
+
+impl FixtureServer {
+    fn finish(self) -> Vec<u8> {
+        let request = self
+            .request
+            .recv()
+            .expect("loopback provider request was not received");
+        self.join.join().expect("loopback fixture server failed");
+        request
+    }
+}
+
+fn fixture_server(response: String) -> FixtureServer {
+    fixture_server_with_delay(response, Duration::ZERO)
+}
+
+fn fixture_server_with_delay(response: String, delay: Duration) -> FixtureServer {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback fixture");
+    let port = listener
+        .local_addr()
+        .expect("loopback fixture address")
+        .port();
+    let (sender, request) = mpsc::channel();
+    let join = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept provider request");
+        let mut request_body = Vec::new();
+        stream
+            .read_to_end(&mut request_body)
+            .expect("read provider request");
+        sender.send(request_body).expect("send captured request");
+        if !delay.is_zero() {
+            thread::sleep(delay);
+        }
+        // A client that timed out has already closed the socket.
+        let _ = stream.write_all(response.as_bytes());
+    });
+    FixtureServer {
+        base_url: format!("http://127.0.0.1:{port}"),
+        request,
+        join,
+    }
+}
+
+fn http_response(status: u16, content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn chunked_http_response(status: u16, content_type: &str, body: &str) -> String {
+    let mut encoded = String::new();
+    for chunk in body.as_bytes().chunks(17) {
+        encoded.push_str(&format!("{:X}\r\n", chunk.len()));
+        encoded.push_str(std::str::from_utf8(chunk).expect("fixture chunk is UTF-8"));
+        encoded.push_str("\r\n");
+    }
+    encoded.push_str("0\r\n\r\n");
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{encoded}"
+    )
+}
+
+fn temp_home(label: &str) -> (PathBuf, ProfileHome) {
+    let root = std::env::temp_dir().join(format!(
+        "hermes-rs-provider-runtime-{label}-{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create provider test home");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
+            .expect("restrict provider test home");
+    }
+    let home =
+        ProfileHome::resolve_from(Some("default"), Some(root.clone().into_os_string()), None)
+            .expect("resolve provider test home");
+    home.ensure().expect("ensure provider test home");
+    (root, home)
+}
+
+fn custom_agent(home: ProfileHome, base_url: &str) -> Agent {
+    Agent::open(
+        home,
+        ProviderRoute {
+            provider: "custom".into(),
+            model: "fixture-model".into(),
+            base_url: Some(base_url.to_owned()),
+        },
+    )
+    .expect("open custom agent")
+}
+
+fn request_body(request: &[u8]) -> Value {
+    let header_end = request
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("captured request headers");
+    serde_json::from_slice(&request[header_end + 4..]).expect("captured request JSON")
+}
+
+fn build_mock_alias(_route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    Ok(Box::new(MockProvider))
+}
+
+fn build_short_timeout_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    let base_url = route
+        .base_url
+        .clone()
+        .ok_or_else(|| AppError::Provider("short-timeout fixture requires a base URL".into()))?;
+    Ok(Box::new(
+        LocalOpenAiProvider::new(base_url, route.model.clone())
+            .with_timeout(Duration::from_millis(50)),
+    ))
+}
+
+#[test]
+fn mock_chat_appends_one_assistant_and_resume_reads_the_durable_transcript() {
+    let (root, home) = temp_home("mock-success");
+    let agent = Agent::open(
+        home.clone(),
+        ProviderRoute {
+            provider: "mock".into(),
+            model: "mock".into(),
+            base_url: None,
+        },
+    )
+    .expect("open mock agent");
+
+    let (session_id, response) = agent
+        .chat("hello", None, Some("mock fixture"))
+        .expect("mock chat");
+    assert_eq!(response, "mock: hello");
+    let resumed = agent.resume(&session_id).expect("resume mock transcript");
+    assert_eq!(resumed.session.message_count, 2);
+    assert_eq!(
+        resumed
+            .messages
+            .iter()
+            .map(|message| (message.role.as_str(), message.content.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("user", "hello"), ("assistant", "mock: hello")]
+    );
+
+    drop(agent);
+    let restarted = Agent::open(
+        home,
+        ProviderRoute {
+            provider: "mock".into(),
+            model: "mock".into(),
+            base_url: None,
+        },
+    )
+    .expect("reopen mock agent");
+    let restarted_resume = restarted
+        .resume(&session_id)
+        .expect("resume after agent restart");
+    assert_eq!(restarted_resume.messages.len(), 2);
+    assert_eq!(restarted_resume.messages[1].role, "assistant");
+    assert_eq!(restarted_resume.messages[1].content, "mock: hello");
+
+    fs::remove_dir_all(root).expect("remove mock provider test home");
+}
+
+#[test]
+fn registry_route_seam_resolves_a_registered_provider_deterministically() {
+    let mut registry = ProviderRegistry::new();
+    registry
+        .register("fixture-alias", build_mock_alias)
+        .expect("register fixture provider");
+    let config: serde_yaml::Value =
+        serde_yaml::from_str("model:\n  provider: fixture-alias\n  default: fixture-model\n")
+            .expect("fixture route config");
+    let route = resolve_route(&registry, &config, None, None).expect("resolve fixture route");
+    assert_eq!(route.provider, "fixture-alias");
+    assert_eq!(route.model, "fixture-model");
+
+    let (root, home) = temp_home("registry-seam");
+    let agent =
+        Agent::open_with_registry(home, route, registry).expect("open registered provider agent");
+    let (session_id, response) = agent
+        .chat("registered", None, None)
+        .expect("registered provider chat");
+    assert_eq!(response, "mock: registered");
+    assert_eq!(
+        agent
+            .resume(&session_id)
+            .expect("resume registered provider")
+            .messages
+            .len(),
+        2
+    );
+    fs::remove_dir_all(root).expect("remove registry test home");
+}
+
+#[test]
+fn unknown_provider_fails_closed_without_appending_an_assistant_message() {
+    let (root, home) = temp_home("unknown-provider");
+    let agent = Agent::open(
+        home,
+        ProviderRoute {
+            provider: "not-registered".into(),
+            model: "fixture-model".into(),
+            base_url: None,
+        },
+    )
+    .expect("open unknown-provider agent");
+
+    let error = agent
+        .chat("should fail closed", None, None)
+        .expect_err("unknown provider must fail closed");
+    assert!(error.to_string().contains("unsupported provider"));
+    let session = agent
+        .sessions(10)
+        .expect("list failed provider session")
+        .into_iter()
+        .next()
+        .expect("failed provider still creates a durable user turn");
+    assert_eq!(session.message_count, 1);
+    let resumed = agent
+        .resume(&session.id)
+        .expect("resume failed provider turn");
+    assert_eq!(resumed.messages.len(), 1);
+    assert_eq!(resumed.messages[0].role, "user");
+
+    fs::remove_dir_all(root).expect("remove unknown provider test home");
+}
+
+#[test]
+fn malformed_loopback_response_does_not_append_an_assistant_message_or_log_body() {
+    let server = fixture_server(http_response(
+        200,
+        "application/json",
+        "not-json-fixture-sensitive-value",
+    ));
+    let (root, home) = temp_home("malformed-response");
+    let agent = custom_agent(home, &server.base_url);
+
+    let error = agent
+        .chat("malformed", None, None)
+        .expect_err("malformed provider response must fail");
+    assert!(error.to_string().contains("invalid JSON"));
+    assert!(!error.to_string().contains("fixture-sensitive-value"));
+    let request = server.finish();
+    assert_eq!(request_body(&request)["stream"], false);
+    let session = agent
+        .sessions(10)
+        .expect("list malformed provider session")
+        .into_iter()
+        .next()
+        .expect("malformed provider session");
+    assert_eq!(session.message_count, 1);
+    assert_eq!(agent.resume(&session.id).unwrap().messages.len(), 1);
+
+    fs::remove_dir_all(root).expect("remove malformed response test home");
+}
+
+#[test]
+fn streaming_sse_fixture_parser_rejects_malformed_events() {
+    let error = parse_streaming_sse(b"data: not-json\n\n").expect_err("invalid SSE JSON");
+    assert!(error.message.contains("invalid SSE JSON"));
+    assert!(!error.message.contains("not-json"));
+}
+
+#[test]
+fn streaming_sse_is_reachable_from_agent_chat_and_persists_one_assistant_message() {
+    let server = fixture_server(http_response(200, "text/event-stream", STREAMING_SSE_BODY));
+    let (root, home) = temp_home("streaming-success");
+    let agent = custom_agent(home, &server.base_url);
+
+    let (session_id, response) = agent
+        .chat_with_mode("stream this", None, None, CompletionMode::Streaming)
+        .expect("streaming provider chat");
+    assert_eq!(response, "hello");
+    let request = server.finish();
+    assert_eq!(request_body(&request)["stream"], true);
+    let resumed = agent
+        .resume(&session_id)
+        .expect("resume streaming transcript");
+    assert_eq!(resumed.session.message_count, 2);
+    assert_eq!(resumed.messages[1].role, "assistant");
+    assert_eq!(resumed.messages[1].content, "hello");
+
+    fs::remove_dir_all(root).expect("remove streaming provider test home");
+}
+
+#[test]
+fn streaming_sse_over_chunked_loopback_is_reachable_from_agent_chat() {
+    let server = fixture_server(chunked_http_response(
+        200,
+        "text/event-stream",
+        STREAMING_SSE_BODY,
+    ));
+    let (root, home) = temp_home("streaming-chunked");
+    let agent = custom_agent(home, &server.base_url);
+
+    let (session_id, response) = agent
+        .chat_with_mode("stream this", None, None, CompletionMode::Streaming)
+        .expect("chunked streaming provider chat");
+    assert_eq!(response, "hello");
+    let request = server.finish();
+    assert_eq!(request_body(&request)["stream"], true);
+    let resumed = agent
+        .resume(&session_id)
+        .expect("resume chunked streaming transcript");
+    assert_eq!(resumed.session.message_count, 2);
+    assert_eq!(resumed.messages[1].role, "assistant");
+    assert_eq!(resumed.messages[1].content, "hello");
+
+    fs::remove_dir_all(root).expect("remove chunked streaming test home");
+}
+
+#[test]
+fn chunked_json_loopback_response_is_reachable_from_agent_chat() {
+    let body = r#"{"choices":[{"message":{"content":"chunked json"},"finish_reason":"stop"}]}"#;
+    let server = fixture_server(chunked_http_response(200, "application/json", body));
+    let (root, home) = temp_home("chunked-json");
+    let agent = custom_agent(home, &server.base_url);
+
+    let (session_id, response) = agent
+        .chat("chunked", None, None)
+        .expect("chunked JSON provider chat");
+    assert_eq!(response, "chunked json");
+    let request = server.finish();
+    assert_eq!(request_body(&request)["stream"], false);
+    let resumed = agent
+        .resume(&session_id)
+        .expect("resume chunked JSON transcript");
+    assert_eq!(resumed.session.message_count, 2);
+    assert_eq!(resumed.messages[1].content, "chunked json");
+
+    fs::remove_dir_all(root).expect("remove chunked JSON test home");
+}
+
+#[test]
+fn http_status_error_through_agent_appends_no_assistant_message_and_does_not_echo_body() {
+    let body = r#"{"error":{"message":"fixture-sensitive-status-body"}}"#;
+    let server = fixture_server(http_response(503, "application/json", body));
+    let (root, home) = temp_home("http-status");
+    let agent = custom_agent(home, &server.base_url);
+
+    let error = agent
+        .chat("status", None, None)
+        .expect_err("HTTP status error must fail the chat");
+    assert!(error.to_string().contains("503"));
+    assert!(!error.to_string().contains("fixture-sensitive-status-body"));
+    let _request = server.finish();
+    let session = agent
+        .sessions(10)
+        .expect("list status-error session")
+        .into_iter()
+        .next()
+        .expect("status-error session");
+    assert_eq!(session.message_count, 1);
+    assert_eq!(agent.resume(&session.id).unwrap().messages.len(), 1);
+
+    fs::remove_dir_all(root).expect("remove HTTP status test home");
+}
+
+#[test]
+fn read_timeout_through_agent_appends_no_assistant_message() {
+    let body = r#"{"choices":[{"message":{"content":"late"}}]}"#;
+    let server = fixture_server_with_delay(
+        http_response(200, "application/json", body),
+        Duration::from_millis(300),
+    );
+    let mut registry = ProviderRegistry::new();
+    registry
+        .register("short-timeout", build_short_timeout_provider)
+        .expect("register short-timeout provider");
+    let (root, home) = temp_home("read-timeout");
+    let agent = Agent::open_with_registry(
+        home,
+        ProviderRoute {
+            provider: "short-timeout".into(),
+            model: "fixture-model".into(),
+            base_url: Some(server.base_url.clone()),
+        },
+        registry,
+    )
+    .expect("open short-timeout agent");
+
+    let error = agent
+        .chat("timeout", None, None)
+        .expect_err("read timeout must fail the chat");
+    assert!(error.to_string().contains("response read"));
+    let _request = server.finish();
+    let session = agent
+        .sessions(10)
+        .expect("list timeout session")
+        .into_iter()
+        .next()
+        .expect("timeout session");
+    assert_eq!(session.message_count, 1);
+    assert_eq!(agent.resume(&session.id).unwrap().messages.len(), 1);
+
+    fs::remove_dir_all(root).expect("remove read timeout test home");
+}

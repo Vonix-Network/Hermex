@@ -10,7 +10,7 @@ use hermes_agent_rs::tools::{
     DispatchRequest, DispatchStatus, OracleRoute, PropertySchema, RegistryError, Scope,
     ToolContext, ToolError, ToolErrorCode, ToolRuntime, ToolSchema, CAPABILITY_GATED_ORACLE_TOOLS,
     CLARIFY_TOOLSET, CODE_EXECUTION_TOOLSET, DEFAULT_MAX_RESULT_BYTES,
-    DESKTOP_HOST_CONTRACT_TOOLS, ORACLE_COMMIT, ORACLE_TAG,
+    DESKTOP_HOST_CONTRACT_TOOLS, EXTERNAL_HOST_CONTRACT_TOOLS, ORACLE_COMMIT, ORACLE_TAG,
     ORACLE_TOOL_COUNT, PRODUCTION_IMPLEMENTED_ORACLE_TOOLS, PRODUCTION_PROBE_TOOLS,
 };
 use serde_json::{json, Value};
@@ -131,7 +131,7 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
             .collect::<BTreeSet<_>>()
     );
 
-    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&44));
+    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&36));
     assert_eq!(catalogue_class_counts().get("dispatchable"), Some(&1));
     assert_eq!(
         catalogue_class_counts().get("user_path_integrated"),
@@ -139,7 +139,7 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
     );
     assert_eq!(
         catalogue_class_counts().get("contract_complete_host_unavailable"),
-        Some(&8)
+        Some(&16)
     );
     assert_eq!(
         oracle_tool("execute_code").expect("execute_code").class,
@@ -155,9 +155,8 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
         .collect::<Vec<_>>();
     classified.sort_unstable();
     assert_eq!(classified, implemented);
-    // Every non-catalog-only oracle tool is registered: the user-path set
-    // plus the desktop host-contract set (validated handlers that fail
-    // closed without a desktop host).
+    // Every non-catalog-only oracle tool is registered: the user-path set,
+    // desktop host-contract set, and external-host integration set.
     let registered_oracle: Vec<&str> = oracle_tools()
         .iter()
         .filter(|tool| tool.class != CatalogueClass::CatalogOnly)
@@ -165,6 +164,7 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
         .collect();
     let mut expected_oracle = PRODUCTION_IMPLEMENTED_ORACLE_TOOLS.to_vec();
     expected_oracle.extend(DESKTOP_HOST_CONTRACT_TOOLS.iter().copied());
+    expected_oracle.extend(EXTERNAL_HOST_CONTRACT_TOOLS.iter().copied());
     expected_oracle.sort_unstable();
     let mut registered_sorted = registered_oracle.clone();
     registered_sorted.sort_unstable();
@@ -187,6 +187,7 @@ fn production_registration_exports_deterministic_probe_definitions() {
         .iter()
         .chain(PRODUCTION_IMPLEMENTED_ORACLE_TOOLS)
         .chain(DESKTOP_HOST_CONTRACT_TOOLS)
+        .chain(EXTERNAL_HOST_CONTRACT_TOOLS)
         .copied()
         .collect::<Vec<_>>();
     expected.sort_unstable();

@@ -10,58 +10,22 @@
 //! (`read_file`, `write_file`, `patch`, `search_files` in [`filesystem`],
 //! confined to one canonical workspace root captured at registry
 //! construction — `HERMES_WORKSPACE`, else the process working directory;
-//! see [`production_registry_with_workspace`]), and the web tools
+//! see [`production_registry_with_workspace`]), the web tools
 //! (`web_search`, `web_extract`, `jina_extract` in [`web`], running only
 //! against explicitly configured provider seams — `SEARXNG_URL`,
-//! `JINA_READER_URL` — or direct fetches under SSRF policy), and the
-//! local-scope `process_manage` lane, the background-only `terminal`
-//! spawner ([`process`]: a process-local registry owned by one runtime, with
-//! self-owned poll/log/wait/kill/write/submit/close and explicit refusal for
-//! handoff, foreground execution, PTY, and notifications), and the bounded
-//! profile-local `cronjob_manage` store ([`cron`]: create/list/update/pause/
-//! resume/remove only; no scheduler, agent, provider, network, process, or
-//! delivery path), the profile lane (`memory`, `skills_list`, `skill_view`,
-//! `skill_manage`, `session_search`, requiring a profile-bound runtime), and
-//! the desktop-bridge state tools (`set_theme`, `show_tip`, `desktop_preview`)
-//! are [`CatalogueClass::UserPathIntegrated`]. The other eight desktop-bridge
-//! tools are [`CatalogueClass::ContractCompleteHostUnavailable`]: schema- and
-//! semantics-validated, then deterministically `unsupported_host` without a
-//! desktop host. Every remaining oracle tool remains [`CatalogueClass::CatalogOnly`].
-//! No MCP bridge, plugin, live provider execution, approval-triggered turn, or
-//! other agent-loop integration is claimed; the opt-in clarify turn is documented below.
-//!
-//! `clarify` is opt-in. [`crate::clarify`] ports the tool-local schema,
-//! normalization, recommended-label handling, multi-select parsing, and result
-//! grammar, and [`register_clarify_tool`] registers the exact model-facing
-//! definition. A plain [`production_registry`] still omits it, so the
-//! synchronous boundary reports `not_implemented`. A runtime built with
-//! [`ToolRuntime::with_interactive_host`] can run it through
-//! [`ToolRuntime::dispatch_interactive`], which parks an explicit turn worker
-//! on the authenticated session binding in [`crate::turns`] without extending
-//! the synchronous per-call deadline. Every timeout, cancellation, close, and
-//! unavailability path returns a bounded tool result or error, never a
-//! synthesized answer.
-//!
-//! `execute_code` is also opt-in and doubly gated. [`production_registry`]
-//! does not register it; only [`gateway_registry_for_toolsets`] does, and only
-//! when an authenticated session explicitly negotiated the separate
-//! [`CODE_EXECUTION_TOOLSET`] capability. Its handler runs one Python process
-//! per call inside a mandatory Linux bubblewrap sandbox that is accepted only
-//! after binary identity checks and an in-sandbox namespace/mount/network/PID
-//! sentinel probe; it uses fresh user, mount, PID, network, IPC, and UTS
-//! namespaces, read-only runtime and workspace mounts opened with
-//! `openat2(NO_SYMLINKS|BENEATH)`, a rebuilt non-secret environment, a per-request
-//! HMAC RPC capability, no-follow nonblocking regular-file requests,
-//! sequence-checked atomic publication, hard descriptor-relative write-time
-//! workspace byte/entry accounting, a fixed-allowlist foreground-only
-//! terminal, a 300 s ceiling, and deterministic job/process-tree cleanup on
-//! every exit path. The bubblewrap binary and interpreter are pinned by an
-//! opened fd and executed through `/proc/self/fd`; all isolation sentinels run
-//! before user code. Missing or unverifiable bubblewrap, a failed sentinel, or
-//! an unsafe workspace/private root fails closed; unsupported platforms and
-//! Windows are not claimed. The explicit capability remains the authorization
-//! boundary; the sandbox is the confinement boundary. The sandboxed script can
-//! recover its own RPC key, and same-uid ptrace is not prevented.
+//! `JINA_READER_URL` — or direct fetches under SSRF policy), the local-scope
+//! `process_manage` lane, background-only `terminal`, the bounded profile-local
+//! `cronjob_manage` store, the profile lane (`memory`, `skills_list`,
+//! `skill_view`, `skill_manage`, `session_search`), desktop-bridge state tools,
+//! the fifteen kanban board tools, and the external-host integration tools
+//! (`browser_cdp`, `browser_dialog`, `browser_exec`, `browser_vault`,
+//! `discord`, `discord_admin`, `manage_catalog`, `manage_connections`) are
+//! registered with explicit classifications. Desktop and external-host tools
+//! validate their contracts then fail closed when their host is unavailable;
+//! no credential, browser, connector portal, catalog card, Discord, network,
+//! MCP, or other external execution is claimed. `execute_code` remains opt-in
+//! behind the explicit authenticated `code_execution` capability, and
+//! `clarify` remains opt-in behind its interactive capability.
 //!
 //! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
 //! the shared token at the deadline, but a handler that never checks its
@@ -70,10 +34,13 @@
 //! the timeout/cancellation outcome is returned. The caller's
 //! result remains bounded either way.
 
+mod browser;
 mod catalogue;
 mod code_execution;
+mod connectors;
 mod cron;
 mod desktop_bridge;
+mod discord;
 mod filesystem;
 mod kanban;
 mod memory;
@@ -211,6 +178,24 @@ pub const DESKTOP_HOST_CONTRACT_TOOLS: &[&str] = &[
     "read_window_below",
 ];
 
+/// External-service contract tools registered with a real handler whose
+/// oracle semantics need a live host outside this runtime: a browser/CDP
+/// transport, the desktop catalog card, the connector gateway, or the
+/// Discord REST API with a bot token. They validate the oracle's schema and
+/// semantic arguments, then fail closed with an explicit `unsupported_host`,
+/// `handler_error`, or oracle-shaped unavailable result. They never read
+/// credentials, open a network connection, or mutate external state.
+pub const EXTERNAL_HOST_CONTRACT_TOOLS: &[&str] = &[
+    "browser_cdp",
+    "browser_dialog",
+    "browser_exec",
+    "browser_vault",
+    "discord",
+    "discord_admin",
+    "manage_catalog",
+    "manage_connections",
+];
+
 // ── Oracle catalogue ────────────────────────────────────────────────────────
 
 /// Port-state classification for one catalogue entry.
@@ -223,8 +208,10 @@ pub enum CatalogueClass {
     /// Dispatchable and reached from a user-facing agent/CLI execution path.
     UserPathIntegrated,
     /// Handler registered and reachable, but its oracle semantics need a
-    /// live desktop host (renderer callback/emitter or OS desktop). Calls
-    /// validate, then fail closed `unsupported_host` without a host bridge.
+    /// live external host: a desktop renderer/OS desktop, browser/CDP
+    /// transport, credential vault, connector portal, catalog card, or
+    /// Discord REST client. Calls validate, then fail closed with an
+    /// explicit unavailable/refusal result without that host.
     ContractCompleteHostUnavailable,
     /// Known to exist upstream but absent from this port's catalogue.
     Unimplemented,
@@ -369,6 +356,11 @@ pub enum PropertySchema {
     /// (e.g. kanban `metadata`). Only the object type itself is enforced
     /// here; the dispatch argument cap bounds the payload.
     Object,
+    /// An array whose item shape is normalized by the handler (e.g.
+    /// `manage_connections.connectors`, which accepts bare slug strings and
+    /// target objects). Only the array type itself is enforced here; item
+    /// semantics and the dispatch argument cap bound the payload.
+    JsonArray,
 }
 
 impl PropertySchema {
@@ -462,6 +454,10 @@ impl PropertySchema {
         Self::Object
     }
 
+    pub fn json_array() -> Self {
+        Self::JsonArray
+    }
+
     fn to_json(&self) -> Value {
         match self {
             Self::String {
@@ -550,6 +546,7 @@ impl PropertySchema {
                 "maxItems": max_items,
             }),
             Self::Object => json!({"type": "object"}),
+            Self::JsonArray => json!({"type": "array"}),
         }
     }
 
@@ -760,6 +757,14 @@ impl PropertySchema {
                     return Err(ToolError::new(
                         ToolErrorCode::ArgumentType,
                         format!("argument '{field}' must be an object"),
+                    ));
+                }
+            }
+            Self::JsonArray => {
+                if !value.is_array() {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be an array"),
                     ));
                 }
             }
@@ -2118,6 +2123,10 @@ pub fn production_registry_with_root_and_web_and_desktop(
     skills::register_skills_tools(&mut registry).expect("skills tool registrations are valid");
     desktop_bridge::register_desktop_tools(&mut registry, &desktop_config)
         .expect("desktop-bridge tool registrations are valid");
+    browser::register_browser_tools(&mut registry).expect("browser tool registrations are valid");
+    connectors::register_connector_tools(&mut registry)
+        .expect("connector tool registrations are valid");
+    discord::register_discord_tools(&mut registry).expect("discord tool registrations are valid");
     kanban::register_kanban_tools(&mut registry).expect("kanban tool registrations are valid");
     session_search::register_session_search_tool(&mut registry)
         .expect("session_search registration is valid");

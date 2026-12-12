@@ -18,15 +18,18 @@
 //! (`set_theme`, `show_tip`, `desktop_preview`) and the kanban board tools (all
 //! fifteen `kanban_*` tools over the profile's `<home>/kanban.db`) are
 //! `CatalogueClass::UserPathIntegrated`. The other eight desktop-bridge tools
-//! are `CatalogueClass::ContractCompleteHostUnavailable` (validated handlers
-//! that fail closed `unsupported_host` without a desktop host). `execute_code`
-//! is `CatalogueClass::Dispatchable`: it has a bounded handler but is absent
-//! from the default registry and reachable only after an authenticated gateway
-//! session negotiates the explicit `code_execution` capability. The remaining
-//! 44 entries record the upstream identity and schema surface but register no
-//! handler. `clarify` additionally has a tool-layer contract in
-//! [`crate::clarify`] and an opt-in interactive turn seam; it is registered
-//! only for the explicit `clarify` capability.
+//! and the eight external-host integration tools (`browser_cdp`,
+//! `browser_dialog`, `browser_exec`, `browser_vault`, `discord`,
+//! `discord_admin`, `manage_catalog`, `manage_connections`) are
+//! `CatalogueClass::ContractCompleteHostUnavailable`: their handlers validate
+//! the oracle schema and semantics, then fail closed without their host. The
+//! remaining 36 entries record the upstream identity and schema surface but
+//! register no handler. `execute_code` is `CatalogueClass::Dispatchable`: it
+//! has a bounded handler but is absent from the default registry and reachable
+//! only after an authenticated gateway session negotiates the explicit
+//! `code_execution` capability. `clarify` additionally has a tool-layer
+//! contract in [`crate::clarify`] and an opt-in interactive turn seam; it is
+//! registered only for the explicit `clarify` capability.
 
 use super::{CatalogueClass, OracleRoute, OracleTool};
 use std::collections::BTreeMap;
@@ -88,28 +91,28 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "browser_cdp",
         toolset: "browser-cdp",
         required: &["method"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "browser_dialog",
         toolset: "browser-cdp",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "browser_exec",
         toolset: "browser-use",
         required: &["code"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "browser_vault",
         toolset: "browser",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -165,14 +168,14 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "discord",
         toolset: "discord",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "discord_admin",
         toolset: "discord_admin",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -326,14 +329,14 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "manage_catalog",
         toolset: "catalog",
         required: &["action"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "manage_connections",
         toolset: "connections",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::ContractCompleteHostUnavailable,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {

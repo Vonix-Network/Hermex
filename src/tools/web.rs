@@ -651,6 +651,37 @@ fn check_target_allowed(url: &ParsedUrl, mode: SsrfMode) -> Result<(), String> {
     resolve_checked(url, mode).map(|_| ())
 }
 
+/// Fetch `raw_url` under the production SSRF policy with a byte cap,
+/// following redirects hop-by-hop (each hop re-checked). Used by the
+/// kanban attachment lane; the built-in transport is plain HTTP only, so
+/// an https target fails closed with an explicit message rather than a
+/// synthesized body.
+pub(super) fn fetch_with_cap(
+    context: &ToolContext,
+    raw_url: &str,
+    max_body_bytes: usize,
+) -> Result<(Vec<u8>, Option<String>), String> {
+    let parsed = parse_url(raw_url)?;
+    if parsed.scheme != "http" && parsed.scheme != "https" {
+        return Err(format!(
+            "unsupported URL scheme '{}'; only http/https are allowed",
+            parsed.scheme
+        ));
+    }
+    let response = http_get(
+        context,
+        &parsed,
+        &[],
+        "*/*",
+        SsrfMode::Production,
+        max_body_bytes,
+    )?;
+    if response.status != 200 {
+        return Err(format!("HTTP {}", response.status));
+    }
+    Ok((response.body, response.content_type))
+}
+
 // ── Bounded plain-HTTP transport ────────────────────────────────────────────
 
 struct HttpResponse {

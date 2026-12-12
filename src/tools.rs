@@ -75,6 +75,7 @@ mod code_execution;
 mod cron;
 mod desktop_bridge;
 mod filesystem;
+mod kanban;
 mod memory;
 mod process;
 mod profile;
@@ -162,6 +163,21 @@ pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
     "cronjob_manage",
     "desktop_preview",
     "jina_extract",
+    "kanban_attach",
+    "kanban_attach_url",
+    "kanban_attachments",
+    "kanban_block",
+    "kanban_comment",
+    "kanban_complete",
+    "kanban_create",
+    "kanban_heartbeat",
+    "kanban_link",
+    "kanban_list",
+    "kanban_request_changes",
+    "kanban_request_review",
+    "kanban_schedule",
+    "kanban_show",
+    "kanban_unblock",
     "memory",
     "patch",
     "process_manage",
@@ -349,6 +365,10 @@ pub enum PropertySchema {
         min_items: usize,
         max_items: usize,
     },
+    /// A free-form JSON object whose shape is normalized by the handler
+    /// (e.g. kanban `metadata`). Only the object type itself is enforced
+    /// here; the dispatch argument cap bounds the payload.
+    Object,
 }
 
 impl PropertySchema {
@@ -438,6 +458,10 @@ impl PropertySchema {
         }
     }
 
+    pub fn object() -> Self {
+        Self::Object
+    }
+
     fn to_json(&self) -> Value {
         match self {
             Self::String {
@@ -525,6 +549,7 @@ impl PropertySchema {
                 "minItems": min_items,
                 "maxItems": max_items,
             }),
+            Self::Object => json!({"type": "object"}),
         }
     }
 
@@ -727,6 +752,14 @@ impl PropertySchema {
                     return Err(ToolError::new(
                         ToolErrorCode::ArgumentType,
                         format!("argument '{field}' must contain only integers"),
+                    ));
+                }
+            }
+            Self::Object => {
+                if !value.is_object() {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be an object"),
                     ));
                 }
             }
@@ -2085,6 +2118,7 @@ pub fn production_registry_with_root_and_web_and_desktop(
     skills::register_skills_tools(&mut registry).expect("skills tool registrations are valid");
     desktop_bridge::register_desktop_tools(&mut registry, &desktop_config)
         .expect("desktop-bridge tool registrations are valid");
+    kanban::register_kanban_tools(&mut registry).expect("kanban tool registrations are valid");
     session_search::register_session_search_tool(&mut registry)
         .expect("session_search registration is valid");
     registry

@@ -15,14 +15,15 @@
 //! `skill_manage`, `session_search`, and the bounded `cronjob_manage` store —
 //! these require a profile-bound runtime via [`ToolRuntime::production_for_home`]
 //! and fail closed on an unbound one), plus the desktop-bridge state tools
-//! (`set_theme`, `show_tip`, `desktop_preview`) are `CatalogueClass::UserPathIntegrated`.
-//! The other eight desktop-bridge tools are
-//! `CatalogueClass::ContractCompleteHostUnavailable` (validated handlers
+//! (`set_theme`, `show_tip`, `desktop_preview`) and the kanban board tools (all
+//! fifteen `kanban_*` tools over the profile's `<home>/kanban.db`) are
+//! `CatalogueClass::UserPathIntegrated`. The other eight desktop-bridge tools
+//! are `CatalogueClass::ContractCompleteHostUnavailable` (validated handlers
 //! that fail closed `unsupported_host` without a desktop host). `execute_code`
 //! is `CatalogueClass::Dispatchable`: it has a bounded handler but is absent
 //! from the default registry and reachable only after an authenticated gateway
 //! session negotiates the explicit `code_execution` capability. The remaining
-//! entries record the upstream identity and schema surface but register no
+//! 44 entries record the upstream identity and schema surface but register no
 //! handler. `clarify` additionally has a tool-layer contract in
 //! [`crate::clarify`] and an opt-in interactive turn seam; it is registered
 //! only for the explicit `clarify` capability.
@@ -220,105 +221,105 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "kanban_attach",
         toolset: "kanban",
         required: &["filename", "content_base64"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_attach_url",
         toolset: "kanban",
         required: &["url"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_attachments",
         toolset: "kanban",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_block",
         toolset: "kanban",
         required: &["reason"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_comment",
         toolset: "kanban",
         required: &["task_id", "body"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_complete",
         toolset: "kanban",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_create",
         toolset: "kanban",
         required: &["title", "assignee"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_heartbeat",
         toolset: "kanban",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_link",
         toolset: "kanban",
         required: &["parent_id", "child_id"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_list",
         toolset: "kanban",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_request_changes",
         toolset: "kanban",
         required: &["reason"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_request_review",
         toolset: "kanban",
         required: &["summary"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_schedule",
         toolset: "kanban",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_show",
         toolset: "kanban",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "kanban_unblock",
         toolset: "kanban",
         required: &["task_id"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {

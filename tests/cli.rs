@@ -304,7 +304,7 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
 
     let listed = run_cli(&["hermes", "tools", "list"]).unwrap();
     let listed: Value = serde_json::from_str(&listed).unwrap();
-    assert_eq!(listed["count"], 20);
+    assert_eq!(listed["count"], 21);
     assert!(listed["names"]
         .as_array()
         .unwrap()
@@ -339,8 +339,8 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
         "string"
     );
     assert_eq!(listed["catalogue"]["oracle_tool_count"], 85);
-    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 71);
-    assert_eq!(listed["catalogue"]["classes"]["user_path_integrated"], 14);
+    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 70);
+    assert_eq!(listed["catalogue"]["classes"]["user_path_integrated"], 15);
     assert_eq!(
         listed["catalogue"]["classes"]
             .as_object()
@@ -416,7 +416,7 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
     let process_content: Value =
         serde_json::from_str(process_list["content"].as_str().unwrap()).unwrap();
     assert_eq!(process_content, json!({"processes": []}));
-    let error = run_cli(&[
+    let process_kill = run_cli(&[
         "hermes",
         "tools",
         "call",
@@ -424,14 +424,32 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
         "--arguments",
         r#"{"action":"kill","session_id":"proc_4dae56ca81f6"}"#,
     ])
-    .unwrap_err();
-    assert!(error.contains("not_implemented"), "{error}");
-    assert!(error.contains("kill"), "{error}");
+    .unwrap();
+    let process_kill: Value = serde_json::from_str(&process_kill).unwrap();
+    assert_eq!(process_kill["status"], "ok");
+    let process_kill_content: Value =
+        serde_json::from_str(process_kill["content"].as_str().unwrap()).unwrap();
+    assert_eq!(process_kill_content["status"], "not_found");
+    assert_eq!(
+        process_kill_content["error"],
+        "No process with ID proc_4dae56ca81f6"
+    );
 
     let error = run_cli(&["hermes", "tools", "call", "not_a_tool"]).unwrap_err();
     assert!(error.contains("unknown_tool"), "{error}");
     let error = run_cli(&["hermes", "tools", "call", "terminal"]).unwrap_err();
+    assert!(error.contains("missing_argument"), "{error}");
+    let error = run_cli(&[
+        "hermes",
+        "tools",
+        "call",
+        "terminal",
+        "--arguments",
+        r#"{"command":"true","background":true}"#,
+    ])
+    .unwrap_err();
     assert!(error.contains("not_implemented"), "{error}");
+    assert!(error.contains("persistent agent runtime"), "{error}");
     let error = run_cli(&[
         "hermes",
         "tools",

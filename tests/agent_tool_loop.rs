@@ -262,7 +262,7 @@ fn unknown_and_catalog_only_tools_fail_closed_without_execution() {
     let server = fixture_server(vec![
         tool_call_body(
             &[
-                ("call_terminal", "terminal", "{}"),
+                ("call_read_terminal", "read_terminal", "{}"),
                 ("call_unknown", "not_a_tool", "{}"),
             ],
             None,
@@ -831,6 +831,37 @@ fn request_tool_content(requests: &[Value], index: usize) -> Value {
         .as_str()
         .expect("tool content");
     serde_json::from_str(content).expect("tool content is JSON")
+}
+
+#[test]
+fn terminal_background_spawn_executes_through_the_production_tool_loop() {
+    let server = fixture_server(vec![
+        tool_call_body(
+            &[(
+                "call_terminal",
+                "terminal",
+                r#"{"command":"printf 'agent-bg\\n'","background":true}"#,
+            )],
+            None,
+        ),
+        final_body("spawned"),
+    ]);
+    let (root, home) = temp_home("terminal-background");
+    let agent = custom_agent(&home, &server.base_url);
+
+    let (_, response) = agent
+        .chat_with_tools("spawn a background process", None, None)
+        .expect("terminal background call through the agent loop");
+    assert_eq!(response, "spawned");
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+    let spawned = request_tool_content(&requests, 1);
+    assert_eq!(spawned["output"], "Background process started");
+    assert_eq!(spawned["exit_code"], 0);
+    let session_id = spawned["session_id"].as_str().expect("session_id");
+    assert!(session_id.starts_with("proc_"), "{session_id}");
+    assert!(spawned["pid"].as_u64().expect("pid") > 0);
+    fs::remove_dir_all(root).expect("remove terminal-background test home");
 }
 
 #[test]

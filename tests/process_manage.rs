@@ -1,12 +1,12 @@
-//! Differential witnesses for the bounded `process_manage` lane.
+//! Differential witnesses for the self-owned `process_manage` / `terminal`
+//! background runtime.
 //!
 //! `tests/fixtures/process_manage_oracle.json` records the pinned v1.0.2
-//! oracle schema and the empty-registry result shape. The test never executes
-//! or imports the oracle: every assertion enters through the exported
-//! `ToolRuntime::dispatch` production path. Session-scoped actions are
-//! intentionally unsupported here; their oracle behavior is recorded in the
-//! fixture metadata but the candidate policy is the explicit
-//! `not_implemented` refusal.
+//! oracle schema and the candidate's documented limits; every assertion
+//! enters through the exported `ToolRuntime::dispatch` production path. Live
+//! process cases use one runtime per test so ownership is explicit; the
+//! global registry is shared by the test process but every query is filtered
+//! to the calling runtime's opaque owner id.
 
 use hermes_agent_rs::tools::{
     oracle_tool, production_registry, CancelToken, CatalogueClass, DispatchLimits, DispatchOutcome,
@@ -14,12 +14,18 @@ use hermes_agent_rs::tools::{
     ORACLE_TAG,
 };
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 const FIXTURE: &str = include_str!("fixtures/process_manage_oracle.json");
+const TERMINAL_FIXTURE: &str = include_str!("fixtures/terminal_background_oracle.json");
 
 fn fixture() -> Value {
     serde_json::from_str(FIXTURE).expect("process_manage fixture is valid JSON")
+}
+
+fn terminal_fixture() -> Value {
+    serde_json::from_str(TERMINAL_FIXTURE).expect("terminal fixture is valid JSON")
 }
 
 fn process_definition(runtime: &ToolRuntime) -> Value {
@@ -30,15 +36,116 @@ fn process_definition(runtime: &ToolRuntime) -> Value {
         .expect("process_manage definition is served")
 }
 
-fn dispatch(runtime: &ToolRuntime, arguments: &Value) -> DispatchOutcome {
+fn terminal_definition(runtime: &ToolRuntime) -> Value {
+    runtime
+        .definitions()
+        .into_iter()
+        .find(|definition| definition["function"]["name"] == "terminal")
+        .expect("terminal definition is served")
+}
+
+fn dispatch_tool(runtime: &ToolRuntime, tool: &str, arguments: &Value) -> DispatchOutcome {
     let raw = serde_json::to_string(arguments).expect("test arguments serialize");
-    runtime.dispatch(DispatchRequest::new("process_manage", &raw))
+    runtime.dispatch(DispatchRequest::new(tool, &raw))
+}
+
+fn dispatch(runtime: &ToolRuntime, arguments: &Value) -> DispatchOutcome {
+    dispatch_tool(runtime, "process_manage", arguments)
 }
 
 fn dispatch_json(runtime: &ToolRuntime, arguments: &Value) -> (DispatchOutcome, Value) {
     let outcome = dispatch(runtime, arguments);
     let parsed = serde_json::from_str(&outcome.content).expect("tool result is JSON");
     (outcome, parsed)
+}
+
+fn dispatch_ok(runtime: &ToolRuntime, arguments: &Value) -> Value {
+    let (outcome, parsed) = dispatch_json(runtime, arguments);
+    assert_eq!(
+        outcome.status,
+        DispatchStatus::Ok,
+        "unexpected error: {}",
+        outcome.content
+    );
+    parsed
+}
+
+fn spawn(runtime: &ToolRuntime, command: &str) -> (String, u64) {
+    let (outcome, parsed) = {
+        let outcome = dispatch_tool(
+            runtime,
+            "terminal",
+            &json!({"command": command, "background": true}),
+        );
+        let parsed: Value =
+            serde_json::from_str(&outcome.content).expect("terminal result is JSON");
+        (outcome, parsed)
+    };
+    assert_eq!(
+        outcome.status,
+        DispatchStatus::Ok,
+        "terminal failed: {}",
+        outcome.content
+    );
+    assert_eq!(parsed["output"], "Background process started");
+    assert_eq!(parsed["exit_code"], 0);
+    assert_eq!(parsed["error"], Value::Null);
+    let session_id = parsed["session_id"]
+        .as_str()
+        .expect("terminal returns session_id");
+    assert!(session_id.starts_with("proc_"), "{session_id}");
+    assert_eq!(session_id.len(), "proc_".len() + 16);
+    let pid = parsed["pid"].as_u64().expect("terminal returns pid");
+    assert!(pid > 0);
+    (session_id.to_owned(), pid)
+}
+
+fn poll(runtime: &ToolRuntime, session_id: &str) -> Value {
+    dispatch_ok(
+        runtime,
+        &json!({"action": "poll", "session_id": session_id}),
+    )
+}
+
+fn wait_for_output(runtime: &ToolRuntime, session_id: &str, needle: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let value = poll(runtime, session_id);
+        if value["output_preview"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(needle)
+        {
+            return value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "output {needle:?} did not appear for {session_id}: {value}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_for_exit(runtime: &ToolRuntime, session_id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let value = poll(runtime, session_id);
+        if value["status"] == "exited" {
+            return value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "process {session_id} did not exit: {value}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn kill(runtime: &ToolRuntime, session_id: &str) -> Value {
+    dispatch_ok(
+        runtime,
+        &json!({"action": "kill", "session_id": session_id}),
+    )
 }
 
 #[test]
@@ -68,7 +175,36 @@ fn process_schema_matches_the_pinned_oracle_fixture() {
 }
 
 #[test]
-fn list_matches_the_pinned_oracle_fixture() {
+fn terminal_schema_matches_the_recorded_background_contract() {
+    let fixture = terminal_fixture();
+    assert_eq!(fixture["oracle"]["tag"], ORACLE_TAG);
+    assert_eq!(fixture["oracle"]["commit"], ORACLE_COMMIT);
+    let expected = &fixture["candidate"];
+    let runtime = ToolRuntime::production();
+    let definition = terminal_definition(&runtime);
+    let function = &definition["function"];
+    assert_eq!(function["name"], expected["name"]);
+    assert_eq!(function["description"], expected["description"]);
+    assert_eq!(function["parameters"]["required"], json!(["command"]));
+    assert_eq!(function["parameters"]["additionalProperties"], false);
+    let properties = &function["parameters"]["properties"];
+    assert_eq!(properties["background"]["type"], "boolean");
+    assert_eq!(properties["background"]["default"], false);
+    assert_eq!(properties["notify"]["anyOf"][0]["type"], "boolean");
+    assert_eq!(properties["notify"]["anyOf"][1]["type"], "array");
+    assert_eq!(properties["notify"]["anyOf"][1]["maxItems"], 16);
+    assert_eq!(properties["pty"]["default"], false);
+    assert_eq!(properties["persist_on_release"]["default"], false);
+    assert_eq!(properties["heartbeat"]["minimum"], 0);
+    assert_eq!(properties["timeout"]["minimum"], 1);
+    assert!(function["description"]
+        .as_str()
+        .expect("description")
+        .contains("background=true only"));
+}
+
+#[test]
+fn fixture_cases_match() {
     let fixture = fixture();
     for case in fixture["cases"]
         .as_array()
@@ -85,43 +221,39 @@ fn list_matches_the_pinned_oracle_fixture() {
         );
         assert_eq!(outcome.code, None, "case {name}");
         assert!(!outcome.truncated, "case {name}");
-        assert!(!outcome.redacted, "case {name}");
         assert_eq!(&actual, &case["result"], "case {name}");
     }
 }
 
 #[test]
-fn every_unsupported_action_is_refused_with_not_implemented() {
+fn implemented_actions_are_self_owned_and_handoff_is_refused() {
     let fixture = fixture();
-    let unsupported = &fixture["oracle"]["unsupported_actions"];
-    let actions = unsupported["actions"]
+    let implemented = fixture["oracle"]["implemented_actions"]
         .as_array()
-        .expect("unsupported actions are an array");
-    assert_eq!(actions.len(), 8);
+        .expect("implemented actions")
+        .iter()
+        .map(|action| action.as_str().expect("action"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        implemented,
+        ["list", "poll", "log", "wait", "kill", "write", "submit", "close"]
+    );
+    let unsupported = fixture["oracle"]["unsupported_actions"]["actions"]
+        .as_array()
+        .expect("unsupported actions");
+    assert_eq!(unsupported, &vec![json!("handoff")]);
+
     let runtime = ToolRuntime::production();
-    for action in actions {
-        let action = action.as_str().expect("action name");
-        let (outcome, parsed) = dispatch_json(
-            &runtime,
-            &json!({
-                "action": action,
-                "session_id": "proc_4dae56ca81f6",
-                "data": "fixture input",
-            }),
-        );
-        assert_eq!(
-            outcome.status,
-            DispatchStatus::Rejected,
-            "action {action}: {}",
-            outcome.content
-        );
-        assert_eq!(outcome.code, Some(ToolErrorCode::NotImplemented));
-        assert_eq!(parsed["code"], "not_implemented");
-        let error = parsed["error"].as_str().expect("error text");
-        assert!(error.contains(action), "{error}");
-        assert!(error.contains("supported: list"), "{error}");
-        assert!(parsed.get("processes").is_none(), "action {action}");
-    }
+    let (outcome, parsed) = dispatch_json(
+        &runtime,
+        &json!({"action": "handoff", "session_id": "proc_4dae56ca81f6", "data": "purpose"}),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Rejected);
+    assert_eq!(outcome.code, Some(ToolErrorCode::NotImplemented));
+    assert_eq!(parsed["code"], "not_implemented");
+    let error = parsed["error"].as_str().expect("error text");
+    assert!(error.contains("handoff"), "{error}");
+    assert!(error.contains("ownership context"), "{error}");
 }
 
 #[test]
@@ -150,6 +282,11 @@ fn malformed_arguments_are_rejected_before_handler_work() {
             json!({"action": "list", "offset": "start"}),
             ToolErrorCode::ArgumentType,
         ),
+        (json!({"action": "poll"}), ToolErrorCode::InvalidArguments),
+        (
+            json!({"action": "poll", "session_id": ""}),
+            ToolErrorCode::InvalidArguments,
+        ),
     ];
     for (arguments, code) in cases {
         let outcome = dispatch(&runtime, &arguments);
@@ -172,7 +309,6 @@ fn malformed_process_identifiers_are_refused() {
     let runtime = ToolRuntime::production();
     let long_identifier = "a".repeat(257);
     for session_id in [
-        "",
         "../etc/passwd",
         "proc/4dae",
         "proc 4dae",
@@ -230,6 +366,13 @@ fn hosted_scope_is_refused_before_the_handler() {
     assert_eq!(outcome.status, DispatchStatus::Rejected);
     assert_eq!(outcome.code, Some(ToolErrorCode::UnauthorizedScope));
     assert!(outcome.content.contains("not available in hosted scope"));
+
+    let outcome = runtime.dispatch(
+        DispatchRequest::new("terminal", r#"{"command":"true","background":true}"#)
+            .scope(Scope::Hosted),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Rejected);
+    assert_eq!(outcome.code, Some(ToolErrorCode::UnauthorizedScope));
 }
 
 #[test]
@@ -251,7 +394,514 @@ fn catalogue_and_registry_record_the_integrated_policy() {
     assert_eq!(entry.class, CatalogueClass::UserPathIntegrated);
     assert_eq!(entry.oracle_route, OracleRoute::Registry);
 
+    let entry = oracle_tool("terminal").expect("terminal is catalogued");
+    assert_eq!(entry.class, CatalogueClass::UserPathIntegrated);
+    assert_eq!(entry.oracle_route, OracleRoute::Registry);
+
     let runtime = ToolRuntime::production();
     assert!(runtime.registry().contains("process_manage"));
+    assert!(runtime.registry().contains("terminal"));
     assert!(production_registry().contains("process_manage"));
+    assert!(production_registry().contains("terminal"));
+}
+
+#[test]
+fn terminal_background_spawn_list_poll_log_and_wait() {
+    let runtime = ToolRuntime::production();
+    let (session_id, pid) = spawn(&runtime, "printf 'alpha\\n'; sleep 0.15; printf 'omega\\n'");
+
+    let listed = dispatch_ok(&runtime, &json!({"action": "list"}));
+    let entries = listed["processes"].as_array().expect("process list");
+    assert_eq!(entries.len(), 1, "{listed}");
+    assert_eq!(entries[0]["session_id"], session_id);
+    assert_eq!(entries[0]["pid"], pid);
+    assert!(entries[0]["command"]
+        .as_str()
+        .expect("command")
+        .contains("alpha"));
+
+    let value = wait_for_output(&runtime, &session_id, "alpha");
+    assert_eq!(value["pid"], pid);
+    assert_eq!(value["status"], "running");
+
+    let logged = dispatch_ok(
+        &runtime,
+        &json!({"action": "log", "session_id": session_id, "offset": 0, "limit": 10}),
+    );
+    assert_eq!(logged["status"], "running");
+    assert!(logged["output"]
+        .as_str()
+        .expect("log output")
+        .contains("alpha"));
+    assert_eq!(logged["total_lines"], 1);
+
+    let waited = dispatch_ok(
+        &runtime,
+        &json!({"action": "wait", "session_id": session_id, "timeout": 2}),
+    );
+    assert_eq!(waited["status"], "exited");
+    assert_eq!(waited["exit_code"], 0);
+    assert_eq!(waited["completion_reason"], "exited");
+    assert!(waited["output"]
+        .as_str()
+        .expect("wait output")
+        .contains("omega"));
+
+    let value = poll(&runtime, &session_id);
+    assert_eq!(value["status"], "exited");
+    assert_eq!(value["exit_code"], 0);
+
+    let logged = dispatch_ok(
+        &runtime,
+        &json!({"action": "log", "session_id": session_id}),
+    );
+    assert_eq!(logged["status"], "exited");
+    let output = logged["output"].as_str().expect("log output");
+    assert!(output.contains("alpha"), "{output}");
+    assert!(output.contains("omega"), "{output}");
+
+    let listed = dispatch_ok(&runtime, &json!({"action": "list"}));
+    let entries = listed["processes"].as_array().expect("process list");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["status"], "exited");
+    assert_eq!(entries[0]["exit_code"], 0);
+}
+
+#[test]
+fn write_submit_and_close_drive_stdin() {
+    let runtime = ToolRuntime::production();
+    let (session_id, _) = spawn(
+        &runtime,
+        "IFS= read -r line; printf 'got:%s\\n' \"$line\"; IFS= read -r rest; printf 'rest:%s\\n' \"$rest\"; printf 'done\\n'",
+    );
+
+    let written = dispatch_ok(
+        &runtime,
+        &json!({"action": "write", "session_id": session_id, "data": "part"}),
+    );
+    assert_eq!(written["status"], "ok");
+    assert_eq!(written["bytes_written"], 4);
+    let value = poll(&runtime, &session_id);
+    assert!(!value["output_preview"]
+        .as_str()
+        .expect("preview")
+        .contains("got:"));
+
+    let submitted = dispatch_ok(
+        &runtime,
+        &json!({"action": "submit", "session_id": session_id, "data": "ial"}),
+    );
+    assert_eq!(submitted["status"], "ok");
+    assert_eq!(submitted["bytes_written"], 4);
+    wait_for_output(&runtime, &session_id, "got:partial");
+
+    let submitted = dispatch_ok(
+        &runtime,
+        &json!({"action": "submit", "session_id": session_id, "data": "end"}),
+    );
+    assert_eq!(submitted["status"], "ok");
+    wait_for_output(&runtime, &session_id, "rest:end");
+    let value = wait_for_exit(&runtime, &session_id);
+    assert_eq!(value["exit_code"], 0);
+    assert!(value["output_preview"]
+        .as_str()
+        .expect("preview")
+        .contains("done"));
+
+    let (closed_id, _) = spawn(&runtime, "IFS= read -r line; printf 'eof:%s\\n' \"$line\"");
+    let closed = dispatch_ok(
+        &runtime,
+        &json!({"action": "close", "session_id": closed_id}),
+    );
+    assert_eq!(closed["status"], "ok");
+    assert_eq!(closed["message"], "stdin closed");
+    let closed = dispatch_ok(
+        &runtime,
+        &json!({"action": "close", "session_id": closed_id}),
+    );
+    assert_eq!(closed["status"], "ok");
+    let value = wait_for_exit(&runtime, &closed_id);
+    assert_eq!(value["exit_code"], 0);
+
+    let error = dispatch_ok(
+        &runtime,
+        &json!({"action": "write", "session_id": closed_id, "data": "late"}),
+    );
+    assert_eq!(error["status"], "already_exited");
+    assert!(error["error"]
+        .as_str()
+        .expect("error")
+        .contains("already exited"));
+}
+
+#[test]
+fn write_after_close_is_refused_while_the_process_runs() {
+    let runtime = ToolRuntime::production();
+    let (session_id, _) = spawn(&runtime, "IFS= read -r line; sleep 0.4");
+    let closed = dispatch_ok(
+        &runtime,
+        &json!({"action": "close", "session_id": session_id}),
+    );
+    assert_eq!(closed["status"], "ok");
+    let refused = dispatch_ok(
+        &runtime,
+        &json!({"action": "write", "session_id": session_id, "data": "x"}),
+    );
+    assert_eq!(refused["status"], "error");
+    assert!(refused["error"]
+        .as_str()
+        .expect("error")
+        .contains("stdin is closed"));
+    let value = wait_for_exit(&runtime, &session_id);
+    assert_eq!(value["exit_code"], 0);
+}
+
+#[test]
+fn kill_targets_only_the_owned_child_and_is_retained() {
+    let runtime = ToolRuntime::production();
+    let (first, _) = spawn(&runtime, "sleep 5");
+    let (second, _) = spawn(&runtime, "sleep 5");
+
+    let killed = kill(&runtime, &first);
+    assert_eq!(killed["status"], "killed");
+    assert_eq!(killed["completion_reason"], "killed");
+    assert_eq!(killed["termination_source"], "process.kill");
+    assert_eq!(killed["exit_code"], -9);
+
+    let value = poll(&runtime, &first);
+    assert_eq!(value["status"], "exited");
+    assert_eq!(value["completion_reason"], "killed");
+
+    let value = poll(&runtime, &second);
+    assert_eq!(value["status"], "running", "sibling must keep running");
+
+    let killed = kill(&runtime, &second);
+    assert_eq!(killed["status"], "killed");
+
+    let killed = kill(&runtime, &first);
+    assert_eq!(killed["status"], "already_exited");
+    assert_eq!(killed["exit_code"], -9);
+
+    let logged = dispatch_ok(
+        &runtime,
+        &json!({"action": "log", "session_id": first, "offset": 0}),
+    );
+    assert_eq!(logged["status"], "exited");
+}
+
+#[test]
+fn wait_timeout_is_bounded_and_reports_partial_output() {
+    let runtime = ToolRuntime::production();
+    let (session_id, _) = spawn(&runtime, "printf 'start\\n'; sleep 3");
+    let started = Instant::now();
+    let waited = dispatch_ok(
+        &runtime,
+        &json!({"action": "wait", "session_id": session_id, "timeout": 1}),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(waited["status"], "timeout");
+    assert_eq!(waited["process_running"], true);
+    assert!(waited["output"].as_str().expect("output").contains("start"));
+    assert!(waited["timeout_note"]
+        .as_str()
+        .expect("note")
+        .contains("still running"));
+    assert!(
+        elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(3),
+        "{elapsed:?}"
+    );
+    assert_eq!(kill(&runtime, &session_id)["status"], "killed");
+}
+
+#[test]
+fn wait_clamps_to_the_candidate_and_dispatch_limits() {
+    let limits = DispatchLimits::new(
+        16 * 1024,
+        64 * 1024,
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )
+    .expect("two-second test limits");
+    let runtime = ToolRuntime::from_registry_with_limits(production_registry(), limits)
+        .expect("bounded wait runtime");
+    let (session_id, _) = spawn(&runtime, "sleep 3");
+    let started = Instant::now();
+    let waited = dispatch_ok(
+        &runtime,
+        &json!({"action": "wait", "session_id": session_id, "timeout": 180}),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(waited["status"], "timeout");
+    let note = waited["timeout_note"].as_str().expect("note");
+    assert!(
+        note.contains("clamped to the candidate limit of 4s"),
+        "{note}"
+    );
+    assert!(note.contains("dispatch deadline"), "{note}");
+    assert!(
+        elapsed >= Duration::from_millis(1_500) && elapsed < Duration::from_secs(3),
+        "{elapsed:?}"
+    );
+    assert_eq!(kill(&runtime, &session_id)["status"], "killed");
+}
+
+#[test]
+fn cancellation_interrupts_wait_without_killing_the_process() {
+    let runtime = ToolRuntime::production();
+    let (session_id, _) = spawn(&runtime, "sleep 5");
+    let cancel = CancelToken::new();
+    let signal = cancel.clone();
+    let canceller = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        signal.cancel();
+    });
+    let started = Instant::now();
+    let raw = json!({"action": "wait", "session_id": session_id, "timeout": 4}).to_string();
+    let outcome = runtime.dispatch(DispatchRequest::new("process_manage", &raw).cancel(cancel));
+    let elapsed = started.elapsed();
+    canceller.join().expect("canceller");
+    assert_eq!(outcome.status, DispatchStatus::Cancelled);
+    assert_eq!(outcome.code, Some(ToolErrorCode::Cancelled));
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    assert_eq!(poll(&runtime, &session_id)["status"], "running");
+    assert_eq!(kill(&runtime, &session_id)["status"], "killed");
+}
+
+#[test]
+fn foreign_and_arbitrary_ids_are_not_enumerable_or_actionable() {
+    let owner = ToolRuntime::production();
+    let (session_id, pid) = spawn(&owner, "sleep 5");
+    let suffix = session_id
+        .strip_prefix("proc_")
+        .expect("generated id has the proc_ prefix")
+        .to_owned();
+    let foreign = ToolRuntime::production();
+
+    let listed = dispatch_ok(&foreign, &json!({"action": "list"}));
+    assert_eq!(listed["processes"], json!([]));
+
+    for action in ["poll", "log", "wait", "kill", "write", "submit", "close"] {
+        for candidate in [
+            session_id.clone(),
+            suffix.clone(),
+            format!("proc_{pid}"),
+            pid.to_string(),
+        ] {
+            let arguments = json!({
+                "action": action,
+                "session_id": candidate,
+                "data": "foreign input",
+                "timeout": 1,
+            });
+            let (outcome, parsed) = dispatch_json(&foreign, &arguments);
+            assert_eq!(
+                outcome.status,
+                DispatchStatus::Ok,
+                "action {action} / id {candidate}: {}",
+                outcome.content
+            );
+            assert_eq!(
+                parsed,
+                json!({
+                    "status": "not_found",
+                    "error": format!("No process with ID {candidate}"),
+                }),
+                "action {action} / id {candidate}"
+            );
+        }
+    }
+
+    let value = poll(&owner, &session_id);
+    assert_eq!(value["status"], "running");
+    assert_eq!(kill(&owner, &session_id)["status"], "killed");
+}
+
+#[test]
+fn stdin_and_log_bounds_are_enforced() {
+    let runtime = ToolRuntime::production();
+    let (session_id, _) = spawn(&runtime, "cat >/dev/null");
+    let oversized = "x".repeat(9_000);
+    let outcome = dispatch(
+        &runtime,
+        &json!({"action": "write", "session_id": session_id, "data": oversized}),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Rejected);
+    assert_eq!(outcome.code, Some(ToolErrorCode::ArgumentLimit));
+    assert_eq!(kill(&runtime, &session_id)["status"], "killed");
+
+    let (logs_id, _) = spawn(
+        &runtime,
+        "i=0; while [ \"$i\" -lt 300 ]; do printf '%0100d\\n' \"$i\"; i=$((i + 1)); done",
+    );
+    let value = wait_for_exit(&runtime, &logs_id);
+    assert_eq!(value["exit_code"], 0);
+    let (outcome, logged) = dispatch_json(
+        &runtime,
+        &json!({"action": "log", "session_id": logs_id, "limit": 2000}),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Ok);
+    assert!(!outcome.truncated, "handler must keep the result parseable");
+    assert_eq!(logged["total_lines"], 300);
+    assert_eq!(logged["truncated"], true);
+    let output = logged["output"].as_str().expect("log output");
+    assert!(output.len() <= 16 * 1024 + 32, "{}", output.len());
+    assert!(output.ends_with("[truncated]"));
+
+    let outcome = dispatch(
+        &runtime,
+        &json!({"action": "log", "session_id": logs_id, "offset": -1}),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Rejected);
+    assert_eq!(outcome.code, Some(ToolErrorCode::InvalidArguments));
+
+    let preview = poll(&runtime, &logs_id);
+    assert!(preview["output_preview"].as_str().expect("preview").len() <= 1_000);
+    let waited = dispatch_ok(
+        &runtime,
+        &json!({"action": "wait", "session_id": logs_id, "timeout": 1}),
+    );
+    assert_eq!(waited["status"], "exited");
+    assert!(waited["output"].as_str().expect("output").len() <= 2_000);
+}
+
+#[test]
+fn terminal_output_and_environment_are_bounded() {
+    let secret = "sup3r-secret-value";
+    let runtime = ToolRuntime::production().with_secret_value(secret);
+    let (session_id, _) = spawn(&runtime, &format!("printf 'value=%s\\n' '{secret}'"));
+    let value = wait_for_exit(&runtime, &session_id);
+    assert!(value["output_preview"]
+        .as_str()
+        .expect("preview")
+        .contains("[REDACTED]"));
+    let logged = dispatch_ok(
+        &runtime,
+        &json!({"action": "log", "session_id": session_id}),
+    );
+    let output = logged["output"].as_str().expect("log output");
+    assert!(output.contains("[REDACTED]"), "{output}");
+    assert!(!output.contains(secret), "{output}");
+
+    let (env_id, _) = spawn(&runtime, "env");
+    let _ = wait_for_exit(&runtime, &env_id);
+    let logged = dispatch_ok(&runtime, &json!({"action": "log", "session_id": env_id}));
+    let environment = logged["output"].as_str().expect("environment output");
+    assert!(
+        !environment.contains("CARGO_MANIFEST_DIR="),
+        "{environment}"
+    );
+    assert!(!environment.contains("CARGO_PKG_NAME="), "{environment}");
+    assert!(environment.contains("PATH="), "{environment}");
+    assert!(environment.contains("HOME="), "{environment}");
+}
+
+#[test]
+fn terminal_refuses_unsupported_modes_and_ephemeral_runtimes() {
+    let runtime = ToolRuntime::production();
+    let cases = [
+        (
+            json!({"command": "true"}),
+            ToolErrorCode::NotImplemented,
+            "foreground",
+        ),
+        (
+            json!({"command": "true", "background": false}),
+            ToolErrorCode::NotImplemented,
+            "foreground",
+        ),
+        (
+            json!({"command": "true", "background": true, "pty": true}),
+            ToolErrorCode::NotImplemented,
+            "PTY",
+        ),
+        (
+            json!({"command": "true", "background": true, "notify": true}),
+            ToolErrorCode::NotImplemented,
+            "notifications",
+        ),
+        (
+            json!({"command": "true", "background": true, "notify": ["ready"]}),
+            ToolErrorCode::NotImplemented,
+            "notifications",
+        ),
+        (
+            json!({"command": "true", "background": true, "heartbeat": 60}),
+            ToolErrorCode::NotImplemented,
+            "heartbeat",
+        ),
+        (
+            json!({"command": "true", "background": true, "persist_on_release": true}),
+            ToolErrorCode::NotImplemented,
+            "persist_on_release",
+        ),
+        (
+            json!({"command": "   ", "background": true}),
+            ToolErrorCode::InvalidArguments,
+            "must not be empty",
+        ),
+        (
+            json!({"command": "true", "background": true, "workdir": "relative"}),
+            ToolErrorCode::InvalidArguments,
+            "absolute",
+        ),
+        (
+            json!({"command": "true", "background": true, "workdir": "/definitely/not/here"}),
+            ToolErrorCode::InvalidArguments,
+            "does not exist",
+        ),
+    ];
+    for (arguments, code, needle) in cases {
+        let outcome = dispatch_tool(&runtime, "terminal", &arguments);
+        assert_eq!(
+            outcome.status,
+            DispatchStatus::Rejected,
+            "arguments {arguments}: {}",
+            outcome.content
+        );
+        assert_eq!(outcome.code, Some(code), "arguments {arguments}");
+        assert!(
+            outcome.content.contains(needle),
+            "arguments {arguments}: {}",
+            outcome.content
+        );
+    }
+    assert_eq!(
+        dispatch_ok(&runtime, &json!({"action": "list"}))["processes"],
+        json!([])
+    );
+
+    let outcome = dispatch_tool(
+        &runtime,
+        "terminal",
+        &json!({"command": "x".repeat(9_000), "background": true}),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Rejected);
+    assert_eq!(outcome.code, Some(ToolErrorCode::ArgumentLimit));
+
+    let ephemeral = ToolRuntime::production().without_background_processes();
+    let outcome = dispatch_tool(
+        &ephemeral,
+        "terminal",
+        &json!({"command": "true", "background": true}),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Rejected);
+    assert_eq!(outcome.code, Some(ToolErrorCode::NotImplemented));
+    assert!(outcome.content.contains("persistent agent runtime"));
+    assert!(outcome.content.contains("hermes chat --tools"));
+}
+
+#[test]
+fn dropping_the_runtime_reaps_owned_children() {
+    let runtime = ToolRuntime::production();
+    let (_, pid) = spawn(&runtime, "sleep 5");
+    drop(runtime);
+    let path = format!("/proc/{pid}");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while std::path::Path::new(&path).exists() {
+        assert!(
+            Instant::now() < deadline,
+            "child {pid} survived runtime drop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }

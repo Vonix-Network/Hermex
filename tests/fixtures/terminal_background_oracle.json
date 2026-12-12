@@ -1,0 +1,141 @@
+{
+  "oracle": {
+    "tag": "v1.0.2",
+    "commit": "750c82d8c6ea29fe0d431cd71d4baef86692eb64",
+    "paths": [
+      "tools/terminal_tool.py",
+      "tools/terminal_tool_background.py"
+    ],
+    "route": "registry",
+    "schema": {
+      "name": "terminal",
+      "description": "Run shell commands on the OS/shell/backend named in your environment section. The cwd and env persist between calls: activate a virtualenv or export once. Output is truncated, full text saved to a file; never pipe through head/tail just to shorten output.\n\nForeground (default) returns when done; to wait a fixed time, sleep in the foreground, never a background or polling loop. Health-check background servers separately; use process_manage for jobs. Trust the result's \"cwd\" after a cd.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "background": {
+            "type": "boolean",
+            "description": "Only for commands that must keep running after this call returns; returns a session_id.",
+            "default": false
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "workdir": {
+            "type": "string",
+            "description": "Absolute working directory for this command only."
+          },
+          "pty": {
+            "type": "boolean",
+            "default": false
+          },
+          "notify": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "heartbeat": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "persist_on_release": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "command"
+        ]
+      }
+    },
+    "background_spawn_result": {
+      "output": "Background process started",
+      "session_id": "proc_<12 hex>",
+      "pid": "<owned child pid>",
+      "exit_code": 0,
+      "error": null
+    },
+    "notes": [
+      "The oracle spawns through terminal_backends.process_registry.spawn_local; a one-shot CLI lingers for notify_on_complete processes, and persist_on_release opts out of agent-lifecycle cleanup.",
+      "The candidate implements only background=true. Foreground execution, PTY sessions, notify/watch/heartbeat delivery, persist_on_release, and retained receipts are absent and are refused with not_implemented instead of being simulated.",
+      "The candidate runs /bin/sh -c with env_clear plus a PATH/LANG/TERM/USER/SHELL allowlist, a private mode-0700 HOME/TMPDIR, and its own process group. Parent secret environment entries are not inherited.",
+      "The candidate registry is process-local and owned by one ToolRuntime; dropping the last runtime clone kills its live children. A one-call `hermes tools call` runtime therefore refuses terminal(background=true)."
+    ]
+  },
+  "candidate": {
+    "name": "terminal",
+    "description": "Run a shell command as a tracked local background process (background=true only). Returns a session_id for process_manage poll/log/wait/kill/write/submit/close. Commands run through /bin/sh -c in a sanitized environment with a private HOME. Foreground execution, PTY sessions, completion notifications, and persist_on_release are not implemented in this runtime lane and are refused explicitly.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "background": {
+          "type": "boolean",
+          "description": "Only for commands that must keep running after this call returns; returns a session_id. This lane requires true.",
+          "default": false
+        },
+        "command": {
+          "type": "string"
+        },
+        "heartbeat": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Not implemented in this lane; only 0 is accepted.",
+          "default": 0
+        },
+        "notify": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "maxItems": 16
+            }
+          ],
+          "description": "Not implemented in this lane; only notify=false is accepted.",
+          "default": false
+        },
+        "persist_on_release": {
+          "type": "boolean",
+          "description": "Not implemented in this lane; processes are killed when their owning runtime is dropped.",
+          "default": false
+        },
+        "pty": {
+          "type": "boolean",
+          "description": "Not implemented in this lane; pty=true is refused.",
+          "default": false
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Accepted for oracle schema parity; background spawns return immediately and ignore it."
+        },
+        "workdir": {
+          "type": "string",
+          "description": "Absolute working directory for this command only."
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

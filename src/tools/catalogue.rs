@@ -10,14 +10,16 @@
 //!
 //! `todo_list`, the file tools (`read_file`, `write_file`, `patch`,
 //! `search_files`), `web_search`, `web_extract`, and `jina_extract`, the
-//! local-scope `process_manage` lane (oracle schema, `list` only), plus
-//! the profile-backed lane (`memory`, `skills_list`, `skill_view`,
-//! `skill_manage`, `session_search` — these require a profile-bound runtime
-//! via [`ToolRuntime::production_for_home`] and fail closed on an unbound
-//! one) are `CatalogueClass::UserPathIntegrated` (real handlers reachable
-//! from `hermes chat --tools` and `hermes tools call`); the remaining 71
-//! entries record the upstream identity and schema surface but register no
-//! handler, so none of them is dispatchable here.
+//! local-scope `process_manage` lane and the background-only `terminal`
+//! spawner, plus the profile-backed lane (`memory`, `skills_list`,
+//! `skill_view`, `skill_manage`, `session_search` — these require a
+//! profile-bound runtime via [`ToolRuntime::production_for_home`] and fail
+//! closed on an unbound one) are `CatalogueClass::UserPathIntegrated` (real
+//! handlers reachable from `hermes chat --tools` and `hermes tools call`; the
+//! one-call CLI runtime refuses `terminal(background=true)` because it cannot
+//! own the child after the call returns). The remaining 70 entries record the
+//! upstream identity and schema surface but register no handler, so none of
+//! them is dispatchable here.
 
 use super::{CatalogueClass, OracleRoute, OracleTool};
 use std::collections::BTreeMap;
@@ -548,7 +550,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "terminal",
         toolset: "terminal",
         required: &["command"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {

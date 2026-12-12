@@ -14,10 +14,11 @@
 //! (`web_search`, `web_extract`, `jina_extract` in [`web`], running only
 //! against explicitly configured provider seams — `SEARXNG_URL`,
 //! `JINA_READER_URL` — or direct fetches under SSRF policy), and the
-//! local-scope `process_manage` lane ([`process`]: the oracle schema with only
-//! `list` implemented, and every session-scoped action refused
-//! `not_implemented`) are [`CatalogueClass::UserPathIntegrated`]. Every other
-//! oracle tool remains
+//! local-scope `process_manage` lane and the background-only `terminal`
+//! spawner ([`process`]: a process-local registry owned by one runtime, with
+//! self-owned poll/log/wait/kill/write/submit/close and explicit refusal for
+//! handoff, foreground execution, PTY, and notifications) are
+//! [`CatalogueClass::UserPathIntegrated`]. Every other oracle tool remains
 //! [`CatalogueClass::CatalogOnly`]. No MCP bridge, plugin, approval, or
 //! other agent-loop integration is claimed.
 //!
@@ -100,6 +101,7 @@ pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
     "skill_manage",
     "skill_view",
     "skills_list",
+    "terminal",
     "todo_list",
     "web_extract",
     "web_search",
@@ -235,6 +237,12 @@ pub enum PropertySchema {
         properties: Vec<ObjectProperty>,
         required: Vec<String>,
     },
+    /// Either a boolean or an array of bounded strings, matching the oracle's
+    /// `terminal.notify` `anyOf` schema.
+    BooleanOrStringArray {
+        max_items: usize,
+        max_item_len: usize,
+    },
 }
 
 impl PropertySchema {
@@ -293,6 +301,13 @@ impl PropertySchema {
         Self::ObjectArray {
             properties,
             required: required.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    pub fn boolean_or_string_array(max_items: usize, max_item_len: usize) -> Self {
+        Self::BooleanOrStringArray {
+            max_items,
+            max_item_len,
         }
     }
 
@@ -356,6 +371,19 @@ impl PropertySchema {
                     },
                 })
             }
+            Self::BooleanOrStringArray {
+                max_items,
+                max_item_len,
+            } => json!({
+                "anyOf": [
+                    {"type": "boolean"},
+                    {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": max_item_len},
+                        "maxItems": max_items,
+                    },
+                ],
+            }),
         }
     }
 
@@ -485,6 +513,40 @@ impl PropertySchema {
                         ToolErrorCode::ArgumentType,
                         format!("argument '{field}' must be an array"),
                     ));
+                }
+            }
+            Self::BooleanOrStringArray {
+                max_items,
+                max_item_len,
+            } => {
+                if value.is_boolean() {
+                    return Ok(());
+                }
+                let Some(items) = value.as_array() else {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be a boolean or an array of strings"),
+                    ));
+                };
+                if items.len() > *max_items {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!("argument '{field}' has too many items"),
+                    ));
+                }
+                for item in items {
+                    let Some(text) = item.as_str() else {
+                        return Err(ToolError::new(
+                            ToolErrorCode::ArgumentType,
+                            format!("argument '{field}' must be a boolean or an array of strings"),
+                        ));
+                    };
+                    if text.chars().count() > *max_item_len {
+                        return Err(ToolError::new(
+                            ToolErrorCode::ArgumentRange,
+                            format!("argument '{field}' contains an over-long item"),
+                        ));
+                    }
                 }
             }
         }
@@ -808,6 +870,24 @@ impl ToolRegistry {
     where
         F: Fn(&ToolContext, &Value) -> Result<Value, ToolError> + Send + Sync + 'static,
     {
+        self.register_with_timeout(name, description, schema, scopes, handler, None)
+    }
+
+    /// Register a tool with a per-call deadline. The dispatch limit still
+    /// clamps it, so this only raises a slow handler's ceiling when the
+    /// runtime was built with a matching maximum.
+    pub fn register_with_timeout<F>(
+        &mut self,
+        name: &str,
+        description: &str,
+        schema: ToolSchema,
+        scopes: &[Scope],
+        handler: F,
+        timeout: Option<Duration>,
+    ) -> Result<(), RegistryError>
+    where
+        F: Fn(&ToolContext, &Value) -> Result<Value, ToolError> + Send + Sync + 'static,
+    {
         if !valid_tool_name(name) {
             return Err(RegistryError::InvalidToolName);
         }
@@ -834,7 +914,7 @@ impl ToolRegistry {
                 description: description.to_owned(),
                 schema,
                 allowed_scopes: scopes.iter().copied().collect(),
-                timeout: None,
+                timeout,
                 handler: Arc::new(handler),
             },
         );
@@ -922,6 +1002,8 @@ pub struct ToolContext {
     deadline: Instant,
     max_result_bytes: usize,
     profile_home: Option<Arc<crate::home::ProfileHome>>,
+    owner_id: String,
+    background_processes: bool,
 }
 
 impl ToolContext {
@@ -947,6 +1029,18 @@ impl ToolContext {
     /// runtime built with [`ToolRuntime::production`].
     pub fn profile_home(&self) -> Option<Arc<crate::home::ProfileHome>> {
         self.profile_home.clone()
+    }
+
+    /// Opaque identity of the runtime that owns this call. Process records are
+    /// stamped with it and filtered on it; it is never accepted from the caller.
+    pub(crate) fn owner_id(&self) -> &str {
+        &self.owner_id
+    }
+
+    /// Whether this runtime outlives a single dispatch. One-call CLI runtimes
+    /// report false so `terminal` cannot start an unmanageable child.
+    pub(crate) fn background_processes_allowed(&self) -> bool {
+        self.background_processes
     }
 
     /// Fail with [`ToolErrorCode::Cancelled`] or [`ToolErrorCode::Timeout`].
@@ -1152,6 +1246,8 @@ pub struct ToolRuntime {
     limits: DispatchLimits,
     secret_values: Arc<Vec<String>>,
     profile_home: Option<Arc<crate::home::ProfileHome>>,
+    owner: Arc<process::ProcessOwner>,
+    background_processes: bool,
 }
 
 impl ToolRuntime {
@@ -1207,7 +1303,17 @@ impl ToolRuntime {
             limits,
             secret_values: Arc::new(Vec::new()),
             profile_home: None,
+            owner: Arc::new(process::ProcessOwner::generate()),
+            background_processes: true,
         })
+    }
+
+    /// Mark this runtime as one that is torn down when a single call returns
+    /// (`hermes tools call`). `terminal` refuses a background spawn instead of
+    /// starting a child that no later call could reach.
+    pub fn without_background_processes(mut self) -> Self {
+        self.background_processes = false;
+        self
     }
 
     pub fn registry(&self) -> &ToolRegistry {
@@ -1321,6 +1427,8 @@ impl ToolRuntime {
             deadline: Instant::now() + timeout,
             max_result_bytes: self.limits.max_result_bytes,
             profile_home: self.profile_home.clone(),
+            owner_id: self.owner.id().to_owned(),
+            background_processes: self.background_processes,
         };
         let handler = Arc::clone(&tool.handler);
         let worker_context = context.clone();
@@ -1486,6 +1594,7 @@ pub fn production_registry_with_root_and_web(
     filesystem::register_filesystem_tools(&mut registry, root)
         .expect("filesystem tool registrations are valid");
     process::register_process_tool(&mut registry).expect("process_manage registration is valid");
+    process::register_terminal_tool(&mut registry).expect("terminal registration is valid");
     web::register_web_tools(&mut registry, web_config).expect("web tool registrations are valid");
     memory::register_memory_tool(&mut registry).expect("memory tool registration is valid");
     skills::register_skills_tools(&mut registry).expect("skills tool registrations are valid");

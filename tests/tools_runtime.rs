@@ -71,11 +71,11 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
             .collect::<BTreeSet<_>>()
     );
 
-    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&71));
+    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&70));
     assert_eq!(catalogue_class_counts().get("dispatchable"), None);
     assert_eq!(
         catalogue_class_counts().get("user_path_integrated"),
-        Some(&14)
+        Some(&15)
     );
     assert_eq!(catalogue_class_counts().get("unimplemented"), None);
     assert_eq!(
@@ -153,13 +153,17 @@ fn echo_dispatches_through_the_production_runtime() {
 fn unknown_and_catalogued_but_unimplemented_tools_fail_closed() {
     let runtime = ToolRuntime::production();
 
-    let catalogued = runtime.dispatch(DispatchRequest::new("terminal", "{}"));
+    let catalogued = runtime.dispatch(DispatchRequest::new("read_terminal", "{}"));
     assert_eq!(catalogued.status, DispatchStatus::Rejected);
     assert_eq!(catalogued.code, Some(ToolErrorCode::NotImplemented));
     assert!(error_json(&catalogued)["error"]
         .as_str()
         .expect("error text")
         .contains("catalogued but not implemented"));
+
+    let missing = runtime.dispatch(DispatchRequest::new("terminal", "{}"));
+    assert_eq!(missing.status, DispatchStatus::Rejected);
+    assert_eq!(missing.code, Some(ToolErrorCode::MissingArgument));
 
     let unknown = runtime.dispatch(DispatchRequest::new("not_a_tool", "{}"));
     assert_eq!(unknown.status, DispatchStatus::Rejected);

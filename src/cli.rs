@@ -431,7 +431,10 @@ fn sessions_command(
 }
 
 fn tools_command(home: &ProfileHome, args: ToolsArgs) -> Result<String, AppError> {
-    let runtime = tools::ToolRuntime::production_for_home(home.clone());
+    // One call per process: a background child would be unreachable (and is
+    // reaped) once this runtime drops, so `terminal` refuses the spawn here.
+    let runtime =
+        tools::ToolRuntime::production_for_home(home.clone()).without_background_processes();
     match args.command {
         ToolsCommand::List => {
             let names = runtime

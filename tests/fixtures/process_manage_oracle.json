@@ -60,27 +60,45 @@
       }
     },
     "implemented_actions": [
-      "list"
+      "list",
+      "poll",
+      "log",
+      "wait",
+      "kill",
+      "write",
+      "submit",
+      "close"
     ],
     "unsupported_actions": {
       "actions": [
-        "poll",
-        "log",
-        "wait",
-        "kill",
-        "write",
-        "submit",
-        "close",
         "handoff"
       ],
       "candidate_code": "not_implemented",
       "candidate_status": "rejected",
-      "note": "The oracle resolves these against its live process registry. This candidate has no background-process spawner, process handles, stdin pipes, retained-receipt reader, or ownership context, so it refuses the action before any process lookup, signal, or write instead of fabricating a registry result."
+      "note": "handoff needs parent/child ownership context, which this runtime lane does not model. Every self-owned action is implemented against the runtime's own process records; handoff is refused before any process lookup or ownership mutation."
+    },
+    "candidate_limits": {
+      "registry_scope": "process-local, owned by one ToolRuntime; foreign owners are indistinguishable from missing ids",
+      "max_tracked_processes": 64,
+      "finished_ttl_seconds": 1800,
+      "rolling_output_bytes": 200000,
+      "poll_preview_bytes": 1000,
+      "wait_kill_snapshot_bytes": 2000,
+      "log_max_lines": 2000,
+      "log_max_bytes": 16000,
+      "stdin_max_bytes": 8192,
+      "wait_max_seconds": 4,
+      "wait_dispatch_margin_millis": 100,
+      "spawner": "/bin/sh -c, sanitized environment, private HOME/TMPDIR, own process group",
+      "retained_receipts": "not implemented; in-memory only while the owning runtime lives",
+      "notifications": "not implemented; poll/wait are the only observation paths"
     },
     "notes": [
-      "The oracle lists the live registry plus retained receipts; this candidate has no producer for either, so list returns the empty set.",
+      "The oracle keeps live process handles in a module-global registry and retains completed receipts for 7 days. This candidate keeps its registry in the current process, filters every query on the owning runtime, retains finished records for 30 minutes, and has no on-disk receipts.",
+      "The oracle's spawner uses a login shell and a PTY path for interactive stdin. This candidate uses /bin/sh -c with a stdin pipe for every background process, so write/submit/close work without a PTY; PTY sessions are refused.",
+      "The oracle waits up to TERMINAL_TIMEOUT (180s). This candidate caps a wait at 4 seconds and below the dispatch deadline so the handler returns the oracle-shaped timeout result instead of the runtime cutting the call.",
       "The candidate adds additionalProperties=false and schema-level type/range validation before the handler runs; the oracle schema has no maximum on timeout/offset/limit and does not close additional properties.",
-      "The candidate validates a supplied session_id before refusing a session-scoped action; list ignores the field, as the oracle does.",
+      "A syntactically valid id that resolves to no owned record returns the oracle's not_found result; an id owned by another runtime is treated the same way, so foreign handles are not enumerable. No action accepts a host PID.",
       "The oracle registers process_manage in its hosted allowlist because hosted agents manage sandbox processes; this candidate has no sandbox seam, so the lane is local scope only."
     ]
   },
@@ -106,6 +124,99 @@
       },
       "result": {
         "processes": []
+      }
+    },
+    {
+      "name": "poll unknown id",
+      "arguments": {
+        "action": "poll",
+        "session_id": "proc_4dae56ca81f6"
+      },
+      "result": {
+        "status": "not_found",
+        "error": "No process with ID proc_4dae56ca81f6"
+      }
+    },
+    {
+      "name": "log unknown id",
+      "arguments": {
+        "action": "log",
+        "session_id": "proc_4dae56ca81f6",
+        "offset": 0,
+        "limit": 10
+      },
+      "result": {
+        "status": "not_found",
+        "error": "No process with ID proc_4dae56ca81f6"
+      }
+    },
+    {
+      "name": "wait unknown id",
+      "arguments": {
+        "action": "wait",
+        "session_id": "proc_4dae56ca81f6",
+        "timeout": 1
+      },
+      "result": {
+        "status": "not_found",
+        "error": "No process with ID proc_4dae56ca81f6"
+      }
+    },
+    {
+      "name": "kill unknown id",
+      "arguments": {
+        "action": "kill",
+        "session_id": "proc_4dae56ca81f6"
+      },
+      "result": {
+        "status": "not_found",
+        "error": "No process with ID proc_4dae56ca81f6"
+      }
+    },
+    {
+      "name": "write unknown id",
+      "arguments": {
+        "action": "write",
+        "session_id": "proc_4dae56ca81f6",
+        "data": "input"
+      },
+      "result": {
+        "status": "not_found",
+        "error": "No process with ID proc_4dae56ca81f6"
+      }
+    },
+    {
+      "name": "submit unknown id",
+      "arguments": {
+        "action": "submit",
+        "session_id": "proc_4dae56ca81f6",
+        "data": "input"
+      },
+      "result": {
+        "status": "not_found",
+        "error": "No process with ID proc_4dae56ca81f6"
+      }
+    },
+    {
+      "name": "close unknown id",
+      "arguments": {
+        "action": "close",
+        "session_id": "proc_4dae56ca81f6"
+      },
+      "result": {
+        "status": "not_found",
+        "error": "No process with ID proc_4dae56ca81f6"
+      }
+    },
+    {
+      "name": "short prefix is not resolved",
+      "arguments": {
+        "action": "poll",
+        "session_id": "4da"
+      },
+      "result": {
+        "status": "not_found",
+        "error": "No process with ID 4da"
       }
     }
   ]

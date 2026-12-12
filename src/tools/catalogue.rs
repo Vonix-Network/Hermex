@@ -8,11 +8,12 @@
 //! `registry.dispatch`; `AgentLoop` tools are refused by
 //! `tools.calls.handle_function_call` because `run_agent` owns them.
 //!
-//! Every entry is `CatalogueClass::CatalogOnly` except `todo_list` and the
-//! file tools (`read_file`, `write_file`, `patch`, `search_files`), which
-//! have real offline handlers reachable from `hermes chat --tools`. The
-//! remaining 80 entries record the upstream identity and schema surface but
-//! register no handler, so none of them is dispatchable here.
+//! `todo_list`, the file tools (`read_file`, `write_file`, `patch`,
+//! `search_files`), `web_search`, `web_extract`, and `jina_extract` are
+//! `CatalogueClass::UserPathIntegrated` (real handlers reachable from
+//! `hermes chat --tools` and `hermes tools call`); the remaining 77 entries
+//! record the upstream identity and schema surface but register no handler,
+//! so none of them is dispatchable here.
 
 use super::{CatalogueClass, OracleRoute, OracleTool};
 use std::collections::BTreeMap;
@@ -200,7 +201,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "jina_extract",
         toolset: "web",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -585,14 +586,14 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "web_extract",
         toolset: "web",
         required: &["urls"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "web_search",
         toolset: "web",
         required: &["query"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {

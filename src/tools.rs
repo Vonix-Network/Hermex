@@ -6,15 +6,17 @@
 //! validation, and exposes a production-callable dispatcher with bounded
 //! arguments, results, timeouts, cancellation, and redaction.
 //!
-//! Boundary: every oracle tool is [`CatalogueClass::CatalogOnly`] except
-//! `todo_list`, backed by the in-memory store in [`todo`], and the file
-//! tools (`read_file`, `write_file`, `patch`, `search_files`) backed by
-//! [`filesystem`], which are [`CatalogueClass::UserPathIntegrated`]. The
-//! filesystem tools are confined to one canonical workspace root captured
-//! at registry construction (`HERMES_WORKSPACE`, else the process working
-//! directory; see [`production_registry_with_workspace`]). No other
-//! upstream handler, MCP bridge, plugin, approval, or agent-loop
-//! integration is claimed.
+//! Boundary: `todo_list` (in-memory store in [`todo`]), the file tools
+//! (`read_file`, `write_file`, `patch`, `search_files` in [`filesystem`],
+//! confined to one canonical workspace root captured at registry
+//! construction — `HERMES_WORKSPACE`, else the process working directory;
+//! see [`production_registry_with_workspace`]), and the web tools
+//! (`web_search`, `web_extract`, `jina_extract` in [`web`], running only
+//! against explicitly configured provider seams — `SEARXNG_URL`,
+//! `JINA_READER_URL` — or direct fetches under SSRF policy) are
+//! [`CatalogueClass::UserPathIntegrated`]. Every other oracle tool remains
+//! [`CatalogueClass::CatalogOnly`]. No MCP bridge, plugin, approval, or
+//! other agent-loop integration is claimed.
 //!
 //! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
 //! the shared token at the deadline, but a handler that never checks its
@@ -24,6 +26,7 @@
 mod catalogue;
 mod filesystem;
 mod todo;
+mod web;
 
 pub use catalogue::{
     catalogue_class_counts, oracle_tool, oracle_tools, ORACLE_COMMIT, ORACLE_TAG, ORACLE_TOOLS,
@@ -31,6 +34,11 @@ pub use catalogue::{
 };
 pub use filesystem::{
     DEFAULT_READ_LIMIT, MAX_READ_CHARS, MAX_READ_FILE_BYTES, MAX_SEARCH_LIMIT, MAX_WRITE_BYTES,
+};
+
+pub use web::{
+    WebProviderConfig, DEFAULT_EXTRACT_CHAR_LIMIT, MAX_EXTRACT_CHAR_LIMIT, MAX_SEARCH_QUERY_CHARS,
+    MAX_SEARCH_RESULTS, MAX_WEB_BODY_BYTES, MIN_EXTRACT_CHAR_LIMIT,
 };
 
 use serde_json::{json, Map, Value};
@@ -74,7 +82,10 @@ pub const PRODUCTION_PROBE_TOOLS: &[&str] = &[
 
 /// Oracle-named tools with a real handler in [`production_registry`].
 pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] =
-    &["patch", "read_file", "search_files", "todo_list", "write_file"];
+    &[
+        "jina_extract", "patch", "read_file", "search_files", "todo_list", "web_extract",
+        "web_search", "write_file",
+    ];
 
 // ── Oracle catalogue ────────────────────────────────────────────────────────
 
@@ -1066,9 +1077,10 @@ pub struct ToolRuntime {
 
 impl ToolRuntime {
     /// Production runtime with the deterministic probe registry, the in-memory
-    /// `todo_list` store, and default limits. The filesystem tools are
-    /// confined to the workspace root resolved by [`production_registry`]
-    /// (`HERMES_WORKSPACE`, else the process working directory).
+    /// `todo_list` store, the file tools confined to the workspace root
+    /// resolved by [`production_registry`] (`HERMES_WORKSPACE`, else the
+    /// process working directory), the env-configured web tools, and default
+    /// limits.
     pub fn production() -> Self {
         Self::from_registry_with_limits(production_registry(), DispatchLimits::default())
             .expect("production registry and limits are valid")
@@ -1344,19 +1356,20 @@ fn dispatch_status(code: ToolErrorCode) -> DispatchStatus {
 /// handlers. The file tools' workspace root is resolved from
 /// `HERMES_WORKSPACE` when set and non-empty, otherwise the process
 /// working directory (canonicalized); with no usable root they fail closed.
+/// The web lane ([`web`]) is configured from the environment (`SEARXNG_URL`,
+/// `JINA_READER_URL`, `JINA_API_KEY`) at registration time.
 pub fn production_registry() -> ToolRegistry {
-    production_registry_with_root(filesystem::resolve_production_root())
+    production_registry_with_root_and_web(
+        filesystem::resolve_production_root(),
+        WebProviderConfig::from_env(),
+    )
 }
 
 /// Production registry with the file tools confined to `root` (`None`
-/// registers them fail-closed with no workspace root).
+/// registers them fail-closed with no workspace root) and the web lane
+/// configured from the environment.
 pub fn production_registry_with_root(root: Option<PathBuf>) -> ToolRegistry {
-    let mut registry = ToolRegistry::new();
-    register_probe_tools(&mut registry).expect("built-in probe registrations are valid");
-    todo::register_todo_tool(&mut registry).expect("todo_list registration is valid");
-    filesystem::register_filesystem_tools(&mut registry, root)
-        .expect("filesystem tool registrations are valid");
-    registry
+    production_registry_with_root_and_web(root, WebProviderConfig::from_env())
 }
 
 /// Production registry with the file tools confined to `root`.
@@ -1364,6 +1377,29 @@ pub fn production_registry_with_workspace(root: impl Into<PathBuf>) -> ToolRegis
     production_registry_with_root(Some(root.into()))
 }
 
+/// Build the production registry with an explicit web-provider configuration
+/// and an explicit filesystem workspace root. Deterministic tests use this
+/// to point the web lane at loopback fixtures (see
+/// [`WebProviderConfig::for_fixtures`]) and the file tools at temp roots
+/// without mutating process environment.
+pub fn production_registry_with_root_and_web(
+    root: Option<PathBuf>,
+    web_config: WebProviderConfig,
+) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    register_probe_tools(&mut registry).expect("built-in probe registrations are valid");
+    todo::register_todo_tool(&mut registry).expect("todo_list registration is valid");
+    filesystem::register_filesystem_tools(&mut registry, root)
+        .expect("filesystem tool registrations are valid");
+    web::register_web_tools(&mut registry, web_config).expect("web tool registrations are valid");
+    registry
+}
+
+/// Build the production registry with an explicit web-provider configuration
+/// and the default filesystem workspace root.
+pub fn production_registry_with_web_config(config: WebProviderConfig) -> ToolRegistry {
+    production_registry_with_root_and_web(filesystem::resolve_production_root(), config)
+}
 fn register_probe_tools(registry: &mut ToolRegistry) -> Result<(), RegistryError> {
     let echo_schema = ToolSchema::new()
         .property("message", PropertySchema::string(0, 4096))

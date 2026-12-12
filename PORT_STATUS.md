@@ -6,23 +6,24 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 ## Pinned identity
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-full-port-wave2`
-- Candidate commit: `52fd8a4314d5a287da52e4086f3eaddeeb1d97c0`
-- Candidate tree: `43981b770dd5e4274e8c3cc5fad0bbc0a3fe93a7`
+- Candidate commit: `275cde6c6416dbaeba541347d827b278ff029249`
+- Candidate tree: `29ee40627e7924528d61a0f82148c77c9573e2ed`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
 ## Combined integration state
 
 This worktree is the exact successor of the bounded tools-parity candidate with the
-`process_manage` lane integrated. Existing provider, persistence, gateway, MCP, plugin, controls,
-and CLI behavior is unchanged except for the oracle-shaped process-management handler and its
-explicit unsupported-action boundary.
+self-owned terminal/process runtime integrated. Existing provider, persistence, gateway, MCP,
+plugin, controls, and CLI behavior is unchanged except for the oracle-shaped process-management
+handler and the bounded background terminal runtime.
 
-Fresh whole-tree gates on commit `52fd8a4314d5a287da52e4086f3eaddeeb1d97c0` pass:
+Fresh whole-tree gates on commit `275cde6c6416dbaeba541347d827b278ff029249` pass:
 `cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (171 passed, 1 ignored),
+`cargo test --all-targets --offline --locked --no-fail-fast` (185 passed, 1 ignored),
 and `cargo clippy --all-targets --all-features --offline --locked -- -D warnings`.
-The process lane is candidate-only; no release, deployment, publication, push, or production
+A fresh release build and mode-0700 isolated-home CLI smoke also passed for version, help,
+`tools list`, and `process_manage:list`. No release, deployment, publication, push, or production
 effect was performed.
 
 ## Tools parity wave 1
@@ -30,7 +31,8 @@ effect was performed.
 The 85-entry pinned catalogue was classified by side effect and context. The bounded local
 handlers now reachable on the real user path are `jina_extract`, `memory`, `patch`,
 `process_manage`, `read_file`, `search_files`, `session_search`, `skill_manage`, `skill_view`,
-`skills_list`, `todo_list`, `web_extract`, `web_search`, and `write_file`; the other 71 entries
+`skills_list`, `todo_list`, `web_extract`, `web_search`, and `write_file`; `terminal` and its
+self-owned background-process path are now also user-path-integrated. The other 70 entries
 remain `catalog_only`.
 
 | Class | Count | Examples / reason |
@@ -62,7 +64,7 @@ be a separate local-discovery subsystem, not a bounded utility.
 | CLI/profile/config path | wired; selected home is ensured before command use | Unix adversarial symlink tests pass; Windows ACL/reparse behavior not executed |
 | Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures | no live network provider or credential path |
 | Bounded agent/tool-call loop | wired for six `port_probe_*` witnesses plus the real `todo_list`
-  and local file/process handlers | the other 71 catalogued oracle tools remain fail-closed `not_implemented` |
+  and local file/process handlers | the other 70 catalogued oracle tools remain fail-closed `not_implemented` |
 | Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
 | Server-request/control push and replay | bounded in-memory approval/clarify/sudo/secret producer; loopback fixtures pass | no provider/tool trigger, vault prompt, persistence, or multi-actor policy |
 | Provider/tool-triggered approvals, live MCP execution, live plugin execution | unsupported | control state machine has no provider/tool producer; MCP/plugin manifests are declarative and disabled by default |
@@ -107,12 +109,27 @@ and is never persisted or written to disk. Like the oracle's per-agent `TodoStor
 starts empty, so `hermes tools call todo_list` does not carry state between separate invocations.
 
 The text `chat` path refuses a provider response that contains tool calls. The mock provider remains
-text-only. This is not full upstream tool parity: the remaining 71 catalogued oracle tools remain
+text-only. This is not full upstream tool parity: the remaining 70 catalogued oracle tools remain
 non-dispatchable, and MCP/plugin execution is not implemented.
 
-## Unsupported or unavailable behavior
+## Self-owned process runtime
 
-Live network providers and credentials, the other 84 catalogued oracle tool handlers,
+`terminal(background=true)` creates an opaque `proc_<16 hex>` record in a process-local registry
+owned by the current `ToolRuntime`. The command runs through `/bin/sh -c` with a sanitized
+allowlisted environment, private mode-0700 `HOME` and `TMPDIR`, absolute existing workdir, bounded
+command/input/output, and piped stdin/stdout/stderr. `process_manage` supports `list`, `poll`,
+`log`, `wait`, `kill`, `write`, `submit`, and `close` for records owned by that runtime. Foreign
+or malformed IDs fail closed; arbitrary PIDs are never accepted. Finished records remain readable
+for 30 minutes, the registry retains at most 64 records, and live children are terminated when
+the owning runtime drops.
+
+This is bounded process-local behavior, not full upstream receipt or desktop parity: cross-session
+retention, crash recovery, completion notifications, PTYs, foreground terminal calls,
+`persist_on_release`, and `handoff` remain unsupported. `kill` targets only the direct child;
+descendants that keep pipes open are not signalled.
+
+
+Live network providers and credentials, the other 70 catalogued oracle tool handlers,
 provider/tool-triggered approvals, vault and multi-actor approval policy, live MCP/plugin
 execution, desktop completion, public binds, Windows named pipes, and external
 service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was

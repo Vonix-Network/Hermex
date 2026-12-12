@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Repaired the wave-18 independent-review findings for `execute_code`. The host workspace, the
+  private script tree, and the RPC responses directory are now mounted read-only to the script;
+  `read_file`, `search_files`, and `patch` run inside the sandbox against that mount, and the only
+  host mutation path is a descriptor-relative `write_file` RPC that walks each component with
+  `openat`/`openat2(O_NOFOLLOW|O_DIRECTORY)` from the already-open workspace fd. Workspace byte
+  and new-entry quotas are charged at write time (defaults 64 MiB / 2048) with no periodic tree
+  walk; a breach is fatal, overwrites count every byte, and the old path-based filesystem-dispatch
+  workers are gone. The verified bubblewrap binary and resolved interpreter are pinned by opened
+  fds and executed through `/proc/self/fd`, and the behavioral isolation probe (including the
+  Python 3.8+ check) runs before any user code. Child cleanup uses `waitid(WNOWAIT)` so the zombie
+  leader pins the PID/PGID while the group is signalled and the child is reaped afterward; a
+  pidfd is used where available, and no signal is sent after a successful reap. Trusted workspace
+  roots, configured cwds, write paths, and the private root reject credential/config/socket
+  components; the private root also gets symlink, ownership, mode, broad-prefix, and
+  home-containment checks. `terminal` now requires a fixed simple-utility allowlist and refuses
+  workspace/relative executables such as `./payload.sh` in addition to its structural operator
+  checks. Added adversarial tests for component replacement races, write-time byte/entry quota
+  bursts, read-only workspace mutation, payload-script rejection, unsafe private roots,
+  self-deleting verified executables, post-reap PID/PGID behaviour, FIFO/directory RPC requests,
+  timeout/cancellation cleanup, and updated metadata. No release, full-parity, live-provider,
+  deployment, push, restart, or production effect was added or performed; the lane remains
+  Linux-only and fails closed.
+
 - Repaired the wave-17 independent-review findings for `execute_code`. The bubblewrap backend is
   now accepted only after binary identity checks (regular executable, trusted owner/mode,
   `bubblewrap N.N.N` version shape, required `--help` surface, unknown-option refusal) and a

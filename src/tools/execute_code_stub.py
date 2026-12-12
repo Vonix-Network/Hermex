@@ -14,8 +14,9 @@ Threat model: the sandboxed script necessarily holds the key in its own
 process memory (it must compute tags), so the key is not a secret from the
 script. Same-uid ptrace or memory access can also recover it. The split/encoded
 forms of the key are not fully redactable; only exact occurrences in captured
-output are scrubbed. The Rust file handlers, not the key, are the confinement
-boundary.
+output are scrubbed. The read-only workspace/runtime mount and the parent's
+descriptor-relative, quota-accounted write RPC, not the key, are the
+confinement boundary.
 
 Only the bounded local set is implemented. Web stubs return a structured
 not_implemented result and never touch the network.
@@ -194,22 +195,212 @@ def _call(tool_name, args):
 
 
 # ---------------------------------------------------------------------------
-# Local tools (allow-listed by the parent RPC service)
+# Local tools
+#
+# read_file/search_files run entirely in the sandbox against the read-only
+# workspace mount. patch reads locally and sends the full new content through
+# write_file, the only host-mutating RPC; the parent accounts every byte and
+# new entry at write time and walks the target with openat from the pinned
+# workspace descriptor. write_file/terminal are the only allow-listed RPCs.
 # ---------------------------------------------------------------------------
 
+_MAX_READ_FILE_BYTES = 16 * 1024 * 1024
+_MAX_WRITE_BYTES = 1024 * 1024
+_MAX_SEARCH_FILE_BYTES = 1024 * 1024
+_MAX_SEARCH_SCAN_BYTES = 64 * 1024 * 1024
+_MAX_SEARCH_FILES = 10000
+_MAX_SEARCH_MATCHES = 10000
+_MAX_LINE_CHARS = 2000
+_IGNORED_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "build",
+    "dist",
+    "vendor",
+    "target",
+}
+_CREDENTIAL_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config"}
+_CREDENTIAL_NAMES = {
+    "auth.json",
+    "auth.lock",
+    ".netrc",
+    "_netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".envrc",
+    "credentials",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "authorized_keys",
+}
+
+
+def _error(message, code):
+    return {"error": message, "code": code}
+
+
+def _workspace_root():
+    return os.path.realpath(os.getcwd())
+
+
+def _local_path(raw):
+    """Lexically resolve a read path under the script directory.
+
+    The read-only bind mount is the confinement boundary; this check keeps the
+    tool contract (no `..` escapes, no host-looking absolute paths) and avoids
+    reading the private RPC/script tree through a `..` traversal. A symlink
+    inside the workspace is followed by open(2) but resolves inside the
+    sandbox's mount namespace, never to a host path outside the mount.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None, _error("path must not be empty", "invalid_arguments")
+    if "\x00" in raw:
+        return None, _error("path must not contain NUL bytes", "invalid_arguments")
+    if raw.startswith("~"):
+        return None, _error(
+            "path does not expand '~'; use a path under the script directory",
+            "path_escape",
+        )
+    root = _workspace_root()
+    candidate = raw if os.path.isabs(raw) else os.path.join(root, raw)
+    normalized = os.path.normpath(candidate)
+    if normalized != root and not normalized.startswith(root + os.sep):
+        return None, _error(
+            "path resolves outside the script directory; refusing",
+            "path_escape",
+        )
+    for component in normalized.split(os.sep):
+        lower = component.lower()
+        if lower in _CREDENTIAL_DIRS or lower in _CREDENTIAL_NAMES:
+            return None, _error(
+                "access denied: '%s' is a protected credential path" % raw,
+                "access_denied",
+            )
+        if lower.endswith(".sock"):
+            return None, _error(
+                "access denied: '%s' is a socket path" % raw,
+                "access_denied",
+            )
+    return normalized, None
+
+
+def _read_text(raw, size_cap=_MAX_READ_FILE_BYTES):
+    path, error = _local_path(raw)
+    if error is not None:
+        return None, error
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(size_cap + 1)
+    except OSError as read_error:
+        return None, _error("cannot read '%s': %s" % (raw, read_error), "handler_error")
+    if len(data) > size_cap:
+        return None, _error(
+            "file '%s' exceeds the %d byte read cap" % (raw, size_cap),
+            "argument_limit",
+        )
+    if b"\x00" in data:
+        return None, _error(
+            "file '%s' appears to be binary (contains NUL bytes)" % raw,
+            "handler_error",
+        )
+    try:
+        return data.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, _error(
+            "file '%s' is not valid UTF-8 text" % raw, "handler_error"
+        )
+
+
 def read_file(path, offset=1, limit=2000):
-    """Read a text file (1-indexed lines). Returns a dict with content/total_lines."""
-    return _call("read_file", {"path": path, "offset": offset, "limit": limit})
+    """Read a text file (1-indexed lines) from the sandbox workspace mount."""
+    if not isinstance(path, str):
+        return _error("read_file requires a string path", "invalid_arguments")
+    try:
+        offset = int(offset)
+        limit = int(limit)
+    except (TypeError, ValueError):
+        return _error("read_file offset and limit must be integers", "invalid_arguments")
+    limit = max(1, min(limit, 2000))
+    content, error = _read_text(path)
+    if error is not None:
+        return error
+    lines = content.splitlines()
+    total_lines = len(lines)
+    if offset < 0:
+        served = min(-offset, limit, total_lines)
+        start = total_lines - served
+        count = served
+    elif total_lines == 0:
+        start = 0
+        count = 0
+    else:
+        start_one = max(1, offset)
+        if start_one > total_lines:
+            start = total_lines
+            count = 0
+        else:
+            start = start_one - 1
+            count = min(limit, total_lines - start)
+    formatted = []
+    truncated_lines = False
+    for index in range(start, start + count):
+        line = lines[index]
+        if len(line) > _MAX_LINE_CHARS:
+            line = line[:_MAX_LINE_CHARS] + "... [truncated]"
+            truncated_lines = True
+        formatted.append("%d|%s" % (index + 1, line))
+    rendered = "\n".join(formatted)
+    end_line = start + count
+    truncated = end_line < total_lines
+    result = {
+        "content": rendered,
+        "total_lines": total_lines,
+        "file_size": len(content.encode("utf-8")),
+        "truncated": truncated,
+    }
+    if truncated_lines:
+        result["truncated_lines"] = True
+    if truncated:
+        result["next_offset"] = end_line + 1
+        result["hint"] = "Use offset=%d to continue reading (showing %d-%d of %d lines)" % (
+            end_line + 1,
+            start + 1,
+            end_line,
+            total_lines,
+        )
+    return result
 
 
 def write_file(path, content, cross_profile=False):
-    """Write a file (always overwrites). Returns a dict with the write status."""
+    """Write a file through the parent's descriptor-relative quota RPC."""
     if cross_profile:
-        return {
-            "error": "cross_profile writes are not implemented in this candidate",
-            "code": "not_implemented",
-        }
+        return _error(
+            "cross_profile writes are not implemented in this candidate",
+            "not_implemented",
+        )
+    if not isinstance(path, str) or not isinstance(content, str):
+        return _error("write_file requires string path and content", "invalid_arguments")
+    if len(content.encode("utf-8")) > _MAX_WRITE_BYTES:
+        return _error(
+            "content exceeds the %d byte write cap" % _MAX_WRITE_BYTES,
+            "argument_limit",
+        )
     return _call("write_file", {"path": path, "content": content})
+
+
+def _glob_matches(pattern, rel, name):
+    import fnmatch
+
+    return fnmatch.fnmatchcase(rel, pattern) or fnmatch.fnmatchcase(name, pattern)
 
 
 def search_files(
@@ -223,20 +414,120 @@ def search_files(
     context=0,
     order="discovery",
 ):
-    """Search file contents or find files by name inside the script directory."""
-    payload = {
-        "pattern": pattern,
-        "target": target,
-        "path": path,
-        "limit": limit,
-        "offset": offset,
-        "output_mode": output_mode,
-        "context": context,
-        "order": order,
-    }
-    if file_glob is not None:
-        payload["file_glob"] = file_glob
-    return _call("search_files", payload)
+    """Search file contents or find files by name inside the read-only mount."""
+    del output_mode, context, order
+    import re
+
+    target = "files" if target in ("find", "files") else "content"
+    if target != "files" and (not isinstance(pattern, str) or not pattern):
+        return _error(
+            "search_files needs a non-empty pattern for a content search",
+            "invalid_arguments",
+        )
+    if isinstance(pattern, str) and len(pattern) > 8192:
+        return _error("search pattern exceeds the 8192 byte cap", "argument_limit")
+    try:
+        limit = max(1, min(int(limit), 500))
+        offset = max(0, min(int(offset), 100000))
+    except (TypeError, ValueError):
+        return _error("search limit/offset must be integers", "invalid_arguments")
+    regex = None
+    if target != "files":
+        try:
+            regex = re.compile(pattern)
+        except re.error as compile_error:
+            return _error(
+                "invalid regex '%s': %s" % (pattern, compile_error), "invalid_arguments"
+            )
+    root, error = _local_path(path if isinstance(path, str) else ".")
+    if error is not None:
+        return error
+    if not os.path.exists(root):
+        return _error("search path does not exist: '%s'" % path, "handler_error")
+
+    matches = []
+    omitted = 0
+    scanned_bytes = 0
+    visited = 0
+    truncated = False
+    seen = 0
+
+    def consider(rel, name, abs_path):
+        nonlocal scanned_bytes, visited, truncated, seen, omitted
+        visited += 1
+        if visited > _MAX_SEARCH_FILES:
+            truncated = True
+            return
+        if file_glob is not None and not _glob_matches(file_glob, rel, name):
+            return
+        if target == "files":
+            if regex is not None:
+                return
+            if re.search(pattern, rel):
+                seen += 1
+                if seen > offset and len(matches) < limit:
+                    matches.append({"path": rel})
+                elif len(matches) >= limit:
+                    truncated = True
+            return
+        try:
+            size = os.path.getsize(abs_path)
+        except OSError:
+            return
+        if size > _MAX_SEARCH_FILE_BYTES:
+            omitted += 1
+            return
+        if scanned_bytes + size > _MAX_SEARCH_SCAN_BYTES:
+            truncated = True
+            return
+        try:
+            with open(abs_path, "rb") as handle:
+                data = handle.read(_MAX_SEARCH_FILE_BYTES + 1)
+        except OSError:
+            return
+        scanned_bytes += len(data)
+        if b"\x00" in data:
+            omitted += 1
+            return
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            omitted += 1
+            return
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if regex.search(line):
+                seen += 1
+                if seen > offset and len(matches) < limit:
+                    matches.append({"path": rel, "line": lineno, "text": line[:8192]})
+                if len(matches) >= limit:
+                    truncated = True
+                    return
+
+    if os.path.isfile(root):
+        consider(os.path.basename(root), os.path.basename(root), root)
+    else:
+        for directory, directory_names, file_names in os.walk(root):
+            directory_names[:] = sorted(
+                name
+                for name in directory_names
+                if name not in _IGNORED_DIRS
+                and name not in _CREDENTIAL_DIRS
+                and not name.startswith(".")
+            )
+            for name in sorted(file_names):
+                if name.startswith(".") or name.lower() in _CREDENTIAL_NAMES:
+                    continue
+                abs_path = os.path.join(directory, name)
+                if os.path.islink(abs_path):
+                    continue
+                rel = os.path.relpath(abs_path, root)
+                consider(rel, name, abs_path)
+                if len(matches) >= limit and visited > _MAX_SEARCH_FILES:
+                    break
+    result = {"matches": matches, "truncated": truncated or len(matches) >= limit}
+    if omitted:
+        result["omitted_files"] = omitted
+    return result
 
 
 def patch(
@@ -248,26 +539,46 @@ def patch(
     patch=None,
     cross_profile=False,
 ):
-    """Exact find-and-replace patch, or an explicit not_implemented refusal for V4A mode."""
+    """Exact find-and-replace: read locally, write through the quota RPC."""
     if mode is not None or patch is not None:
-        return {
-            "error": "V4A/mode patches are not implemented in this candidate; use path + old_string + new_string",
-            "code": "not_implemented",
-        }
+        return _error(
+            "V4A/mode patches are not implemented in this candidate; use path + old_string + new_string",
+            "not_implemented",
+        )
     if cross_profile:
-        return {
-            "error": "cross_profile patches are not implemented in this candidate",
-            "code": "not_implemented",
-        }
-    return _call(
-        "patch",
-        {
-            "path": path,
-            "old_string": old_string,
-            "new_string": new_string,
-            "replace_all": replace_all,
-        },
-    )
+        return _error(
+            "cross_profile patches are not implemented in this candidate",
+            "not_implemented",
+        )
+    if not isinstance(path, str) or not isinstance(old_string, str) or not isinstance(
+        new_string, str
+    ):
+        return _error(
+            "patch requires string path, old_string, and new_string",
+            "invalid_arguments",
+        )
+    if not old_string:
+        return _error("old_string must not be empty", "invalid_arguments")
+    content, error = _read_text(path)
+    if error is not None:
+        return error
+    replacements = content.count(old_string)
+    if replacements == 0:
+        return _error("old_string was not found in '%s'" % path, "not_found")
+    if replace_all:
+        updated = content.replace(old_string, new_string)
+    else:
+        updated = content.replace(old_string, new_string, 1)
+        replacements = 1
+    result = write_file(path, updated)
+    if isinstance(result, dict) and "error" in result:
+        return result
+    return {
+        "success": True,
+        "path": path,
+        "replacements": replacements,
+        "bytes_written": len(updated.encode("utf-8")),
+    }
 
 
 def terminal(command, timeout=None, workdir=None):

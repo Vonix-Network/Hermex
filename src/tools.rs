@@ -43,17 +43,19 @@
 //! per call inside a mandatory Linux bubblewrap sandbox that is accepted only
 //! after binary identity checks and an in-sandbox namespace/mount/network/PID
 //! sentinel probe; it uses fresh user, mount, PID, network, IPC, and UTS
-//! namespaces, read-only runtime mounts, a trusted symlink-free workspace
-//! opened with `openat2(NO_SYMLINKS)`, a rebuilt non-secret environment, a
-//! per-request HMAC RPC capability, no-follow nonblocking regular-file RPC
-//! requests, sequence-checked atomic publication, workspace byte/entry
-//! quotas, a structurally validated foreground-only terminal, a 300 s ceiling,
-//! and deterministic job/process-tree cleanup on every exit path. Missing or
-//! unverifiable bubblewrap, a failed sentinel, or an unsafe workspace root
-//! fails closed; unsupported platforms and Windows are not claimed. The
-//! explicit capability remains the authorization boundary; the sandbox is the
-//! confinement boundary. The sandboxed script can recover its own RPC key, and
-//! same-uid ptrace is not prevented.
+//! namespaces, read-only runtime and workspace mounts opened with
+//! `openat2(NO_SYMLINKS|BENEATH)`, a rebuilt non-secret environment, a per-request
+//! HMAC RPC capability, no-follow nonblocking regular-file requests,
+//! sequence-checked atomic publication, hard descriptor-relative write-time
+//! workspace byte/entry accounting, a fixed-allowlist foreground-only
+//! terminal, a 300 s ceiling, and deterministic job/process-tree cleanup on
+//! every exit path. The bubblewrap binary and interpreter are pinned by an
+//! opened fd and executed through `/proc/self/fd`; all isolation sentinels run
+//! before user code. Missing or unverifiable bubblewrap, a failed sentinel, or
+//! an unsafe workspace/private root fails closed; unsupported platforms and
+//! Windows are not claimed. The explicit capability remains the authorization
+//! boundary; the sandbox is the confinement boundary. The sandboxed script can
+//! recover its own RPC key, and same-uid ptrace is not prevented.
 //!
 //! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
 //! the shared token at the deadline, but a handler that never checks its

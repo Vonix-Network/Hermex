@@ -28,47 +28,53 @@
 //!   can still recover the key from its own memory, and a same-uid process can
 //!   use ptrace/memory access where the kernel allows it; the key is a
 //!   request-integrity capability, not a secret from the script.
-//! - The sandbox sees read-only runtime/interpreter mounts, the private
-//!   per-call directory, and the explicit script workspace. Host `/home`
-//!   (except the interpreter prefix), `/root`, `/etc/passwd`/`/etc/shadow` and
-//!   other `/etc` data (only `ld.so.cache` and `localtime` are mounted),
-//!   `/proc` host state, `/sys`, host devices, host `/tmp`, and ambient
-//!   network are not mounted. `/proc` is a fresh namespace procfs; `/dev` is
-//!   bubblewrap's minimal device set; `/tmp` is a private tmpfs.
+//! - The sandbox sees read-only runtime/interpreter mounts, a read-only
+//!   private per-call directory, and a read-only explicit script workspace.
+//!   Host `/home` (except the interpreter prefix), `/root`, `/etc/passwd`
+//!   `/etc/shadow` and other `/etc` data (only `ld.so.cache` and `localtime`
+//!   are mounted), `/proc` host state, `/sys`, host devices, host `/tmp`, and
+//!   ambient network are not mounted. `/proc` is a fresh namespace procfs;
+//!   `/dev` is bubblewrap's minimal device set. The only writable areas are
+//!   the private `home` tmpfs, `/tmp` tmpfs, and the RPC request directory
+//!   (responses are read-only); the two tmpfs mounts carry a kernel-enforced
+//!   `--size` byte ceiling.
 //! - A configured `HERMES_EXECUTE_CODE_CWD` must be a real, absolute, strict
 //!   descendant of a trusted workspace root: `HERMES_EXECUTE_CODE_WORKSPACE_ROOT`,
 //!   the bound profile's dedicated `execute-code` directory, or (test seam)
 //!   the private root. The root must be owned by the effective uid (or root),
 //!   not group/other-writable, not a broad system/temp/credential directory,
-//!   and 0700 when under a temp root. The workspace is opened with
-//!   `openat2(NO_SYMLINKS|NO_MAGICLINKS)` and bind-mounted with `--bind-fd`, so
-//!   a symlink replacement cannot redirect the mount; a symlinked cwd is
-//!   refused. `/etc`, `/root`, `/run`, `/tmp`, `/var`, the host root, home
-//!   roots, credential directories, and broad system/runtime trees are never
-//!   accepted as a workspace.
-//! - Per-call write limits combine kernel `RLIMIT_FSIZE` (64 MiB per file)
-//!   with parent-side metering of the workspace: new aggregate bytes and new
-//!   entries are bounded (defaults 64 MiB and 2048) and a quota breach kills
-//!   the job. Metering is a periodic tree walk plus a final check, so a
-//!   transient write/delete burst is only approximately counted; the kernel
-//!   per-file bound remains the hard limit.
-//! - Scripts may call `read_file`, `write_file`, `search_files`, `patch`, and
-//!   foreground `terminal` through a private file-based RPC bridge. Requests
-//!   are opened `O_NOFOLLOW|O_NONBLOCK` and must be regular files; FIFOs,
-//!   devices, directories, symlinks, oversize files, replay, gaps, malformed
-//!   JSON, and bad HMAC tags are refused or answered without blocking. The file
-//!   tools are the existing Rust handlers confined to the script's working
-//!   directory. `terminal` is a bounded foreground shell inside the same
-//!   sandbox and its command line is checked by a structural lexer, not a
-//!   token filter: shell metacharacters, command/parameter substitution,
-//!   background operators, heredocs, process substitution, nested shells,
-//!   interpreters/wrappers, signalling, persistence, namespace/privilege
-//!   tools, PTY handoff tools, and redirections outside the workspace are
-//!   refused. Forbidden program basenames are matched after absolute paths, so
-//!   `/usr/bin/kill`, `/usr/bin/setsid`, and `/bin/nohup` fail closed. The OS
-//!   sandbox remains the confinement boundary; text policy is defense in
-//!   depth and cannot inspect arbitrary programs/scripts that a permitted
-//!   executable might run.
+//!   and 0700 when under a temp root. Credential, socket, and runtime
+//!   component names are rejected throughout the root, the cwd, and the
+//!   private root. The workspace is opened with
+//!   `openat2(NO_SYMLINKS|NO_MAGICLINKS|BENEATH)` and bind-mounted read-only with
+//!   `--ro-bind-fd`, so a symlink replacement cannot redirect the mount; a
+//!   symlinked cwd is refused. `/etc`, `/root`, `/run`, `/tmp`, `/var`, the
+//!   host root, home roots, credential directories, and broad system/runtime
+//!   trees are never accepted as a workspace.
+//! - The script cannot write the host workspace directly. It mutates it only
+//!   through the `write_file` RPC, which walks each component with
+//!   `openat`/`openat2(O_NOFOLLOW)` from the already-open workspace directory
+//!   descriptor, never re-resolves a host path, refuses symlinked or
+//!   non-directory parents, and accounts bytes and new entries at write time
+//!   (defaults 64 MiB and 2048). A quota breach is fatal and kills the call.
+//!   `read_file`, `search_files`, and `patch` execute inside the sandbox:
+//!   reads/searches use the read-only bind mount, and `patch` applies its
+//!   replacement locally then sends the full new content through the same
+//!   quota-accounted `write_file` RPC. There is no host-workspace
+//!   `read_file`/`search_files`/`patch` RPC and no periodic quota walk.
+//! - RPC requests are opened `O_NOFOLLOW|O_NONBLOCK` and must be regular
+//!   files; FIFOs, devices, directories, symlinks, oversize files, replay,
+//!   gaps, malformed JSON, and bad HMAC tags are refused or answered without
+//!   blocking. `terminal` is a bounded foreground shell inside the same
+//!   sandbox and its command line is checked by a structural lexer combined
+//!   with a fixed executable allowlist: only named simple utilities are
+//!   accepted, workspace/relative executables are refused, and shell
+//!   metacharacters, command/parameter substitution, background operators,
+//!   heredocs, process substitution, nested shells, interpreters/wrappers,
+//!   signalling, persistence, namespace/privilege tools, PTY handoff tools,
+//!   and redirections outside the declared writable roots are refused. The OS
+//!   sandbox remains the confinement boundary; the text policy is defense in
+//!   depth.
 //! - The capability is not in the default production registry. A gateway
 //!   session must negotiate the separate `code_execution` toolset explicitly;
 //!   `clarify` never implies it. A plain `hermes tools call execute_code`
@@ -77,11 +83,15 @@
 //!   capability, request/response sizes, workspace quotas, and the private
 //!   sandbox path are checked before or while the child runs. stdout/stderr
 //!   are drained nonblocking on the dispatch thread; there are no detached
-//!   capture readers. The complete bubblewrap job is killed and reaped on
-//!   success, error, timeout, cancellation, malformed RPC, and quota breach;
-//!   `--die-with-parent` and a process group bound every exit path, and the
-//!   synchronous dispatcher joins the execute_code worker before returning a
-//!   timeout or cancellation outcome.
+//!   capture readers and no internal filesystem-dispatch workers. Every
+//!   execute_code child is owned by a [`ChildGuard`] that observes exit with
+//!   `waitid(WNOWAIT)` (so the zombie leader pins the PID/PGID), kills the
+//!   process group only while that identity is live, and reaps afterward.
+//!   The complete bubblewrap job is killed and reaped on success, error,
+//!   timeout, cancellation, malformed RPC, and quota breach;
+//!   `--die-with-parent`, the fresh PID namespace, and the process group bound
+//!   every exit path, and the synchronous dispatcher joins the execute_code
+//!   worker before returning a timeout or cancellation outcome.
 //!
 //! This is an OS-enforced local sandbox, but it is not the oracle's full
 //! approval, identity, secret-sanitizer, container, or remote-backend design.
@@ -96,13 +106,14 @@
 //! Same-uid ptrace/memory access to the sandboxed process is not prevented.
 
 use super::{
-    filesystem, DispatchLimits, DispatchRequest, DispatchStatus, PropertySchema, RegistryError,
-    Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry, ToolRuntime, ToolSchema,
+    PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
+    ToolSchema, MAX_WRITE_BYTES,
 };
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
+use std::ffi::OsString;
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -118,7 +129,10 @@ use std::os::unix::process::CommandExt;
 #[cfg(target_os = "linux")]
 use rustix::fs::{self as rfs, AtFlags, Dir, Mode, OFlags};
 #[cfg(target_os = "linux")]
-use rustix::process::{kill_process_group, Pid, Signal};
+use rustix::process::{
+    kill_process_group, pidfd_open, pidfd_send_signal, waitid, Pid, PidfdFlags, Signal, WaitId,
+    WaitIdOptions,
+};
 
 /// The explicit gateway session capability for this lane. It is intentionally
 /// separate from [`super::CLARIFY_TOOLSET`].
@@ -140,26 +154,24 @@ pub const MAX_EXECUTE_CODE_STDOUT_BYTES: usize = 50_000;
 /// Maximum stderr bytes kept inline (head/tail split).
 pub const MAX_EXECUTE_CODE_STDERR_BYTES: usize = 10_000;
 
-/// The complete local RPC allow-list. Sorted for deterministic errors.
-pub const EXECUTE_CODE_LOCAL_TOOLS: &[&str] = &[
-    "patch",
-    "read_file",
-    "search_files",
-    "terminal",
-    "write_file",
-];
+/// The complete local RPC allow-list. `read_file`, `search_files`, and
+/// `patch` are implemented inside the sandbox by the stub: local reads and
+/// searches use the read-only bind mount, and `patch` sends its full new
+/// content through `write_file`. Only the two operations that must touch the
+/// host (a quota-accounted write and a foreground shell) cross the RPC bridge.
+pub const EXECUTE_CODE_LOCAL_TOOLS: &[&str] = &["terminal", "write_file"];
 
 const STDOUT_HEAD_BYTES: usize = MAX_EXECUTE_CODE_STDOUT_BYTES * 2 / 5;
 const STDERR_HEAD_BYTES: usize = MAX_EXECUTE_CODE_STDERR_BYTES * 2 / 5;
 const MAX_TERMINAL_COMMAND_BYTES: usize = 8 * 1024;
 const MAX_TERMINAL_SECONDS: u64 = 30;
-const MAX_RPC_REQUEST_BYTES: usize = 64 * 1024;
+// Enough for the 1 MiB write cap plus JSON escaping and the HMAC envelope.
+const MAX_RPC_REQUEST_BYTES: usize = MAX_WRITE_BYTES * 2 + 8 * 1024;
 const MAX_RPC_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_RPC_QUEUE_ENTRIES: usize = 32;
 const RPC_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const RESULT_MARGIN: Duration = Duration::from_millis(75);
-const INTERPRETER_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const SANDBOX_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const BACKEND_IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
 const CAPTURE_SETTLE: Duration = Duration::from_millis(150);
@@ -168,18 +180,14 @@ const MAX_TOOL_ERROR_CHARS: usize = 300;
 const MAX_TOOL_LOG_ENTRIES: usize = 64;
 const EXECUTE_CODE_STUB: &str = include_str!("execute_code_stub.py");
 
-/// Default per-call ceiling for bytes newly written to the configured host
-/// workspace. `RLIMIT_FSIZE` bounds each file; this bounds the whole call.
+/// Default per-call ceiling for bytes written through the workspace RPC.
+/// This is accounting at write time, not a periodic tree sample; the per-file
+/// kernel `RLIMIT_FSIZE` remains an additional hard bound.
 pub const MAX_EXECUTE_CODE_WRITE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Default per-call ceiling for new directory entries created in the
-/// configured host workspace.
+/// Default per-call ceiling for new directory entries created through the
+/// workspace RPC (files and parent directories).
 pub const MAX_EXECUTE_CODE_WRITE_FILES: u64 = 2048;
-
-/// Refuse a configured host workspace that is too large to meter within one
-/// bounded walk; the private per-call directory is always small.
-const MAX_WORKSPACE_METER_ENTRIES: u64 = 250_000;
-const WORKSPACE_QUOTA_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Required bubblewrap command-line surface. Presence is checked against
 /// `bwrap --help` and, more importantly, every option is exercised by the
@@ -195,7 +203,9 @@ const REQUIRED_BWRAP_OPTIONS: &[&str] = &[
     "--cap-drop",
     "--hostname",
     "--ro-bind",
+    "--ro-bind-fd",
     "--bind-fd",
+    "--size",
     "--tmpfs",
     "--proc",
     "--dev",
@@ -221,22 +231,16 @@ for limit, value in LIMITS:
         raise SystemExit(125)
 mode = sys.argv[1]
 if mode == "script":
-    os.execv(sys.executable, [sys.executable, "-B", "-u", sys.argv[2]])
+    os.execv("/proc/self/exe", [sys.executable, "-B", "-u", sys.argv[2]])
 elif mode == "probe":
-    os.execv(sys.executable, [sys.executable, "-B", "-c", sys.argv[2]])
+    os.execv("/proc/self/exe", [sys.executable, "-B", "-c", sys.argv[2]])
 elif mode == "file":
-    os.execv(sys.executable, [sys.executable, "-B", sys.argv[2]])
+    os.execv("/proc/self/exe", [sys.executable, "-B", sys.argv[2]])
 elif mode == "shell":
     os.execv("/bin/sh", ["/bin/sh", "-c", sys.argv[2]])
 else:
     raise SystemExit(126)
 "#;
-
-const SANDBOX_PROBE_CODE: &str = concat!(
-    "import sys\n",
-    "print('HERMES_SANDBOX_OK' if sys.version_info >= (3, 8) else 'HERMES_SANDBOX_OLD')\n",
-    "raise SystemExit(0 if sys.version_info >= (3, 8) else 1)\n",
-);
 
 const EXECUTE_CODE_DESCRIPTION: &str = concat!(
     "Run one bounded Python 3 script that can call a small set of Hermes tools programmatically. ",
@@ -245,30 +249,35 @@ const EXECUTE_CODE_DESCRIPTION: &str = concat!(
     "write_file(path, content), search_files(pattern, target='content', path='.', ...), ",
     "patch(path, old_string, new_string, replace_all=False), and ",
     "terminal(command, timeout=None, workdir=None). Import them from hermes_tools; ",
-    "json_parse, shell_quote, and retry helpers are also available. ",
-    "File tools are confined to the script's working directory; terminal is foreground-only ",
-    "and runs inside the same sandbox.\n\n",
+    "json_parse, shell_quote, and retry helpers are also available. Reads and searches run ",
+    "inside the sandbox against the read-only workspace mount; only write_file and terminal ",
+    "cross the RPC bridge. Direct host-workspace writes from the script are refused by the ",
+    "read-only mount.\n\n",
     "Scripts run in a fresh Linux bubblewrap sandbox whose backend is verified behaviorally: ",
     "private user/IPC/PID/network/UTS/mount namespaces, read-only interpreter/runtime mounts, a ",
-    "private per-call directory, a private /tmp tmpfs, and only the declared script workspace ",
-    "writable. In-sandbox sentinels prove host files, host sockets, host PIDs, /etc/passwd, ",
-    "/etc/shadow, /root, /sys, /dev/mem, and a host loopback listener are unreachable; a shim ",
-    "bubblewrap or a forged version/help string is refused before user code. A configured ",
+    "read-only private per-call directory and workspace, a size-bounded private home/TMPDIR ",
+    "tmpfs, and a private /tmp tmpfs. In-sandbox sentinels prove host files, host sockets, host ",
+    "PIDs, /etc/passwd, /etc/shadow, /root, /sys, /dev/mem, and a host loopback listener are ",
+    "unreachable, and that the workspace and runtime mounts are read-only; a shim bubblewrap or ",
+    "a forged version/help string is refused before user code. A configured ",
     "HERMES_EXECUTE_CODE_CWD must be a real, symlink-free strict descendant of a trusted ",
     "workspace root (HERMES_EXECUTE_CODE_WORKSPACE_ROOT or the profile execute-code directory); ",
-    "/etc, /root, /run, /tmp, /var, home roots, and broad system roots are refused. A missing ",
-    "configured directory falls back to the private directory with cwd_fallback. The RPC key is ",
-    "per-call and request files carry only HMAC tags, but the sandboxed script can recover the ",
-    "key from its own memory and same-uid ptrace is not prevented. There is no persistent state: ",
-    "variables do not survive calls and reset is a no-op.\n\n",
+    "/etc, /root, /run, /tmp, /var, home roots, credential/socket components, and broad system ",
+    "roots are refused. A missing configured directory falls back to the private directory with ",
+    "cwd_fallback. The RPC key is per-call and request files carry only HMAC tags, but the ",
+    "sandboxed script can recover the key from its own memory and same-uid ptrace is not ",
+    "prevented. There is no persistent state: variables do not survive calls and reset is a ",
+    "no-op.\n\n",
     "Limits: 300 second ceiling (or the caller's shorter deadline), 50 tool calls, 50 KB stdout ",
     "and 10 KB stderr kept inline with head/tail truncation metadata, kernel-enforced CPU/file/",
-    "process/fd limits, and per-call workspace byte/entry quotas. The sandbox backend is required; ",
-    "if bubblewrap, its identity/behavior probe, the namespaces, or the isolation sentinels are ",
+    "process/fd limits, and hard write-time workspace byte/entry accounting for write_file ",
+    "(defaults 64 MiB / 2048; a breach kills the call). The sandbox backend is required; if ",
+    "bubblewrap, its identity/behavior probe, the namespaces, or the isolation sentinels are ",
     "unavailable, execute_code refuses before running any script. Terminal is foreground-only ",
-    "with structural argv/operator checks (no shells, interpreters, backgrounding, signalling, ",
-    "persistence, PTY handoff, substitution, or host redirection). No web tools, external network, ",
-    "credentials, MCP/plugins, remote backend, or approval prompt are available in this candidate; ",
+    "with a fixed simple-utility allowlist and structural argv/operator checks (no shells, ",
+    "interpreters, workspace executables, backgrounding, signalling, persistence, PTY handoff, ",
+    "substitution, or host redirection). No web tools, external network, credentials, ",
+    "MCP/plugins, remote backend, or approval prompt are available in this candidate; ",
     "unsupported calls fail with not_implemented. Not a Windows backend and no full-parity claim."
 );
 
@@ -470,7 +479,10 @@ fn execute_code_handler(
 
     // The backend identity is checked before the private directory exists;
     // namespace/mount/network behavior is proven with in-sandbox sentinels
-    // after the interpreter and workspace are resolved and before user code.
+    // after the workspace is opened and before any user code or configurable
+    // interpreter code executes. The interpreter and bubblewrap fds are
+    // pinned at verification time and executed through /proc/self/fd, so a
+    // pathname replacement after verification cannot redirect execution.
     let backend = SandboxBackend::resolve(config, context)?;
     context.check()?;
     let sandbox = Sandbox::create(config, &backend, code)?;
@@ -480,26 +492,27 @@ fn execute_code_handler(
         Some(root) => Workspace::open_under(root, &cwd)?,
         None => Workspace::open(&cwd)?,
     };
-    let interpreter = resolve_interpreter(config, &sandbox, &workspace, context)?;
-    verify_sandbox_isolation(&sandbox, &workspace, &interpreter, context)?;
+    let interpreter = resolve_interpreter_and_verify(config, &sandbox, &workspace, context)?;
     context.check()?;
 
     let tool_root = cwd.clone();
-    let internal = build_internal_runtime(&tool_root)?;
     let (max_write_bytes, max_write_files) = config.write_quota();
     let mut rpc = RpcService::new(
         context,
-        internal,
         &sandbox,
+        &workspace,
         tool_root,
         interpreter.clone(),
-        config.tool_call_budget(),
-        WorkspaceQuota::new(&cwd, max_write_bytes, max_write_files)?,
+        RpcLimits {
+            max_calls: config.tool_call_budget(),
+            max_write_bytes,
+            max_write_files,
+        },
     );
 
     let mut command = sandbox.command(&interpreter, &workspace, SandboxMode::Script)?;
     command.stdin(Stdio::piped());
-    let spawn_fds = sandbox.spawn_fds(&workspace);
+    let spawn_fds = sandbox.spawn_fds(&workspace, &interpreter);
     let mut child = spawn_sandboxed(command, &spawn_fds).map_err(|error| {
         ToolError::handler(format!(
             "execute_code could not start the sandboxed interpreter: {error}"
@@ -516,14 +529,14 @@ fn execute_code_handler(
             // hermes_tools and before reading stdin. That is a script error,
             // not a sandbox failure: keep the child's captured stderr.
             if error.kind() != std::io::ErrorKind::BrokenPipe {
-                child.terminate();
+                child.kill_job();
                 return Err(ToolError::handler(format!(
                     "execute_code could not deliver the sandbox RPC capability: {error}"
                 )));
             }
         }
     } else {
-        child.terminate();
+        child.kill_job();
         return Err(ToolError::internal(
             "execute_code lost its capability stdin pipe",
         ));
@@ -532,14 +545,14 @@ fn execute_code_handler(
     let stdout = match child.take_stdout() {
         Some(stdout) => stdout,
         None => {
-            child.terminate();
+            child.kill_job();
             return Err(ToolError::internal("execute_code lost its stdout pipe"));
         }
     };
     let stderr = match child.take_stderr() {
         Some(stderr) => stderr,
         None => {
-            child.terminate();
+            child.kill_job();
             return Err(ToolError::internal("execute_code lost its stderr pipe"));
         }
     };
@@ -547,7 +560,7 @@ fn execute_code_handler(
         match CapturePump::new(stdout, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES) {
             Ok(pump) => pump,
             Err(error) => {
-                child.terminate();
+                child.kill_job();
                 return Err(error);
             }
         };
@@ -555,7 +568,7 @@ fn execute_code_handler(
         match CapturePump::new(stderr, MAX_EXECUTE_CODE_STDERR_BYTES, STDERR_HEAD_BYTES) {
             Ok(pump) => pump,
             Err(error) => {
-                child.terminate();
+                child.kill_job();
                 return Err(error);
             }
         };
@@ -571,20 +584,29 @@ fn execute_code_handler(
         stdout_pump.pump();
         stderr_pump.pump();
         if context.is_cancelled() {
-            child.terminate();
+            child.kill_job();
             return Err(ToolError::new(
                 ToolErrorCode::Cancelled,
                 "execute_code cancelled; the sandbox job was killed",
             ));
         }
-        match child.try_wait() {
-            Ok(Some(_status)) => {
-                child.reap();
-                break Some(_status);
+        match child.poll_exited() {
+            Ok(true) => {
+                // The child has exited but is still a zombie: its PID/PGID
+                // cannot be reused, so the group can be cleaned up safely
+                // before wait() reaps it. Never signal after the reap.
+                match child.finish_exited() {
+                    Ok(status) => break Some(status),
+                    Err(error) => {
+                        return Err(ToolError::handler(format!(
+                            "execute_code could not reap the sandboxed interpreter: {error}"
+                        )))
+                    }
+                }
             }
-            Ok(None) => {}
+            Ok(false) => {}
             Err(error) => {
-                child.terminate();
+                child.kill_job();
                 return Err(ToolError::handler(format!(
                     "execute_code could not wait for the sandboxed interpreter: {error}"
                 )));
@@ -592,22 +614,17 @@ fn execute_code_handler(
         }
         if Instant::now() + RESULT_MARGIN >= deadline {
             timed_out = true;
-            child.terminate();
+            child.kill_job();
             break None;
         }
         if let Err(error) = rpc.service() {
-            child.terminate();
-            return Err(error);
-        }
-        if let Err(error) = rpc.check_quota() {
-            child.terminate();
+            child.kill_job();
             return Err(error);
         }
         thread::sleep(RPC_POLL_INTERVAL);
     };
 
     let (stdout_capture, stderr_capture) = finish_captures(stdout_pump, stderr_pump);
-    rpc.check_quota_now()?;
     let stdout_rendered = render_capture(&stdout_capture, MAX_EXECUTE_CODE_STDOUT_BYTES, "STDOUT");
     let stderr_rendered = render_capture(&stderr_capture, MAX_EXECUTE_CODE_STDERR_BYTES, "STDERR");
     let mut output = stdout_rendered.text;
@@ -680,17 +697,30 @@ fn execute_code_handler(
             "verified": true,
             "bubblewrap_version": sandbox.backend.version,
             "binary_sha256": sandbox.backend.digest,
-            "isolation_probe": "namespace-mount-network-pid-sentinel",
+            "binary_pinning": "verified-fd-executed-via-/proc/self/fd",
+            "isolation_probe": "namespace-mount-network-pid-readonly-sentinel",
             "namespaces": ["user", "mount", "pid", "net", "ipc", "uts"],
             "network": "none",
             "host_home": "not-mounted",
+            "host_workspace_write": "read-only-mount; write_file RPC only",
             "capability": "stdin-hmac-per-request",
             "capability_note": "the sandboxed script necessarily holds the HMAC key in its own memory; same-uid ptrace/memory access is not prevented and split/encoded output is only partially redacted"
         },
         "workspace_limits": {
             "max_new_bytes": max_write_bytes,
             "max_new_entries": max_write_files,
-            "enforcement": "kernel RLIMIT_FSIZE per file plus parent-side tree metering"
+            "bytes_written": rpc.bytes_written(),
+            "entries_created": rpc.entries_created(),
+            "enforcement": "hard descriptor-relative write-time accounting in the write_file RPC; the host workspace is mounted read-only to the script, and scratch home//tmp are kernel size-bounded tmpfs mounts",
+            "metering": "none (no periodic tree walk)"
+        },
+        "file_rpc": {
+            "surface": EXECUTE_CODE_LOCAL_TOOLS,
+            "read_file": "sandbox-local (read-only workspace mount)",
+            "search_files": "sandbox-local (read-only workspace mount)",
+            "patch": "sandbox-local read plus quota-accounted write_file RPC",
+            "write_file": "descriptor-relative no-follow parent walk with write-time byte/entry accounting",
+            "terminal": "foreground shell in the same sandbox with a fixed simple-utility allowlist"
         },
         "kernel": {
             "persistent": false,
@@ -722,7 +752,11 @@ fn round_seconds(duration: Duration) -> f64 {
 
 #[derive(Clone, Debug)]
 struct SandboxBackend {
+    /// Canonical path used only for diagnostics and mount decisions.
     bwrap: PathBuf,
+    /// The verified inode. The pathname is never executed again: every spawn
+    /// uses `/proc/self/fd/<fd>`, which the kernel resolves to this inode.
+    bwrap_file: Arc<File>,
     version: String,
     digest: String,
 }
@@ -739,10 +773,11 @@ impl SandboxBackend {
         #[cfg(target_os = "linux")]
         {
             let (path, explicit) = resolve_backend_path(config)?;
-            let path = validate_sandbox_binary(&path, explicit)?;
-            let digest = sha256_file(&path)?;
+            let pinned = pin_sandbox_binary(&path, explicit)?;
+            let digest = sha256_reader(&pinned.file, &pinned.path, "sandbox binary")?;
             let backend = Self {
-                bwrap: path,
+                bwrap: pinned.path,
+                bwrap_file: pinned.file,
                 version: String::new(),
                 digest,
             };
@@ -753,14 +788,19 @@ impl SandboxBackend {
         }
     }
 
+    fn exec_path(&self) -> String {
+        pinned_exec_path(&self.bwrap_file)
+    }
+
     /// Identity checks beyond the basename: version shape, required option
     /// surface, and refusal of an unknown option. `/bin/true`-style shims exit
     /// zero for all of these arguments and fail here; a shim that forges the
     /// text still has to pass the behavioral sentinel probe.
     #[cfg(target_os = "linux")]
     fn verify_identity(&self, context: &ToolContext) -> Result<String, ToolError> {
-        let (version_status, version_stdout, version_stderr) = run_capture(
+        let (version_status, version_stdout, version_stderr) = run_capture_with_fds(
             self.plain_command(["--version"]),
+            &[self.bwrap_file.as_ref()],
             context,
             BACKEND_IDENTITY_TIMEOUT,
             "bubblewrap --version",
@@ -785,8 +825,9 @@ impl SandboxBackend {
             )));
         }
 
-        let (help_status, help_stdout, help_stderr) = run_capture(
+        let (help_status, help_stdout, help_stderr) = run_capture_with_fds(
             self.plain_command(["--help"]),
+            &[self.bwrap_file.as_ref()],
             context,
             BACKEND_IDENTITY_TIMEOUT,
             "bubblewrap --help",
@@ -815,8 +856,9 @@ impl SandboxBackend {
             )));
         }
 
-        let (bogus_status, bogus_stdout, bogus_stderr) = run_capture(
+        let (bogus_status, bogus_stdout, bogus_stderr) = run_capture_with_fds(
             self.plain_command(["--hermes-execute-code-unsupported-option"]),
+            &[self.bwrap_file.as_ref()],
             context,
             BACKEND_IDENTITY_TIMEOUT,
             "bubblewrap unknown-option probe",
@@ -844,7 +886,7 @@ impl SandboxBackend {
 
     #[cfg(target_os = "linux")]
     fn plain_command<const N: usize>(&self, args: [&str; N]) -> Command {
-        let mut command = Command::new(&self.bwrap);
+        let mut command = Command::new(self.exec_path());
         command
             .args(args)
             .stdin(Stdio::null())
@@ -897,25 +939,80 @@ fn resolve_backend_path(config: &CodeExecutionConfig) -> Result<(PathBuf, bool),
     ))
 }
 
-fn validate_sandbox_binary(path: &Path, explicit: bool) -> Result<PathBuf, ToolError> {
+/// A verified executable inode. `file` is opened once and every execution
+/// goes through `/proc/self/fd/<fd>`, so replacing the pathname after
+/// verification cannot substitute a different program.
+struct PinnedExecutable {
+    path: PathBuf,
+    file: Arc<File>,
+}
+
+fn pinned_exec_path(file: &File) -> String {
+    #[cfg(unix)]
+    {
+        format!("/proc/self/fd/{}", file.as_raw_fd())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        String::new()
+    }
+}
+
+fn open_pinned_executable(path: &Path, label: &str) -> Result<PinnedExecutable, ToolError> {
     let canonical = fs::canonicalize(path).map_err(|error| {
         ToolError::handler(format!(
-            "execute_code sandbox binary '{}' is unavailable: {error}; refusing to run unsandboxed",
+            "execute_code {label} '{}' is unavailable: {error}",
             path.display()
         ))
     })?;
-    let metadata = fs::metadata(&canonical).map_err(|error| {
+    #[cfg(target_os = "linux")]
+    let fd = rfs::open(
+        &canonical,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| {
         ToolError::handler(format!(
-            "execute_code sandbox binary '{}' is unavailable: {error}",
+            "execute_code {label} '{}' is unavailable: {error}",
+            canonical.display()
+        ))
+    })?;
+    #[cfg(not(target_os = "linux"))]
+    let fd = File::open(&canonical).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code {label} '{}' is unavailable: {error}",
+            canonical.display()
+        ))
+    })?;
+    let file = Arc::new(File::from(fd));
+    let metadata = file.metadata().map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code {label} '{}' is unavailable: {error}",
             canonical.display()
         ))
     })?;
     if !metadata.is_file() {
         return Err(ToolError::handler(format!(
-            "execute_code sandbox binary '{}' is not a regular file",
+            "execute_code {label} '{}' is not a regular file",
             canonical.display()
         )));
     }
+    Ok(PinnedExecutable {
+        path: canonical,
+        file,
+    })
+}
+
+fn pin_sandbox_binary(path: &Path, explicit: bool) -> Result<PinnedExecutable, ToolError> {
+    let pinned = open_pinned_executable(path, "sandbox binary")?;
+    let canonical = &pinned.path;
+    let metadata = pinned.file.metadata().map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code sandbox binary '{}' is unavailable: {error}",
+            canonical.display()
+        ))
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -954,22 +1051,17 @@ fn validate_sandbox_binary(path: &Path, explicit: bool) -> Result<PathBuf, ToolE
     {
         let _ = explicit;
     }
-    Ok(canonical)
+    Ok(pinned)
 }
 
-fn sha256_file(path: &Path) -> Result<String, ToolError> {
-    let mut file = fs::File::open(path).map_err(|error| {
-        ToolError::handler(format!(
-            "execute_code could not hash sandbox binary '{}': {error}",
-            path.display()
-        ))
-    })?;
+fn sha256_reader(file: &File, path: &Path, label: &str) -> Result<String, ToolError> {
+    let mut reader = file;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let read = file.read(&mut buffer).map_err(|error| {
+        let read = reader.read(&mut buffer).map_err(|error| {
             ToolError::handler(format!(
-                "execute_code could not hash sandbox binary '{}': {error}",
+                "execute_code could not hash {label} '{}': {error}",
                 path.display()
             ))
         })?;
@@ -1014,6 +1106,7 @@ fn validate_bind_root(root: &Path) -> Result<(), ToolError> {
             root.display()
         )));
     }
+    require_no_denied_components(root, "to mount read-only")?;
     if let Some(home) = home_directory() {
         if root == home || home.starts_with(root) {
             return Err(ToolError::handler(format!(
@@ -1070,6 +1163,47 @@ const DENIED_WORKSPACE_PREFIXES: &[&str] = &[
     "/etc", "/root", "/run", "/proc", "/sys", "/dev", "/boot", "/usr", "/bin", "/sbin", "/lib",
     "/lib64", "/var",
 ];
+
+/// Credential, configuration, and runtime component names that are never
+/// accepted anywhere in a trusted workspace root, a configured cwd, a private
+/// root, or a write_file path. Matching is component-wise after
+/// canonicalization, so a directory that merely contains the word (for example
+/// `project-ssh-docs`) is not rejected.
+const DENIED_PATH_COMPONENTS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".azure",
+    ".config",
+    ".password-store",
+    ".pki",
+    ".netrc",
+];
+
+fn denied_component(path: &Path) -> Option<String> {
+    for component in path.components() {
+        let Component::Normal(name) = component else {
+            continue;
+        };
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if DENIED_PATH_COMPONENTS.contains(&lower.as_str()) || lower.ends_with(".sock") {
+            return Some(lower);
+        }
+    }
+    None
+}
+
+fn require_no_denied_components(path: &Path, what: &str) -> Result<(), ToolError> {
+    if let Some(component) = denied_component(path) {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses {what} '{}': component '{component}' is a credential, socket, or runtime path",
+            path.display()
+        )));
+    }
+    Ok(())
+}
 
 fn canonical_temp_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![PathBuf::from("/tmp"), PathBuf::from("/var/tmp")];
@@ -1130,6 +1264,7 @@ fn validate_trusted_workspace_root(root: &Path) -> Result<PathBuf, ToolError> {
             "execute_code refuses the host root as a workspace root",
         ));
     }
+    require_no_denied_components(&canonical, "workspace root")?;
     for denied in DENIED_WORKSPACE_ROOTS {
         if canonical == Path::new(denied) {
             return Err(ToolError::handler(format!(
@@ -1213,6 +1348,122 @@ fn validate_trusted_workspace_root(root: &Path) -> Result<PathBuf, ToolError> {
     Ok(canonical)
 }
 
+/// Validate the base under which the per-call private directory is created.
+/// This base is not itself a sandbox mount, but a symlinked, world-writable,
+/// credential, home, device, socket, or broad system/runtime base would let a
+/// hostile host actor redirect or expose the private tree, so it gets the same
+/// ownership/mode/component checks as a trusted workspace root. Exact host
+/// temporary directories (`/tmp`, `/var/tmp`, `$TMPDIR`) are allowed as bases;
+/// the 0700 random child is the isolation unit.
+#[cfg(unix)]
+fn validate_private_root(root: &Path) -> Result<PathBuf, ToolError> {
+    use std::os::unix::fs::MetadataExt;
+
+    if !root.is_absolute() || root == Path::new("/") {
+        return Err(ToolError::handler(format!(
+            "execute_code private temp root '{}' must be an absolute non-root directory",
+            root.display()
+        )));
+    }
+    if root
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
+        return Err(ToolError::handler(format!(
+            "execute_code private temp root '{}' contains relative components",
+            root.display()
+        )));
+    }
+    let metadata = fs::symlink_metadata(root).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code cannot use private temp root '{}': {error}",
+            root.display()
+        ))
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(ToolError::handler(format!(
+            "execute_code private temp root '{}' must be a real directory, not a symlink or special file",
+            root.display()
+        )));
+    }
+    let canonical = fs::canonicalize(root).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code cannot canonicalize private temp root '{}': {error}",
+            root.display()
+        ))
+    })?;
+    if canonical == Path::new("/") {
+        return Err(ToolError::handler(
+            "execute_code refuses the host root as its private temp root",
+        ));
+    }
+    require_no_denied_components(&canonical, "private temp root")?;
+    let metadata = fs::metadata(&canonical).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code cannot inspect private temp root '{}': {error}",
+            canonical.display()
+        ))
+    })?;
+    #[cfg(target_os = "linux")]
+    let effective = rustix::process::geteuid().as_raw();
+    #[cfg(not(target_os = "linux"))]
+    let effective = metadata.uid();
+    if metadata.uid() != effective && metadata.uid() != 0 {
+        return Err(ToolError::handler(format!(
+            "execute_code refuses private temp root '{}' owned by uid {} (effective uid is {effective})",
+            canonical.display(),
+            metadata.uid()
+        )));
+    }
+    let is_temp_root = canonical_temp_dirs().iter().any(|temp| temp == &canonical);
+    if !is_temp_root {
+        for denied in DENIED_WORKSPACE_ROOTS {
+            if canonical == Path::new(denied) {
+                return Err(ToolError::handler(format!(
+                    "execute_code refuses broad system/runtime directory '{}' as its private temp root",
+                    canonical.display()
+                )));
+            }
+        }
+        for denied in DENIED_WORKSPACE_PREFIXES {
+            if *denied == "/var"
+                && canonical.starts_with("/var/tmp")
+                && is_private_temp_root(&canonical)
+            {
+                continue;
+            }
+            if canonical.starts_with(denied) {
+                return Err(ToolError::handler(format!(
+                    "execute_code refuses private temp root '{}' inside a host system/runtime tree",
+                    canonical.display()
+                )));
+            }
+        }
+        if let Some(home) = home_directory() {
+            if canonical == home || home.starts_with(&canonical) {
+                return Err(ToolError::handler(format!(
+                    "execute_code refuses private temp root '{}' because it is or contains the host home directory",
+                    canonical.display()
+                )));
+            }
+        }
+    }
+    if !is_temp_root && metadata.mode() & 0o077 != 0 {
+        return Err(ToolError::handler(format!(
+            "execute_code private temp root '{}' must be mode 0700 and not group/other-accessible",
+            canonical.display()
+        )));
+    }
+    Ok(canonical)
+}
+
+#[cfg(not(unix))]
+fn validate_private_root(_root: &Path) -> Result<PathBuf, ToolError> {
+    Err(ToolError::handler(
+        "execute_code private temp roots require the Linux bubblewrap backend",
+    ))
+}
+
 #[cfg(not(unix))]
 fn validate_trusted_workspace_root(_root: &Path) -> Result<PathBuf, ToolError> {
     Err(ToolError::handler(
@@ -1294,6 +1545,7 @@ fn validate_workspace_bind(path: &Path) -> Result<(), ToolError> {
             "execute_code refuses to bind the host root as its writable workspace",
         ));
     }
+    require_no_denied_components(path, "workspace")?;
     for denied in DENIED_WORKSPACE_ROOTS {
         if path == Path::new(denied) {
             return Err(ToolError::handler(format!(
@@ -1383,12 +1635,32 @@ fn interpreter_mount_roots(interpreter: &Path) -> Result<Vec<PathBuf>, ToolError
 
 // ── Interpreter and cwd resolution ──────────────────────────────────────────
 
-fn resolve_interpreter(
+/// A verified interpreter inode. As with bubblewrap, the canonical path is
+/// retained for mount selection and diagnostics, while every execution uses
+/// `/proc/self/fd/<fd>` so replacing the pathname after validation cannot
+/// substitute a different interpreter.
+#[derive(Clone, Debug)]
+struct Interpreter {
+    path: PathBuf,
+    file: Arc<File>,
+}
+
+impl Interpreter {
+    fn exec_path(&self) -> String {
+        pinned_exec_path(&self.file)
+    }
+}
+
+/// Resolve an interpreter candidate, pin it, and prove the complete behavioral
+/// isolation sentinel before any user code or configurable interpreter code
+/// runs. For an implicit PATH candidate that is not a usable Python, the next
+/// candidate is tried; an explicit operator path fails immediately.
+fn resolve_interpreter_and_verify(
     config: &CodeExecutionConfig,
     sandbox: &Sandbox,
     workspace: &Workspace,
     context: &ToolContext,
-) -> Result<PathBuf, ToolError> {
+) -> Result<Interpreter, ToolError> {
     let explicit = config.python.is_some();
     let candidates: Vec<PathBuf> = if let Some(candidate) = &config.python {
         vec![candidate.clone()]
@@ -1408,14 +1680,15 @@ fn resolve_interpreter(
     }
     let mut last_detail = String::new();
     for candidate in candidates {
-        let canonical = match validate_interpreter(&candidate) {
-            Ok(canonical) => canonical,
+        let interpreter = match pin_interpreter(&candidate) {
+            Ok(interpreter) => interpreter,
             Err(error) if explicit => return Err(error),
             Err(_) => continue,
         };
-        match probe_interpreter(sandbox, workspace, &canonical, context)? {
-            InterpreterProbe::Usable => return Ok(canonical),
-            InterpreterProbe::Unusable(detail) => last_detail = detail,
+        match verify_sandbox_isolation(sandbox, workspace, &interpreter, context) {
+            Ok(()) => return Ok(interpreter),
+            Err(error) if explicit => return Err(error),
+            Err(error) => last_detail = error.message,
         }
     }
     let detail = if last_detail.trim().is_empty() {
@@ -1428,23 +1701,18 @@ fn resolve_interpreter(
     )))
 }
 
-fn validate_interpreter(path: &Path) -> Result<PathBuf, ToolError> {
-    let canonical = fs::canonicalize(path).map_err(|error| {
+fn pin_interpreter(path: &Path) -> Result<Interpreter, ToolError> {
+    let pinned = open_pinned_executable(path, "interpreter")?;
+    let metadata = pinned.file.metadata().map_err(|error| {
         ToolError::handler(format!(
             "execute_code interpreter '{}' is unavailable: {error}",
-            path.display()
-        ))
-    })?;
-    let metadata = fs::metadata(&canonical).map_err(|error| {
-        ToolError::handler(format!(
-            "execute_code interpreter '{}' is unavailable: {error}",
-            canonical.display()
+            pinned.path.display()
         ))
     })?;
     if !metadata.is_file() {
         return Err(ToolError::handler(format!(
             "execute_code interpreter '{}' is not a regular file",
-            canonical.display()
+            pinned.path.display()
         )));
     }
     #[cfg(unix)]
@@ -1453,11 +1721,14 @@ fn validate_interpreter(path: &Path) -> Result<PathBuf, ToolError> {
         if metadata.permissions().mode() & 0o111 == 0 {
             return Err(ToolError::handler(format!(
                 "execute_code interpreter '{}' is not executable",
-                canonical.display()
+                pinned.path.display()
             )));
         }
     }
-    Ok(canonical)
+    Ok(Interpreter {
+        path: pinned.path,
+        file: pinned.file,
+    })
 }
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
@@ -1489,61 +1760,18 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-enum InterpreterProbe {
-    Usable,
-    Unusable(String),
-}
-
-fn probe_interpreter(
-    sandbox: &Sandbox,
-    workspace: &Workspace,
-    interpreter: &Path,
-    context: &ToolContext,
-) -> Result<InterpreterProbe, ToolError> {
-    let command = sandbox.command(
-        interpreter,
-        workspace,
-        SandboxMode::Probe(SANDBOX_PROBE_CODE),
-    )?;
-    let window = INTERPRETER_PROBE_TIMEOUT.min(context.remaining().saturating_sub(RESULT_MARGIN));
-    if window.is_zero() {
-        return Err(ToolError::new(
-            ToolErrorCode::Timeout,
-            "execute_code has no remaining deadline to probe the interpreter",
-        ));
-    }
-    let (status, stdout_capture, stderr_capture) = run_capture_with_fds(
-        command,
-        &sandbox.spawn_fds(workspace),
-        context,
-        window,
-        "sandboxed interpreter probe",
-    )?;
-    let stdout_text = String::from_utf8_lossy(&stdout_capture.bytes()).into_owned();
-    let stderr_text = String::from_utf8_lossy(&stderr_capture.bytes()).into_owned();
-    let usable =
-        status.is_some_and(|status| status.success()) && stdout_text.contains("HERMES_SANDBOX_OK");
-    if usable {
-        Ok(InterpreterProbe::Usable)
-    } else {
-        let detail = if stderr_text.trim().is_empty() {
-            stdout_text
-        } else {
-            format!("{stdout_text}\n{stderr_text}")
-        };
-        Ok(InterpreterProbe::Unusable(detail))
-    }
-}
-
 /// Prove the configured executable is behaviorally bubblewrap: the sentinel
 /// script runs only inside the mounted sandbox, sees no host sentinel/socket,
-/// cannot reach a host loopback listener, has its own PID namespace, and sees
-/// the declared writable workspace/TMPDIR. A shim that exits zero without
-/// applying the mounts never produces the success token.
+/// cannot reach a host loopback listener, has its own PID namespace, sees the
+/// declared workspace/runtime mounts as read-only, and sees the private home,
+/// `/tmp`, and the RPC request directory as writable (responses read-only). A shim that exits zero
+/// without applying the mounts never produces the success token. The script
+/// also requires Python 3.8+, so this is the first configurable-interpreter
+/// code executed and user code only starts after it succeeds.
 fn verify_sandbox_isolation(
     sandbox: &Sandbox,
     workspace: &Workspace,
-    interpreter: &Path,
+    interpreter: &Interpreter,
     context: &ToolContext,
 ) -> Result<(), ToolError> {
     #[cfg(not(target_os = "linux"))]
@@ -1555,11 +1783,7 @@ fn verify_sandbox_isolation(
     }
     #[cfg(target_os = "linux")]
     {
-        let temp = fs::canonicalize(std::env::temp_dir()).map_err(|error| {
-            ToolError::handler(format!(
-                "execute_code could not canonicalize the host temp directory for its probe: {error}"
-            ))
-        })?;
+        let temp = validate_private_root(&std::env::temp_dir())?;
         let probe_base = create_random_private_dir(&temp, "hermes-execute-code-probe")?;
         let _cleanup = ProbeCleanup(probe_base.clone());
         let outside_file = probe_base.join("outside-sentinel.txt");
@@ -1590,11 +1814,25 @@ fn verify_sandbox_isolation(
         let host_home = home_directory().unwrap_or_default();
         let parent_pid = std::process::id();
         let script_path = sandbox.root.join(".hermes-isolation-probe.py");
+        let mut bound_fds = vec![
+            sandbox.root_fd.as_raw_fd() as u32,
+            sandbox.requests_dir.as_raw_fd() as u32,
+            sandbox.responses_dir.as_raw_fd() as u32,
+        ];
+        if workspace.path != sandbox.root {
+            bound_fds.push(workspace.fd.as_raw_fd() as u32);
+        }
         let script = isolation_probe_script(
-            &outside_file,
-            &outside_socket,
-            &workspace.path,
-            &host_home,
+            IsolationProbePaths {
+                outside_file: &outside_file,
+                outside_socket: &outside_socket,
+                workspace: &workspace.path,
+                home: &sandbox.home,
+                requests: &sandbox.requests,
+                responses: &sandbox.responses,
+                host_home: &host_home,
+                bound_fds: &bound_fds,
+            },
             parent_pid,
             port,
         );
@@ -1611,7 +1849,7 @@ fn verify_sandbox_isolation(
         }
         let (status, stdout_capture, stderr_capture) = run_capture_with_fds(
             command,
-            &sandbox.spawn_fds(workspace),
+            &sandbox.spawn_fds(workspace, interpreter),
             context,
             window,
             "sandbox isolation sentinel probe",
@@ -1619,6 +1857,11 @@ fn verify_sandbox_isolation(
         let _ = fs::remove_file(&script_path);
         let stdout_text = String::from_utf8_lossy(&stdout_capture.bytes()).into_owned();
         let stderr_text = String::from_utf8_lossy(&stderr_capture.bytes()).into_owned();
+        if stdout_text.contains("HERMES_SANDBOX_OLD") {
+            return Err(ToolError::handler(
+                "execute_code interpreter is older than Python 3.8 inside the sandbox",
+            ));
+        }
         let verified = status.is_some_and(|status| status.success())
             && stdout_text.contains("HERMES_SANDBOX_ISOLATION_OK");
         if verified {
@@ -1663,28 +1906,55 @@ impl Drop for PathCleanup {
 }
 
 #[cfg(target_os = "linux")]
-fn isolation_probe_script(
-    outside_file: &Path,
-    outside_socket: &Path,
-    workspace: &Path,
-    host_home: &Path,
-    parent_pid: u32,
-    port: u16,
-) -> String {
+struct IsolationProbePaths<'a> {
+    outside_file: &'a Path,
+    outside_socket: &'a Path,
+    workspace: &'a Path,
+    home: &'a Path,
+    requests: &'a Path,
+    responses: &'a Path,
+    host_home: &'a Path,
+    bound_fds: &'a [u32],
+}
+
+#[cfg(target_os = "linux")]
+fn isolation_probe_script(paths: IsolationProbePaths<'_>, parent_pid: u32, port: u16) -> String {
+    let IsolationProbePaths {
+        outside_file,
+        outside_socket,
+        workspace,
+        home,
+        requests,
+        responses,
+        host_home,
+        bound_fds,
+    } = paths;
     let outside_file = serde_json::to_string(&outside_file.to_string_lossy()).unwrap_or_default();
     let outside_socket =
         serde_json::to_string(&outside_socket.to_string_lossy()).unwrap_or_default();
     let workspace = serde_json::to_string(&workspace.to_string_lossy()).unwrap_or_default();
+    let home = serde_json::to_string(&home.to_string_lossy()).unwrap_or_default();
+    let requests = serde_json::to_string(&requests.to_string_lossy()).unwrap_or_default();
+    let responses = serde_json::to_string(&responses.to_string_lossy()).unwrap_or_default();
     let host_home = serde_json::to_string(&host_home.to_string_lossy()).unwrap_or_default();
+    let bound_fds = serde_json::to_string(bound_fds).unwrap_or_else(|_| "[]".to_owned());
     format!(
         r#"import os, socket, sys
 outside_file = {outside_file}
 outside_socket = {outside_socket}
 workspace = {workspace}
+home = {home}
+requests = {requests}
+responses = {responses}
 host_home = {host_home}
+bound_fds = {bound_fds}
 parent_pid = {parent_pid}
 port = {port}
 failures = []
+
+if sys.version_info < (3, 8):
+    print("HERMES_SANDBOX_OLD")
+    sys.exit(1)
 
 def check(name, condition, detail=""):
     if condition:
@@ -1698,16 +1968,20 @@ def hidden(path):
 
 def writable(path):
     try:
-        with open(path, "w", encoding="utf-8") as handle:
+        with open(os.path.join(path, ".hermes-probe-write"), "w", encoding="utf-8") as handle:
             handle.write("probe")
-        os.unlink(path)
+        os.unlink(os.path.join(path, ".hermes-probe-write"))
         return True
     except OSError:
         return False
 
 check("cwd", os.path.realpath(os.getcwd()) == os.path.realpath(workspace))
-check("workspace_writable", writable(os.path.join(workspace, ".hermes-probe-write")))
-check("tmpdir_writable", writable(os.path.join(os.environ.get("TMPDIR") or "/tmp", ".hermes-probe-write")))
+check("workspace_read_only", not writable(workspace))
+check("home_writable", writable(os.environ.get("HOME") or home))
+check("tmpdir_writable", writable(os.environ.get("TMPDIR") or home))
+check("requests_writable", writable(requests))
+check("responses_read_only", not writable(responses))
+check("var_tmp_writable", writable("/tmp"))
 check("host_file_hidden", hidden(outside_file))
 check("host_socket_hidden", hidden(outside_socket))
 check("etc_passwd_hidden", hidden("/etc/passwd"))
@@ -1716,7 +1990,9 @@ check("root_hidden", hidden("/root"))
 check("host_home_hidden", hidden(os.path.join(host_home, ".bashrc")) if host_home else True)
 check("dev_mem_hidden", hidden("/dev/mem"))
 check("sys_kernel_hidden", hidden("/sys/kernel"))
-check("usr_read_only", not writable("/usr/.hermes-probe-write"))
+check("usr_read_only", not writable("/usr"))
+for fd in bound_fds:
+    check("bind_fd_closed_%d" % fd, not os.path.lexists("/proc/self/fd/%d" % fd))
 
 parent_visible = os.path.exists("/proc/%d" % parent_pid)
 numeric = sorted(int(entry) for entry in os.listdir("/proc") if entry.isdigit())
@@ -1935,12 +2211,23 @@ impl Workspace {
                 root.display()
             ))
         })?;
+        if relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses workspace '{}': relative components are not allowed",
+                path.display()
+            )));
+        }
         let fd = rfs::openat2(
             &root_fd,
             relative,
             OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
-            rfs::ResolveFlags::NO_SYMLINKS | rfs::ResolveFlags::NO_MAGICLINKS,
+            rfs::ResolveFlags::NO_SYMLINKS
+                | rfs::ResolveFlags::NO_MAGICLINKS
+                | rfs::ResolveFlags::BENEATH,
         )
         .map_err(|error| {
             ToolError::handler(format!(
@@ -1973,6 +2260,97 @@ impl Workspace {
             "execute_code workspace descriptors require the Linux bubblewrap backend",
         ))
     }
+
+    /// Duplicate the already-open root descriptor. Used when the requested
+    /// workdir is exactly the workspace root, so no host path is re-resolved.
+    fn duplicate(&self) -> Result<Self, ToolError> {
+        #[cfg(target_os = "linux")]
+        {
+            let fd = rustix::io::dup(&self.fd).map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not duplicate its workspace descriptor: {error}"
+                ))
+            })?;
+            Ok(Self {
+                path: self.path.clone(),
+                fd: File::from(fd),
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(ToolError::handler(
+                "execute_code workspace descriptors require the Linux bubblewrap backend",
+            ))
+        }
+    }
+
+    /// Open a strict descendant relative to the already-open workspace
+    /// descriptor with `openat2(NO_SYMLINKS|NO_MAGICLINKS)`. The path string is
+    /// used only to compute the relative components; the actual resolution is
+    /// anchored at the pinned directory fd.
+    fn descend(&self, path: &Path) -> Result<Self, ToolError> {
+        let relative = path.strip_prefix(&self.path).map_err(|_| {
+            ToolError::handler(format!(
+                "execute_code refuses workdir '{}' outside the script directory '{}'",
+                path.display(),
+                self.path.display()
+            ))
+        })?;
+        if relative.as_os_str().is_empty() {
+            return self.duplicate();
+        }
+        if relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(ToolError::handler(format!(
+                "execute_code refuses workdir '{}': relative, '.', and '..' components are not allowed",
+                path.display()
+            )));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let fd = rfs::openat2(
+                &self.fd,
+                relative,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+                rfs::ResolveFlags::NO_SYMLINKS
+                    | rfs::ResolveFlags::NO_MAGICLINKS
+                    | rfs::ResolveFlags::BENEATH,
+            )
+            .map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code refused workdir '{}': openat2 with NO_SYMLINKS relative to the workspace descriptor failed: {error}",
+                    path.display()
+                ))
+            })?;
+            let file = File::from(fd);
+            let metadata = file.metadata().map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not inspect workdir '{}': {error}",
+                    path.display()
+                ))
+            })?;
+            if !metadata.is_dir() {
+                return Err(ToolError::handler(format!(
+                    "execute_code workdir '{}' is not a directory",
+                    path.display()
+                )));
+            }
+            Ok(Self {
+                path: path.to_path_buf(),
+                fd: file,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = relative;
+            Err(ToolError::handler(
+                "execute_code workspace descriptors require the Linux bubblewrap backend",
+            ))
+        }
+    }
 }
 
 struct Sandbox {
@@ -1981,6 +2359,7 @@ struct Sandbox {
     responses: PathBuf,
     home: PathBuf,
     script: PathBuf,
+    scratch_bytes: u64,
     key: String,
     call_id: String,
     backend: SandboxBackend,
@@ -2008,21 +2387,7 @@ impl Sandbox {
             .private_root
             .clone()
             .unwrap_or_else(std::env::temp_dir);
-        let base = fs::canonicalize(&base).map_err(|error| {
-            ToolError::handler(format!(
-                "execute_code cannot use private temp root '{}': {error}",
-                base.display()
-            ))
-        })?;
-        if !fs::metadata(&base)
-            .map(|metadata| metadata.is_dir())
-            .unwrap_or(false)
-        {
-            return Err(ToolError::handler(format!(
-                "execute_code private temp root '{}' is not a directory",
-                base.display()
-            )));
-        }
+        let base = validate_private_root(&base)?;
         let root = create_random_private_dir(&base, "hermes-execute-code")?;
         let canonical_root = match fs::canonicalize(&root) {
             Ok(path) => path,
@@ -2065,6 +2430,7 @@ impl Sandbox {
                 responses,
                 home,
                 script,
+                scratch_bytes: config.write_quota().0.max(1),
                 key: random_hex(32),
                 call_id: random_hex(16),
                 backend: backend.clone(),
@@ -2097,8 +2463,18 @@ impl Sandbox {
     }
 
     #[cfg(target_os = "linux")]
-    fn spawn_fds<'a>(&'a self, workspace: &'a Workspace) -> Vec<&'a std::fs::File> {
-        let mut fds = vec![&self.root_fd];
+    fn spawn_fds<'a>(
+        &'a self,
+        workspace: &'a Workspace,
+        interpreter: &'a Interpreter,
+    ) -> Vec<&'a std::fs::File> {
+        let mut fds = vec![
+            self.backend.bwrap_file.as_ref(),
+            &self.root_fd,
+            &self.requests_dir,
+            &self.responses_dir,
+            interpreter.file.as_ref(),
+        ];
         if workspace.path != self.root {
             fds.push(&workspace.fd);
         }
@@ -2106,13 +2482,17 @@ impl Sandbox {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn spawn_fds<'a>(&'a self, _workspace: &'a Workspace) -> Vec<&'a std::fs::File> {
+    fn spawn_fds<'a>(
+        &'a self,
+        _workspace: &'a Workspace,
+        _interpreter: &'a Interpreter,
+    ) -> Vec<&'a std::fs::File> {
         Vec::new()
     }
 
     fn command(
         &self,
-        interpreter: &Path,
+        interpreter: &Interpreter,
         workspace: &Workspace,
         mode: SandboxMode<'_>,
     ) -> Result<Command, ToolError> {
@@ -2130,13 +2510,13 @@ impl Sandbox {
                     "execute_code sandbox cwd must be absolute",
                 ));
             }
-            let mut command = Command::new(&self.backend.bwrap);
+            let mut command = Command::new(self.backend.exec_path());
             push_namespace_args(&mut command);
             let mut ro_roots = Vec::new();
             if Path::new("/usr").is_dir() {
                 ro_roots.push(PathBuf::from("/usr"));
             }
-            ro_roots.extend(interpreter_mount_roots(interpreter)?);
+            ro_roots.extend(interpreter_mount_roots(&interpreter.path)?);
             ro_roots.sort_by_key(|path| path.components().count());
             ro_roots.dedup();
             let mut pruned: Vec<PathBuf> = Vec::new();
@@ -2178,26 +2558,43 @@ impl Sandbox {
                     .arg("/etc/localtime")
                     .arg("/etc/localtime");
             }
-            command.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+            // The private directory and configured workspace may live under
+            // the host /tmp; the private tmpfs must be mounted before the
+            // read-only bind-fd re-exposes those subtree paths.
             command
-                .arg("--bind-fd")
+                .args(["--proc", "/proc", "--dev", "/dev"])
+                .arg("--size")
+                .arg(self.scratch_bytes.to_string())
+                .args(["--tmpfs", "/tmp"]);
+            command
+                .arg("--ro-bind-fd")
                 .arg(self.root_fd.as_raw_fd().to_string())
                 .arg(&self.root);
+            command
+                .arg("--bind-fd")
+                .arg(self.requests_dir.as_raw_fd().to_string())
+                .arg(&self.requests);
+            command
+                .arg("--ro-bind-fd")
+                .arg(self.responses_dir.as_raw_fd().to_string())
+                .arg(&self.responses);
+            command
+                .arg("--size")
+                .arg(self.scratch_bytes.to_string())
+                .arg("--tmpfs")
+                .arg(&self.home);
             if workspace.path != self.root {
                 command
-                    .arg("--bind-fd")
+                    .arg("--ro-bind-fd")
                     .arg(workspace.fd.as_raw_fd().to_string())
                     .arg(&workspace.path);
             }
             command.arg("--chdir").arg(&workspace.path);
-            command.arg("--").arg(interpreter).arg("-c");
+            command.arg("--").arg(interpreter.exec_path()).arg("-c");
             command.arg(SANDBOX_RUNTIME_WRAPPER);
             match mode {
                 SandboxMode::Script => {
                     command.arg("script").arg(&self.script);
-                }
-                SandboxMode::Probe(code) => {
-                    command.arg("probe").arg(code);
                 }
                 SandboxMode::ProbeFile(path) => {
                     command.arg("file").arg(path);
@@ -2211,7 +2608,7 @@ impl Sandbox {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            configure_child_env(&mut command, &self.home, &self.root, interpreter);
+            configure_child_env(&mut command, &self.home, &self.root, &interpreter.path);
             #[cfg(unix)]
             command.process_group(0);
             Ok(command)
@@ -2221,7 +2618,6 @@ impl Sandbox {
 
 enum SandboxMode<'a> {
     Script,
-    Probe(&'a str),
     ProbeFile(&'a Path),
     Shell(&'a str),
 }
@@ -2354,19 +2750,32 @@ fn open_rpc_dir(path: &Path) -> Result<std::fs::File, ToolError> {
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path).map_err(|error| {
-        ToolError::handler(format!(
-            "execute_code could not write '{}': {error}",
-            path.display()
-        ))
-    })?;
+    #[cfg(target_os = "linux")]
+    let mut file = {
+        let fd = rfs::open(
+            path,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not write '{}': {error}",
+                path.display()
+            ))
+        })?;
+        File::from(fd)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut file = {
+        // The non-Linux path is unreachable: the sandbox backend refuses
+        // before this point. It exists only so the module compiles off Linux.
+        fs::File::create(path).map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not write '{}': {error}",
+                path.display()
+            ))
+        })?
+    };
     file.write_all(bytes).map_err(|error| {
         ToolError::handler(format!(
             "execute_code could not write '{}': {error}",
@@ -2404,6 +2813,10 @@ fn configure_child_env(command: &mut Command, home: &Path, root: &Path, interpre
     }
     command
         .env("PYTHONPATH", root)
+        // Expose the mounted interpreter path (not the /proc/self/fd launch
+        // path) as sys.executable, so user subprocesses can exec it after
+        // Python's default close_fds sweep.
+        .env("PYTHONEXECUTABLE", interpreter)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
@@ -2466,151 +2879,215 @@ fn request_auth(key_hex: &str, call_id: &str, sequence: u64, body: &str) -> Stri
     hex_encode(&hmac_sha256(&key, message.as_bytes()))
 }
 
-/// Parent-side metering of the configured writable workspace. `RLIMIT_FSIZE`
-/// is the kernel bound per file; this bounds the call's aggregate new bytes
-/// and entries. The walk intentionally does not follow symlinks and fails
-/// closed when a workspace is too large to meter.
-struct WorkspaceQuota {
-    root: PathBuf,
-    baseline_bytes: u64,
-    baseline_entries: u64,
+// ── RPC service ─────────────────────────────────────────────────────────────
+
+/// Hard quota accounting owned by the single RPC service thread. Bytes are
+/// charged before each write chunk is issued and entries before a new
+/// directory/file name is created, so an overwrite or delete burst cannot
+/// outrun a sampler: there is no sampler. A breach is fatal and aborts the
+/// call, which kills and reaps the sandbox job.
+struct WriteQuota {
     max_bytes: u64,
     max_entries: u64,
-    last_check: Instant,
+    bytes_written: u64,
+    entries_created: u64,
 }
 
-impl WorkspaceQuota {
-    fn new(root: &Path, max_bytes: u64, max_entries: u64) -> Result<Self, ToolError> {
-        let (baseline_bytes, baseline_entries) = meter_workspace(root)?;
-        Ok(Self {
-            root: root.to_path_buf(),
-            baseline_bytes,
-            baseline_entries,
+impl WriteQuota {
+    fn new(max_bytes: u64, max_entries: u64) -> Self {
+        Self {
             max_bytes,
             max_entries,
-            last_check: Instant::now(),
-        })
+            bytes_written: 0,
+            entries_created: 0,
+        }
     }
 
-    fn check(&mut self, force: bool) -> Result<(), ToolError> {
-        if !force && self.last_check.elapsed() < WORKSPACE_QUOTA_INTERVAL {
-            return Ok(());
-        }
-        self.last_check = Instant::now();
-        let (bytes, entries) = meter_workspace(&self.root)?;
-        let new_bytes = bytes.saturating_sub(self.baseline_bytes);
-        let new_entries = entries.saturating_sub(self.baseline_entries);
-        if new_bytes > self.max_bytes {
+    fn charge_entry(&mut self) -> Result<(), ToolError> {
+        if self.entries_created >= self.max_entries {
             return Err(ToolError::handler(format!(
-                "execute_code workspace write quota exceeded: {new_bytes} new bytes (limit {}) in '{}'",
-                self.max_bytes,
-                self.root.display()
+                "execute_code workspace entry quota exceeded: {} new entries (limit {})",
+                self.entries_created, self.max_entries
             )));
         }
-        if new_entries > self.max_entries {
+        self.entries_created += 1;
+        Ok(())
+    }
+
+    fn charge_bytes(&mut self, bytes: u64) -> Result<(), ToolError> {
+        let next = self.bytes_written.saturating_add(bytes);
+        if next > self.max_bytes {
             return Err(ToolError::handler(format!(
-                "execute_code workspace entry quota exceeded: {new_entries} new entries (limit {}) in '{}'",
-                self.max_entries,
-                self.root.display()
+                "execute_code workspace write quota exceeded: {} bytes written (limit {})",
+                next, self.max_bytes
             )));
         }
+        self.bytes_written = next;
         Ok(())
     }
 }
 
-fn meter_workspace(root: &Path) -> Result<(u64, u64), ToolError> {
-    let mut bytes = 0u64;
-    let mut entries = 0u64;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(directory) = stack.pop() {
-        let read = fs::read_dir(&directory).map_err(|error| {
-            ToolError::handler(format!(
-                "execute_code could not meter workspace directory '{}': {error}",
-                directory.display()
-            ))
-        })?;
-        for entry in read {
-            let entry = entry.map_err(|error| {
-                ToolError::handler(format!(
-                    "execute_code could not meter a workspace entry in '{}': {error}",
-                    directory.display()
-                ))
-            })?;
-            entries = entries.saturating_add(1);
-            if entries > MAX_WORKSPACE_METER_ENTRIES {
-                return Err(ToolError::handler(format!(
-                    "execute_code workspace '{}' exceeds the {MAX_WORKSPACE_METER_ENTRIES}-entry metering cap; choose a smaller workspace",
-                    root.display()
-                )));
-            }
-            let path = entry.path();
-            let metadata = match fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    return Err(ToolError::handler(format!(
-                        "execute_code could not meter workspace entry '{}': {error}",
-                        path.display()
-                    )))
+/// One `write_file` outcome: a normal value, a structured refusal returned to
+/// the script, or a fatal quota/internal error that aborts the call.
+enum WriteResult {
+    Written(Value),
+    Rejected(Value),
+    Fatal(ToolError),
+}
+
+fn rejected(message: impl Into<String>, code: &str) -> WriteResult {
+    WriteResult::Rejected(rpc_error(&message.into(), code))
+}
+
+/// File basenames refused even inside a trusted workspace. The component list
+/// above covers credential directories; this covers individual secret files.
+const DENIED_FILE_NAMES: &[&str] = &[
+    "auth.json",
+    "auth.lock",
+    ".netrc",
+    "_netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".envrc",
+    "credentials",
+    ".anthropic_oauth.json",
+    "google_oauth.json",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "authorized_keys",
+];
+
+fn denied_file_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if DENIED_FILE_NAMES.contains(&lower.as_str()) {
+        return true;
+    }
+    if lower == ".env" {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix(".env.") {
+        return !matches!(rest, "example" | "sample" | "template" | "dist");
+    }
+    false
+}
+
+/// Convert a script-supplied write path into components rooted at the pinned
+/// workspace. Absolute paths are accepted only when lexically under the
+/// workspace path; `..`, `.`, root prefixes, and credential/socket components
+/// are refused. The returned components are used with openat from a directory
+/// fd, never re-joined into a host path.
+fn workspace_components(root: &Path, raw: &str) -> Result<Vec<OsString>, String> {
+    if raw.trim().is_empty() {
+        return Err("write_file() path must not be empty".to_owned());
+    }
+    if raw.contains('\0') {
+        return Err("write_file() path must not contain NUL bytes".to_owned());
+    }
+    if raw.starts_with('~') {
+        return Err("write_file() does not expand '~'; use a path inside the workspace".to_owned());
+    }
+    let path = Path::new(raw);
+    let relative = if path.is_absolute() {
+        path.strip_prefix(root).map_err(|_| {
+            format!(
+                "write_file() refuses '{}': the absolute path is outside the script workspace",
+                raw
+            )
+        })?
+    } else {
+        path
+    };
+    let mut components = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => {
+                let text = name.to_string_lossy();
+                let lower = text.to_ascii_lowercase();
+                if DENIED_PATH_COMPONENTS.contains(&lower.as_str()) || lower.ends_with(".sock") {
+                    return Err(format!(
+                        "write_file() refuses '{}': '{}' is a credential, socket, or runtime path",
+                        raw, text
+                    ));
                 }
-            };
-            if metadata.file_type().is_dir() {
-                stack.push(path);
-            } else if metadata.file_type().is_file() {
-                bytes = bytes.saturating_add(metadata.len());
+                if denied_file_name(&text) {
+                    return Err(format!(
+                        "write_file() refuses '{}': '{}' is a protected credential file",
+                        raw, text
+                    ));
+                }
+                components.push(name.to_os_string());
+            }
+            Component::CurDir => {
+                continue;
+            }
+            _ => {
+                return Err(format!(
+                    "write_file() refuses '{}': '..' and root/Windows prefixes are not allowed",
+                    raw
+                ))
             }
         }
     }
-    Ok((bytes, entries))
+    if components.is_empty() {
+        return Err("write_file() path does not name a file".to_owned());
+    }
+    Ok(components)
 }
 
-// ── RPC service ─────────────────────────────────────────────────────────────
+struct RpcLimits {
+    max_calls: usize,
+    max_write_bytes: u64,
+    max_write_files: u64,
+}
 
 struct RpcService<'a> {
     context: &'a ToolContext,
-    runtime: ToolRuntime,
     sandbox: &'a Sandbox,
+    workspace: &'a Workspace,
     root: PathBuf,
-    interpreter: PathBuf,
+    interpreter: Interpreter,
     max_calls: usize,
     calls: usize,
     errors: Vec<Value>,
     log_entries: usize,
     sequence: RpcSequence,
-    quota: WorkspaceQuota,
+    quota: WriteQuota,
 }
 
 impl<'a> RpcService<'a> {
     fn new(
         context: &'a ToolContext,
-        runtime: ToolRuntime,
         sandbox: &'a Sandbox,
+        workspace: &'a Workspace,
         root: PathBuf,
-        interpreter: PathBuf,
-        max_calls: usize,
-        quota: WorkspaceQuota,
+        interpreter: Interpreter,
+        limits: RpcLimits,
     ) -> Self {
         Self {
             context,
-            runtime,
             sandbox,
+            workspace,
             root,
             interpreter,
-            max_calls,
+            max_calls: limits.max_calls,
             calls: 0,
             errors: Vec::new(),
             log_entries: 0,
             sequence: RpcSequence::new(),
-            quota,
+            quota: WriteQuota::new(limits.max_write_bytes, limits.max_write_files),
         }
     }
 
-    fn check_quota(&mut self) -> Result<(), ToolError> {
-        self.quota.check(false)
+    fn bytes_written(&self) -> u64 {
+        self.quota.bytes_written
     }
 
-    fn check_quota_now(&mut self) -> Result<(), ToolError> {
-        self.quota.check(true)
+    fn entries_created(&self) -> u64 {
+        self.quota.entries_created
     }
 
     #[cfg(target_os = "linux")]
@@ -2786,8 +3263,14 @@ impl<'a> RpcService<'a> {
         let started = Instant::now();
         let result = if tool == "terminal" {
             self.terminal(args)?
+        } else if tool == "write_file" {
+            match self.write_file(args) {
+                WriteResult::Written(value) => value,
+                WriteResult::Rejected(value) => value,
+                WriteResult::Fatal(error) => return Err(error),
+            }
         } else {
-            self.dispatch_tool(&tool, args)
+            unreachable!("tool allow-list was checked above")
         };
         self.record_result(&tool, &result, started.elapsed());
         self.respond(sequence, result)?;
@@ -2831,46 +3314,210 @@ impl<'a> RpcService<'a> {
         ))
     }
 
-    fn dispatch_tool(&self, tool: &str, args: &Map<String, Value>) -> Value {
-        if self.context.is_cancelled() {
-            return rpc_error(
-                "tool call cancelled with the execute_code call",
-                "cancelled",
+    fn write_file(&mut self, args: &Map<String, Value>) -> WriteResult {
+        for key in args.keys() {
+            if !matches!(key.as_str(), "path" | "content") {
+                return rejected(
+                    "write_file() inside execute_code accepts only path and content",
+                    "invalid_arguments",
+                );
+            }
+        }
+        let Some(raw) = args.get("path").and_then(Value::as_str) else {
+            return rejected("write_file() requires a string path", "invalid_arguments");
+        };
+        let Some(content) = args.get("content").and_then(Value::as_str) else {
+            return rejected(
+                "write_file() requires a string content",
+                "invalid_arguments",
+            );
+        };
+        if content.contains('\0') {
+            return rejected(
+                "write_file() content contains NUL bytes and appears to be binary; refusing",
+                "invalid_arguments",
             );
         }
-        let args_json = match serde_json::to_string(args) {
-            Ok(raw) => raw,
+        if content.len() > MAX_WRITE_BYTES {
+            return rejected(
+                format!(
+                    "write_file() content is {} bytes, exceeding the {MAX_WRITE_BYTES} byte write cap",
+                    content.len()
+                ),
+                "argument_limit",
+            );
+        }
+        let components = match workspace_components(&self.root, raw) {
+            Ok(components) => components,
+            Err(message) => return rejected(message, "path_escape"),
+        };
+        self.write_workspace_file(&components, raw, content.as_bytes())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_workspace_file(
+        &mut self,
+        components: &[OsString],
+        raw: &str,
+        content: &[u8],
+    ) -> WriteResult {
+        use rustix::io::Errno;
+
+        if components.is_empty() {
+            return rejected("write_file() path does not name a file", "path_escape");
+        }
+        let mut dir = match rustix::io::dup(&self.workspace.fd) {
+            Ok(fd) => File::from(fd),
             Err(error) => {
-                return rpc_error(
-                    &format!("tool arguments could not be serialized: {error}"),
-                    "invalid_arguments",
+                return rejected(
+                    format!("execute_code could not duplicate its workspace descriptor: {error}"),
+                    "handler_error",
                 )
             }
         };
-        let timeout = self
-            .context
-            .remaining()
-            .saturating_sub(RESULT_MARGIN)
-            .min(Duration::from_secs(5));
-        if timeout.is_zero() {
-            return rpc_error("no remaining deadline for the tool call", "timeout");
+        let mut dirs_created = 0u64;
+        let parent_count = components.len() - 1;
+        for component in &components[..parent_count] {
+            let name = component.as_os_str();
+            match rfs::openat(
+                &dir,
+                name,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(fd) => dir = File::from(fd),
+                Err(Errno::NOENT) => {
+                    if let Err(error) = self.quota.charge_entry() {
+                        return WriteResult::Fatal(error);
+                    }
+                    if let Err(error) = rfs::mkdirat(
+                        &dir,
+                        name,
+                        Mode::RUSR | Mode::WUSR | Mode::XUSR,
+                    ) {
+                        return rejected(
+                            format!(
+                                "write_file() could not create parent directory '{}': {error}",
+                                component.to_string_lossy()
+                            ),
+                            "handler_error",
+                        );
+                    }
+                    dirs_created += 1;
+                    match rfs::openat(
+                        &dir,
+                        name,
+                        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                        Mode::empty(),
+                    ) {
+                        Ok(fd) => dir = File::from(fd),
+                        Err(error) => {
+                            return rejected(
+                                format!(
+                                    "write_file() could not open the new parent directory '{}': {error}",
+                                    component.to_string_lossy()
+                                ),
+                                "handler_error",
+                            )
+                        }
+                    }
+                }
+                Err(error) => {
+                    return rejected(
+                        format!(
+                            "write_file() refuses parent component '{}': it is a symlink or not a real directory ({error})",
+                            component.to_string_lossy()
+                        ),
+                        "path_escape",
+                    )
+                }
+            }
         }
-        let outcome = self.runtime.dispatch(
-            DispatchRequest::new(tool, &args_json)
-                .scope(Scope::Local)
-                .cancel(self.context.cancel_token())
-                .timeout(timeout),
-        );
-        if outcome.status != DispatchStatus::Ok {
-            return parse_rpc_result(&outcome.content);
+        let name = components[parent_count].as_os_str();
+        match rfs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => {
+                if rfs::FileType::from_raw_mode(stat.st_mode) != rfs::FileType::RegularFile {
+                    return rejected(
+                        format!(
+                            "write_file() refuses '{}': the existing target is a symlink, directory, or special file",
+                            raw
+                        ),
+                        "path_escape",
+                    );
+                }
+            }
+            Err(Errno::NOENT) => {
+                if let Err(error) = self.quota.charge_entry() {
+                    return WriteResult::Fatal(error);
+                }
+            }
+            Err(error) => {
+                return rejected(
+                    format!("write_file() could not inspect '{}': {error}", raw),
+                    "handler_error",
+                )
+            }
         }
-        if outcome.truncated {
-            return rpc_error(
-                "tool result exceeded the sandbox RPC result cap; narrow the request (use offset/limit or a smaller path)",
-                "result_too_large",
+        if let Err(error) = self.quota.charge_bytes(content.len() as u64) {
+            return WriteResult::Fatal(error);
+        }
+        let temp_name = format!(".hermes-write-{:016x}.tmp", rand::random::<u64>());
+        let fd = match rfs::openat(
+            &dir,
+            temp_name.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        ) {
+            Ok(fd) => fd,
+            Err(error) => {
+                return rejected(
+                    format!("write_file() could not create an atomic temp file: {error}"),
+                    "handler_error",
+                )
+            }
+        };
+        let mut file = File::from(fd);
+        let written = file.write_all(content).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(error) = written {
+            let _ = rfs::unlinkat(&dir, temp_name.as_str(), AtFlags::empty());
+            return rejected(
+                format!("write_file() could not write '{}': {error}", raw),
+                "handler_error",
             );
         }
-        parse_rpc_result(&outcome.content)
+        if let Err(error) = rfs::renameat(&dir, temp_name.as_str(), &dir, name) {
+            let _ = rfs::unlinkat(&dir, temp_name.as_str(), AtFlags::empty());
+            return rejected(
+                format!("write_file() could not publish '{}': {error}", raw),
+                "handler_error",
+            );
+        }
+        let mut relative = PathBuf::new();
+        for component in components {
+            relative.push(component);
+        }
+        let resolved = self.root.join(relative).to_string_lossy().into_owned();
+        WriteResult::Written(json!({
+            "bytes_written": content.len(),
+            "dirs_created": dirs_created,
+            "verified": true,
+            "resolved_path": resolved,
+            "files_modified": [resolved],
+        }))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn write_workspace_file(
+        &mut self,
+        _components: &[OsString],
+        _raw: &str,
+        _content: &[u8],
+    ) -> WriteResult {
+        rejected(
+            "write_file() requires the Linux bubblewrap backend",
+            "not_implemented",
+        )
     }
 
     fn terminal(&mut self, args: &Map<String, Value>) -> Result<Value, ToolError> {
@@ -2900,11 +3547,6 @@ impl<'a> RpcService<'a> {
                 "argument_limit",
             ));
         }
-        if let Some(message) =
-            terminal_policy_rejection(command_text, &self.root, &self.sandbox.root)
-        {
-            return Ok(rpc_error(&message, "blocked"));
-        }
         let requested_seconds = match args.get("timeout") {
             Some(Value::Null) | None => MAX_TERMINAL_SECONDS,
             Some(value) => match value.as_i64() {
@@ -2923,8 +3565,11 @@ impl<'a> RpcService<'a> {
                 .saturating_sub(RESULT_MARGIN)
                 .max(Duration::from_millis(1)),
         );
-        let workdir = match args.get("workdir") {
-            None | Some(Value::Null) => self.root.clone(),
+        let workspace = match args.get("workdir") {
+            None | Some(Value::Null) => match self.workspace.duplicate() {
+                Ok(workspace) => workspace,
+                Err(error) => return Ok(rpc_error(&error.message, "handler_error")),
+            },
             Some(Value::String(raw)) if raw.is_empty() => {
                 return Ok(rpc_error(
                     "terminal() workdir must not be empty",
@@ -2939,19 +3584,10 @@ impl<'a> RpcService<'a> {
                         "invalid_arguments",
                     ));
                 }
-                let Ok(canonical) = fs::canonicalize(&path) else {
-                    return Ok(rpc_error(
-                        &format!("terminal() workdir '{}' does not exist", path.display()),
-                        "invalid_arguments",
-                    ));
-                };
-                if !canonical.is_dir() || !canonical.starts_with(&self.root) {
-                    return Ok(rpc_error(
-                        "terminal() workdir resolves outside the script directory; refusing",
-                        "path_escape",
-                    ));
+                match self.workspace.descend(&path) {
+                    Ok(workspace) => workspace,
+                    Err(error) => return Ok(rpc_error(&error.message, "path_escape")),
                 }
-                canonical
             }
             Some(_) => {
                 return Ok(rpc_error(
@@ -2960,11 +3596,11 @@ impl<'a> RpcService<'a> {
                 ))
             }
         };
-        let workspace = if workdir == self.root {
-            Workspace::open(&workdir)?
-        } else {
-            Workspace::open_under(&self.root, &workdir)?
-        };
+        if let Some(message) =
+            terminal_policy_rejection(command_text, &workspace.path, &self.sandbox.root)
+        {
+            return Ok(rpc_error(&message, "blocked"));
+        }
         let mut command = match self.sandbox.command(
             &self.interpreter,
             &workspace,
@@ -2974,7 +3610,10 @@ impl<'a> RpcService<'a> {
             Err(error) => return Ok(rpc_error(&error.message, "sandbox_error")),
         };
         command.stdin(Stdio::null());
-        let mut child = match spawn_sandboxed(command, &self.sandbox.spawn_fds(&workspace)) {
+        let mut child = match spawn_sandboxed(
+            command,
+            &self.sandbox.spawn_fds(&workspace, &self.interpreter),
+        ) {
             Ok(child) => child,
             Err(error) => {
                 return Ok(rpc_error(
@@ -2984,14 +3623,14 @@ impl<'a> RpcService<'a> {
             }
         };
         let Some(stdout) = child.take_stdout() else {
-            child.terminate();
+            child.kill_job();
             return Ok(rpc_error(
                 "terminal() lost its stdout pipe",
                 "handler_error",
             ));
         };
         let Some(stderr) = child.take_stderr() else {
-            child.terminate();
+            child.kill_job();
             return Ok(rpc_error(
                 "terminal() lost its stderr pipe",
                 "handler_error",
@@ -3001,7 +3640,7 @@ impl<'a> RpcService<'a> {
             match CapturePump::new(stdout, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES) {
                 Ok(pump) => pump,
                 Err(error) => {
-                    child.terminate();
+                    child.kill_job();
                     return Ok(rpc_error(&error.message, "handler_error"));
                 }
             };
@@ -3009,7 +3648,7 @@ impl<'a> RpcService<'a> {
             match CapturePump::new(stderr, MAX_EXECUTE_CODE_STDERR_BYTES, STDERR_HEAD_BYTES) {
                 Ok(pump) => pump,
                 Err(error) => {
-                    child.terminate();
+                    child.kill_job();
                     return Ok(rpc_error(&error.message, "handler_error"));
                 }
             };
@@ -3019,20 +3658,25 @@ impl<'a> RpcService<'a> {
             stdout_pump.pump();
             stderr_pump.pump();
             if self.context.is_cancelled() {
-                child.terminate();
+                child.kill_job();
                 return Ok(rpc_error(
                     "terminal() cancelled with the execute_code call",
                     "cancelled",
                 ));
             }
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    child.reap();
-                    break Some(status);
-                }
-                Ok(None) => {}
+            match child.poll_exited() {
+                Ok(true) => match child.finish_exited() {
+                    Ok(status) => break Some(status),
+                    Err(error) => {
+                        return Ok(rpc_error(
+                            &format!("terminal() could not reap the sandboxed shell: {error}"),
+                            "handler_error",
+                        ))
+                    }
+                },
+                Ok(false) => {}
                 Err(error) => {
-                    child.terminate();
+                    child.kill_job();
                     return Ok(rpc_error(
                         &format!("terminal() could not wait for the sandboxed shell: {error}"),
                         "handler_error",
@@ -3041,12 +3685,8 @@ impl<'a> RpcService<'a> {
             }
             if started.elapsed() >= timeout {
                 timed_out = true;
-                child.terminate();
+                child.kill_job();
                 break None;
-            }
-            if let Err(error) = self.quota.check(false) {
-                child.terminate();
-                return Err(error);
             }
             thread::sleep(RPC_POLL_INTERVAL);
         };
@@ -3231,26 +3871,6 @@ fn publish_response(
     Ok(())
 }
 
-fn build_internal_runtime(root: &Path) -> Result<ToolRuntime, ToolError> {
-    let mut registry = ToolRegistry::new();
-    filesystem::register_filesystem_tools(&mut registry, Some(root.to_path_buf())).map_err(
-        |error| {
-            ToolError::internal(format!(
-                "execute_code could not build its confined file registry: {error}"
-            ))
-        },
-    )?;
-    let limits = DispatchLimits::new(
-        super::DEFAULT_MAX_ARGUMENT_BYTES,
-        super::DEFAULT_MAX_RESULT_BYTES,
-        Duration::from_secs(2),
-        Duration::from_secs(5),
-    )
-    .map_err(|error| ToolError::internal(format!("execute_code dispatch limits: {error}")))?;
-    ToolRuntime::from_registry_with_limits(registry, limits)
-        .map_err(|error| ToolError::internal(format!("execute_code runtime: {error}")))
-}
-
 fn request_sequence(name: &str) -> Option<u64> {
     let stem = name.strip_prefix("req_")?.strip_suffix(".json")?;
     if stem.len() < 6 || !stem.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -3275,10 +3895,6 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 
 fn rpc_error(message: &str, code: &str) -> Value {
     json!({"error": message, "code": code})
-}
-
-fn parse_rpc_result(content: &str) -> Value {
-    serde_json::from_str(content).unwrap_or_else(|_| json!(content))
 }
 
 fn redact_in_place(text: &mut String, secret: &str) {
@@ -3489,15 +4105,6 @@ fn finish_captures(mut stdout: CapturePump, mut stderr: CapturePump) -> (Capture
     (stdout.finish(), stderr.finish())
 }
 
-fn run_capture(
-    command: Command,
-    context: &ToolContext,
-    window: Duration,
-    label: &str,
-) -> Result<(Option<ExitStatus>, Capture, Capture), ToolError> {
-    run_capture_with_fds(command, &[], context, window, label)
-}
-
 fn run_capture_with_fds(
     command: Command,
     fds: &[&std::fs::File],
@@ -3523,21 +4130,25 @@ fn run_capture_with_fds(
         stdout_pump.pump();
         stderr_pump.pump();
         context.check()?;
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                child.reap();
-                break Some(status);
-            }
-            Ok(None) => {}
+        match child.poll_exited() {
+            Ok(true) => match child.finish_exited() {
+                Ok(status) => break Some(status),
+                Err(error) => {
+                    return Err(ToolError::handler(format!(
+                        "execute_code could not reap {label}: {error}"
+                    )))
+                }
+            },
+            Ok(false) => {}
             Err(error) => {
-                child.terminate();
+                child.kill_job();
                 return Err(ToolError::handler(format!(
                     "execute_code could not wait for {label}: {error}"
                 )));
             }
         }
         if Instant::now() >= deadline {
-            child.terminate();
+            child.kill_job();
             break None;
         }
         thread::sleep(WAIT_POLL_INTERVAL);
@@ -3557,20 +4168,47 @@ fn truncate_chars(text: &str, limit: usize) -> String {
 
 // ── Process control ─────────────────────────────────────────────────────────
 
+/// Owns one spawned process and its process group. The direct child is the
+/// group leader. On Linux, exit is observed with `waitid(WNOWAIT|WNOHANG)`, so
+/// the leader stays a zombie and its PID/PGID cannot be recycled while the
+/// group is signalled; only then is it reaped. No signal is ever sent after a
+/// successful reap. The fresh PID namespace kills descendants when the
+/// bubblewrap PID 1 exits even if a descendant escaped the process group.
 struct ChildGuard {
     child: Child,
     pid: u32,
-    finished: bool,
+    #[cfg(target_os = "linux")]
+    pidfd: Option<std::os::fd::OwnedFd>,
+    state: ChildState,
+    #[cfg(not(target_os = "linux"))]
+    cached_status: Option<ExitStatus>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChildState {
+    Running,
+    Reaped,
+}
+
+#[cfg(test)]
+static GROUP_SIGNAL_ATTEMPTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 impl ChildGuard {
     fn spawn(mut command: Command) -> std::io::Result<Self> {
         let child = command.spawn()?;
         let pid = child.id();
+        #[cfg(target_os = "linux")]
+        let pidfd =
+            Pid::from_raw(pid as i32).and_then(|pid| pidfd_open(pid, PidfdFlags::empty()).ok());
         Ok(Self {
             child,
             pid,
-            finished: false,
+            #[cfg(target_os = "linux")]
+            pidfd,
+            state: ChildState::Running,
+            #[cfg(not(target_os = "linux"))]
+            cached_status: None,
         })
     }
 
@@ -3586,41 +4224,103 @@ impl ChildGuard {
         self.child.stderr.take()
     }
 
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        self.child.try_wait()
+    /// Observe exit without reaping. On Linux this is `waitid(P_PID,
+    /// WNOWAIT|WEXITED|WNOHANG)`; the zombie leader pins the PID/PGID.
+    fn poll_exited(&mut self) -> std::io::Result<bool> {
+        if self.state == ChildState::Reaped {
+            return Ok(true);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let Some(pid) = Pid::from_raw(self.pid as i32) else {
+                self.state = ChildState::Reaped;
+                return Ok(true);
+            };
+            let status = waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            )?;
+            Ok(status.is_some())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if let Some(status) = self.child.try_wait()? {
+                self.cached_status = Some(status);
+                self.state = ChildState::Reaped;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
     }
 
-    fn terminate(&mut self) {
-        if self.finished {
-            return;
+    /// The child has exited and is still a zombie. Kill any remaining members
+    /// of its process group while the zombie pins the PGID, then reap. This is
+    /// the only normal-exit group cleanup and it never runs after `wait`.
+    fn finish_exited(&mut self) -> std::io::Result<ExitStatus> {
+        if self.state == ChildState::Reaped {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "execute_code child was already reaped",
+            ));
         }
-        kill_group(self.pid);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        self.finished = true;
+        #[cfg(target_os = "linux")]
+        {
+            kill_group(self.pid);
+            let status = self.child.wait();
+            self.state = ChildState::Reaped;
+            status
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.state = ChildState::Reaped;
+            self.cached_status.take().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "execute_code child exit status is unavailable",
+                )
+            })
+        }
     }
 
-    fn reap(&mut self) {
-        if self.finished {
+    /// Kill and reap a running (or already-exited but not yet reaped) child.
+    /// A pidfd, when available, cannot signal a recycled PID; the group signal
+    /// is issued only while this guard still owns the unreaped leader.
+    fn kill_job(&mut self) {
+        if self.state == ChildState::Reaped {
             return;
         }
-        kill_group(self.pid);
-        let _ = self.child.wait();
-        self.finished = true;
+        #[cfg(target_os = "linux")]
+        {
+            kill_group(self.pid);
+            if let Some(pidfd) = &self.pidfd {
+                let _ = pidfd_send_signal(pidfd, Signal::KILL);
+            } else {
+                let _ = self.child.kill();
+            }
+            let _ = self.child.wait();
+            self.state = ChildState::Reaped;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.state = ChildState::Reaped;
+        }
     }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if !self.finished {
-            kill_group(self.pid);
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        if self.state != ChildState::Reaped {
+            self.kill_job();
         }
     }
 }
 
 fn kill_group(pid: u32) {
+    #[cfg(test)]
+    GROUP_SIGNAL_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     #[cfg(target_os = "linux")]
     if let Some(pid) = Pid::from_raw(pid as i32) {
         let _ = kill_process_group(pid, Signal::KILL);
@@ -3755,6 +4455,51 @@ const FORBIDDEN_TERMINAL_PROGRAMS: &[&str] = &[
     "swapoff",
 ];
 
+/// Fixed simple-utility allowlist for `terminal`. Every command-start word
+/// must be one of these basenames (optionally under an absolute /usr/bin,
+/// /bin, /usr/sbin, or /sbin path). Nothing here can execute another program,
+/// start a shell, background itself, signal a process, or mount/namespace;
+/// workspace and relative executables are rejected before this list is
+/// consulted. File writes are still bounded by the read-only workspace bind
+/// and the size-limited scratch tmpfs.
+const TERMINAL_ALLOWED_PROGRAMS: &[&str] = &[
+    "b2sum",
+    "basename",
+    "cat",
+    "cmp",
+    "comm",
+    "cut",
+    "dirname",
+    "echo",
+    "false",
+    "fold",
+    "grep",
+    "head",
+    "join",
+    "ls",
+    "md5sum",
+    "nl",
+    "od",
+    "paste",
+    "printf",
+    "pwd",
+    "rev",
+    "seq",
+    "sha1sum",
+    "sha256sum",
+    "sha512sum",
+    "sleep",
+    "stat",
+    "tail",
+    "test",
+    "[",
+    "tr",
+    "true",
+    "uniq",
+    "wc",
+    "xxd",
+];
+
 #[derive(Debug)]
 struct TerminalWord {
     text: String,
@@ -3797,11 +4542,14 @@ fn terminal_policy_rejection(
         if text.is_empty() || text.starts_with('-') {
             continue;
         }
-        if word.is_command_start && text == "." {
-            return Some(
-                "terminal() refused: sourcing shell scripts is not allowed inside execute_code"
-                    .to_owned(),
-            );
+        if is_assignment_word(text) {
+            continue;
+        }
+        if word.is_command_start {
+            if let Some(message) = terminal_command_word_rejection(text) {
+                return Some(message);
+            }
+            continue;
         }
         if text.starts_with('/') && !terminal_command_path_allowed(text, workspace, private_root) {
             return Some(format!(
@@ -3817,6 +4565,46 @@ fn terminal_policy_rejection(
         }
     }
     None
+}
+
+fn terminal_command_word_rejection(text: &str) -> Option<String> {
+    let basename = text.rsplit('/').next().unwrap_or(text);
+    if text == "." {
+        return Some(
+            "terminal() refused: sourcing shell scripts is not allowed inside execute_code"
+                .to_owned(),
+        );
+    }
+    if FORBIDDEN_TERMINAL_PROGRAMS.contains(&basename) {
+        return Some(format!(
+            "terminal() refused: '{basename}' backgrounding, signalling, persistence, PTY, interpreter, namespace, or privilege command is not allowed inside execute_code"
+        ));
+    }
+    if text.contains('/') {
+        let system_path = ["/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/"]
+            .iter()
+            .any(|prefix| text.starts_with(prefix));
+        if !system_path {
+            return Some(format!(
+                "terminal() refused: '{text}' is a workspace or relative executable; only the fixed simple-utility allowlist on the mounted system paths may be executed"
+            ));
+        }
+    }
+    if !TERMINAL_ALLOWED_PROGRAMS.contains(&basename) {
+        return Some(format!(
+            "terminal() refused: '{basename}' is not in the fixed simple-utility allowlist (no shells, interpreters, find/xargs, cp/mv/rm, sed/awk/date, or arbitrary workspace programs)"
+        ));
+    }
+    None
+}
+
+fn is_assignment_word(text: &str) -> bool {
+    let Some((name, _)) = text.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(character) if character == '_' || character.is_ascii_alphabetic())
+        && chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
 }
 
 fn lex_terminal(command: &str) -> Result<Vec<TerminalWord>, String> {
@@ -3847,15 +4635,6 @@ fn lex_terminal(command: &str) -> Result<Vec<TerminalWord>, String> {
         });
         *pending_redirect = false;
         *at_command_start = next_command_start;
-    }
-
-    fn is_assignment_word(text: &str) -> bool {
-        let Some((name, _)) = text.split_once('=') else {
-            return false;
-        };
-        let mut chars = name.chars();
-        matches!(chars.next(), Some(character) if character == '_' || character.is_ascii_alphabetic())
-            && chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
     }
 
     while index < chars.len() {
@@ -4363,19 +5142,122 @@ mod tests {
             "echo x > /tmp/out",
             "echo x > ../out",
             "cat < /etc/passwd",
+            "./payload.sh",
+            "../payload.sh",
+            "payload.sh",
+            "/tmp/payload.sh",
+            "/etc/passwd",
+            "find . -type f",
+            "sed -n 1p note.txt",
+            "cp note.txt copy.txt",
+            "date",
         ] {
             assert!(
                 terminal_policy_rejection(command, &workspace, &root).is_some(),
                 "{command} must be refused"
             );
         }
-        assert!(terminal_policy_rejection(
+        for command in [
             "printf ok; echo allowed > inside.txt",
-            &workspace,
-            &root
-        )
-        .is_none());
-        assert!(terminal_policy_rejection("/usr/bin/printf ok", &workspace, &root).is_none());
+            "/usr/bin/printf ok",
+            "cat note.txt",
+            "grep -n note note.txt",
+            "sleep 1",
+            "test -e note.txt",
+            "[ -e note.txt ]",
+        ] {
+            assert!(
+                terminal_policy_rejection(command, &workspace, &root).is_none(),
+                "{command} must be allowed"
+            );
+        }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn workspace_components_reject_escapes_and_credentials() {
+        let root = Path::new("/tmp/hermes-unit-workspace");
+        assert!(workspace_components(root, "../escaped").is_err());
+        assert!(workspace_components(root, "a/../../escaped").is_err());
+        assert!(workspace_components(root, "/etc/passwd").is_err());
+        assert!(workspace_components(root, "/tmp/hermes-unit-workspace/a/b").is_ok());
+        assert!(workspace_components(root, "a/.ssh/id_rsa").is_err());
+        assert!(workspace_components(root, "a/auth.json").is_err());
+        assert!(workspace_components(root, "a/.env").is_err());
+        assert!(workspace_components(root, "a/.env.example").is_ok());
+        assert!(workspace_components(root, "").is_err());
+        assert!(workspace_components(root, "a\0b").is_err());
+    }
+
+    #[test]
+    fn pinned_executable_fd_survives_path_replacement() {
+        let root = temp_dir("hermes-pinned-exec");
+        let path = root.join("pinned-tool");
+        fs::copy("/bin/echo", &path).expect("copy echo");
+        let pinned = open_pinned_executable(&path, "test tool").expect("pin");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Replace the directory entry, not the inode: truncating the same
+            // inode is an in-place modification the fd pin cannot prevent.
+            fs::remove_file(&path).expect("unlink original");
+            fs::write(&path, b"#!/bin/sh\necho REPLACED\n").expect("replace path");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        let output = Command::new(pinned_exec_path(&pinned.file))
+            .arg("PINNED")
+            .output()
+            .expect("execute pinned fd");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "PINNED");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn child_guard_never_signals_after_reap() {
+        let mut guard = ChildGuard::spawn(Command::new("/bin/true")).expect("spawn true");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !guard.poll_exited().expect("poll") {
+            assert!(Instant::now() < deadline, "child did not exit");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let before = GROUP_SIGNAL_ATTEMPTS.load(Ordering::SeqCst);
+        guard.finish_exited().expect("finish");
+        let after = GROUP_SIGNAL_ATTEMPTS.load(Ordering::SeqCst);
+        assert_eq!(
+            after,
+            before + 1,
+            "normal-exit cleanup must signal the group exactly once while the zombie pins it"
+        );
+        guard.kill_job();
+        assert_eq!(
+            GROUP_SIGNAL_ATTEMPTS.load(Ordering::SeqCst),
+            after,
+            "a second cleanup must not signal a reaped PID/PGID"
+        );
+        drop(guard);
+        assert_eq!(
+            GROUP_SIGNAL_ATTEMPTS.load(Ordering::SeqCst),
+            after,
+            "drop must not signal a reaped PID/PGID"
+        );
+    }
+
+    #[test]
+    fn workdir_descend_rejects_parent_components() {
+        let root = temp_dir("hermes-workspace-descend");
+        let workspace = Workspace::open(&root).expect("workspace fd");
+        assert!(workspace.descend(&root).is_ok());
+        assert!(workspace.descend(&root.join("..").join("escape")).is_err());
+        assert!(workspace.descend(&root.join(".").join("child")).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_quota_charges_before_io_and_fails_fatal() {
+        let mut quota = WriteQuota::new(8, 1);
+        quota.charge_bytes(8).expect("exact byte limit");
+        assert!(quota.charge_bytes(1).is_err());
+        quota.charge_entry().expect("exact entry limit");
+        assert!(quota.charge_entry().is_err());
     }
 }

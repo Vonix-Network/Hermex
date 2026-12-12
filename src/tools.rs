@@ -25,6 +25,10 @@
 
 mod catalogue;
 mod filesystem;
+mod memory;
+mod profile;
+mod session_search;
+mod skills;
 mod todo;
 mod web;
 
@@ -46,11 +50,11 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Default cap on the raw JSON argument bytes accepted by one call.
@@ -81,11 +85,21 @@ pub const PRODUCTION_PROBE_TOOLS: &[&str] = &[
 ];
 
 /// Oracle-named tools with a real handler in [`production_registry`].
-pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] =
-    &[
-        "jina_extract", "patch", "read_file", "search_files", "todo_list", "web_extract",
-        "web_search", "write_file",
-    ];
+pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
+    "jina_extract",
+    "memory",
+    "patch",
+    "read_file",
+    "search_files",
+    "session_search",
+    "skill_manage",
+    "skill_view",
+    "skills_list",
+    "todo_list",
+    "web_extract",
+    "web_search",
+    "write_file",
+];
 
 // ── Oracle catalogue ────────────────────────────────────────────────────────
 
@@ -857,6 +871,7 @@ pub struct ToolContext {
     cancel: CancelToken,
     deadline: Instant,
     max_result_bytes: usize,
+    profile_home: Option<Arc<crate::home::ProfileHome>>,
 }
 
 impl ToolContext {
@@ -875,6 +890,13 @@ impl ToolContext {
     /// Result-size cap for this call; handlers budget output against it.
     pub fn max_result_bytes(&self) -> usize {
         self.max_result_bytes
+    }
+
+    /// The profile bound to this runtime, when the runtime was built for a
+    /// home (`ToolRuntime::production_for_home`); `None` for an unbound
+    /// runtime built with [`ToolRuntime::production`].
+    pub fn profile_home(&self) -> Option<Arc<crate::home::ProfileHome>> {
+        self.profile_home.clone()
     }
 
     /// Fail with [`ToolErrorCode::Cancelled`] or [`ToolErrorCode::Timeout`].
@@ -1079,6 +1101,7 @@ pub struct ToolRuntime {
     registry: Arc<ToolRegistry>,
     limits: DispatchLimits,
     secret_values: Arc<Vec<String>>,
+    profile_home: Option<Arc<crate::home::ProfileHome>>,
 }
 
 impl ToolRuntime {
@@ -1107,6 +1130,19 @@ impl ToolRuntime {
         Self::production_with_root(Some(root.into()))
     }
 
+    /// Production runtime bound to a selected profile home. Profile-backed
+    /// tools (`memory`, `skills_list`, `skill_view`, `skill_manage`,
+    /// `session_search`) read the home from the dispatch context and fail
+    /// closed on an unbound runtime. The filesystem workspace root uses the
+    /// default resolution (`HERMES_WORKSPACE`, else the process working
+    /// directory).
+    pub fn production_for_home(home: crate::home::ProfileHome) -> Self {
+        let arc = Arc::new(home);
+        let mut runtime = Self::production();
+        runtime.profile_home = Some(arc);
+        runtime
+    }
+
     pub fn from_registry(registry: ToolRegistry) -> Result<Self, RegistryError> {
         Self::from_registry_with_limits(registry, DispatchLimits::default())
     }
@@ -1120,6 +1156,7 @@ impl ToolRuntime {
             registry: Arc::new(registry),
             limits,
             secret_values: Arc::new(Vec::new()),
+            profile_home: None,
         })
     }
 
@@ -1233,6 +1270,7 @@ impl ToolRuntime {
             cancel: cancel.clone(),
             deadline: Instant::now() + timeout,
             max_result_bytes: self.limits.max_result_bytes,
+            profile_home: self.profile_home.clone(),
         };
         let handler = Arc::clone(&tool.handler);
         let worker_context = context.clone();
@@ -1398,6 +1436,10 @@ pub fn production_registry_with_root_and_web(
     filesystem::register_filesystem_tools(&mut registry, root)
         .expect("filesystem tool registrations are valid");
     web::register_web_tools(&mut registry, web_config).expect("web tool registrations are valid");
+    memory::register_memory_tool(&mut registry).expect("memory tool registration is valid");
+    skills::register_skills_tools(&mut registry).expect("skills tool registrations are valid");
+    session_search::register_session_search_tool(&mut registry)
+        .expect("session_search registration is valid");
     registry
 }
 

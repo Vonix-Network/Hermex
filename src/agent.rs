@@ -104,7 +104,12 @@ impl Agent {
         route: ProviderRoute,
         registry: ProviderRegistry,
     ) -> Result<Self, AppError> {
-        Self::open_with_registry_and_tools(home, route, registry, ToolRuntime::production())
+        Self::open_with_registry_and_tools(
+            home.clone(),
+            route,
+            registry,
+            ToolRuntime::production_for_home(home),
+        )
     }
 
     pub fn open_with_registry_and_tools(

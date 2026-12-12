@@ -60,13 +60,17 @@ fn assignment_secret(text: &str) -> bool {
             let mut index = search + found + key.len();
             // Optional closing quote/underscore glue already covered by the
             // key spellings; allow whitespace then ':' or '='.
-            while index < bytes.len() && (bytes[index].is_ascii_whitespace() || bytes[index] == b'"') {
+            while index < bytes.len()
+                && (bytes[index].is_ascii_whitespace() || bytes[index] == b'"')
+            {
                 index += 1;
             }
             if index < bytes.len() && (bytes[index] == b':' || bytes[index] == b'=') {
                 index += 1;
                 while index < bytes.len()
-                    && (bytes[index].is_ascii_whitespace() || bytes[index] == b'"' || bytes[index] == b'\'')
+                    && (bytes[index].is_ascii_whitespace()
+                        || bytes[index] == b'"'
+                        || bytes[index] == b'\'')
                 {
                     index += 1;
                 }
@@ -114,8 +118,11 @@ pub(super) fn read_bounded_text(path: &Path, max_bytes: usize) -> Result<Option<
             max_bytes
         ));
     }
-    let bytes = fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    String::from_utf8(bytes).map(Some).map_err(|_| format!("{} is not valid UTF-8", path.display()))
+    let bytes =
+        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| format!("{} is not valid UTF-8", path.display()))
 }
 
 /// Atomically replace `path` with `content` (temp file in the same directory,
@@ -156,7 +163,11 @@ pub(super) fn atomic_write_private(path: &Path, content: &str) -> Result<(), Str
             let _ = fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600));
         }
         fs::rename(&temp_path, path).map_err(|error| {
-            format!("cannot install {} as {}: {error}", temp_path.display(), path.display())
+            format!(
+                "cannot install {} as {}: {error}",
+                temp_path.display(),
+                path.display()
+            )
         })
     })();
     if write_result.is_err() {
@@ -178,9 +189,8 @@ pub(super) fn ensure_real_dir(path: &Path) -> Result<(), String> {
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(path).map_err(|error| {
-                format!("cannot create directory {}: {error}", path.display())
-            })?;
+            fs::create_dir_all(path)
+                .map_err(|error| format!("cannot create directory {}: {error}", path.display()))?;
             let metadata = fs::symlink_metadata(path)
                 .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -197,6 +207,7 @@ pub(super) fn ensure_real_dir(path: &Path) -> Result<(), String> {
 
 /// Canonicalize `path` and require the result to stay under the canonical
 /// `root`. Returns the canonical path on success.
+#[allow(dead_code)]
 pub(super) fn canonical_under(path: &Path, root: &Path) -> Result<PathBuf, String> {
     let canonical_root = root
         .canonicalize()
@@ -222,14 +233,20 @@ pub(super) fn validate_relative_lookup(name: &str) -> Result<(), String> {
         return Err("name must be a non-empty bounded relative path".to_owned());
     }
     if name.contains('\\') || name.chars().any(char::is_control) {
-        return Err(format!("invalid path {name:?}: backslashes and control characters are not allowed"));
+        return Err(format!(
+            "invalid path {name:?}: backslashes and control characters are not allowed"
+        ));
     }
     if name.starts_with('/') || name.starts_with('~') {
-        return Err(format!("invalid path {name:?}: absolute paths are not allowed"));
+        return Err(format!(
+            "invalid path {name:?}: absolute paths are not allowed"
+        ));
     }
     let bytes = name.as_bytes();
     if bytes.len() >= 2 && bytes[1] == b':' {
-        return Err(format!("invalid path {name:?}: absolute paths are not allowed"));
+        return Err(format!(
+            "invalid path {name:?}: absolute paths are not allowed"
+        ));
     }
     for component in name.split('/') {
         if component.is_empty() || component == "." || component == ".." {
@@ -244,12 +261,10 @@ pub(super) fn validate_relative_lookup(name: &str) -> Result<(), String> {
 /// Truncate to at most `max_chars` Unicode scalar values at a char boundary,
 /// reporting whether truncation happened.
 pub(super) fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
-    let mut count = 0usize;
-    for (byte_index, _) in text.char_indices() {
+    for (count, (byte_index, _)) in text.char_indices().enumerate() {
         if count == max_chars {
             return (text[..byte_index].to_owned(), true);
         }
-        count += 1;
     }
     (text.to_owned(), false)
 }

@@ -21,7 +21,9 @@ use std::time::SystemTime;
 
 use serde_json::{json, Map, Value};
 
-use super::{PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolRegistry, ToolSchema};
+use super::{
+    PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolRegistry, ToolSchema,
+};
 
 /// Oracle `MAX_LINES` default and `read_file` schema maximum.
 pub const DEFAULT_READ_LIMIT: usize = 2000;
@@ -53,24 +55,55 @@ pub const MAX_REGEX_LINE_CHARS: usize = 8192;
 
 const CREDENTIAL_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure"];
 const CREDENTIAL_BASENAMES: &[&str] = &[
-    "auth.json", "auth.lock", ".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc",
-    ".git-credentials", ".anthropic_oauth.json", "google_oauth.json", "id_rsa", "id_ed25519",
-    "id_ecdsa", "id_dsa", "authorized_keys", "credentials", ".envrc",
+    "auth.json",
+    "auth.lock",
+    ".netrc",
+    "_netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".anthropic_oauth.json",
+    "google_oauth.json",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "authorized_keys",
+    "credentials",
+    ".envrc",
 ];
 const IGNORED_DIRS: &[&str] = &[
-    ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", "build", "dist",
-    "vendor", "target",
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "build",
+    "dist",
+    "vendor",
+    "target",
 ];
 const BINARY_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tif", "mp3", "wav", "flac",
-    "ogg", "mp4", "mov", "avi", "webm", "mkv", "zip", "tar", "gz", "bz2", "xz", "7z", "rar",
-    "pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "exe", "dll", "so", "dylib", "bin",
-    "db", "sqlite", "sqlite3", "class", "pyc", "woff", "woff2", "ttf", "otf", "eot", "jar",
-    "wasm", "dat",
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tif", "mp3", "wav", "flac", "ogg",
+    "mp4", "mov", "avi", "webm", "mkv", "zip", "tar", "gz", "bz2", "xz", "7z", "rar", "pdf",
+    "docx", "xlsx", "pptx", "doc", "xls", "ppt", "exe", "dll", "so", "dylib", "bin", "db",
+    "sqlite", "sqlite3", "class", "pyc", "woff", "woff2", "ttf", "otf", "eot", "jar", "wasm",
+    "dat",
 ];
 const BLOCKED_DEVICE_PATHS: &[&str] = &[
-    "/dev/null", "/dev/zero", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/random",
-    "/dev/urandom", "/dev/full", "/dev/ptmx", "/dev/tty",
+    "/dev/null",
+    "/dev/zero",
+    "/dev/stdin",
+    "/dev/stdout",
+    "/dev/stderr",
+    "/dev/random",
+    "/dev/urandom",
+    "/dev/full",
+    "/dev/ptmx",
+    "/dev/tty",
 ];
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -100,7 +133,9 @@ pub(super) fn resolve_production_root() -> Option<PathBuf> {
             return canonical_dir(Path::new(value.trim()));
         }
     }
-    std::env::current_dir().ok().and_then(|cwd| canonical_dir(&cwd))
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| canonical_dir(&cwd))
 }
 
 fn canonical_dir(path: &Path) -> Option<PathBuf> {
@@ -221,7 +256,10 @@ fn is_special(file_type: fs::FileType) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileTypeExt;
-        file_type.is_fifo() || file_type.is_socket() || file_type.is_block_device() || file_type.is_char_device()
+        file_type.is_fifo()
+            || file_type.is_socket()
+            || file_type.is_block_device()
+            || file_type.is_char_device()
     }
     #[cfg(not(unix))]
     {
@@ -282,7 +320,10 @@ fn display_rel(root: &Path, path: &Path) -> String {
 }
 
 fn arg_str(arguments: &Value, name: &str) -> Option<String> {
-    arguments.get(name).and_then(Value::as_str).map(str::to_owned)
+    arguments
+        .get(name)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 fn arg_i64(arguments: &Value, name: &str) -> Option<i64> {
@@ -295,7 +336,8 @@ fn read_text_file(path: &Path, raw: &str) -> Result<String, ToolError> {
             "'{raw}' has a binary extension and cannot be read as text"
         )));
     }
-    let bytes = fs::read(path).map_err(|error| handler_err(format!("cannot read '{raw}': {error}")))?;
+    let bytes =
+        fs::read(path).map_err(|error| handler_err(format!("cannot read '{raw}': {error}")))?;
     if bytes.contains(&0) {
         return Err(handler_err(format!(
             "'{raw}' appears to be binary (contains NUL bytes) and cannot be read as text"
@@ -365,11 +407,16 @@ fn format_mtime(time: SystemTime) -> String {
 }
 
 fn directory_listing(root: &Path, dir: &Path) -> Result<Value, ToolError> {
-    let reader = fs::read_dir(dir)
-        .map_err(|error| handler_err(format!("cannot list directory '{}': {error}", dir.display())))?;
+    let reader = fs::read_dir(dir).map_err(|error| {
+        handler_err(format!(
+            "cannot list directory '{}': {error}",
+            dir.display()
+        ))
+    })?;
     let mut entries: Vec<fs::DirEntry> = Vec::new();
     for entry in reader {
-        let entry = entry.map_err(|error| handler_err(format!("cannot list directory: {error}")))?;
+        let entry =
+            entry.map_err(|error| handler_err(format!("cannot list directory: {error}")))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if is_credential_basename(&name) || CREDENTIAL_DIRS.contains(&name.as_str()) {
             continue;
@@ -379,7 +426,9 @@ fn directory_listing(root: &Path, dir: &Path) -> Result<Value, ToolError> {
     entries.sort_by(|a, b| {
         let a_dir = a.file_type().map(|t| t.is_dir()).unwrap_or(false);
         let b_dir = b.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        b_dir.cmp(&a_dir).then_with(|| a.file_name().cmp(&b.file_name()))
+        b_dir
+            .cmp(&a_dir)
+            .then_with(|| a.file_name().cmp(&b.file_name()))
     });
     let total = entries.len();
     let mut rows = vec![format!("{total} entries")];
@@ -429,9 +478,12 @@ fn read_file_handler(
 ) -> Result<Value, ToolError> {
     context.check()?;
     let root = workspace.require_root()?;
-    let raw = arg_str(arguments, "path").ok_or_else(|| ToolError::invalid_argument("missing required argument: path"))?;
+    let raw = arg_str(arguments, "path")
+        .ok_or_else(|| ToolError::invalid_argument("missing required argument: path"))?;
     let offset = arg_i64(arguments, "offset").unwrap_or(1);
-    let limit = arg_i64(arguments, "limit").unwrap_or(DEFAULT_READ_LIMIT as i64).clamp(1, DEFAULT_READ_LIMIT as i64) as usize;
+    let limit = arg_i64(arguments, "limit")
+        .unwrap_or(DEFAULT_READ_LIMIT as i64)
+        .clamp(1, DEFAULT_READ_LIMIT as i64) as usize;
     let resolved = workspace.resolve_existing(&root, &raw)?;
     let metadata = fs::metadata(&resolved)
         .map_err(|error| handler_err(format!("cannot stat '{raw}': {error}")))?;
@@ -464,11 +516,17 @@ fn read_file_handler(
     };
     let mut truncated_lines = false;
     let mut formatted_lines: Vec<String> = Vec::with_capacity(count);
-    for index in start..start + count {
-        let line = lines[index];
+    for (index, line) in lines[start..start + count]
+        .iter()
+        .enumerate()
+        .map(|(i, line)| (start + i, *line))
+    {
         let display = if line.chars().count() > MAX_LINE_CHARS {
             truncated_lines = true;
-            format!("{}... [truncated]", line.chars().take(MAX_LINE_CHARS).collect::<String>())
+            format!(
+                "{}... [truncated]",
+                line.chars().take(MAX_LINE_CHARS).collect::<String>()
+            )
         } else {
             line.to_owned()
         };
@@ -490,8 +548,7 @@ fn read_file_handler(
     } else {
         None
     };
-    let budget = (MAX_READ_CHARS)
-        .min((context.max_result_bytes() / 2).max(1024));
+    let budget = (MAX_READ_CHARS).min((context.max_result_bytes() / 2).max(1024));
     if formatted.len() > budget && !formatted.is_empty() {
         let cut = formatted[..budget.min(formatted.len())]
             .rfind('\n')
@@ -587,10 +644,11 @@ fn prepare_write(workspace: &Workspace, root: &Path, raw: &str) -> Result<WriteP
     // any directories are created through it.
     let mut ancestor = parent_lexical.clone();
     while fs::symlink_metadata(&ancestor).is_err() {
-        ancestor = ancestor
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| handler_err(format!("path '{raw}' has no existing ancestor inside the workspace")))?;
+        ancestor = ancestor.parent().map(Path::to_path_buf).ok_or_else(|| {
+            handler_err(format!(
+                "path '{raw}' has no existing ancestor inside the workspace"
+            ))
+        })?;
     }
     let dirs_created = ancestor != parent_lexical;
     let canonical_ancestor = fs::canonicalize(&ancestor)
@@ -599,9 +657,7 @@ fn prepare_write(workspace: &Workspace, root: &Path, raw: &str) -> Result<WriteP
         return Err(escape_err(raw));
     }
     if !canonical_ancestor.is_dir() {
-        return Err(handler_err(format!(
-            "parent of '{raw}' is not a directory"
-        )));
+        return Err(handler_err(format!("parent of '{raw}' is not a directory")));
     }
     Ok(WritePrep {
         existing_final: None,
@@ -611,20 +667,17 @@ fn prepare_write(workspace: &Workspace, root: &Path, raw: &str) -> Result<WriteP
     })
 }
 
-fn finish_write_target(
-    root: &Path,
-    raw: &str,
-    prep: &WritePrep,
-) -> Result<PathBuf, ToolError> {
+fn finish_write_target(root: &Path, raw: &str, prep: &WritePrep) -> Result<PathBuf, ToolError> {
     if let Some(existing) = &prep.existing_final {
         return Ok(existing.clone());
     }
     fs::create_dir_all(&prep.parent_lexical).map_err(|error| {
-        handler_err(format!("cannot create parent directories for '{raw}': {error}"))
+        handler_err(format!(
+            "cannot create parent directories for '{raw}': {error}"
+        ))
     })?;
-    let canonical_parent = fs::canonicalize(&prep.parent_lexical).map_err(|error| {
-        handler_err(format!("cannot resolve parent of '{raw}': {error}"))
-    })?;
+    let canonical_parent = fs::canonicalize(&prep.parent_lexical)
+        .map_err(|error| handler_err(format!("cannot resolve parent of '{raw}': {error}")))?;
     if !canonical_parent.starts_with(root) {
         return Err(escape_err(raw));
     }
@@ -642,15 +695,17 @@ fn write_file_handler(
 ) -> Result<Value, ToolError> {
     context.check()?;
     let root = workspace.require_root()?;
-    let raw = arg_str(arguments, "path").ok_or_else(|| ToolError::invalid_argument("missing required argument: path"))?;
-    let content = arg_str(arguments, "content").ok_or_else(|| ToolError::invalid_argument("missing required argument: content"))?;
+    let raw = arg_str(arguments, "path")
+        .ok_or_else(|| ToolError::invalid_argument("missing required argument: path"))?;
+    let content = arg_str(arguments, "content")
+        .ok_or_else(|| ToolError::invalid_argument("missing required argument: content"))?;
     // Validate confinement and size before creating any directories so a
     // refused write leaves the tree unchanged.
     let prep = prepare_write(workspace, &root, &raw)?;
-    if content.as_bytes().len() > MAX_WRITE_BYTES {
+    if content.len() > MAX_WRITE_BYTES {
         return Err(handler_err(format!(
             "content for '{raw}' is {} bytes, exceeding the {MAX_WRITE_BYTES} byte write cap",
-            content.as_bytes().len()
+            content.len()
         )));
     }
     if content.contains('\0') {
@@ -670,7 +725,7 @@ fn write_file_handler(
     }
     let resolved = final_path.to_string_lossy().into_owned();
     let mut result = Map::new();
-    result.insert("bytes_written".to_owned(), json!(content.as_bytes().len()));
+    result.insert("bytes_written".to_owned(), json!(content.len()));
     result.insert("dirs_created".to_owned(), json!(prep.dirs_created));
     result.insert("verified".to_owned(), json!(true));
     result.insert("resolved_path".to_owned(), json!(resolved.clone()));
@@ -808,9 +863,12 @@ fn patch_handler(
 ) -> Result<Value, ToolError> {
     context.check()?;
     let root = workspace.require_root()?;
-    let raw = arg_str(arguments, "path").ok_or_else(|| ToolError::invalid_argument("missing required argument: path"))?;
-    let old_string = arg_str(arguments, "old_string").ok_or_else(|| ToolError::invalid_argument("missing required argument: old_string"))?;
-    let new_string = arg_str(arguments, "new_string").ok_or_else(|| ToolError::invalid_argument("missing required argument: new_string"))?;
+    let raw = arg_str(arguments, "path")
+        .ok_or_else(|| ToolError::invalid_argument("missing required argument: path"))?;
+    let old_string = arg_str(arguments, "old_string")
+        .ok_or_else(|| ToolError::invalid_argument("missing required argument: old_string"))?;
+    let new_string = arg_str(arguments, "new_string")
+        .ok_or_else(|| ToolError::invalid_argument("missing required argument: new_string"))?;
     let replace_all = arguments
         .get("replace_all")
         .and_then(Value::as_bool)
@@ -819,7 +877,9 @@ fn patch_handler(
         return Err(handler_err("patch failed: old_string must not be empty"));
     }
     if old_string == new_string {
-        return Err(handler_err("patch failed: new_string must differ from old_string"));
+        return Err(handler_err(
+            "patch failed: new_string must differ from old_string",
+        ));
     }
     let resolved = workspace.resolve_existing(&root, &raw)?;
     let metadata = fs::metadata(&resolved)
@@ -851,7 +911,7 @@ fn patch_handler(
     } else {
         content.replacen(&old_string, &new_string, 1)
     };
-    if new_content.as_bytes().len() > MAX_READ_FILE_BYTES as usize {
+    if new_content.len() > MAX_READ_FILE_BYTES as usize {
         return Err(handler_err(format!(
             "patched content for '{raw}' exceeds the {} byte cap; file unchanged",
             MAX_READ_FILE_BYTES
@@ -919,7 +979,10 @@ fn expand_context(
         if !by_file.contains_key(&row.rel) {
             order.push(row.rel.clone());
         }
-        by_file.entry(row.rel.clone()).or_default().push(row.line_no);
+        by_file
+            .entry(row.rel.clone())
+            .or_default()
+            .push(row.line_no);
     }
     let mut rows = Vec::new();
     for rel in order {
@@ -1092,14 +1155,12 @@ fn search_files_handler(
             }
         }
     } else {
-        return Err(handler_err(format!("'{path_raw}' is neither a file nor a directory")));
+        return Err(handler_err(format!(
+            "'{path_raw}' is neither a file nor a directory"
+        )));
     }
     if order == "modified" {
-        candidates.sort_by(|a, b| {
-            b.mtime
-                .cmp(&a.mtime)
-                .then_with(|| a.rel.cmp(&b.rel))
-        });
+        candidates.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.rel.cmp(&b.rel)));
     } else {
         candidates.sort_by(|a, b| a.rel.cmp(&b.rel));
     }
@@ -1266,7 +1327,10 @@ enum GlobToken {
     Star,
     AnyOne,
     Literal(char),
-    Class { negated: bool, ranges: Vec<(char, char)> },
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
 }
 
 fn tokenize_glob(pattern: &str) -> Option<Vec<GlobToken>> {
@@ -1440,7 +1504,11 @@ enum Ast {
     Star(Box<Ast>),
     Plus(Box<Ast>),
     Question(Box<Ast>),
-    Repeat { inner: Box<Ast>, min: usize, max: Option<usize> },
+    Repeat {
+        inner: Box<Ast>,
+        min: usize,
+        max: Option<usize>,
+    },
 }
 
 struct RegexParser {
@@ -1520,18 +1588,16 @@ impl RegexParser {
                     self.pos += 1;
                     atom = Ast::Question(Box::new(atom));
                 }
-                Some('{') => {
-                    match self.try_brace_quantifier()? {
-                        Some((min, max)) => {
-                            atom = Ast::Repeat {
-                                inner: Box::new(atom),
-                                min,
-                                max,
-                            };
-                        }
-                        None => break,
+                Some('{') => match self.try_brace_quantifier()? {
+                    Some((min, max)) => {
+                        atom = Ast::Repeat {
+                            inner: Box::new(atom),
+                            min,
+                            max,
+                        };
                     }
-                }
+                    None => break,
+                },
                 _ => break,
             }
         }
@@ -1549,7 +1615,9 @@ impl RegexParser {
             self.pos = save;
             return Ok(None);
         }
-        let min: usize = min_digits.parse().map_err(|_| "bad repeat count".to_owned())?;
+        let min: usize = min_digits
+            .parse()
+            .map_err(|_| "bad repeat count".to_owned())?;
         let max = if self.eat(',') {
             let mut max_digits = String::new();
             while matches!(self.peek(), Some(ch) if ch.is_ascii_digit()) {
@@ -1583,7 +1651,9 @@ impl RegexParser {
     }
 
     fn parse_atom(&mut self) -> Result<Ast, String> {
-        let ch = self.bump().ok_or_else(|| "unexpected end of pattern".to_owned())?;
+        let ch = self
+            .bump()
+            .ok_or_else(|| "unexpected end of pattern".to_owned())?;
         match ch {
             '(' => {
                 self.depth += 1;
@@ -1687,12 +1757,17 @@ impl RegexParser {
             }
             self.pos += 1;
             if self.peek() == Some('-')
-                && self.chars.get(self.pos + 1).is_some_and(|next| *next != ']')
+                && self
+                    .chars
+                    .get(self.pos + 1)
+                    .is_some_and(|next| *next != ']')
             {
                 self.pos += 1;
                 let mut hi = self.bump().expect("range end");
                 if hi == '\\' {
-                    hi = self.bump().ok_or_else(|| "trailing backslash in class".to_owned())?;
+                    hi = self
+                        .bump()
+                        .ok_or_else(|| "trailing backslash in class".to_owned())?;
                 }
                 if hi < ch {
                     return Err("invalid character range".to_owned());
@@ -1708,9 +1783,7 @@ impl RegexParser {
 
 fn ast_size(node: &Ast) -> usize {
     match node {
-        Ast::Concat(items) | Ast::Alt(items) => {
-            1 + items.iter().map(ast_size).sum::<usize>()
-        }
+        Ast::Concat(items) | Ast::Alt(items) => 1 + items.iter().map(ast_size).sum::<usize>(),
         Ast::Star(inner) | Ast::Plus(inner) | Ast::Question(inner) => 1 + ast_size(inner),
         Ast::Repeat { inner, min, max } => {
             let copies = max.unwrap_or(*min + 1);
@@ -1873,10 +1946,7 @@ impl Compiler {
                     let split = self.emit(Inst::Split(frag.start, other.start))?;
                     let mut outs = frag.outs;
                     outs.extend(other.outs);
-                    frag = Frag {
-                        start: split,
-                        outs,
-                    };
+                    frag = Frag { start: split, outs };
                 }
                 Ok(frag)
             }
@@ -1903,10 +1973,7 @@ impl Compiler {
                 let split = self.emit(Inst::Split(inner_frag.start, UNSET))?;
                 let mut outs = inner_frag.outs;
                 outs.push(Hole::SplitSecond(split));
-                Ok(Frag {
-                    start: split,
-                    outs,
-                })
+                Ok(Frag { start: split, outs })
             }
             Ast::Repeat { .. } => Err("unexpanded repeat".to_owned()),
         }
@@ -1992,9 +2059,7 @@ impl Regex {
                         stack.push(*next);
                     }
                 }
-                Inst::Char(..) | Inst::Any(_) | Inst::Class(..) | Inst::Match => {
-                    list.push(current)
-                }
+                Inst::Char(..) | Inst::Any(_) | Inst::Class(..) | Inst::Match => list.push(current),
             }
         }
     }
@@ -2007,10 +2072,7 @@ impl Regex {
         for pos in 0..=chars.len() {
             generation += 1;
             self.add_list(self.start, pos, &chars, &mut clist, &mut stamps, generation);
-            if clist
-                .iter()
-                .any(|pc| matches!(self.prog[*pc], Inst::Match))
-            {
+            if clist.iter().any(|pc| matches!(self.prog[*pc], Inst::Match)) {
                 return true;
             }
             if pos == chars.len() {

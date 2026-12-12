@@ -18,8 +18,8 @@
 //! rejected before it reaches disk.
 
 use super::profile::{
-    atomic_write_private, bound_home, char_len, ensure_real_dir, read_bounded_text,
-    truncate_chars, validate_relative_lookup,
+    atomic_write_private, bound_home, char_len, ensure_real_dir, read_bounded_text, truncate_chars,
+    validate_relative_lookup,
 };
 use super::{
     ObjectProperty, PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolRegistry,
@@ -47,10 +47,7 @@ pub(super) fn register_skills_tools(registry: &mut ToolRegistry) -> Result<(), R
     registry.register(
         "skills_list",
         "List available skills (name + description). Use skill_view(name) to load full content.",
-        ToolSchema::new().property(
-            "category",
-            PropertySchema::string(0, 128),
-        ),
+        ToolSchema::new().property("category", PropertySchema::string(0, 128)),
         &[Scope::Local],
         skills_list_handler,
     )?;
@@ -94,10 +91,7 @@ fn skill_manage_schema() -> ToolSchema {
         ObjectProperty::new("category", PropertySchema::plain_string()),
         ObjectProperty::new("old_string", PropertySchema::plain_string()),
         ObjectProperty::new("new_string", PropertySchema::plain_string()),
-        ObjectProperty::new(
-            "replace_all",
-            PropertySchema::boolean(),
-        ),
+        ObjectProperty::new("replace_all", PropertySchema::boolean()),
         ObjectProperty::new("file_path", PropertySchema::plain_string()),
         ObjectProperty::new("file_content", PropertySchema::plain_string()),
         ObjectProperty::new("absorbed_into", PropertySchema::plain_string()),
@@ -135,10 +129,11 @@ fn valid_segment(segment: &str) -> bool {
     // Oracle VALID_NAME_RE = ^[a-z0-9][a-z0-9._-]*$ with a 64-char cap.
     !segment.is_empty()
         && segment.len() <= MAX_NAME_LENGTH
-        && segment
-            .chars()
-            .enumerate()
-            .all(|(index, c)| c.is_ascii_lowercase() || c.is_ascii_digit() || (index > 0 && matches!(c, '.' | '_' | '-')))
+        && segment.chars().enumerate().all(|(index, c)| {
+            c.is_ascii_lowercase()
+                || c.is_ascii_digit()
+                || (index > 0 && matches!(c, '.' | '_' | '-'))
+        })
 }
 
 fn posix_rel(root: &Path, path: &Path) -> String {
@@ -181,14 +176,14 @@ fn parse_frontmatter(content: &str) -> Option<(Option<String>, String, BTreeSet<
     let mapping = value.as_mapping()?;
     let scalar = |key: &str| -> Option<String> {
         mapping
-            .get(&serde_yaml::Value::String(key.to_owned()))
+            .get(serde_yaml::Value::String(key.to_owned()))
             .map(crate::config::scalar_text)
     };
     let name = scalar("name").filter(|text| !text.is_empty());
     let description = scalar("description").unwrap_or_default();
     let mut tags = BTreeSet::new();
     if let Some(seq) = mapping
-        .get(&serde_yaml::Value::String("tags".to_owned()))
+        .get(serde_yaml::Value::String("tags".to_owned()))
         .and_then(serde_yaml::Value::as_sequence)
     {
         for item in seq {
@@ -211,16 +206,19 @@ fn validate_skill_content(content: &str, expected_name: &str) -> Result<(), Stri
         ));
     }
     let Some((block, body)) = split_frontmatter(content) else {
-        return Err("SKILL.md must start with a '---' frontmatter fence and close it with a second '---'.".to_owned());
+        return Err(
+            "SKILL.md must start with a '---' frontmatter fence and close it with a second '---'."
+                .to_owned(),
+        );
     };
-    let value: serde_yaml::Value =
-        serde_yaml::from_str(&block).map_err(|error| format!("Frontmatter is not valid YAML: {error}"))?;
+    let value: serde_yaml::Value = serde_yaml::from_str(&block)
+        .map_err(|error| format!("Frontmatter is not valid YAML: {error}"))?;
     let Some(mapping) = value.as_mapping() else {
         return Err("Frontmatter must be a YAML mapping with 'name' and 'description'.".to_owned());
     };
     let get = |key: &str| {
         mapping
-            .get(&serde_yaml::Value::String(key.to_owned()))
+            .get(serde_yaml::Value::String(key.to_owned()))
             .map(crate::config::scalar_text)
     };
     let name = get("name").unwrap_or_default();
@@ -253,8 +251,8 @@ fn read_prefix(path: &Path, max_bytes: usize) -> Result<String, String> {
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(format!("{} is not a regular file", path.display()));
     }
-    let mut file = fs::File::open(path)
-        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+    let file =
+        fs::File::open(path).map_err(|error| format!("cannot open {}: {error}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(max_bytes as u64)
         .read_to_end(&mut bytes)
@@ -293,7 +291,8 @@ fn entry_for(root: &Path, dir: &Path) -> Result<Option<SkillEntry>, String> {
         return Ok(None);
     }
     let head = read_prefix(&skill_md, MAX_FRONTMATTER_BYTES).unwrap_or_default();
-    let (front_name, description, _tags) = parse_frontmatter(&head).unwrap_or((None, String::new(), BTreeSet::new()));
+    let (front_name, description, _tags) =
+        parse_frontmatter(&head).unwrap_or((None, String::new(), BTreeSet::new()));
     let dir_name = dir
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -316,7 +315,10 @@ fn scan_skills(root: &Path) -> Result<Vec<SkillEntry>, String> {
     match fs::symlink_metadata(root) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(format!("skills root {} is not a real directory; refusing", root.display()));
+                return Err(format!(
+                    "skills root {} is not a real directory; refusing",
+                    root.display()
+                ));
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -401,9 +403,7 @@ fn resolve_skill(root: &Path, name: &str) -> Result<SkillEntry, String> {
     if matches.is_empty() {
         matches = entries
             .iter()
-            .filter(|entry| {
-                entry.rel_dir.rsplit('/').next() == Some(name)
-            })
+            .filter(|entry| entry.rel_dir.rsplit('/').next() == Some(name))
             .cloned()
             .collect();
     }
@@ -427,9 +427,13 @@ fn linked_files(skill_dir: &Path, root: &Path) -> Map<String, Value> {
             if depth > 3 {
                 continue;
             }
-            let Ok(read_dir) = fs::read_dir(&dir) else { continue };
+            let Ok(read_dir) = fs::read_dir(&dir) else {
+                continue;
+            };
             for child in read_dir.flatten() {
-                let Ok(file_type) = child.file_type() else { continue };
+                let Ok(file_type) = child.file_type() else {
+                    continue;
+                };
                 if file_type.is_symlink() {
                     continue;
                 }
@@ -442,7 +446,10 @@ fn linked_files(skill_dir: &Path, root: &Path) -> Map<String, Value> {
         }
         found.sort();
         let _ = root;
-        out.insert(subdir.to_owned(), Value::Array(found.into_iter().map(Value::String).collect()));
+        out.insert(
+            subdir.to_owned(),
+            Value::Array(found.into_iter().map(Value::String).collect()),
+        );
     }
     out
 }
@@ -455,7 +462,8 @@ fn bounded_content(text: &str) -> (String, bool) {
 /// the contract requires it. Missing/oversized/invalid-UTF8/symlink failures
 /// are errors, never silent truncations of the stored bytes.
 fn read_skill_file(path: &Path) -> Result<String, String> {
-    read_bounded_text(path, MAX_READ_BYTES)?.ok_or_else(|| format!("{} does not exist", path.display()))
+    read_bounded_text(path, MAX_READ_BYTES)?
+        .ok_or_else(|| format!("{} does not exist", path.display()))
 }
 
 // ── skills_list ─────────────────────────────────────────────────────────────
@@ -548,7 +556,10 @@ fn skill_view_handler(context: &ToolContext, arguments: &Value) -> Result<Value,
     let (content, truncated) = bounded_content(&text);
     let linked = linked_files(&entry.dir, &root);
     let has_linked = linked.values().any(|value| {
-        value.as_array().map(|list| !list.is_empty()).unwrap_or(false)
+        value
+            .as_array()
+            .map(|list| !list.is_empty())
+            .unwrap_or(false)
     });
     let rel_path = posix_rel(&root, &skill_md);
     Ok(json!({
@@ -586,7 +597,9 @@ fn view_linked_file(entry: &SkillEntry, root: &Path, file_path: &str, descriptio
         }
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return err(format!("Linked file '{file_path}' is not a regular file; refusing."));
+        return err(format!(
+            "Linked file '{file_path}' is not a regular file; refusing."
+        ));
     }
     // Canonical confinement: the resolved file must live inside the skill dir.
     let canonical_dir = match entry.dir.canonicalize() {
@@ -604,7 +617,12 @@ fn view_linked_file(entry: &SkillEntry, root: &Path, file_path: &str, descriptio
     }
     let text = match read_bounded_text(&target, MAX_SKILL_FILE_BYTES) {
         Ok(Some(text)) => text,
-        Ok(None) => return err(format!("Linked file '{file_path}' not found in skill '{}'.", entry.name)),
+        Ok(None) => {
+            return err(format!(
+                "Linked file '{file_path}' not found in skill '{}'.",
+                entry.name
+            ))
+        }
         Err(error) => return err(error),
     };
     let (content, truncated) = bounded_content(&text);
@@ -654,7 +672,9 @@ fn validate_supporting_path(file_path: &str) -> Result<SupportingTarget, String>
     // Every segment must be a plain name (validate_relative_lookup already
     // rejects '.'/'..'/empty); reject '.'-prefixed segments too.
     if parts.iter().any(|part| part.starts_with('.')) {
-        return Err(format!("Invalid file path '{file_path}': hidden path segments are not allowed."));
+        return Err(format!(
+            "Invalid file path '{file_path}': hidden path segments are not allowed."
+        ));
     }
     Ok(SupportingTarget::Linked(PathBuf::from(file_path)))
 }
@@ -709,12 +729,7 @@ fn parse_op(object: &Map<String, Value>) -> Result<OpInput, String> {
 
 fn bare_name(name: &str) -> Result<String, String> {
     validate_relative_lookup(name.trim())?;
-    let bare = name
-        .trim()
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .to_owned();
+    let bare = name.trim().rsplit('/').next().unwrap_or("").to_owned();
     if !valid_segment(&bare) {
         return Err(format!(
             "Invalid skill name '{name}': names match ^[a-z0-9][a-z0-9._-]*$ and are at most {MAX_NAME_LENGTH} characters."
@@ -761,7 +776,10 @@ fn write_under(skill_dir: &Path, target: &Path, content: &str) -> Result<(), Str
     }
     if let Ok(metadata) = fs::symlink_metadata(target) {
         if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err(format!("{} exists and is not a regular file; refusing", target.display()));
+            return Err(format!(
+                "{} exists and is not a regular file; refusing",
+                target.display()
+            ));
         }
     }
     atomic_write_private(target, content)
@@ -793,7 +811,12 @@ enum SnapshotEntry {
     Symlink(PathBuf, PathBuf),
 }
 
-fn snapshot_dir(root: &Path, dir: &Path, out: &mut Vec<SnapshotEntry>, budget: &mut usize) -> Result<(), String> {
+fn snapshot_dir(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<SnapshotEntry>,
+    budget: &mut usize,
+) -> Result<(), String> {
     let metadata = match fs::symlink_metadata(dir) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -825,7 +848,10 @@ fn snapshot_dir(root: &Path, dir: &Path, out: &mut Vec<SnapshotEntry>, budget: &
                 let metadata = child.metadata().map_err(|error| error.to_string())?;
                 *budget = budget.saturating_add(metadata.len() as usize);
                 if *budget > MAX_SNAPSHOT_BYTES {
-                    return Err("Affected skill is too large to snapshot for an atomic batch; refusing.".to_owned());
+                    return Err(
+                        "Affected skill is too large to snapshot for an atomic batch; refusing."
+                            .to_owned(),
+                    );
                 }
                 let bytes = fs::read(&path)
                     .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -873,16 +899,12 @@ fn restore_snapshot(entries: &[SnapshotEntry], dirs: &[PathBuf]) {
     }
 }
 
-struct PlannedDir {
-    abs: PathBuf,
-}
-
 fn skill_manage_handler(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
     context.check()?;
     let home = bound_home(context)?;
     let root = root_of(&home);
 
-    let (raw_ops: Vec<Map<String, Value>>, legacy): (Vec<Map<String, Value>>, bool) =
+    let (raw_ops, legacy): (Vec<Map<String, Value>>, bool) =
         if let Some(operations) = arguments.get("operations") {
             let Some(list) = operations.as_array() else {
                 return Ok(err("operations must be a list of operation objects."));
@@ -934,7 +956,7 @@ fn skill_manage_handler(context: &ToolContext, arguments: &Value) -> Result<Valu
         }
     }
     // Reject batches whose affected dirs escape the root before touching disk.
-    ensure_real_dir(&root).map_err(|error| ToolError::handler(error))?;
+    ensure_real_dir(&root).map_err(ToolError::handler)?;
     let canonical_root = match root.canonicalize() {
         Ok(path) => path,
         Err(error) => return Ok(err(format!("cannot resolve skills root: {error}"))),
@@ -1036,11 +1058,7 @@ fn affected_dir_for(root: &Path, op: &OpInput) -> Result<PathBuf, String> {
     }
 }
 
-fn apply_manage_op(
-    root: &Path,
-    canonical_root: &Path,
-    op: &OpInput,
-) -> Result<Value, String> {
+fn apply_manage_op(root: &Path, canonical_root: &Path, op: &OpInput) -> Result<Value, String> {
     match op.action.as_str() {
         "create" => manage_create(root, op),
         "patch" => manage_patch(root, canonical_root, op, false),
@@ -1055,7 +1073,9 @@ fn apply_manage_op(
 fn manage_create(root: &Path, op: &OpInput) -> Result<Value, String> {
     let bare = bare_name(&op.name)?;
     let Some(content) = op.content.as_deref() else {
-        return Err("create requires 'content' (the full SKILL.md text with frontmatter).".to_owned());
+        return Err(
+            "create requires 'content' (the full SKILL.md text with frontmatter).".to_owned(),
+        );
     };
     if content.trim().is_empty() {
         return Err("create requires non-empty 'content'.".to_owned());
@@ -1066,7 +1086,12 @@ fn manage_create(root: &Path, op: &OpInput) -> Result<Value, String> {
     }
     let mut dir = root.to_path_buf();
     let mut category_rel: Option<String> = None;
-    if let Some(category) = op.category.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+    if let Some(category) = op
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
         if category.contains('/') || category.contains('\\') || !valid_segment(category) {
             return Err(format!("Invalid category '{category}': a single directory name matching ^[a-z0-9][a-z0-9._-]*$ (max {MAX_NAME_LENGTH} characters)."));
         }
@@ -1079,7 +1104,10 @@ fn manage_create(root: &Path, op: &OpInput) -> Result<Value, String> {
     match fs::symlink_metadata(&dir) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(format!("Skill '{bare}' already exists at {}; refusing to overwrite.", dir.display()));
+                return Err(format!(
+                    "Skill '{bare}' already exists at {}; refusing to overwrite.",
+                    dir.display()
+                ));
             }
             let mut entries = fs::read_dir(&dir)
                 .map_err(|error| format!("cannot read {}: {error}", dir.display()))?;
@@ -1088,12 +1116,13 @@ fn manage_create(root: &Path, op: &OpInput) -> Result<Value, String> {
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            ensure_real_dir(&root)?;
+            ensure_real_dir(root)?;
             if let Some(parent) = dir.parent() {
                 ensure_dir_under(root, parent)?;
             }
-            fs::create_dir(&dir)
-                .map_err(|error| format!("cannot create skill directory {}: {error}", dir.display()))?;
+            fs::create_dir(&dir).map_err(|error| {
+                format!("cannot create skill directory {}: {error}", dir.display())
+            })?;
         }
         Err(error) => return Err(format!("cannot stat {}: {error}", dir.display())),
     }
@@ -1114,7 +1143,11 @@ fn manage_create(root: &Path, op: &OpInput) -> Result<Value, String> {
     Ok(result)
 }
 
-fn resolve_existing(root: &Path, canonical_root: &Path, op: &OpInput) -> Result<SkillEntry, String> {
+fn resolve_existing(
+    root: &Path,
+    canonical_root: &Path,
+    op: &OpInput,
+) -> Result<SkillEntry, String> {
     let entry = resolve_skill(root, &op.name)?;
     let canonical = entry
         .dir
@@ -1130,7 +1163,10 @@ fn resolve_existing(root: &Path, canonical_root: &Path, op: &OpInput) -> Result<
     let metadata = fs::symlink_metadata(&entry.dir)
         .map_err(|error| format!("cannot stat {}: {error}", entry.dir.display()))?;
     if metadata.file_type().is_symlink() {
-        return Err(format!("Skill directory {} is a symlink; refusing.", entry.dir.display()));
+        return Err(format!(
+            "Skill directory {} is a symlink; refusing.",
+            entry.dir.display()
+        ));
     }
     Ok(entry)
 }
@@ -1143,7 +1179,12 @@ fn manage_patch(
 ) -> Result<Value, String> {
     let entry = resolve_existing(root, canonical_root, op)?;
     let bare = bare_name(&entry.name).unwrap_or_else(|_| entry.name.clone());
-    let target_kind = match op.file_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+    let target_kind = match op
+        .file_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
         None => SupportingTarget::SkillMd,
         Some(path) => validate_supporting_path(path)?,
     };
@@ -1165,7 +1206,10 @@ fn manage_patch(
             }
         })?;
         if content.trim().is_empty() {
-            return Err("patch 'content' must not be empty; use remove_file/delete to remove content.".to_owned());
+            return Err(
+                "patch 'content' must not be empty; use remove_file/delete to remove content."
+                    .to_owned(),
+            );
         }
         content
     } else {
@@ -1221,7 +1265,12 @@ fn manage_patch(
 fn manage_write_file(root: &Path, canonical_root: &Path, op: &OpInput) -> Result<Value, String> {
     let entry = resolve_existing(root, canonical_root, op)?;
     let bare = bare_name(&entry.name).unwrap_or_else(|_| entry.name.clone());
-    let Some(file_path) = op.file_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
+    let Some(file_path) = op
+        .file_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    else {
         return Err("write_file requires 'file_path'.".to_owned());
     };
     let Some(content) = op.file_content.clone() else {
@@ -1255,7 +1304,12 @@ fn manage_write_file(root: &Path, canonical_root: &Path, op: &OpInput) -> Result
 
 fn manage_remove_file(root: &Path, canonical_root: &Path, op: &OpInput) -> Result<Value, String> {
     let entry = resolve_existing(root, canonical_root, op)?;
-    let Some(file_path) = op.file_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
+    let Some(file_path) = op
+        .file_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    else {
         return Err("remove_file requires 'file_path'.".to_owned());
     };
     let target_kind = validate_supporting_path(file_path)?;
@@ -1263,8 +1317,12 @@ fn manage_remove_file(root: &Path, canonical_root: &Path, op: &OpInput) -> Resul
         return Err("remove_file cannot delete SKILL.md; use the 'delete' action to remove the whole skill.".to_owned());
     };
     let target = entry.dir.join(&rel);
-    let metadata = fs::symlink_metadata(&target)
-        .map_err(|_| format!("File '{file_path}' does not exist in skill '{}'.", entry.name))?;
+    let metadata = fs::symlink_metadata(&target).map_err(|_| {
+        format!(
+            "File '{file_path}' does not exist in skill '{}'.",
+            entry.name
+        )
+    })?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(format!("'{file_path}' is not a regular file; refusing."));
     }
@@ -1276,7 +1334,9 @@ fn manage_remove_file(root: &Path, canonical_root: &Path, op: &OpInput) -> Resul
         .canonicalize()
         .map_err(|error| format!("cannot resolve '{file_path}': {error}"))?;
     if !canonical.starts_with(&canonical_dir) {
-        return Err(format!("'{file_path}' resolves outside the skill directory; refusing."));
+        return Err(format!(
+            "'{file_path}' resolves outside the skill directory; refusing."
+        ));
     }
     fs::remove_file(&target)
         .map_err(|error| format!("cannot remove {}: {error}", target.display()))?;
@@ -1291,30 +1351,45 @@ fn manage_remove_file(root: &Path, canonical_root: &Path, op: &OpInput) -> Resul
 
 fn manage_delete(root: &Path, canonical_root: &Path, op: &OpInput) -> Result<Value, String> {
     let entry = resolve_existing(root, canonical_root, op)?;
-    if let Some(absorbed) = op.absorbed_into.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(absorbed) = op
+        .absorbed_into
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
         if absorbed == entry.name || absorbed.rsplit('/').next() == Some(entry.name.as_str()) {
             return Err(format!(
                 "absorbed_into must differ from the deleted skill '{absorbed}'."
             ));
         }
         // The absorbing skill must exist (oracle curator semantics).
-        resolve_skill(root, absorbed)
-            .map_err(|_| format!("absorbed_into skill '{absorbed}' does not exist; refusing to delete."))?;
+        resolve_skill(root, absorbed).map_err(|_| {
+            format!("absorbed_into skill '{absorbed}' does not exist; refusing to delete.")
+        })?;
     }
     let canonical = entry
         .dir
         .canonicalize()
         .map_err(|error| format!("cannot resolve {}: {error}", entry.dir.display()))?;
     if canonical == *canonical_root || !canonical.starts_with(canonical_root) {
-        return Err("Refusing to delete a directory outside (or equal to) the skills root.".to_owned());
+        return Err(
+            "Refusing to delete a directory outside (or equal to) the skills root.".to_owned(),
+        );
     }
     // Require a real SKILL.md so we never rmtree a directory that merely
     // shares a lookup name with a skill.
     let skill_md = entry.dir.join("SKILL.md");
-    let metadata = fs::symlink_metadata(&skill_md)
-        .map_err(|_| format!("Skill '{}' has no SKILL.md; refusing to delete.", entry.name))?;
+    let metadata = fs::symlink_metadata(&skill_md).map_err(|_| {
+        format!(
+            "Skill '{}' has no SKILL.md; refusing to delete.",
+            entry.name
+        )
+    })?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(format!("Skill '{}' SKILL.md is not a regular file; refusing.", entry.name));
+        return Err(format!(
+            "Skill '{}' SKILL.md is not a regular file; refusing.",
+            entry.name
+        ));
     }
     fs::remove_dir_all(&entry.dir)
         .map_err(|error| format!("cannot delete {}: {error}", entry.dir.display()))?;

@@ -19,13 +19,17 @@
 //! snapshot. Typography-folded span locating is not ported; matching is
 //! exact-entry-first, then exact substring.
 
-use super::profile::{atomic_write_private, bound_home, char_len, ensure_real_dir, read_bounded_text, secret_like};
-use super::{ObjectProperty, PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolRegistry, ToolSchema};
+use super::profile::{
+    atomic_write_private, bound_home, char_len, ensure_real_dir, read_bounded_text, secret_like,
+};
+use super::{
+    ObjectProperty, PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolRegistry,
+    ToolSchema,
+};
 use crate::home::ProfileHome;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 const ENTRY_DELIMITER: &str = "\n§\n";
 const MEMORY_CHAR_LIMIT: usize = 2200;
@@ -35,7 +39,8 @@ const USER_CHAR_LIMIT: usize = 1375;
 /// [`load_entries`] before any write.
 const MAX_STORE_FILE_BYTES: usize = 1_048_576;
 
-const REPLACE_REMOVED: &str = "'replace' is not available; use 'patch'. old_text is the exact span to change and \
+const REPLACE_REMOVED: &str =
+    "'replace' is not available; use 'patch'. old_text is the exact span to change and \
 content is its new text; the rest of the entry is kept. To rewrite a whole entry, \
 set old_text to the whole entry. Nothing was written.";
 const SAVE_NOTE: &str = "Write saved. This update is complete — do not repeat it.";
@@ -91,9 +96,11 @@ fn limits_for(target: &str) -> usize {
 }
 
 fn store_path(home: &ProfileHome, target: &str) -> PathBuf {
-    home.home
-        .join("memories")
-        .join(if target == "user" { "USER.md" } else { "MEMORY.md" })
+    home.home.join("memories").join(if target == "user" {
+        "USER.md"
+    } else {
+        "MEMORY.md"
+    })
 }
 
 fn join_entries(entries: &[String]) -> String {
@@ -125,11 +132,7 @@ fn usage_string(entries: &[String], limit: usize) -> String {
     } else {
         (current as f64 / limit as f64 * 100.0).round() as usize
     };
-    format!(
-        "{percent}% — {}/{} chars",
-        grouped(current),
-        grouped(limit)
-    )
+    format!("{percent}% — {}/{} chars", grouped(current), grouped(limit))
 }
 
 /// Load, strip, non-empty-filter, and first-wins dedupe the on-disk entries.
@@ -228,7 +231,10 @@ fn find_unique_match(entries: &[String], old_text: &str) -> Result<Option<usize>
             .map(|(index, _)| index)
             .collect();
     }
-    let distinct: BTreeSet<&str> = matches.iter().map(|index| entries[*index].as_str()).collect();
+    let distinct: BTreeSet<&str> = matches
+        .iter()
+        .map(|index| entries[*index].as_str())
+        .collect();
     if distinct.len() > 1 {
         return Err(());
     }
@@ -244,11 +250,7 @@ struct Op {
 
 /// Apply one op to the working copy. Returns `Err(message)` on the first
 /// failure; the caller discards the working copy (batch atomicity).
-fn apply_op(
-    working: &mut Vec<String>,
-    op: &Op,
-    label: &str,
-) -> Result<Option<String>, OpFailure> {
+fn apply_op(working: &mut Vec<String>, op: &Op, label: &str) -> Result<Option<String>, OpFailure> {
     match op.action.as_str() {
         "add" => {
             let content = op.content.trim();
@@ -259,7 +261,9 @@ fn apply_op(
                 return Err(OpFailure::new(format!("{label}: {error}")));
             }
             if working.iter().any(|entry| entry == content) {
-                return Ok(Some("Entry already exists (no duplicate added).".to_owned()));
+                return Ok(Some(
+                    "Entry already exists (no duplicate added).".to_owned(),
+                ));
             }
             working.push(content.to_owned());
             Ok(Some("Entry added.".to_owned()))
@@ -405,9 +409,17 @@ fn memory_handler(context: &ToolContext, arguments: &Value) -> Result<Value, Too
         }
         let mut parsed = Vec::with_capacity(list.len());
         for (index, item) in list.iter().enumerate() {
-            let label = format!("Operation {} ({})", index + 1, item.get("action").and_then(Value::as_str).unwrap_or("unknown"));
+            let label = format!(
+                "Operation {} ({})",
+                index + 1,
+                item.get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+            );
             let Some(object) = item.as_object() else {
-                return Ok(error_payload(&format!("{label}: operation must be an object.")));
+                return Ok(error_payload(&format!(
+                    "{label}: operation must be an object."
+                )));
             };
             match parse_op(object, &label) {
                 Ok(op) => parsed.push(op),
@@ -526,7 +538,9 @@ fn memory_handler(context: &ToolContext, arguments: &Value) -> Result<Value, Too
         }
         return Ok(payload);
     }
-    if current.non_empty_then_empty_guard(&working) && !(legacy && ops.len() == 1 && ops[0].action == "remove") {
+    if current.non_empty_then_empty_guard(&working)
+        && !(legacy && ops.len() == 1 && ops[0].action == "remove")
+    {
         return Ok(json!({
             "success": false,
             "error": "Refusing to empty the store: this batch would remove the last entry. Remove it with a single remove operation, or keep at least one entry.",
@@ -537,17 +551,24 @@ fn memory_handler(context: &ToolContext, arguments: &Value) -> Result<Value, Too
     if working != current {
         let dir = home.home.join("memories");
         if let Err(error) = ensure_real_dir(&dir) {
-            return Ok(error_payload(&format!("Refusing to write: {error}. Nothing was written.")));
+            return Ok(error_payload(&format!(
+                "Refusing to write: {error}. Nothing was written."
+            )));
         }
         let path = store_path(&home, &target);
         if let Err(error) = atomic_write_private(&path, &join_entries(&working)) {
-            return Ok(error_payload(&format!("Write failed: {error}. Nothing was changed.")));
+            return Ok(error_payload(&format!(
+                "Write failed: {error}. Nothing was changed."
+            )));
         }
     }
 
     context.check()?;
     let message = if legacy {
-        messages.into_iter().next().unwrap_or_else(|| "Saved.".to_owned())
+        messages
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "Saved.".to_owned())
     } else {
         format!("Applied {} operation(s).", ops.len())
     };
@@ -602,8 +623,4 @@ fn parse_op(object: &Map<String, Value>, label: &str) -> Result<Op, String> {
             Some(_) => return Err(format!("{label}: 'matched_entry' must be a string.")),
         },
     })
-}
-
-pub(super) fn target_matches(home: &Arc<ProfileHome>, target: &str) -> PathBuf {
-    store_path(home, target)
 }

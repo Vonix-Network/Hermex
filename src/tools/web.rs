@@ -114,12 +114,16 @@ impl WebProviderConfig {
 
     /// Whether a search provider endpoint is configured.
     pub fn has_search_provider(&self) -> bool {
-        self.search_endpoint.as_deref().is_some_and(|v| !v.trim().is_empty())
+        self.search_endpoint
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
     }
 
     /// Whether a Jina reader endpoint is configured.
     pub fn has_reader_provider(&self) -> bool {
-        self.reader_endpoint.as_deref().is_some_and(|v| !v.trim().is_empty())
+        self.reader_endpoint
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
     }
 
     fn ssrf_mode(&self) -> SsrfMode {
@@ -216,10 +220,6 @@ impl ParsedUrl {
             self.request_target()
         )
     }
-
-    fn origin_string(&self) -> String {
-        format!("{}://{}", self.scheme, self.host_header())
-    }
 }
 
 /// Strict URL parse for model-supplied targets and configured endpoints.
@@ -299,11 +299,13 @@ fn parse_authority(authority: &str, scheme: &str) -> Result<(Host, u16), String>
         return Ok((Host::V6(ip), port));
     }
     if authority.contains(':') {
-        let (host_part, port_part) = authority.rsplit_once(':').ok_or_else(|| {
-            "URL authority is malformed".to_owned()
-        })?;
+        let (host_part, port_part) = authority
+            .rsplit_once(':')
+            .ok_or_else(|| "URL authority is malformed".to_owned())?;
         if host_part.contains(':') {
-            return Err("URL host with multiple colons must be a bracketed IPv6 literal".to_owned());
+            return Err(
+                "URL host with multiple colons must be a bracketed IPv6 literal".to_owned(),
+            );
         }
         let port: u16 = port_part
             .parse()
@@ -333,7 +335,8 @@ fn parse_port_suffix(after: &str, default_port: u16) -> Result<u16, String> {
 }
 
 fn parse_host_name(raw_host: &str) -> Result<Host, String> {
-    let decoded = percent_decode(raw_host).ok_or_else(|| "URL host has invalid percent-encoding".to_owned())?;
+    let decoded = percent_decode(raw_host)
+        .ok_or_else(|| "URL host has invalid percent-encoding".to_owned())?;
     let lower = decoded.to_ascii_lowercase();
     let name = lower.trim_end_matches('.');
     if name.is_empty() {
@@ -410,8 +413,20 @@ fn percent_encode(input: &str) -> String {
 /// exfiltration refusal is pattern-based; this lane uses the deterministic
 /// parameter-name plus token-shape subset below).
 const SECRET_QUERY_KEYS: &[&str] = &[
-    "api_key", "apikey", "api-key", "access_token", "auth_token", "token", "secret",
-    "password", "passwd", "signature", "sig", "key", "session_key", "client_secret",
+    "api_key",
+    "apikey",
+    "api-key",
+    "access_token",
+    "auth_token",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "signature",
+    "sig",
+    "key",
+    "session_key",
+    "client_secret",
 ];
 
 fn url_carries_secret(raw: &str) -> bool {
@@ -486,7 +501,10 @@ fn embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
         return Some(tail);
     }
     // Deprecated IPv4-compatible ::a.b.c.d (excluding :: and ::1).
-    if seg[..6] == [0, 0, 0, 0, 0, 0] && tail != Ipv4Addr::new(0, 0, 0, 0) && tail != Ipv4Addr::new(0, 0, 0, 1) {
+    if seg[..6] == [0, 0, 0, 0, 0, 0]
+        && tail != Ipv4Addr::new(0, 0, 0, 0)
+        && tail != Ipv4Addr::new(0, 0, 0, 1)
+    {
         return Some(tail);
     }
     None
@@ -576,8 +594,8 @@ fn v6_block_reason(ip: Ipv6Addr, mode: SsrfMode) -> Option<&'static str> {
             let unique_local = seg[0] & 0xfe00 == 0xfc00;
             let link_local = seg[0] & 0xffc0 == 0xfe80;
             let loopback = ip.is_loopback();
-            let blocked = link_local
-                || (mode == SsrfMode::Production && (unique_local || loopback));
+            let blocked =
+                link_local || (mode == SsrfMode::Production && (unique_local || loopback));
             blocked.then_some("private or internal network address")
         }
     }
@@ -670,7 +688,14 @@ fn http_get(
         }
         visited.push(current_string);
         let addresses = resolve_checked(&current, mode)?;
-        let response = http_get_once(context, &current, &addresses, extra_headers, accept, max_body_bytes)?;
+        let response = http_get_once(
+            context,
+            &current,
+            &addresses,
+            extra_headers,
+            accept,
+            max_body_bytes,
+        )?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let Some(location) = response.location else {
                 return Ok(HttpResponse {
@@ -724,7 +749,8 @@ fn http_get_once(
             Err(error) => last_error = Some(io_error("connect failed", &error)),
         }
     }
-    let mut stream = stream.ok_or_else(|| last_error.unwrap_or_else(|| "connect failed".to_owned()))?;
+    let mut stream =
+        stream.ok_or_else(|| last_error.unwrap_or_else(|| "connect failed".to_owned()))?;
     let remaining = context.remaining();
     if remaining.is_zero() {
         return Err("tool execution deadline expired".to_owned());
@@ -801,7 +827,10 @@ fn read_status_and_headers(
                 .or_insert_with(|| value.trim().to_owned());
         }
     }
-    Ok((status.ok_or_else(|| "missing HTTP status".to_owned())?, headers))
+    Ok((
+        status.ok_or_else(|| "missing HTTP status".to_owned())?,
+        headers,
+    ))
 }
 
 fn read_body(
@@ -1016,9 +1045,8 @@ fn find_ascii_ci(haystack: &str, needle: &str, from: usize) -> Option<usize> {
     if needle_bytes.is_empty() || haystack.len() < needle_bytes.len() || from > haystack.len() {
         return None;
     }
-    (from..=haystack.len() - needle_bytes.len()).find(|start| {
-        hay[*start..*start + needle_bytes.len()].eq_ignore_ascii_case(needle_bytes)
-    })
+    (from..=haystack.len() - needle_bytes.len())
+        .find(|start| hay[*start..*start + needle_bytes.len()].eq_ignore_ascii_case(needle_bytes))
 }
 
 fn decode_entities(input: &str) -> String {
@@ -1059,7 +1087,10 @@ fn decode_entities(input: &str) -> String {
 
 fn parse_numeric_entity(entity: &str) -> Option<String> {
     let digits = entity.strip_prefix('#')?;
-    let value = if let Some(hex) = digits.strip_prefix('x').or_else(|| digits.strip_prefix('X')) {
+    let value = if let Some(hex) = digits
+        .strip_prefix('x')
+        .or_else(|| digits.strip_prefix('X'))
+    {
         u32::from_str_radix(hex, 16).ok()?
     } else {
         digits.parse().ok()?
@@ -1087,10 +1118,7 @@ fn collapse_whitespace(input: &str) -> String {
 fn strip_raw_text_elements(html: &str) -> String {
     let mut out = html.to_owned();
     for tag in ["script", "style"] {
-        loop {
-            let Some(open_start) = find_ascii_ci(&out, &format!("<{tag}"), 0) else {
-                break;
-            };
+        while let Some(open_start) = find_ascii_ci(&out, &format!("<{tag}"), 0) {
             let Some(open_end) = out[open_start..].find('>') else {
                 out.truncate(open_start);
                 break;
@@ -1132,9 +1160,36 @@ fn extract_title(html: &str) -> String {
 }
 
 const BLOCK_TAGS: &[&str] = &[
-    "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "footer",
-    "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p",
-    "pre", "section", "table", "td", "th", "tr", "ul",
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "br",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "td",
+    "th",
+    "tr",
+    "ul",
 ];
 
 fn html_to_text(html: &str) -> String {
@@ -1264,19 +1319,22 @@ fn web_search_handler(
         .get("limit")
         .and_then(Value::as_u64)
         .map_or(5, |value| (value as usize).clamp(1, MAX_SEARCH_RESULTS));
-    let Some(endpoint_raw) = config.search_endpoint.as_deref().filter(|v| !v.trim().is_empty())
+    let Some(endpoint_raw) = config
+        .search_endpoint
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
     else {
         return Err(ToolError::handler(
             "No web search provider configured. Set SEARXNG_URL to a SearXNG instance URL (for example http://localhost:8080).",
         ));
     };
-    let endpoint = parse_provider_endpoint(endpoint_raw)
-        .map_err(|e| ToolError::handler(format!("Error searching web: invalid configured provider endpoint: {e}")))?;
+    let endpoint = parse_provider_endpoint(endpoint_raw).map_err(|e| {
+        ToolError::handler(format!(
+            "Error searching web: invalid configured provider endpoint: {e}"
+        ))
+    })?;
     let mut request_url = provider_url_with_path(&endpoint, "search");
-    request_url.query = Some(format!(
-        "q={}&format=json&pageno=1",
-        percent_encode(&query)
-    ));
+    request_url.query = Some(format!("q={}&format=json&pageno=1", percent_encode(&query)));
     let response = http_get(
         context,
         &request_url,
@@ -1333,7 +1391,8 @@ fn web_search_handler(
         ));
     }
     rows.sort_by(|left, right| {
-        right.0
+        right
+            .0
             .partial_cmp(&left.0)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
@@ -1401,7 +1460,12 @@ fn extract_one(
         (String::new(), body_text.trim().to_owned())
     };
     let truncated = truncate_head_tail(&content, char_limit);
-    document_entry(raw_url, &response.final_url.to_url_string(), &title, &truncated)
+    document_entry(
+        raw_url,
+        &response.final_url.to_url_string(),
+        &title,
+        &truncated,
+    )
 }
 
 fn web_extract_handler(
@@ -1454,13 +1518,15 @@ fn jina_extract_handler(
     if url_has_credentials(&raw_url) || url_carries_secret(&raw_url) {
         return Err(ToolError::handler(SECRET_URL_REFUSAL));
     }
-    let target = parse_url(&raw_url)
-        .map_err(|e| ToolError::handler(format!("Invalid URL: {e}")))?;
+    let target =
+        parse_url(&raw_url).map_err(|e| ToolError::handler(format!("Invalid URL: {e}")))?;
     // The reader dials the target, so gate the target itself in production
     // mode before asking any reader to fetch it.
-    check_target_allowed(&target, config.ssrf_mode())
-        .map_err(ToolError::handler)?;
-    let Some(reader_raw) = config.reader_endpoint.as_deref().filter(|v| !v.trim().is_empty())
+    check_target_allowed(&target, config.ssrf_mode()).map_err(ToolError::handler)?;
+    let Some(reader_raw) = config
+        .reader_endpoint
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
     else {
         return Err(ToolError::handler(
             "Jina reader endpoint is not configured. Set JINA_READER_URL to a reader endpoint and optionally JINA_API_KEY.",
@@ -1474,7 +1540,11 @@ fn jina_extract_handler(
     request_url.path = format!("{base}/{target_for_request}");
     request_url.query = None;
     let mut headers: Vec<(String, String)> = Vec::new();
-    if let Some(key) = config.reader_api_key.as_deref().filter(|v| !v.trim().is_empty()) {
+    if let Some(key) = config
+        .reader_api_key
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+    {
         headers.push(("Authorization".to_owned(), format!("Bearer {key}")));
     }
     let response = http_get(

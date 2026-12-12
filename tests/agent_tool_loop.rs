@@ -837,11 +837,7 @@ fn request_tool_content(requests: &[Value], index: usize) -> Value {
 fn filesystem_tools_execute_through_chat_with_tools() {
     let server = fixture_server(vec![
         tool_call_body(
-            &[(
-                "call_read",
-                "read_file",
-                r#"{"path":"notes.txt"}"#,
-            )],
+            &[("call_read", "read_file", r#"{"path":"notes.txt"}"#)],
             None,
         ),
         final_body("read it"),
@@ -849,8 +845,7 @@ fn filesystem_tools_execute_through_chat_with_tools() {
     let (root, home) = temp_home("filesystem");
     let workspace = root.join("ws");
     fs::create_dir_all(&workspace).expect("create agent workspace");
-    fs::write(workspace.join("notes.txt"), "hello from workspace\n")
-        .expect("seed workspace note");
+    fs::write(workspace.join("notes.txt"), "hello from workspace\n").expect("seed workspace note");
     let tools = ToolRuntime::production_with_workspace(&workspace);
     let agent = custom_agent_with_tools(&home, &server.base_url, tools);
 
@@ -861,7 +856,9 @@ fn filesystem_tools_execute_through_chat_with_tools() {
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
 
-    let resumed = agent.resume(&session).expect("resume filesystem transcript");
+    let resumed = agent
+        .resume(&session)
+        .expect("resume filesystem transcript");
     let tool_message = resumed
         .messages
         .iter()

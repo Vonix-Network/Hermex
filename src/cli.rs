@@ -248,7 +248,7 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Profile(args)) => profile_command(&home, args.command),
         Some(Command::Sessions(args)) => sessions_command(&home, args.command),
         Some(Command::Gateway(args)) => gateway_command(&home, args),
-        Some(Command::Tools(args)) => tools_command(args),
+        Some(Command::Tools(args)) => tools_command(&home, args),
         Some(Command::Mcp(args)) => mcp_command(&home, cli.ignore_user_config, args),
         Some(Command::Plugins(args)) => plugins_command(args),
         Some(Command::Doctor) => doctor(&home, cli.ignore_user_config),
@@ -430,8 +430,8 @@ fn sessions_command(
     }
 }
 
-fn tools_command(args: ToolsArgs) -> Result<String, AppError> {
-    let runtime = tools::ToolRuntime::production();
+fn tools_command(home: &ProfileHome, args: ToolsArgs) -> Result<String, AppError> {
+    let runtime = tools::ToolRuntime::production_for_home(home.clone());
     match args.command {
         ToolsCommand::List => {
             let names = runtime

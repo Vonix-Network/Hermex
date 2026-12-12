@@ -9,11 +9,14 @@
 //! `tools.calls.handle_function_call` because `run_agent` owns them.
 //!
 //! `todo_list`, the file tools (`read_file`, `write_file`, `patch`,
-//! `search_files`), `web_search`, `web_extract`, and `jina_extract` are
-//! `CatalogueClass::UserPathIntegrated` (real handlers reachable from
-//! `hermes chat --tools` and `hermes tools call`); the remaining 77 entries
-//! record the upstream identity and schema surface but register no handler,
-//! so none of them is dispatchable here.
+//! `search_files`), `web_search`, `web_extract`, and `jina_extract`, plus
+//! the profile-backed lane (`memory`, `skills_list`, `skill_view`,
+//! `skill_manage`, `session_search` — these require a profile-bound runtime
+//! via [`ToolRuntime::production_for_home`] and fail closed on an unbound
+//! one) are `CatalogueClass::UserPathIntegrated` (real handlers reachable
+//! from `hermes chat --tools` and `hermes tools call`); the remaining 72
+//! entries record the upstream identity and schema surface but register no
+//! handler, so none of them is dispatchable here.
 
 use super::{CatalogueClass, OracleRoute, OracleTool};
 use std::collections::BTreeMap;
@@ -327,7 +330,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "memory",
         toolset: "memory",
         required: &["target", "operations"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::AgentLoop,
     },
     OracleTool {
@@ -495,7 +498,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "session_search",
         toolset: "session_search",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::AgentLoop,
     },
     OracleTool {
@@ -523,21 +526,21 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "skill_manage",
         toolset: "skills",
         required: &["operations"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "skill_view",
         toolset: "skills",
         required: &["name"],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
         name: "skills_list",
         toolset: "skills",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {

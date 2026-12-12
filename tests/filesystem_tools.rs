@@ -68,7 +68,12 @@ fn ok_json(outcome: &DispatchOutcome) -> Value {
 }
 
 fn error_json(outcome: &DispatchOutcome) -> Value {
-    assert_ne!(outcome.status, DispatchStatus::Ok, "expected failure: {}", outcome.content);
+    assert_ne!(
+        outcome.status,
+        DispatchStatus::Ok,
+        "expected failure: {}",
+        outcome.content
+    );
     serde_json::from_str(&outcome.content).expect("error outcome is JSON")
 }
 
@@ -77,7 +82,10 @@ fn schemas_match_oracle_and_register_in_production() {
     let workspace = temp_workspace("schemas");
     let runtime = runtime(&workspace);
     for name in ["read_file", "write_file", "patch", "search_files"] {
-        assert!(runtime.registry().get(name).is_some(), "{name} is registered");
+        assert!(
+            runtime.registry().get(name).is_some(),
+            "{name} is registered"
+        );
         let oracle = oracle_tool(name).expect("oracle catalogue entry");
         let definition = runtime
             .definitions()
@@ -102,8 +110,7 @@ fn schemas_match_oracle_and_register_in_production() {
         .find(|definition| definition["function"]["name"] == "read_file")
         .expect("read_file definition");
     assert_eq!(
-        read["function"]["parameters"]["properties"]["limit"]["maximum"],
-        2000,
+        read["function"]["parameters"]["properties"]["limit"]["maximum"], 2000,
         "oracle read_file limit maximum is preserved"
     );
     let search = definitions
@@ -139,7 +146,11 @@ fn write_read_patch_search_round_trip() {
         .expect("resolved path")
         .ends_with("nested/dir/file.txt"));
 
-    let read = ok_json(&call(&runtime, "read_file", json!({"path": "nested/dir/file.txt"})));
+    let read = ok_json(&call(
+        &runtime,
+        "read_file",
+        json!({"path": "nested/dir/file.txt"}),
+    ));
     assert_eq!(read["content"], "1|alpha\n2|beta\n3|gamma");
     assert_eq!(read["total_lines"], 3);
     assert_eq!(read["file_size"], 17);
@@ -169,9 +180,16 @@ fn write_read_patch_search_round_trip() {
     assert_eq!(patched["success"], true);
     assert!(patched["diff"].as_str().expect("diff").contains("-beta"));
     assert!(patched["diff"].as_str().expect("diff").contains("+BETA"));
-    assert_eq!(patched["files_modified"].as_array().expect("files").len(), 1);
+    assert_eq!(
+        patched["files_modified"].as_array().expect("files").len(),
+        1
+    );
 
-    let reread = ok_json(&call(&runtime, "read_file", json!({"path": "nested/dir/file.txt"})));
+    let reread = ok_json(&call(
+        &runtime,
+        "read_file",
+        json!({"path": "nested/dir/file.txt"}),
+    ));
     assert_eq!(reread["content"], "1|alpha\n2|BETA\n3|gamma");
 
     let found = ok_json(&call(&runtime, "search_files", json!({"pattern": "BETA"})));
@@ -224,8 +242,11 @@ fn read_truncation_metadata_and_long_line_clamp() {
         .expect("hint")
         .contains("Partial read"));
 
-    fs::write(workspace.join("long.txt"), format!("{}\nshort\n", "y".repeat(3000)))
-        .expect("seed long-line file");
+    fs::write(
+        workspace.join("long.txt"),
+        format!("{}\nshort\n", "y".repeat(3000)),
+    )
+    .expect("seed long-line file");
     let long_read = ok_json(&call(&runtime, "read_file", json!({"path": "long.txt"})));
     assert_eq!(long_read["truncated_lines"], true);
     assert!(long_read["content"]
@@ -383,7 +404,10 @@ fn negatives_fail_closed_and_preserve_files() {
         json!({"path": "keep.txt", "old_string": "absent", "new_string": "x"}),
     );
     assert_eq!(miss.code, Some(ToolErrorCode::HandlerError));
-    assert_eq!(fs::read(workspace.join("keep.txt")).expect("keep after miss"), before);
+    assert_eq!(
+        fs::read(workspace.join("keep.txt")).expect("keep after miss"),
+        before
+    );
 
     let ambiguous = call(
         &runtime,
@@ -465,7 +489,11 @@ fn search_modes_filters_and_pagination() {
     fs::write(workspace.join(".env"), "needle secret\n").expect("env");
     fs::write(workspace.join(".hidden.py"), "needle hidden\n").expect("hidden");
 
-    let content = ok_json(&call(&runtime, "search_files", json!({"pattern": "needle"})));
+    let content = ok_json(&call(
+        &runtime,
+        "search_files",
+        json!({"pattern": "needle"}),
+    ));
     assert_eq!(content["total_count"], 3);
     let paths: Vec<&str> = content["matches"]
         .as_array()

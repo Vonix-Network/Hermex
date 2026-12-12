@@ -5,28 +5,35 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-full-port-wave2`
-- Candidate commit: `62cfc0847091f30dd5af0b37ccc786ead13c3422`
-- Candidate tree: `856b1e23e47109d804ae563afbf0edafc45e582d`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-wave7-repair-wave8`
+- Branch: `omp/wave7-repair-wave8`
+- Reviewed base commit: `7592253ac38b5dadd7757138fd1cbd66c9ba97f9`
+- Reviewed base tree: `26d6132976f0ac90270eea10271e3b8b248b9d1a`
+- Successor repair: this worktree. Its exact final commit/tree are recorded in the completion
+  packet rather than self-referentially in this file.
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
 ## Combined integration state
 
-This worktree is the exact successor of the bounded tools-parity candidate with the
+This worktree is the wave-8 successor repair of the bounded tools-parity candidate with the
 self-owned terminal/process runtime, bounded persisted local cron registry, clarify tool-layer
 contract, session-bound interactive tool-turn executor, and the gateway-owned loopback
 provider/session turn runner integrated. Existing provider, gateway, MCP, plugin, controls, and
 CLI behavior is unchanged except for these local contracts and their explicit execution
-boundaries.
+boundaries. The wave-8 repair hardens the gateway provider turn: the negotiated capability is the
+entire tool surface, cancellation/completion have one terminal claim, submission aliases are
+validated atomically, and the final durable assistant row is committed only after the gateway
+quota/lifecycle decision.
 
-Fresh whole-tree gates on `62cfc0847091f30dd5af0b37ccc786ead13c3422` pass:
+Fresh whole-tree gates on the wave-8 successor repair tree pass:
 `cargo fmt --all -- --check`, `cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (230 passed, 1 ignored),
-`cargo clippy --all-targets --all-features --offline --locked -- -D warnings`, and
-`cargo build --release --offline --locked`. The release `tests/tool_turn.rs` smoke (7 passed) and
-`tests/gateway_provider_turn.rs` smoke (8 passed) ran on the same tree. No release, deployment,
-publication, push, or production effect was performed.
+`cargo test --all-targets --offline --locked --no-fail-fast` (all targets passed, 0 failed; one
+sandbox-dependent AF_UNIX test ignored), `cargo clippy --all-targets --all-features --offline
+--locked -- -D warnings`, and `cargo build --release --offline --locked`. Release test smokes on
+the same tree: `tests/tool_turn.rs` (7 passed) and `tests/gateway_provider_turn.rs` (13 passed,
+run single-threaded). No release, deployment, publication, push, or production effect was
+performed.
 
 ## Tools parity wave 1
 
@@ -108,29 +115,72 @@ environment, a capability session may not name a different model, and `prompt.su
 
 `prompt.submit` for a capability session admits the turn as `started`, appends the user row,
 increments the session execution generation, and spawns one detached worker. The worker opens the
-existing durable store, binds an interactive host to the exact generation, runs the existing
-bounded agent tool loop over the production registry plus `clarify`, and commits back under the
-gateway lock exactly once if the session and generation still match. Provider calls, tool
-dispatch, and the clarify wait never hold the gateway event loop; a `ping` succeeds while the turn
-is parked. The loop is capped at four provider rounds, eight calls per turn, four calls per
-response, a bounded provider I/O timeout, and a whole-turn deadline that also clamps each
-dispatch to the remaining time. `prompt.cancel`, `session.close`, and runtime shutdown cancel the
-active token; close also closes the control binding and wakes a parked clarify, so a late answer
-cannot settle it. Success emits the existing `message.start` -> `message.complete` lifecycle;
-failure emits `error` -> `message.complete` with empty text and no fabricated assistant row;
-cancellation emits `message.complete` with status `cancelled`. No RPC method was added.
+existing durable store, binds an interactive host to the exact generation, builds the
+capability-scoped registry (`gateway_registry_for_toolsets`: exactly the negotiated definitions,
+so a `clarify` session has no production probe, file, process, web, cron, memory, or skill tool),
+and commits back under the gateway lock exactly once if the session and generation still match.
+Provider calls, tool dispatch, and the clarify wait never hold the gateway event loop; a `ping`
+succeeds while the turn is parked. The loop is capped at four provider rounds, eight calls per
+turn, four calls per response, a bounded provider I/O timeout, and a whole-turn deadline that also
+clamps each dispatch to the remaining time. `prompt.cancel`, `session.close`, and runtime shutdown
+cancel the active token; close also closes the control binding and wakes a parked clarify, so a
+late answer cannot settle it. Cancellation and completion share one terminal claim under the
+gateway lock: the first writer wins, a later completion observes the cancelled receipt and emits
+exactly one cancelled `message.complete` without an assistant row, and a late cancel observes the
+completed receipt without a second event. Success emits the existing `message.start` ->
+`message.complete` lifecycle; failure emits `error` -> `message.complete` with empty text and no
+fabricated assistant row; cancellation emits `message.complete` with status `cancelled`. No RPC
+method was added.
 
 The durable transcript is the process-random `gateway-<epoch>-<session-N>` row. A successful turn
 leaves user -> final-assistant rows; each tool round is one assistant tool-call row plus its paired
 tool-result rows in a single SQLite transaction, in provider call order. The gateway's in-memory
 snapshot mirrors the user row immediately and the final assistant row only after success; tool
-rounds are not mirrored into the in-memory transcript. `tests/gateway_provider_turn.rs` runs the
-real loopback gateway and provider fixture across eight tests covering default-path refusal,
-bounded capability negotiation, route-owned provider request/response, a clarify round trip with
-ping liveness and foreign/replay answer rejection, timeout with no partial text, close during
-clarify with no terminal event, per-session exclusivity/execution generation, and public/credential
-route rejection. This is loopback candidate evidence, not a live deployment, upstream acceptance, or
-provider credential path.
+rounds are not mirrored into the in-memory transcript. The worker defers the final assistant row:
+`finish_gateway_turn` checks the terminal claim and the gateway quotas, then commits that row
+durably before writing the in-memory success row or the receipt, so a quota failure cannot report
+an error while SQLite retains a contradictory assistant success. Empty successful content is
+terminal with empty text and is stored in neither transcript, keeping resume and the live
+snapshot aligned. `tests/gateway_provider_turn.rs` runs the real loopback gateway and provider
+fixture across thirteen tests covering default-path refusal, bounded capability negotiation, the
+clarify-only tool surface with rejected `write_file` and `web_search` calls, no filesystem side
+effect, and a zero-connection ambient-web sentinel, route-owned provider request/response, a
+clarify round trip with ping liveness and foreign/replay answer rejection,
+cancellation-versus-completion ordering in both directions, an empty successful
+response, a final quota edge with no durable assistant row, timeout with no partial text, close
+during clarify with no terminal event, per-session exclusivity/execution generation, and
+public/credential route rejection. This is loopback candidate evidence, not a live deployment,
+upstream acceptance, or provider credential path.
+
+### Wave 8 independent-review repair
+
+- **Capability allowlist (high).** `gateway_registry_for_toolsets` replaces the production
+  registry on the gateway turn. A `clarify` session gets exactly one definition; the constructor
+  never calls `WebProviderConfig::from_env`, so ambient SearXNG/Jina endpoints and credentials
+  are not loaded. A provider-initiated `write_file`/probe/terminal/web call is rejected by the
+  runtime (`not_implemented` or `unknown_tool`) before any handler runs; the loopback tests prove
+  the attempted workspace write did not occur and a SearXNG/Jina sentinel configured through the
+  environment saw zero connections.
+- **Cancellation race (high).** The receipt is the single terminal claim. `prompt.cancel` and
+  `finish_gateway_turn` run under the same gateway lock; the first writer sets the outcome, the
+  other preserves it. The final assistant row is deferred to the winning completion path, so a
+  cancelled turn cannot later become completed or emit a second terminal event. A delayed
+  loopback provider response deterministically exercises cancellation-wins; a completed turn
+  followed by `prompt.cancel` exercises completion-wins.
+- **Alias idempotency (medium).** `prompt.submit` validates every supplied `submission_id` and
+  `input_id` before admission. Any existing alias with a changed payload conflicts on that exact
+  field; a replay binds only vacant aliases and never overwrites an occupied entry. Unit tests
+  cover each alias independently, both conflicting directions, and rebinding a fresh alias.
+- **Quota/durable ordering (medium).** The agent defers the final assistant row
+  (`defer_final_assistant_commit`). The gateway checks the terminal claim and all message/text
+  quotas first, then commits the durable row, then the in-memory row and receipt. A quota failure
+  emits `quota_exceeded` with no assistant row in either transcript.
+- **Empty success (low).** Chosen policy: a successful completion with empty content is terminal
+  with `message.complete.text == ""`, but no empty assistant row is written durably or in memory.
+  The empty-response loopback test asserts both transcript counts stay at one user row.
+- **Metadata (low).** Source comments, `CHANGELOG.md`, and this file now describe the actual
+  capability-scoped provider-runner behavior and the reviewed base; no full-parity or live
+  provider claim is made.
 
 Remaining deliberate limits: the control plane has no per-question `clarify.lock`, so timeout and
 cancel return no partial locked answers (`{answers: {}, outcome}`); its server-side bounds
@@ -158,7 +208,7 @@ fallback/rotation.
 | CLI/profile/config path | wired; selected home is ensured before command use | Unix adversarial symlink tests pass; Windows ACL/reparse behavior not executed |
 | Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures; a gateway-owned loopback provider turn runs behind the explicit session capability | no live network provider, credential path, or streaming gateway deltas |
 | Bounded agent/tool-call loop | wired for six `port_probe_*` witnesses plus the real `todo_list`
-  and local file/process handlers; opt-in `clarify` runs through the interactive turn executor on both the embedding host and the negotiated gateway turn | every other catalogued oracle tool remains fail-closed `not_implemented` |
+  and local file/process handlers on the CLI/embedding paths; the negotiated gateway turn uses only its capability registry (`clarify` for the sole negotiated capability) | every other catalogued oracle tool remains fail-closed `not_implemented` on those paths |
 | Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results, including gateway provider tool rounds | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
 | Server-request/control push, replay, and interactive tool turns | bounded in-memory approval/clarify/sudo/secret producer plus the host-side and negotiated-gateway session-bound clarify turn; loopback fixtures pass | no vault prompt, approval-turn producer, multi-actor policy, or provider-triggered approval beyond clarify |
 | Provider/tool-triggered approvals (other than host-side clarify), live MCP execution, live plugin execution | unsupported | no approval-turn producer; MCP/plugin manifests are declarative and disabled by default |
@@ -188,15 +238,17 @@ creation sequence, including for `session-9`/`session-10` ordering.
 ## Bounded tool-call loop
 
 `Agent::chat_with_tools_options`, `hermes chat --tools`, and the negotiated gateway provider turn
-are the agent-facing production paths that execute tools. Each path sends explicit `tools`
-definitions for the registered registry (the six `port_probe_*` witnesses and `todo_list`, plus
-`clarify` only when negotiated), accepts at most four calls per response and eight calls per turn
-by default, clamps every dispatch to the tool runtime's timeout (and, on a gateway turn, to the
-whole-turn remainder), and stops on cancellation without a follow-up provider request. Each
-accepted round persists exactly one assistant tool-call row and one paired `tool` row per call in
-a single SQLite transaction before the next provider call. Unknown, catalogued-only,
-malformed, oversized, and out-of-scope calls are recorded as bounded tool errors and never reach a
-handler.
+are the agent-facing production paths that execute tools. The CLI and embedding paths send explicit
+`tools` definitions for the production registry (the six `port_probe_*` witnesses, `todo_list`, and
+the local file/process/web/cron/memory/skill handlers). The negotiated gateway turn is different:
+`gateway_registry_for_toolsets` sends only the session capability's definitions, so a
+`toolsets: ["clarify"]` turn offers exactly `clarify` and exposes no production tool. Both surfaces
+accept at most four calls per response and eight calls per turn by default, clamp every dispatch to
+the tool runtime's timeout (and, on a gateway turn, to the whole-turn remainder), and stop on
+cancellation without a follow-up provider request. Each accepted round persists exactly one
+assistant tool-call row and one paired `tool` row per call in a single SQLite transaction before
+the next provider call. Unknown, catalogued-only, malformed, oversized, and out-of-scope calls are
+recorded as bounded tool errors and never reach a handler.
 
 `todo_list` is the first oracle-named handler on that path. Its schema and normalization rules were
 differentially checked against fixtures captured from the pinned `tools/todo_tool.py` (dedupe,

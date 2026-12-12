@@ -111,6 +111,10 @@ pub const PRODUCTION_PROBE_TOOLS: &[&str] = &[
     "port_probe_slow",
 ];
 
+/// The only gateway session capability this candidate negotiates. The capability
+/// name is also the toolset entry in the oracle's `tools.toolsets` table.
+pub const CLARIFY_TOOLSET: &str = "clarify";
+
 /// Oracle-named tools with a real handler in [`production_registry`].
 pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
     "cronjob_manage",
@@ -800,6 +804,7 @@ pub enum RegistryError {
     EmptyScopeSet(String),
     InvalidSchema { tool: String, reason: String },
     InvalidLimits(String),
+    UnsupportedToolset(String),
 }
 
 impl Display for RegistryError {
@@ -812,6 +817,12 @@ impl Display for RegistryError {
                 write!(formatter, "tool '{tool}' has an invalid schema: {reason}")
             }
             Self::InvalidLimits(reason) => write!(formatter, "invalid dispatch limits: {reason}"),
+            Self::UnsupportedToolset(toolset) => {
+                write!(
+                    formatter,
+                    "toolset '{toolset}' is not available to this runtime"
+                )
+            }
         }
     }
 }
@@ -1824,6 +1835,27 @@ pub fn production_registry_with_root_and_web(
 /// and the default filesystem workspace root.
 pub fn production_registry_with_web_config(config: WebProviderConfig) -> ToolRegistry {
     production_registry_with_root_and_web(filesystem::resolve_production_root(), config)
+}
+
+/// Build the complete tool surface for one gateway-owned provider turn from the
+/// session capabilities negotiated at `session.create`.
+///
+/// The capability list is the whole surface: nothing from
+/// [`production_registry`] is registered implicitly, so a `clarify`-only
+/// session exposes exactly the `clarify` definition. An unknown capability
+/// fails closed. This constructor never reads the web/filesystem/process
+/// environment, so no ambient `SEARXNG_URL`, `JINA_READER_URL`, or
+/// `JINA_API_KEY` credential is loaded for a capability turn.
+pub fn gateway_registry_for_toolsets(toolsets: &[String]) -> Result<ToolRegistry, RegistryError> {
+    let mut registry = ToolRegistry::new();
+    for toolset in toolsets {
+        if toolset == CLARIFY_TOOLSET {
+            register_clarify_tool(&mut registry)?;
+        } else {
+            return Err(RegistryError::UnsupportedToolset(toolset.clone()));
+        }
+    }
+    Ok(registry)
 }
 
 /// Register the pinned `clarify` tool as an interactive turn. It is deliberately not part of

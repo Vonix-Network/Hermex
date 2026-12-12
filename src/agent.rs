@@ -46,6 +46,11 @@ pub struct AgentToolOptions {
     /// Optional absolute deadline for the whole turn. When set, no provider request or
     /// dispatch starts after it, and each dispatch timeout is clamped to the remaining time.
     pub deadline: Option<Instant>,
+    /// When set, a successful final assistant text is returned to the caller instead of
+    /// being appended to the durable transcript. The caller owns that final commit and
+    /// can check its own quotas or lifecycle state first. Earlier tool-round rows are
+    /// still persisted normally. Defaults to `false`.
+    pub defer_final_assistant_commit: bool,
 }
 
 impl Default for AgentToolOptions {
@@ -58,6 +63,7 @@ impl Default for AgentToolOptions {
             max_calls_per_round: DEFAULT_MAX_TOOL_CALLS_PER_ROUND,
             timeout: None,
             deadline: None,
+            defer_final_assistant_commit: false,
         }
     }
 }
@@ -282,8 +288,10 @@ impl Agent {
                         "provider declared a tool-call finish reason without tool calls".into(),
                     ));
                 }
-                self.store
-                    .append_message(session, "assistant", &response.content)?;
+                if !options.defer_final_assistant_commit {
+                    self.store
+                        .append_message(session, "assistant", &response.content)?;
+                }
                 return Ok(response.content);
             }
 

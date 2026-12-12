@@ -1,13 +1,17 @@
 //! Small, native Rust foundation for the Hermes `hermes-gateway-v1` socket.
 //!
 //! The wire shapes in this module are copied from the v1.0.2 oracle's
-//! `tui_gateway/contracts` models.  The implementation deliberately stops at
-//! deterministic in-memory admission: it does not run providers, tools, MCP, or
-//! durable storage. It does own a bounded, session-scoped approval / clarify /
-//! secret control lifecycle in memory, including a producer seam that pushes one
-//! JSON-RPC server request to attached authenticated viewers and replays unanswered
-//! requests in resume/events/hello metadata. Controls never perform vault access,
-//! provider execution, or an external effect.
+//! `tui_gateway/contracts` models. Admission is deterministic and in-memory; one
+//! explicitly configured loopback provider route can additionally run a bounded,
+//! gateway-owned provider turn for a session that negotiated the single
+//! `clarify` capability. That worker owns the durable store, the capability-scoped
+//! tool registry (exactly the negotiated definitions), and the bounded tool loop,
+//! and commits its one terminal outcome back under the gateway lock. The module
+//! also owns a bounded, session-scoped approval / clarify / secret control
+//! lifecycle in memory, including a producer seam that pushes one JSON-RPC server
+//! request to attached authenticated viewers and replays unanswered requests in
+//! resume/events/hello metadata. Controls never perform vault access, provider
+//! execution, or an external effect.
 #![allow(clippy::result_large_err)]
 
 use crate::agent::{Agent, AgentToolOptions};
@@ -20,8 +24,7 @@ use crate::home::ProfileHome;
 use crate::persistence::{now_seconds, SessionStore};
 use crate::provider::{default_provider_registry, LocalOpenAiProvider, ProviderRoute};
 use crate::tools::{
-    production_registry_with_root, register_clarify_tool, CancelToken, DispatchLimits, Scope,
-    ToolRuntime,
+    gateway_registry_for_toolsets, CancelToken, DispatchLimits, Scope, ToolRuntime, CLARIFY_TOOLSET,
 };
 use crate::turns::{
     InteractiveControlOpener, InteractiveToolHost, PendingTurn, TurnBinding, TurnError,
@@ -85,7 +88,7 @@ const MAX_SESSION_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// The only session toolset this candidate negotiates. It is also the gateway provider-turn
 /// opt-in: a session without it keeps the ordinary terminal `provider_unavailable` admission.
-const GATEWAY_TOOLSET_CLARIFY: &str = "clarify";
+const GATEWAY_TOOLSET_CLARIFY: &str = CLARIFY_TOOLSET;
 const GATEWAY_MAX_TOOL_ROUNDS: u32 = 4;
 const GATEWAY_MAX_TOOL_CALLS: u32 = 8;
 const GATEWAY_MAX_TOOL_CALLS_PER_ROUND: u32 = 4;
@@ -1574,6 +1577,7 @@ struct GatewayTurnJob {
     title: String,
     cancel: CancelToken,
     profile_home: PathBuf,
+    toolsets: Vec<String>,
 }
 
 struct GatewayTurnAdmission {
@@ -4612,14 +4616,23 @@ impl GatewayState {
                 turn.cancel.cancel();
             }
         }
-        let submission = session
-            .submissions
-            .values_mut()
-            .find(|submission| submission.receipt.admission_id == params.admission_id)
+        let mut cancelled_receipt = None;
+        for submission in session.submissions.values_mut() {
+            if submission.receipt.admission_id == params.admission_id {
+                // This write is the first terminal claim. `finish_gateway_turn` runs under
+                // the same lock, sees the terminal receipt, and never appends or overwrites
+                // a completed turn after this point. Every alias of the admission is
+                // updated so `prompt.receipt` has one outcome regardless of lookup order.
+                submission.receipt.status = "terminal".to_owned();
+                submission.receipt.outcome = Some("cancelled".to_owned());
+                if cancelled_receipt.is_none() {
+                    cancelled_receipt = Some(submission.receipt.clone());
+                }
+            }
+        }
+        let receipt = cancelled_receipt
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
-        submission.receipt.status = "terminal".to_owned();
-        submission.receipt.outcome = Some("cancelled".to_owned());
-        Ok((success_response(id, submission.receipt.clone()), Vec::new()))
+        Ok((success_response(id, receipt), Vec::new()))
     }
 
     /// Shared authorization for one session-owned control call. The caller must
@@ -5104,24 +5117,30 @@ impl GatewayState {
             .get(&params.session_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
         self.check_session_access(connection, session, &id)?;
-        if let Some(existing) = session.submissions.get(&request_id) {
-            if existing.frozen_params == frozen_params {
+        match submission_alias_match(
+            session,
+            params.submission_id.as_deref(),
+            params.input_id.as_deref(),
+            &frozen_params,
+        ) {
+            Ok(Some(existing)) => {
+                let session = self.sessions.get_mut(&params.session_id).ok_or_else(|| {
+                    error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+                })?;
+                bind_missing_submission_aliases(
+                    session,
+                    params.submission_id.as_deref(),
+                    params.input_id.as_deref(),
+                    &frozen_params,
+                    &existing,
+                );
                 return Ok((
-                    success_response(
-                        id,
-                        CanonicalSubmitResult::Admission(existing.receipt.clone()),
-                    ),
+                    success_response(id, CanonicalSubmitResult::Admission(existing)),
                     Vec::new(),
                 ));
             }
-            return Err(conflict_response(
-                id,
-                if params.submission_id.is_some() {
-                    "submission_id"
-                } else {
-                    "input_id"
-                },
-            ));
+            Ok(None) => {}
+            Err(field) => return Err(conflict_response(id, field)),
         }
         if session.messages.len() >= MAX_MESSAGES_PER_SESSION {
             return Err(quota_response(id, "maximum messages per session reached"));
@@ -5284,6 +5303,7 @@ impl GatewayState {
             title,
             cancel: cancel.clone(),
             profile_home: self.config.profile_home.clone(),
+            toolsets: session.toolsets.clone(),
         };
         let (start_tx, start_rx) = std::sync::mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
@@ -5527,22 +5547,32 @@ impl GatewayState {
             return;
         };
         for identifier in [submission_id, input_id].into_iter().flatten() {
-            session.submissions.insert(
-                identifier.to_owned(),
-                StoredSubmission {
-                    frozen_params: frozen_params.clone(),
-                    receipt: receipt.clone(),
-                },
-            );
+            match session.submissions.entry(identifier.to_owned()) {
+                std::collections::hash_map::Entry::Occupied(existing) => {
+                    // Admission validated every supplied alias first. An occupied slot here
+                    // would be an internal contradiction: never overwrite the first receipt.
+                    debug_assert_eq!(
+                        existing.get().receipt.admission_id,
+                        receipt.admission_id,
+                        "submission alias was not validated before admission"
+                    );
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(StoredSubmission {
+                        frozen_params: frozen_params.clone(),
+                        receipt: receipt.clone(),
+                    });
+                }
+            }
         }
         if submission_id.is_none() && input_id.is_none() {
-            session.submissions.insert(
-                request_id.to_owned(),
-                StoredSubmission {
+            session
+                .submissions
+                .entry(request_id.to_owned())
+                .or_insert(StoredSubmission {
                     frozen_params,
                     receipt,
-                },
-            );
+                });
         }
     }
 
@@ -5581,8 +5611,16 @@ impl GatewayState {
         }
     }
 
-    /// One-shot terminal transition for a gateway-owned provider turn. A closed, rebound, or
+    /// One atomic terminal transition for a gateway-owned provider turn. The first
+    /// terminal claim wins: `prompt_cancel` and this method both run under the gateway
+    /// lock, so cancellation either prevents the completion (and its durable assistant
+    /// row) or observes the already-terminal completion. A closed, rebound, or
     /// superseded session makes this a no-op: no event and no fabricated assistant row.
+    ///
+    /// A completed final text is quota-checked and durably committed here, before the
+    /// in-memory success row or receipt is written, so a quota/persistence failure can
+    /// never leave a contradictory durable assistant row. An empty successful response
+    /// is terminal with empty text but is not persisted to either transcript.
     fn finish_gateway_turn(
         &mut self,
         session_id: &str,
@@ -5592,7 +5630,9 @@ impl GatewayState {
     ) {
         let mut finish = finish;
         let mut assistant_bytes = 0usize;
-        {
+        let mut completed_text: Option<String> = None;
+        let mut claimed_terminal = false;
+        let durable_session_id = {
             let Some(session) = self.sessions.get_mut(session_id) else {
                 return;
             };
@@ -5604,25 +5644,54 @@ impl GatewayState {
                 return;
             }
             session.active_turn = None;
+            let claimed_outcome = session
+                .submissions
+                .values()
+                .find(|submission| {
+                    submission.receipt.admission_id == admission_id
+                        && submission.receipt.status == "terminal"
+                })
+                .map(|submission| submission.receipt.outcome.clone().unwrap_or_default());
+            if let Some(outcome) = claimed_outcome {
+                claimed_terminal = true;
+                // Cancellation is the only terminal claim that can precede this method.
+                // Anything else is an impossible second settlement: never emit a
+                // contradictory event or rewrite the receipt.
+                if outcome != "cancelled" {
+                    return;
+                }
+                finish = GatewayTurnFinish::Cancelled {
+                    reason: "cancelled".to_owned(),
+                };
+            }
+            session.durable_session_id.clone()
+        };
+
+        if !claimed_terminal {
             if let GatewayTurnFinish::Completed(text) = finish.clone() {
                 if !text.is_empty() {
-                    let current_bytes = session
-                        .messages
-                        .iter()
-                        .filter_map(|message| message.text.as_deref())
-                        .map(str::len)
-                        .sum::<usize>();
-                    if session.messages.len() < MAX_MESSAGES_PER_SESSION
-                        && current_bytes.saturating_add(text.len()) <= MAX_SESSION_TEXT_BYTES
-                        && self.total_text_bytes.saturating_add(text.len()) <= MAX_TOTAL_TEXT_BYTES
-                    {
-                        session.messages.push(TranscriptMessage {
-                            role: "assistant".to_owned(),
-                            text: Some(text),
-                            ..TranscriptMessage::default()
-                        });
-                        session.revision += 1;
-                        assistant_bytes = finish_text_len(&finish);
+                    let quota_ok = self.sessions.get(session_id).is_some_and(|session| {
+                        let current_bytes = session
+                            .messages
+                            .iter()
+                            .filter_map(|message| message.text.as_deref())
+                            .map(str::len)
+                            .sum::<usize>();
+                        session.messages.len() < MAX_MESSAGES_PER_SESSION
+                            && current_bytes.saturating_add(text.len()) <= MAX_SESSION_TEXT_BYTES
+                            && self.total_text_bytes.saturating_add(text.len())
+                                <= MAX_TOTAL_TEXT_BYTES
+                    });
+                    if quota_ok {
+                        match self.commit_gateway_assistant(&durable_session_id, &text) {
+                            Ok(()) => completed_text = Some(text),
+                            Err(error) => {
+                                finish = GatewayTurnFinish::Failed {
+                                    reason: "persistence_error".to_owned(),
+                                    message: error.to_string(),
+                                };
+                            }
+                        }
                     } else {
                         finish = GatewayTurnFinish::Failed {
                             reason: "quota_exceeded".to_owned(),
@@ -5631,16 +5700,33 @@ impl GatewayState {
                     }
                 }
             }
-            let outcome = match &finish {
-                GatewayTurnFinish::Completed(_) => "complete",
-                GatewayTurnFinish::Failed { reason, .. } => reason.as_str(),
-                GatewayTurnFinish::Cancelled { .. } => "cancelled",
+        }
+
+        {
+            let Some(session) = self.sessions.get_mut(session_id) else {
+                return;
             };
-            for submission in session.submissions.values_mut() {
-                if submission.receipt.admission_id == admission_id {
-                    submission.receipt.status = "terminal".to_owned();
-                    submission.receipt.outcome = Some(outcome.to_owned());
-                    submission.receipt.execution_generation = Some(execution_generation);
+            if let Some(text) = completed_text {
+                assistant_bytes = text.len();
+                session.messages.push(TranscriptMessage {
+                    role: "assistant".to_owned(),
+                    text: Some(text),
+                    ..TranscriptMessage::default()
+                });
+                session.revision += 1;
+            }
+            if !claimed_terminal {
+                let outcome = match &finish {
+                    GatewayTurnFinish::Completed(_) => "complete",
+                    GatewayTurnFinish::Failed { reason, .. } => reason.as_str(),
+                    GatewayTurnFinish::Cancelled { .. } => "cancelled",
+                };
+                for submission in session.submissions.values_mut() {
+                    if submission.receipt.admission_id == admission_id {
+                        submission.receipt.status = "terminal".to_owned();
+                        submission.receipt.outcome = Some(outcome.to_owned());
+                        submission.receipt.execution_generation = Some(execution_generation);
+                    }
                 }
             }
         }
@@ -5685,6 +5771,23 @@ impl GatewayState {
         }
     }
 
+    /// Commit the deferred final assistant row after the caller has checked the
+    /// in-memory lifecycle/quota state. The store is opened per commit so the gateway
+    /// does not share the worker's SQLite connection across threads.
+    fn commit_gateway_assistant(
+        &self,
+        durable_session_id: &str,
+        text: &str,
+    ) -> Result<(), AppError> {
+        let home = ProfileHome {
+            root: self.config.profile_home.clone(),
+            home: self.config.profile_home.clone(),
+            name: self.config.profile_id.clone(),
+        };
+        let store = SessionStore::open(&home)?;
+        store.append_message(durable_session_id, "assistant", text)
+    }
+
     fn cancel_all_active_turns(&mut self) {
         for session in self.sessions.values_mut() {
             if let Some(turn) = session.active_turn.take() {
@@ -5694,10 +5797,57 @@ impl GatewayState {
     }
 }
 
-fn finish_text_len(finish: &GatewayTurnFinish) -> usize {
-    match finish {
-        GatewayTurnFinish::Completed(text) => text.len(),
-        _ => 0,
+/// Validate every supplied `submission_id` / `input_id` against the session's existing
+/// receipt table. Each supplied identifier that already exists must describe the same
+/// frozen request and the same admission; otherwise the call conflicts on that field.
+/// Both the validation and the subsequent insert run under the same gateway-state lock,
+/// so an alias is never admitted twice or overwritten.
+fn submission_alias_match(
+    session: &SessionRecord,
+    submission_id: Option<&str>,
+    input_id: Option<&str>,
+    frozen_params: &Value,
+) -> Result<Option<AdmissionStatus>, &'static str> {
+    let mut matched: Option<&AdmissionStatus> = None;
+    for (field, identifier) in [("submission_id", submission_id), ("input_id", input_id)] {
+        let Some(identifier) = identifier else {
+            continue;
+        };
+        let Some(existing) = session.submissions.get(identifier) else {
+            continue;
+        };
+        if &existing.frozen_params != frozen_params {
+            return Err(field);
+        }
+        if let Some(current) = matched {
+            if current.admission_id != existing.receipt.admission_id {
+                return Err(field);
+            }
+        } else {
+            matched = Some(&existing.receipt);
+        }
+    }
+    Ok(matched.cloned())
+}
+
+/// Bind any supplied alias that did not exist to the receipt it just replayed. The
+/// caller has already validated every existing alias under the same lock; vacant
+/// insertion cannot overwrite one.
+fn bind_missing_submission_aliases(
+    session: &mut SessionRecord,
+    submission_id: Option<&str>,
+    input_id: Option<&str>,
+    frozen_params: &Value,
+    receipt: &AdmissionStatus,
+) {
+    for identifier in [submission_id, input_id].into_iter().flatten() {
+        session
+            .submissions
+            .entry(identifier.to_owned())
+            .or_insert_with(|| StoredSubmission {
+                frozen_params: frozen_params.clone(),
+                receipt: receipt.clone(),
+            });
     }
 }
 
@@ -5795,9 +5945,8 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<String, AppError> 
                 AppError::Gateway(format!("interactive host binding failed: {error}"))
             })?
     };
-    let mut registry = production_registry_with_root(Some(job.profile_home.clone()));
-    register_clarify_tool(&mut registry)
-        .map_err(|error| AppError::Gateway(format!("clarify registration failed: {error}")))?;
+    let registry = gateway_registry_for_toolsets(&job.toolsets)
+        .map_err(|error| AppError::Gateway(format!("capability registry unavailable: {error}")))?;
     let runtime = ToolRuntime::from_registry_with_limits(registry, DispatchLimits::default())
         .map_err(|error| AppError::Gateway(format!("tool runtime unavailable: {error}")))?
         .with_interactive_host(host);
@@ -5817,6 +5966,7 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<String, AppError> 
         max_calls_per_round: GATEWAY_MAX_TOOL_CALLS_PER_ROUND,
         timeout: Some(job.provider.turn_timeout),
         deadline: Some(Instant::now() + job.provider.turn_timeout),
+        defer_final_assistant_commit: true,
     };
     agent.chat_existing_with_tools_options_and_provider(
         &job.durable_session_id,
@@ -6974,6 +7124,152 @@ mod tests {
         let error = denied.response.unwrap().error.unwrap();
         assert_eq!(error.code, INVALID_PARAMS_CODE);
         assert_eq!(error.data.unwrap()["detail"], "resume required");
+    }
+
+    #[test]
+    fn submission_and_input_aliases_are_validated_atomically() {
+        let state = state(config());
+        let mut connection = connection();
+        let created = dispatch_request(
+            &state,
+            &mut connection,
+            request("session.create", 1, json!({"source": "tui"})),
+        );
+        assert!(created.response.unwrap().error.is_none());
+        let base = json!({
+            "session_id": "session-1",
+            "text": "hello",
+            "submission_id": "submission-1",
+            "input_id": "input-1"
+        });
+        let admitted = dispatch_request(&state, &mut connection, request("prompt.submit", 2, base));
+        let admitted_events = admitted.events.len();
+        let admitted = admitted.response.unwrap();
+        assert!(admitted.error.is_none());
+        let receipt = admitted.result.unwrap();
+        assert_eq!(admitted_events, 3);
+
+        // Each identifier independently replays the same receipt without lifecycle.
+        for (index, key) in [(3, "submission_id"), (4, "input_id")] {
+            let mut params = json!({"session_id": "session-1", "text": "hello"});
+            params[key] = json!(if key == "submission_id" {
+                "submission-1"
+            } else {
+                "input-1"
+            });
+            let replay = dispatch_request(
+                &state,
+                &mut connection,
+                request("prompt.submit", index, params),
+            );
+            assert_eq!(replay.events.len(), 0);
+            assert_eq!(replay.response.unwrap().result.unwrap(), receipt);
+        }
+
+        // A fresh submission id cannot smuggle a changed payload past the existing
+        // input alias.
+        let conflict = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.submit",
+                5,
+                json!({
+                    "session_id": "session-1",
+                    "text": "changed",
+                    "submission_id": "submission-2",
+                    "input_id": "input-1"
+                }),
+            ),
+        );
+        let error = conflict.response.unwrap().error.unwrap();
+        assert_eq!(error.message, "admission_conflict");
+        assert_eq!(error.data.unwrap()["field"], "input_id");
+
+        // The symmetric case: a fresh input id against the existing submission alias.
+        let conflict = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.submit",
+                6,
+                json!({
+                    "session_id": "session-1",
+                    "text": "changed",
+                    "submission_id": "submission-1",
+                    "input_id": "input-2"
+                }),
+            ),
+        );
+        let error = conflict.response.unwrap().error.unwrap();
+        assert_eq!(error.message, "admission_conflict");
+        assert_eq!(error.data.unwrap()["field"], "submission_id");
+
+        // Identical payload through an existing alias and a fresh one replays and binds
+        // the fresh alias; it never overwrites the existing entry.
+        let replay = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.submit",
+                7,
+                json!({
+                    "session_id": "session-1",
+                    "text": "hello",
+                    "submission_id": "submission-3",
+                    "input_id": "input-1"
+                }),
+            ),
+        );
+        assert_eq!(replay.events.len(), 0);
+        assert_eq!(replay.response.unwrap().result.unwrap(), receipt);
+        let rebound = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.submit",
+                8,
+                json!({
+                    "session_id": "session-1",
+                    "text": "hello",
+                    "submission_id": "submission-3"
+                }),
+            ),
+        );
+        assert_eq!(rebound.events.len(), 0);
+        assert_eq!(rebound.response.unwrap().result.unwrap(), receipt);
+        let conflict = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.submit",
+                9,
+                json!({
+                    "session_id": "session-1",
+                    "text": "changed",
+                    "submission_id": "submission-3"
+                }),
+            ),
+        );
+        assert_eq!(
+            conflict.response.unwrap().error.unwrap().data.unwrap()["field"],
+            "submission_id"
+        );
+
+        let admission_id = receipt["admission_id"].as_str().unwrap();
+        let fetched = dispatch_request(
+            &state,
+            &mut connection,
+            request(
+                "prompt.receipt",
+                10,
+                json!({"session_id": "session-1", "admission_id": admission_id}),
+            ),
+        );
+        assert_eq!(
+            fetched.response.unwrap().result.unwrap()["admission_id"],
+            receipt["admission_id"]
+        );
     }
 
     #[test]

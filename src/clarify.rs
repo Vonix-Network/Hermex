@@ -35,11 +35,12 @@
 //!
 //! The gateway host seam is host-side only: [`crate::gateway::GatewayRuntime::tool_turn_handle`]
 //! is not a JSON-RPC method, and the default `hermes chat --tools` runtime does not register this
-//! tool. No production gateway path executes a provider turn today (`session.submit` is terminal
-//! `provider_unavailable`), so no authenticated gateway session reaches `clarify` through a real
-//! user path yet. A future gateway-owned provider/session turn runner must attach the host and
-//! call [`crate::tools::ToolRuntime::dispatch_interactive`]; until then the seam is exercised only
-//! by loopback integration tests.
+//! tool. A gateway started with an explicit loopback provider route executes a provider turn for
+//! an authenticated session that negotiated the single `toolsets: ["clarify"]` capability; that
+//! turn builds a capability-scoped registry containing only this tool and attaches the host before
+//! calling [`crate::tools::ToolRuntime::dispatch_interactive`]. Without the negotiated capability
+//! `session.submit` stays terminal `provider_unavailable`, so the default surface never reaches
+//! this tool.
 //!
 //! # Deliberate fail-closed deltas from the Python implementation
 //!
@@ -54,9 +55,8 @@
 //!   questions are rejected. The server contract never produces either.
 //!
 //! The gateway control plane has its own stricter server-side bounds (qid
-//! required, 512-byte choices, no duplicate choices); a future tool-to-gateway
-//! bridge must reconcile those with this tool layer instead of silently
-//! dropping a valid choice.
+//! required, 512-byte choices, no duplicate choices); the gateway bridge rejects
+//! a prompt that would violate them rather than silently dropping a valid choice.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};

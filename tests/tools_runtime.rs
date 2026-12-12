@@ -5,10 +5,11 @@
 //! is called directly.
 
 use hermes_agent_rs::tools::{
-    catalogue_class_counts, oracle_tool, oracle_tools, production_registry, CancelToken,
-    CatalogueClass, DispatchLimits, DispatchOutcome, DispatchRequest, DispatchStatus, OracleRoute,
-    PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRuntime,
-    ToolSchema, DEFAULT_MAX_RESULT_BYTES, ORACLE_COMMIT, ORACLE_TAG, ORACLE_TOOL_COUNT,
+    catalogue_class_counts, gateway_registry_for_toolsets, oracle_tool, oracle_tools,
+    production_registry, CancelToken, CatalogueClass, DispatchLimits, DispatchOutcome,
+    DispatchRequest, DispatchStatus, OracleRoute, PropertySchema, RegistryError, Scope,
+    ToolContext, ToolError, ToolErrorCode, ToolRuntime, ToolSchema, CLARIFY_TOOLSET,
+    DEFAULT_MAX_RESULT_BYTES, ORACLE_COMMIT, ORACLE_TAG, ORACLE_TOOL_COUNT,
     PRODUCTION_IMPLEMENTED_ORACLE_TOOLS, PRODUCTION_PROBE_TOOLS,
 };
 use serde_json::{json, Value};
@@ -28,6 +29,43 @@ fn ok_json(outcome: &DispatchOutcome) -> Value {
 
 fn ok_handler(_context: &ToolContext, _arguments: &Value) -> Result<Value, ToolError> {
     Ok(json!({"ok": true}))
+}
+
+#[test]
+fn gateway_registry_is_capability_scoped_and_fails_closed() {
+    let registry =
+        gateway_registry_for_toolsets(&[CLARIFY_TOOLSET.to_owned()]).expect("clarify registry");
+    let names = registry.names().collect::<Vec<_>>();
+    assert_eq!(names, vec!["clarify"]);
+    assert!(registry.get("clarify").unwrap().is_interactive());
+    for disallowed in [
+        "web_search",
+        "web_extract",
+        "jina_extract",
+        "terminal",
+        "process_manage",
+        "read_file",
+        "write_file",
+        "cronjob_manage",
+        "memory",
+        "skills_list",
+    ] {
+        assert!(
+            !registry.contains(disallowed),
+            "{disallowed} must not be registered for a clarify-only capability"
+        );
+    }
+    let definitions = registry.definitions();
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0]["function"]["name"], "clarify");
+
+    match gateway_registry_for_toolsets(&["web".to_owned()]) {
+        Err(RegistryError::UnsupportedToolset(toolset)) => assert_eq!(toolset, "web"),
+        Err(other) => panic!("unknown capability must fail closed, got {other}"),
+        Ok(_) => panic!("unknown capability must fail closed, but it was registered"),
+    }
+    let empty = gateway_registry_for_toolsets(&[]).expect("empty capability surface");
+    assert_eq!(empty.names().count(), 0);
 }
 
 #[test]

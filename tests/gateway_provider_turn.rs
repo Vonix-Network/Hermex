@@ -17,7 +17,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -111,6 +111,33 @@ impl Drop for Harness {
         }
         if let Some(task) = self.task.take() {
             task.abort();
+        }
+    }
+}
+
+/// Set process environment variables for one test and restore the previous values on drop.
+struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl EnvGuard {
+    fn set(values: &[(&'static str, &str)]) -> Self {
+        let saved = values
+            .iter()
+            .map(|(key, _)| (*key, std::env::var_os(key)))
+            .collect();
+        for (key, value) in values {
+            std::env::set_var(key, value);
+        }
+        Self(saved)
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.0.drain(..) {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
         }
     }
 }
@@ -235,6 +262,19 @@ async fn next_event(socket: &mut Socket) -> Value {
     }
 }
 
+/// Read events until the terminal `message.complete`, returning every event frame seen.
+async fn terminal_events(socket: &mut Socket) -> (Vec<Value>, Value) {
+    let mut seen = Vec::new();
+    loop {
+        let frame = next_event(socket).await;
+        let terminal = frame["params"]["type"] == "message.complete";
+        seen.push(frame.clone());
+        if terminal {
+            return (seen, frame);
+        }
+    }
+}
+
 async fn answer(socket: &mut Socket, request_id: &str, result: Value) {
     let text = json!({"jsonrpc": "2.0", "id": request_id, "result": result}).to_string();
     socket.send(Message::Text(text)).await.unwrap();
@@ -300,6 +340,20 @@ struct FixtureServer {
 impl FixtureServer {
     fn finish(self) -> Vec<Value> {
         self.finish_with_raw().0
+    }
+
+    /// Block until the fixture has captured `count` complete provider requests. A
+    /// request is captured after the client half-closes; the fixture then delays its
+    /// response, so this is the deterministic point to race an RPC against a provider
+    /// response that is still in flight.
+    fn wait_for_requests(&self, count: usize) {
+        for _ in 0..500 {
+            if self.raw.lock().unwrap().len() >= count {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("fixture did not capture {count} provider request(s)");
     }
 
     fn finish_with_raw(self) -> (Vec<Value>, Vec<Vec<u8>>) {
@@ -800,9 +854,13 @@ async fn interactive_clarify_round_trip_keeps_ping_live_and_persists_in_order() 
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
     let definitions = requests[0]["tools"].as_array().expect("tools array");
-    assert!(definitions
+    // The negotiated capability is the entire surface: exactly `clarify`, never the
+    // production probe, file, process, web, cron, memory, or skill tools.
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0]["function"]["name"], "clarify");
+    assert!(!definitions
         .iter()
-        .any(|definition| definition["function"]["name"] == "clarify"));
+        .any(|definition| definition["function"]["name"] == "port_probe_echo"));
     let clarify_result: Value = serde_json::from_str(
         requests[1]["messages"][2]["content"]
             .as_str()
@@ -816,13 +874,14 @@ async fn interactive_clarify_round_trip_keeps_ping_live_and_persists_in_order() 
         clarify_result["responses"][1]["user_response"],
         json!(["prod"])
     );
-    let echo: Value = serde_json::from_str(
+    let rejected: Value = serde_json::from_str(
         requests[1]["messages"][3]["content"]
             .as_str()
-            .expect("echo result content"),
+            .expect("rejected result content"),
     )
-    .expect("echo result JSON");
-    assert_eq!(echo, json!({"echo": "AFTER"}));
+    .expect("rejected result JSON");
+    assert_eq!(rejected["code"], "unknown_tool");
+    assert!(!rejected.to_string().contains("AFTER"));
 
     let durable = wait_durable(&harness.root, 5);
     let roles = durable
@@ -853,6 +912,463 @@ async fn interactive_clarify_round_trip_keeps_ping_live_and_persists_in_order() 
         .expect("assistant tool calls");
     assert_eq!(calls[0]["id"], "call_clarify");
     assert_eq!(calls[1]["id"], "call_echo");
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn capability_surface_is_clarify_only_and_rejects_filesystem_tools() {
+    // `write_file` is a real oracle tool with a real handler in the production registry.
+    // On a `clarify`-only session it must not be defined and its call must be rejected
+    // before the handler can create anything in the profile workspace.
+    let write_arguments = json!({
+        "path": "capability-escaped.txt",
+        "content": "SENTINEL"
+    })
+    .to_string();
+    let server = fixture_server(vec![
+        fixture_response(tool_call_body(
+            &[("call_write", "write_file", &write_arguments)],
+            None,
+        )),
+        fixture_response(final_body("after-rejection")),
+    ]);
+    let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
+    let (mut viewer, session_id, _created) =
+        connect_session(&harness, Some(json!(["clarify"]))).await;
+
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "try files", "input_id": "surface-1"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started");
+    let (events, terminal) = terminal_events(&mut viewer).await;
+    assert_eq!(events.len(), 2, "unexpected lifecycle: {events:?}");
+    assert_eq!(events[0]["params"]["type"], "message.start");
+    assert_eq!(terminal["params"]["payload"]["status"], "complete");
+    assert_eq!(terminal["params"]["payload"]["text"], "after-rejection");
+    assert!(!harness.root.join("capability-escaped.txt").exists());
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+    let definitions = requests[0]["tools"].as_array().expect("tools array");
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0]["function"]["name"], "clarify");
+    let rejected: Value = serde_json::from_str(
+        requests[1]["messages"][2]["content"]
+            .as_str()
+            .expect("rejected tool result"),
+    )
+    .expect("rejected tool result JSON");
+    assert_eq!(rejected["code"], "not_implemented");
+    assert!(!rejected.to_string().contains("SENTINEL"));
+
+    let durable = wait_durable(&harness.root, 4);
+    let roles = durable
+        .messages
+        .iter()
+        .map(|message| message.role.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(roles, vec!["user", "assistant", "tool", "assistant"]);
+    assert_eq!(durable.messages[2].tool_name.as_deref(), Some("write_file"));
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn capability_turn_does_not_load_ambient_web_credentials() {
+    // A listener stands in for an ambient SearXNG/Jina endpoint. If the gateway turn
+    // still built the production registry, `web_search` would be defined, its call would
+    // reach this listener, and the test would observe a connection. The capability
+    // turn must expose only `clarify`, reject the catalogued web call, and never load
+    // the environment seams.
+    let sentinel = TcpListener::bind("127.0.0.1:0").expect("ambient sentinel bind");
+    sentinel
+        .set_nonblocking(true)
+        .expect("sentinel nonblocking");
+    let address = sentinel.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let hits_thread = Arc::clone(&hits);
+    let stop_thread = Arc::clone(&stop);
+    let sentinel_thread = thread::spawn(move || {
+        while !stop_thread.load(Ordering::Relaxed) {
+            match sentinel.accept() {
+                Ok((_stream, _)) => {
+                    hits_thread.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let _env = EnvGuard::set(&[
+        ("SEARXNG_URL", &format!("http://{address}")),
+        ("JINA_READER_URL", &format!("http://{address}")),
+        ("JINA_API_KEY", "sentinel-key"),
+    ]);
+
+    let server = fixture_server(vec![
+        fixture_response(tool_call_body(
+            &[("call_web", "web_search", r#"{"query":"ambient"}"#)],
+            None,
+        )),
+        fixture_response(final_body("done")),
+    ]);
+    let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
+    let (mut viewer, session_id, _created) =
+        connect_session(&harness, Some(json!(["clarify"]))).await;
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "web?", "input_id": "ambient-1"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started");
+    let (_, terminal) = terminal_events(&mut viewer).await;
+    assert_eq!(terminal["params"]["payload"]["status"], "complete");
+    assert_eq!(terminal["params"]["payload"]["text"], "done");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+    let definitions = requests[0]["tools"].as_array().expect("tools array");
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0]["function"]["name"], "clarify");
+    let rejected: Value = serde_json::from_str(
+        requests[1]["messages"][2]["content"]
+            .as_str()
+            .expect("rejected web result"),
+    )
+    .expect("rejected web result JSON");
+    assert_eq!(rejected["code"], "not_implemented");
+    stop.store(true, Ordering::Relaxed);
+    sentinel_thread.join().expect("sentinel thread");
+    assert_eq!(
+        hits.load(Ordering::Relaxed),
+        0,
+        "an ambient web endpoint was contacted"
+    );
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prompt_cancel_and_completion_have_exactly_one_terminal_winner() {
+    let server = fixture_server(vec![
+        FixtureResponse {
+            body: final_body("late-completion"),
+            delay: Duration::from_millis(400),
+        },
+        fixture_response(final_body("fast-completion")),
+    ]);
+    let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
+    let (mut viewer, session_id, _created) =
+        connect_session(&harness, Some(json!(["clarify"]))).await;
+
+    // Cancellation wins: the provider response is still delayed when the cancel is
+    // admitted, so the worker's later Ok(text) must not overwrite the receipt or
+    // commit an assistant row.
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({
+                "session_id": session_id,
+                "text": "first",
+                "submission_id": "race-submission-1",
+                "input_id": "race-1"
+            }),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    let admission_id = receipt["result"]["admission_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(receipt["result"]["status"], "started");
+    assert_eq!(
+        next_event(&mut viewer).await["params"]["type"],
+        "message.start"
+    );
+    server.wait_for_requests(1);
+    let cancelled = call_ok(
+        &mut viewer,
+        4,
+        "prompt.cancel",
+        json!({"session_id": session_id, "admission_id": admission_id}),
+    )
+    .await;
+    assert_eq!(cancelled["status"], "terminal");
+    assert_eq!(cancelled["outcome"], "cancelled");
+    let (events, terminal) = terminal_events(&mut viewer).await;
+    assert_eq!(events.len(), 1, "cancel must emit one terminal event");
+    assert_eq!(terminal["params"]["payload"]["status"], "cancelled");
+    assert_eq!(terminal["params"]["payload"]["text"], "");
+    assert_eq!(terminal["params"]["admission_id"], admission_id);
+    viewer.send(request(5, "ping", json!({}))).await.unwrap();
+    let frame = next_json(&mut viewer).await;
+    assert_eq!(
+        frame["id"], 5,
+        "a duplicate terminal event arrived: {frame}"
+    );
+    assert_eq!(frame["result"], json!({"pong": true}));
+
+    let fetched = call_ok(
+        &mut viewer,
+        6,
+        "prompt.receipt",
+        json!({"session_id": session_id, "admission_id": admission_id}),
+    )
+    .await;
+    assert_eq!(fetched["status"], "terminal");
+    assert_eq!(fetched["outcome"], "cancelled");
+    let resumed = call_ok(
+        &mut viewer,
+        7,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(resumed["running"], false);
+    assert_eq!(resumed["message_count"], 1);
+    let durable = wait_durable(&harness.root, 1);
+    assert_eq!(durable.messages.len(), 1);
+    assert_eq!(durable.messages[0].role, "user");
+
+    // Completion wins: a cancel arriving after the terminal completion replays the
+    // completed receipt and never emits a second event.
+    viewer
+        .send(request(
+            8,
+            "prompt.submit",
+            json!({
+                "session_id": session_id,
+                "text": "second",
+                "submission_id": "race-submission-2",
+                "input_id": "race-2"
+            }),
+        ))
+        .await
+        .unwrap();
+    let second = next_json(&mut viewer).await;
+    assert_eq!(second["result"]["status"], "started");
+    let second_admission = second["result"]["admission_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        next_event(&mut viewer).await["params"]["type"],
+        "message.start"
+    );
+    let (_, terminal) = terminal_events(&mut viewer).await;
+    assert_eq!(terminal["params"]["payload"]["text"], "fast-completion");
+    assert_eq!(terminal["params"]["payload"]["status"], "complete");
+    let late_cancel = call_ok(
+        &mut viewer,
+        9,
+        "prompt.cancel",
+        json!({"session_id": session_id, "admission_id": second_admission}),
+    )
+    .await;
+    assert_eq!(late_cancel["status"], "terminal");
+    assert_eq!(late_cancel["outcome"], "complete");
+    viewer.send(request(10, "ping", json!({}))).await.unwrap();
+    let frame = next_json(&mut viewer).await;
+    assert_eq!(frame["id"], 10, "a second terminal event arrived: {frame}");
+
+    let resumed = call_ok(
+        &mut viewer,
+        11,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(resumed["message_count"], 3);
+    let roles = resumed["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(roles, vec!["user", "user", "assistant"]);
+    let durable = wait_durable(&harness.root, 3);
+    let roles = durable
+        .messages
+        .iter()
+        .map(|message| message.role.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(roles, vec!["user", "user", "assistant"]);
+    assert_eq!(durable.messages[2].content, "fast-completion");
+    assert_eq!(server.finish().len(), 2);
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn empty_success_is_terminal_and_uses_one_transcript_policy() {
+    let server = fixture_server(vec![fixture_response(final_body(""))]);
+    let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
+    let (mut viewer, session_id, _created) =
+        connect_session(&harness, Some(json!(["clarify"]))).await;
+
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "empty", "input_id": "empty-1"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started");
+    let admission_id = receipt["result"]["admission_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (events, terminal) = terminal_events(&mut viewer).await;
+    assert_eq!(events.len(), 2);
+    assert_eq!(terminal["params"]["payload"]["status"], "complete");
+    assert_eq!(terminal["params"]["payload"]["text"], "");
+
+    let resumed = call_ok(
+        &mut viewer,
+        4,
+        "session.resume",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(resumed["running"], false);
+    assert_eq!(resumed["message_count"], 1);
+    assert_eq!(resumed["messages"][0]["role"], "user");
+    let durable = wait_durable(&harness.root, 1);
+    assert_eq!(durable.messages.len(), 1);
+    assert_eq!(durable.messages[0].role, "user");
+    let receipt = call_ok(
+        &mut viewer,
+        5,
+        "prompt.receipt",
+        json!({"session_id": session_id, "admission_id": admission_id}),
+    )
+    .await;
+    assert_eq!(receipt["status"], "terminal");
+    assert_eq!(receipt["outcome"], "complete");
+    assert_eq!(server.finish().len(), 1);
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn final_quota_failure_precedes_the_durable_assistant_commit() {
+    // Eight bounded provider texts stay under MAX_SESSION_TEXT_BYTES; the ninth crosses
+    // it once the user rows are charged too. The failed completion must exist in neither
+    // transcript: otherwise an error receipt is paired with a durable assistant success.
+    // 500,000 bytes keeps each live event under the 512 KiB outbound frame bound while
+    // still crossing the 4 MiB session text quota on the ninth turn.
+    let payload = "x".repeat(500_000);
+    let server = fixture_server(
+        (0..9)
+            .map(|_| fixture_response(final_body(&payload)))
+            .collect(),
+    );
+    let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
+    let (mut viewer, session_id, _created) =
+        connect_session(&harness, Some(json!(["clarify"]))).await;
+
+    let mut last_admission = String::new();
+    for turn in 0..9 {
+        viewer
+            .send(request(
+                3 + turn,
+                "prompt.submit",
+                json!({
+                    "session_id": session_id,
+                    "text": format!("quota-{turn}"),
+                    "input_id": format!("quota-{turn}")
+                }),
+            ))
+            .await
+            .unwrap();
+        let receipt = next_json(&mut viewer).await;
+        assert_eq!(receipt["result"]["status"], "started");
+        last_admission = receipt["result"]["admission_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (events, terminal) = terminal_events(&mut viewer).await;
+        if turn < 8 {
+            assert_eq!(
+                terminal["params"]["payload"]["status"], "complete",
+                "turn {turn} failed: {terminal}"
+            );
+            assert_eq!(
+                terminal["params"]["payload"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                payload.len()
+            );
+        } else {
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event["params"]["type"] == "error"),
+                "quota failure must emit an error event: {events:?}"
+            );
+            assert_eq!(terminal["params"]["payload"]["status"], "error");
+            assert_eq!(
+                terminal["params"]["payload"]["failure_reason"],
+                "quota_exceeded"
+            );
+            assert_eq!(terminal["params"]["payload"]["text"], "");
+        }
+    }
+    viewer.send(request(20, "ping", json!({}))).await.unwrap();
+    let frame = next_json(&mut viewer).await;
+    assert_eq!(
+        frame["id"], 20,
+        "unexpected event after quota terminal: {frame}"
+    );
+    let receipt = call_ok(
+        &mut viewer,
+        21,
+        "prompt.receipt",
+        json!({"session_id": session_id, "admission_id": last_admission}),
+    )
+    .await;
+    assert_eq!(receipt["outcome"], "quota_exceeded");
+
+    // The live snapshot itself would exceed the bounded outbound frame with eight
+    // 500 KiB rows, so request the count only and compare the durable transcript.
+    let resumed = call_ok(
+        &mut viewer,
+        22,
+        "session.resume",
+        json!({"session_id": session_id, "omit_messages": true}),
+    )
+    .await;
+    assert_eq!(resumed["running"], false);
+    assert_eq!(resumed["message_count"], 17);
+    let durable = wait_durable(&harness.root, 17);
+    let mut expected = Vec::new();
+    for _ in 0..8 {
+        expected.push("user");
+        expected.push("assistant");
+    }
+    expected.push("user");
+    let durable_roles = durable
+        .messages
+        .iter()
+        .map(|message| message.role.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(durable_roles, expected);
+    assert_eq!(durable.messages.last().unwrap().role, "user");
+    assert_eq!(server.finish().len(), 9);
     harness.shutdown().await;
 }
 

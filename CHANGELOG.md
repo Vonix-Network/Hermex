@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Repaired the independent review findings on the gateway provider turn. A capability session
+  now builds an explicit per-capability registry (`gateway_registry_for_toolsets`): a
+  `toolsets: ["clarify"]` session exposes exactly the `clarify` definition, and no production
+  probe, file, process, web, cron, memory, or skill tool is registered; unknown capabilities fail
+  closed and the registry constructor never reads `SEARXNG_URL`, `JINA_READER_URL`, or
+  `JINA_API_KEY`. Cancellation and completion now share one terminal claim under the gateway
+  lock: `prompt.cancel` writes the receipt first, and `finish_gateway_turn` either observes that
+  claim and emits one cancelled completion or wins the lock and records completion, with a
+  deterministic in-flight-provider race test for both orders. `prompt.submit` validates every
+  supplied `submission_id` / `input_id` atomically, rejects a changed payload on any existing
+  alias, and only ever inserts a vacant alias. The final assistant row is committed by the
+  gateway only after the terminal claim and gateway quotas are checked, so a quota/persistence
+  failure emits an error without a durable assistant success; empty successful content is
+  terminal with empty text but is stored in neither transcript. Added adversarial loopback
+  tests for the capability surface, cancellation/completion ordering, empty content, and the
+  final quota edge, plus unit coverage for alias conflicts and capability registry construction.
+  No public bind, external network, credential path, release, deployment, publication, push, or
+  production effect was added or performed.
+
 - Added the bounded gateway-owned provider/session turn runner. A gateway started with an
   explicit loopback OpenAI-compatible `--provider-base-url` and `--provider-model` can execute a
   provider turn for an authenticated session that negotiated the single `toolsets: ["clarify"]`
@@ -25,10 +44,10 @@
   late viewer answer cannot settle a turn the provider loop already reported cancelled. Added
   gateway host-binding negative controls (foreign subject, missing/closed session, no JSON-RPC
   host method), a provider-cancellation persistence witness, a two-call ordering witness, and a
-  `hermes chat --tools` default-path refusal witness. No production gateway path executes a
-  provider turn (`session.submit` remains terminal `provider_unavailable`), so no authenticated
-  gateway session can yet reach `clarify`; the remaining owner integration is a gateway-owned
-  provider/session turn runner. No RPC endpoint, public bind, credential path, release,
+  `hermes chat --tools` default-path refusal witness. At that stage no production gateway path
+  executed a provider turn (`session.submit` remained terminal `provider_unavailable`), so no
+  authenticated gateway session could then reach `clarify`; the gateway-owned provider/session
+  turn runner was added by the next entry. No RPC endpoint, public bind, credential path, release,
   deployment, publication, push, or production effect was added or performed.
 
 - Added the session-bound interactive tool-turn executor in `src/turns.rs` and wired `clarify`

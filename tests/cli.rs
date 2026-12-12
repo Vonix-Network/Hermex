@@ -304,11 +304,15 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
 
     let listed = run_cli(&["hermes", "tools", "list"]).unwrap();
     let listed: Value = serde_json::from_str(&listed).unwrap();
-    assert_eq!(listed["count"], 6);
+    assert_eq!(listed["count"], 7);
     assert!(listed["names"]
         .as_array()
         .unwrap()
         .contains(&json!("port_probe_echo")));
+    assert!(listed["names"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("todo_list")));
     let echo = listed["definitions"]
         .as_array()
         .unwrap()
@@ -329,7 +333,17 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
         "string"
     );
     assert_eq!(listed["catalogue"]["oracle_tool_count"], 85);
-    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 85);
+    assert_eq!(listed["catalogue"]["classes"]["catalog_only"], 84);
+    assert_eq!(listed["catalogue"]["classes"]["user_path_integrated"], 1);
+    assert_eq!(
+        listed["catalogue"]["classes"]
+            .as_object()
+            .expect("class counts")
+            .values()
+            .map(|value| value.as_u64().expect("class count"))
+            .sum::<u64>(),
+        85
+    );
 
     let called = run_cli(&[
         "hermes",
@@ -346,6 +360,40 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
     assert_eq!(called["truncated"], false);
     let content: Value = serde_json::from_str(called["content"].as_str().unwrap()).unwrap();
     assert_eq!(content["echo"], "HELLO");
+
+    let todo_write = run_cli(&[
+        "hermes",
+        "tools",
+        "call",
+        "todo_list",
+        "--arguments",
+        r#"{"todos":[{"id":"1","content":"parity","status":"in_progress"},{"id":"2","content":"verify","status":"pending"}]}"#,
+    ])
+    .unwrap();
+    let todo_write: Value = serde_json::from_str(&todo_write).unwrap();
+    assert_eq!(todo_write["tool"], "todo_list");
+    assert_eq!(todo_write["status"], "ok");
+    let todo_content: Value =
+        serde_json::from_str(todo_write["content"].as_str().unwrap()).unwrap();
+    assert_eq!(todo_content["revision"], 1);
+    assert_eq!(
+        todo_content["todos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|todo| todo["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["1", "2"]
+    );
+
+    let todo_read = run_cli(&["hermes", "tools", "call", "todo_list"]).unwrap();
+    let todo_read: Value = serde_json::from_str(&todo_read).unwrap();
+    let todo_read_content: Value =
+        serde_json::from_str(todo_read["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        todo_read_content["revision"], 0,
+        "each tools call starts a fresh runtime store"
+    );
 
     let error = run_cli(&["hermes", "tools", "call", "not_a_tool"]).unwrap_err();
     assert!(error.contains("unknown_tool"), "{error}");
@@ -473,6 +521,70 @@ fn chat_tools_flag_executes_the_bounded_loop_and_persists_once() {
         ["user", "assistant", "tool", "assistant"]
     );
     assert_eq!(resumed.messages[3].content, "cli tool done");
+
+    std::env::remove_var("HERMES_HOME");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn chat_tools_executes_todo_list_and_reads_its_state_in_the_same_turn() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("chat-tools-todo");
+    std::env::set_var("HERMES_HOME", &root);
+    let server = cli_fixture_server(vec![
+        cli_tool_call_body(
+            "call_todo_write",
+            "todo_list",
+            r#"{"todos":[{"id":"1","content":"plan","status":"completed"},{"id":"2","content":"verify","status":"pending"},{"id":"3","content":"ship","status":"in_progress"}]}"#,
+        ),
+        cli_tool_call_body("call_todo_read", "todo_list", "{}"),
+        cli_final_body("todo loop done"),
+    ]);
+
+    let output = run_cli(&[
+        "hermes",
+        "chat",
+        "-q",
+        "plan it",
+        "--provider",
+        "custom",
+        "--base-url",
+        &server.base_url,
+        "--model",
+        "fixture-model",
+        "--tools",
+        "--max-tool-rounds",
+        "3",
+        "-Q",
+    ])
+    .expect("chat --tools executes todo_list");
+    assert_eq!(output, "todo loop done\n");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 3);
+    let written: Value = serde_json::from_str(
+        requests[1]["messages"][2]["content"]
+            .as_str()
+            .expect("write tool content"),
+    )
+    .expect("write tool content JSON");
+    assert_eq!(written["revision"], 1);
+    assert_eq!(
+        written["todos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|todo| todo["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["1", "3", "2"]
+    );
+    let read_back: Value = serde_json::from_str(
+        requests[2]["messages"][4]["content"]
+            .as_str()
+            .expect("read tool content"),
+    )
+    .expect("read tool content JSON");
+    assert_eq!(read_back, written);
 
     std::env::remove_var("HERMES_HOME");
     fs::remove_dir_all(root).unwrap();

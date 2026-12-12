@@ -717,3 +717,118 @@ fn malformed_provider_tool_calls_are_refused_before_persistence() {
     assert_eq!(roles(&resumed), ["user"]);
     fs::remove_dir_all(root).expect("remove malformed-provider test home");
 }
+
+#[test]
+fn todo_list_executes_and_keeps_state_across_turns() {
+    let server = fixture_server(vec![
+        tool_call_body(
+            &[(
+                "call_todo_write",
+                "todo_list",
+                r#"{"todos":[{"id":"1","content":"write","status":"completed"},{"id":"2","content":"verify","status":"pending"},{"id":"3","content":"ship","status":"in_progress"}]}"#,
+            )],
+            None,
+        ),
+        final_body("written"),
+        tool_call_body(&[("call_todo_read", "todo_list", "{}")], None),
+        final_body("read back"),
+    ]);
+    let (root, home) = temp_home("todo-state");
+    let agent = custom_agent(&home, &server.base_url);
+
+    let (first_session, first) = agent
+        .chat_with_tools("make a plan", None, Some("todo fixture"))
+        .expect("todo write turn");
+    assert_eq!(first, "written");
+    let (second_session, second) = agent
+        .chat_with_tools("read the plan", None, None)
+        .expect("todo read turn");
+    assert_eq!(second, "read back");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 4);
+    let definition = requests[0]["tools"]
+        .as_array()
+        .expect("tool definitions")
+        .iter()
+        .find(|definition| definition["function"]["name"] == "todo_list")
+        .expect("todo_list is served to the provider")
+        .clone();
+    assert_eq!(definition["type"], "function");
+    assert_eq!(
+        definition["function"]["parameters"]["properties"]["todos"]["type"],
+        "array"
+    );
+    assert_eq!(
+        definition["function"]["parameters"]["properties"]["merge"]["default"],
+        false
+    );
+    assert_eq!(
+        definition["function"]["parameters"]["additionalProperties"],
+        false
+    );
+
+    let written = request_tool_content(&requests, 1);
+    assert_eq!(written["revision"], 1);
+    assert_eq!(
+        written["todos"]
+            .as_array()
+            .expect("todo rows")
+            .iter()
+            .map(|todo| todo["id"].as_str().expect("todo id"))
+            .collect::<Vec<_>>(),
+        ["1", "3", "2"]
+    );
+    let read_back = request_tool_content(&requests, 3);
+    assert_eq!(read_back, written);
+
+    let store = SessionStore::open(&home).expect("open todo store");
+    for session in [first_session, second_session] {
+        let resumed = store.resume(&session).expect("resume todo turn");
+        assert_eq!(roles(&resumed), ["user", "assistant", "tool", "assistant"]);
+    }
+    fs::remove_dir_all(root).expect("remove todo test home");
+}
+
+#[test]
+fn invalid_todo_call_is_recorded_without_mutating_the_store() {
+    let server = fixture_server(vec![
+        tool_call_body(&[("call_todo_bad", "todo_list", r#"{"todos":42}"#)], None),
+        final_body("rejected"),
+        tool_call_body(&[("call_todo_empty", "todo_list", "{}")], None),
+        final_body("still empty"),
+    ]);
+    let (root, home) = temp_home("todo-invalid");
+    let agent = custom_agent(&home, &server.base_url);
+
+    agent
+        .chat_with_tools("bad write", None, None)
+        .expect("invalid todo call is recorded, not fatal");
+    agent
+        .chat_with_tools("read it", None, None)
+        .expect("read after invalid call");
+
+    let requests = server.finish();
+    let rejected = request_tool_content(&requests, 1);
+    assert_eq!(rejected["code"], "argument_type");
+    assert!(rejected["error"]
+        .as_str()
+        .expect("error text")
+        .contains("must be an array"));
+    let empty = request_tool_content(&requests, 3);
+    assert_eq!(empty["revision"], 0);
+    assert_eq!(empty["todos"], json!([]));
+    fs::remove_dir_all(root).expect("remove invalid-todo test home");
+}
+
+fn request_tool_content(requests: &[Value], index: usize) -> Value {
+    let content = requests[index]["messages"]
+        .as_array()
+        .expect("request messages")
+        .iter()
+        .find(|message| message["role"] == "tool")
+        .expect("tool result")["content"]
+        .as_str()
+        .expect("tool content");
+    serde_json::from_str(content).expect("tool content is JSON")
+}

@@ -1,0 +1,3210 @@
+{
+  "oracle": {
+    "tag": "v1.0.2",
+    "commit": "750c82d8c6ea29fe0d431cd71d4baef86692eb64",
+    "path": "tools/todo_tool.py",
+    "schema": {
+      "name": "todo_list",
+      "description": "Track a task list for multi-step work (3+ steps). Use for complex tasks with 3+ steps or when the user provides multiple tasks. For 'all N items' tasks, enumerate every instance as its own checklist item so none are silently dropped. Call with no parameters to read the current list.\nList order is priority. Only ONE item in_progress at a time. Break large phases into subtasks via parent. Mark an item completed only after the work is verified done, never based on intent. If something fails, cancel it and add a revised item. Always returns the full current list.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "todos": {
+            "type": "array",
+            "description": "Task items to write.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "Task description"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "in_progress",
+                    "completed",
+                    "cancelled"
+                  ]
+                },
+                "parent": {
+                  "type": "string",
+                  "description": "Optional id of another item, making this a nested subtask. Omit for top-level."
+                }
+              },
+              "required": [
+                "id",
+                "content",
+                "status"
+              ]
+            }
+          },
+          "merge": {
+            "type": "boolean",
+            "description": "true: update existing items by id, add new ones. false: replace the entire list with a fresh plan.",
+            "default": false
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "read_empty",
+      "steps": [
+        {
+          "arguments": {},
+          "result": {
+            "todos": [],
+            "revision": 0,
+            "summary": {
+              "total": 0,
+              "pending": 0,
+              "in_progress": 0,
+              "completed": 0,
+              "cancelled": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "write_replace_and_normalize",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Already done",
+                "status": "completed"
+              },
+              {
+                "id": "2",
+                "content": "Verify freed space",
+                "status": "pending"
+              },
+              {
+                "id": "3",
+                "content": "Move archives to Trash",
+                "status": "in_progress"
+              }
+            ]
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Already done",
+                "status": "completed"
+              },
+              {
+                "id": "3",
+                "content": "Move archives to Trash",
+                "status": "in_progress"
+              },
+              {
+                "id": "2",
+                "content": "Verify freed space",
+                "status": "pending"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 3,
+              "pending": 1,
+              "in_progress": 1,
+              "completed": 1,
+              "cancelled": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "dedupe_last_wins",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "First version",
+                "status": "pending"
+              },
+              {
+                "id": "2",
+                "content": "Other task",
+                "status": "pending"
+              },
+              {
+                "id": "1",
+                "content": "Latest version",
+                "status": "in_progress"
+              }
+            ]
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Latest version",
+                "status": "in_progress"
+              },
+              {
+                "id": "2",
+                "content": "Other task",
+                "status": "pending"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 2,
+              "pending": 1,
+              "in_progress": 1,
+              "completed": 0,
+              "cancelled": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "unchanged_write_keeps_revision",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Task",
+                "status": "pending"
+              }
+            ]
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Task",
+                "status": "pending"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 1,
+              "pending": 1,
+              "in_progress": 0,
+              "completed": 0,
+              "cancelled": 0
+            }
+          }
+        },
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Task",
+                "status": "pending"
+              }
+            ]
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Task",
+                "status": "pending"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 1,
+              "pending": 1,
+              "in_progress": 0,
+              "completed": 0,
+              "cancelled": 0
+            }
+          }
+        },
+        {
+          "arguments": {},
+          "result": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Task",
+                "status": "pending"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 1,
+              "pending": 1,
+              "in_progress": 0,
+              "completed": 0,
+              "cancelled": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "merge_update_and_append",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Original",
+                "status": "pending"
+              }
+            ]
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Original",
+                "status": "pending"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 1,
+              "pending": 1,
+              "in_progress": 0,
+              "completed": 0,
+              "cancelled": 0
+            }
+          }
+        },
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "status": "completed"
+              },
+              {
+                "id": "2",
+                "content": "New",
+                "status": "pending"
+              }
+            ],
+            "merge": true
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Original",
+                "status": "completed"
+              },
+              {
+                "id": "2",
+                "content": "New",
+                "status": "pending"
+              }
+            ],
+            "revision": 2,
+            "summary": {
+              "total": 2,
+              "pending": 1,
+              "in_progress": 0,
+              "completed": 1,
+              "cancelled": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "truncate_content",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "status": "pending"
+              }
+            ]
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA… [truncated]",
+                "status": "pending"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 1,
+              "pending": 1,
+              "in_progress": 0,
+              "completed": 0,
+              "cancelled": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cap_items",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "0",
+                "content": "task 0",
+                "status": "pending"
+              },
+              {
+                "id": "1",
+                "content": "task 1",
+                "status": "pending"
+              },
+              {
+                "id": "2",
+                "content": "task 2",
+                "status": "pending"
+              },
+              {
+                "id": "3",
+                "content": "task 3",
+                "status": "pending"
+              },
+              {
+                "id": "4",
+                "content": "task 4",
+                "status": "pending"
+              },
+              {
+                "id": "5",
+                "content": "task 5",
+                "status": "pending"
+              },
+              {
+                "id": "6",
+                "content": "task 6",
+                "status": "pending"
+              },
+              {
+                "id": "7",
+                "content": "task 7",
+                "status": "pending"
+              },
+              {
+                "id": "8",
+                "content": "task 8",
+                "status": "pending"
+              },
+              {
+                "id": "9",
+                "content": "task 9",
+                "status": "pending"
+              },
+              {
+                "id": "10",
+                "content": "task 10",
+                "status": "pending"
+              },
+              {
+                "id": "11",
+                "content": "task 11",
+                "status": "pending"
+              },
+              {
+                "id": "12",
+                "content": "task 12",
+                "status": "pending"
+              },
+              {
+                "id": "13",
+                "content": "task 13",
+                "status": "pending"
+              },
+              {
+                "id": "14",
+                "content": "task 14",
+                "status": "pending"
+              },
+              {
+                "id": "15",
+                "content": "task 15",
+                "status": "pending"
+              },
+              {
+                "id": "16",
+                "content": "task 16",
+                "status": "pending"
+              },
+              {
+                "id": "17",
+                "content": "task 17",
+                "status": "pending"
+              },
+              {
+                "id": "18",
+                "content": "task 18",
+                "status": "pending"
+              },
+              {
+                "id": "19",
+                "content": "task 19",
+                "status": "pending"
+              },
+              {
+                "id": "20",
+                "content": "task 20",
+                "status": "pending"
+              },
+              {
+                "id": "21",
+                "content": "task 21",
+                "status": "pending"
+              },
+              {
+                "id": "22",
+                "content": "task 22",
+                "status": "pending"
+              },
+              {
+                "id": "23",
+                "content": "task 23",
+                "status": "pending"
+              },
+              {
+                "id": "24",
+                "content": "task 24",
+                "status": "pending"
+              },
+              {
+                "id": "25",
+                "content": "task 25",
+                "status": "pending"
+              },
+              {
+                "id": "26",
+                "content": "task 26",
+                "status": "pending"
+              },
+              {
+                "id": "27",
+                "content": "task 27",
+                "status": "pending"
+              },
+              {
+                "id": "28",
+                "content": "task 28",
+                "status": "pending"
+              },
+              {
+                "id": "29",
+                "content": "task 29",
+                "status": "pending"
+              },
+              {
+                "id": "30",
+                "content": "task 30",
+                "status": "pending"
+              },
+              {
+                "id": "31",
+                "content": "task 31",
+                "status": "pending"
+              },
+              {
+                "id": "32",
+                "content": "task 32",
+                "status": "pending"
+              },
+              {
+                "id": "33",
+                "content": "task 33",
+                "status": "pending"
+              },
+              {
+                "id": "34",
+                "content": "task 34",
+                "status": "pending"
+              },
+              {
+                "id": "35",
+                "content": "task 35",
+                "status": "pending"
+              },
+              {
+                "id": "36",
+                "content": "task 36",
+                "status": "pending"
+              },
+              {
+                "id": "37",
+                "content": "task 37",
+                "status": "pending"
+              },
+              {
+                "id": "38",
+                "content": "task 38",
+                "status": "pending"
+              },
+              {
+                "id": "39",
+                "content": "task 39",
+                "status": "pending"
+              },
+              {
+                "id": "40",
+                "content": "task 40",
+                "status": "pending"
+              },
+              {
+                "id": "41",
+                "content": "task 41",
+                "status": "pending"
+              },
+              {
+                "id": "42",
+                "content": "task 42",
+                "status": "pending"
+              },
+              {
+                "id": "43",
+                "content": "task 43",
+                "status": "pending"
+              },
+              {
+                "id": "44",
+                "content": "task 44",
+                "status": "pending"
+              },
+              {
+                "id": "45",
+                "content": "task 45",
+                "status": "pending"
+              },
+              {
+                "id": "46",
+                "content": "task 46",
+                "status": "pending"
+              },
+              {
+                "id": "47",
+                "content": "task 47",
+                "status": "pending"
+              },
+              {
+                "id": "48",
+                "content": "task 48",
+                "status": "pending"
+              },
+              {
+                "id": "49",
+                "content": "task 49",
+                "status": "pending"
+              },
+              {
+                "id": "50",
+                "content": "task 50",
+                "status": "pending"
+              },
+              {
+                "id": "51",
+                "content": "task 51",
+                "status": "pending"
+              },
+              {
+                "id": "52",
+                "content": "task 52",
+                "status": "pending"
+              },
+              {
+                "id": "53",
+                "content": "task 53",
+                "status": "pending"
+              },
+              {
+                "id": "54",
+                "content": "task 54",
+                "status": "pending"
+              },
+              {
+                "id": "55",
+                "content": "task 55",
+                "status": "pending"
+              },
+              {
+                "id": "56",
+                "content": "task 56",
+                "status": "pending"
+              },
+              {
+                "id": "57",
+                "content": "task 57",
+                "status": "pending"
+              },
+              {
+                "id": "58",
+                "content": "task 58",
+                "status": "pending"
+              },
+              {
+                "id": "59",
+                "content": "task 59",
+                "status": "pending"
+              },
+              {
+                "id": "60",
+                "content": "task 60",
+                "status": "pending"
+              },
+              {
+                "id": "61",
+                "content": "task 61",
+                "status": "pending"
+              },
+              {
+                "id": "62",
+                "content": "task 62",
+                "status": "pending"
+              },
+              {
+                "id": "63",
+                "content": "task 63",
+                "status": "pending"
+              },
+              {
+                "id": "64",
+                "content": "task 64",
+                "status": "pending"
+              },
+              {
+                "id": "65",
+                "content": "task 65",
+                "status": "pending"
+              },
+              {
+                "id": "66",
+                "content": "task 66",
+                "status": "pending"
+              },
+              {
+                "id": "67",
+                "content": "task 67",
+                "status": "pending"
+              },
+              {
+                "id": "68",
+                "content": "task 68",
+                "status": "pending"
+              },
+              {
+                "id": "69",
+                "content": "task 69",
+                "status": "pending"
+              },
+              {
+                "id": "70",
+                "content": "task 70",
+                "status": "pending"
+              },
+              {
+                "id": "71",
+                "content": "task 71",
+                "status": "pending"
+              },
+              {
+                "id": "72",
+                "content": "task 72",
+                "status": "pending"
+              },
+              {
+                "id": "73",
+                "content": "task 73",
+                "status": "pending"
+              },
+              {
+                "id": "74",
+                "content": "task 74",
+                "status": "pending"
+              },
+              {
+                "id": "75",
+                "content": "task 75",
+                "status": "pending"
+              },
+              {
+                "id": "76",
+                "content": "task 76",
+                "status": "pending"
+              },
+              {
+                "id": "77",
+                "content": "task 77",
+                "status": "pending"
+              },
+              {
+                "id": "78",
+                "content": "task 78",
+                "status": "pending"
+              },
+              {
+                "id": "79",
+                "content": "task 79",
+                "status": "pending"
+              },
+              {
+                "id": "80",
+                "content": "task 80",
+                "status": "pending"
+              },
+              {
+                "id": "81",
+                "content": "task 81",
+                "status": "pending"
+              },
+              {
+                "id": "82",
+                "content": "task 82",
+                "status": "pending"
+              },
+              {
+                "id": "83",
+                "content": "task 83",
+                "status": "pending"
+              },
+              {
+                "id": "84",
+                "content": "task 84",
+                "status": "pending"
+              },
+              {
+                "id": "85",
+                "content": "task 85",
+                "status": "pending"
+              },
+              {
+                "id": "86",
+                "content": "task 86",
+                "status": "pending"
+              },
+              {
+                "id": "87",
+                "content": "task 87",
+                "status": "pending"
+              },
+              {
+                "id": "88",
+                "content": "task 88",
+                "status": "pending"
+              },
+              {
+                "id": "89",
+                "content": "task 89",
+                "status": "pending"
+              },
+              {
+                "id": "90",
+                "content": "task 90",
+                "status": "pending"
+              },
+              {
+                "id": "91",
+                "content": "task 91",
+                "status": "pending"
+              },
+              {
+                "id": "92",
+                "content": "task 92",
+                "status": "pending"
+              },
+              {
+                "id": "93",
+                "content": "task 93",
+                "status": "pending"
+              },
+              {
+                "id": "94",
+                "content": "task 94",
+                "status": "pending"
+              },
+              {
+                "id": "95",
+                "content": "task 95",
+                "status": "pending"
+              },
+              {
+                "id": "96",
+                "content": "task 96",
+                "status": "pending"
+              },
+              {
+                "id": "97",
+                "content": "task 97",
+                "status": "pending"
+              },
+              {
+                "id": "98",
+                "content": "task 98",
+                "status": "pending"
+              },
+              {
+                "id": "99",
+                "content": "task 99",
+                "status": "pending"
+              },
+              {
+                "id": "100",
+                "content": "task 100",
+                "status": "pending"
+              },
+              {
+                "id": "101",
+                "content": "task 101",
+                "status": "pending"
+              },
+              {
+                "id": "102",
+                "content": "task 102",
+                "status": "pending"
+              },
+              {
+                "id": "103",
+                "content": "task 103",
+                "status": "pending"
+              },
+              {
+                "id": "104",
+                "content": "task 104",
+                "status": "pending"
+              },
+              {
+                "id": "105",
+                "content": "task 105",
+                "status": "pending"
+              },
+              {
+                "id": "106",
+                "content": "task 106",
+                "status": "pending"
+              },
+              {
+                "id": "107",
+                "content": "task 107",
+                "status": "pending"
+              },
+              {
+                "id": "108",
+                "content": "task 108",
+                "status": "pending"
+              },
+              {
+                "id": "109",
+                "content": "task 109",
+                "status": "pending"
+              },
+              {
+                "id": "110",
+                "content": "task 110",
+                "status": "pending"
+              },
+              {
+                "id": "111",
+                "content": "task 111",
+                "status": "pending"
+              },
+              {
+                "id": "112",
+                "content": "task 112",
+                "status": "pending"
+              },
+              {
+                "id": "113",
+                "content": "task 113",
+                "status": "pending"
+              },
+              {
+                "id": "114",
+                "content": "task 114",
+                "status": "pending"
+              },
+              {
+                "id": "115",
+                "content": "task 115",
+                "status": "pending"
+              },
+              {
+                "id": "116",
+                "content": "task 116",
+                "status": "pending"
+              },
+              {
+                "id": "117",
+                "content": "task 117",
+                "status": "pending"
+              },
+              {
+                "id": "118",
+                "content": "task 118",
+                "status": "pending"
+              },
+              {
+                "id": "119",
+                "content": "task 119",
+                "status": "pending"
+              },
+              {
+                "id": "120",
+                "content": "task 120",
+                "status": "pending"
+              },
+              {
+                "id": "121",
+                "content": "task 121",
+                "status": "pending"
+              },
+              {
+                "id": "122",
+                "content": "task 122",
+                "status": "pending"
+              },
+              {
+                "id": "123",
+                "content": "task 123",
+                "status": "pending"
+              },
+              {
+                "id": "124",
+                "content": "task 124",
+                "status": "pending"
+              },
+              {
+                "id": "125",
+                "content": "task 125",
+                "status": "pending"
+              },
+              {
+                "id": "126",
+                "content": "task 126",
+                "status": "pending"
+              },
+              {
+                "id": "127",
+                "content": "task 127",
+                "status": "pending"
+              },
+              {
+                "id": "128",
+                "content": "task 128",
+                "status": "pending"
+              },
+              {
+                "id": "129",
+                "content": "task 129",
+                "status": "pending"
+              },
+              {
+                "id": "130",
+                "content": "task 130",
+                "status": "pending"
+              },
+              {
+                "id": "131",
+                "content": "task 131",
+                "status": "pending"
+              },
+              {
+                "id": "132",
+                "content": "task 132",
+                "status": "pending"
+              },
+              {
+                "id": "133",
+                "content": "task 133",
+                "status": "pending"
+              },
+              {
+                "id": "134",
+                "content": "task 134",
+                "status": "pending"
+              },
+              {
+                "id": "135",
+                "content": "task 135",
+                "status": "pending"
+              },
+              {
+                "id": "136",
+                "content": "task 136",
+                "status": "pending"
+              },
+              {
+                "id": "137",
+                "content": "task 137",
+                "status": "pending"
+              },
+              {
+                "id": "138",
+                "content": "task 138",
+                "status": "pending"
+              },
+              {
+                "id": "139",
+                "content": "task 139",
+                "status": "pending"
+              },
+              {
+                "id": "140",
+                "content": "task 140",
+                "status": "pending"
+              },
+              {
+                "id": "141",
+                "content": "task 141",
+                "status": "pending"
+              },
+              {
+                "id": "142",
+                "content": "task 142",
+                "status": "pending"
+              },
+              {
+                "id": "143",
+                "content": "task 143",
+                "status": "pending"
+              },
+              {
+                "id": "144",
+                "content": "task 144",
+                "status": "pending"
+              },
+              {
+                "id": "145",
+                "content": "task 145",
+                "status": "pending"
+              },
+              {
+                "id": "146",
+                "content": "task 146",
+                "status": "pending"
+              },
+              {
+                "id": "147",
+                "content": "task 147",
+                "status": "pending"
+              },
+              {
+                "id": "148",
+                "content": "task 148",
+                "status": "pending"
+              },
+              {
+                "id": "149",
+                "content": "task 149",
+                "status": "pending"
+              },
+              {
+                "id": "150",
+                "content": "task 150",
+                "status": "pending"
+              },
+              {
+                "id": "151",
+                "content": "task 151",
+                "status": "pending"
+              },
+              {
+                "id": "152",
+                "content": "task 152",
+                "status": "pending"
+              },
+              {
+                "id": "153",
+                "content": "task 153",
+                "status": "pending"
+              },
+              {
+                "id": "154",
+                "content": "task 154",
+                "status": "pending"
+              },
+              {
+                "id": "155",
+                "content": "task 155",
+                "status": "pending"
+              },
+              {
+                "id": "156",
+                "content": "task 156",
+                "status": "pending"
+              },
+              {
+                "id": "157",
+                "content": "task 157",
+                "status": "pending"
+              },
+              {
+                "id": "158",
+                "content": "task 158",
+                "status": "pending"
+              },
+              {
+                "id": "159",
+                "content": "task 159",
+                "status": "pending"
+              },
+              {
+                "id": "160",
+                "content": "task 160",
+                "status": "pending"
+              },
+              {
+                "id": "161",
+                "content": "task 161",
+                "status": "pending"
+              },
+              {
+                "id": "162",
+                "content": "task 162",
+                "status": "pending"
+              },
+              {
+                "id": "163",
+                "content": "task 163",
+                "status": "pending"
+              },
+              {
+                "id": "164",
+                "content": "task 164",
+                "status": "pending"
+              },
+              {
+                "id": "165",
+                "content": "task 165",
+                "status": "pending"
+              },
+              {
+                "id": "166",
+                "content": "task 166",
+                "status": "pending"
+              },
+              {
+                "id": "167",
+                "content": "task 167",
+                "status": "pending"
+              },
+              {
+                "id": "168",
+                "content": "task 168",
+                "status": "pending"
+              },
+              {
+                "id": "169",
+                "content": "task 169",
+                "status": "pending"
+              },
+              {
+                "id": "170",
+                "content": "task 170",
+                "status": "pending"
+              },
+              {
+                "id": "171",
+                "content": "task 171",
+                "status": "pending"
+              },
+              {
+                "id": "172",
+                "content": "task 172",
+                "status": "pending"
+              },
+              {
+                "id": "173",
+                "content": "task 173",
+                "status": "pending"
+              },
+              {
+                "id": "174",
+                "content": "task 174",
+                "status": "pending"
+              },
+              {
+                "id": "175",
+                "content": "task 175",
+                "status": "pending"
+              },
+              {
+                "id": "176",
+                "content": "task 176",
+                "status": "pending"
+              },
+              {
+                "id": "177",
+                "content": "task 177",
+                "status": "pending"
+              },
+              {
+                "id": "178",
+                "content": "task 178",
+                "status": "pending"
+              },
+              {
+                "id": "179",
+                "content": "task 179",
+                "status": "pending"
+              },
+              {
+                "id": "180",
+                "content": "task 180",
+                "status": "pending"
+              },
+              {
+                "id": "181",
+                "content": "task 181",
+                "status": "pending"
+              },
+              {
+                "id": "182",
+                "content": "task 182",
+                "status": "pending"
+              },
+              {
+                "id": "183",
+                "content": "task 183",
+                "status": "pending"
+              },
+              {
+                "id": "184",
+                "content": "task 184",
+                "status": "pending"
+              },
+              {
+                "id": "185",
+                "content": "task 185",
+                "status": "pending"
+              },
+              {
+                "id": "186",
+                "content": "task 186",
+                "status": "pending"
+              },
+              {
+                "id": "187",
+                "content": "task 187",
+                "status": "pending"
+              },
+              {
+                "id": "188",
+                "content": "task 188",
+                "status": "pending"
+              },
+              {
+                "id": "189",
+                "content": "task 189",
+                "status": "pending"
+              },
+              {
+                "id": "190",
+                "content": "task 190",
+                "status": "pending"
+              },
+              {
+                "id": "191",
+                "content": "task 191",
+                "status": "pending"
+              },
+              {
+                "id": "192",
+                "content": "task 192",
+                "status": "pending"
+              },
+              {
+                "id": "193",
+                "content": "task 193",
+                "status": "pending"
+              },
+              {
+                "id": "194",
+                "content": "task 194",
+                "status": "pending"
+              },
+              {
+                "id": "195",
+                "content": "task 195",
+                "status": "pending"
+              },
+              {
+                "id": "196",
+                "content": "task 196",
+                "status": "pending"
+              },
+              {
+                "id": "197",
+                "content": "task 197",
+                "status": "pending"
+              },
+              {
+                "id": "198",
+                "content": "task 198",
+                "status": "pending"
+              },
+              {
+                "id": "199",
+                "content": "task 199",
+                "status": "pending"
+              },
+              {
+                "id": "200",
+                "content": "task 200",
+                "status": "pending"
+              },
+              {
+                "id": "201",
+                "content": "task 201",
+                "status": "pending"
+              },
+              {
+                "id": "202",
+                "content": "task 202",
+                "status": "pending"
+              },
+              {
+                "id": "203",
+                "content": "task 203",
+                "status": "pending"
+              },
+              {
+                "id": "204",
+                "content": "task 204",
+                "status": "pending"
+              },
+              {
+                "id": "205",
+                "content": "task 205",
+                "status": "pending"
+              },
+              {
+                "id": "206",
+                "content": "task 206",
+                "status": "pending"
+              },
+              {
+                "id": "207",
+                "content": "task 207",
+                "status": "pending"
+              },
+              {
+                "id": "208",
+                "content": "task 208",
+                "status": "pending"
+              },
+              {
+                "id": "209",
+                "content": "task 209",
+                "status": "pending"
+              },
+              {
+                "id": "210",
+                "content": "task 210",
+                "status": "pending"
+              },
+              {
+                "id": "211",
+                "content": "task 211",
+                "status": "pending"
+              },
+              {
+                "id": "212",
+                "content": "task 212",
+                "status": "pending"
+              },
+              {
+                "id": "213",
+                "content": "task 213",
+                "status": "pending"
+              },
+              {
+                "id": "214",
+                "content": "task 214",
+                "status": "pending"
+              },
+              {
+                "id": "215",
+                "content": "task 215",
+                "status": "pending"
+              },
+              {
+                "id": "216",
+                "content": "task 216",
+                "status": "pending"
+              },
+              {
+                "id": "217",
+                "content": "task 217",
+                "status": "pending"
+              },
+              {
+                "id": "218",
+                "content": "task 218",
+                "status": "pending"
+              },
+              {
+                "id": "219",
+                "content": "task 219",
+                "status": "pending"
+              },
+              {
+                "id": "220",
+                "content": "task 220",
+                "status": "pending"
+              },
+              {
+                "id": "221",
+                "content": "task 221",
+                "status": "pending"
+              },
+              {
+                "id": "222",
+                "content": "task 222",
+                "status": "pending"
+              },
+              {
+                "id": "223",
+                "content": "task 223",
+                "status": "pending"
+              },
+              {
+                "id": "224",
+                "content": "task 224",
+                "status": "pending"
+              },
+              {
+                "id": "225",
+                "content": "task 225",
+                "status": "pending"
+              },
+              {
+                "id": "226",
+                "content": "task 226",
+                "status": "pending"
+              },
+              {
+                "id": "227",
+                "content": "task 227",
+                "status": "pending"
+              },
+              {
+                "id": "228",
+                "content": "task 228",
+                "status": "pending"
+              },
+              {
+                "id": "229",
+                "content": "task 229",
+                "status": "pending"
+              },
+              {
+                "id": "230",
+                "content": "task 230",
+                "status": "pending"
+              },
+              {
+                "id": "231",
+                "content": "task 231",
+                "status": "pending"
+              },
+              {
+                "id": "232",
+                "content": "task 232",
+                "status": "pending"
+              },
+              {
+                "id": "233",
+                "content": "task 233",
+                "status": "pending"
+              },
+              {
+                "id": "234",
+                "content": "task 234",
+                "status": "pending"
+              },
+              {
+                "id": "235",
+                "content": "task 235",
+                "status": "pending"
+              },
+              {
+                "id": "236",
+                "content": "task 236",
+                "status": "pending"
+              },
+              {
+                "id": "237",
+                "content": "task 237",
+                "status": "pending"
+              },
+              {
+                "id": "238",
+                "content": "task 238",
+                "status": "pending"
+              },
+              {
+                "id": "239",
+                "content": "task 239",
+                "status": "pending"
+              },
+              {
+                "id": "240",
+                "content": "task 240",
+                "status": "pending"
+              },
+              {
+                "id": "241",
+                "content": "task 241",
+                "status": "pending"
+              },
+              {
+                "id": "242",
+                "content": "task 242",
+                "status": "pending"
+              },
+              {
+                "id": "243",
+                "content": "task 243",
+                "status": "pending"
+              },
+              {
+                "id": "244",
+                "content": "task 244",
+                "status": "pending"
+              },
+              {
+                "id": "245",
+                "content": "task 245",
+                "status": "pending"
+              },
+              {
+                "id": "246",
+                "content": "task 246",
+                "status": "pending"
+              },
+              {
+                "id": "247",
+                "content": "task 247",
+                "status": "pending"
+              },
+              {
+                "id": "248",
+                "content": "task 248",
+                "status": "pending"
+              },
+              {
+                "id": "249",
+                "content": "task 249",
+                "status": "pending"
+              },
+              {
+                "id": "250",
+                "content": "task 250",
+                "status": "pending"
+              },
+              {
+                "id": "251",
+                "content": "task 251",
+                "status": "pending"
+              },
+              {
+                "id": "252",
+                "content": "task 252",
+                "status": "pending"
+              },
+              {
+                "id": "253",
+                "content": "task 253",
+                "status": "pending"
+              },
+              {
+                "id": "254",
+                "content": "task 254",
+                "status": "pending"
+              },
+              {
+                "id": "255",
+                "content": "task 255",
+                "status": "pending"
+              },
+              {
+                "id": "256",
+                "content": "task 256",
+                "status": "pending"
+              },
+              {
+                "id": "257",
+                "content": "task 257",
+                "status": "pending"
+              },
+              {
+                "id": "258",
+                "content": "task 258",
+                "status": "pending"
+              },
+              {
+                "id": "259",
+                "content": "task 259",
+                "status": "pending"
+              }
+            ]
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "0",
+                "content": "task 0",
+                "status": "pending"
+              },
+              {
+                "id": "1",
+                "content": "task 1",
+                "status": "pending"
+              },
+              {
+                "id": "2",
+                "content": "task 2",
+                "status": "pending"
+              },
+              {
+                "id": "3",
+                "content": "task 3",
+                "status": "pending"
+              },
+              {
+                "id": "4",
+                "content": "task 4",
+                "status": "pending"
+              },
+              {
+                "id": "5",
+                "content": "task 5",
+                "status": "pending"
+              },
+              {
+                "id": "6",
+                "content": "task 6",
+                "status": "pending"
+              },
+              {
+                "id": "7",
+                "content": "task 7",
+                "status": "pending"
+              },
+              {
+                "id": "8",
+                "content": "task 8",
+                "status": "pending"
+              },
+              {
+                "id": "9",
+                "content": "task 9",
+                "status": "pending"
+              },
+              {
+                "id": "10",
+                "content": "task 10",
+                "status": "pending"
+              },
+              {
+                "id": "11",
+                "content": "task 11",
+                "status": "pending"
+              },
+              {
+                "id": "12",
+                "content": "task 12",
+                "status": "pending"
+              },
+              {
+                "id": "13",
+                "content": "task 13",
+                "status": "pending"
+              },
+              {
+                "id": "14",
+                "content": "task 14",
+                "status": "pending"
+              },
+              {
+                "id": "15",
+                "content": "task 15",
+                "status": "pending"
+              },
+              {
+                "id": "16",
+                "content": "task 16",
+                "status": "pending"
+              },
+              {
+                "id": "17",
+                "content": "task 17",
+                "status": "pending"
+              },
+              {
+                "id": "18",
+                "content": "task 18",
+                "status": "pending"
+              },
+              {
+                "id": "19",
+                "content": "task 19",
+                "status": "pending"
+              },
+              {
+                "id": "20",
+                "content": "task 20",
+                "status": "pending"
+              },
+              {
+                "id": "21",
+                "content": "task 21",
+                "status": "pending"
+              },
+              {
+                "id": "22",
+                "content": "task 22",
+                "status": "pending"
+              },
+              {
+                "id": "23",
+                "content": "task 23",
+                "status": "pending"
+              },
+              {
+                "id": "24",
+                "content": "task 24",
+                "status": "pending"
+              },
+              {
+                "id": "25",
+                "content": "task 25",
+                "status": "pending"
+              },
+              {
+                "id": "26",
+                "content": "task 26",
+                "status": "pending"
+              },
+              {
+                "id": "27",
+                "content": "task 27",
+                "status": "pending"
+              },
+              {
+                "id": "28",
+                "content": "task 28",
+                "status": "pending"
+              },
+              {
+                "id": "29",
+                "content": "task 29",
+                "status": "pending"
+              },
+              {
+                "id": "30",
+                "content": "task 30",
+                "status": "pending"
+              },
+              {
+                "id": "31",
+                "content": "task 31",
+                "status": "pending"
+              },
+              {
+                "id": "32",
+                "content": "task 32",
+                "status": "pending"
+              },
+              {
+                "id": "33",
+                "content": "task 33",
+                "status": "pending"
+              },
+              {
+                "id": "34",
+                "content": "task 34",
+                "status": "pending"
+              },
+              {
+                "id": "35",
+                "content": "task 35",
+                "status": "pending"
+              },
+              {
+                "id": "36",
+                "content": "task 36",
+                "status": "pending"
+              },
+              {
+                "id": "37",
+                "content": "task 37",
+                "status": "pending"
+              },
+              {
+                "id": "38",
+                "content": "task 38",
+                "status": "pending"
+              },
+              {
+                "id": "39",
+                "content": "task 39",
+                "status": "pending"
+              },
+              {
+                "id": "40",
+                "content": "task 40",
+                "status": "pending"
+              },
+              {
+                "id": "41",
+                "content": "task 41",
+                "status": "pending"
+              },
+              {
+                "id": "42",
+                "content": "task 42",
+                "status": "pending"
+              },
+              {
+                "id": "43",
+                "content": "task 43",
+                "status": "pending"
+              },
+              {
+                "id": "44",
+                "content": "task 44",
+                "status": "pending"
+              },
+              {
+                "id": "45",
+                "content": "task 45",
+                "status": "pending"
+              },
+              {
+                "id": "46",
+                "content": "task 46",
+                "status": "pending"
+              },
+              {
+                "id": "47",
+                "content": "task 47",
+                "status": "pending"
+              },
+              {
+                "id": "48",
+                "content": "task 48",
+                "status": "pending"
+              },
+              {
+                "id": "49",
+                "content": "task 49",
+                "status": "pending"
+              },
+              {
+                "id": "50",
+                "content": "task 50",
+                "status": "pending"
+              },
+              {
+                "id": "51",
+                "content": "task 51",
+                "status": "pending"
+              },
+              {
+                "id": "52",
+                "content": "task 52",
+                "status": "pending"
+              },
+              {
+                "id": "53",
+                "content": "task 53",
+                "status": "pending"
+              },
+              {
+                "id": "54",
+                "content": "task 54",
+                "status": "pending"
+              },
+              {
+                "id": "55",
+                "content": "task 55",
+                "status": "pending"
+              },
+              {
+                "id": "56",
+                "content": "task 56",
+                "status": "pending"
+              },
+              {
+                "id": "57",
+                "content": "task 57",
+                "status": "pending"
+              },
+              {
+                "id": "58",
+                "content": "task 58",
+                "status": "pending"
+              },
+              {
+                "id": "59",
+                "content": "task 59",
+                "status": "pending"
+              },
+              {
+                "id": "60",
+                "content": "task 60",
+                "status": "pending"
+              },
+              {
+                "id": "61",
+                "content": "task 61",
+                "status": "pending"
+              },
+              {
+                "id": "62",
+                "content": "task 62",
+                "status": "pending"
+              },
+              {
+                "id": "63",
+                "content": "task 63",
+                "status": "pending"
+              },
+              {
+                "id": "64",
+                "content": "task 64",
+                "status": "pending"
+              },
+              {
+                "id": "65",
+                "content": "task 65",
+                "status": "pending"
+              },
+              {
+                "id": "66",
+                "content": "task 66",
+                "status": "pending"
+              },
+              {
+                "id": "67",
+                "content": "task 67",
+                "status": "pending"
+              },
+              {
+                "id": "68",
+                "content": "task 68",
+                "status": "pending"
+              },
+              {
+                "id": "69",
+                "content": "task 69",
+                "status": "pending"
+              },
+              {
+                "id": "70",
+                "content": "task 70",
+                "status": "pending"
+              },
+              {
+                "id": "71",
+                "content": "task 71",
+                "status": "pending"
+              },
+              {
+                "id": "72",
+                "content": "task 72",
+                "status": "pending"
+              },
+              {
+                "id": "73",
+                "content": "task 73",
+                "status": "pending"
+              },
+              {
+                "id": "74",
+                "content": "task 74",
+                "status": "pending"
+              },
+              {
+                "id": "75",
+                "content": "task 75",
+                "status": "pending"
+              },
+              {
+                "id": "76",
+                "content": "task 76",
+                "status": "pending"
+              },
+              {
+                "id": "77",
+                "content": "task 77",
+                "status": "pending"
+              },
+              {
+                "id": "78",
+                "content": "task 78",
+                "status": "pending"
+              },
+              {
+                "id": "79",
+                "content": "task 79",
+                "status": "pending"
+              },
+              {
+                "id": "80",
+                "content": "task 80",
+                "status": "pending"
+              },
+              {
+                "id": "81",
+                "content": "task 81",
+                "status": "pending"
+              },
+              {
+                "id": "82",
+                "content": "task 82",
+                "status": "pending"
+              },
+              {
+                "id": "83",
+                "content": "task 83",
+                "status": "pending"
+              },
+              {
+                "id": "84",
+                "content": "task 84",
+                "status": "pending"
+              },
+              {
+                "id": "85",
+                "content": "task 85",
+                "status": "pending"
+              },
+              {
+                "id": "86",
+                "content": "task 86",
+                "status": "pending"
+              },
+              {
+                "id": "87",
+                "content": "task 87",
+                "status": "pending"
+              },
+              {
+                "id": "88",
+                "content": "task 88",
+                "status": "pending"
+              },
+              {
+                "id": "89",
+                "content": "task 89",
+                "status": "pending"
+              },
+              {
+                "id": "90",
+                "content": "task 90",
+                "status": "pending"
+              },
+              {
+                "id": "91",
+                "content": "task 91",
+                "status": "pending"
+              },
+              {
+                "id": "92",
+                "content": "task 92",
+                "status": "pending"
+              },
+              {
+                "id": "93",
+                "content": "task 93",
+                "status": "pending"
+              },
+              {
+                "id": "94",
+                "content": "task 94",
+                "status": "pending"
+              },
+              {
+                "id": "95",
+                "content": "task 95",
+                "status": "pending"
+              },
+              {
+                "id": "96",
+                "content": "task 96",
+                "status": "pending"
+              },
+              {
+                "id": "97",
+                "content": "task 97",
+                "status": "pending"
+              },
+              {
+                "id": "98",
+                "content": "task 98",
+                "status": "pending"
+              },
+              {
+                "id": "99",
+                "content": "task 99",
+                "status": "pending"
+              },
+              {
+                "id": "100",
+                "content": "task 100",
+                "status": "pending"
+              },
+              {
+                "id": "101",
+                "content": "task 101",
+                "status": "pending"
+              },
+              {
+                "id": "102",
+                "content": "task 102",
+                "status": "pending"
+              },
+              {
+                "id": "103",
+                "content": "task 103",
+                "status": "pending"
+              },
+              {
+                "id": "104",
+                "content": "task 104",
+                "status": "pending"
+              },
+              {
+                "id": "105",
+                "content": "task 105",
+                "status": "pending"
+              },
+              {
+                "id": "106",
+                "content": "task 106",
+                "status": "pending"
+              },
+              {
+                "id": "107",
+                "content": "task 107",
+                "status": "pending"
+              },
+              {
+                "id": "108",
+                "content": "task 108",
+                "status": "pending"
+              },
+              {
+                "id": "109",
+                "content": "task 109",
+                "status": "pending"
+              },
+              {
+                "id": "110",
+                "content": "task 110",
+                "status": "pending"
+              },
+              {
+                "id": "111",
+                "content": "task 111",
+                "status": "pending"
+              },
+              {
+                "id": "112",
+                "content": "task 112",
+                "status": "pending"
+              },
+              {
+                "id": "113",
+                "content": "task 113",
+                "status": "pending"
+              },
+              {
+                "id": "114",
+                "content": "task 114",
+                "status": "pending"
+              },
+              {
+                "id": "115",
+                "content": "task 115",
+                "status": "pending"
+              },
+              {
+                "id": "116",
+                "content": "task 116",
+                "status": "pending"
+              },
+              {
+                "id": "117",
+                "content": "task 117",
+                "status": "pending"
+              },
+              {
+                "id": "118",
+                "content": "task 118",
+                "status": "pending"
+              },
+              {
+                "id": "119",
+                "content": "task 119",
+                "status": "pending"
+              },
+              {
+                "id": "120",
+                "content": "task 120",
+                "status": "pending"
+              },
+              {
+                "id": "121",
+                "content": "task 121",
+                "status": "pending"
+              },
+              {
+                "id": "122",
+                "content": "task 122",
+                "status": "pending"
+              },
+              {
+                "id": "123",
+                "content": "task 123",
+                "status": "pending"
+              },
+              {
+                "id": "124",
+                "content": "task 124",
+                "status": "pending"
+              },
+              {
+                "id": "125",
+                "content": "task 125",
+                "status": "pending"
+              },
+              {
+                "id": "126",
+                "content": "task 126",
+                "status": "pending"
+              },
+              {
+                "id": "127",
+                "content": "task 127",
+                "status": "pending"
+              },
+              {
+                "id": "128",
+                "content": "task 128",
+                "status": "pending"
+              },
+              {
+                "id": "129",
+                "content": "task 129",
+                "status": "pending"
+              },
+              {
+                "id": "130",
+                "content": "task 130",
+                "status": "pending"
+              },
+              {
+                "id": "131",
+                "content": "task 131",
+                "status": "pending"
+              },
+              {
+                "id": "132",
+                "content": "task 132",
+                "status": "pending"
+              },
+              {
+                "id": "133",
+                "content": "task 133",
+                "status": "pending"
+              },
+              {
+                "id": "134",
+                "content": "task 134",
+                "status": "pending"
+              },
+              {
+                "id": "135",
+                "content": "task 135",
+                "status": "pending"
+              },
+              {
+                "id": "136",
+                "content": "task 136",
+                "status": "pending"
+              },
+              {
+                "id": "137",
+                "content": "task 137",
+                "status": "pending"
+              },
+              {
+                "id": "138",
+                "content": "task 138",
+                "status": "pending"
+              },
+              {
+                "id": "139",
+                "content": "task 139",
+                "status": "pending"
+              },
+              {
+                "id": "140",
+                "content": "task 140",
+                "status": "pending"
+              },
+              {
+                "id": "141",
+                "content": "task 141",
+                "status": "pending"
+              },
+              {
+                "id": "142",
+                "content": "task 142",
+                "status": "pending"
+              },
+              {
+                "id": "143",
+                "content": "task 143",
+                "status": "pending"
+              },
+              {
+                "id": "144",
+                "content": "task 144",
+                "status": "pending"
+              },
+              {
+                "id": "145",
+                "content": "task 145",
+                "status": "pending"
+              },
+              {
+                "id": "146",
+                "content": "task 146",
+                "status": "pending"
+              },
+              {
+                "id": "147",
+                "content": "task 147",
+                "status": "pending"
+              },
+              {
+                "id": "148",
+                "content": "task 148",
+                "status": "pending"
+              },
+              {
+                "id": "149",
+                "content": "task 149",
+                "status": "pending"
+              },
+              {
+                "id": "150",
+                "content": "task 150",
+                "status": "pending"
+              },
+              {
+                "id": "151",
+                "content": "task 151",
+                "status": "pending"
+              },
+              {
+                "id": "152",
+                "content": "task 152",
+                "status": "pending"
+              },
+              {
+                "id": "153",
+                "content": "task 153",
+                "status": "pending"
+              },
+              {
+                "id": "154",
+                "content": "task 154",
+                "status": "pending"
+              },
+              {
+                "id": "155",
+                "content": "task 155",
+                "status": "pending"
+              },
+              {
+                "id": "156",
+                "content": "task 156",
+                "status": "pending"
+              },
+              {
+                "id": "157",
+                "content": "task 157",
+                "status": "pending"
+              },
+              {
+                "id": "158",
+                "content": "task 158",
+                "status": "pending"
+              },
+              {
+                "id": "159",
+                "content": "task 159",
+                "status": "pending"
+              },
+              {
+                "id": "160",
+                "content": "task 160",
+                "status": "pending"
+              },
+              {
+                "id": "161",
+                "content": "task 161",
+                "status": "pending"
+              },
+              {
+                "id": "162",
+                "content": "task 162",
+                "status": "pending"
+              },
+              {
+                "id": "163",
+                "content": "task 163",
+                "status": "pending"
+              },
+              {
+                "id": "164",
+                "content": "task 164",
+                "status": "pending"
+              },
+              {
+                "id": "165",
+                "content": "task 165",
+                "status": "pending"
+              },
+              {
+                "id": "166",
+                "content": "task 166",
+                "status": "pending"
+              },
+              {
+                "id": "167",
+                "content": "task 167",
+                "status": "pending"
+              },
+              {
+                "id": "168",
+                "content": "task 168",
+                "status": "pending"
+              },
+              {
+                "id": "169",
+                "content": "task 169",
+                "status": "pending"
+              },
+              {
+                "id": "170",
+                "content": "task 170",
+                "status": "pending"
+              },
+              {
+                "id": "171",
+                "content": "task 171",
+                "status": "pending"
+              },
+              {
+                "id": "172",
+                "content": "task 172",
+                "status": "pending"
+              },
+              {
+                "id": "173",
+                "content": "task 173",
+                "status": "pending"
+              },
+              {
+                "id": "174",
+                "content": "task 174",
+                "status": "pending"
+              },
+              {
+                "id": "175",
+                "content": "task 175",
+                "status": "pending"
+              },
+              {
+                "id": "176",
+                "content": "task 176",
+                "status": "pending"
+              },
+              {
+                "id": "177",
+                "content": "task 177",
+                "status": "pending"
+              },
+              {
+                "id": "178",
+                "content": "task 178",
+                "status": "pending"
+              },
+              {
+                "id": "179",
+                "content": "task 179",
+                "status": "pending"
+              },
+              {
+                "id": "180",
+                "content": "task 180",
+                "status": "pending"
+              },
+              {
+                "id": "181",
+                "content": "task 181",
+                "status": "pending"
+              },
+              {
+                "id": "182",
+                "content": "task 182",
+                "status": "pending"
+              },
+              {
+                "id": "183",
+                "content": "task 183",
+                "status": "pending"
+              },
+              {
+                "id": "184",
+                "content": "task 184",
+                "status": "pending"
+              },
+              {
+                "id": "185",
+                "content": "task 185",
+                "status": "pending"
+              },
+              {
+                "id": "186",
+                "content": "task 186",
+                "status": "pending"
+              },
+              {
+                "id": "187",
+                "content": "task 187",
+                "status": "pending"
+              },
+              {
+                "id": "188",
+                "content": "task 188",
+                "status": "pending"
+              },
+              {
+                "id": "189",
+                "content": "task 189",
+                "status": "pending"
+              },
+              {
+                "id": "190",
+                "content": "task 190",
+                "status": "pending"
+              },
+              {
+                "id": "191",
+                "content": "task 191",
+                "status": "pending"
+              },
+              {
+                "id": "192",
+                "content": "task 192",
+                "status": "pending"
+              },
+              {
+                "id": "193",
+                "content": "task 193",
+                "status": "pending"
+              },
+              {
+                "id": "194",
+                "content": "task 194",
+                "status": "pending"
+              },
+              {
+                "id": "195",
+                "content": "task 195",
+                "status": "pending"
+              },
+              {
+                "id": "196",
+                "content": "task 196",
+                "status": "pending"
+              },
+              {
+                "id": "197",
+                "content": "task 197",
+                "status": "pending"
+              },
+              {
+                "id": "198",
+                "content": "task 198",
+                "status": "pending"
+              },
+              {
+                "id": "199",
+                "content": "task 199",
+                "status": "pending"
+              },
+              {
+                "id": "200",
+                "content": "task 200",
+                "status": "pending"
+              },
+              {
+                "id": "201",
+                "content": "task 201",
+                "status": "pending"
+              },
+              {
+                "id": "202",
+                "content": "task 202",
+                "status": "pending"
+              },
+              {
+                "id": "203",
+                "content": "task 203",
+                "status": "pending"
+              },
+              {
+                "id": "204",
+                "content": "task 204",
+                "status": "pending"
+              },
+              {
+                "id": "205",
+                "content": "task 205",
+                "status": "pending"
+              },
+              {
+                "id": "206",
+                "content": "task 206",
+                "status": "pending"
+              },
+              {
+                "id": "207",
+                "content": "task 207",
+                "status": "pending"
+              },
+              {
+                "id": "208",
+                "content": "task 208",
+                "status": "pending"
+              },
+              {
+                "id": "209",
+                "content": "task 209",
+                "status": "pending"
+              },
+              {
+                "id": "210",
+                "content": "task 210",
+                "status": "pending"
+              },
+              {
+                "id": "211",
+                "content": "task 211",
+                "status": "pending"
+              },
+              {
+                "id": "212",
+                "content": "task 212",
+                "status": "pending"
+              },
+              {
+                "id": "213",
+                "content": "task 213",
+                "status": "pending"
+              },
+              {
+                "id": "214",
+                "content": "task 214",
+                "status": "pending"
+              },
+              {
+                "id": "215",
+                "content": "task 215",
+                "status": "pending"
+              },
+              {
+                "id": "216",
+                "content": "task 216",
+                "status": "pending"
+              },
+              {
+                "id": "217",
+                "content": "task 217",
+                "status": "pending"
+              },
+              {
+                "id": "218",
+                "content": "task 218",
+                "status": "pending"
+              },
+              {
+                "id": "219",
+                "content": "task 219",
+                "status": "pending"
+              },
+              {
+                "id": "220",
+                "content": "task 220",
+                "status": "pending"
+              },
+              {
+                "id": "221",
+                "content": "task 221",
+                "status": "pending"
+              },
+              {
+                "id": "222",
+                "content": "task 222",
+                "status": "pending"
+              },
+              {
+                "id": "223",
+                "content": "task 223",
+                "status": "pending"
+              },
+              {
+                "id": "224",
+                "content": "task 224",
+                "status": "pending"
+              },
+              {
+                "id": "225",
+                "content": "task 225",
+                "status": "pending"
+              },
+              {
+                "id": "226",
+                "content": "task 226",
+                "status": "pending"
+              },
+              {
+                "id": "227",
+                "content": "task 227",
+                "status": "pending"
+              },
+              {
+                "id": "228",
+                "content": "task 228",
+                "status": "pending"
+              },
+              {
+                "id": "229",
+                "content": "task 229",
+                "status": "pending"
+              },
+              {
+                "id": "230",
+                "content": "task 230",
+                "status": "pending"
+              },
+              {
+                "id": "231",
+                "content": "task 231",
+                "status": "pending"
+              },
+              {
+                "id": "232",
+                "content": "task 232",
+                "status": "pending"
+              },
+              {
+                "id": "233",
+                "content": "task 233",
+                "status": "pending"
+              },
+              {
+                "id": "234",
+                "content": "task 234",
+                "status": "pending"
+              },
+              {
+                "id": "235",
+                "content": "task 235",
+                "status": "pending"
+              },
+              {
+                "id": "236",
+                "content": "task 236",
+                "status": "pending"
+              },
+              {
+                "id": "237",
+                "content": "task 237",
+                "status": "pending"
+              },
+              {
+                "id": "238",
+                "content": "task 238",
+                "status": "pending"
+              },
+              {
+                "id": "239",
+                "content": "task 239",
+                "status": "pending"
+              },
+              {
+                "id": "240",
+                "content": "task 240",
+                "status": "pending"
+              },
+              {
+                "id": "241",
+                "content": "task 241",
+                "status": "pending"
+              },
+              {
+                "id": "242",
+                "content": "task 242",
+                "status": "pending"
+              },
+              {
+                "id": "243",
+                "content": "task 243",
+                "status": "pending"
+              },
+              {
+                "id": "244",
+                "content": "task 244",
+                "status": "pending"
+              },
+              {
+                "id": "245",
+                "content": "task 245",
+                "status": "pending"
+              },
+              {
+                "id": "246",
+                "content": "task 246",
+                "status": "pending"
+              },
+              {
+                "id": "247",
+                "content": "task 247",
+                "status": "pending"
+              },
+              {
+                "id": "248",
+                "content": "task 248",
+                "status": "pending"
+              },
+              {
+                "id": "249",
+                "content": "task 249",
+                "status": "pending"
+              },
+              {
+                "id": "250",
+                "content": "task 250",
+                "status": "pending"
+              },
+              {
+                "id": "251",
+                "content": "task 251",
+                "status": "pending"
+              },
+              {
+                "id": "252",
+                "content": "task 252",
+                "status": "pending"
+              },
+              {
+                "id": "253",
+                "content": "task 253",
+                "status": "pending"
+              },
+              {
+                "id": "254",
+                "content": "task 254",
+                "status": "pending"
+              },
+              {
+                "id": "255",
+                "content": "task 255",
+                "status": "pending"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 256,
+              "pending": 256,
+              "in_progress": 0,
+              "completed": 0,
+              "cancelled": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "parent_sanitize",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "a",
+                "content": "dangling",
+                "status": "pending",
+                "parent": "missing"
+              },
+              {
+                "id": "b",
+                "content": "self",
+                "status": "pending",
+                "parent": "b"
+              },
+              {
+                "id": "c",
+                "content": "cycle c",
+                "status": "pending",
+                "parent": "d"
+              },
+              {
+                "id": "d",
+                "content": "cycle d",
+                "status": "pending",
+                "parent": "c"
+              },
+              {
+                "id": "e",
+                "content": "child",
+                "status": "pending",
+                "parent": "a"
+              }
+            ]
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "a",
+                "content": "dangling",
+                "status": "pending"
+              },
+              {
+                "id": "b",
+                "content": "self",
+                "status": "pending"
+              },
+              {
+                "id": "c",
+                "content": "cycle c",
+                "status": "pending"
+              },
+              {
+                "id": "d",
+                "content": "cycle d",
+                "status": "pending",
+                "parent": "c"
+              },
+              {
+                "id": "e",
+                "content": "child",
+                "status": "pending",
+                "parent": "a"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 5,
+              "pending": 5,
+              "in_progress": 0,
+              "completed": 0,
+              "cancelled": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "non_dict_items_and_invalid_status",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              "not-a-dict",
+              {
+                "id": "ok",
+                "content": "valid",
+                "status": "weird"
+              }
+            ]
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "?",
+                "content": "(invalid item)",
+                "status": "pending"
+              },
+              {
+                "id": "ok",
+                "content": "valid",
+                "status": "pending"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 2,
+              "pending": 2,
+              "in_progress": 0,
+              "completed": 0,
+              "cancelled": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "empty_content_error",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "",
+                "status": "pending"
+              }
+            ]
+          },
+          "result": {
+            "error": "Todo item '1' has empty or missing content. Each item must have a non-empty description."
+          }
+        }
+      ]
+    },
+    {
+      "name": "whitespace_content_error",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "   ",
+                "status": "pending"
+              }
+            ]
+          },
+          "result": {
+            "error": "Todo item '1' has empty or missing content. Each item must have a non-empty description."
+          }
+        }
+      ]
+    },
+    {
+      "name": "partial_write_rollback",
+      "steps": [
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Keep me",
+                "status": "pending"
+              },
+              {
+                "id": "2",
+                "content": "Also keep me",
+                "status": "completed"
+              }
+            ]
+          },
+          "result": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Keep me",
+                "status": "pending"
+              },
+              {
+                "id": "2",
+                "content": "Also keep me",
+                "status": "completed"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 2,
+              "pending": 1,
+              "in_progress": 0,
+              "completed": 1,
+              "cancelled": 0
+            }
+          }
+        },
+        {
+          "arguments": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Updated",
+                "status": "pending"
+              },
+              {
+                "id": "2",
+                "content": "",
+                "status": "pending"
+              }
+            ]
+          },
+          "result": {
+            "error": "Todo item '2' has empty or missing content. Each item must have a non-empty description."
+          }
+        },
+        {
+          "arguments": {},
+          "result": {
+            "todos": [
+              {
+                "id": "1",
+                "content": "Keep me",
+                "status": "pending"
+              },
+              {
+                "id": "2",
+                "content": "Also keep me",
+                "status": "completed"
+              }
+            ],
+            "revision": 1,
+            "summary": {
+              "total": 2,
+              "pending": 1,
+              "in_progress": 0,
+              "completed": 1,
+              "cancelled": 0
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

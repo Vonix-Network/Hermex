@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added the first oracle-named tool handler: `todo_list`, ported from the pinned v1.0.2
+  `tools/todo_tool.py`. It keeps the oracle's in-memory revisioned store semantics (dedupe by
+  id, priority order, 256-item and 4000-character caps, merge-by-id, parent repair, rejected-write
+  rollback) and is reachable through `hermes tools call todo_list` and `hermes chat --tools`.
+  Its schema and handler outputs are differentially checked against fixtures captured from the
+  pinned oracle; the catalogue moves from 85 catalog-only entries to 84 catalog-only and one
+  user-path-integrated entry. No other tool, provider, persistence, gateway, MCP, plugin, or
+  controls behavior changed.
 - Added a bounded in-memory server-request producer seam (`GatewayRuntime::control_handle`)
   that pushes approval, clarify, sudo, and secret JSON-RPC request frames to attached,
   authenticated viewers that advertised `server_requests`. Unanswered producer requests are

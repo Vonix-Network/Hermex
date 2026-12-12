@@ -9,7 +9,7 @@ use hermes_agent_rs::tools::{
     CatalogueClass, DispatchLimits, DispatchOutcome, DispatchRequest, DispatchStatus, OracleRoute,
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRuntime,
     ToolSchema, DEFAULT_MAX_RESULT_BYTES, ORACLE_COMMIT, ORACLE_TAG, ORACLE_TOOL_COUNT,
-    PRODUCTION_PROBE_TOOLS,
+    PRODUCTION_IMPLEMENTED_ORACLE_TOOLS, PRODUCTION_PROBE_TOOLS,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -71,16 +71,21 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
             .collect::<BTreeSet<_>>()
     );
 
-    assert_eq!(
-        catalogue_class_counts().get("catalog_only"),
-        Some(&ORACLE_TOOL_COUNT)
-    );
+    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&84));
     assert_eq!(catalogue_class_counts().get("dispatchable"), None);
-    assert_eq!(catalogue_class_counts().get("user_path_integrated"), None);
+    assert_eq!(
+        catalogue_class_counts().get("user_path_integrated"),
+        Some(&1)
+    );
     assert_eq!(catalogue_class_counts().get("unimplemented"), None);
-    assert!(oracle_tools()
-        .iter()
-        .all(|tool| tool.class == CatalogueClass::CatalogOnly));
+    assert_eq!(
+        oracle_tools()
+            .iter()
+            .filter(|tool| tool.class != CatalogueClass::CatalogOnly)
+            .map(|tool| tool.name)
+            .collect::<Vec<_>>(),
+        PRODUCTION_IMPLEMENTED_ORACLE_TOOLS
+    );
 
     let read_file = oracle_tool("read_file").expect("read_file is catalogued");
     assert_eq!(read_file.toolset, "file");
@@ -95,21 +100,24 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
 #[test]
 fn production_registration_exports_deterministic_probe_definitions() {
     let runtime = ToolRuntime::production();
+    let mut expected = PRODUCTION_PROBE_TOOLS
+        .iter()
+        .chain(PRODUCTION_IMPLEMENTED_ORACLE_TOOLS)
+        .copied()
+        .collect::<Vec<_>>();
+    expected.sort_unstable();
     let names = runtime.registry().names().collect::<Vec<_>>();
-    assert_eq!(names, PRODUCTION_PROBE_TOOLS);
-    assert_eq!(runtime.registry().len(), PRODUCTION_PROBE_TOOLS.len());
-    assert_eq!(
-        production_registry().names().collect::<Vec<_>>(),
-        PRODUCTION_PROBE_TOOLS
-    );
+    assert_eq!(names, expected);
+    assert_eq!(runtime.registry().len(), expected.len());
+    assert_eq!(production_registry().names().collect::<Vec<_>>(), expected);
     assert!(runtime.registry().get("read_file").is_none());
 
     let definitions = runtime.definitions();
-    assert_eq!(definitions.len(), PRODUCTION_PROBE_TOOLS.len());
+    assert_eq!(definitions.len(), expected.len());
     for definition in &definitions {
         let function = &definition["function"];
         let name = function["name"].as_str().expect("definition name");
-        assert!(PRODUCTION_PROBE_TOOLS.contains(&name));
+        assert!(expected.contains(&name));
         assert_eq!(definition["type"], "function");
         assert_eq!(function["parameters"]["type"], "object");
         assert_eq!(function["parameters"]["additionalProperties"], false);

@@ -5,28 +5,54 @@ is not accepted upstream parity, an official desktop backend, or a deployment ar
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-integration-runtime`
-- Integration base commit: `f34f23a4ea4fbd358c3c4d01fa57e8c01f858151`
-- Combined candidates: agent tool loop `6ad94f3636b746b2c3cf11a1b563995450ceb4a8`,
-  durable gateway controls `7fd9fbda4b213245d50dd12f70d9994230fcd84b`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-tools-parity-wave1`
+- Base commit: `80ea2dab9fa75cea5b81ada0feb4845303dfcc57`
+- Base tree: `eb047582e30b82301075a9ca4ec8c31f46b0ae13`
 - Read-only oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.2`
 - Oracle tag/commit: `v1.0.2` / `750c82d8c6ea29fe0d431cd71d4baef86692eb64`
 
 ## Combined integration state
 
-This worktree is the exact successor of the agent tool-loop candidate and the durable gateway
-controls candidate on the runtime-wiring base. The candidates touch disjoint source and test
-files; only the `CHANGELOG.md` and `PORT_STATUS.md` entries overlapped and both were preserved.
-No source behavior was rewritten during integration.
+This worktree is the exact successor of the `80ea2dab` combined candidate with one bounded
+tools-parity wave. Existing provider, persistence, gateway, MCP, plugin, controls, and CLI
+behavior is unchanged except for the added `todo_list` handler and the catalogue class of that
+one entry.
 
-Fresh whole-tree gates on this combined tree pass: `cargo fmt --all -- --check`,
+Fresh whole-tree gates on this candidate pass: `cargo fmt --all -- --check`,
 `cargo check --all-targets --offline --locked`,
-`cargo test --all-targets --offline --locked --no-fail-fast` (141 passed, 1 ignored),
+`cargo test --all-targets --offline --locked --no-fail-fast` (149 passed, 1 ignored),
 and `cargo clippy --all-targets --all-features --offline --locked -- -D warnings`.
 An isolated `HERMES_HOME` user-path smoke covered mock chat, `chat --tools` through a loopback
-provider, `tools call`, the gateway loopback server-request push/answer fixture, MCP status,
-plugin inspect, sessions list, and doctor. This remains a candidate-only source integration; no
-release, deployment, publication, push, or production effect was performed.
+provider, `tools list`, `tools call todo_list`, and the catalog-only refusal path. This remains a
+candidate-only source integration; no release, deployment, publication, push, or production
+effect was performed.
+
+## Tools parity wave 1
+
+The 85-entry pinned catalogue was classified by side effect and context. The only entry that is
+fully exercisable offline without external services, credentials, filesystem escape, process
+spawn, or protected state is `todo_list` (oracle `tools/todo_tool.py`): an in-memory,
+revisioned task list owned by the agent. It is now `user_path_integrated`; the other 84 entries
+remain `catalog_only`.
+
+| Class | Count | Examples / reason |
+|---|---|---|
+| Pure local agent state | 1 | `todo_list` — implemented |
+| Local filesystem or process | 7 | `read_file`, `write_file`, `patch`, `search_files`, `terminal`, `execute_code`, `process_manage` |
+| Desktop/UI bridge | 12 | `set_theme`, `show_tip`, `read_terminal`, `close_terminal`, `gui_tour`, `focus_pane`, `computer_use`, previews |
+| Credential or connection state | 2 | `manage_connections`, `manage_catalog` |
+| Network or external service | 53 | A2A, browser, Discord, Kanban, mobile, web, vision/video/image, TTS |
+| Session/memory/agent loop | 3 | `memory`, `session_search`, `delegate_task` |
+| Onboarding/project/skills state | 5 | `setup_beat`, `desktop_project`, `skill_manage`, `skill_view`, `skills_list` |
+| Scheduler | 1 | `cronjob_manage` |
+| User interaction | 1 | `clarify` |
+
+Desktop-only tools were excluded because their only offline-observable behavior is an
+"unavailable in this host" error, not a successful handler. Filesystem and process tools were
+excluded from this wave because their upstream contracts include broad path/approval and
+process-lifecycle semantics outside the no-escape/no-spawn boundary. `skills_list` was excluded
+because the oracle creates and scans multiple skill roots and plugin sources; porting it would
+be a separate local-discovery subsystem, not a bounded utility.
 
 ## Candidate boundary
 
@@ -37,7 +63,7 @@ release, deployment, publication, push, or production effect was performed.
 | Loopback WebSocket | wired; handshake deadline and 64-connection ceiling added | fresh parent full-test and direct integration runs passed; AF_UNIX remains unavailable |
 | CLI/profile/config path | wired; selected home is ensured before command use | Unix adversarial symlink tests pass; Windows ACL/reparse behavior not executed |
 | Provider text/streaming execution | wired for deterministic mock and loopback OpenAI-compatible fixtures | no live network provider or credential path |
-| Bounded agent tool-call loop | wired for the six dispatchable `port_probe_*` tools only | catalogued oracle tools remain fail-closed `not_implemented`; no upstream tool parity |
+| Bounded agent tool-call loop | wired for six `port_probe_*` witnesses plus the real `todo_list` handler | the other 84 catalogued oracle tools remain fail-closed `not_implemented` |
 | Durable persistence | wired; schema v3 stores assistant tool calls plus paired tool results | v1/v2 migration tests pass; no oracle byte-for-byte schema parity claim |
 | Server-request/control push and replay | bounded in-memory approval/clarify/sudo/secret producer; loopback fixtures pass | no provider/tool trigger, vault prompt, persistence, or multi-actor policy |
 | Provider/tool-triggered approvals, live MCP execution, live plugin execution | unsupported | control state machine has no provider/tool producer; MCP/plugin manifests are declarative and disabled by default |
@@ -67,20 +93,27 @@ creation sequence, including for `session-9`/`session-10` ordering.
 ## Bounded tool-call loop
 
 `Agent::chat_with_tools_options` (and `hermes chat --tools`) is the only agent-facing production
-path that executes tools. It sends explicit `tools` definitions for the six `port_probe_*` handlers,
-accepts at most four calls per response and eight calls per turn by default, clamps every dispatch
-to the tool runtime's timeout, and stops on cancellation without a follow-up provider request. Each
-accepted round persists exactly one assistant tool-call row and one paired `tool` row per call in a
-single SQLite transaction before the next provider call. Unknown, catalogued-only, malformed,
-oversized, and out-of-scope calls are recorded as bounded tool errors and never reach a handler.
+path that executes tools. It sends explicit `tools` definitions for the six `port_probe_*` witnesses
+and `todo_list`, accepts at most four calls per response and eight calls per turn by default, clamps
+every dispatch to the tool runtime's timeout, and stops on cancellation without a follow-up provider
+request. Each accepted round persists exactly one assistant tool-call row and one paired `tool` row
+per call in a single SQLite transaction before the next provider call. Unknown, catalogued-only,
+malformed, oversized, and out-of-scope calls are recorded as bounded tool errors and never reach a
+handler.
+
+`todo_list` is the first oracle-named handler on that path. Its schema and normalization rules were
+differentially checked against fixtures captured from the pinned `tools/todo_tool.py` (dedupe,
+order, caps, merge, parent repair, rollback); state lives in one in-memory store per `ToolRuntime`
+and is never persisted or written to disk. Like the oracle's per-agent `TodoStore`, a new runtime
+starts empty, so `hermes tools call todo_list` does not carry state between separate invocations.
 
 The text `chat` path refuses a provider response that contains tool calls. The mock provider remains
-text-only. This is not upstream tool parity: the 85 catalogued oracle tools remain non-dispatchable,
-and MCP/plugin execution is not implemented.
+text-only. This is not full upstream tool parity: the other 84 catalogued oracle tools remain
+non-dispatchable, and MCP/plugin execution is not implemented.
 
 ## Unsupported or unavailable behavior
 
-Live network providers and credentials, the 85 catalogued oracle tool handlers,
+Live network providers and credentials, the other 84 catalogued oracle tool handlers,
 provider/tool-triggered approvals, vault and multi-actor approval policy, live MCP/plugin
 execution, desktop completion, public binds, Windows named pipes, and external
 service/deployment behavior remain outside this candidate. AF_UNIX listener/control bootstrap was

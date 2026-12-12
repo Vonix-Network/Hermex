@@ -6,10 +6,10 @@
 //! validation, and exposes a production-callable dispatcher with bounded
 //! arguments, results, timeouts, cancellation, and redaction.
 //!
-//! Boundary: the oracle tools are [`CatalogueClass::CatalogOnly`] here. No
-//! upstream handler, MCP bridge, plugin, approval, or agent-loop integration is
-//! claimed. Only the deterministic `port_probe_*` tools below are dispatchable,
-//! and they perform no external side effects.
+//! Boundary: every oracle tool is [`CatalogueClass::CatalogOnly`] except
+//! `todo_list`, which is [`CatalogueClass::UserPathIntegrated`] and backed by
+//! the in-memory store in [`todo`]. No other upstream handler, MCP bridge,
+//! plugin, approval, or agent-loop integration is claimed.
 //!
 //! Timeouts and cancellation are cooperative: dispatch stops waiting and cancels
 //! the shared token at the deadline, but a handler that never checks its
@@ -17,6 +17,7 @@
 //! result remains bounded either way.
 
 mod catalogue;
+mod todo;
 
 pub use catalogue::{
     catalogue_class_counts, oracle_tool, oracle_tools, ORACLE_COMMIT, ORACLE_TAG, ORACLE_TOOLS,
@@ -60,6 +61,9 @@ pub const PRODUCTION_PROBE_TOOLS: &[&str] = &[
     "port_probe_secret",
     "port_probe_slow",
 ];
+
+/// Oracle-named tools with a real handler in [`production_registry`].
+pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &["todo_list"];
 
 // ── Oracle catalogue ────────────────────────────────────────────────────────
 
@@ -117,6 +121,40 @@ pub struct OracleTool {
 
 // ── Schema model ────────────────────────────────────────────────────────────
 
+/// One documented property of an object item inside an array property.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectProperty {
+    name: String,
+    schema: PropertySchema,
+    description: Option<String>,
+}
+
+impl ObjectProperty {
+    pub fn new(name: &str, schema: PropertySchema) -> Self {
+        Self {
+            name: name.to_owned(),
+            schema,
+            description: None,
+        }
+    }
+
+    pub fn described(name: &str, schema: PropertySchema, description: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            schema,
+            description: Some(description.to_owned()),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut value = self.schema.to_json();
+        if let (Some(object), Some(description)) = (value.as_object_mut(), &self.description) {
+            object.insert("description".to_owned(), json!(description));
+        }
+        value
+    }
+}
+
 /// Explicit property schema. Every registered property is validated before a
 /// handler runs; undeclared argument names are always refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +162,11 @@ pub enum PropertySchema {
     String {
         min_len: usize,
         max_len: usize,
+        allowed: Option<Vec<String>>,
+    },
+    /// A string with no advertised length bounds; the dispatch argument cap
+    /// still bounds the whole call.
+    PlainString {
         allowed: Option<Vec<String>>,
     },
     Integer {
@@ -134,6 +177,14 @@ pub enum PropertySchema {
     StringArray {
         max_items: usize,
         max_item_len: usize,
+    },
+    /// An array whose item shape is advertised for the model but normalized by
+    /// the handler, matching upstream handlers that tolerate malformed items
+    /// and turn them into deterministic placeholders instead of failing the
+    /// whole call. Only the array type itself is enforced here.
+    ObjectArray {
+        properties: Vec<ObjectProperty>,
+        required: Vec<String>,
     },
 }
 
@@ -154,6 +205,16 @@ impl PropertySchema {
         }
     }
 
+    pub fn plain_string() -> Self {
+        Self::PlainString { allowed: None }
+    }
+
+    pub fn plain_string_enum(values: &[&str]) -> Self {
+        Self::PlainString {
+            allowed: Some(values.iter().map(|value| (*value).to_owned()).collect()),
+        }
+    }
+
     pub fn integer(minimum: i64, maximum: i64) -> Self {
         Self::Integer { minimum, maximum }
     }
@@ -166,6 +227,13 @@ impl PropertySchema {
         Self::StringArray {
             max_items,
             max_item_len,
+        }
+    }
+
+    pub fn object_array(properties: Vec<ObjectProperty>, required: &[&str]) -> Self {
+        Self::ObjectArray {
+            properties,
+            required: required.iter().map(|name| (*name).to_owned()).collect(),
         }
     }
 
@@ -185,6 +253,14 @@ impl PropertySchema {
                 }
                 Value::Object(schema)
             }
+            Self::PlainString { allowed } => {
+                let mut schema = Map::new();
+                schema.insert("type".to_owned(), json!("string"));
+                if let Some(values) = allowed {
+                    schema.insert("enum".to_owned(), json!(values));
+                }
+                Value::Object(schema)
+            }
             Self::Integer { minimum, maximum } => json!({
                 "type": "integer",
                 "minimum": minimum,
@@ -199,6 +275,23 @@ impl PropertySchema {
                 "items": {"type": "string", "maxLength": max_item_len},
                 "maxItems": max_items,
             }),
+            Self::ObjectArray {
+                properties,
+                required,
+            } => {
+                let item_properties = properties
+                    .iter()
+                    .map(|property| (property.name.clone(), property.to_json()))
+                    .collect::<Map<_, _>>();
+                json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": item_properties,
+                        "required": required,
+                    },
+                })
+            }
         }
     }
 
@@ -222,6 +315,22 @@ impl PropertySchema {
                         format!("argument '{field}' is outside the allowed string length"),
                     ));
                 }
+                if let Some(values) = allowed {
+                    if !values.iter().any(|candidate| candidate == text) {
+                        return Err(ToolError::new(
+                            ToolErrorCode::ArgumentRange,
+                            format!("argument '{field}' is not an allowed value"),
+                        ));
+                    }
+                }
+            }
+            Self::PlainString { allowed } => {
+                let Some(text) = value.as_str() else {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be a string"),
+                    ));
+                };
                 if let Some(values) = allowed {
                     if !values.iter().any(|candidate| candidate == text) {
                         return Err(ToolError::new(
@@ -284,15 +393,47 @@ impl PropertySchema {
                     }
                 }
             }
+            Self::ObjectArray { .. } => {
+                if !value.is_array() {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be an array"),
+                    ));
+                }
+            }
         }
         Ok(())
     }
 }
 
+/// One top-level property: its schema plus the model-facing metadata the
+/// pinned oracle advertises.
+#[derive(Clone, Debug, PartialEq)]
+struct PropertyDefinition {
+    schema: PropertySchema,
+    description: Option<String>,
+    default: Option<Value>,
+}
+
+impl PropertyDefinition {
+    fn to_json(&self) -> Value {
+        let mut value = self.schema.to_json();
+        if let Some(object) = value.as_object_mut() {
+            if let Some(description) = &self.description {
+                object.insert("description".to_owned(), json!(description));
+            }
+            if let Some(default) = &self.default {
+                object.insert("default".to_owned(), default.clone());
+            }
+        }
+        value
+    }
+}
+
 /// Validated object schema for one tool call.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ToolSchema {
-    properties: BTreeMap<String, PropertySchema>,
+    properties: BTreeMap<String, PropertyDefinition>,
     required: BTreeSet<String>,
 }
 
@@ -302,7 +443,49 @@ impl ToolSchema {
     }
 
     pub fn property(mut self, name: &str, schema: PropertySchema) -> Self {
-        self.properties.insert(name.to_owned(), schema);
+        self.properties.insert(
+            name.to_owned(),
+            PropertyDefinition {
+                schema,
+                description: None,
+                default: None,
+            },
+        );
+        self
+    }
+
+    pub fn property_documented(
+        mut self,
+        name: &str,
+        schema: PropertySchema,
+        description: &str,
+    ) -> Self {
+        self.properties.insert(
+            name.to_owned(),
+            PropertyDefinition {
+                schema,
+                description: Some(description.to_owned()),
+                default: None,
+            },
+        );
+        self
+    }
+
+    pub fn property_default(
+        mut self,
+        name: &str,
+        schema: PropertySchema,
+        description: &str,
+        default: Value,
+    ) -> Self {
+        self.properties.insert(
+            name.to_owned(),
+            PropertyDefinition {
+                schema,
+                description: Some(description.to_owned()),
+                default: Some(default),
+            },
+        );
         self
     }
 
@@ -336,9 +519,9 @@ impl ToolSchema {
                 format!("unknown argument(s): {}", unknown.join(", ")),
             ));
         }
-        for (name, schema) in &self.properties {
+        for (name, property) in &self.properties {
             if let Some(value) = arguments.get(name) {
-                schema.validate(name, value)?;
+                property.schema.validate(name, value)?;
             }
         }
         Ok(())
@@ -348,7 +531,7 @@ impl ToolSchema {
         let properties = self
             .properties
             .iter()
-            .map(|(name, schema)| (name.clone(), schema.to_json()))
+            .map(|(name, property)| (name.clone(), property.to_json()))
             .collect::<Map<_, _>>();
         json!({
             "type": "object",
@@ -865,10 +1048,11 @@ pub struct ToolRuntime {
 }
 
 impl ToolRuntime {
-    /// Production runtime with the deterministic probe registry and default limits.
+    /// Production runtime with the deterministic probe registry, the in-memory
+    /// `todo_list` store, and default limits.
     pub fn production() -> Self {
         Self::from_registry_with_limits(production_registry(), DispatchLimits::default())
-            .expect("production probe registry and limits are valid")
+            .expect("production registry and limits are valid")
     }
 
     pub fn from_registry(registry: ToolRegistry) -> Result<Self, RegistryError> {
@@ -1118,10 +1302,14 @@ fn dispatch_status(code: ToolErrorCode) -> DispatchStatus {
 
 // ── Production probe registry ───────────────────────────────────────────────
 
-/// Build the deterministic probe registry without wrapping it in a runtime.
+/// Build the deterministic production registry without wrapping it in a runtime.
+///
+/// The six `port_probe_*` tools are synthetic runtime witnesses. `todo_list`
+/// is the first oracle-named tool with a real, offline handler in this lane.
 pub fn production_registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     register_probe_tools(&mut registry).expect("built-in probe registrations are valid");
+    todo::register_todo_tool(&mut registry).expect("todo_list registration is valid");
     registry
 }
 

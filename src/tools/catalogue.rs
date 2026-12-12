@@ -8,9 +8,10 @@
 //! `registry.dispatch`; `AgentLoop` tools are refused by
 //! `tools.calls.handle_function_call` because `run_agent` owns them.
 //!
-//! Every entry is `CatalogueClass::CatalogOnly` in this candidate: the port
-//! records the upstream identity and schema surface but registers no handler,
-//! so none of them is dispatchable here.
+//! Every entry is `CatalogueClass::CatalogOnly` except `todo_list`, which has
+//! a real offline handler and is reachable from `hermes chat --tools`. The
+//! remaining 84 entries record the upstream identity and schema surface but
+//! register no handler, so none of them is dispatchable here.
 
 use super::{CatalogueClass, OracleRoute, OracleTool};
 use std::collections::BTreeMap;
@@ -555,7 +556,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "todo_list",
         toolset: "todo",
         required: &[],
-        class: CatalogueClass::CatalogOnly,
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::AgentLoop,
     },
     OracleTool {
@@ -636,8 +637,8 @@ pub fn oracle_tool(name: &str) -> Option<&'static OracleTool> {
         .map(|index| &ORACLE_TOOLS[index])
 }
 
-/// Counts by port classification. This candidate has no dispatchable oracle
-/// tools, so the expected result is 85 catalog-only entries.
+/// Counts by port classification. This candidate has one user-path-integrated
+/// oracle tool (`todo_list`) and 84 catalog-only entries.
 pub fn catalogue_class_counts() -> BTreeMap<&'static str, usize> {
     let mut counts = BTreeMap::new();
     for tool in ORACLE_TOOLS {

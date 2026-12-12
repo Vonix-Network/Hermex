@@ -449,7 +449,7 @@ fn tools_command(args: ToolsArgs) -> Result<String, AppError> {
                     "oracle_commit": tools::ORACLE_COMMIT,
                     "oracle_tool_count": tools::ORACLE_TOOL_COUNT,
                     "classes": tools::catalogue_class_counts(),
-                    "note": "catalogued oracle tools remain non-dispatchable; only the listed names are bound to handlers"
+                    "note": "listed names are bound to handlers; all other catalogued oracle tools remain non-dispatchable"
                 },
                 "limits": {
                     "max_argument_bytes": limits.max_argument_bytes,

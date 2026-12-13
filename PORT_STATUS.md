@@ -6,8 +6,10 @@ candidate and is not accepted as the product.
 
 ## Pinned identity
 
-- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3`
-- Branch: `port/full-v1.0.3`
+- Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
+- Branch: `port/full-v1.0.3-completion`
+- Active candidate HEAD: `ebd0666e94301299b58bfae6d9ffa8f535bc4fd7`
+- Active candidate tree: `70804070b1af2534b4a7378fa87495982ce87e08`
 - Candidate base: `b87b1a0fe06e56228cf82c84ff184c85544edeee`
 - Candidate base tree: `2925fab1b60ff082126ad8ae2a1b051ea703b1ef`
 - Candidate base label: interrupted-worker handoff checkpoint; not accepted (see the
@@ -45,7 +47,7 @@ exercised it. `VERIFIED` means parent-owned checks on the exact merged candidate
 | Persistence and sessions | `persistence/`, `persistence_assembly.py`, `sqlite_support.py`, `session_*` | PARTIAL: bounded store exists; full schema/recovery absent | Round trips, migrations, restart/replay, retention, corruption, isolation |
 | Agent turn kernel | `run_agent.py`, `agent/`, `session_rules/` | PARTIAL: local mock seam only | Provider streaming, compression, interruption, cancellation, recovery, failure parity |
 | Providers and model routing | `providers/`, `model_tools.py`, provider configuration | SOURCE_PRESENT only | Provider registry, defaults, auth refusal, request/response fixtures, streaming |
-| Tools and toolsets | `tools/`, `toolsets.py`, `toolset_distributions.py`, `agent/tool_executor.py` | SOURCE_PRESENT only | Complete catalog-to-handler join and one real witness per handler family |
+| Tools and toolsets | `tools/`, `toolsets.py`, `toolset_distributions.py`, `agent/tool_executor.py` | PARTIAL: 85 catalogued built-ins are pinned; 41 are classified user-path integrated, 1 is capability-dispatchable, 18 have host-contract handlers, 24 have external-contract handlers, and `clarify` is an interactive capability seam; full handler/user-path parity remains unproven | Complete catalog-to-handler join and one real witness per handler family |
 | Terminal backends | `terminal_backends/`, `tools/terminal*` | SOURCE_PRESENT only | Local, Docker, SSH, Modal, Daytona, Vercel and plugin backend contracts |
 | Filesystem/web/media/process tools | `tools/`, `browser/`, `speech/` | SOURCE_PRESENT only | Scoped capability, redaction, limits, errors, and disposable runtime probes |
 | Approvals and controls | `approval/`, `tools/`, session control paths | SOURCE_PRESENT only | Allow/deny, interruption, replay, foreign-scope, timeout, and audit cases |

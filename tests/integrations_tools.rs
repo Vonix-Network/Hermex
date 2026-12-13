@@ -200,7 +200,7 @@ fn manage_catalog_validates_then_returns_the_desktop_refusal() {
     assert!(out["error"]
         .as_str()
         .unwrap()
-        .contains("unknown argument in items[0]: version"));
+        .contains("unknown item field(s) version"));
 
     let (status, out, _) = call(
         &rt,

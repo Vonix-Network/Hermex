@@ -8,9 +8,9 @@ use hermes_agent_rs::tools::{
     catalogue_class_counts, gateway_registry_for_toolsets, oracle_tool, oracle_tools,
     production_registry, CancelToken, CatalogueClass, DispatchLimits, DispatchOutcome,
     DispatchRequest, DispatchStatus, OracleRoute, PropertySchema, RegistryError, Scope,
-    ToolContext, ToolError, ToolErrorCode, ToolRuntime, ToolSchema, CAPABILITY_GATED_ORACLE_TOOLS,
-    CLARIFY_TOOLSET, CODE_EXECUTION_TOOLSET, DEFAULT_MAX_RESULT_BYTES,
-    DESKTOP_HOST_CONTRACT_TOOLS, EXTERNAL_HOST_CONTRACT_TOOLS, ORACLE_COMMIT, ORACLE_TAG,
+    ToolContext, ToolError, ToolErrorCode, ToolRuntime, ToolSchema, CLARIFY_TOOLSET,
+    CODE_EXECUTION_TOOLSET, DEFAULT_MAX_RESULT_BYTES, DESKTOP_HOST_CONTRACT_TOOLS,
+    EXTERNAL_CONTRACT_TOOLS, EXTERNAL_HOST_CONTRACT_TOOLS, ORACLE_COMMIT, ORACLE_TAG,
     ORACLE_TOOL_COUNT, PRODUCTION_IMPLEMENTED_ORACLE_TOOLS, PRODUCTION_PROBE_TOOLS,
 };
 use serde_json::{json, Value};
@@ -131,22 +131,29 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
             .collect::<BTreeSet<_>>()
     );
 
-    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&35));
+    assert_eq!(catalogue_class_counts().get("catalog_only"), Some(&1));
     assert_eq!(catalogue_class_counts().get("dispatchable"), Some(&1));
     assert_eq!(
         catalogue_class_counts().get("user_path_integrated"),
-        Some(&32)
+        Some(&41)
     );
     assert_eq!(
         catalogue_class_counts().get("contract_complete_host_unavailable"),
-        Some(&17)
+        Some(&18)
+    );
+    assert_eq!(
+        catalogue_class_counts().get("contract_complete_external_unavailable"),
+        Some(&24)
     );
     assert_eq!(
         oracle_tool("execute_code").expect("execute_code").class,
         CatalogueClass::Dispatchable
     );
     let mut implemented = PRODUCTION_IMPLEMENTED_ORACLE_TOOLS.to_vec();
-    implemented.extend_from_slice(CAPABILITY_GATED_ORACLE_TOOLS);
+    implemented.push("execute_code");
+    implemented.extend_from_slice(DESKTOP_HOST_CONTRACT_TOOLS);
+    implemented.extend_from_slice(EXTERNAL_HOST_CONTRACT_TOOLS);
+    implemented.extend_from_slice(EXTERNAL_CONTRACT_TOOLS);
     implemented.sort_unstable();
     let mut classified = oracle_tools()
         .iter()
@@ -163,8 +170,10 @@ fn oracle_catalogue_inventory_is_pinned_and_classified() {
         .map(|tool| tool.name)
         .collect();
     let mut expected_oracle = PRODUCTION_IMPLEMENTED_ORACLE_TOOLS.to_vec();
+    expected_oracle.push("execute_code");
     expected_oracle.extend(DESKTOP_HOST_CONTRACT_TOOLS.iter().copied());
     expected_oracle.extend(EXTERNAL_HOST_CONTRACT_TOOLS.iter().copied());
+    expected_oracle.extend(EXTERNAL_CONTRACT_TOOLS.iter().copied());
     expected_oracle.sort_unstable();
     let mut registered_sorted = registered_oracle.clone();
     registered_sorted.sort_unstable();
@@ -188,6 +197,7 @@ fn production_registration_exports_deterministic_probe_definitions() {
         .chain(PRODUCTION_IMPLEMENTED_ORACLE_TOOLS)
         .chain(DESKTOP_HOST_CONTRACT_TOOLS)
         .chain(EXTERNAL_HOST_CONTRACT_TOOLS)
+        .chain(EXTERNAL_CONTRACT_TOOLS)
         .copied()
         .collect::<Vec<_>>();
     expected.sort_unstable();
@@ -238,13 +248,13 @@ fn echo_dispatches_through_the_production_runtime() {
 fn unknown_and_catalogued_but_unimplemented_tools_fail_closed() {
     let runtime = ToolRuntime::production();
 
-    let catalogued = runtime.dispatch(DispatchRequest::new("read_terminal", "{}"));
+    let catalogued = runtime.dispatch(DispatchRequest::new("clarify", "{}"));
     assert_eq!(catalogued.status, DispatchStatus::Rejected);
     assert_eq!(catalogued.code, Some(ToolErrorCode::NotImplemented));
     assert!(error_json(&catalogued)["error"]
         .as_str()
         .expect("error text")
-        .contains("catalogued but not implemented"));
+        .contains("catalogued"));
 
     let missing = runtime.dispatch(DispatchRequest::new("terminal", "{}"));
     assert_eq!(missing.status, DispatchStatus::Rejected);

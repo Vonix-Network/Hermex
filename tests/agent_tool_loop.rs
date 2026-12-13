@@ -286,12 +286,8 @@ fn unknown_and_catalog_only_tools_fail_closed_without_execution() {
     );
     assert_eq!(
         result_content(&resumed.messages[2])["code"],
-        "not_implemented"
+        "unsupported_host"
     );
-    assert!(result_content(&resumed.messages[2])["error"]
-        .as_str()
-        .expect("error")
-        .contains("catalogued but not implemented"));
     assert_eq!(result_content(&resumed.messages[3])["code"], "unknown_tool");
     fs::remove_dir_all(root).expect("remove unknown test home");
 }

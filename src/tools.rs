@@ -41,8 +41,8 @@ mod code_execution;
 mod connectors;
 mod cron;
 mod date;
-mod desktop_bridge;
 mod delegate;
+mod desktop_bridge;
 mod discord;
 mod filesystem;
 mod kanban;
@@ -141,6 +141,7 @@ pub const PRODUCTION_IMPLEMENTED_ORACLE_TOOLS: &[&str] = &[
     "a2a_list",
     "a2a_orchestrate",
     "cronjob_manage",
+    "delegate_task",
     "desktop_preview",
     "desktop_project",
     "jina_extract",
@@ -210,6 +211,33 @@ pub const EXTERNAL_HOST_CONTRACT_TOOLS: &[&str] = &[
     "discord_admin",
     "manage_catalog",
     "manage_connections",
+];
+
+pub const EXTERNAL_CONTRACT_TOOLS: &[&str] = &[
+    "image_generate",
+    "video_generate",
+    "vision_analyze",
+    "video_analyze",
+    "text_to_speech",
+    "x_search",
+    "xai_video_edit",
+    "xai_video_extend",
+    "mobile_alarm_cancel",
+    "mobile_alarm_create",
+    "mobile_alarms_list",
+    "mobile_calendar_create",
+    "mobile_calendar_events",
+    "mobile_contacts_search",
+    "mobile_devices",
+    "mobile_health_log",
+    "mobile_health_summary",
+    "mobile_location",
+    "mobile_reminder_complete",
+    "mobile_reminder_create",
+    "mobile_reminder_update",
+    "mobile_reminders_list",
+    "mobile_request_result",
+    "mobile_timer_start",
 ];
 
 // ── Oracle catalogue ────────────────────────────────────────────────────────
@@ -339,10 +367,14 @@ pub enum PropertySchema {
     /// An integer with no advertised bounds, matching oracle schemas such as
     /// `process_manage.offset`.
     IntegerUnbounded,
-    Boolean,
+    Boolean {
+        allowed: Option<Vec<bool>>,
+    },
     StringArray {
+        min_items: usize,
         max_items: usize,
         max_item_len: usize,
+        allowed: Option<Vec<String>>,
     },
     /// An array whose item shape is advertised for the model but normalized by
     /// the handler, matching upstream handlers that tolerate malformed items
@@ -351,6 +383,8 @@ pub enum PropertySchema {
     ObjectArray {
         properties: Vec<ObjectProperty>,
         required: Vec<String>,
+        min_items: usize,
+        max_items: usize,
     },
     /// Either a boolean or an array of bounded strings, matching the oracle's
     /// `terminal.notify` `anyOf` schema.
@@ -363,6 +397,9 @@ pub enum PropertySchema {
     Number {
         minimum: f64,
         maximum: f64,
+    },
+    NumberAbove {
+        minimum: f64,
     },
     /// An array of integers of an exact advertised length (e.g. a 2-item
     /// pixel coordinate). Callers use `integer_array_bounded(min, max)`;
@@ -425,13 +462,44 @@ impl PropertySchema {
     }
 
     pub fn boolean() -> Self {
-        Self::Boolean
+        Self::Boolean { allowed: None }
     }
 
     pub fn string_array(max_items: usize, max_item_len: usize) -> Self {
         Self::StringArray {
+            min_items: 0,
             max_items,
             max_item_len,
+            allowed: None,
+        }
+    }
+
+    pub fn string_array_bounded(min_items: usize, max_items: usize, max_item_len: usize) -> Self {
+        Self::StringArray {
+            min_items,
+            max_items,
+            max_item_len,
+            allowed: None,
+        }
+    }
+
+    pub fn string_array_enum(
+        min_items: usize,
+        max_items: usize,
+        max_item_len: usize,
+        values: &[&str],
+    ) -> Self {
+        Self::StringArray {
+            min_items,
+            max_items,
+            max_item_len,
+            allowed: Some(values.iter().map(|value| (*value).to_owned()).collect()),
+        }
+    }
+
+    pub fn boolean_enum(values: &[bool]) -> Self {
+        Self::Boolean {
+            allowed: Some(values.to_vec()),
         }
     }
 
@@ -439,7 +507,28 @@ impl PropertySchema {
         Self::ObjectArray {
             properties,
             required: required.iter().map(|name| (*name).to_owned()).collect(),
+            min_items: 0,
+            max_items: 0,
         }
+    }
+
+    pub fn object_array_bounded(
+        properties: Vec<ObjectProperty>,
+        required: &[&str],
+        min_items: usize,
+        max_items: usize,
+    ) -> Self {
+        debug_assert!(min_items <= max_items);
+        Self::ObjectArray {
+            properties,
+            required: required.iter().map(|name| (*name).to_owned()).collect(),
+            min_items,
+            max_items,
+        }
+    }
+
+    pub fn object_array_passthrough(properties: Vec<ObjectProperty>, required: &[&str]) -> Self {
+        Self::object_array(properties, required)
     }
 
     pub fn boolean_or_string_array(max_items: usize, max_item_len: usize) -> Self {
@@ -451,6 +540,10 @@ impl PropertySchema {
 
     pub fn number(minimum: f64, maximum: f64) -> Self {
         Self::Number { minimum, maximum }
+    }
+
+    pub fn number_above(minimum: f64) -> Self {
+        Self::NumberAbove { minimum }
     }
 
     pub fn integer_array(exact_len: usize) -> Self {
@@ -512,31 +605,53 @@ impl PropertySchema {
                 "minimum": minimum,
             }),
             Self::IntegerUnbounded => json!({"type": "integer"}),
-            Self::Boolean => json!({"type": "boolean"}),
+            Self::Boolean { allowed } => {
+                let mut schema = json!({"type": "boolean"});
+                if let Some(values) = allowed {
+                    schema["enum"] = json!(values);
+                }
+                schema
+            }
             Self::StringArray {
+                min_items,
                 max_items,
                 max_item_len,
-            } => json!({
-                "type": "array",
-                "items": {"type": "string", "maxLength": max_item_len},
-                "maxItems": max_items,
-            }),
+                allowed,
+            } => {
+                let mut schema = json!({
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": max_item_len},
+                    "minItems": min_items,
+                    "maxItems": max_items,
+                });
+                if let Some(values) = allowed {
+                    schema["items"]["enum"] = json!(values);
+                }
+                schema
+            }
             Self::ObjectArray {
                 properties,
                 required,
+                min_items,
+                max_items,
             } => {
                 let item_properties = properties
                     .iter()
                     .map(|property| (property.name.clone(), property.to_json()))
                     .collect::<Map<_, _>>();
-                json!({
+                let mut schema = json!({
                     "type": "array",
                     "items": {
                         "type": "object",
                         "properties": item_properties,
                         "required": required,
                     },
-                })
+                });
+                if *min_items > 0 || *max_items > 0 {
+                    schema["minItems"] = json!(min_items);
+                    schema["maxItems"] = json!(max_items);
+                }
+                schema
             }
             Self::BooleanOrStringArray {
                 max_items,
@@ -555,6 +670,10 @@ impl PropertySchema {
                 "type": "number",
                 "minimum": minimum,
                 "maximum": maximum,
+            }),
+            Self::NumberAbove { minimum } => json!({
+                "type": "number",
+                "exclusiveMinimum": minimum,
             }),
             Self::IntegerArray {
                 min_items,
@@ -651,17 +770,28 @@ impl PropertySchema {
                     ));
                 }
             }
-            Self::Boolean => {
-                if !value.is_boolean() {
+            Self::Boolean { allowed } => {
+                let Some(boolean) = value.as_bool() else {
                     return Err(ToolError::new(
                         ToolErrorCode::ArgumentType,
                         format!("argument '{field}' must be a boolean"),
                     ));
+                };
+                if allowed
+                    .as_ref()
+                    .is_some_and(|values| !values.contains(&boolean))
+                {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!("argument '{field}' is not an allowed value"),
+                    ));
                 }
             }
             Self::StringArray {
+                min_items,
                 max_items,
                 max_item_len,
+                allowed,
             } => {
                 let Some(items) = value.as_array() else {
                     return Err(ToolError::new(
@@ -669,10 +799,10 @@ impl PropertySchema {
                         format!("argument '{field}' must be an array of strings"),
                     ));
                 };
-                if items.len() > *max_items {
+                if items.len() < *min_items || items.len() > *max_items {
                     return Err(ToolError::new(
                         ToolErrorCode::ArgumentRange,
-                        format!("argument '{field}' has too many items"),
+                        format!("argument '{field}' has an invalid item count"),
                     ));
                 }
                 for item in items {
@@ -682,20 +812,69 @@ impl PropertySchema {
                             format!("argument '{field}' must be an array of strings"),
                         ));
                     };
-                    if text.chars().count() > *max_item_len {
+                    if text.chars().count() > *max_item_len
+                        || allowed
+                            .as_ref()
+                            .is_some_and(|values| !values.iter().any(|value| value == text))
+                    {
                         return Err(ToolError::new(
                             ToolErrorCode::ArgumentRange,
-                            format!("argument '{field}' contains an over-long item"),
+                            format!("argument '{field}' contains an invalid item"),
                         ));
                     }
                 }
             }
-            Self::ObjectArray { .. } => {
-                if !value.is_array() {
+            Self::ObjectArray {
+                properties,
+                required,
+                min_items,
+                max_items,
+            } => {
+                let Some(items) = value.as_array() else {
                     return Err(ToolError::new(
                         ToolErrorCode::ArgumentType,
                         format!("argument '{field}' must be an array"),
                     ));
+                };
+                if *max_items > 0 && items.len() < *min_items {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!("argument '{field}' has too few items"),
+                    ));
+                }
+                if *max_items > 0 && items.len() > *max_items {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!("argument '{field}' has too many items"),
+                    ));
+                }
+                if *max_items > 0 {
+                    for (index, item) in items.iter().enumerate() {
+                        let Some(object) = item.as_object() else {
+                            return Err(ToolError::new(
+                                ToolErrorCode::ArgumentType,
+                                format!("argument '{field}[{index}]' must be an object"),
+                            ));
+                        };
+                        for name in required {
+                            if !object.contains_key(name) {
+                                return Err(ToolError::new(
+                                    ToolErrorCode::MissingArgument,
+                                    format!(
+                                        "argument '{field}[{index}]' is missing required field '{name}'"
+                                    ),
+                                ));
+                            }
+                        }
+                        for property in properties {
+                            if let Some(value) = object.get(&property.name) {
+                                property.schema.validate(
+                                    &format!("{field}[{index}].{}", property.name),
+                                    value,
+                                )?;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -744,6 +923,20 @@ impl PropertySchema {
                     return Err(ToolError::new(
                         ToolErrorCode::ArgumentRange,
                         format!("argument '{field}' is outside the allowed number range"),
+                    ));
+                }
+            }
+            Self::NumberAbove { minimum } => {
+                let Some(number) = value.as_f64() else {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentType,
+                        format!("argument '{field}' must be a number"),
+                    ));
+                };
+                if number <= *minimum {
+                    return Err(ToolError::new(
+                        ToolErrorCode::ArgumentRange,
+                        format!("argument '{field}' must be greater than {minimum}"),
                     ));
                 }
             }
@@ -881,6 +1074,12 @@ impl ToolSchema {
         self
     }
 
+    pub fn merge(mut self, other: ToolSchema) -> Self {
+        self.properties.extend(other.properties);
+        self.required.extend(other.required);
+        self
+    }
+
     fn validate(&self, arguments: &Map<String, Value>) -> Result<(), ToolError> {
         let missing = self
             .required
@@ -947,6 +1146,8 @@ pub enum ToolErrorCode {
     Timeout,
     HandlerError,
     Internal,
+    /// A provider/media backend is unavailable; the request was not executed.
+    ProviderUnavailable,
     /// A required persisted-state slice is absent (e.g. the desktop-bridge
     /// state file has no entry for the requested surface). Distinct from a
     /// handler failure so callers can tell "nothing stored yet" apart.
@@ -972,6 +1173,7 @@ impl ToolErrorCode {
             Self::Timeout => "timeout",
             Self::HandlerError => "handler_error",
             Self::Internal => "internal",
+            Self::ProviderUnavailable => "provider_unavailable",
             Self::MissingState => "missing_state",
             Self::UnsupportedHost => "unsupported_host",
         }
@@ -1173,6 +1375,21 @@ impl ToolRegistry {
             false,
             None,
         )
+    }
+
+    pub fn register_with_extended_deadline<F>(
+        &mut self,
+        name: &str,
+        description: &str,
+        schema: ToolSchema,
+        scopes: &[Scope],
+        handler: F,
+        timeout: Duration,
+    ) -> Result<(), RegistryError>
+    where
+        F: Fn(&ToolContext, &Value) -> Result<Value, ToolError> + Send + Sync + 'static,
+    {
+        self.register_with_timeout(name, description, schema, scopes, handler, Some(timeout))
     }
 
     /// Raise (or lower) the synchronous deadline ceiling for one registered
@@ -1385,6 +1602,7 @@ pub struct ToolContext {
     owner_id: String,
     background_processes: bool,
     interactive: Option<Arc<InteractiveToolHost>>,
+    session: Option<String>,
 }
 
 impl ToolContext {
@@ -1410,6 +1628,10 @@ impl ToolContext {
     /// runtime built with [`ToolRuntime::production`].
     pub fn profile_home(&self) -> Option<Arc<crate::home::ProfileHome>> {
         self.profile_home.clone()
+    }
+
+    pub(crate) fn session_key(&self) -> Option<&str> {
+        self.session.as_deref()
     }
 
     /// Opaque identity of the runtime that owns this call. Process records are
@@ -1560,6 +1782,7 @@ pub struct DispatchRequest<'a> {
     scope: Scope,
     cancel: Option<CancelToken>,
     timeout: Option<Duration>,
+    session: Option<String>,
 }
 
 impl<'a> DispatchRequest<'a> {
@@ -1570,6 +1793,7 @@ impl<'a> DispatchRequest<'a> {
             scope: Scope::Local,
             cancel: None,
             timeout: None,
+            session: None,
         }
     }
 
@@ -1585,6 +1809,11 @@ impl<'a> DispatchRequest<'a> {
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
         self
     }
 }
@@ -1923,6 +2152,7 @@ impl ToolRuntime {
                 DispatchMode::Synchronous => None,
                 DispatchMode::Interactive => self.interactive.clone(),
             },
+            session: request.session.clone(),
         };
         Ok(PreparedDispatch {
             tool: tool_name,

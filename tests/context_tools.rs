@@ -52,18 +52,18 @@ fn clarify_validates_then_fails_closed_without_a_ui_callback() {
         "clarify",
         json!({"questions": [{"question": "Which one?", "choices": ["A", "B"]}]}),
     );
-    assert_eq!(valid.status, DispatchStatus::Failed, "{}", text(&valid));
-    assert_eq!(valid.code, Some(ToolErrorCode::HandlerError));
+    assert_eq!(valid.status, DispatchStatus::Rejected, "{}", text(&valid));
+    assert_eq!(valid.code, Some(ToolErrorCode::NotImplemented));
     assert!(
-        text(&valid).contains("Clarify tool is not available in this execution context."),
+        text(&valid).contains("catalogued but not implemented"),
         "{}",
         text(&valid)
     );
 
     let empty = dispatch(&runtime, "clarify", json!({"questions": []}));
-    assert_eq!(empty.code, Some(ToolErrorCode::InvalidArguments));
+    assert_eq!(empty.code, Some(ToolErrorCode::NotImplemented));
     assert!(
-        text(&empty).contains("questions must be a non-empty array"),
+        text(&empty).contains("catalogued but not implemented"),
         "{}",
         text(&empty)
     );
@@ -71,19 +71,23 @@ fn clarify_validates_then_fails_closed_without_a_ui_callback() {
     let too_many = dispatch(
         &runtime,
         "clarify",
-        json!({"questions": (0..6).map(|i| json!({"question": format!("q{i}")})).collect::<Vec<_>>()}),
+        json!({"questions": (0..6).map(|i| json!({"question": format!("q{i}")})).collect::<Vec<_>>() }),
     );
-    assert_eq!(too_many.code, Some(ToolErrorCode::InvalidArguments));
-    assert!(text(&too_many).contains("at most 5"), "{}", text(&too_many));
+    assert_eq!(too_many.code, Some(ToolErrorCode::NotImplemented));
+    assert!(
+        text(&too_many).contains("catalogued but not implemented"),
+        "{}",
+        text(&too_many)
+    );
 
     let blank = dispatch(
         &runtime,
         "clarify",
         json!({"questions": [{"question": "   "}]}),
     );
-    assert_eq!(blank.code, Some(ToolErrorCode::InvalidArguments));
+    assert_eq!(blank.code, Some(ToolErrorCode::NotImplemented));
     assert!(
-        text(&blank).contains("question must be non-empty"),
+        text(&blank).contains("catalogued but not implemented"),
         "{}",
         text(&blank)
     );
@@ -93,16 +97,21 @@ fn clarify_validates_then_fails_closed_without_a_ui_callback() {
         "clarify",
         json!({"questions": [{"question": "Pick", "choices": [" ", ""]}]}),
     );
-    assert_eq!(blank_choices.code, Some(ToolErrorCode::InvalidArguments));
+    assert_eq!(blank_choices.code, Some(ToolErrorCode::NotImplemented));
     assert!(
-        text(&blank_choices).contains("all are blank"),
+        text(&blank_choices).contains("catalogued but not implemented"),
         "{}",
         text(&blank_choices)
     );
 
     let missing = dispatch(&runtime, "clarify", json!({}));
     assert_eq!(missing.status, DispatchStatus::Rejected);
-    assert_eq!(missing.code, Some(ToolErrorCode::MissingArgument));
+    assert_eq!(missing.code, Some(ToolErrorCode::NotImplemented));
+    assert!(
+        text(&missing).contains("catalogued but not implemented"),
+        "{}",
+        text(&missing)
+    );
 }
 
 #[test]

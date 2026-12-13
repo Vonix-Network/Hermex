@@ -119,7 +119,7 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         name: "clarify",
         toolset: "clarify",
         required: &["questions"],
-        class: CatalogueClass::ContractCompleteHostUnavailable,
+        class: CatalogueClass::CatalogOnly,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {
@@ -526,6 +526,13 @@ pub const ORACLE_TOOLS: &[OracleTool] = &[
         toolset: "onboarding",
         required: &["beat"],
         class: CatalogueClass::ContractCompleteHostUnavailable,
+        oracle_route: OracleRoute::Registry,
+    },
+    OracleTool {
+        name: "show_tip",
+        toolset: "desktop_ui",
+        required: &["text", "selector"],
+        class: CatalogueClass::UserPathIntegrated,
         oracle_route: OracleRoute::Registry,
     },
     OracleTool {

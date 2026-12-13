@@ -412,6 +412,10 @@ fn invalid(message: impl Into<String>) -> ToolError {
     ToolError::new(ToolErrorCode::InvalidArguments, message)
 }
 
+fn range(message: impl Into<String>) -> ToolError {
+    ToolError::new(ToolErrorCode::ArgumentRange, message)
+}
+
 fn arg_str<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
     arguments.get(name).and_then(Value::as_str)
 }
@@ -584,7 +588,7 @@ fn check_reminder(arguments: &Value, op: MobileOp) -> Result<(), ToolError> {
             }
             if let Some(value) = arguments.get("clear_due") {
                 if value.as_bool() != Some(true) {
-                    return Err(invalid("clear_due is true to remove the due date"));
+                    return Err(range("clear_due is true to remove the due date"));
                 }
             }
             if let Some(value) = arguments.get("completed") {

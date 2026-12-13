@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Added candidate-only `setup --non-interactive`, `update --check/--plan`, `doctor`, and
+  `pm` preflight wiring. Reports are local, deterministic, redacted, and profile-scoped;
+  interactive setup, live updates, package installation, and bundle staging fail closed.
 
 - Corrected the migration scope to the entire Hermes Agent v1.0.3 release, pinned to upstream
   commit `0d1146454c1f98757ec420f14ab480c29dc8367e` and tree

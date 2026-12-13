@@ -8,16 +8,16 @@ candidate and is not accepted as the product.
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3`
 - Branch: `port/full-v1.0.3`
-- Candidate base: `f82cc4682e6742c9b218d78f18c59298341b2280`
-- Candidate base tree: `8351082362af4c423fedf6ab2928defced3b9508`
-- Inherited implementation candidate: `79b40ae6f1c76eee74c2146e8872cf75cdc44158` (not accepted)
+- Candidate base: `0cf2d13e06f691f09280cb28cbf7ac9a849ab503`
+- Candidate base tree: `faf293102715212db53c7436fe834743f4a63286`
+- Inherited implementation candidate: prior candidate history (not accepted)
 - Upstream tag: `v1.0.3`
 - Upstream tag object: `be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`
 - Upstream commit: `0d1146454c1f98757ec420f14ab480c29dc8367e`
 - Upstream tree: `e457870982bb1b3092ad159e3d94a2a58d070a46`
 - Read-only upstream snapshot: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3/`
-- Wave pin: `candidate-pins/hermes-rust-full-v1.0.3-wave1-20261212.json`
-- Wave pin digest: `sha256:1b92162da879a9edba61714627ea498beb954f8e6e7e8495536da0e703c7a526`
+- Wave pin: `candidate-pins/hermes-rust-full-v1.0.3-wave2-cli-20261212/PIN.json`
+- Wave pin digest: not recorded in the supplied pin
 
 ## Oracle inventory
 
@@ -37,8 +37,8 @@ exercised it. `VERIFIED` means parent-owned checks on the exact merged candidate
 
 | Surface | Upstream evidence | Rust candidate state | Required witness |
 |---|---|---|---|
-| CLI/front door | `cli.py`, `run_agent.py`, `hermes_cli/` | PARTIAL: historical bounded CLI exists; v1.0.3 parity unproven | Complete help/error/command diff and real command matrix |
-| Setup/update/doctor/packaging | `setup-hermes.*`, `pm/`, `scripts/`, `pyproject.toml`, `package.json` | SOURCE_PRESENT only | Disposable install/update/doctor/package probes on supported hosts |
+| CLI/front door | `cli.py`, `run_agent.py`, `hermes_cli/` | PARTIAL: Rust version/help metadata and bounded setup/update/doctor/pm preflights are wired; v1.0.3 parity unproven | Complete help/error/command diff and real command matrix |
+| Setup/update/doctor/packaging | `pm/`, `scripts/install.sh`, `scripts/bundles/native.py`, `pyproject.toml`, `package.json` | PARTIAL: local redacted preflight reports are wired; install/update/package effects fail closed | Disposable install/update/doctor/package probes on supported hosts |
 | Identity, profiles, configuration | `hermes_constants.py`, `hermes_scope.py`, `hermes_cli/config*`, profile modules | PARTIAL: bounded profile/config path exists; v1.0.3 semantics unproven | Profile isolation, merge, permissions, env, migration, and negative controls |
 | Persistence and sessions | `persistence/`, `persistence_assembly.py`, `sqlite_support.py`, `session_*` | PARTIAL: bounded store exists; full schema/recovery absent | Round trips, migrations, restart/replay, retention, corruption, isolation |
 | Agent turn kernel | `run_agent.py`, `agent/`, `session_rules/` | PARTIAL: local mock seam only | Provider streaming, compression, interruption, cancellation, recovery, failure parity |
@@ -89,9 +89,9 @@ wire or user-path proof. It remains a candidate input for reuse, not a completio
 
 - Full v1.0.3 source inventory has not been ported into native Rust.
 - Gateway, adapters, tools, MCP/plugins, skills/memory/cron, delegation, TUI/ACP, desktop/web,
-  voice/mobile, packaging, and complete provider/runtime behavior are not wired or executed.
+  voice/mobile, and complete provider/runtime behavior remain unwired.
 - Differential captures, mutation-negative controls, and exact merged-candidate verification are
-  not complete.
+  not complete; packaging is only a local metadata preflight.
 - No independent read-only verifier has reviewed a full v1.0.3 candidate.
 - No deployment, publication, messaging, credential, or production effect is authorized.
 

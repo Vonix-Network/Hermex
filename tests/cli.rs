@@ -999,3 +999,103 @@ requires_env:
 
     std::env::remove_var("HERMES_HOME");
 }
+
+#[test]
+fn operational_preflights_are_local_deterministic_and_profile_scoped() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("operational-preflight");
+    std::env::set_var("HERMES_HOME", &root);
+
+    let first = run_cli(&["hermes", "setup", "--non-interactive"]).unwrap();
+    let second = run_cli(&["hermes", "setup", "--non-interactive"]).unwrap();
+    assert_eq!(first, second);
+    let report: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(report["schema"], "hermes-rs/preflight@1");
+    assert_eq!(report["command"], "setup");
+    assert_eq!(report["external_effects"], false);
+    assert_eq!(report["mutations"], json!([]));
+    assert_eq!(report["checks"]["config"]["status"], "missing");
+    assert_eq!(report["checks"]["redaction"]["credentials_read"], false);
+    assert_eq!(report["checks"]["packaging"]["status"], "ready");
+
+    let alpha = run_cli(&[
+        "hermes",
+        "--profile",
+        "alpha",
+        "update",
+        "--check",
+        "--channel",
+        "stable",
+    ])
+    .unwrap();
+    let alpha: Value = serde_json::from_str(&alpha).unwrap();
+    assert_eq!(alpha["command"], "update");
+    assert_eq!(alpha["mode"], "check");
+    assert_eq!(alpha["request"]["channel"], "stable");
+    assert_eq!(alpha["checks"]["profile"]["name"], "alpha");
+    assert!(root.join("profiles/alpha").is_dir());
+    assert!(!root.join("config.yaml").exists());
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
+fn update_and_pm_effects_fail_closed_without_touching_output_paths() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("operational-refusal");
+    std::env::set_var("HERMES_HOME", &root);
+
+    let error = run_cli(&["hermes", "setup"]).unwrap_err();
+    assert!(error.contains("error: unsupported effect: interactive setup"));
+    let error = run_cli(&["hermes", "update"]).unwrap_err();
+    assert!(error.contains("error: unsupported effect: live update"));
+    let output = root.join("bundle-out");
+    let output_text = output.to_string_lossy().into_owned();
+    let error = run_cli(&["hermes", "pm", "bundle", "--out", &output_text]).unwrap_err();
+    assert!(error.contains("error: unsupported effect: package bundle staging"));
+    assert!(!output.exists());
+
+    let error = run_cli(&["hermes", "doctor", "--live"]).unwrap_err();
+    assert!(error.contains("error: unsupported effect: doctor live probes"));
+    assert!(cli::parse(["hermes", "update", "--check", "--channel", "bad/name"]).is_err());
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
+fn doctor_rejects_malformed_config_without_emitting_config_values() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("operational-malformed");
+    std::env::set_var("HERMES_HOME", &root);
+    fs::write(
+        root.join("config.yaml"),
+        "model: [unclosed\nsecret: value\n",
+    )
+    .unwrap();
+
+    let error = run_cli(&["hermes", "doctor"]).unwrap_err();
+    assert!(error.contains("configuration is malformed"));
+    assert!(!error.contains("secret"));
+    assert!(!error.contains("value"));
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_rejects_symlinked_profile_files() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    use std::os::unix::fs::symlink;
+
+    let root = temp_home("operational-symlink");
+    let outside = root.with_file_name("hermes-rs-operational-symlink-outside");
+    fs::write(&outside, "model: {}\n").unwrap();
+    std::env::set_var("HERMES_HOME", &root);
+    symlink(&outside, root.join("config.yaml")).unwrap();
+
+    let error = run_cli(&["hermes", "doctor"]).unwrap_err();
+    assert!(error.contains("config path is unsafe"));
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "model: {}\n");
+
+    std::env::remove_var("HERMES_HOME");
+}

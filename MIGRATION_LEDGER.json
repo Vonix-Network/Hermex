@@ -3,14 +3,14 @@
   "scope_state": "FULL_V1.0.3_REQUIRED",
   "candidate": {
     "root": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3",
-    "base_commit": "f82cc4682e6742c9b218d78f18c59298341b2280",
-    "base_tree": "8351082362af4c423fedf6ab2928defced3b9508",
+    "base_commit": "0cf2d13e06f691f09280cb28cbf7ac9a849ab503",
+    "base_tree": "faf293102715212db53c7436fe834743f4a63286",
     "branch": "port/full-v1.0.3",
     "status": "CANDIDATE_SCOPE_PINNED_NOT_ACCEPTED"
   },
   "candidate_pin": {
-    "path": "candidate-pins/hermes-rust-full-v1.0.3-wave1-20261212.json",
-    "digest": "sha256:1b92162da879a9edba61714627ea498beb954f8e6e7e8495536da0e703c7a526"
+    "path": "candidate-pins/hermes-rust-full-v1.0.3-wave2-cli-20261212/PIN.json",
+    "digest": null
   },
   "oracle": {
     "root": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3",
@@ -47,8 +47,8 @@
     }
   },
   "release_inventory": [
-    {"id":"cli-front-door","upstream":"cli.py; run_agent.py; hermes_cli/","candidate_source_present":true,"wired":"bounded-historical-slice","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
-    {"id":"setup-update-doctor-packaging","upstream":"setup-hermes.*; pm/; scripts/; pyproject.toml; package.json","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
+    {"id":"cli-front-door","upstream":"cli.py; run_agent.py; hermes_cli/","candidate_source_present":true,"wired":"bounded-cli-and-local-preflight","executed":false,"verified":false,"status":"partial-v1.0.3-unverified"},
+    {"id":"setup-update-doctor-packaging","upstream":"pm/; scripts/install.sh; scripts/bundles/native.py; pyproject.toml; package.json","candidate_source_present":true,"wired":"bounded-local-preflight","executed":false,"verified":false,"status":"partial-v1.0.3-unverified"},
     {"id":"identity-profile-config","upstream":"hermes_constants.py; hermes_scope.py; hermes_cli/config*; profiles","candidate_source_present":true,"wired":"bounded-historical-slice","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
     {"id":"persistence-sessions","upstream":"persistence/; persistence_assembly.py; sqlite_support.py; session_*","candidate_source_present":true,"wired":"bounded-store-only","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
     {"id":"agent-kernel","upstream":"agent/; run_agent.py; session_rules/","candidate_source_present":true,"wired":"mock-seam-only","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
@@ -96,5 +96,5 @@
     {"command":"git -C hermes-agent-upstream-v1.0.3 ls-files | wc -l","exit_code":0,"result":"31253"},
     {"command":"two isolated baseline gate runs","exit_code":0,"artifact":"/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-baseline-v1.0.3","notes":"5 tests passed, 0 failed, 0 ignored per run"}
   ],
-  "next_wave": "full v1.0.3 source inventory and native Rust foundation; preserve the historical bounded slice as reusable candidate input, not as completion"
+  "next_wave": "complete the full v1.0.3 CLI contract matrix and expand the remaining release inventory; preserve local preflight effects as fail-closed candidate behavior"
 }

@@ -4,6 +4,7 @@ use crate::error::AppError;
 use crate::gateway::{GatewayConfig, GatewayProviderConfig, GatewayServer};
 use crate::home::{validate_profile_name, ProfileHome};
 use crate::mcp;
+use crate::operations;
 use crate::persistence::SessionStore;
 use crate::plugins;
 use crate::provider;
@@ -20,7 +21,7 @@ use std::time::Duration;
 #[derive(Debug, Parser)]
 #[command(
     name = "hermes",
-    version = "1.0.0-dev",
+    version = "1.0.3",
     about = "Hermes Agent - AI assistant with tool-calling capabilities"
 )]
 pub struct Cli {
@@ -42,8 +43,169 @@ pub enum Command {
     Tools(ToolsArgs),
     Mcp(McpArgs),
     Plugins(PluginsArgs),
-    Doctor,
+    Setup(SetupArgs),
+    Update(UpdateArgs),
+    Pm(PmArgs),
+    Doctor(DoctorArgs),
     Status,
+}
+
+#[derive(Debug, Args)]
+pub struct SetupArgs {
+    #[arg(value_enum)]
+    pub section: Option<SetupSectionArg>,
+    #[arg(long)]
+    pub non_interactive: bool,
+    #[arg(long)]
+    pub reset: bool,
+    #[arg(long)]
+    pub reconfigure: bool,
+    #[arg(long)]
+    pub quick: bool,
+    #[arg(long)]
+    pub portal: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum SetupSectionArg {
+    Model,
+    Tts,
+    Terminal,
+    Gateway,
+    Tools,
+    Telemetry,
+    Agent,
+}
+
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    #[arg(long)]
+    pub gateway: bool,
+    #[arg(long)]
+    pub check: bool,
+    #[arg(long)]
+    pub plan: bool,
+    #[arg(long = "list-venv-holders")]
+    pub list_venv_holders: bool,
+    #[arg(long = "no-backup")]
+    pub no_backup: bool,
+    #[arg(long)]
+    pub backup: bool,
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+    #[arg(long = "keep-stash")]
+    pub keep_stash: bool,
+    #[arg(long)]
+    pub branch: Option<String>,
+    #[arg(long = "switch-branch")]
+    pub switch_branch: bool,
+    #[arg(long)]
+    pub force: bool,
+    #[arg(long = "force-venv")]
+    pub force_venv: bool,
+    #[arg(long = "set-channel", value_parser = parse_channel)]
+    pub set_channel: Option<String>,
+    #[arg(long = "install-id")]
+    pub install_id: bool,
+    #[arg(long, value_parser = parse_channel)]
+    pub channel: Option<String>,
+    #[arg(long = "no-gateway-restart")]
+    pub no_gateway_restart: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    #[arg(long)]
+    pub fix: bool,
+    #[arg(long)]
+    pub live: bool,
+    #[arg(long)]
+    pub ack: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct PmArgs {
+    #[command(subcommand)]
+    pub command: PmCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PmCommand {
+    Lock(PmLockArgs),
+    Install(PmInstallArgs),
+    Env {
+        names: Vec<String>,
+    },
+    Doctor {
+        #[arg(long)]
+        repair: bool,
+    },
+    Repair,
+    Environment(PmEnvironmentArgs),
+    Gc,
+    Bundle(PmBundleArgs),
+    Status,
+    Update(PmUpdateArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PmLockArgs {
+    #[arg(long)]
+    pub bump: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct PmInstallArgs {
+    pub names: Vec<String>,
+    #[arg(long = "extra")]
+    pub extra: Vec<String>,
+    #[arg(long = "without")]
+    pub without: Vec<String>,
+    #[arg(long = "tools-only")]
+    pub tools_only: bool,
+    #[arg(long = "trust-recorded")]
+    pub trust_recorded: bool,
+    #[arg(long = "test-environment", num_args = 0..=1, default_missing_value = "")]
+    pub test_environment: Option<String>,
+    #[arg(long)]
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct PmEnvironmentArgs {
+    pub name: String,
+    #[arg(long = "extra")]
+    pub extra: Vec<String>,
+    #[arg(long = "requirement")]
+    pub requirement: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct PmBundleArgs {
+    #[arg(long)]
+    pub out: PathBuf,
+    #[arg(long = "ref")]
+    pub git_ref: Option<String>,
+    #[arg(long)]
+    pub cache: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct PmUpdateArgs {
+    pub names: Vec<String>,
+    #[arg(long)]
+    pub check: bool,
+    #[arg(long)]
+    pub target: Option<String>,
+    #[arg(long = "skip-target")]
+    pub skip_target: Vec<String>,
+    #[arg(long)]
+    pub uv: bool,
+    #[arg(long)]
+    pub pnpm: bool,
+    #[arg(long)]
+    pub termux: bool,
 }
 
 #[derive(Debug, Args)]
@@ -242,6 +404,56 @@ pub enum SessionsCommand {
     Path,
 }
 
+fn parse_channel(value: &str) -> Result<String, String> {
+    let valid = !value.is_empty()
+        && value.len() <= 32
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && !value.contains("--")
+        && value.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+        && !matches!(
+            value,
+            "con"
+                | "prn"
+                | "aux"
+                | "nul"
+                | "com1"
+                | "com2"
+                | "com3"
+                | "com4"
+                | "com5"
+                | "com6"
+                | "com7"
+                | "com8"
+                | "com9"
+                | "lpt1"
+                | "lpt2"
+                | "lpt3"
+                | "lpt4"
+                | "lpt5"
+                | "lpt6"
+                | "lpt7"
+                | "lpt8"
+                | "lpt9"
+        );
+    valid
+        .then(|| value.to_owned())
+        .ok_or_else(|| "Invalid channel name".to_owned())
+}
+
+fn setup_section_name(section: Option<SetupSectionArg>) -> Option<&'static str> {
+    section.map(|section| match section {
+        SetupSectionArg::Model => "model",
+        SetupSectionArg::Tts => "tts",
+        SetupSectionArg::Terminal => "terminal",
+        SetupSectionArg::Gateway => "gateway",
+        SetupSectionArg::Tools => "tools",
+        SetupSectionArg::Telemetry => "telemetry",
+        SetupSectionArg::Agent => "agent",
+    })
+}
 pub fn parse<I, T>(args: I) -> Result<Cli, clap::Error>
 where
     I: IntoIterator<Item = T>,
@@ -264,9 +476,86 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Tools(args)) => tools_command(&home, args),
         Some(Command::Mcp(args)) => mcp_command(&home, cli.ignore_user_config, args),
         Some(Command::Plugins(args)) => plugins_command(args),
-        Some(Command::Doctor) => doctor(&home, cli.ignore_user_config),
+        Some(Command::Setup(args)) => setup_command(&home, args),
+        Some(Command::Update(args)) => update_command(&home, args),
+        Some(Command::Pm(args)) => pm_command(&home, args),
+        Some(Command::Doctor(args)) => doctor_command(&home, args),
         Some(Command::Status) => status(&home, cli.ignore_user_config),
         Some(Command::Chat(args)) => chat(&home, cli.ignore_user_config, args),
+    }
+}
+
+fn setup_command(home: &ProfileHome, args: SetupArgs) -> Result<String, AppError> {
+    if !args.non_interactive {
+        return Err(operations::unsupported_effect("interactive setup"));
+    }
+    if args.reset || args.reconfigure || args.quick || args.portal {
+        return Err(operations::unsupported_effect(
+            "setup configuration changes",
+        ));
+    }
+    operations::setup_preflight(home, setup_section_name(args.section))
+}
+
+fn update_command(home: &ProfileHome, args: UpdateArgs) -> Result<String, AppError> {
+    if args.list_venv_holders {
+        return Err(operations::unsupported_effect(
+            "venv-holder process inspection",
+        ));
+    }
+    if args.install_id {
+        return Err(operations::unsupported_effect("install identity discovery"));
+    }
+    if args.gateway
+        || args.no_backup
+        || args.backup
+        || args.yes
+        || args.keep_stash
+        || args.switch_branch
+        || args.force
+        || args.force_venv
+        || args.set_channel.is_some()
+        || args.no_gateway_restart
+    {
+        return Err(operations::unsupported_effect("live update"));
+    }
+    if !args.check && !args.plan {
+        return Err(operations::unsupported_effect("live update"));
+    }
+    let mode = if args.plan { "plan" } else { "check" };
+    operations::update_preflight(home, mode, args.branch.as_deref(), args.channel.as_deref())
+}
+
+fn doctor_command(home: &ProfileHome, args: DoctorArgs) -> Result<String, AppError> {
+    if args.fix {
+        return Err(operations::unsupported_effect("doctor repair"));
+    }
+    if args.live {
+        return Err(operations::unsupported_effect("doctor live probes"));
+    }
+    if args.ack.is_some() {
+        return Err(operations::unsupported_effect(
+            "doctor advisory acknowledgement",
+        ));
+    }
+    operations::doctor_preflight(home)
+}
+
+fn pm_command(home: &ProfileHome, args: PmArgs) -> Result<String, AppError> {
+    match args.command {
+        PmCommand::Doctor { repair: false } => operations::pm_preflight(home, "doctor"),
+        PmCommand::Status => operations::pm_preflight(home, "status"),
+        PmCommand::Doctor { repair: true } => {
+            Err(operations::unsupported_effect("pm doctor repair"))
+        }
+        PmCommand::Bundle(_) => Err(operations::unsupported_effect("package bundle staging")),
+        PmCommand::Lock(_)
+        | PmCommand::Install(_)
+        | PmCommand::Env { .. }
+        | PmCommand::Repair
+        | PmCommand::Environment(_)
+        | PmCommand::Gc
+        | PmCommand::Update(_) => Err(operations::unsupported_effect("package-manager operation")),
     }
 }
 
@@ -776,28 +1065,6 @@ fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppE
     }
 }
 
-fn doctor(home: &ProfileHome, ignore: bool) -> Result<String, AppError> {
-    let config_result = config::load(home, ignore);
-    let state_exists = home.state_path().exists();
-    let mut checks = serde_json::Map::new();
-    checks.insert(
-        "home".into(),
-        json!({"path": home.home, "profile": home.name}),
-    );
-    checks.insert(
-        "config".into(),
-        match config_result {
-            Ok(_) => json!("ok"),
-            Err(error) => json!({"error": error.to_string()}),
-        },
-    );
-    checks.insert(
-        "state_db".into(),
-        json!({"path": home.state_path(), "exists": state_exists}),
-    );
-    Ok(serde_json::to_string_pretty(&checks).unwrap() + "\n")
-}
-
 fn status(home: &ProfileHome, ignore: bool) -> Result<String, AppError> {
     let config_value = config::load(home, ignore)?;
     let route = provider::route(&config_value, None, None);
@@ -945,6 +1212,6 @@ fn effective_uid_for_cli() -> Result<u32, AppError> {
 }
 
 fn help_text() -> String {
-    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, mcp, plugins, doctor, status\n"
+    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, mcp, plugins, setup, update, pm, doctor, status\n"
         .into()
 }

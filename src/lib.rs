@@ -9,6 +9,7 @@ pub mod error;
 pub mod gateway;
 pub mod home;
 pub mod mcp;
+pub mod operations;
 pub mod persistence;
 pub mod plugins;
 pub mod provider;

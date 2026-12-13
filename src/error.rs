@@ -10,6 +10,7 @@ pub enum AppError {
     Gateway(String),
     /// A bounded turn deadline elapsed. The turn made no follow-up provider request.
     Deadline(String),
+    UnsupportedEffect(String),
 }
 
 impl Display for AppError {
@@ -22,11 +23,23 @@ impl Display for AppError {
             Self::Provider(message) => write!(f, "error: provider: {message}"),
             Self::Gateway(message) => write!(f, "error: gateway: {message}"),
             Self::Deadline(message) => write!(f, "error: {message}"),
+            Self::UnsupportedEffect(message) => write!(f, "error: unsupported effect: {message}"),
         }
     }
 }
 
 impl std::error::Error for AppError {}
+
+impl AppError {
+    pub fn exit_code(&self) -> i32 {
+        1
+    }
+
+    pub fn print(&self) -> Result<(), std::io::Error> {
+        eprintln!("{self}");
+        Ok(())
+    }
+}
 
 impl From<std::io::Error> for AppError {
     fn from(error: std::io::Error) -> Self {

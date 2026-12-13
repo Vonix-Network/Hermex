@@ -1,0 +1,444 @@
+# Hermes Agent v1.0.3 → Rust: Remaining-Work Checklist
+
+This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.3 (upstream Python)
+to a standalone Rust implementation. It is the plan of record: work is claimed here, crossed off
+here, and each line names the evidence that closes it. `PORT_STATUS.md` stays the candidate
+ledger; this file is the ordered work.
+
+- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3`
+  (tag `v1.0.3` → commit `0d1146454c1f98757ec420f14ab480c29dc8367e`, tree
+  `e457870982bb1b3092ad159e3d94a2a58d070a46`)
+- **Candidate:** `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
+  (branch `port/full-v1.0.3-completion`)
+- **Parity oracle tool:** `rust-anything` 5.3.0 (`npm i -g rust-anything`), workflow skill at
+  `~/.config/opencode/skills/rust-anything/` (see `references/` for the whole-app procedure)
+
+## How a line is closed
+
+A checkbox is crossed only when **all** of these are true, for the exact candidate commit:
+
+1. The Rust code path is reachable from the production entry point (not a test-only fixture).
+2. A deterministic test or recorded parity case exercises it and passes.
+3. `cargo fmt --all -- --check && cargo check --all-targets --offline --locked && cargo test --all-targets --offline --locked --no-fail-fast` is green.
+4. Where upstream behavior is recorded (`rust-anything record` / `app record`), the case matches
+   or the divergence is written down as an accepted ADR in `PORT-DECISIONS.md`.
+5. The closing commit hash is written into the line's **ev:** field.
+
+No line closes on source presence, compile success, a worker report, or "it looks equivalent".
+
+## Gate commands
+
+```bash
+W=/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion
+E=/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-port-gate
+mkdir -p "$E"; cd "$W"
+export CARGO_TARGET_DIR="$E/target" CARGO_BUILD_JOBS=1
+cargo fmt --all -- --check
+cargo check --all-targets --offline --locked
+cargo test --all-targets --offline --locked --no-fail-fast
+```
+
+Parity harness (per unit / whole app):
+
+```bash
+rust-anything obligations "$UP" --lang python --json          # inventory of what must exist
+rust-anything app record <repo> -- <upstream command>         # record original behavior
+rust-anything app replay <repo>                               # replay against the Rust build
+rust-anything app replay <repo> && rust-anything obligations <repo> --check   # lift gate
+```
+
+## Progress
+
+| Lane | Scope | Items | Done |
+|---|---|---|---|
+| L0 | Evidence harness, toolchain, parity ledger | 9 | 4 |
+| L1 | Substrate parity | 12 | 0 |
+| L2 | Config, profiles, secrets | 10 | 0 |
+| L3 | Persistence, sessions, search, export | 11 | 0 |
+| L4 | Providers, auth, model routing, streaming | 16 | 2 |
+| L5 | Agent kernel | 14 | 0 |
+| L6 | Tools and toolsets | 18 | 2 |
+| L7 | Terminal backends and process registry | 9 | 0 |
+| L8 | Cron and scheduler | 9 | 0 |
+| L9 | Gateway wire, platforms, TUI, ACP | 12 | 0 |
+| L10 | Plugins, skills hub, memory providers | 8 | 0 |
+| L11 | CLI front door and command surface | 10 | 0 |
+| L12 | Web server, dashboard, desktop app | 7 | 0 |
+| L13 | Voice, vision, media generation | 5 | 0 |
+| L14 | Install, update, packaging, release channels | 6 | 0 |
+| L15 | Whole-app parity acceptance | 6 | 0 |
+| **Total** | | **162** | **8** |
+
+---
+
+## L0 — Evidence harness, toolchain, parity ledger
+
+- [x] **L0-01 Pinned Rust toolchain** — `rustc 1.99.1`, `cargo 1.99.1`, `rustfmt`, `clippy`,
+  `rust-std` for linux + windows-gnu + wasm32. **ev:** `rustup toolchain list`,
+  `rustup component list --installed` (2026-12-13)
+- [x] **L0-02 Offline build works** — vendored/cached registry in `~/.cargo/registry` (3.5 GB)
+  resolves `--offline --locked`. **ev:** gate log
+  `~/.hermes/profiles/murphy/cache/scratch/provider-registry-wave-20261213/full.log`
+- [x] **L0-03 Full gate command documented and runnable** — see "Gate commands"; currently green.
+  **ev:** same log, `GATE_RC=0`
+- [x] **L0-04 rust-anything installed and verified** — `rust-anything 5.3.0`; `obligations`, `app`,
+  `record/diff/gate`, `mcp` subcommands present. **ev:** `rust-anything --help`
+- [ ] **L0-05 Obligation ledger generated from upstream** — `obligations --json` over the v1.0.3
+  tree, committed as `parity/OBLIGATIONS.json`, with counts per family (commands, flags, routes,
+  env vars, error paths). Accept: file exists, parses, and its family counts are quoted in
+  `PORT-STATUS`.
+- [ ] **L0-06 Whole-app case harness scaffolded** — `app record` runs the upstream CLI on its own
+  documented examples; `app replay` passes 100% against upstream itself (sanity), cases committed
+  under `parity/app-cases/`.
+- [ ] **L0-07 Rust front door under `app front-door`** — clap parser covering the recorded command
+  and flag surface, every unported command falling back to the upstream binary; replay 100%,
+  fallback rate 100% at start and monotonically decreasing.
+- [ ] **L0-08 Measured port map** — `rust-anything map --write` output committed as
+  `parity/PORT-MAP.md` and reconciled with this checklist at each wave.
+- [ ] **L0-09 Correction ledger** — `parity/RULES.md` holding every behavior the owner corrected
+  (`rust-anything rules --add`), read before each wave.
+
+## L1 — Substrate parity
+
+Oracle: `hermes_constants.py`, `hermes_scope.py`, `hermes_time.py`, `hermes_logging.py`,
+`hermes_yaml.py`, `hermes_dir_acl.py`, `process_identity.py`, `storage_errors.py`,
+`storage_limits.py`, `sqlite_support.py`, `utils/`.
+
+- [ ] **L1-01 Constants and paths** — `hermes_constants`: HOME resolution, env overrides,
+  default dirs, scratch/state/cache separation, XDG rules. Accept: table-driven test over env
+  permutations against upstream values.
+- [ ] **L1-02 Scope and isolation** — `hermes_scope`: profile/tenant scope resolution, foreign
+  session refusal, cross-scope read denial. Accept: negative tests first.
+- [ ] **L1-03 Time and timezone** — `hermes_time`: profile zone, ISO formatting, monotonic vs wall
+  clock, DST edges. Accept: fixed-clock fixtures incl. `America/New_York` DST transitions.
+- [ ] **L1-04 Logging and redaction** — `hermes_logging` + `debug_redaction`: secret redaction
+  before any sink, level routing, timestamps. Accept: planted-secret test across every sink.
+- [ ] **L1-05 Atomic file operations** — `utils/atomic_rename`, `atomic write`, fsync policy.
+  Accept: crash-point simulation leaves either old or new content, never partial.
+- [ ] **L1-06 Path safety** — `tools/path_security.py`, `utils/path_safety.py`: traversal,
+  symlink escape, UNC/Windows drive rules, null bytes. Accept: adversarial corpus all denied.
+- [ ] **L1-07 URL safety** — `utils/url_safety.py`, `tools/url_safety.py`: scheme allowlist,
+  private-IP/metadata-address refusal, redirect re-check. Accept: SSRF corpus denied, public URLs
+  allowed.
+- [ ] **L1-08 Text utilities** — `utils/text.py`: width, truncation, ANSI strip, slug, plural,
+  byte-vs-char semantics (UTF-16 traps). Accept: recorded cases from `record` (Python unit).
+- [ ] **L1-09 YAML loading** — `hermes_yaml.py`: duplicate keys, anchors, `${VAR}` expansion order,
+  type coercion. Accept: fixture corpus.
+- [ ] **L1-10 Directory permissions** — `hermes_dir_acl.py`: 0700 on state dirs, ownership checks,
+  repair path. Accept: stat assertions under a temp home.
+- [ ] **L1-11 Process identity** — `process_identity.py`: boot id + start time fingerprint,
+  reuse-safe liveness. Accept: unit test with synthetic /proc.
+- [ ] **L1-12 Env/dotenv loading** — `hermes_cli/env_loader.py`, `dotenv_parser.py`,
+  `env_passthrough.py`: precedence, quoting, `${VAR:-default}`. Accept: precedence matrix test.
+
+## L2 — Config, profiles, secrets
+
+Oracle: `hermes_cli/config*.py` (≈90 modules), `profiles*.py`, `profile_*`, `managed_scope.py`,
+`config_backends/` plugin family.
+
+- [ ] **L2-01 Config schema and defaults** — defaults, `_config_version` (58 at v1.0.3),
+  strict read, unknown-key policy. Accept: parity test over the upstream default tree.
+- [ ] **L2-02 Config migrations** — versioned migrations 1..58, idempotent, backup-before-write.
+  Accept: migrate a v30 fixture to 58 and diff against upstream output.
+- [ ] **L2-03 Env references and secret refs** — `${VAR}` expansion, secret refs, 1Password/BWS
+  backends, redacted display. Accept: no secret value ever printed; reference resolution test.
+- [ ] **L2-04 Merge semantics** — user + managed + profile precedence, bare `model:` string
+  promotion. Accept: matrix test.
+- [ ] **L2-05 Profile lifecycle** — create/list/rename/remove, per-profile home, isolation,
+  shared-profile warning. Accept: two profiles cannot read each other's state.
+- [ ] **L2-06 Profile model seed** — `profile_model_seed.py`: fresh profile inherits the launch
+  profile's model block and provider definition. Accept: seeded config equals upstream output.
+- [ ] **L2-07 Profile distribution/export** — `profiles_export_scrub.py`: export scrubs secrets.
+  Accept: planted secret absent from export.
+- [ ] **L2-08 Config route guard** — `config_route_guard.py`: refuses provider routes missing
+  base_url/key/model. Accept: refusal table.
+- [ ] **L2-09 Config check diagnostics** — `config_check_diagnostics.py`: issue list shape, exit
+  codes. Accept: fixture configs produce identical issue text.
+- [ ] **L2-10 Managed scope** — `managed_scope.py`: managed config wins where required, user
+  config preserved elsewhere. Accept: merge test.
+
+## L3 — Persistence, sessions, search, export
+
+Oracle: `persistence/` (182 modules), `persistence_assembly.py`, `sqlite_support.py`,
+`session_rules/`, `hermes_cli/session_*.py`, `sqlite_util.py`, `sqlite_safe_read.py`.
+
+- [ ] **L3-01 Schema parity** — tables, columns, indexes, `PRAGMA` settings. Accept: schema dump
+  diff against upstream-created DB.
+- [ ] **L3-02 Migrations** — forward migrations, version stamping, refusal on unknown versions.
+- [ ] **L3-03 Concurrency and WAL** — busy timeout, retry policy, single-writer invariants.
+  Accept: 8-writer stress test without corruption.
+- [ ] **L3-04 Session lifecycle** — create/append/end/reopen, message ordering, tool-call rows.
+- [ ] **L3-05 Resume and replay** — `resume`, `events_since`, canonical snapshots, gap detection.
+  Accept: restart mid-turn and replay to the same transcript.
+- [ ] **L3-06 Search** — FTS5 indexing, ranking, snippet, scope filters. Accept: golden query set.
+- [ ] **L3-07 Retention and pruning** — age/size caps, vacuum policy, never prune active session.
+- [ ] **L3-08 Corruption recovery** — `session_rescue.py`, `backup_integrity.py`: detect, quarantine,
+  restore. Accept: truncated DB fixture recovered.
+- [ ] **L3-09 Export** — `session_export_html.py`, `session_export_md.py`: byte-comparable output.
+- [ ] **L3-10 Foreign/legacy sessions** — `foreign_sessions*.py`: import and refuse correctly.
+- [ ] **L3-11 Storage limits** — `storage_limits.py`: per-session and global caps, error text.
+
+## L4 — Providers, auth, model routing, streaming
+
+Oracle: `providers/base.py`, `providers/plugin_reload.py`, `model_tools.py`,
+`hermes_cli/models*.py` (≈40 modules), `auth_*.py` (≈30), `runtime_provider*.py`.
+
+Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everything else absent.
+
+- [x] **L4-01 Provider registry with deterministic inventory** — `ProviderRegistry::names()`,
+  explicit route validation, no credential probing. **ev:** `e3232a6`
+- [x] **L4-02 OpenAI-compatible transport** — non-streaming + SSE streaming + tool calls against a
+  loopback server. **ev:** `tests/provider_runtime.rs`
+- [ ] **L4-03 API-mode abstraction** — `openai_chat`, `openai_responses`, `anthropic_messages`,
+  `google_generate`, `bedrock_converse`, `vertex`, `ollama` request/response encoders selected by
+  `api_mode`, not by provider name.
+- [ ] **L4-04 Built-in provider catalog** — the v1.0.3 provider list with default models, base
+  URLs, env keys, capability flags. Accept: table diff against upstream `provider_catalog.py`.
+- [ ] **L4-05 Auth: API key** — env/keychain/config resolution order, refusal text when missing.
+- [ ] **L4-06 Auth: OAuth device flow** — `auth_device_flow.py`, PKCE, token store, refresh.
+  Accept: mock IdP end-to-end, tokens never logged.
+- [ ] **L4-07 Auth: provider-specific** — Codex, Nous, xAI, Qwen, MiniMax, Z.AI/Kimi, Copilot,
+  OpenRouter. Accept: one refusal test each + one stored-token happy path each.
+- [ ] **L4-08 Anthropic Messages** — content blocks, `tool_use`/`tool_result`, cache_control,
+  streaming deltas, stop reasons.
+- [ ] **L4-09 Google Gemini** — `generateContent`, functionCall parts, streaming, safety blocks.
+- [ ] **L4-10 Bedrock/Vertex/Azure** — signed requests or documented refusal with exact error.
+- [ ] **L4-11 Local servers** — Ollama, llama.cpp, LM Studio: model listing, no-auth tolerance,
+  context limits.
+- [ ] **L4-12 Model catalog, pricing, caps** — `models_pricing.py`, `models_reasoning_caps.py`,
+  context window, cost accounting per turn.
+- [ ] **L4-13 Model aliases and switching** — `model_aliases`, `/model` switch semantics (once,
+  restore, session-scoped), `model_normalize.py`.
+- [ ] **L4-14 Fallback chains** — `fallback_check.py`, `fallback_config.py`: ordered fallback,
+  refusal when no route is authorized.
+- [ ] **L4-15 Retries, timeouts, error mapping** — HTTP status → `ProviderErrorKind`, backoff,
+  stream abort, partial-response handling.
+- [ ] **L4-16 Provider plugins** — `providers/plugin_reload.py`, `plugin_provider_requests.py`:
+  third-party provider load and request shaping.
+
+## L5 — Agent kernel
+
+Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_compressor.py`.
+
+- [ ] **L5-01 Turn loop parity** — message assembly, tool dispatch rounds, iteration cap,
+  stop conditions, final answer shaping.
+- [ ] **L5-02 System prompt assembly** — identity, memory block, project block, tool guidance,
+  token budget, stable ordering (prompt-cache friendly).
+- [ ] **L5-03 Streaming UI events** — delta/reasoning/tool events in the upstream event shape.
+- [ ] **L5-04 Tool executor** — argument validation, parallel batches, result truncation,
+  deduplication, per-tool error copy.
+- [ ] **L5-05 Approvals in the loop** — `approval/` gate: ask/allow/deny, yolo mode, floor rules,
+  threat patterns, timeout.
+- [ ] **L5-06 Cancellation and interruption** — cancel mid-stream and mid-tool, no fabricated
+  answer, resumable state.
+- [ ] **L5-07 Compression** — `partial_compress.py`, `trajectory_compressor.py`, `mem_trim.py`:
+  thresholds, protected turns, deterministic summary boundaries.
+- [ ] **L5-08 Memory injection** — MEMORY/USER blocks, char budget, consolidation.
+- [ ] **L5-09 Session rules** — `session_rules/` (18 modules): create, turns, surfaces, media,
+  imports, results.
+- [ ] **L5-10 Delegation/subagents** — spawn, isolation, context passing, return contract,
+  timeout ≥2h, kill tree.
+- [ ] **L5-11 Goal loop** — judge, turn budget, block-on-exhaustion.
+- [ ] **L5-12 MoA** — `moa_config.py`, reference models, aggregator, degraded policy.
+- [ ] **L5-13 Model overrides per session** — provider/model/alias pinning, reasoning config,
+  service tier.
+- [ ] **L5-14 Error copy** — `cli_chat_error_copy.py`, `jobs_error_text.py`: operator-facing text
+  parity.
+
+## L6 — Tools and toolsets
+
+Oracle: `tools/` (285 modules), `toolsets.py`, `toolset_distributions.py`,
+`agent/tool_executor.py`. Rust today: 85 catalogued, 41 user-path integrated, 1
+capability-dispatchable, 18 host-contract, 24 external-contract, `clarify` seam.
+
+- [x] **L6-01 Oracle catalogue pinned** — 85 built-ins, commit-pinned schema fixtures.
+  **ev:** `src/tools/catalogue.rs`, `tests/tools_runtime.rs`
+- [x] **L6-02 Registry, limits, redaction, fail-closed dispatch** — argument caps, deadline,
+  cancellation, secret scrubbing, unknown-tool refusal. **ev:** `tests/tools_runtime.rs`
+- [ ] **L6-03 Filesystem family** — read/write/patch/search/list/grep/glob, atomic write, encoding,
+  line numbers, size caps.
+- [ ] **L6-04 Shell/process family** — terminal, background, process_manage, pty, kill, output log.
+- [ ] **L6-05 Web family** — search, extract, jina fallback, blocked-page recovery, result cache.
+- [ ] **L6-06 Browser family** — CDP sessions, vault fill, screenshots, dialogs, profile login.
+- [ ] **L6-07 Code execution** — kernel lifecycle, RPC, sandbox/bwrap, quotas, remote kernels.
+- [ ] **L6-08 Memory family** — memory add/patch/remove, store backend, budgets.
+- [ ] **L6-09 Skills family** — skill_view/manage, hub install/search, lint/guard, ledger.
+- [ ] **L6-10 Todo/kanban family** — todo list, kanban create/claim/complete, boards, notify.
+- [ ] **L6-11 Delegate family** — delegate_task, steer/stop/continue, artifacts.
+- [ ] **L6-12 Messaging family** — send_message, discord, slack, telegram, whatsapp tool chains.
+- [ ] **L6-13 A2A/connectors** — a2a call/discover/list, hosted connector tools, MCP tools.
+- [ ] **L6-14 Desktop bridge** — preview pane, terminal pane, focus, theme, window capture.
+- [ ] **L6-15 Media tools** — image_generate, video, TTS, vision, OCR.
+- [ ] **L6-16 Project/profile/session tools** — project show/switch, profile list, session_search.
+- [ ] **L6-17 tool_search/toolset scoping** — lazy tool exposure, distribution policy, capability
+  gating.
+- [ ] **L6-18 Handler parity sweep** — one recorded witness per handler family; no
+  `NotImplemented`/`UnsupportedHost` left on a user-path tool.
+
+## L7 — Terminal backends and process registry
+
+Oracle: `terminal_backends/` (51 modules), `tools/terminal_*.py`, `tools/process_registry*.py`.
+
+- [ ] **L7-01 Local backend** — shell selection, cwd, env, timeout, exit codes, ANSI passthrough.
+- [ ] **L7-02 Docker backend** — image, mounts, egress policy, ownership, cleanup.
+- [ ] **L7-03 SSH backend** — host config, key/agent auth, workspace sync, reconnect.
+- [ ] **L7-04 Modal/Daytona/Vercel sandbox** — lifecycle, file sync, teardown, cost guard.
+- [ ] **L7-05 Device backend** — Windows/macOS device execution, path mapping, PTY.
+- [ ] **L7-06 Process registry** — ownership, checkpoints, env scoping, output logs, wait policy.
+- [ ] **L7-07 Sudo/askpass** — password note, askpass helper, never log the secret.
+- [ ] **L7-08 PTY handling** — resize, key encoding, query responder.
+- [ ] **L7-09 File sync and workspace paths** — remote↔local mapping, conflict policy.
+
+## L8 — Cron and scheduler
+
+Oracle: `cron/` (70 modules). Rust today: create/list/update/pause/resume/remove work; `run`,
+`run_now`, `trigger` return `not_implemented`; `cancel` is a no-live-run no-op.
+
+- [ ] **L8-01 Job model parity** — schedule parsing, timezones, once/repeat, pause reasons,
+  context_from, continuity, pinned refusal text.
+- [ ] **L8-02 Real `run`/`run_now`** — execute a job now, produce the same run record, exit status,
+  and delivery payload.
+- [ ] **L8-03 Scheduler tick** — `scheduler_tick.py`: due selection, claim, fire, bookkeeping.
+- [ ] **L8-04 Worker bootstrap** — detached worker, env, prompt build, turn verdict.
+- [ ] **L8-05 Cancellation** — `cancellation.py`: cancel an in-flight run by execution id, kill the
+  worker, record the outcome.
+- [ ] **L8-06 Delivery** — `scheduler_delivery*.py`: origin room, media, standalone, unloaded,
+  failure copy.
+- [ ] **L8-07 Missed runs and incidents** — `missed_runs.py`, `incidents.py`, `unreachable_retry.py`.
+- [ ] **L8-08 Ownership/adoption** — `scheduler_ownership.py`, `scheduler_adoption.py`: two
+  gateways cannot double-fire.
+- [ ] **L8-09 Script and monitor jobs** — `scheduler_script.py`, `monitor.py`: no-agent mode,
+  verbatim stdout, empty-stdout silence, timeout alert.
+
+## L9 — Gateway wire, platforms, TUI, ACP
+
+Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bots/` (20).
+
+- [ ] **L9-01 JSON-RPC method surface** — every method in the v1.0.3 gateway, exact shapes,
+  error codes (`-32603`, `4001`, `5001`, …).
+- [ ] **L9-02 Tickets and auth** — ticket issue/redeem/expiry, canonical client identity, device
+  capabilities.
+- [ ] **L9-03 Session lifecycle over the wire** — create/resume/close/detach, pending admission,
+  replay snapshot, `events_since` gap handling.
+- [ ] **L9-04 Controls and prompts** — control open/list/status, prompt receipt/cancel, steering.
+- [ ] **L9-05 Gateway surfaces** — profiles, cron, kanban, memory, files, MCP over the gateway.
+- [ ] **L9-06 Discord adapter** — intents, mention policy, threads, embeds, attachments, slash.
+- [ ] **L9-07 Other platforms** — Slack, Telegram, WhatsApp, Signal, Matrix, email/webhook: adapter
+  contract + delivery + retries.
+- [ ] **L9-08 Relay and voice realtime** — relay socket, voice session media path.
+- [ ] **L9-09 TUI gateway** — dock widgets, status bar, session dock, process notifications.
+- [ ] **L9-10 ACP adapter** — editor protocol: initialize, session, content, permissions, tools.
+- [ ] **L9-11 Restart/rollback supervision** — service identity, lock repair, supervised restart.
+- [ ] **L9-12 Multi-gateway multiplexing** — one host, several gateways, no cross-talk.
+
+## L10 — Plugins, skills hub, memory providers
+
+Oracle: `plugins/` (305 modules), `plugin-catalog/`, `hermes_cli/plugin*.py` (≈40),
+`hermes_cli/skills_hub*.py`, `memory_setup.py`, `memory_oauth.py`.
+
+- [ ] **L10-01 Plugin manifest and discovery** — schema, versioning, capability declaration.
+- [ ] **L10-02 Plugin host** — child process, RPC wire, HTTP auth, profile scoping, isolation audit.
+- [ ] **L10-03 Plugin lifecycle** — install/enable/disable/update/remove, transaction + rollback.
+- [ ] **L10-04 Plugin contributions** — tools, backends, providers, platforms, dashboard auth.
+- [ ] **L10-05 Skills hub** — GitHub/ClawHub/skills.sh sources, install, provenance, lock.
+- [ ] **L10-06 Skill linting/guarding** — credential scan, AST audit, dedup, linter.
+- [ ] **L10-07 Memory providers** — backend selection, setup/oauth, migration, fallback.
+- [ ] **L10-08 Bundled/optional skills sync** — sync, upgrade, user-edit preservation.
+
+## L11 — CLI front door and command surface
+
+Oracle: `cli.py`, `run_agent.py`, `hermes_cli/main.py` + ~1000 modules.
+
+Rust today: `chat`, `config`, `profile`, `sessions`, `gateway`, `tools`, `project`, `mcp`,
+`plugins`, `setup`, `update`, `pm`, `doctor`, `status` (partial).
+
+- [ ] **L11-01 Command surface diff** — enumerate upstream top-level commands and subcommands;
+  every one either implemented or explicitly refused with upstream-matching text.
+- [ ] **L11-02 Interactive chat REPL** — prompt, history, slash commands, streaming render,
+  Ctrl-C semantics, resize.
+- [ ] **L11-03 One-shot query** — `-q`/`--query`, stdin, file input, exit codes, JSON output.
+- [ ] **L11-04 Models/providers commands** — `models`, `model`, `providers`, picker, catalog
+  listing, cost display.
+- [ ] **L11-05 Setup wizard** — sections (model/tts/terminal/gateway/tools/telemetry/agent),
+  non-interactive mode, reset/reconfigure.
+- [ ] **L11-06 Doctor** — `doctor`, `--fix`, `--live`, report shape.
+- [ ] **L11-07 Update** — check/plan/apply, channels, gateway restart, rollback.
+- [ ] **L11-08 Package manager (`pm`)** — lock/install/env/doctor/repair/gc/bundle/status/update.
+- [ ] **L11-09 Sessions/profile/config CLI parity** — list/browse/export/repair, config get/set/
+  show/migrate/edit.
+- [ ] **L11-10 Auxiliary commands** — kanban, worktree, auth, backup, migrate, uninstall, skin,
+  tips, verify, logs, send, web.
+
+## L12 — Web server, dashboard, desktop app
+
+Oracle: `hermes_cli/web_server*.py` (≈40), `dashboard_*.py`, `apps/`, `web/`, `ui-tui/`.
+
+- [ ] **L12-01 Web server core** — routes, auth/session token, static assets, MIME, upload limits.
+- [ ] **L12-02 Chat surface** — SSE/WS chat, cancel, attachments, file tickets.
+- [ ] **L12-03 Dashboard** — process/status views, cron, kanban, memory, profiles panels.
+- [ ] **L12-04 Desktop app** — build/run the desktop shell, window lifecycle, tray/menu.
+- [ ] **L12-05 Preview pane bridge** — `desktop_preview`/`drive_preview`/annotate over CDP.
+- [ ] **L12-06 Themes and skins** — theme tokens, skin engine, persistence.
+- [ ] **L12-07 File browser / editor surface** — listing, download, rename, git view.
+
+## L13 — Voice, vision, media generation
+
+Oracle: `speech/`, `tools/tts_*.py`, `tools/vision_tools*.py`, `tools/image_generation*.py`,
+`tools/video_generation_tool.py`, plugins `image_gen`, `video_gen`.
+
+- [ ] **L13-01 TTS** — ElevenLabs + command provider, voice list, streaming, container muxing.
+- [ ] **L13-02 STT / voice mode** — capture, chunking, transcript shaping, barge-in.
+- [ ] **L13-03 Image generation** — provider catalog, managed vs bring-your-own key, reference
+  images, provenance.
+- [ ] **L13-04 Video generation** — job submit/poll, artifact storage.
+- [ ] **L13-05 Vision analysis** — image prep, history budget, region crops, OCR fallback.
+
+## L14 — Install, update, packaging, release channels
+
+Oracle: `scripts/install.sh`, `setup-hermes.sh`, `pm/`, `Dockerfile`, `docker-compose*.yml`,
+`nix/`, `hermes_cli/update_*.py` (≈60), `windows_*`.
+
+- [ ] **L14-01 Native install** — installer produces a working binary + service unit.
+- [ ] **L14-02 Bundles** — `scripts/bundles/native.py` equivalent packaging.
+- [ ] **L14-03 Release channels** — stable/beta/dev resolution, version stamp, downgrade guard.
+- [ ] **L14-04 Windows packaging** — installer, Store/MSIX path, ACL handling.
+- [ ] **L14-05 Container image** — Dockerfile parity, non-root, healthcheck.
+- [ ] **L14-06 Update safety** — pause gate, custody, rollback, receipts.
+
+## L15 — Whole-app parity acceptance
+
+- [ ] **L15-01 Recorded CLI corpus green** — upstream `app record` corpus replays 100% on the Rust
+  binary.
+- [ ] **L15-02 Fallback rate zero** — `app lift` satisfied: no command, route, or unit still calls
+  the original.
+- [ ] **L15-03 Obligations clean** — `rust-anything obligations <repo> --check` lists nothing
+  (waived items carry ADRs in `PORT-DECISIONS.md`).
+- [ ] **L15-04 Per-unit gates** — every ported unit has a passing `diff` + `gate` with cases ≥ the
+  recorded surface.
+- [ ] **L15-05 Drift check** — `app drift` clean against the pinned upstream tag.
+- [ ] **L15-06 Non-functional parity** — startup time, memory ceiling, and binary size recorded and
+  within the agreed envelope; no unsafe code without ADR.
+
+---
+
+## Decisions required from the owner (blocking or shaping)
+
+1. **Equivalence bar** — byte-identical output for CLI/help/errors, or "equal after normalizing"?
+   Default assumption: byte-identical for CLI text and JSON keys; float tolerance `1e-9`.
+2. **Scope of platform adapters** — all upstream platforms, or the ones Vonix actually runs?
+   Default assumption: Discord + Telegram + Slack + web first, others fail closed with exact
+   refusal text.
+3. **Desktop/web surface** — port the desktop shell and web dashboard, or keep them out of scope
+   for the binary? Default assumption: in scope, after the core runtime.
+4. **Provider priority** — which providers must work first beyond openai-compatible?
+   Default assumption: Anthropic → Google → local (Ollama/llama.cpp) → Bedrock/Vertex/Azure.
+5. **Cutover model** — run Rust beside Python, or straight replacement? Default assumption:
+   side-by-side with fallback until `app lift` is clean.
+
+## Working rules for every wave
+
+- One lane per wave; claim the lane at the top of the lane section with date and session.
+- Never mix a doctrine/identity change into a port wave.
+- Keep `mock`/loopback for tests; live behavior uses live data.
+- Record before porting: if a behavior is not recorded, it is not specified.
+- Commit per closed item group, with the item ids in the message body.

@@ -4,6 +4,10 @@ The active target is the **entire Hermes Agent v1.0.3 release**. This document i
 candidate ledger, not a parity claim. The earlier six-item Rust slice remains a historical
 candidate and is not accepted as the product.
 
+**Ordered remaining work lives in [`PORT-CHECKLIST.md`](PORT-CHECKLIST.md)** — 16 lanes, 162
+items, each closed only by a passing gate plus recorded evidence. That file is the plan of
+record; this ledger states where the candidate currently stands.
+
 ## Pinned identity
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`

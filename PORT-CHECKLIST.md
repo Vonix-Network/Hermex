@@ -80,7 +80,7 @@ percentage.
 | L5 | Agent kernel | 14 | 0 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 2 |
-| L8 | Cron and scheduler | 9 | 0 |
+| L8 | Cron and scheduler | 9 | 3 |
 | L9 | Gateway wire, platforms, TUI, ACP | 12 | 0 |
 | L10 | Plugins, skills hub, memory providers | 8 | 0 |
 | L11 | CLI front door and command surface | 10 | 0 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 0 |
-| **Total** | | **162** | **13** |
+| **Total** | | **162** | **16** |
 
 ---
 
@@ -334,19 +334,25 @@ Oracle: `cron/` (70 modules). Rust today: create/list/update/pause/resume/remove
 
 - [ ] **L8-01 Job model parity** — schedule parsing, timezones, once/repeat, pause reasons,
   context_from, continuity, pinned refusal text.
-- [ ] **L8-02 Real `run`/`run_now`** — execute a job now, produce the same run record, exit status,
-  and delivery payload.
-- [ ] **L8-03 Scheduler tick** — `scheduler_tick.py`: due selection, claim, fire, bookkeeping.
+- [x] **L8-02 Real `run`/`run_now`** — execute a job now, produce the same run record, exit status,
+  and delivery payload. **ev:** `src/cron/runner.rs`, `src/tools/cron.rs`, `tests/cron_scheduler.rs`
+- [x] **L8-03 Scheduler tick** — `scheduler_tick.py`: due selection, claim, fire, bookkeeping.
+  **ev:** `Scheduler::tick` in `src/cron.rs`; in-process (no background thread), atomic claim under
+  the store lock
 - [ ] **L8-04 Worker bootstrap** — detached worker, env, prompt build, turn verdict.
-- [ ] **L8-05 Cancellation** — `cancellation.py`: cancel an in-flight run by execution id, kill the
-  worker, record the outcome.
+- [x] **L8-05 Cancellation** — `cancellation.py`: cancel an in-flight run by execution id, kill the
+  worker, record the outcome. **ev:** `src/cron/cancel.rs` (process-group signal, bounded grace,
+  `cancelled` record; no-live-run no-op preserved)
 - [ ] **L8-06 Delivery** — `scheduler_delivery*.py`: origin room, media, standalone, unloaded,
   failure copy.
 - [ ] **L8-07 Missed runs and incidents** — `missed_runs.py`, `incidents.py`, `unreachable_retry.py`.
 - [ ] **L8-08 Ownership/adoption** — `scheduler_ownership.py`, `scheduler_adoption.py`: two
   gateways cannot double-fire.
 - [ ] **L8-09 Script and monitor jobs** — `scheduler_script.py`, `monitor.py`: no-agent mode,
-  verbatim stdout, empty-stdout silence, timeout alert.
+  verbatim stdout, empty-stdout silence, timeout alert. **partial:** script/no-agent execution done
+  with verbatim non-empty stdout, empty-stdout silence, non-zero/timeout error payload and output
+  caps; `monitor_script`/`monitor_url` change-gating still unimplemented. **ev:**
+  `src/cron/runner.rs`
 
 ## L9 — Gateway wire, platforms, TUI, ACP
 

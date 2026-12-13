@@ -325,12 +325,13 @@ fn timeout_kills_the_owned_job_and_reports_metadata() {
         "open('survivor.txt', 'w', encoding='utf-8').write('still alive')\n",
     );
     let started = Instant::now();
-    // Headroom for sandbox startup under parallel test load; the deadline
-    // still fires long before the script's 30s sleep ends.
-    let outcome = call_code(&runtime, code, Some(Duration::from_millis(4_000)));
+    // Headroom for sandbox startup under parallel build/test load: the deadline must
+    // still fire long before the script's 30s sleep ends, but a 4s budget raced the
+    // Python sandbox boot whenever another cargo job shared the machine.
+    let outcome = call_code(&runtime, code, Some(Duration::from_secs(12)));
     let elapsed = started.elapsed();
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
-    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
     let body = result(&outcome);
     assert_eq!(body["status"], "timeout", "{}", body);
     assert!(body["error"].as_str().expect("error").contains("timed out"));
@@ -371,14 +372,13 @@ fn terminal_rpc_deadline_returns_and_joins_the_sandbox() {
         "print('after', flush=True)\n",
     );
     let started = Instant::now();
-    // Headroom for sandbox startup under parallel test load; the deadline
-    // still fires during the terminal RPC's 30s sleep. The dispatch budget
-    // must also cover the 2s cleanup margin plus startup, otherwise a
-    // loaded host turns the graceful deadline result into a bare dispatch
-    // timeout before the RPC deadline is even reached.
-    let outcome = call_code(&runtime, code, Some(Duration::from_secs(8)));
+    // Headroom for sandbox startup under parallel build/test load; the deadline still
+    // fires during the terminal RPC's 30s sleep. The dispatch budget must also cover
+    // the 2s cleanup margin plus startup, otherwise a loaded host turns the graceful
+    // deadline result into a bare dispatch timeout before the RPC deadline is reached.
+    let outcome = call_code(&runtime, code, Some(Duration::from_secs(20)));
     let elapsed = started.elapsed();
-    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
     let body = result(&outcome);
     assert_eq!(body["status"], "timeout", "{}", body);

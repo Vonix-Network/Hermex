@@ -1,0 +1,4326 @@
+{
+ "family": "command",
+ "total": 540,
+ "items": [
+  {
+   "id": "command:agent/lsp/cli.py#lsp",
+   "family": "command",
+   "name": "lsp",
+   "site": "agent/lsp/cli.py:35",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:evals/reasoning_replay/harness.py#models",
+   "family": "command",
+   "name": "models",
+   "site": "evals/reasoning_replay/harness.py:921",
+   "unit": "evals/reasoning_replay/",
+   "detail": null
+  },
+  {
+   "id": "command:evals/reasoning_replay/harness.py#report",
+   "family": "command",
+   "name": "report",
+   "site": "evals/reasoning_replay/harness.py:943",
+   "unit": "evals/reasoning_replay/",
+   "detail": null
+  },
+  {
+   "id": "command:evals/reasoning_replay/harness.py#run",
+   "family": "command",
+   "name": "run",
+   "site": "evals/reasoning_replay/harness.py:923",
+   "unit": "evals/reasoning_replay/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/_parser.py#chat",
+   "family": "command",
+   "name": "chat",
+   "site": "hermes_cli/_parser.py:234",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/bundle_migration/__main__.py#inspect",
+   "family": "command",
+   "name": "inspect",
+   "site": "hermes_cli/bundle_migration/__main__.py:24",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/bundle_migration/__main__.py#migrate",
+   "family": "command",
+   "name": "migrate",
+   "site": "hermes_cli/bundle_migration/__main__.py:27",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/bundles.py#create",
+   "family": "command",
+   "name": "create",
+   "site": "hermes_cli/bundles.py:145",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/bundles.py#delete",
+   "family": "command",
+   "name": "delete",
+   "site": "hermes_cli/bundles.py:166",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/bundles.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "hermes_cli/bundles.py:138",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/bundles.py#reload",
+   "family": "command",
+   "name": "reload",
+   "site": "hermes_cli/bundles.py:170",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/bundles.py#show",
+   "family": "command",
+   "name": "show",
+   "site": "hermes_cli/bundles.py:141",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/checkpoints.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "hermes_cli/checkpoints.py:198",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/checkpoints.py#prune",
+   "family": "command",
+   "name": "prune",
+   "site": "hermes_cli/checkpoints.py:202",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/checkpoints.py#status",
+   "family": "command",
+   "name": "status",
+   "site": "hermes_cli/checkpoints.py:194",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/default_plugins_ensure.py#_child",
+   "family": "command",
+   "name": "_child",
+   "site": "hermes_cli/default_plugins_ensure.py:559",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/default_plugins_ensure.py#ensure",
+   "family": "command",
+   "name": "ensure",
+   "site": "hermes_cli/default_plugins_ensure.py:547",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/journey.py#delete",
+   "family": "command",
+   "name": "delete",
+   "site": "hermes_cli/journey.py:366",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/journey.py#edit",
+   "family": "command",
+   "name": "edit",
+   "site": "hermes_cli/journey.py:371",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/journey.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "hermes_cli/journey.py:361",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/kanban_parser.py#kanban",
+   "family": "command",
+   "name": "kanban",
+   "site": "hermes_cli/kanban_parser.py:462",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/portal_cli.py#portal",
+   "family": "command",
+   "name": "portal",
+   "site": "hermes_cli/portal_cli.py:178",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/projects_cmd.py#project",
+   "family": "command",
+   "name": "project",
+   "site": "hermes_cli/projects_cmd.py:14",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/projects_cmd.py#project create",
+   "family": "command",
+   "name": "project create",
+   "site": "hermes_cli/projects_cmd.py:25",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/projects_cmd.py#project list",
+   "family": "command",
+   "name": "project list",
+   "site": "hermes_cli/projects_cmd.py:34",
+   "unit": "acp_adapter/",
+   "detail": "aliases: ls"
+  },
+  {
+   "id": "command:hermes_cli/projects_cmd.py#project use",
+   "family": "command",
+   "name": "project use",
+   "site": "hermes_cli/projects_cmd.py:50",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/send_cmd.py#send",
+   "family": "command",
+   "name": "send",
+   "site": "hermes_cli/send_cmd.py:279",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/sessions_adopt.py#adopt",
+   "family": "command",
+   "name": "adopt",
+   "site": "hermes_cli/sessions_adopt.py:148",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/sessions_discard.py#discard",
+   "family": "command",
+   "name": "discard",
+   "site": "hermes_cli/sessions_discard.py:68",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/acp.py#acp",
+   "family": "command",
+   "name": "acp",
+   "site": "hermes_cli/subcommands/acp.py:12",
+   "unit": "hermes_cli/subcommands/acp.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/approvals.py#approvals",
+   "family": "command",
+   "name": "approvals",
+   "site": "hermes_cli/subcommands/approvals.py:13",
+   "unit": "hermes_cli/subcommands/approvals.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/approvals.py#approvals suggest",
+   "family": "command",
+   "name": "approvals suggest",
+   "site": "hermes_cli/subcommands/approvals.py:22",
+   "unit": "hermes_cli/subcommands/approvals.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/approvals.py#approvals test",
+   "family": "command",
+   "name": "approvals test",
+   "site": "hermes_cli/subcommands/approvals.py:46",
+   "unit": "hermes_cli/subcommands/approvals.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth",
+   "family": "command",
+   "name": "auth",
+   "site": "hermes_cli/subcommands/auth.py:10",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth add",
+   "family": "command",
+   "name": "auth add",
+   "site": "hermes_cli/subcommands/auth.py:12",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth disconnect",
+   "family": "command",
+   "name": "auth disconnect",
+   "site": "hermes_cli/subcommands/auth.py:71",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth list",
+   "family": "command",
+   "name": "auth list",
+   "site": "hermes_cli/subcommands/auth.py:42",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth logout",
+   "family": "command",
+   "name": "auth logout",
+   "site": "hermes_cli/subcommands/auth.py:67",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth priority",
+   "family": "command",
+   "name": "auth priority",
+   "site": "hermes_cli/subcommands/auth.py:54",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth refresh",
+   "family": "command",
+   "name": "auth refresh",
+   "site": "hermes_cli/subcommands/auth.py:59",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth remove",
+   "family": "command",
+   "name": "auth remove",
+   "site": "hermes_cli/subcommands/auth.py:44",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth reset",
+   "family": "command",
+   "name": "auth reset",
+   "site": "hermes_cli/subcommands/auth.py:48",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth status",
+   "family": "command",
+   "name": "auth status",
+   "site": "hermes_cli/subcommands/auth.py:65",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/auth.py#auth upgrade",
+   "family": "command",
+   "name": "auth upgrade",
+   "site": "hermes_cli/subcommands/auth.py:75",
+   "unit": "hermes_cli/subcommands/auth.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/backup.py#backup",
+   "family": "command",
+   "name": "backup",
+   "site": "hermes_cli/subcommands/backup.py:18",
+   "unit": "hermes_cli/subcommands/backup.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/browser.py#browser",
+   "family": "command",
+   "name": "browser",
+   "site": "hermes_cli/subcommands/browser.py:11",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/browser.py#browser close-profile",
+   "family": "command",
+   "name": "browser close-profile",
+   "site": "hermes_cli/subcommands/browser.py:19",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/browser.py#browser export-signins",
+   "family": "command",
+   "name": "browser export-signins",
+   "site": "hermes_cli/subcommands/browser.py:29",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/bundles.py#bundles",
+   "family": "command",
+   "name": "bundles",
+   "site": "hermes_cli/subcommands/bundles.py:8",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/checkpoints.py#checkpoints",
+   "family": "command",
+   "name": "checkpoints",
+   "site": "hermes_cli/subcommands/checkpoints.py:8",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/clipboard.py#clipboard",
+   "family": "command",
+   "name": "clipboard",
+   "site": "hermes_cli/subcommands/clipboard.py:16",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/clipboard.py#clipboard image",
+   "family": "command",
+   "name": "clipboard image",
+   "site": "hermes_cli/subcommands/clipboard.py:21",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cloud.py#cloud",
+   "family": "command",
+   "name": "cloud",
+   "site": "hermes_cli/subcommands/cloud.py:14",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cloud.py#cloud list",
+   "family": "command",
+   "name": "cloud list",
+   "site": "hermes_cli/subcommands/cloud.py:19",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cloud.py#cloud transfer",
+   "family": "command",
+   "name": "cloud transfer",
+   "site": "hermes_cli/subcommands/cloud.py:21",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cloud.py#cloud undo",
+   "family": "command",
+   "name": "cloud undo",
+   "site": "hermes_cli/subcommands/cloud.py:34",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/codex_runtime.py#codex-runtime",
+   "family": "command",
+   "name": "codex-runtime",
+   "site": "hermes_cli/subcommands/codex_runtime.py:33",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/codex_runtime.py#codex-runtime migrate",
+   "family": "command",
+   "name": "codex-runtime migrate",
+   "site": "hermes_cli/subcommands/codex_runtime.py:40",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/completion.py#completion",
+   "family": "command",
+   "name": "completion",
+   "site": "hermes_cli/subcommands/completion.py:10",
+   "unit": "hermes_cli/subcommands/completion.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use.py#computer-use",
+   "family": "command",
+   "name": "computer-use",
+   "site": "hermes_cli/subcommands/computer_use.py:127",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use.py#computer-use doctor",
+   "family": "command",
+   "name": "computer-use doctor",
+   "site": "hermes_cli/subcommands/computer_use.py:150",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use.py#computer-use install",
+   "family": "command",
+   "name": "computer-use install",
+   "site": "hermes_cli/subcommands/computer_use.py:144",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use.py#computer-use permissions",
+   "family": "command",
+   "name": "computer-use permissions",
+   "site": "hermes_cli/subcommands/computer_use.py:169",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use.py#computer-use permissions grant",
+   "family": "command",
+   "name": "computer-use permissions grant",
+   "site": "hermes_cli/subcommands/computer_use.py:180",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use.py#computer-use permissions status",
+   "family": "command",
+   "name": "computer-use permissions status",
+   "site": "hermes_cli/subcommands/computer_use.py:177",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use.py#computer-use status",
+   "family": "command",
+   "name": "computer-use status",
+   "site": "hermes_cli/subcommands/computer_use.py:149",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use_screen.py#screen",
+   "family": "command",
+   "name": "screen",
+   "site": "hermes_cli/subcommands/computer_use_screen.py:106",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use_screen.py#screen install",
+   "family": "command",
+   "name": "screen install",
+   "site": "hermes_cli/subcommands/computer_use_screen.py:120",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use_screen.py#screen start",
+   "family": "command",
+   "name": "screen start",
+   "site": "hermes_cli/subcommands/computer_use_screen.py:117",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use_screen.py#screen status",
+   "family": "command",
+   "name": "screen status",
+   "site": "hermes_cli/subcommands/computer_use_screen.py:115",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/computer_use_screen.py#screen stop",
+   "family": "command",
+   "name": "screen stop",
+   "site": "hermes_cli/subcommands/computer_use_screen.py:118",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/config.py#config",
+   "family": "command",
+   "name": "config",
+   "site": "hermes_cli/subcommands/config.py:12",
+   "unit": "hermes_cli/subcommands/config.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/config.py#config check",
+   "family": "command",
+   "name": "config check",
+   "site": "hermes_cli/subcommands/config.py:41",
+   "unit": "hermes_cli/subcommands/config.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/config.py#config edit",
+   "family": "command",
+   "name": "config edit",
+   "site": "hermes_cli/subcommands/config.py:18",
+   "unit": "hermes_cli/subcommands/config.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/config.py#config env-path",
+   "family": "command",
+   "name": "config env-path",
+   "site": "hermes_cli/subcommands/config.py:40",
+   "unit": "hermes_cli/subcommands/config.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/config.py#config get",
+   "family": "command",
+   "name": "config get",
+   "site": "hermes_cli/subcommands/config.py:20",
+   "unit": "hermes_cli/subcommands/config.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/config.py#config migrate",
+   "family": "command",
+   "name": "config migrate",
+   "site": "hermes_cli/subcommands/config.py:42",
+   "unit": "hermes_cli/subcommands/config.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/config.py#config path",
+   "family": "command",
+   "name": "config path",
+   "site": "hermes_cli/subcommands/config.py:39",
+   "unit": "hermes_cli/subcommands/config.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/config.py#config set",
+   "family": "command",
+   "name": "config set",
+   "site": "hermes_cli/subcommands/config.py:27",
+   "unit": "hermes_cli/subcommands/config.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/config.py#config show",
+   "family": "command",
+   "name": "config show",
+   "site": "hermes_cli/subcommands/config.py:17",
+   "unit": "hermes_cli/subcommands/config.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/config.py#config unset",
+   "family": "command",
+   "name": "config unset",
+   "site": "hermes_cli/subcommands/config.py:36",
+   "unit": "hermes_cli/subcommands/config.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/connectors.py#connector-transfer",
+   "family": "command",
+   "name": "connector-transfer",
+   "site": "hermes_cli/subcommands/connectors.py:40",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/connectors.py#connectors",
+   "family": "command",
+   "name": "connectors",
+   "site": "hermes_cli/subcommands/connectors.py:10",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/connectors.py#connectors accounts",
+   "family": "command",
+   "name": "connectors accounts",
+   "site": "hermes_cli/subcommands/connectors.py:17",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/connectors.py#connectors connect",
+   "family": "command",
+   "name": "connectors connect",
+   "site": "hermes_cli/subcommands/connectors.py:21",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/connectors.py#connectors disconnect",
+   "family": "command",
+   "name": "connectors disconnect",
+   "site": "hermes_cli/subcommands/connectors.py:34",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/connectors.py#connectors list",
+   "family": "command",
+   "name": "connectors list",
+   "site": "hermes_cli/subcommands/connectors.py:15",
+   "unit": "acp_adapter/",
+   "detail": "aliases: ls"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/connectors.py#connectors rename",
+   "family": "command",
+   "name": "connectors rename",
+   "site": "hermes_cli/subcommands/connectors.py:29",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/console.py#console",
+   "family": "command",
+   "name": "console",
+   "site": "hermes_cli/subcommands/console.py:10",
+   "unit": "hermes_cli/subcommands/console.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron",
+   "family": "command",
+   "name": "cron",
+   "site": "hermes_cli/subcommands/cron.py:45",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron cancel",
+   "family": "command",
+   "name": "cron cancel",
+   "site": "hermes_cli/subcommands/cron.py:216",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron create",
+   "family": "command",
+   "name": "cron create",
+   "site": "hermes_cli/subcommands/cron.py:52",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": "aliases: add"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron doctor",
+   "family": "command",
+   "name": "cron doctor",
+   "site": "hermes_cli/subcommands/cron.py:254",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron edit",
+   "family": "command",
+   "name": "cron edit",
+   "site": "hermes_cli/subcommands/cron.py:135",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron incidents",
+   "family": "command",
+   "name": "cron incidents",
+   "site": "hermes_cli/subcommands/cron.py:235",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron list",
+   "family": "command",
+   "name": "cron list",
+   "site": "hermes_cli/subcommands/cron.py:49",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron notepad",
+   "family": "command",
+   "name": "cron notepad",
+   "site": "hermes_cli/subcommands/cron.py:245",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron pause",
+   "family": "command",
+   "name": "cron pause",
+   "site": "hermes_cli/subcommands/cron.py:204",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron remove",
+   "family": "command",
+   "name": "cron remove",
+   "site": "hermes_cli/subcommands/cron.py:222",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": "aliases: rm, delete"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron resume",
+   "family": "command",
+   "name": "cron resume",
+   "site": "hermes_cli/subcommands/cron.py:207",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron run",
+   "family": "command",
+   "name": "cron run",
+   "site": "hermes_cli/subcommands/cron.py:212",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron runs",
+   "family": "command",
+   "name": "cron runs",
+   "site": "hermes_cli/subcommands/cron.py:229",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": "aliases: history"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron status",
+   "family": "command",
+   "name": "cron status",
+   "site": "hermes_cli/subcommands/cron.py:227",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/cron.py#cron tick",
+   "family": "command",
+   "name": "cron tick",
+   "site": "hermes_cli/subcommands/cron.py:256",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/curator.py#curator",
+   "family": "command",
+   "name": "curator",
+   "site": "hermes_cli/subcommands/curator.py:10",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/dashboard.py#dashboard",
+   "family": "command",
+   "name": "dashboard",
+   "site": "hermes_cli/subcommands/dashboard.py:108",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/dashboard.py#dashboard password",
+   "family": "command",
+   "name": "dashboard password",
+   "site": "hermes_cli/subcommands/dashboard.py:161",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/dashboard.py#dashboard register",
+   "family": "command",
+   "name": "dashboard register",
+   "site": "hermes_cli/subcommands/dashboard.py:139",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/dashboard.py#serve",
+   "family": "command",
+   "name": "serve",
+   "site": "hermes_cli/subcommands/dashboard.py:128",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/debug.py#debug",
+   "family": "command",
+   "name": "debug",
+   "site": "hermes_cli/subcommands/debug.py:11",
+   "unit": "hermes_cli/subcommands/debug.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/debug.py#debug delete",
+   "family": "command",
+   "name": "debug delete",
+   "site": "hermes_cli/subcommands/debug.py:61",
+   "unit": "hermes_cli/subcommands/debug.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/debug.py#debug share",
+   "family": "command",
+   "name": "debug share",
+   "site": "hermes_cli/subcommands/debug.py:30",
+   "unit": "hermes_cli/subcommands/debug.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/doctor.py#doctor",
+   "family": "command",
+   "name": "doctor",
+   "site": "hermes_cli/subcommands/doctor.py:10",
+   "unit": "hermes_cli/subcommands/doctor.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/dump.py#dump",
+   "family": "command",
+   "name": "dump",
+   "site": "hermes_cli/subcommands/dump.py:10",
+   "unit": "hermes_cli/subcommands/dump.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/egress.py#egress",
+   "family": "command",
+   "name": "egress",
+   "site": "hermes_cli/subcommands/egress.py:10",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/fallback.py#fallback",
+   "family": "command",
+   "name": "fallback",
+   "site": "hermes_cli/subcommands/fallback.py:11",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/fallback.py#fallback add",
+   "family": "command",
+   "name": "fallback add",
+   "site": "hermes_cli/subcommands/fallback.py:20",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/fallback.py#fallback check",
+   "family": "command",
+   "name": "fallback check",
+   "site": "hermes_cli/subcommands/fallback.py:26",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/fallback.py#fallback clear",
+   "family": "command",
+   "name": "fallback clear",
+   "site": "hermes_cli/subcommands/fallback.py:25",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/fallback.py#fallback list",
+   "family": "command",
+   "name": "fallback list",
+   "site": "hermes_cli/subcommands/fallback.py:18",
+   "unit": "acp_adapter/",
+   "detail": "aliases: ls"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/fallback.py#fallback remove",
+   "family": "command",
+   "name": "fallback remove",
+   "site": "hermes_cli/subcommands/fallback.py:23",
+   "unit": "acp_adapter/",
+   "detail": "aliases: rm"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway",
+   "family": "command",
+   "name": "gateway",
+   "site": "hermes_cli/subcommands/gateway.py:131",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway attach",
+   "family": "command",
+   "name": "gateway attach",
+   "site": "hermes_cli/subcommands/gateway.py:151",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway enroll",
+   "family": "command",
+   "name": "gateway enroll",
+   "site": "hermes_cli/subcommands/gateway.py:321",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway ensure",
+   "family": "command",
+   "name": "gateway ensure",
+   "site": "hermes_cli/subcommands/gateway.py:140",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway install",
+   "family": "command",
+   "name": "gateway install",
+   "site": "hermes_cli/subcommands/gateway.py:231",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway list",
+   "family": "command",
+   "name": "gateway list",
+   "site": "hermes_cli/subcommands/gateway.py:265",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway migrate",
+   "family": "command",
+   "name": "gateway migrate",
+   "site": "hermes_cli/subcommands/gateway.py:279",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway migrate-legacy",
+   "family": "command",
+   "name": "gateway migrate-legacy",
+   "site": "hermes_cli/subcommands/gateway.py:269",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway restart",
+   "family": "command",
+   "name": "gateway restart",
+   "site": "hermes_cli/subcommands/gateway.py:212",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway service-status",
+   "family": "command",
+   "name": "gateway service-status",
+   "site": "hermes_cli/subcommands/gateway.py:170",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway setup",
+   "family": "command",
+   "name": "gateway setup",
+   "site": "hermes_cli/subcommands/gateway.py:267",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway start",
+   "family": "command",
+   "name": "gateway start",
+   "site": "hermes_cli/subcommands/gateway.py:199",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway status",
+   "family": "command",
+   "name": "gateway status",
+   "site": "hermes_cli/subcommands/gateway.py:223",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway stop",
+   "family": "command",
+   "name": "gateway stop",
+   "site": "hermes_cli/subcommands/gateway.py:207",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway tickets",
+   "family": "command",
+   "name": "gateway tickets",
+   "site": "hermes_cli/subcommands/gateway.py:178",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway uninstall",
+   "family": "command",
+   "name": "gateway uninstall",
+   "site": "hermes_cli/subcommands/gateway.py:255",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#proxy",
+   "family": "command",
+   "name": "proxy",
+   "site": "hermes_cli/subcommands/gateway.py:350",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#proxy providers",
+   "family": "command",
+   "name": "proxy providers",
+   "site": "hermes_cli/subcommands/gateway.py:366",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#proxy start",
+   "family": "command",
+   "name": "proxy start",
+   "site": "hermes_cli/subcommands/gateway.py:358",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#proxy status",
+   "family": "command",
+   "name": "proxy status",
+   "site": "hermes_cli/subcommands/gateway.py:365",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#run",
+   "family": "command",
+   "name": "run",
+   "site": "hermes_cli/subcommands/gateway.py:63",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gui.py#desktop",
+   "family": "command",
+   "name": "desktop",
+   "site": "hermes_cli/subcommands/gui.py:10",
+   "unit": "hermes_cli/subcommands/gui.py",
+   "detail": "aliases: gui"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/hooks.py#hooks",
+   "family": "command",
+   "name": "hooks",
+   "site": "hermes_cli/subcommands/hooks.py:10",
+   "unit": "hermes_cli/subcommands/hooks.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/hooks.py#hooks doctor",
+   "family": "command",
+   "name": "hooks doctor",
+   "site": "hermes_cli/subcommands/hooks.py:40",
+   "unit": "hermes_cli/subcommands/hooks.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/hooks.py#hooks list",
+   "family": "command",
+   "name": "hooks list",
+   "site": "hermes_cli/subcommands/hooks.py:17",
+   "unit": "hermes_cli/subcommands/hooks.py",
+   "detail": "aliases: ls"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/hooks.py#hooks revoke",
+   "family": "command",
+   "name": "hooks revoke",
+   "site": "hermes_cli/subcommands/hooks.py:34",
+   "unit": "hermes_cli/subcommands/hooks.py",
+   "detail": "aliases: remove, rm"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/hooks.py#hooks test",
+   "family": "command",
+   "name": "hooks test",
+   "site": "hermes_cli/subcommands/hooks.py:21",
+   "unit": "hermes_cli/subcommands/hooks.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/import_cmd.py#import",
+   "family": "command",
+   "name": "import",
+   "site": "hermes_cli/subcommands/import_cmd.py:10",
+   "unit": "hermes_cli/subcommands/import_cmd.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/insights.py#insights",
+   "family": "command",
+   "name": "insights",
+   "site": "hermes_cli/subcommands/insights.py:10",
+   "unit": "hermes_cli/subcommands/insights.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/journey.py#journey",
+   "family": "command",
+   "name": "journey",
+   "site": "hermes_cli/subcommands/journey.py:10",
+   "unit": "acp_adapter/",
+   "detail": "aliases: learning, memory-graph"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/login.py#login",
+   "family": "command",
+   "name": "login",
+   "site": "hermes_cli/subcommands/login.py:19",
+   "unit": "hermes_cli/subcommands/login.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/logout.py#logout",
+   "family": "command",
+   "name": "logout",
+   "site": "hermes_cli/subcommands/logout.py:10",
+   "unit": "hermes_cli/subcommands/logout.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/logs.py#logs",
+   "family": "command",
+   "name": "logs",
+   "site": "hermes_cli/subcommands/logs.py:11",
+   "unit": "hermes_cli/subcommands/logs.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp",
+   "family": "command",
+   "name": "mcp",
+   "site": "hermes_cli/subcommands/mcp.py:11",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp add",
+   "family": "command",
+   "name": "mcp add",
+   "site": "hermes_cli/subcommands/mcp.py:21",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp configure",
+   "family": "command",
+   "name": "mcp configure",
+   "site": "hermes_cli/subcommands/mcp.py:46",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": "aliases: config"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp disable",
+   "family": "command",
+   "name": "mcp disable",
+   "site": "hermes_cli/subcommands/mcp.py:66",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp enable",
+   "family": "command",
+   "name": "mcp enable",
+   "site": "hermes_cli/subcommands/mcp.py:63",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp get",
+   "family": "command",
+   "name": "mcp get",
+   "site": "hermes_cli/subcommands/mcp.py:38",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp list",
+   "family": "command",
+   "name": "mcp list",
+   "site": "hermes_cli/subcommands/mcp.py:35",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": "aliases: ls"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp login",
+   "family": "command",
+   "name": "mcp login",
+   "site": "hermes_cli/subcommands/mcp.py:49",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": "aliases: reauth"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp logout",
+   "family": "command",
+   "name": "mcp logout",
+   "site": "hermes_cli/subcommands/mcp.py:59",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp remove",
+   "family": "command",
+   "name": "mcp remove",
+   "site": "hermes_cli/subcommands/mcp.py:32",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": "aliases: rm"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/mcp.py#mcp test",
+   "family": "command",
+   "name": "mcp test",
+   "site": "hermes_cli/subcommands/mcp.py:43",
+   "unit": "hermes_cli/subcommands/mcp.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/memory.py#memory",
+   "family": "command",
+   "name": "memory",
+   "site": "hermes_cli/subcommands/memory.py:12",
+   "unit": "hermes_cli/subcommands/memory.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/memory.py#memory off",
+   "family": "command",
+   "name": "memory off",
+   "site": "hermes_cli/subcommands/memory.py:26",
+   "unit": "hermes_cli/subcommands/memory.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/memory.py#memory reset",
+   "family": "command",
+   "name": "memory reset",
+   "site": "hermes_cli/subcommands/memory.py:27",
+   "unit": "hermes_cli/subcommands/memory.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/memory.py#memory setup",
+   "family": "command",
+   "name": "memory setup",
+   "site": "hermes_cli/subcommands/memory.py:20",
+   "unit": "hermes_cli/subcommands/memory.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/memory.py#memory status",
+   "family": "command",
+   "name": "memory status",
+   "site": "hermes_cli/subcommands/memory.py:25",
+   "unit": "hermes_cli/subcommands/memory.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/migrate.py#migrate",
+   "family": "command",
+   "name": "migrate",
+   "site": "hermes_cli/subcommands/migrate.py:10",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/migrate.py#migrate relay",
+   "family": "command",
+   "name": "migrate relay",
+   "site": "hermes_cli/subcommands/migrate.py:31",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/migrate.py#migrate xai",
+   "family": "command",
+   "name": "migrate xai",
+   "site": "hermes_cli/subcommands/migrate.py:17",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/moa.py#moa",
+   "family": "command",
+   "name": "moa",
+   "site": "hermes_cli/subcommands/moa.py:10",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/moa.py#moa configure",
+   "family": "command",
+   "name": "moa configure",
+   "site": "hermes_cli/subcommands/moa.py:15",
+   "unit": "acp_adapter/",
+   "detail": "aliases: config"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/moa.py#moa delete",
+   "family": "command",
+   "name": "moa delete",
+   "site": "hermes_cli/subcommands/moa.py:17",
+   "unit": "acp_adapter/",
+   "detail": "aliases: rm"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/moa.py#moa list",
+   "family": "command",
+   "name": "moa list",
+   "site": "hermes_cli/subcommands/moa.py:14",
+   "unit": "acp_adapter/",
+   "detail": "aliases: ls"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/model.py#model",
+   "family": "command",
+   "name": "model",
+   "site": "hermes_cli/subcommands/model.py:10",
+   "unit": "hermes_cli/subcommands/model.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/monitoring.py#monitoring",
+   "family": "command",
+   "name": "monitoring",
+   "site": "hermes_cli/subcommands/monitoring.py:10",
+   "unit": "hermes_cli/subcommands/monitoring.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/monitoring.py#monitoring status",
+   "family": "command",
+   "name": "monitoring status",
+   "site": "hermes_cli/subcommands/monitoring.py:19",
+   "unit": "hermes_cli/subcommands/monitoring.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/pairing.py#pairing",
+   "family": "command",
+   "name": "pairing",
+   "site": "hermes_cli/subcommands/pairing.py:10",
+   "unit": "hermes_cli/subcommands/pairing.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/pairing.py#pairing approve",
+   "family": "command",
+   "name": "pairing approve",
+   "site": "hermes_cli/subcommands/pairing.py:17",
+   "unit": "hermes_cli/subcommands/pairing.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/pairing.py#pairing clear-pending",
+   "family": "command",
+   "name": "pairing clear-pending",
+   "site": "hermes_cli/subcommands/pairing.py:28",
+   "unit": "hermes_cli/subcommands/pairing.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/pairing.py#pairing list",
+   "family": "command",
+   "name": "pairing list",
+   "site": "hermes_cli/subcommands/pairing.py:15",
+   "unit": "hermes_cli/subcommands/pairing.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/pairing.py#pairing revoke",
+   "family": "command",
+   "name": "pairing revoke",
+   "site": "hermes_cli/subcommands/pairing.py:24",
+   "unit": "hermes_cli/subcommands/pairing.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/pause.py#pause",
+   "family": "command",
+   "name": "pause",
+   "site": "hermes_cli/subcommands/pause.py:46",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/pause.py#resume",
+   "family": "command",
+   "name": "resume",
+   "site": "hermes_cli/subcommands/pause.py:57",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/peer.py#peer",
+   "family": "command",
+   "name": "peer",
+   "site": "hermes_cli/subcommands/peer.py:493",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/peer.py#peer add",
+   "family": "command",
+   "name": "peer add",
+   "site": "hermes_cli/subcommands/peer.py:516",
+   "unit": "acp_adapter/",
+   "detail": "aliases: set"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/peer.py#peer list",
+   "family": "command",
+   "name": "peer list",
+   "site": "hermes_cli/subcommands/peer.py:522",
+   "unit": "acp_adapter/",
+   "detail": "aliases: ls"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/peer.py#peer remove",
+   "family": "command",
+   "name": "peer remove",
+   "site": "hermes_cli/subcommands/peer.py:524",
+   "unit": "acp_adapter/",
+   "detail": "aliases: rm"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/pets.py#pets",
+   "family": "command",
+   "name": "pets",
+   "site": "hermes_cli/subcommands/pets.py:10",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins",
+   "family": "command",
+   "name": "plugins",
+   "site": "hermes_cli/subcommands/plugins.py:12",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins adopt",
+   "family": "command",
+   "name": "plugins adopt",
+   "site": "hermes_cli/subcommands/plugins.py:94",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins auto-update",
+   "family": "command",
+   "name": "plugins auto-update",
+   "site": "hermes_cli/subcommands/plugins.py:84",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": "aliases: autoupdate"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins browse",
+   "family": "command",
+   "name": "plugins browse",
+   "site": "hermes_cli/subcommands/plugins.py:57",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins capabilities",
+   "family": "command",
+   "name": "plugins capabilities",
+   "site": "hermes_cli/subcommands/plugins.py:166",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins check-updates",
+   "family": "command",
+   "name": "plugins check-updates",
+   "site": "hermes_cli/subcommands/plugins.py:117",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": "aliases: check"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins config",
+   "family": "command",
+   "name": "plugins config",
+   "site": "hermes_cli/subcommands/plugins.py:221",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": "aliases: configure, settings"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins disable",
+   "family": "command",
+   "name": "plugins disable",
+   "site": "hermes_cli/subcommands/plugins.py:162",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins doctor",
+   "family": "command",
+   "name": "plugins doctor",
+   "site": "hermes_cli/subcommands/plugins.py:183",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins enable",
+   "family": "command",
+   "name": "plugins enable",
+   "site": "hermes_cli/subcommands/plugins.py:151",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins idle-tasks",
+   "family": "command",
+   "name": "plugins idle-tasks",
+   "site": "hermes_cli/subcommands/plugins.py:175",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins install",
+   "family": "command",
+   "name": "plugins install",
+   "site": "hermes_cli/subcommands/plugins.py:18",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins list",
+   "family": "command",
+   "name": "plugins list",
+   "site": "hermes_cli/subcommands/plugins.py:139",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": "aliases: ls"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins pack",
+   "family": "command",
+   "name": "plugins pack",
+   "site": "hermes_cli/subcommands/plugins.py:191",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins pack export",
+   "family": "command",
+   "name": "plugins pack export",
+   "site": "hermes_cli/subcommands/plugins.py:205",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins pack install",
+   "family": "command",
+   "name": "plugins pack install",
+   "site": "hermes_cli/subcommands/plugins.py:199",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins pack show",
+   "family": "command",
+   "name": "plugins pack show",
+   "site": "hermes_cli/subcommands/plugins.py:213",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins remove",
+   "family": "command",
+   "name": "plugins remove",
+   "site": "hermes_cli/subcommands/plugins.py:135",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": "aliases: rm, uninstall"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins search",
+   "family": "command",
+   "name": "plugins search",
+   "site": "hermes_cli/subcommands/plugins.py:50",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins show",
+   "family": "command",
+   "name": "plugins show",
+   "site": "hermes_cli/subcommands/plugins.py:217",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": "aliases: info"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins trust-update-url",
+   "family": "command",
+   "name": "plugins trust-update-url",
+   "site": "hermes_cli/subcommands/plugins.py:105",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins update",
+   "family": "command",
+   "name": "plugins update",
+   "site": "hermes_cli/subcommands/plugins.py:72",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/plugins.py#plugins validate",
+   "family": "command",
+   "name": "plugins validate",
+   "site": "hermes_cli/subcommands/plugins.py:59",
+   "unit": "hermes_cli/subcommands/plugins.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile",
+   "family": "command",
+   "name": "profile",
+   "site": "hermes_cli/subcommands/profile.py:10",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile alias",
+   "family": "command",
+   "name": "profile alias",
+   "site": "hermes_cli/subcommands/profile.py:91",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile create",
+   "family": "command",
+   "name": "profile create",
+   "site": "hermes_cli/subcommands/profile.py:18",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile delete",
+   "family": "command",
+   "name": "profile delete",
+   "site": "hermes_cli/subcommands/profile.py:64",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile describe",
+   "family": "command",
+   "name": "profile describe",
+   "site": "hermes_cli/subcommands/profile.py:68",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile export",
+   "family": "command",
+   "name": "profile export",
+   "site": "hermes_cli/subcommands/profile.py:127",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile import",
+   "family": "command",
+   "name": "profile import",
+   "site": "hermes_cli/subcommands/profile.py:134",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile info",
+   "family": "command",
+   "name": "profile info",
+   "site": "hermes_cli/subcommands/profile.py:172",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile install",
+   "family": "command",
+   "name": "profile install",
+   "site": "hermes_cli/subcommands/profile.py:141",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile list",
+   "family": "command",
+   "name": "profile list",
+   "site": "hermes_cli/subcommands/profile.py:14",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile migrate-identity",
+   "family": "command",
+   "name": "profile migrate-identity",
+   "site": "hermes_cli/subcommands/profile.py:115",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile purge-identity",
+   "family": "command",
+   "name": "profile purge-identity",
+   "site": "hermes_cli/subcommands/profile.py:105",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile rename",
+   "family": "command",
+   "name": "profile rename",
+   "site": "hermes_cli/subcommands/profile.py:98",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile show",
+   "family": "command",
+   "name": "profile show",
+   "site": "hermes_cli/subcommands/profile.py:88",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile update",
+   "family": "command",
+   "name": "profile update",
+   "site": "hermes_cli/subcommands/profile.py:159",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/profile.py#profile use",
+   "family": "command",
+   "name": "profile use",
+   "site": "hermes_cli/subcommands/profile.py:15",
+   "unit": "hermes_cli/subcommands/profile.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/prompt_size.py#prompt-size",
+   "family": "command",
+   "name": "prompt-size",
+   "site": "hermes_cli/subcommands/prompt_size.py:12",
+   "unit": "hermes_cli/subcommands/prompt_size.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/secrets.py#secrets",
+   "family": "command",
+   "name": "secrets",
+   "site": "hermes_cli/subcommands/secrets.py:8",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/secrets.py#secrets bitwarden",
+   "family": "command",
+   "name": "secrets bitwarden",
+   "site": "hermes_cli/subcommands/secrets.py:16",
+   "unit": "acp_adapter/",
+   "detail": "aliases: bw"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/secrets.py#secrets onepassword",
+   "family": "command",
+   "name": "secrets onepassword",
+   "site": "hermes_cli/subcommands/secrets.py:19",
+   "unit": "acp_adapter/",
+   "detail": "aliases: op, 1password"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/security.py#security",
+   "family": "command",
+   "name": "security",
+   "site": "hermes_cli/subcommands/security.py:12",
+   "unit": "hermes_cli/subcommands/security.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/security.py#security audit",
+   "family": "command",
+   "name": "security audit",
+   "site": "hermes_cli/subcommands/security.py:21",
+   "unit": "hermes_cli/subcommands/security.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#browse",
+   "family": "command",
+   "name": "browse",
+   "site": "hermes_cli/subcommands/sessions.py:50",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#refresh-prompts",
+   "family": "command",
+   "name": "refresh-prompts",
+   "site": "hermes_cli/subcommands/sessions.py:34",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#rename",
+   "family": "command",
+   "name": "rename",
+   "site": "hermes_cli/subcommands/sessions.py:23",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions",
+   "family": "command",
+   "name": "sessions",
+   "site": "hermes_cli/subcommands/sessions.py:59",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions archive",
+   "family": "command",
+   "name": "sessions archive",
+   "site": "hermes_cli/subcommands/sessions.py:168",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions clean-markers",
+   "family": "command",
+   "name": "sessions clean-markers",
+   "site": "hermes_cli/subcommands/sessions.py:179",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions delete",
+   "family": "command",
+   "name": "sessions delete",
+   "site": "hermes_cli/subcommands/sessions.py:146",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions export",
+   "family": "command",
+   "name": "sessions export",
+   "site": "hermes_cli/subcommands/sessions.py:113",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions import",
+   "family": "command",
+   "name": "sessions import",
+   "site": "hermes_cli/subcommands/sessions.py:342",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions list",
+   "family": "command",
+   "name": "sessions list",
+   "site": "hermes_cli/subcommands/sessions.py:65",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions optimize",
+   "family": "command",
+   "name": "sessions optimize",
+   "site": "hermes_cli/subcommands/sessions.py:174",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions optimize-storage",
+   "family": "command",
+   "name": "sessions optimize-storage",
+   "site": "hermes_cli/subcommands/sessions.py:194",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions pin",
+   "family": "command",
+   "name": "sessions pin",
+   "site": "hermes_cli/subcommands/sessions.py:312",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions pinned",
+   "family": "command",
+   "name": "sessions pinned",
+   "site": "hermes_cli/subcommands/sessions.py:326",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions prune",
+   "family": "command",
+   "name": "sessions prune",
+   "site": "hermes_cli/subcommands/sessions.py:150",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions recover",
+   "family": "command",
+   "name": "sessions recover",
+   "site": "hermes_cli/subcommands/sessions.py:286",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions repair",
+   "family": "command",
+   "name": "sessions repair",
+   "site": "hermes_cli/subcommands/sessions.py:211",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions repair-profiles",
+   "family": "command",
+   "name": "sessions repair-profiles",
+   "site": "hermes_cli/subcommands/sessions.py:252",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions repair-prompts",
+   "family": "command",
+   "name": "sessions repair-prompts",
+   "site": "hermes_cli/subcommands/sessions.py:272",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions repair-routing",
+   "family": "command",
+   "name": "sessions repair-routing",
+   "site": "hermes_cli/subcommands/sessions.py:236",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions retitle-skills",
+   "family": "command",
+   "name": "sessions retitle-skills",
+   "site": "hermes_cli/subcommands/sessions.py:329",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions set-journal-mode",
+   "family": "command",
+   "name": "sessions set-journal-mode",
+   "site": "hermes_cli/subcommands/sessions.py:221",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions stats",
+   "family": "command",
+   "name": "sessions stats",
+   "site": "hermes_cli/subcommands/sessions.py:309",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/sessions.py#sessions unpin",
+   "family": "command",
+   "name": "sessions unpin",
+   "site": "hermes_cli/subcommands/sessions.py:321",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/setup.py#setup",
+   "family": "command",
+   "name": "setup",
+   "site": "hermes_cli/subcommands/setup.py:10",
+   "unit": null,
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills",
+   "family": "command",
+   "name": "skills",
+   "site": "hermes_cli/subcommands/skills.py:22",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills audit",
+   "family": "command",
+   "name": "skills audit",
+   "site": "hermes_cli/subcommands/skills.py:85",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills browse",
+   "family": "command",
+   "name": "skills browse",
+   "site": "hermes_cli/subcommands/skills.py:38",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills check",
+   "family": "command",
+   "name": "skills check",
+   "site": "hermes_cli/subcommands/skills.py:75",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills config",
+   "family": "command",
+   "name": "skills config",
+   "site": "hermes_cli/subcommands/skills.py:174",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills diff",
+   "family": "command",
+   "name": "skills diff",
+   "site": "hermes_cli/subcommands/skills.py:112",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills inspect",
+   "family": "command",
+   "name": "skills inspect",
+   "site": "hermes_cli/subcommands/skills.py:65",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills install",
+   "family": "command",
+   "name": "skills install",
+   "site": "hermes_cli/subcommands/skills.py:54",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills list",
+   "family": "command",
+   "name": "skills list",
+   "site": "hermes_cli/subcommands/skills.py:69",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills list-modified",
+   "family": "command",
+   "name": "skills list-modified",
+   "site": "hermes_cli/subcommands/skills.py:104",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills opt-in",
+   "family": "command",
+   "name": "skills opt-in",
+   "site": "hermes_cli/subcommands/skills.py:129",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills opt-out",
+   "family": "command",
+   "name": "skills opt-out",
+   "site": "hermes_cli/subcommands/skills.py:119",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills publish",
+   "family": "command",
+   "name": "skills publish",
+   "site": "hermes_cli/subcommands/skills.py:148",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills repair-official",
+   "family": "command",
+   "name": "skills repair-official",
+   "site": "hermes_cli/subcommands/skills.py:136",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills reset",
+   "family": "command",
+   "name": "skills reset",
+   "site": "hermes_cli/subcommands/skills.py:94",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills search",
+   "family": "command",
+   "name": "skills search",
+   "site": "hermes_cli/subcommands/skills.py:46",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills snapshot",
+   "family": "command",
+   "name": "skills snapshot",
+   "site": "hermes_cli/subcommands/skills.py:155",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills snapshot export",
+   "family": "command",
+   "name": "skills snapshot export",
+   "site": "hermes_cli/subcommands/skills.py:158",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills snapshot import",
+   "family": "command",
+   "name": "skills snapshot import",
+   "site": "hermes_cli/subcommands/skills.py:160",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills tap",
+   "family": "command",
+   "name": "skills tap",
+   "site": "hermes_cli/subcommands/skills.py:165",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills tap add",
+   "family": "command",
+   "name": "skills tap add",
+   "site": "hermes_cli/subcommands/skills.py:168",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills tap list",
+   "family": "command",
+   "name": "skills tap list",
+   "site": "hermes_cli/subcommands/skills.py:167",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills tap remove",
+   "family": "command",
+   "name": "skills tap remove",
+   "site": "hermes_cli/subcommands/skills.py:170",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills trust",
+   "family": "command",
+   "name": "skills trust",
+   "site": "hermes_cli/subcommands/skills.py:28",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills uninstall",
+   "family": "command",
+   "name": "skills uninstall",
+   "site": "hermes_cli/subcommands/skills.py:89",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills untrust",
+   "family": "command",
+   "name": "skills untrust",
+   "site": "hermes_cli/subcommands/skills.py:33",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skills.py#skills update",
+   "family": "command",
+   "name": "skills update",
+   "site": "hermes_cli/subcommands/skills.py:79",
+   "unit": "hermes_cli/subcommands/skills.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skin.py#skin",
+   "family": "command",
+   "name": "skin",
+   "site": "hermes_cli/subcommands/skin.py:10",
+   "unit": "hermes_cli/subcommands/skin.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skin.py#skin list",
+   "family": "command",
+   "name": "skin list",
+   "site": "hermes_cli/subcommands/skin.py:15",
+   "unit": "hermes_cli/subcommands/skin.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skin.py#skin set",
+   "family": "command",
+   "name": "skin set",
+   "site": "hermes_cli/subcommands/skin.py:21",
+   "unit": "hermes_cli/subcommands/skin.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/skin.py#skin use",
+   "family": "command",
+   "name": "skin use",
+   "site": "hermes_cli/subcommands/skin.py:17",
+   "unit": "hermes_cli/subcommands/skin.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/slack.py#slack",
+   "family": "command",
+   "name": "slack",
+   "site": "hermes_cli/subcommands/slack.py:10",
+   "unit": "hermes_cli/subcommands/slack.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/slack.py#slack manifest",
+   "family": "command",
+   "name": "slack manifest",
+   "site": "hermes_cli/subcommands/slack.py:14",
+   "unit": "hermes_cli/subcommands/slack.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/status.py#status",
+   "family": "command",
+   "name": "status",
+   "site": "hermes_cli/subcommands/status.py:10",
+   "unit": "hermes_cli/subcommands/status.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/tools.py#tools",
+   "family": "command",
+   "name": "tools",
+   "site": "hermes_cli/subcommands/tools.py:10",
+   "unit": "hermes_cli/subcommands/tools.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/tools.py#tools disable",
+   "family": "command",
+   "name": "tools disable",
+   "site": "hermes_cli/subcommands/tools.py:25",
+   "unit": "hermes_cli/subcommands/tools.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/tools.py#tools enable",
+   "family": "command",
+   "name": "tools enable",
+   "site": "hermes_cli/subcommands/tools.py:32",
+   "unit": "hermes_cli/subcommands/tools.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/tools.py#tools list",
+   "family": "command",
+   "name": "tools list",
+   "site": "hermes_cli/subcommands/tools.py:21",
+   "unit": "hermes_cli/subcommands/tools.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/tools.py#tools post-setup",
+   "family": "command",
+   "name": "tools post-setup",
+   "site": "hermes_cli/subcommands/tools.py:38",
+   "unit": "hermes_cli/subcommands/tools.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/uninstall.py#uninstall",
+   "family": "command",
+   "name": "uninstall",
+   "site": "hermes_cli/subcommands/uninstall.py:13",
+   "unit": "hermes_cli/subcommands/uninstall.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/update.py#update",
+   "family": "command",
+   "name": "update",
+   "site": "hermes_cli/subcommands/update.py:11",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/usage.py#usage",
+   "family": "command",
+   "name": "usage",
+   "site": "hermes_cli/subcommands/usage.py:77",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/vault.py#vault",
+   "family": "command",
+   "name": "vault",
+   "site": "hermes_cli/subcommands/vault.py:8",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/verify.py#verify",
+   "family": "command",
+   "name": "verify",
+   "site": "hermes_cli/subcommands/verify.py:21",
+   "unit": "hermes_cli/subcommands/verify.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/webapp.py#webapp",
+   "family": "command",
+   "name": "webapp",
+   "site": "hermes_cli/subcommands/webapp.py:27",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/webapp.py#webapp password",
+   "family": "command",
+   "name": "webapp password",
+   "site": "hermes_cli/subcommands/webapp.py:100",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/webapp.py#webapp register",
+   "family": "command",
+   "name": "webapp register",
+   "site": "hermes_cli/subcommands/webapp.py:55",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/webhook.py#webhook",
+   "family": "command",
+   "name": "webhook",
+   "site": "hermes_cli/subcommands/webhook.py:10",
+   "unit": "hermes_cli/subcommands/webhook.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/webhook.py#webhook list",
+   "family": "command",
+   "name": "webhook list",
+   "site": "hermes_cli/subcommands/webhook.py:64",
+   "unit": "hermes_cli/subcommands/webhook.py",
+   "detail": "aliases: ls"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/webhook.py#webhook remove",
+   "family": "command",
+   "name": "webhook remove",
+   "site": "hermes_cli/subcommands/webhook.py:66",
+   "unit": "hermes_cli/subcommands/webhook.py",
+   "detail": "aliases: rm"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/webhook.py#webhook subscribe",
+   "family": "command",
+   "name": "webhook subscribe",
+   "site": "hermes_cli/subcommands/webhook.py:16",
+   "unit": "hermes_cli/subcommands/webhook.py",
+   "detail": "aliases: add"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/webhook.py#webhook test",
+   "family": "command",
+   "name": "webhook test",
+   "site": "hermes_cli/subcommands/webhook.py:69",
+   "unit": "hermes_cli/subcommands/webhook.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/whatsapp.py#whatsapp",
+   "family": "command",
+   "name": "whatsapp",
+   "site": "hermes_cli/subcommands/whatsapp.py:10",
+   "unit": "hermes_cli/subcommands/whatsapp.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/whatsapp.py#whatsapp-cloud",
+   "family": "command",
+   "name": "whatsapp-cloud",
+   "site": "hermes_cli/subcommands/whatsapp.py:20",
+   "unit": "hermes_cli/subcommands/whatsapp.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/worktree.py#worktree",
+   "family": "command",
+   "name": "worktree",
+   "site": "hermes_cli/subcommands/worktree.py:8",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/worktree.py#worktree list",
+   "family": "command",
+   "name": "worktree list",
+   "site": "hermes_cli/subcommands/worktree.py:17",
+   "unit": "acp_adapter/",
+   "detail": "aliases: ls, audit"
+  },
+  {
+   "id": "command:hermes_cli/subcommands/worktree.py#worktree prune",
+   "family": "command",
+   "name": "worktree prune",
+   "site": "hermes_cli/subcommands/worktree.py:27",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/worktree.py#worktree restore",
+   "family": "command",
+   "name": "worktree restore",
+   "site": "hermes_cli/subcommands/worktree.py:45",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/vault.py#add",
+   "family": "command",
+   "name": "add",
+   "site": "hermes_cli/vault.py:253",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/vault.py#key",
+   "family": "command",
+   "name": "key",
+   "site": "hermes_cli/vault.py:276",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/vault.py#key migrate",
+   "family": "command",
+   "name": "key migrate",
+   "site": "hermes_cli/vault.py:279",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/vault.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "hermes_cli/vault.py:263",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/vault.py#rm",
+   "family": "command",
+   "name": "rm",
+   "site": "hermes_cli/vault.py:266",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/vault.py#sources",
+   "family": "command",
+   "name": "sources",
+   "site": "hermes_cli/vault.py:270",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/windows_package_update_gateways.py#cancel",
+   "family": "command",
+   "name": "cancel",
+   "site": "hermes_cli/windows_package_update_gateways.py:180",
+   "unit": "hermes_cli/windows_package_update_gateways.py",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/windows_package_update_gateways.py#pause",
+   "family": "command",
+   "name": "pause",
+   "site": "hermes_cli/windows_package_update_gateways.py:177",
+   "unit": "hermes_cli/windows_package_update_gateways.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#activity",
+   "family": "command",
+   "name": "activity",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1413",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#allowance",
+   "family": "command",
+   "name": "allowance",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1444",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#compare",
+   "family": "command",
+   "name": "compare",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1429",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#contract",
+   "family": "command",
+   "name": "contract",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1458",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#decode",
+   "family": "command",
+   "name": "decode",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1449",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#ens",
+   "family": "command",
+   "name": "ens",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1454",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#gas",
+   "family": "command",
+   "name": "gas",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1420",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#multichain",
+   "family": "command",
+   "name": "multichain",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1440",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#price",
+   "family": "command",
+   "name": "price",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1424",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#stats",
+   "family": "command",
+   "name": "stats",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1390",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#token",
+   "family": "command",
+   "name": "token",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1408",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#tx",
+   "family": "command",
+   "name": "tx",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1403",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#wallet",
+   "family": "command",
+   "name": "wallet",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1394",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/evm/scripts/evm_client.py#whale",
+   "family": "command",
+   "name": "whale",
+   "site": "optional-skills/blockchain/evm/scripts/evm_client.py:1432",
+   "unit": "optional-skills/blockchain/evm/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#candles",
+   "family": "command",
+   "name": "candles",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1566",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#dexs",
+   "family": "command",
+   "name": "dexs",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1539",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#export",
+   "family": "command",
+   "name": "export",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1634",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#fills",
+   "family": "command",
+   "name": "fills",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1601",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#funding",
+   "family": "command",
+   "name": "funding",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1574",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#l2",
+   "family": "command",
+   "name": "l2",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1581",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#markets",
+   "family": "command",
+   "name": "markets",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1543",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#orders",
+   "family": "command",
+   "name": "orders",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1613",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#review",
+   "family": "command",
+   "name": "review",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1619",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#spot-balances",
+   "family": "command",
+   "name": "spot-balances",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1595",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#spots",
+   "family": "command",
+   "name": "spots",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1555",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py#state",
+   "family": "command",
+   "name": "state",
+   "site": "optional-skills/blockchain/hyperliquid/scripts/hyperliquid_client.py:1589",
+   "unit": "optional-skills/blockchain/hyperliquid/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/solana/scripts/solana_client.py#activity",
+   "family": "command",
+   "name": "activity",
+   "site": "optional-skills/blockchain/solana/scripts/solana_client.py:667",
+   "unit": "optional-skills/blockchain/solana/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/solana/scripts/solana_client.py#nft",
+   "family": "command",
+   "name": "nft",
+   "site": "optional-skills/blockchain/solana/scripts/solana_client.py:672",
+   "unit": "optional-skills/blockchain/solana/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/solana/scripts/solana_client.py#price",
+   "family": "command",
+   "name": "price",
+   "site": "optional-skills/blockchain/solana/scripts/solana_client.py:679",
+   "unit": "optional-skills/blockchain/solana/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/solana/scripts/solana_client.py#stats",
+   "family": "command",
+   "name": "stats",
+   "site": "optional-skills/blockchain/solana/scripts/solana_client.py:650",
+   "unit": "optional-skills/blockchain/solana/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/solana/scripts/solana_client.py#token",
+   "family": "command",
+   "name": "token",
+   "site": "optional-skills/blockchain/solana/scripts/solana_client.py:664",
+   "unit": "optional-skills/blockchain/solana/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/solana/scripts/solana_client.py#tx",
+   "family": "command",
+   "name": "tx",
+   "site": "optional-skills/blockchain/solana/scripts/solana_client.py:661",
+   "unit": "optional-skills/blockchain/solana/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/solana/scripts/solana_client.py#wallet",
+   "family": "command",
+   "name": "wallet",
+   "site": "optional-skills/blockchain/solana/scripts/solana_client.py:652",
+   "unit": "optional-skills/blockchain/solana/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/blockchain/solana/scripts/solana_client.py#whales",
+   "family": "command",
+   "name": "whales",
+   "site": "optional-skills/blockchain/solana/scripts/solana_client.py:675",
+   "unit": "optional-skills/blockchain/solana/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/finance/stocks/scripts/stocks_client.py#compare",
+   "family": "command",
+   "name": "compare",
+   "site": "optional-skills/finance/stocks/scripts/stocks_client.py:707",
+   "unit": "optional-skills/finance/stocks/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/finance/stocks/scripts/stocks_client.py#crypto",
+   "family": "command",
+   "name": "crypto",
+   "site": "optional-skills/finance/stocks/scripts/stocks_client.py:711",
+   "unit": "optional-skills/finance/stocks/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/finance/stocks/scripts/stocks_client.py#history",
+   "family": "command",
+   "name": "history",
+   "site": "optional-skills/finance/stocks/scripts/stocks_client.py:696",
+   "unit": "optional-skills/finance/stocks/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/finance/stocks/scripts/stocks_client.py#quote",
+   "family": "command",
+   "name": "quote",
+   "site": "optional-skills/finance/stocks/scripts/stocks_client.py:688",
+   "unit": "optional-skills/finance/stocks/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/finance/stocks/scripts/stocks_client.py#search",
+   "family": "command",
+   "name": "search",
+   "site": "optional-skills/finance/stocks/scripts/stocks_client.py:692",
+   "unit": "optional-skills/finance/stocks/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/canvas/scripts/canvas_api.py#list_assignments",
+   "family": "command",
+   "name": "list_assignments",
+   "site": "optional-skills/productivity/canvas/scripts/canvas_api.py:145",
+   "unit": "optional-skills/productivity/canvas/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/canvas/scripts/canvas_api.py#list_courses",
+   "family": "command",
+   "name": "list_courses",
+   "site": "optional-skills/productivity/canvas/scripts/canvas_api.py:135",
+   "unit": "optional-skills/productivity/canvas/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#calendar",
+   "family": "command",
+   "name": "calendar",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1191",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#calendar create",
+   "family": "command",
+   "name": "calendar create",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1201",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#calendar delete",
+   "family": "command",
+   "name": "calendar delete",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1211",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#calendar list",
+   "family": "command",
+   "name": "calendar list",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1194",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#contacts",
+   "family": "command",
+   "name": "contacts",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1263",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#contacts list",
+   "family": "command",
+   "name": "contacts list",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1266",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#docs",
+   "family": "command",
+   "name": "docs",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1297",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#docs append",
+   "family": "command",
+   "name": "docs append",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1310",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#docs create",
+   "family": "command",
+   "name": "docs create",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1305",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#docs get",
+   "family": "command",
+   "name": "docs get",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1300",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#drive",
+   "family": "command",
+   "name": "drive",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1217",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#drive create-folder",
+   "family": "command",
+   "name": "drive create-folder",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1243",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#drive delete",
+   "family": "command",
+   "name": "drive delete",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1257",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#drive download",
+   "family": "command",
+   "name": "drive download",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1237",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#drive get",
+   "family": "command",
+   "name": "drive get",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1226",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#drive search",
+   "family": "command",
+   "name": "drive search",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1220",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#drive share",
+   "family": "command",
+   "name": "drive share",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1248",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#drive upload",
+   "family": "command",
+   "name": "drive upload",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1230",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#gmail",
+   "family": "command",
+   "name": "gmail",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1153",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#gmail get",
+   "family": "command",
+   "name": "gmail get",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1161",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#gmail labels",
+   "family": "command",
+   "name": "gmail labels",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1181",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#gmail modify",
+   "family": "command",
+   "name": "gmail modify",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1184",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#gmail reply",
+   "family": "command",
+   "name": "gmail reply",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1175",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#gmail search",
+   "family": "command",
+   "name": "gmail search",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1156",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#gmail send",
+   "family": "command",
+   "name": "gmail send",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1165",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#sheets",
+   "family": "command",
+   "name": "sheets",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1271",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#sheets append",
+   "family": "command",
+   "name": "sheets append",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1285",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#sheets create",
+   "family": "command",
+   "name": "sheets create",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1291",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#sheets get",
+   "family": "command",
+   "name": "sheets get",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1274",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/google-workspace/scripts/google_api.py#sheets update",
+   "family": "command",
+   "name": "sheets update",
+   "site": "optional-skills/productivity/google-workspace/scripts/google_api.py:1279",
+   "unit": "optional-skills/productivity/google-workspace/scripts/google_api.py",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/memento_cards.py#add",
+   "family": "command",
+   "name": "add",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/memento_cards.py:299",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/memento_cards.py#add-quiz",
+   "family": "command",
+   "name": "add-quiz",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/memento_cards.py:304",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/memento_cards.py#delete",
+   "family": "command",
+   "name": "delete",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/memento_cards.py:330",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/memento_cards.py#delete-collection",
+   "family": "command",
+   "name": "delete-collection",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/memento_cards.py:333",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/memento_cards.py#due",
+   "family": "command",
+   "name": "due",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/memento_cards.py:309",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/memento_cards.py#export",
+   "family": "command",
+   "name": "export",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/memento_cards.py:323",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/memento_cards.py#import",
+   "family": "command",
+   "name": "import",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/memento_cards.py:326",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/memento_cards.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/memento_cards.py:317",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/memento_cards.py#rate",
+   "family": "command",
+   "name": "rate",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/memento_cards.py:312",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/memento_cards.py#stats",
+   "family": "command",
+   "name": "stats",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/memento_cards.py:321",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/memento-flashcards/scripts/youtube_quiz.py#fetch",
+   "family": "command",
+   "name": "fetch",
+   "site": "optional-skills/productivity/memento-flashcards/scripts/youtube_quiz.py:79",
+   "unit": "optional-skills/productivity/memento-flashcards/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#ai-call",
+   "family": "command",
+   "name": "ai-call",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1220",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#ai-status",
+   "family": "command",
+   "name": "ai-status",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1228",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#diagnose",
+   "family": "command",
+   "name": "diagnose",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1155",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#save-bland",
+   "family": "command",
+   "name": "save-bland",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1163",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#save-twilio",
+   "family": "command",
+   "name": "save-twilio",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1157",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#save-vapi",
+   "family": "command",
+   "name": "save-vapi",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1167",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#twilio-buy",
+   "family": "command",
+   "name": "twilio-buy",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1182",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#twilio-call",
+   "family": "command",
+   "name": "twilio-call",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1192",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#twilio-call-status",
+   "family": "command",
+   "name": "twilio-call-status",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1201",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#twilio-inbox",
+   "family": "command",
+   "name": "twilio-inbox",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1210",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#twilio-owned",
+   "family": "command",
+   "name": "twilio-owned",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1186",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#twilio-search",
+   "family": "command",
+   "name": "twilio-search",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1174",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#twilio-send-sms",
+   "family": "command",
+   "name": "twilio-send-sms",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1204",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#twilio-set-default",
+   "family": "command",
+   "name": "twilio-set-default",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1188",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/productivity/telephony/scripts/telephony.py#vapi-import-twilio",
+   "family": "command",
+   "name": "vapi-import-twilio",
+   "site": "optional-skills/productivity/telephony/scripts/telephony.py:1216",
+   "unit": "optional-skills/productivity/telephony/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/research/rss-feeds/scripts/feed.py#discover",
+   "family": "command",
+   "name": "discover",
+   "site": "optional-skills/research/rss-feeds/scripts/feed.py:228",
+   "unit": "optional-skills/research/rss-feeds/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/research/rss-feeds/scripts/feed.py#read",
+   "family": "command",
+   "name": "read",
+   "site": "optional-skills/research/rss-feeds/scripts/feed.py:223",
+   "unit": "optional-skills/research/rss-feeds/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/oss-forensics/scripts/evidence-store.py#add",
+   "family": "command",
+   "name": "add",
+   "site": "optional-skills/security/oss-forensics/scripts/evidence-store.py:220",
+   "unit": "optional-skills/security/oss-forensics/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/oss-forensics/scripts/evidence-store.py#export",
+   "family": "command",
+   "name": "export",
+   "site": "optional-skills/security/oss-forensics/scripts/evidence-store.py:245",
+   "unit": "optional-skills/security/oss-forensics/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/oss-forensics/scripts/evidence-store.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "optional-skills/security/oss-forensics/scripts/evidence-store.py:233",
+   "unit": "optional-skills/security/oss-forensics/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/oss-forensics/scripts/evidence-store.py#query",
+   "family": "command",
+   "name": "query",
+   "site": "optional-skills/security/oss-forensics/scripts/evidence-store.py:241",
+   "unit": "optional-skills/security/oss-forensics/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/oss-forensics/scripts/evidence-store.py#summary",
+   "family": "command",
+   "name": "summary",
+   "site": "optional-skills/security/oss-forensics/scripts/evidence-store.py:248",
+   "unit": "optional-skills/security/oss-forensics/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/oss-forensics/scripts/evidence-store.py#verify",
+   "family": "command",
+   "name": "verify",
+   "site": "optional-skills/security/oss-forensics/scripts/evidence-store.py:238",
+   "unit": "optional-skills/security/oss-forensics/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#brokers",
+   "family": "command",
+   "name": "brokers",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:901",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#cdp",
+   "family": "command",
+   "name": "cdp",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:864",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#dnc",
+   "family": "command",
+   "name": "dnc",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:923",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#doctor",
+   "family": "command",
+   "name": "doctor",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:861",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#drop",
+   "family": "command",
+   "name": "drop",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:917",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#due",
+   "family": "command",
+   "name": "due",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:1003",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#fanout",
+   "family": "command",
+   "name": "fanout",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:942",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#intake",
+   "family": "command",
+   "name": "intake",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:876",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#next",
+   "family": "command",
+   "name": "next",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:961",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#plan",
+   "family": "command",
+   "name": "plan",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:934",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#poll-verification",
+   "family": "command",
+   "name": "poll-verification",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:979",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#record",
+   "family": "command",
+   "name": "record",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:950",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#refresh-brokers",
+   "family": "command",
+   "name": "refresh-brokers",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:905",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#registry",
+   "family": "command",
+   "name": "registry",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:911",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#render-email",
+   "family": "command",
+   "name": "render-email",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:1007",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#report",
+   "family": "command",
+   "name": "report",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:1025",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#send-email",
+   "family": "command",
+   "name": "send-email",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:966",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#setup",
+   "family": "command",
+   "name": "setup",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:851",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#show",
+   "family": "command",
+   "name": "show",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:998",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#status",
+   "family": "command",
+   "name": "status",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:1021",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#tasks",
+   "family": "command",
+   "name": "tasks",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:994",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/security/unbroker/scripts/pdd.py#verify-link",
+   "family": "command",
+   "name": "verify-link",
+   "site": "optional-skills/security/unbroker/scripts/pdd.py:986",
+   "unit": "optional-skills/security/unbroker/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/social-media/reddit-reading/scripts/reddit.py#doctor",
+   "family": "command",
+   "name": "doctor",
+   "site": "optional-skills/social-media/reddit-reading/scripts/reddit.py:293",
+   "unit": "optional-skills/social-media/reddit-reading/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/social-media/reddit-reading/scripts/reddit.py#search",
+   "family": "command",
+   "name": "search",
+   "site": "optional-skills/social-media/reddit-reading/scripts/reddit.py:290",
+   "unit": "optional-skills/social-media/reddit-reading/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/social-media/reddit-reading/scripts/reddit.py#sub",
+   "family": "command",
+   "name": "sub",
+   "site": "optional-skills/social-media/reddit-reading/scripts/reddit.py:289",
+   "unit": "optional-skills/social-media/reddit-reading/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/social-media/reddit-reading/scripts/reddit.py#thread",
+   "family": "command",
+   "name": "thread",
+   "site": "optional-skills/social-media/reddit-reading/scripts/reddit.py:291",
+   "unit": "optional-skills/social-media/reddit-reading/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/social-media/reddit-reading/scripts/reddit.py#user",
+   "family": "command",
+   "name": "user",
+   "site": "optional-skills/social-media/reddit-reading/scripts/reddit.py:292",
+   "unit": "optional-skills/social-media/reddit-reading/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py#doctor",
+   "family": "command",
+   "name": "doctor",
+   "site": "optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py:731",
+   "unit": "optional-skills/software-development/ast-grep/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py#install",
+   "family": "command",
+   "name": "install",
+   "site": "optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py:732",
+   "unit": "optional-skills/software-development/ast-grep/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py#langs",
+   "family": "command",
+   "name": "langs",
+   "site": "optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py:730",
+   "unit": "optional-skills/software-development/ast-grep/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py#new",
+   "family": "command",
+   "name": "new",
+   "site": "optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py:723",
+   "unit": "optional-skills/software-development/ast-grep/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py#replace",
+   "family": "command",
+   "name": "replace",
+   "site": "optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py:698",
+   "unit": "optional-skills/software-development/ast-grep/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py#scan",
+   "family": "command",
+   "name": "scan",
+   "site": "optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py:708",
+   "unit": "optional-skills/software-development/ast-grep/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py#search",
+   "family": "command",
+   "name": "search",
+   "site": "optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py:688",
+   "unit": "optional-skills/software-development/ast-grep/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py#test",
+   "family": "command",
+   "name": "test",
+   "site": "optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py:717",
+   "unit": "optional-skills/software-development/ast-grep/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py#validate",
+   "family": "command",
+   "name": "validate",
+   "site": "optional-skills/software-development/ast-grep/scripts/ast_grep_helper.py:734",
+   "unit": "optional-skills/software-development/ast-grep/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:plugins/platforms/photon/cli.py#install-sidecar",
+   "family": "command",
+   "name": "install-sidecar",
+   "site": "plugins/platforms/photon/cli.py:39",
+   "unit": "plugins/platforms/photon/",
+   "detail": null
+  },
+  {
+   "id": "command:plugins/platforms/photon/cli.py#setup",
+   "family": "command",
+   "name": "setup",
+   "site": "plugins/platforms/photon/cli.py:28",
+   "unit": "plugins/platforms/photon/",
+   "detail": null
+  },
+  {
+   "id": "command:plugins/platforms/photon/cli.py#status",
+   "family": "command",
+   "name": "status",
+   "site": "plugins/platforms/photon/cli.py:38",
+   "unit": "plugins/platforms/photon/",
+   "detail": null
+  },
+  {
+   "id": "command:plugins/platforms/photon/cli.py#telemetry",
+   "family": "command",
+   "name": "telemetry",
+   "site": "plugins/platforms/photon/cli.py:40",
+   "unit": "plugins/platforms/photon/",
+   "detail": null
+  },
+  {
+   "id": "command:pm/cli.py#bundle",
+   "family": "command",
+   "name": "bundle",
+   "site": "pm/cli.py:1107",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:pm/cli.py#doctor",
+   "family": "command",
+   "name": "doctor",
+   "site": "pm/cli.py:1085",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:pm/cli.py#env",
+   "family": "command",
+   "name": "env",
+   "site": "pm/cli.py:1081",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:pm/cli.py#environment",
+   "family": "command",
+   "name": "environment",
+   "site": "pm/cli.py:1093",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:pm/cli.py#gc",
+   "family": "command",
+   "name": "gc",
+   "site": "pm/cli.py:1104",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:pm/cli.py#install",
+   "family": "command",
+   "name": "install",
+   "site": "pm/cli.py:1058",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:pm/cli.py#lock",
+   "family": "command",
+   "name": "lock",
+   "site": "pm/cli.py:1048",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:pm/cli.py#repair",
+   "family": "command",
+   "name": "repair",
+   "site": "pm/cli.py:1090",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:pm/cli.py#status",
+   "family": "command",
+   "name": "status",
+   "site": "pm/cli.py:1113",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:pm/cli.py#update",
+   "family": "command",
+   "name": "update",
+   "site": "pm/cli.py:1115",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/bundles/msix_autoupdate.py#record",
+   "family": "command",
+   "name": "record",
+   "site": "scripts/bundles/msix_autoupdate.py:283",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/catalog_core_imports.py#build",
+   "family": "command",
+   "name": "build",
+   "site": "scripts/ci/catalog_core_imports.py:547",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/catalog_core_imports.py#check",
+   "family": "command",
+   "name": "check",
+   "site": "scripts/ci/catalog_core_imports.py:551",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/lint_baseline.py#diff",
+   "family": "command",
+   "name": "diff",
+   "site": "scripts/ci/lint_baseline.py:759",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/lint_baseline.py#generate",
+   "family": "command",
+   "name": "generate",
+   "site": "scripts/ci/lint_baseline.py:754",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/lint_baseline.py#key",
+   "family": "command",
+   "name": "key",
+   "site": "scripts/ci/lint_baseline.py:749",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/lint_baseline.py#ty-gate",
+   "family": "command",
+   "name": "ty-gate",
+   "site": "scripts/ci/lint_baseline.py:771",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/lint_baseline.py#ty-pin",
+   "family": "command",
+   "name": "ty-pin",
+   "site": "scripts/ci/lint_baseline.py:746",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/prompt_surface.py#_child",
+   "family": "command",
+   "name": "_child",
+   "site": "scripts/ci/prompt_surface.py:368",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/prompt_surface.py#diff",
+   "family": "command",
+   "name": "diff",
+   "site": "scripts/ci/prompt_surface.py:364",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/prompt_surface.py#render",
+   "family": "command",
+   "name": "render",
+   "site": "scripts/ci/prompt_surface.py:362",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/review_status.py#emit",
+   "family": "command",
+   "name": "emit",
+   "site": "scripts/ci/review_status.py:124",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/ci/review_status.py#merge",
+   "family": "command",
+   "name": "merge",
+   "site": "scripts/ci/review_status.py:125",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/release.py#abandon",
+   "family": "command",
+   "name": "abandon",
+   "site": "scripts/release.py:845",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/release.py#changelog",
+   "family": "command",
+   "name": "changelog",
+   "site": "scripts/release.py:828",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/release.py#publish",
+   "family": "command",
+   "name": "publish",
+   "site": "scripts/release.py:834",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/release.py#release",
+   "family": "command",
+   "name": "release",
+   "site": "scripts/release.py:803",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/release.py#retry",
+   "family": "command",
+   "name": "retry",
+   "site": "scripts/release.py:860",
+   "unit": "acp_adapter/",
+   "detail": "aliases: resume"
+  },
+  {
+   "id": "command:scripts/release.py#test-overlay",
+   "family": "command",
+   "name": "test-overlay",
+   "site": "scripts/release.py:881",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/release.py#waive",
+   "family": "command",
+   "name": "waive",
+   "site": "scripts/release.py:849",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/releases/cdn77.py#prefetch",
+   "family": "command",
+   "name": "prefetch",
+   "site": "scripts/releases/cdn77.py:173",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/releases/cdn77.py#purge",
+   "family": "command",
+   "name": "purge",
+   "site": "scripts/releases/cdn77.py:170",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/releases/docker.py#manifest",
+   "family": "command",
+   "name": "manifest",
+   "site": "scripts/releases/docker.py:269",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/releases/docker.py#promote-canary",
+   "family": "command",
+   "name": "promote-canary",
+   "site": "scripts/releases/docker.py:282",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/releases/docker.py#verify",
+   "family": "command",
+   "name": "verify",
+   "site": "scripts/releases/docker.py:277",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/releases/linux.py#publish",
+   "family": "command",
+   "name": "publish",
+   "site": "scripts/releases/linux.py:891",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/releases/linux.py#record-evidence",
+   "family": "command",
+   "name": "record-evidence",
+   "site": "scripts/releases/linux.py:892",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/worker_slots.py#hold",
+   "family": "command",
+   "name": "hold",
+   "site": "scripts/worker_slots.py:229",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/maps/scripts/maps_client.py#area",
+   "family": "command",
+   "name": "area",
+   "site": "skills/productivity/maps/scripts/maps_client.py:1258",
+   "unit": "skills/productivity/maps/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/maps/scripts/maps_client.py#bbox",
+   "family": "command",
+   "name": "bbox",
+   "site": "skills/productivity/maps/scripts/maps_client.py:1236",
+   "unit": "skills/productivity/maps/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/maps/scripts/maps_client.py#directions",
+   "family": "command",
+   "name": "directions",
+   "site": "skills/productivity/maps/scripts/maps_client.py:1202",
+   "unit": "skills/productivity/maps/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/maps/scripts/maps_client.py#distance",
+   "family": "command",
+   "name": "distance",
+   "site": "skills/productivity/maps/scripts/maps_client.py:1177",
+   "unit": "skills/productivity/maps/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/maps/scripts/maps_client.py#nearby",
+   "family": "command",
+   "name": "nearby",
+   "site": "skills/productivity/maps/scripts/maps_client.py:1132",
+   "unit": "skills/productivity/maps/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/maps/scripts/maps_client.py#reverse",
+   "family": "command",
+   "name": "reverse",
+   "site": "skills/productivity/maps/scripts/maps_client.py:1123",
+   "unit": "skills/productivity/maps/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/maps/scripts/maps_client.py#search",
+   "family": "command",
+   "name": "search",
+   "site": "skills/productivity/maps/scripts/maps_client.py:1112",
+   "unit": "skills/productivity/maps/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/maps/scripts/maps_client.py#timezone",
+   "family": "command",
+   "name": "timezone",
+   "site": "skills/productivity/maps/scripts/maps_client.py:1227",
+   "unit": "skills/productivity/maps/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_comments.py#add",
+   "family": "command",
+   "name": "add",
+   "site": "skills/productivity/microsoft-office/scripts/docx_comments.py:235",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_comments.py#delete",
+   "family": "command",
+   "name": "delete",
+   "site": "skills/productivity/microsoft-office/scripts/docx_comments.py:246",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_comments.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "skills/productivity/microsoft-office/scripts/docx_comments.py:232",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_edit.py#delete",
+   "family": "command",
+   "name": "delete",
+   "site": "skills/productivity/microsoft-office/scripts/docx_edit.py:194",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_edit.py#insert",
+   "family": "command",
+   "name": "insert",
+   "site": "skills/productivity/microsoft-office/scripts/docx_edit.py:188",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_edit.py#normalize",
+   "family": "command",
+   "name": "normalize",
+   "site": "skills/productivity/microsoft-office/scripts/docx_edit.py:203",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_edit.py#page-numbers",
+   "family": "command",
+   "name": "page-numbers",
+   "site": "skills/productivity/microsoft-office/scripts/docx_edit.py:212",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_edit.py#replace",
+   "family": "command",
+   "name": "replace",
+   "site": "skills/productivity/microsoft-office/scripts/docx_edit.py:174",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_edit.py#set-cell",
+   "family": "command",
+   "name": "set-cell",
+   "site": "skills/productivity/microsoft-office/scripts/docx_edit.py:181",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_edit.py#style",
+   "family": "command",
+   "name": "style",
+   "site": "skills/productivity/microsoft-office/scripts/docx_edit.py:198",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_edit.py#toc",
+   "family": "command",
+   "name": "toc",
+   "site": "skills/productivity/microsoft-office/scripts/docx_edit.py:207",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_revisions.py#accept-all",
+   "family": "command",
+   "name": "accept-all",
+   "site": "skills/productivity/microsoft-office/scripts/docx_revisions.py:115",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_revisions.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "skills/productivity/microsoft-office/scripts/docx_revisions.py:114",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/productivity/microsoft-office/scripts/docx_revisions.py#reject-all",
+   "family": "command",
+   "name": "reject-all",
+   "site": "skills/productivity/microsoft-office/scripts/docx_revisions.py:116",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#add",
+   "family": "command",
+   "name": "add",
+   "site": "skills/research/grounded-citations/scripts/sources.py:528",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#ingest",
+   "family": "command",
+   "name": "ingest",
+   "site": "skills/research/grounded-citations/scripts/sources.py:534",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "skills/research/grounded-citations/scripts/sources.py:547",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#quote",
+   "family": "command",
+   "name": "quote",
+   "site": "skills/research/grounded-citations/scripts/sources.py:537",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#render",
+   "family": "command",
+   "name": "render",
+   "site": "skills/research/grounded-citations/scripts/sources.py:550",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#reset",
+   "family": "command",
+   "name": "reset",
+   "site": "skills/research/grounded-citations/scripts/sources.py:526",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#verify",
+   "family": "command",
+   "name": "verify",
+   "site": "skills/research/grounded-citations/scripts/sources.py:561",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  }
+ ]
+}

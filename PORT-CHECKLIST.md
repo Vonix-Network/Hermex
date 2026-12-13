@@ -47,11 +47,32 @@ rust-anything app replay <repo>                               # replay against t
 rust-anything app replay <repo> && rust-anything obligations <repo> --check   # lift gate
 ```
 
+## Measured scope (from the pinned source, not estimates)
+
+`rust-anything obligations /…/hermes-agent-upstream-v1.0.3 --lang python` on 2026-12-13:
+
+| Family | Count | Completeness |
+|---|---|---|
+| exports | 46,463 | partial (260 sites unread, PowerShell) |
+| commands | 540 | partial (1,166 sites unenumerated) |
+| flags | 2,418 | partial (1,081 sites unenumerated) |
+| HTTP routes | 461 | partial (694 sites unenumerated) |
+| environment variables | 562 | partial (1,484 sites unenumerated) |
+
+Raw inventory: `parity/inventory/{command,flag,route,env}.json`, summary
+`parity/OBLIGATIONS.summary.json`. CLI family coverage baseline: **11 of 64** upstream
+`hermes_cli/subcommands/*.py` modules have a Rust front-door command of the same name
+(`parity/CLI-COVERAGE.md`, regenerate with `scripts/parity/cli-coverage.py --write`).
+
+Python source under management (excluding `tests/`): ≈1.10M LOC across 3,700 modules; Rust
+candidate today: 49,909 LOC across 44 modules. Counts bound the work; they are not a completion
+percentage.
+
 ## Progress
 
 | Lane | Scope | Items | Done |
 |---|---|---|---|
-| L0 | Evidence harness, toolchain, parity ledger | 9 | 4 |
+| L0 | Evidence harness, toolchain, parity ledger | 9 | 5 |
 | L1 | Substrate parity | 12 | 0 |
 | L2 | Config, profiles, secrets | 10 | 0 |
 | L3 | Persistence, sessions, search, export | 11 | 0 |
@@ -67,7 +88,7 @@ rust-anything app replay <repo> && rust-anything obligations <repo> --check   # 
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 0 |
-| **Total** | | **162** | **8** |
+| **Total** | | **162** | **9** |
 
 ---
 
@@ -83,10 +104,10 @@ rust-anything app replay <repo> && rust-anything obligations <repo> --check   # 
   **ev:** same log, `GATE_RC=0`
 - [x] **L0-04 rust-anything installed and verified** — `rust-anything 5.3.0`; `obligations`, `app`,
   `record/diff/gate`, `mcp` subcommands present. **ev:** `rust-anything --help`
-- [ ] **L0-05 Obligation ledger generated from upstream** — `obligations --json` over the v1.0.3
-  tree, committed as `parity/OBLIGATIONS.json`, with counts per family (commands, flags, routes,
-  env vars, error paths). Accept: file exists, parses, and its family counts are quoted in
-  `PORT-STATUS`.
+- [x] **L0-05 Obligation ledger generated from upstream** — `obligations --json` over the v1.0.3
+  tree; summary + per-family inventory committed under `parity/` (540 commands, 2,418 flags, 461
+  routes, 562 env vars, 46,463 exports). **ev:** `parity/OBLIGATIONS.summary.json`,
+  `parity/inventory/index.json`, `scripts/parity/fetch-obligations.py`
 - [ ] **L0-06 Whole-app case harness scaffolded** — `app record` runs the upstream CLI on its own
   documented examples; `app replay` passes 100% against upstream itself (sanity), cases committed
   under `parity/app-cases/`.

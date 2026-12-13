@@ -1,0 +1,60 @@
+{
+ "result_id": "788dfc72f726864661fe92ea9cc4dbddeca966745be0cb939f025634fed71d69",
+ "families": {
+  "command": {
+   "total": 540,
+   "exported": 540,
+   "file": "parity/inventory/command.json",
+   "completeness": "partial",
+   "detectors": [
+    "tree-sitter-surface",
+    "argparse"
+   ]
+  },
+  "flag": {
+   "total": 2418,
+   "exported": 2418,
+   "file": "parity/inventory/flag.json",
+   "completeness": "partial",
+   "detectors": [
+    "tree-sitter-surface",
+    "argparse"
+   ]
+  },
+  "route": {
+   "total": 461,
+   "exported": 461,
+   "file": "parity/inventory/route.json",
+   "completeness": "partial",
+   "detectors": [
+    "tree-sitter-surface",
+    "aiohttp",
+    "fastapi",
+    "starlette"
+   ]
+  },
+  "env": {
+   "total": 562,
+   "exported": 562,
+   "file": "parity/inventory/env.json",
+   "completeness": "partial",
+   "detectors": [
+    "tree-sitter-surface",
+    "getpass",
+    "os",
+    "shutil",
+    "tempfile",
+    "webbrowser"
+   ]
+  },
+  "export": {
+   "total": 46463,
+   "completeness": "partial",
+   "detectors": [
+    "tree-sitter-exports"
+   ],
+   "note": "not exported, too large; re-read with `rust-anything result`"
+  }
+ },
+ "generated_by": "scripts/parity/fetch-obligations.py"
+}

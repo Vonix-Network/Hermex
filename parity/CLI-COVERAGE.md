@@ -1,8 +1,8 @@
 # CLI coverage: upstream command families vs Rust front door
 
 - Upstream modules: `hermes_cli/subcommands/*.py` → **64** command families
-- Rust `Command` variants: **14** (`chat`, `config`, `doctor`, `gateway`, `mcp`, `plugins`, `pm`, `profile`, `project`, `sessions`, `setup`, `status`, `tools`, `update`)
-- Covered families: **11/64**
+- Rust `Command` variants: **20** (`chat`, `config`, `cron`, `doctor`, `gateway`, `logs`, `mcp`, `memory`, `model`, `models`, `plugins`, `pm`, `profile`, `project`, `sessions`, `setup`, `skills`, `status`, `tools`, `update`)
+- Covered families: **16/64**
 
 A `yes` means the Rust front door has a command of that name; it does not mean the
 commands and flags inside it match. Per-command flag parity is the `flag` inventory in
@@ -26,7 +26,7 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | config | `config.py` | yes | show, get, set, unset, path, env-path, check, edit… |
 | connectors | `connectors.py` | no |  |
 | console | `console.py` | no |  |
-| cron | `cron.py` | no |  |
+| cron | `cron.py` | yes |  |
 | curator | `curator.py` | no |  |
 | dashboard | `dashboard.py` | no |  |
 | debug | `debug.py` | no |  |
@@ -42,12 +42,12 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | journey | `journey.py` | no |  |
 | login | `login.py` | no |  |
 | logout | `logout.py` | no |  |
-| logs | `logs.py` | no |  |
+| logs | `logs.py` | yes |  |
 | mcp | `mcp.py` | yes | status |
-| memory | `memory.py` | no |  |
+| memory | `memory.py` | yes |  |
 | migrate | `migrate.py` | no |  |
 | moa | `moa.py` | no |  |
-| model | `model.py` | no |  |
+| model | `model.py` | yes |  |
 | monitoring | `monitoring.py` | no |  |
 | pairing | `pairing.py` | no |  |
 | pause | `pause.py` | no |  |
@@ -60,7 +60,7 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | security | `security.py` | no |  |
 | sessions | `sessions.py` | yes | list, path |
 | setup | `setup.py` | yes |  |
-| skills | `skills.py` | no |  |
+| skills | `skills.py` | yes |  |
 | skin | `skin.py` | no |  |
 | slack | `slack.py` | no |  |
 | status | `status.py` | yes |  |

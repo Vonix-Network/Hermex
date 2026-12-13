@@ -13,9 +13,10 @@
 //! running scheduler: recurring intervals (`30m`, `2h`, `every hour`),
 //! one-shot durations (`in 30m`, `in 2h`), and ISO-8601 timestamps. Cron
 //! expressions and natural day/time phrases fail closed. `run`, `run_now`,
-//! `trigger`, and `cancel` return `not_implemented` and never mutate the store;
-//! no agent, provider, network, process, messaging, or scheduler path exists in
-//! this lane.
+//! `run`, `run_now`, and `trigger` return `not_implemented` and never mutate the store;
+//! `cancel` implements the oracle's no-live-run no-op result because this lane
+//! has no scheduler or in-flight execution registry. No agent, provider,
+//! network, process, or messaging path exists in this lane.
 
 use super::profile::{bound_home, read_bounded_text};
 use super::{
@@ -212,7 +213,14 @@ fn cronjob_handler(context: &ToolContext, arguments: &Value) -> Result<Value, To
         "pause" => pause_action(&home, &mut jobs, index, arguments),
         "resume" => resume_action(&home, &mut jobs, index),
         "remove" => remove_action(&home, &mut jobs, index),
-        "run" | "run_now" | "trigger" | "cancel" => Err(ToolError::new(
+        "cancel" => Ok(json!({
+            "success": true,
+            "job": format_job(&jobs[index]),
+            "cancelled": false,
+            "execution_id": null,
+            "detail": "No run of this job is in flight — nothing to cancel.",
+        })),
+        "run" | "run_now" | "trigger" => Err(ToolError::new(
             ToolErrorCode::NotImplemented,
             format!(
                 "cron action '{action}' is not implemented in this offline candidate; \

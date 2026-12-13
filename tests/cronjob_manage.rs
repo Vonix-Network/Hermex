@@ -372,7 +372,7 @@ fn unsupported_actions_return_not_implemented_without_mutation() {
     let id = created["job_id"].as_str().unwrap().to_owned();
     let before = fs::read(store_path(&home)).unwrap();
 
-    for action in ["run", "run_now", "trigger", "cancel"] {
+    for action in ["run", "run_now", "trigger"] {
         let (status, body) = call(
             &runtime,
             json!({"action":action,"job_id":id,"prompt":"transient context"}),
@@ -386,6 +386,20 @@ fn unsupported_actions_return_not_implemented_without_mutation() {
             "{action} mutated the cron store"
         );
     }
+    let (status, body) = call(&runtime, json!({"action":"cancel","job_id":id}));
+    assert_eq!(status, DispatchStatus::Ok, "cancel: {body}");
+    assert_eq!(body["success"], true);
+    assert_eq!(body["cancelled"], false);
+    assert_eq!(body["execution_id"], Value::Null);
+    assert!(body["detail"]
+        .as_str()
+        .unwrap()
+        .contains("nothing to cancel"));
+    assert_eq!(
+        fs::read(store_path(&home)).unwrap(),
+        before,
+        "cancel mutated the cron store"
+    );
     let (status, _) = call(&runtime, json!({"action":"run","job_id":"missing"}));
     assert_eq!(
         status,

@@ -6161,7 +6161,7 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<String, AppError> 
         defer_final_assistant_commit: true,
         tool_round_fence: Some(tool_round_fence),
     };
-    agent.chat_existing_with_tools_options_and_provider(
+    agent.chat_existing_with_tools_options_and_provider_current_turn(
         &job.durable_session_id,
         &job.text,
         &provider,

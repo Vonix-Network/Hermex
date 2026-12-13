@@ -259,13 +259,15 @@ impl Agent {
         let session = self.resolve_session(session_id, title)?;
         self.store.append_message(&session, "user", message)?;
         let provider = self.registry.resolve(&self.route)?;
-        let content = self.run_tool_turn(&session, &*provider, options)?;
+        let messages = provider_messages(&self.store.read_messages(&session)?)?;
+        let content = self.run_tool_turn(&session, messages, &*provider, options)?;
         Ok((session, content))
     }
 
     /// Run one tool-calling turn on an already-created durable session with an explicit
     /// provider. The session must exist and belong to this agent's profile. The caller owns
     /// the provider route and its bounds; this method never resolves or overrides it.
+    /// Durable history is replayed into the provider request.
     pub fn chat_existing_with_tools_options_and_provider(
         &self,
         session_id: &str,
@@ -273,6 +275,41 @@ impl Agent {
         provider: &dyn Provider,
         options: &AgentToolOptions,
     ) -> Result<String, AppError> {
+        self.validate_existing_tool_turn(session_id, message, options)?;
+        self.store.append_message(session_id, "user", message)?;
+        let messages = provider_messages(&self.store.read_messages(session_id)?)?;
+        self.run_tool_turn(session_id, messages, provider, options)
+    }
+
+    /// Run a gateway-owned turn using only the newly admitted user prompt.
+    ///
+    /// The durable transcript remains authoritative for resume and audit, but the gateway
+    /// protocol's established provider wire contract sends one current prompt per admission.
+    /// Keeping this boundary explicit also prevents bounded gateway requests from replaying
+    /// large prior assistant rows into the tool-calling message cap.
+    pub fn chat_existing_with_tools_options_and_provider_current_turn(
+        &self,
+        session_id: &str,
+        message: &str,
+        provider: &dyn Provider,
+        options: &AgentToolOptions,
+    ) -> Result<String, AppError> {
+        self.validate_existing_tool_turn(session_id, message, options)?;
+        self.store.append_message(session_id, "user", message)?;
+        self.run_tool_turn(
+            session_id,
+            vec![ProviderMessage::user(message)],
+            provider,
+            options,
+        )
+    }
+
+    fn validate_existing_tool_turn(
+        &self,
+        session_id: &str,
+        message: &str,
+        options: &AgentToolOptions,
+    ) -> Result<(), AppError> {
         if session_id.trim().is_empty() {
             return Err(AppError::InvalidInput(
                 "session_id must not be empty".into(),
@@ -291,18 +328,17 @@ impl Agent {
                 "durable session belongs to another profile".into(),
             ));
         }
-        self.store.append_message(session_id, "user", message)?;
-        self.run_tool_turn(session_id, provider, options)
+        Ok(())
     }
 
     fn run_tool_turn(
         &self,
         session: &str,
+        mut messages: Vec<ProviderMessage>,
         provider: &dyn Provider,
         options: &AgentToolOptions,
     ) -> Result<String, AppError> {
         let definitions = self.tools.definitions();
-        let mut messages = provider_messages(&self.store.read_messages(session)?)?;
         let mut seen_call_ids = BTreeSet::new();
         let mut total_calls = 0u32;
         let mut rounds = 0u32;

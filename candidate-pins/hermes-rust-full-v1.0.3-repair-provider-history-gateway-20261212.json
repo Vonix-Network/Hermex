@@ -1,0 +1,92 @@
+{
+  "schema": "hermes-agent-rust/candidate-pin@1",
+  "pin_id": "hermes-rust-full-v1.0.3-repair-provider-history-gateway-20261212",
+  "supersedes_pin_id": "hermes-rust-full-v1.0.3-wave1-20261212",
+  "created_at": "2026-12-12T18:51:25-05:00",
+  "risk": "R3",
+  "data_class": "unclassified-source",
+  "mission": "Repair the exact v1.0.3 Rust-port candidate after parent gates found gateway turn regressions and stale tool-fixture oracle metadata; preserve durable history replay for ordinary agent turns while keeping gateway admissions within their established current-prompt wire contract.",
+  "candidate": {
+    "root": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3",
+    "branch": "port/full-v1.0.3",
+    "parent_commit": "8ca784ab665cd2e6c79e607e4631442fb6c5da35",
+    "parent_tree": "69a689572c1a907758a9dfb9c808786e9ff3c587",
+    "status": "clean",
+    "dirty_tree_policy": "write only the pinned repair paths; preserve unrelated work and the rejected predecessor commit",
+    "allowed_paths": [
+      "src/agent.rs",
+      "src/gateway.rs",
+      "src/tools/catalogue.rs",
+      "tests/tools_runtime.rs",
+      "tests/fixtures/process_manage_oracle.json",
+      "tests/fixtures/terminal_background_oracle.json",
+      "tests/fixtures/todo_list_oracle.json",
+      "candidate-pins/hermes-rust-full-v1.0.3-repair-provider-history-gateway-20261212.json"
+    ]
+  },
+  "oracle": {
+    "root": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3",
+    "tag": "v1.0.3",
+    "tag_object": "be3ead9c1f29aa2236dfcc5f46f33122f15cb95a",
+    "commit": "0d1146454c1f98757ec420f14ab480c29dc8367e",
+    "tree": "e457870982bb1b3092ad159e3d94a2a58d070a46",
+    "read_only": true
+  },
+  "findings": [
+    {
+      "source": "parent gate",
+      "path": "src/agent.rs",
+      "evidence": "gateway_provider_turn::per_session_exclusive_turn_and_execution_generation_are_enforced fails because the second gateway request replays the first user row instead of placing the current prompt at messages[0]"
+    },
+    {
+      "source": "parent gate",
+      "path": "src/provider.rs",
+      "evidence": "gateway_provider_turn::final_quota_failure_precedes_the_durable_assistant_commit fails on turn 1 when replaying a 500000-byte assistant row hits the 64 KiB tool-conversation message cap"
+    },
+    {
+      "source": "parent gate",
+      "path": "src/tools/catalogue.rs and tests/tools_runtime.rs",
+      "evidence": "the predecessor relabeled a v1.0.2 implementation/fixture tranche as v1.0.3; the v1.0.3 terminal oracle schema differs and the affected fixtures still document the bounded v1.0.2 slice, so metadata must be restored until that tranche is regenerated"
+    }
+  ],
+  "repair_contract": {
+    "ordinary_agent_turns": "retain durable transcript replay",
+    "gateway_turns": "send only the newly admitted current user prompt to the provider while retaining durable rows for resume/audit",
+    "catalogue_metadata": "restore the v1.0.2 identity for this bounded tool tranche; a future v1.0.3 tool tranche must regenerate its oracle schemas and fixtures together",
+    "effects": "no deployment, publication, push, credential, messaging, billing, DNS, or production mutation"
+  },
+  "parent_gates": [
+    "cargo fmt --all -- --check",
+    "cargo check --all-targets --offline --locked",
+    "cargo test --test gateway_provider_turn --offline --locked --no-fail-fast",
+    "cargo test --test process_manage --test todo_parity --offline --locked --no-fail-fast",
+    "cargo test --all-targets --offline --locked --no-fail-fast",
+    "cargo clippy --all-targets --all-features --offline --locked -- -D warnings",
+    "git diff --check and exact changed-path review"
+  ],
+  "negative_controls": [
+    "pinned predecessor 8ca784ab665cd2e6c79e607e4631442fb6c5da35 fails the two gateway regression tests",
+    "pinned parent 435f09d363d576090f0893fb5d9ae7ef18162e50 passes the affected process/todo fixture metadata tests"
+  ],
+  "verification": {
+    "final_gate_log": "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-parent-gates-final-candidate/parent-gates.log",
+    "retry_log": "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-repair-retry-47d052ad/retry.log",
+    "negative_control_log": "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-parent-gates-8ca784ab/parent-gates.log",
+    "fmt_exit": 0,
+    "check_exit": 0,
+    "test_exit": 0,
+    "clippy_exit": 0,
+    "test_targets": 21,
+    "tests_passed": 299,
+    "tests_failed": 0,
+    "tests_ignored": 1,
+    "diff_check_exit": 0
+  },
+  "acceptance": {
+    "required_state": "candidate-only; full v1.0.3 parity remains unaccepted",
+    "required_verifier": "none dispatched by owner preference; parent deterministic gates and read-back only",
+    "owner_effect_authority": "none"
+  },
+  "effects": "NOT_PERFORMED",
+  "pin_digest": "sha256:671f581cfcbd0da97eb880555b1ae4a57aab1f70420b3f0fb1c1c4a719786843"
+}

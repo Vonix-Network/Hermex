@@ -8,6 +8,11 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
+pub mod anthropic;
+pub mod api_mode;
+pub mod gemini;
+pub mod ollama;
+
 const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
@@ -586,6 +591,30 @@ pub fn default_provider_registry() -> ProviderRegistry {
     registry
         .register_with_validator("custom", validate_custom_route, build_custom_provider)
         .expect("built-in custom provider name is valid");
+    registry
+        .register_with_validator_and_default(
+            "anthropic",
+            "claude-sonnet-4-6",
+            api_mode::validate_anthropic_route,
+            api_mode::build_anthropic_provider,
+        )
+        .expect("built-in anthropic provider name is valid");
+    registry
+        .register_with_validator_and_default(
+            "gemini",
+            "gemini-3.8-flash",
+            api_mode::validate_gemini_route,
+            api_mode::build_gemini_provider,
+        )
+        .expect("built-in gemini provider name is valid");
+    registry
+        .register_with_validator_and_default(
+            "ollama",
+            "qwen3.5:4b",
+            api_mode::validate_ollama_route,
+            api_mode::build_ollama_provider,
+        )
+        .expect("built-in ollama provider name is valid");
     registry
 }
 

@@ -1,0 +1,941 @@
+//! API-mode abstraction: the wire protocol is selected by `api_mode`, not by
+//! provider name.
+//!
+//! Each mode owns its request path, auth header set, body encoder and response
+//! decoder. [`ApiModeProvider`] serves any mode over the candidate build's
+//! loopback-only transport; TLS termination belongs to the caller (a local
+//! proxy), because the crate has no TLS client dependency.
+
+use super::anthropic::{self, AnthropicRequest};
+use super::gemini::{self, GeminiRequest};
+use super::ollama::{self, OllamaRequest};
+use super::{
+    decode_chunked_body, find_http_header_end, parse_json_completion, parse_streaming_sse,
+    response_framing, validate_tool_call, CompletionMode, Provider, ProviderConversationRequest,
+    ProviderError, ProviderErrorKind, ProviderMessage, ProviderRequest, ProviderResponse,
+    ProviderRoute, ProviderToolCall, ProviderToolCallingRequest, ResponseFraming,
+    MAX_ASSISTANT_CONTENT_BYTES, MAX_HTTP_RESPONSE_BYTES, MAX_PROVIDER_TOOL_CALLS,
+    MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES, MAX_REQUEST_BODY_BYTES, MAX_TOOL_CONVERSATION_MESSAGES,
+};
+use crate::error::AppError;
+use serde_json::{json, Map, Value};
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
+/// Default output budget for modes that require an explicit token limit.
+pub const DEFAULT_MAX_TOKENS: u32 = 4096;
+
+const MAX_MODEL_BYTES: usize = 512;
+const MAX_TOOL_DEFINITIONS: usize = 128;
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+
+/// Wire protocol used by a route. Names match the upstream `api_mode` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiMode {
+    OpenAiChat,
+    AnthropicMessages,
+    GoogleGenerate,
+    Ollama,
+}
+
+impl ApiMode {
+    /// Parse a configured `api_mode`. Aliases accepted here mirror the upstream
+    /// canonical spellings (`chat_completions`, `anthropic`, `gemini`).
+    pub fn from_str(raw: &str) -> Result<Self, ProviderError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "openai_chat" | "chat_completions" | "openai" | "openai-chat" | "chat-completions"
+            | "chatcompletions" => Ok(Self::OpenAiChat),
+            "anthropic_messages" | "anthropic" | "anthropic-messages" | "messages" => {
+                Ok(Self::AnthropicMessages)
+            }
+            "google_generate" | "gemini" | "generate_content" | "google" => {
+                Ok(Self::GoogleGenerate)
+            }
+            "ollama" => Ok(Self::Ollama),
+            _ => Err(ProviderError::unsupported(format!(
+                "unsupported provider api mode {:?}",
+                raw.trim()
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAiChat => "openai_chat",
+            Self::AnthropicMessages => "anthropic_messages",
+            Self::GoogleGenerate => "google_generate",
+            Self::Ollama => "ollama",
+        }
+    }
+
+    /// Absolute request target for this mode. `model` is only part of the path
+    /// for Gemini; the other modes carry it in the JSON body.
+    pub fn request_path(self, model: &str, streaming: bool) -> Result<String, ProviderError> {
+        validate_model(model)?;
+        match self {
+            Self::OpenAiChat => Ok("/v1/chat/completions".into()),
+            Self::AnthropicMessages => Ok(anthropic::MESSAGES_PATH.into()),
+            Self::GoogleGenerate => {
+                let model = validate_gemini_model_segment(model)?;
+                if streaming {
+                    Ok(format!(
+                        "/v1beta/models/{model}:streamGenerateContent?alt=sse"
+                    ))
+                } else {
+                    Ok(format!("/v1beta/models/{model}:generateContent"))
+                }
+            }
+            Self::Ollama => Ok(ollama::CHAT_PATH.into()),
+        }
+    }
+
+    /// Auth headers for this mode. Missing keys fail closed for the two hosted
+    /// modes; Ollama is local and tolerates (ignores) any configured key.
+    pub fn auth_headers(
+        self,
+        api_key: Option<&str>,
+    ) -> Result<Vec<(String, String)>, ProviderError> {
+        match self {
+            Self::OpenAiChat => match api_key {
+                Some(key) => Ok(vec![(
+                    "Authorization".into(),
+                    format!("Bearer {}", validate_api_key(key, self)?),
+                )]),
+                None => Ok(Vec::new()),
+            },
+            Self::AnthropicMessages => Ok(vec![
+                (
+                    "x-api-key".into(),
+                    validate_api_key(required_api_key(api_key, self)?, self)?.into(),
+                ),
+                (
+                    "anthropic-version".into(),
+                    anthropic::ANTHROPIC_VERSION.into(),
+                ),
+            ]),
+            Self::GoogleGenerate => Ok(vec![(
+                "x-goog-api-key".into(),
+                validate_api_key(required_api_key(api_key, self)?, self)?.into(),
+            )]),
+            Self::Ollama => Ok(Vec::new()),
+        }
+    }
+
+    pub fn encode_request(self, request: &ModeRequest<'_>) -> Result<Value, ProviderError> {
+        validate_model(request.model)?;
+        validate_tool_definitions(request.tools)?;
+        match self {
+            Self::OpenAiChat => encode_openai_chat(request),
+            Self::AnthropicMessages => anthropic::encode_request(&AnthropicRequest {
+                model: request.model,
+                messages: request.messages,
+                tools: request.tools,
+                system: request.system,
+                max_tokens: request.max_tokens,
+                stream: request.mode == CompletionMode::Streaming,
+            }),
+            Self::GoogleGenerate => gemini::encode_request(&GeminiRequest {
+                model: request.model,
+                messages: request.messages,
+                tools: request.tools,
+                system: request.system,
+                max_tokens: request.max_tokens,
+            }),
+            Self::Ollama => ollama::encode_request(&OllamaRequest {
+                model: request.model,
+                messages: request.messages,
+                tools: request.tools,
+                system: request.system,
+                stream: request.mode == CompletionMode::Streaming,
+            }),
+        }
+    }
+
+    pub fn decode_response(
+        self,
+        body: &[u8],
+        mode: CompletionMode,
+    ) -> Result<ProviderResponse, ProviderError> {
+        match mode {
+            CompletionMode::NonStreaming => match self {
+                Self::OpenAiChat => parse_json_completion(body, mode),
+                Self::AnthropicMessages => {
+                    anthropic::decode_response(body).map(|parsed| parsed.response)
+                }
+                Self::GoogleGenerate => gemini::decode_response(body).map(|parsed| parsed.response),
+                Self::Ollama => ollama::decode_response(body).map(|parsed| parsed.response),
+            },
+            CompletionMode::Streaming => match self {
+                Self::OpenAiChat => parse_streaming_sse(body),
+                Self::AnthropicMessages => {
+                    anthropic::decode_stream(body).map(|parsed| parsed.response)
+                }
+                Self::GoogleGenerate => gemini::decode_stream(body).map(|parsed| parsed.response),
+                Self::Ollama => ollama::decode_stream(body).map(|parsed| parsed.response),
+            },
+        }
+    }
+}
+
+/// One bounded request in API-mode form. `system` is the optional top-level
+/// system prompt; each encoder places it in that mode's native slot.
+#[derive(Debug, Clone, Copy)]
+pub struct ModeRequest<'a> {
+    pub model: &'a str,
+    pub messages: &'a [ProviderMessage],
+    pub tools: &'a [Value],
+    pub system: Option<&'a str>,
+    pub max_tokens: u32,
+    pub mode: CompletionMode,
+}
+
+fn encode_openai_chat(request: &ModeRequest<'_>) -> Result<Value, ProviderError> {
+    validate_request_messages(request.model, request.messages)?;
+    let mut messages =
+        Vec::with_capacity(request.messages.len() + usize::from(request.system.is_some()));
+    if let Some(system) = request.system {
+        validate_system(system)?;
+        messages.push(json!({"role": "system", "content": system}));
+    }
+    for message in request.messages {
+        messages.push(message.to_wire()?);
+    }
+    let mut body = Map::new();
+    body.insert("model".into(), json!(request.model));
+    body.insert("messages".into(), Value::Array(messages));
+    body.insert(
+        "stream".into(),
+        json!(request.mode == CompletionMode::Streaming),
+    );
+    if !request.tools.is_empty() {
+        body.insert("tools".into(), Value::Array(request.tools.to_vec()));
+    }
+    Ok(Value::Object(body))
+}
+
+/// Provider that serves one [`ApiMode`] over the loopback transport.
+pub struct ApiModeProvider {
+    mode: ApiMode,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+    timeout: Duration,
+    max_tokens: u32,
+    system: Option<String>,
+}
+
+impl ApiModeProvider {
+    pub fn new(mode: ApiMode, base_url: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            mode,
+            base_url: base_url.into(),
+            model: model.into(),
+            api_key: None,
+            timeout: Duration::from_secs(5),
+            max_tokens: DEFAULT_MAX_TOKENS,
+            system: None,
+        }
+    }
+
+    pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
+        self.max_tokens = max_tokens;
+        self
+    }
+
+    pub fn with_system_prompt(mut self, system: impl Into<String>) -> Self {
+        self.system = Some(system.into());
+        self
+    }
+
+    pub fn mode(&self) -> ApiMode {
+        self.mode
+    }
+
+    fn send(
+        &self,
+        model: &str,
+        messages: &[ProviderMessage],
+        tools: &[Value],
+        mode: CompletionMode,
+    ) -> Result<ProviderResponse, ProviderError> {
+        let path = self
+            .mode
+            .request_path(model, mode == CompletionMode::Streaming)?;
+        let headers = self.mode.auth_headers(self.api_key.as_deref())?;
+        let request = ModeRequest {
+            model,
+            messages,
+            tools,
+            system: self.system.as_deref(),
+            max_tokens: self.max_tokens,
+            mode,
+        };
+        let body = serde_json::to_vec(&self.mode.encode_request(&request)?).map_err(|error| {
+            ProviderError::new(
+                ProviderErrorKind::Internal,
+                format!("cannot encode provider request: {error}"),
+            )
+        })?;
+        if body.len() > MAX_REQUEST_BODY_BYTES {
+            return Err(ProviderError::invalid_request(
+                "provider request exceeds the bounded request size",
+            ));
+        }
+        let endpoint = ModeEndpoint::parse(&self.base_url)?;
+        let target = endpoint.request_target(&path);
+        let addresses = endpoint
+            .socket_address()
+            .to_socket_addrs()
+            .map_err(|error| {
+                ProviderError::connection(format!("provider address failed: {error}"))
+            })?
+            .collect::<Vec<_>>();
+        if addresses.is_empty() {
+            return Err(ProviderError::connection(
+                "provider resolved no loopback address",
+            ));
+        }
+        if addresses.iter().any(|address| !address.ip().is_loopback()) {
+            return Err(ProviderError::invalid_request(
+                "provider URL resolved outside loopback",
+            ));
+        }
+        let mut stream = None;
+        let mut last_error = None;
+        for address in &addresses {
+            match TcpStream::connect_timeout(address, self.timeout) {
+                Ok(value) => {
+                    stream = Some(value);
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let mut stream = stream.ok_or_else(|| {
+            ProviderError::from_io(
+                "connection",
+                last_error.unwrap_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::AddrNotAvailable,
+                        "no loopback address resolved",
+                    )
+                }),
+            )
+        })?;
+        stream
+            .set_read_timeout(Some(self.timeout))
+            .map_err(|error| ProviderError::from_io("read timeout setup", error))?;
+        stream
+            .set_write_timeout(Some(self.timeout))
+            .map_err(|error| ProviderError::from_io("write timeout setup", error))?;
+        let mut request_head = format!(
+            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            target,
+            endpoint.host_header(),
+            body.len()
+        );
+        for (name, value) in headers {
+            request_head.push_str(&name);
+            request_head.push_str(": ");
+            request_head.push_str(&value);
+            request_head.push_str("\r\n");
+        }
+        request_head.push_str("Connection: close\r\n\r\n");
+        stream
+            .write_all(request_head.as_bytes())
+            .map_err(|error| ProviderError::from_io("request write", error))?;
+        stream
+            .write_all(&body)
+            .map_err(|error| ProviderError::from_io("request body write", error))?;
+        stream
+            .shutdown(std::net::Shutdown::Write)
+            .map_err(|error| ProviderError::from_io("request shutdown", error))?;
+        let mut response = Vec::new();
+        stream
+            .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
+            .read_to_end(&mut response)
+            .map_err(|error| ProviderError::from_io("response read", error))?;
+        if response.len() > MAX_HTTP_RESPONSE_BYTES {
+            return Err(ProviderError::malformed_response(
+                "provider response exceeds the bounded response size",
+            ));
+        }
+        let (status, body) = parse_http_envelope(&response)?;
+        if !(200..300).contains(&status) {
+            return Err(ProviderError::http_status(status));
+        }
+        self.mode.decode_response(&body, mode)
+    }
+}
+
+impl Provider for ApiModeProvider {
+    fn complete(
+        &self,
+        request: &super::CompletionRequest<'_>,
+    ) -> Result<super::CompletionResponse, AppError> {
+        let response = self
+            .execute(&ProviderRequest::non_streaming(
+                &self.model,
+                request.user_message,
+            ))
+            .map_err(AppError::from)?;
+        if !response.tool_calls.is_empty() {
+            return Err(AppError::Provider(
+                "provider returned tool calls on the text-only completion path".into(),
+            ));
+        }
+        Ok(super::CompletionResponse {
+            content: response.content,
+        })
+    }
+
+    fn execute(&self, request: &ProviderRequest<'_>) -> Result<ProviderResponse, ProviderError> {
+        let message = ProviderMessage::user(request.user_message);
+        self.execute_conversation(&ProviderConversationRequest {
+            model: request.model,
+            messages: std::slice::from_ref(&message),
+            mode: request.mode,
+        })
+    }
+
+    fn execute_conversation(
+        &self,
+        request: &ProviderConversationRequest<'_>,
+    ) -> Result<ProviderResponse, ProviderError> {
+        validate_request_messages(request.model, request.messages)?;
+        self.send(request.model, request.messages, &[], request.mode)
+    }
+
+    fn execute_tool_calling(
+        &self,
+        request: &ProviderToolCallingRequest<'_>,
+    ) -> Result<ProviderResponse, ProviderError> {
+        validate_request_messages(request.model, request.messages)?;
+        validate_tool_definitions(request.tools)?;
+        self.send(
+            request.model,
+            request.messages,
+            request.tools,
+            CompletionMode::NonStreaming,
+        )
+    }
+}
+
+struct ModeEndpoint {
+    host: String,
+    port: u16,
+    base_path: String,
+}
+
+impl ModeEndpoint {
+    fn parse(raw: &str) -> Result<Self, ProviderError> {
+        let rest = raw.strip_prefix("http://").ok_or_else(|| {
+            ProviderError::invalid_request("provider requires an http:// loopback base URL")
+        })?;
+        if rest.contains('@') || rest.contains('?') || rest.contains('#') {
+            return Err(ProviderError::invalid_request(
+                "provider URL contains unsupported components",
+            ));
+        }
+        if rest
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+        {
+            return Err(ProviderError::invalid_request(
+                "provider URL contains whitespace or control characters",
+            ));
+        }
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let (host, port) = authority.rsplit_once(':').ok_or_else(|| {
+            ProviderError::invalid_request("provider URL must include an explicit port")
+        })?;
+        if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+            return Err(ProviderError::invalid_request(
+                "provider is restricted to localhost/loopback",
+            ));
+        }
+        let port = port
+            .parse::<u16>()
+            .map_err(|_| ProviderError::invalid_request("provider URL has an invalid port"))?;
+        if port == 0 {
+            return Err(ProviderError::invalid_request(
+                "provider URL cannot use port 0",
+            ));
+        }
+        let base_path = if path.is_empty() {
+            String::new()
+        } else {
+            let trimmed = path.trim_end_matches('/');
+            if trimmed.is_empty() {
+                String::new()
+            } else {
+                format!("/{trimmed}")
+            }
+        };
+        Ok(Self {
+            host: host.into(),
+            port,
+            base_path,
+        })
+    }
+
+    fn socket_address(&self) -> String {
+        if self.host == "[::1]" {
+            format!("[::1]:{}", self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
+    fn host_header(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+
+    /// Join the mode's absolute path with the configured base path without
+    /// duplicating a shared version segment (`/v1` + `/v1/messages`).
+    fn request_target(&self, mode_path: &str) -> String {
+        if self.base_path.is_empty() {
+            return mode_path.into();
+        }
+        let first_segment = mode_path
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .unwrap_or_default();
+        let base_last = self.base_path.rsplit('/').next().unwrap_or_default();
+        if !first_segment.is_empty() && base_last == first_segment {
+            let rest = &mode_path[1 + first_segment.len()..];
+            format!("{}{}", self.base_path, rest)
+        } else {
+            format!("{}{}", self.base_path, mode_path)
+        }
+    }
+}
+
+fn parse_http_envelope(response: &[u8]) -> Result<(u16, Cow<'_, [u8]>), ProviderError> {
+    if response.len() > MAX_HTTP_RESPONSE_BYTES {
+        return Err(ProviderError::malformed_response(
+            "provider response exceeds the bounded response size",
+        ));
+    }
+    let (header_end, delimiter_len) = find_http_header_end(response).ok_or_else(|| {
+        ProviderError::malformed_response("provider returned an incomplete HTTP response")
+    })?;
+    if header_end > MAX_HTTP_HEADER_BYTES {
+        return Err(ProviderError::malformed_response(
+            "provider HTTP headers exceed the bounded size",
+        ));
+    }
+    let headers = std::str::from_utf8(&response[..header_end])
+        .map_err(|_| ProviderError::malformed_response("provider returned invalid HTTP headers"))?;
+    let status_line = headers.lines().next().ok_or_else(|| {
+        ProviderError::malformed_response("provider returned an empty HTTP status line")
+    })?;
+    let mut status_parts = status_line.split_whitespace();
+    let version = status_parts.next().unwrap_or_default();
+    let status = status_parts
+        .next()
+        .and_then(|code| code.parse::<u16>().ok())
+        .filter(|code| (100..=999).contains(code))
+        .ok_or_else(|| {
+            ProviderError::malformed_response("provider returned an invalid HTTP status")
+        })?;
+    if !version.starts_with("HTTP/") {
+        return Err(ProviderError::malformed_response(
+            "provider returned an invalid HTTP protocol",
+        ));
+    }
+    let framing = response_framing(headers)?;
+    let raw_body = &response[header_end + delimiter_len..];
+    let body = match framing {
+        ResponseFraming::ContentLength(length) => {
+            if raw_body.len() != length {
+                return Err(ProviderError::malformed_response(
+                    "provider returned a truncated or oversized HTTP body",
+                ));
+            }
+            Cow::Borrowed(raw_body)
+        }
+        ResponseFraming::Chunked => Cow::Owned(decode_chunked_body(raw_body)?),
+        ResponseFraming::UntilClose => Cow::Borrowed(raw_body),
+    };
+    Ok((status, body))
+}
+
+fn validate_model(model: &str) -> Result<(), ProviderError> {
+    if model.trim().is_empty() {
+        return Err(ProviderError::invalid_request(
+            "provider request model must not be empty",
+        ));
+    }
+    if model.len() > MAX_MODEL_BYTES {
+        return Err(ProviderError::invalid_request(
+            "provider request model exceeds the bounded model size",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_gemini_model_segment(model: &str) -> Result<&str, ProviderError> {
+    if !model
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+    {
+        return Err(ProviderError::invalid_request(
+            "gemini model id contains characters that cannot appear in a request path",
+        ));
+    }
+    Ok(model)
+}
+
+fn required_api_key<'a>(api_key: Option<&'a str>, mode: ApiMode) -> Result<&'a str, ProviderError> {
+    api_key.ok_or_else(|| {
+        ProviderError::invalid_request(format!("{} requires a configured API key", mode.as_str()))
+    })
+}
+
+fn validate_api_key<'a>(api_key: &'a str, mode: ApiMode) -> Result<&'a str, ProviderError> {
+    if api_key.is_empty()
+        || api_key.len() > 4096
+        || !api_key.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(ProviderError::invalid_request(format!(
+            "{} API key is malformed",
+            mode.as_str()
+        )));
+    }
+    Ok(api_key)
+}
+
+pub(crate) fn validate_request_messages(
+    model: &str,
+    messages: &[ProviderMessage],
+) -> Result<(), ProviderError> {
+    validate_model(model)?;
+    if messages.is_empty() {
+        return Err(ProviderError::invalid_request(
+            "provider request must contain at least one message",
+        ));
+    }
+    if messages.len() > MAX_TOOL_CONVERSATION_MESSAGES {
+        return Err(ProviderError::invalid_request(
+            "provider request exceeds the bounded conversation length",
+        ));
+    }
+    for (index, message) in messages.iter().enumerate() {
+        if message.content.len() > super::MAX_TOOL_CONVERSATION_CONTENT_BYTES {
+            return Err(ProviderError::invalid_request(format!(
+                "provider message {index} content exceeds the bounded message size"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_system(system: &str) -> Result<(), ProviderError> {
+    if system.trim().is_empty() {
+        return Err(ProviderError::invalid_request(
+            "system prompt must not be empty",
+        ));
+    }
+    if system.len() > super::MAX_TOOL_CONVERSATION_CONTENT_BYTES {
+        return Err(ProviderError::invalid_request(
+            "system prompt exceeds the bounded message size",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_tool_definitions(tools: &[Value]) -> Result<(), ProviderError> {
+    if tools.len() > MAX_TOOL_DEFINITIONS {
+        return Err(ProviderError::invalid_request(
+            "tool definition count exceeds the bounded limit",
+        ));
+    }
+    Ok(())
+}
+
+/// Parse a response body as a JSON object, with a mode-specific context string.
+pub(crate) fn parse_json_object(
+    body: &[u8],
+    context: &str,
+) -> Result<Map<String, Value>, ProviderError> {
+    let value: Value = serde_json::from_slice(body).map_err(|error| {
+        ProviderError::malformed_response(format!("{context} returned invalid JSON: {error}"))
+    })?;
+    match value {
+        Value::Object(object) => Ok(object),
+        _ => Err(ProviderError::malformed_response(format!(
+            "{context} is not a JSON object"
+        ))),
+    }
+}
+
+/// Iterate SSE events, enforcing the same byte/event caps as the OpenAI path.
+/// `event` is the last `event:` name, if any; `data` is the joined data lines.
+pub(crate) fn for_each_sse_event(
+    body: &[u8],
+    mut on_event: impl FnMut(Option<&str>, &[u8]) -> Result<(), ProviderError>,
+) -> Result<(), ProviderError> {
+    let mut data = Vec::new();
+    let mut event_name = None;
+    let mut events = 0usize;
+    for raw_line in body.split(|byte| *byte == b'\n') {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if line.is_empty() {
+            if data.is_empty() {
+                continue;
+            }
+            events = events.saturating_add(1);
+            if events > super::MAX_SSE_EVENTS {
+                return Err(ProviderError::malformed_response(
+                    "provider SSE stream exceeds the bounded event count",
+                ));
+            }
+            on_event(event_name.as_deref(), &data)?;
+            data.clear();
+            event_name = None;
+            continue;
+        }
+        if line.starts_with(b":") {
+            continue;
+        }
+        if line == b"data" || line.starts_with(b"data:") {
+            let mut value = if line == b"data" {
+                &line[4..]
+            } else {
+                &line[5..]
+            };
+            if value.starts_with(b" ") {
+                value = &value[1..];
+            }
+            let required = data
+                .len()
+                .saturating_add(value.len())
+                .saturating_add(usize::from(!data.is_empty()));
+            if required > super::MAX_SSE_EVENT_BYTES {
+                return Err(ProviderError::malformed_response(
+                    "provider SSE event exceeds the bounded event size",
+                ));
+            }
+            if !data.is_empty() {
+                data.push(b'\n');
+            }
+            data.extend_from_slice(value);
+        } else if line == b"event" || line.starts_with(b"event:") {
+            let mut value = if line == b"event" {
+                &line[5..]
+            } else {
+                &line[6..]
+            };
+            if value.starts_with(b" ") {
+                value = &value[1..];
+            }
+            let value = std::str::from_utf8(value).map_err(|_| {
+                ProviderError::malformed_response("provider SSE event name is not UTF-8")
+            })?;
+            event_name = Some(value.to_owned());
+        }
+    }
+    if !data.is_empty() {
+        events = events.saturating_add(1);
+        if events > super::MAX_SSE_EVENTS {
+            return Err(ProviderError::malformed_response(
+                "provider SSE stream exceeds the bounded event count",
+            ));
+        }
+        on_event(event_name.as_deref(), &data)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn append_content(content: &mut String, text: &str) -> Result<(), ProviderError> {
+    if content.len().saturating_add(text.len()) > MAX_ASSISTANT_CONTENT_BYTES {
+        return Err(ProviderError::malformed_response(
+            "provider response content exceeds the bounded response size",
+        ));
+    }
+    content.push_str(text);
+    Ok(())
+}
+
+/// Parse a request-side tool-call argument string into a JSON object. An empty
+/// string means "no arguments" and maps to `{}`; anything else must be an
+/// object because every target API requires object input.
+pub(crate) fn parse_arguments(
+    arguments: &str,
+    context: &str,
+) -> Result<Map<String, Value>, ProviderError> {
+    if arguments.len() > MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES {
+        return Err(ProviderError::invalid_request(format!(
+            "{context} arguments exceed the bounded argument size"
+        )));
+    }
+    if arguments.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    let value: Value = serde_json::from_str(arguments).map_err(|error| {
+        ProviderError::invalid_request(format!("{context} arguments are not valid JSON: {error}"))
+    })?;
+    match value {
+        Value::Object(object) => Ok(object),
+        _ => Err(ProviderError::invalid_request(format!(
+            "{context} arguments must be a JSON object"
+        ))),
+    }
+}
+
+/// Serialize a response-side JSON value as compact tool arguments. The value
+/// must be an object; callers map the returned `InvalidRequest` to malformed.
+pub(crate) fn serialize_object(value: &Value, context: &str) -> Result<String, ProviderError> {
+    if !value.is_object() {
+        return Err(ProviderError::invalid_request(format!(
+            "{context} must be a JSON object"
+        )));
+    }
+    let encoded = serde_json::to_string(value).map_err(|error| {
+        ProviderError::new(
+            ProviderErrorKind::Internal,
+            format!("cannot encode {context}: {error}"),
+        )
+    })?;
+    if encoded.len() > MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES {
+        return Err(ProviderError::invalid_request(format!(
+            "{context} exceeds the bounded argument size"
+        )));
+    }
+    Ok(encoded)
+}
+
+pub(crate) fn as_malformed(error: ProviderError) -> ProviderError {
+    ProviderError::malformed_response(error.message)
+}
+
+pub(crate) fn push_tool_call(
+    calls: &mut Vec<ProviderToolCall>,
+    total_argument_bytes: &mut usize,
+    seen_ids: &mut BTreeSet<String>,
+    call: ProviderToolCall,
+) -> Result<(), ProviderError> {
+    if calls.len() >= MAX_PROVIDER_TOOL_CALLS {
+        return Err(ProviderError::malformed_response(
+            "provider response exceeds the bounded tool-call count",
+        ));
+    }
+    validate_tool_call(&call, calls.len(), total_argument_bytes, seen_ids)
+        .map_err(|error| ProviderError::malformed_response(error.message))?;
+    calls.push(call);
+    Ok(())
+}
+
+pub(crate) fn optional_u64(
+    value: Option<&Value>,
+    context: &str,
+) -> Result<Option<u64>, ProviderError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number.as_u64().map(Some).ok_or_else(|| {
+            ProviderError::malformed_response(format!("{context} is not a non-negative integer"))
+        }),
+        Some(_) => Err(ProviderError::malformed_response(format!(
+            "{context} is not a non-negative integer"
+        ))),
+    }
+}
+
+// ── registry integration ────────────────────────────────────────────────────
+
+pub fn validate_anthropic_route(route: &ProviderRoute) -> Result<(), AppError> {
+    require_loopback_base_url(route, "anthropic")
+}
+
+pub fn validate_gemini_route(route: &ProviderRoute) -> Result<(), AppError> {
+    require_loopback_base_url(route, "gemini")
+}
+
+pub fn validate_ollama_route(route: &ProviderRoute) -> Result<(), AppError> {
+    match route.base_url.as_deref() {
+        Some(base_url) => ModeEndpoint::parse(base_url)
+            .map(|_| ())
+            .map_err(AppError::from),
+        None => Ok(()),
+    }
+}
+
+fn require_loopback_base_url(route: &ProviderRoute, provider: &str) -> Result<(), AppError> {
+    let base_url = route.base_url.as_deref().ok_or_else(|| {
+        AppError::Provider(format!(
+            "{provider} provider requires a loopback base URL in this build"
+        ))
+    })?;
+    ModeEndpoint::parse(base_url)
+        .map(|_| ())
+        .map_err(AppError::from)
+}
+
+pub fn build_anthropic_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    build_mode_provider(
+        route,
+        ApiMode::AnthropicMessages,
+        None,
+        &["ANTHROPIC_API_KEY"],
+    )
+}
+
+pub fn build_gemini_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    build_mode_provider(
+        route,
+        ApiMode::GoogleGenerate,
+        None,
+        &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    )
+}
+
+pub fn build_ollama_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    build_mode_provider(route, ApiMode::Ollama, Some("http://127.0.0.1:11434"), &[])
+}
+
+fn build_mode_provider(
+    route: &ProviderRoute,
+    mode: ApiMode,
+    default_base_url: Option<&str>,
+    env_keys: &[&str],
+) -> Result<Box<dyn Provider>, AppError> {
+    let base_url = route
+        .base_url
+        .clone()
+        .or_else(|| default_base_url.map(str::to_owned))
+        .ok_or_else(|| {
+            AppError::Provider(format!(
+                "{} provider requires a base URL in this build",
+                mode.as_str()
+            ))
+        })?;
+    let mut provider = ApiModeProvider::new(mode, base_url, route.model.clone());
+    if let Some(api_key) = env_api_key(env_keys) {
+        provider = provider.with_api_key(api_key);
+    }
+    Ok(Box::new(provider))
+}
+
+fn env_api_key(names: &[&str]) -> Option<String> {
+    names.iter().find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    })
+}

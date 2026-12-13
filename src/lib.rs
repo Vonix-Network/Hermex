@@ -13,6 +13,7 @@ pub mod operations;
 pub mod persistence;
 pub mod plugins;
 pub mod provider;
+pub mod terminal;
 pub mod tools;
 pub mod turns;
 

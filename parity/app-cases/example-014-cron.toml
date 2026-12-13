@@ -1,0 +1,4 @@
+bin.name = "hermes"
+args = ["cron", "--help"]
+status.code = 0
+fs.sandbox = true

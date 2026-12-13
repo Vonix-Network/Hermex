@@ -1,0 +1,35 @@
+{
+  "schema": "rust-anything/app-cases@1",
+  "name": "hermes",
+  "run": [
+    "env",
+    "HOME=/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/home",
+    "HERMES_HOME=/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/home/.hermes",
+    "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/bin/hermes-oracle"
+  ],
+  "normalize": [
+    "timestamps",
+    "uuids"
+  ],
+  "timeout_secs": 60,
+  "recorded": [
+    "example-001-version",
+    "example-002-help",
+    "example-003-tools",
+    "example-004-tools",
+    "example-005-sessions",
+    "example-006-profile",
+    "example-007-config",
+    "example-008-config",
+    "example-009-mcp",
+    "example-010-plugins",
+    "example-011-project",
+    "example-012-doctor",
+    "example-013-gateway",
+    "example-014-cron",
+    "example-015-skills",
+    "example-016-memory",
+    "example-017-models",
+    "example-018-kanban"
+  ]
+}

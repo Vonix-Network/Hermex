@@ -1,0 +1,4 @@
+bin.name = "hermes"
+args = ["tools", "list"]
+status.code = 1
+fs.sandbox = true

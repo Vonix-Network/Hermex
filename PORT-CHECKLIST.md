@@ -72,7 +72,7 @@ percentage.
 
 | Lane | Scope | Items | Done |
 |---|---|---|---|
-| L0 | Evidence harness, toolchain, parity ledger | 9 | 5 |
+| L0 | Evidence harness, toolchain, parity ledger | 9 | 6 |
 | L1 | Substrate parity | 12 | 0 |
 | L2 | Config, profiles, secrets | 10 | 0 |
 | L3 | Persistence, sessions, search, export | 11 | 0 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 0 |
-| **Total** | | **162** | **9** |
+| **Total** | | **162** | **10** |
 
 ---
 
@@ -108,9 +108,10 @@ percentage.
   tree; summary + per-family inventory committed under `parity/` (540 commands, 2,418 flags, 461
   routes, 562 env vars, 46,463 exports). **ev:** `parity/OBLIGATIONS.summary.json`,
   `parity/inventory/index.json`, `scripts/parity/fetch-obligations.py`
-- [ ] **L0-06 Whole-app case harness scaffolded** — `app record` runs the upstream CLI on its own
-  documented examples; `app replay` passes 100% against upstream itself (sanity), cases committed
-  under `parity/app-cases/`.
+- [x] **L0-06 Whole-app case harness scaffolded** — 18 deterministic CLI cases recorded from the
+  pinned oracle with an isolated `HOME`/`HERMES_HOME`; oracle self-replay **18/18**; corpus and
+  procedure committed. Daemon/setup commands are excluded by design (server-mode item). **ev:**
+  `parity/app-cases/` (18 trycmd cases + settings), `parity/README.md`
 - [ ] **L0-07 Rust front door under `app front-door`** — clap parser covering the recorded command
   and flag surface, every unported command falling back to the upstream binary; replay 100%,
   fallback rate 100% at start and monotonically decreasing.

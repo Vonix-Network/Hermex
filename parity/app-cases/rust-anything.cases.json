@@ -1,0 +1,77 @@
+{
+  "schema": "rust-anything-cases/1",
+  "cases": {
+    "example-001-version": {
+      "digest": "ee9ec026f0a6214f1affe541492809737a57df6bf168f586012ea847dd0e38d8",
+      "wild": []
+    },
+    "example-002-help": {
+      "digest": "67cdb740147605ec54a1a0520b09ca1674c9e364f24aff40c80cab704229d129",
+      "wild": []
+    },
+    "example-003-tools": {
+      "digest": "3ee22817cc1584de3ed0e0876551a19c118031029864d7698ec22a79722a5686",
+      "wild": []
+    },
+    "example-004-tools": {
+      "digest": "e96e0728a12c65135a808a3bd187f098049e78ce93c6a8aa64e15224bc12fd72",
+      "wild": []
+    },
+    "example-005-sessions": {
+      "digest": "66725a926cda8740b2556a28a024d330f3576f2cffedb095c2636dcb74a4b13a",
+      "wild": []
+    },
+    "example-006-profile": {
+      "digest": "3788245e4c93065b645143368ece95a9db7e18246f16fadf0a7b415943a2c78d",
+      "wild": []
+    },
+    "example-007-config": {
+      "digest": "0e6951dacdbebd16211464a54be6f60f58289e0b9c8b99f63a59f411e22c4d65",
+      "wild": []
+    },
+    "example-008-config": {
+      "digest": "776f039d6be06fc9da0d4f01ab91de4d9d87e0d7b7235b8fbe4249ed5ff97517",
+      "wild": []
+    },
+    "example-009-mcp": {
+      "digest": "fa358aa69941cdd2ab629ce112fa74aa2a67e2eda628e7317f2db02a5caaa305",
+      "wild": []
+    },
+    "example-010-plugins": {
+      "digest": "9fe16c1db32bceb83c9fc05d29d2dced2c8cd00707316711d51aff0ec20a554c",
+      "wild": []
+    },
+    "example-011-project": {
+      "digest": "fc0cbfb13f2eaf3ae403cefcc827a59ae4f12a7172c2243f89d7fe5adb25b767",
+      "wild": []
+    },
+    "example-012-doctor": {
+      "digest": "7a44898ca32a9c865ad26bff8c9bbf40be68eb6ae3d348ec636f2e19d0e4b186",
+      "wild": []
+    },
+    "example-013-gateway": {
+      "digest": "0780f04dd368a2fca4e5205b4aa19e685358e6e78becd2e957a956bc12b15622",
+      "wild": []
+    },
+    "example-014-cron": {
+      "digest": "078077c42d4a1a28554f0cebc5eab427ce14b80b73a529d6a33f9a239c4662b6",
+      "wild": []
+    },
+    "example-015-skills": {
+      "digest": "598a4c094798598819547a47af14b9c8a2f440de7fab299c011fe33748b9e4ab",
+      "wild": []
+    },
+    "example-016-memory": {
+      "digest": "7f09544271a6bda587fafec27b0601786fb1045cfdc7059540cef09b0775fc7c",
+      "wild": []
+    },
+    "example-017-models": {
+      "digest": "30e1c9239ad184cfb60b01c06645a1ad756804e1a2afe24c5e2d982bba54289a",
+      "wild": []
+    },
+    "example-018-kanban": {
+      "digest": "b1d539c0300e4156959d4a14398d52efe73f3eade9ef0452e06786b969a2399e",
+      "wild": []
+    }
+  }
+}

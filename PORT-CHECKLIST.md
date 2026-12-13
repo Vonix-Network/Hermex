@@ -394,24 +394,36 @@ Oracle: `plugins/` (305 modules), `plugin-catalog/`, `hermes_cli/plugin*.py` (�
 Oracle: `cli.py`, `run_agent.py`, `hermes_cli/main.py` + ~1000 modules.
 
 Rust today: `chat`, `config`, `profile`, `sessions`, `gateway`, `tools`, `project`, `mcp`,
-`plugins`, `setup`, `update`, `pm`, `doctor`, `status` (partial).
+`plugins`, `setup`, `update`, `pm`, `doctor`, `status`, plus `cron`, `memory`, `skills`,
+`models`, `model`, `logs` (partial).
 
 - [ ] **L11-01 Command surface diff** — enumerate upstream top-level commands and subcommands;
-  every one either implemented or explicitly refused with upstream-matching text.
+  every one either implemented or explicitly refused with upstream-matching text. **partial:**
+  `cron`, `memory`, `skills`, `models`, `model`, and `logs` are wired to production stores;
+  the remaining upstream families still parse as unknown commands. **ev:** `src/cli.rs`,
+  `src/cli/*.rs`, `tests/cli_surface.rs`
 - [ ] **L11-02 Interactive chat REPL** — prompt, history, slash commands, streaming render,
   Ctrl-C semantics, resize.
 - [ ] **L11-03 One-shot query** — `-q`/`--query`, stdin, file input, exit codes, JSON output.
 - [ ] **L11-04 Models/providers commands** — `models`, `model`, `providers`, picker, catalog
-  listing, cost display.
+  listing, cost display. **partial:** `models` lists provider registry defaults plus the
+  configured route; `model` shows it and `model set` validates/writes the pair atomically.
+  `providers`, the interactive picker, catalog listing, and cost display remain. **ev:**
+  `src/cli/models.rs`, `tests/cli_surface.rs`
 - [ ] **L11-05 Setup wizard** — sections (model/tts/terminal/gateway/tools/telemetry/agent),
   non-interactive mode, reset/reconfigure.
 - [ ] **L11-06 Doctor** — `doctor`, `--fix`, `--live`, report shape.
 - [ ] **L11-07 Update** — check/plan/apply, channels, gateway restart, rollback.
 - [ ] **L11-08 Package manager (`pm`)** — lock/install/env/doctor/repair/gc/bundle/status/update.
 - [ ] **L11-09 Sessions/profile/config CLI parity** — list/browse/export/repair, config get/set/
-  show/migrate/edit.
+  show/migrate/edit. **partial:** existing `sessions list|path`, `profile`, and `config
+  get|set|show|path|check` remain; `logs` exposes the profile session store as the log surface.
+  Browse/export/repair, config edit, and migrate are still absent or refused. **ev:**
+  `src/cli/logs.rs`, `tests/cli_surface.rs`
 - [ ] **L11-10 Auxiliary commands** — kanban, worktree, auth, backup, migrate, uninstall, skin,
-  tips, verify, logs, send, web.
+  tips, verify, logs, send, web. **partial:** `logs` tails the profile session store with
+  `--limit`/`--session`; `--follow` is refused until a watcher exists. **ev:** `src/cli/logs.rs`,
+  `tests/cli_surface.rs`
 
 ## L12 — Web server, dashboard, desktop app
 

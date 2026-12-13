@@ -18,6 +18,18 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod cron;
+mod logs;
+mod memory;
+mod models;
+mod skills;
+
+pub use cron::CronArgs;
+pub use logs::LogsArgs;
+pub use memory::MemoryArgs;
+pub use models::{ModelArgs, ModelsArgs};
+pub use skills::SkillsArgs;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "hermes",
@@ -49,6 +61,18 @@ pub enum Command {
     Pm(PmArgs),
     Doctor(DoctorArgs),
     Status,
+    /// Cron job management
+    Cron(CronArgs),
+    /// Manage the built-in memory store
+    Memory(MemoryArgs),
+    /// Search, install, configure, and manage skills
+    Skills(SkillsArgs),
+    /// List configured provider/model routes
+    Models(ModelsArgs),
+    /// Show or set the default model and provider
+    Model(ModelArgs),
+    /// View and filter Hermes log files
+    Logs(LogsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -513,6 +537,12 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Doctor(args)) => doctor_command(&home, ignore_user_config, args),
         Some(Command::Status) => status(&home, ignore_user_config),
         Some(Command::Chat(args)) => chat(&home, ignore_user_config, args),
+        Some(Command::Cron(args)) => cron::cron_command(&home, args),
+        Some(Command::Memory(args)) => memory::memory_command(&home, args),
+        Some(Command::Skills(args)) => skills::skills_command(&home, args),
+        Some(Command::Models(args)) => models::models_command(&home, ignore_user_config, args),
+        Some(Command::Model(args)) => models::model_command(&home, ignore_user_config, args),
+        Some(Command::Logs(args)) => logs::logs_command(&home, args),
     }
 }
 
@@ -1151,6 +1181,88 @@ fn pretty_json(value: &serde_json::Value) -> Result<String, AppError> {
         .map_err(|error| AppError::Config(error.to_string()))
 }
 
+/// Dispatch one production tool call and surface its own refusal text.
+///
+/// Tools report handler failures as `{"success": false, "error": ...}` with a
+/// successful dispatch status; both transport failures and handler failures
+/// become command errors so no caller can print an empty success.
+fn tool_call(
+    home: &ProfileHome,
+    tool: &str,
+    arguments: &serde_json::Value,
+) -> Result<serde_json::Value, AppError> {
+    let runtime =
+        tools::ToolRuntime::production_for_home(home.clone()).without_background_processes();
+    let outcome = runtime.dispatch(
+        tools::DispatchRequest::new(tool, &arguments.to_string())
+            .scope(tools::Scope::Local)
+            .timeout(tools::MAX_TOOL_TIMEOUT),
+    );
+    if outcome.status != tools::DispatchStatus::Ok {
+        let message = serde_json::from_str::<serde_json::Value>(&outcome.content)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("error")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or(outcome.content);
+        return Err(AppError::InvalidInput(message));
+    }
+    let value: serde_json::Value = serde_json::from_str(&outcome.content).map_err(|error| {
+        AppError::InvalidInput(format!("tool {tool:?} returned non-JSON output: {error}"))
+    })?;
+    if value.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+        let message = value
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("tool call failed");
+        return Err(AppError::InvalidInput(message.to_owned()));
+    }
+    Ok(value)
+}
+
+/// Render a plain two-space-separated table with the header on the first row.
+fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
+    let mut widths = headers
+        .iter()
+        .map(|header| header.chars().count())
+        .collect::<Vec<_>>();
+    for row in rows {
+        for (index, cell) in row.iter().enumerate() {
+            if let Some(width) = widths.get_mut(index) {
+                *width = (*width).max(cell.chars().count());
+            }
+        }
+    }
+    let mut output = String::new();
+    let header = headers
+        .iter()
+        .map(|header| header.to_string())
+        .collect::<Vec<_>>();
+    push_table_row(&mut output, &header, &widths);
+    for row in rows {
+        push_table_row(&mut output, row, &widths);
+    }
+    output
+}
+
+fn push_table_row(output: &mut String, cells: &[String], widths: &[usize]) {
+    for (index, cell) in cells.iter().enumerate() {
+        output.push_str(cell);
+        if index + 1 < cells.len() {
+            let padding = widths
+                .get(index)
+                .copied()
+                .unwrap_or_else(|| cell.chars().count())
+                .saturating_sub(cell.chars().count());
+            output.extend(std::iter::repeat(' ').take(padding + 2));
+        }
+    }
+    output.push('\n');
+}
+
 fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppError> {
     let query = match (args.query, args.query_file) {
         (Some(query), None) => query,
@@ -1353,6 +1465,6 @@ fn effective_uid_for_cli() -> Result<u32, AppError> {
 }
 
 fn help_text() -> String {
-    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, mcp, plugins, setup, update, pm, doctor, status\n"
+    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, project, mcp, plugins, setup, update, pm, doctor, status, cron, memory, skills, models, model, logs\n"
         .into()
 }

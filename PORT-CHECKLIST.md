@@ -201,6 +201,8 @@ Oracle: `persistence/` (182 modules), `persistence_assembly.py`, `sqlite_support
 
 ## L4 — Providers, auth, model routing, streaming
 
+> **Claimed 2026-12-13 22:45 UTC by lane `port/lane-providers`** (OMP deploy/deepseek-v4.1-flash-1017, thinking max): L4-03, L4-08, L4-09, L4-11.
+
 Oracle: `providers/base.py`, `providers/plugin_reload.py`, `model_tools.py`,
 `hermes_cli/models*.py` (≈40 modules), `auth_*.py` (≈30), `runtime_provider*.py`.
 
@@ -298,6 +300,8 @@ capability-dispatchable, 18 host-contract, 24 external-contract, `clarify` seam.
 
 ## L7 — Terminal backends and process registry
 
+> **Claimed 2026-12-13 22:45 UTC by lane `port/lane-terminal`** (OMP deploy/deepseek-v4.1-flash-1017, thinking max): L7-01, L7-06, L7-08.
+
 Oracle: `terminal_backends/` (51 modules), `tools/terminal_*.py`, `tools/process_registry*.py`.
 
 - [ ] **L7-01 Local backend** — shell selection, cwd, env, timeout, exit codes, ANSI passthrough.
@@ -311,6 +315,8 @@ Oracle: `terminal_backends/` (51 modules), `tools/terminal_*.py`, `tools/process
 - [ ] **L7-09 File sync and workspace paths** — remote↔local mapping, conflict policy.
 
 ## L8 — Cron and scheduler
+
+> **Claimed 2026-12-13 22:45 UTC by lane `port/lane-cron`** (OMP deploy/deepseek-v4.1-flash-1017, thinking max): L8-02, L8-03, L8-05, L8-09.
 
 Oracle: `cron/` (70 modules). Rust today: create/list/update/pause/resume/remove work; `run`,
 `run_now`, `trigger` return `not_implemented`; `cancel` is a no-live-run no-op.

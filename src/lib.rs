@@ -5,6 +5,7 @@ pub mod clarify;
 pub mod cli;
 pub mod config;
 pub mod controls;
+pub mod cron;
 pub mod error;
 pub mod gateway;
 pub mod home;

@@ -1,8 +1,9 @@
-//! `cronjob_manage`: bounded, profile-local cron job persistence.
+//! `cronjob_manage`: bounded, profile-local cron job persistence and execution.
 //!
 //! Ported from the pinned oracle's `tools/cronjob_tools.py` action contract and
-//! `cron/jobs.py` store semantics for the safe offline actions only:
-//! `create`, `list`, `update`, `pause`, `resume`, and `remove`.
+//! `cron/jobs.py` store semantics. Jobs are durable records in
+//! `<profile HERMES_HOME>/cron/jobs.json`; every firing is executed through
+//! [`crate::cron::Scheduler`] and recorded in the profile's execution ledger.
 //!
 //! Every record lives in `<profile HERMES_HOME>/cron/jobs.json`; the profile
 //! root and cron directory are checked private (`0700`, owned), the store file
@@ -12,38 +13,33 @@
 //! Schedules are limited to the forms this candidate can validate without a
 //! running scheduler: recurring intervals (`30m`, `2h`, `every hour`),
 //! one-shot durations (`in 30m`, `in 2h`), and ISO-8601 timestamps. Cron
-//! expressions and natural day/time phrases fail closed. `run`, `run_now`,
-//! `run`, `run_now`, and `trigger` return `not_implemented` and never mutate the store;
-//! `cancel` implements the oracle's no-live-run no-op result because this lane
-//! has no scheduler or in-flight execution registry. No agent, provider,
-//! network, process, or messaging path exists in this lane.
+//! expressions and natural day/time phrases fail closed. `run`, `run_now`, and
+//! `trigger` fire one job synchronously; `cancel` stops its live run.
 
-use super::profile::{bound_home, read_bounded_text};
+use super::profile::bound_home;
 use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
     ToolSchema,
 };
-use crate::home::ProfileHome;
-use chrono::{
-    DateTime, Duration as ChronoDuration, Local, LocalResult, NaiveDate, NaiveDateTime,
-    SecondsFormat, TimeZone, Utc,
+use crate::cron::store::{read_jobs, save_jobs, store_guard};
+use crate::cron::{
+    compute_next_run, parse_iso_instant, parse_stored_iso, profile_zone, zone_for_job,
+    ParsedInstant, RunStatus, Scheduler, Zone, ONESHOT_GRACE_SECONDS,
 };
+use crate::home::ProfileHome;
+use chrono::{Duration as ChronoDuration, Utc};
 use chrono_tz::Tz;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 use std::env;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::fs;
+use std::path::{Component, Path};
+use std::time::Duration;
 
-const MAX_STORE_BYTES: usize = 4 * 1024 * 1024;
+const CRONJOB_RUN_TIMEOUT_CEILING: Duration = Duration::from_secs(3600);
 const MAX_JOB_NAME_CHARS: usize = 50;
 const MAX_PROMPT_PREVIEW_CHARS: usize = 100;
-const ONESHOT_GRACE_SECONDS: i64 = 120;
 const STORED_ONLY_WARNING: &str =
     "This candidate stores cron jobs but has no scheduler, so the job will not fire.";
 const STORED_ONLY_WARNING_PLURAL: &str =
@@ -61,13 +57,6 @@ const UNSUPPORTED_SCHEDULE_PREFIX: &str =
     "This bounded local cronjob candidate supports intervals ('30m', 'every 2h', 'every hour'), \
 one-shot delays ('in 30m', 'in 2h'), and ISO timestamps ('2026-06-01T09:00:00'); \
 cron expressions and natural day/time phrases are not implemented. No job was stored.";
-
-/// Per-home store locks: unrelated profile homes never serialize behind one
-/// other, while every mutation of one store stays single-writer in-process.
-/// One mutex is leaked per distinct home path; a process serves a bounded set
-/// of profiles, so this is a small fixed cost, not a per-call allocation.
-static STORE_LOCKS: OnceLock<Mutex<BTreeMap<PathBuf, &'static Mutex<()>>>> = OnceLock::new();
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const CRONJOB_DESCRIPTION: &str = "Schedule recurring or one-off agent tasks (cron jobs): create, list, edit, run. action='create' schedules a job from a prompt and/or skills; 'list' inspects jobs; 'update'/'pause'/'resume'/'remove' manage one by job_id (always list first — never guess job IDs); 'run' fires a job immediately in the BACKGROUND (returns a handle at once, outcome re-enters the conversation when done — do not wait or poll; optional 'prompt' adds transient context for that fire only); 'cancel' stops a job's LIVE run without touching its schedule (a no-op when nothing is in flight).\n\nJobs run in a fresh session with no current-chat context, so prompts must be self-contained, and the agent's FINAL RESPONSE is what gets delivered — cron runs are autonomous and cannot ask questions. Jobs run on the main agent model (whatever `hermes model` is set to when they fire) unless the user pins one. Prefer updating an existing job over creating near-duplicates.";
 const DESC_ACTION: &str = "One of: create, list, update, pause, resume, remove, run, cancel. When action=create, the 'schedule' and 'prompt' fields are REQUIRED.";
@@ -97,8 +86,11 @@ const DESC_PAUSED_REASON: &str = "Create only: auditable reason; requires paused
 const DESC_PINNED: &str = "For create/update. ONLY set when the user explicitly asks to pin (or unpin) a job's model. pinned=true locks the CURRENT main agent model (and its provider) onto the job so later `hermes model` / `/model` changes never touch it; pinned=false releases the lock so the job follows the main agent model again. Never set it on your own initiative: by default jobs follow the main model.";
 
 pub(super) fn register_cronjob_tool(registry: &mut ToolRegistry) -> Result<(), RegistryError> {
-    // The store path performs staged fsync + read-back before install, so give
-    // it the runtime's full per-call ceiling rather than the 2s default.
+    // The store path performs staged fsync + read-back before install, and a
+    // synchronous `run` is bounded by the job's own timeout rather than the
+    // runtime's 5s default. The default per-call deadline stays at 5s; a
+    // caller that explicitly asks for a longer bounded run may have up to the
+    // job-run ceiling.
     registry.register_with_timeout(
         "cronjob_manage",
         CRONJOB_DESCRIPTION,
@@ -106,7 +98,8 @@ pub(super) fn register_cronjob_tool(registry: &mut ToolRegistry) -> Result<(), R
         &[Scope::Local],
         cronjob_handler,
         Some(super::MAX_TOOL_TIMEOUT),
-    )
+    )?;
+    registry.set_timeout_ceiling("cronjob_manage", CRONJOB_RUN_TIMEOUT_CEILING)
 }
 
 fn cronjob_schema() -> ToolSchema {
@@ -201,6 +194,21 @@ fn cronjob_handler(context: &ToolContext, arguments: &Value) -> Result<Value, To
         )));
     }
 
+    if matches!(action.as_str(), "run" | "run_now" | "trigger") {
+        let job_id = match lookup_job_id(&home, job_reference)? {
+            Ok(job_id) => job_id,
+            Err(error) => return Ok(error),
+        };
+        return run_action(&home, &action, &job_id, arguments);
+    }
+    if action == "cancel" {
+        let job_id = match lookup_job_id(&home, job_reference)? {
+            Ok(job_id) => job_id,
+            Err(error) => return Ok(error),
+        };
+        return cancel_action(&home, &job_id);
+    }
+
     let _guard = store_guard(&home)?;
     let mut jobs = read_jobs(&home)?;
     let index = match resolve_index(&jobs, job_reference) {
@@ -213,20 +221,6 @@ fn cronjob_handler(context: &ToolContext, arguments: &Value) -> Result<Value, To
         "pause" => pause_action(&home, &mut jobs, index, arguments),
         "resume" => resume_action(&home, &mut jobs, index),
         "remove" => remove_action(&home, &mut jobs, index),
-        "cancel" => Ok(json!({
-            "success": true,
-            "job": format_job(&jobs[index]),
-            "cancelled": false,
-            "execution_id": null,
-            "detail": "No run of this job is in flight — nothing to cancel.",
-        })),
-        "run" | "run_now" | "trigger" => Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
-            format!(
-                "cron action '{action}' is not implemented in this offline candidate; \
-                 no job state was changed"
-            ),
-        )),
         _ => Ok(cron_error(format!("Unknown cron action '{action_raw}'"))),
     }
 }
@@ -235,23 +229,112 @@ fn cron_error(message: impl Into<String>) -> Value {
     json!({"success": false, "error": message.into()})
 }
 
-fn store_guard(home: &ProfileHome) -> Result<MutexGuard<'static, ()>, ToolError> {
-    let locks = STORE_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let mut map = locks
-        .lock()
-        .map_err(|_| ToolError::handler("cron store lock registry is poisoned"))?;
-    let key = home.home.clone();
-    let lock = match map.get(&key) {
-        Some(lock) => *lock,
-        None => {
-            let lock: &'static Mutex<()> = Box::leak(Box::new(Mutex::new(())));
-            map.insert(key, lock);
-            lock
+/// Resolve a user-supplied job reference under the store lock and return the
+/// stable id. Resolution errors (missing / ambiguous) are returned as the
+/// oracle-shaped success-with-error body, like every other action.
+fn lookup_job_id(home: &ProfileHome, reference: &str) -> Result<Result<String, Value>, ToolError> {
+    let _guard = store_guard(home)?;
+    let jobs = read_jobs(home)?;
+    match resolve_index(&jobs, reference) {
+        Ok(index) => Ok(Ok(field_str(&jobs[index], "id").to_owned())),
+        Err(error) => Ok(Err(error)),
+    }
+}
+
+fn refreshed_job(home: &ProfileHome, job_id: &str) -> Result<Value, ToolError> {
+    let _guard = store_guard(home)?;
+    let jobs = read_jobs(home)?;
+    let job = jobs
+        .iter()
+        .find(|job| field_str(job, "id") == job_id)
+        .ok_or_else(|| {
+            ToolError::handler(format!(
+                "cron job '{job_id}' disappeared while it was running"
+            ))
+        })?;
+    Ok(Value::Object(format_job(job)))
+}
+
+fn run_action(
+    home: &ProfileHome,
+    action: &str,
+    job_id: &str,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    let extra_prompt = arguments
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let scheduler = Scheduler::new(home.clone());
+    let outcome = scheduler
+        .run_now(job_id, extra_prompt)
+        .map_err(|error| ToolError::handler(format!("cron action '{action}' failed: {error}")))?;
+    if outcome.provider_unavailable {
+        let reason = outcome
+            .skipped
+            .unwrap_or_else(|| "no provider route is configured".to_owned());
+        return Err(ToolError::new(
+            ToolErrorCode::NotImplemented,
+            format!(
+                "cron action '{action}' is not implemented for this profile: {reason}; \
+                 no job state was changed"
+            ),
+        ));
+    }
+    let job = refreshed_job(home, job_id)?;
+    let mut result = json!({
+        "success": true,
+        "job": job,
+        "executed": outcome.executed,
+    });
+    if let Some(record) = &outcome.record {
+        result["execution_id"] = json!(record.execution_id);
+        result["run"] = serde_json::to_value(record).unwrap_or(Value::Null);
+    }
+    if outcome.executed {
+        let success = outcome
+            .record
+            .as_ref()
+            .is_some_and(|record| record.status == RunStatus::Ok);
+        result["execution_success"] = json!(success);
+        if let Some(error) = outcome
+            .record
+            .as_ref()
+            .and_then(|record| record.error.clone())
+        {
+            result["execution_error"] = json!(error);
         }
-    };
-    drop(map);
-    lock.lock()
-        .map_err(|_| ToolError::handler("cron store lock is poisoned"))
+    } else if let Some(skipped) = outcome.skipped {
+        result["execution_skipped"] = json!(skipped);
+    }
+    Ok(result)
+}
+
+fn cancel_action(home: &ProfileHome, job_id: &str) -> Result<Value, ToolError> {
+    let scheduler = Scheduler::new(home.clone());
+    let outcome = scheduler
+        .cancel(job_id)
+        .map_err(|error| ToolError::handler(format!("cron cancel failed: {error}")))?;
+    let job = refreshed_job(home, job_id)?;
+    if !outcome.cancelled {
+        return Ok(json!({
+            "success": true,
+            "job": job,
+            "cancelled": false,
+            "execution_id": null,
+            "detail": outcome.detail,
+        }));
+    }
+    Ok(json!({
+        "success": true,
+        "job": job,
+        "cancelled": true,
+        "execution_id": outcome.execution_id,
+        "status": outcome.status.map(RunStatus::as_str),
+        "pid": outcome.pid,
+        "detail": outcome.detail,
+    }))
 }
 
 // ── Actions ────────────────────────────────────────────────────────────────
@@ -1065,239 +1148,6 @@ fn job_payload_is_empty(job: &Map<String, Value>) -> bool {
         .any(|field| job.contains_key(*field))
 }
 
-// ── Store ──────────────────────────────────────────────────────────────────
-
-fn cron_dir(home: &ProfileHome) -> PathBuf {
-    home.home.join("cron")
-}
-
-fn ensure_private_dir(path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let uid = current_uid()?;
-        match fs::symlink_metadata(path) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                    return Err(format!(
-                        "{} exists but is not a real directory; refusing",
-                        path.display()
-                    ));
-                }
-                if metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
-                    return Err(format!(
-                        "cron directory {} is not private (owned by uid {} mode {:o}); refusing",
-                        path.display(),
-                        metadata.uid(),
-                        metadata.mode() & 0o777
-                    ));
-                }
-                Ok(())
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(path).map_err(|error| {
-                    format!("cannot create directory {}: {error}", path.display())
-                })?;
-                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|error| {
-                    format!("cannot set permissions on {}: {error}", path.display())
-                })?;
-                let metadata = fs::symlink_metadata(path).map_err(|error| {
-                    format!(
-                        "cannot stat newly created directory {}: {error}",
-                        path.display()
-                    )
-                })?;
-                if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
-                    return Err(format!(
-                        "cron directory {} is not private after creation; refusing",
-                        path.display()
-                    ));
-                }
-                Ok(())
-            }
-            Err(error) => Err(format!("cannot stat {}: {error}", path.display())),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Err("cron persistence requires a Unix private-directory check".to_owned())
-    }
-}
-
-#[cfg(unix)]
-fn current_uid() -> Result<u32, String> {
-    let status = fs::read_to_string("/proc/self/status")
-        .map_err(|error| format!("cannot read effective UID: {error}"))?;
-    let line = status
-        .lines()
-        .find(|line| line.starts_with("Uid:"))
-        .ok_or_else(|| "effective UID is unavailable".to_owned())?;
-    line.split_whitespace()
-        .nth(2)
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| "effective UID is unavailable".to_owned())
-}
-
-fn validate_private_store_file(path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = fs::symlink_metadata(path)
-            .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
-        if metadata.file_type().is_symlink() {
-            return Err(format!(
-                "refusing to follow symlinked cron store {}",
-                path.display()
-            ));
-        }
-        if !metadata.is_file() {
-            return Err(format!(
-                "cron store {} is not a regular file",
-                path.display()
-            ));
-        }
-        let uid = current_uid()?;
-        if metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
-            return Err(format!(
-                "cron store {} is not private (owned by uid {} mode {:o}); refusing",
-                path.display(),
-                metadata.uid(),
-                metadata.mode() & 0o777
-            ));
-        }
-        if metadata.len() > MAX_STORE_BYTES as u64 {
-            return Err(format!(
-                "cron store {} exceeds the {} byte limit",
-                path.display(),
-                MAX_STORE_BYTES
-            ));
-        }
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Err("cron persistence requires a Unix private-file check".to_owned())
-    }
-}
-
-fn read_jobs(home: &ProfileHome) -> Result<Vec<Map<String, Value>>, ToolError> {
-    let dir = cron_dir(home);
-    ensure_private_dir(&dir).map_err(ToolError::handler)?;
-    let path = dir.join("jobs.json");
-    let text = read_bounded_text(&path, MAX_STORE_BYTES).map_err(ToolError::handler)?;
-    let Some(text) = text else {
-        return Ok(Vec::new());
-    };
-    validate_private_store_file(&path).map_err(ToolError::handler)?;
-    let root: Value = serde_json::from_str(&text)
-        .map_err(|error| ToolError::handler(format!("cron store is not valid JSON: {error}")))?;
-    let object = root.as_object().ok_or_else(|| {
-        ToolError::handler("cron store root must be a JSON object; refusing to overwrite it")
-    })?;
-    let jobs = object
-        .get("jobs")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            ToolError::handler("cron store has no jobs array; refusing to overwrite it")
-        })?;
-    let mut result = Vec::with_capacity(jobs.len());
-    let mut ids = std::collections::BTreeSet::new();
-    for (index, job) in jobs.iter().enumerate() {
-        let object = job.as_object().ok_or_else(|| {
-            ToolError::handler(format!("cron store job {index} is not an object"))
-        })?;
-        let id = object.get("id").and_then(Value::as_str).unwrap_or("");
-        if id.is_empty() {
-            return Err(ToolError::handler(format!(
-                "cron store job {index} has no stable id"
-            )));
-        }
-        if !ids.insert(id.to_owned()) {
-            return Err(ToolError::handler(format!(
-                "cron store has duplicate job id '{id}'"
-            )));
-        }
-        result.push(object.clone());
-    }
-    Ok(result)
-}
-
-fn save_jobs(home: &ProfileHome, jobs: &[Map<String, Value>]) -> Result<(), ToolError> {
-    let dir = cron_dir(home);
-    ensure_private_dir(&dir).map_err(ToolError::handler)?;
-    let path = dir.join("jobs.json");
-    let payload = json!({
-        "jobs": jobs,
-        "updated_at": profile_zone(home).now_iso(),
-    });
-    let text = serde_json::to_string_pretty(&payload)
-        .map_err(|error| ToolError::handler(format!("cannot encode cron store: {error}")))?;
-
-    let stamp = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_path = dir.join(format!(".jobs.json.tmp-{}-{stamp}", std::process::id()));
-    let write_result = (|| -> Result<(), String> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp_path).map_err(|error| {
-            format!(
-                "cannot create cron staging file {}: {error}",
-                temp_path.display()
-            )
-        })?;
-        file.write_all(text.as_bytes())
-            .map_err(|error| format!("cannot write cron staging file: {error}"))?;
-        file.sync_all()
-            .map_err(|error| format!("cannot sync cron staging file: {error}"))?;
-        drop(file);
-
-        // Read the staged bytes back before installing them: a torn or
-        // unparseable payload never replaces the live store.
-        let staged = fs::read_to_string(&temp_path)
-            .map_err(|error| format!("cannot read back cron staging file: {error}"))?;
-        let staged_root: Value = serde_json::from_str(&staged).map_err(|error| {
-            format!("cron staging file did not read back as valid JSON: {error}")
-        })?;
-        if staged_root.get("jobs") != payload.get("jobs") {
-            return Err("cron staging file did not read back faithfully".to_owned());
-        }
-
-        if path.exists() || fs::symlink_metadata(&path).is_ok() {
-            validate_private_store_file(&path)?;
-        }
-        fs::rename(&temp_path, &path)
-            .map_err(|error| format!("cannot install cron store {}: {error}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-                .map_err(|error| format!("cannot set cron store permissions: {error}"))?;
-            if let Ok(directory) = File::open(&dir) {
-                let _ = directory.sync_all();
-            }
-        }
-        let installed = fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read back installed cron store: {error}"))?;
-        let installed_root: Value = serde_json::from_str(&installed).map_err(|error| {
-            format!("installed cron store did not read back as valid JSON: {error}")
-        })?;
-        if installed_root.get("jobs") != payload.get("jobs") {
-            return Err("installed cron store did not read back faithfully".to_owned());
-        }
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    write_result.map_err(ToolError::handler)
-}
-
 // ── Lookup and formatting ───────────────────────────────────────────────────
 
 fn resolve_index(jobs: &[Map<String, Value>], reference: &str) -> Result<usize, Value> {
@@ -1939,98 +1789,6 @@ fn fresh_job_id(jobs: &[Map<String, Value>]) -> String {
 
 // ── Time and schedules ─────────────────────────────────────────────────────
 
-#[derive(Clone)]
-enum Zone {
-    Named(Tz),
-    Local,
-}
-
-impl Zone {
-    fn now_iso(&self) -> String {
-        self.format_iso(Utc::now())
-    }
-
-    fn format_iso(&self, instant: DateTime<Utc>) -> String {
-        match self {
-            Self::Named(zone) => instant
-                .with_timezone(zone)
-                .to_rfc3339_opts(SecondsFormat::Micros, false),
-            Self::Local => instant
-                .with_timezone(&Local)
-                .to_rfc3339_opts(SecondsFormat::Micros, false),
-        }
-    }
-
-    fn format_display(&self, instant: DateTime<Utc>) -> String {
-        match self {
-            Self::Named(zone) => instant
-                .with_timezone(zone)
-                .format("%Y-%m-%d %H:%M")
-                .to_string(),
-            Self::Local => instant
-                .with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string(),
-        }
-    }
-
-    fn local_to_utc(&self, naive: NaiveDateTime) -> Result<DateTime<Utc>, String> {
-        match self {
-            Self::Named(zone) => match zone.from_local_datetime(&naive) {
-                LocalResult::Single(value) => Ok(value.with_timezone(&Utc)),
-                LocalResult::Ambiguous(first, _second) => Ok(first.with_timezone(&Utc)),
-                LocalResult::None => {
-                    Err("that local wall time does not exist in the pinned timezone".to_owned())
-                }
-            },
-            Self::Local => match Local.from_local_datetime(&naive) {
-                LocalResult::Single(value) => Ok(value.with_timezone(&Utc)),
-                LocalResult::Ambiguous(first, _second) => Ok(first.with_timezone(&Utc)),
-                LocalResult::None => {
-                    Err("that local wall time does not exist in the profile timezone".to_owned())
-                }
-            },
-        }
-    }
-}
-
-fn profile_zone(home: &ProfileHome) -> Zone {
-    if let Ok(name) = env::var("HERMES_TIMEZONE") {
-        let name = name.trim();
-        if !name.is_empty() {
-            if let Ok(zone) = name.parse::<Tz>() {
-                return Zone::Named(zone);
-            }
-        }
-    }
-    if let Ok(text) = fs::read_to_string(home.config_path()) {
-        if let Ok(serde_yaml::Value::Mapping(map)) =
-            serde_yaml::from_str::<serde_yaml::Value>(&text)
-        {
-            if let Some(serde_yaml::Value::String(name)) =
-                map.get(serde_yaml::Value::String("timezone".to_owned()))
-            {
-                let name = name.trim();
-                if !name.is_empty() {
-                    if let Ok(zone) = name.parse::<Tz>() {
-                        return Zone::Named(zone);
-                    }
-                }
-            }
-        }
-    }
-    Zone::Local
-}
-
-fn zone_for_job(home: &ProfileHome, job: &Map<String, Value>) -> Zone {
-    if let Some(name) = field_opt_str(job, "timezone") {
-        if let Ok(zone) = name.parse::<Tz>() {
-            return Zone::Named(zone);
-        }
-    }
-    profile_zone(home)
-}
-
 fn normalize_timezone(value: Option<&str>) -> Result<Option<String>, String> {
     let Some(value) = value else {
         return Ok(None);
@@ -2059,13 +1817,6 @@ struct ParsedSchedule {
 enum ScheduleKind {
     Once,
     Interval,
-}
-
-#[derive(Clone)]
-struct ParsedInstant {
-    instant: DateTime<Utc>,
-    formatted: String,
-    display: String,
 }
 
 impl ParsedSchedule {
@@ -2229,98 +1980,6 @@ fn parse_iso_schedule(schedule: &str, zone: &Zone) -> Result<ParsedSchedule, Str
     })
 }
 
-fn parse_iso_instant(schedule: &str, zone: &Zone) -> Result<ParsedInstant, String> {
-    if let Some(parsed) = parse_offset_datetime(schedule) {
-        let formatted = parsed.to_rfc3339_opts(SecondsFormat::AutoSi, false);
-        return Ok(ParsedInstant {
-            instant: parsed.with_timezone(&Utc),
-            display: parsed.format("%Y-%m-%d %H:%M").to_string(),
-            formatted,
-        });
-    }
-    if let Some(naive) = parse_naive_datetime(schedule) {
-        let instant = zone.local_to_utc(naive)?;
-        let formatted = zone.format_iso(instant);
-        return Ok(ParsedInstant {
-            instant,
-            display: zone.format_display(instant),
-            formatted,
-        });
-    }
-    Err("input is not a recognized ISO-8601 timestamp".to_owned())
-}
-
-fn parse_offset_datetime(text: &str) -> Option<DateTime<chrono::FixedOffset>> {
-    let normalized = normalize_offset_text(text);
-    const FORMATS: &[&str] = &[
-        "%Y-%m-%dT%H:%M:%S%.f%:z",
-        "%Y-%m-%dT%H:%M:%S%:z",
-        "%Y-%m-%dT%H:%M%:z",
-        "%Y-%m-%d %H:%M:%S%.f%:z",
-        "%Y-%m-%d %H:%M:%S%:z",
-        "%Y-%m-%d %H:%M%:z",
-    ];
-    for format in FORMATS {
-        if let Ok(parsed) = DateTime::parse_from_str(&normalized, format) {
-            return Some(parsed);
-        }
-    }
-    None
-}
-
-fn parse_naive_datetime(text: &str) -> Option<NaiveDateTime> {
-    const FORMATS: &[&str] = &[
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%dT%H:%M",
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d %H:%M",
-    ];
-    for format in FORMATS {
-        if let Ok(parsed) = NaiveDateTime::parse_from_str(text, format) {
-            return Some(parsed);
-        }
-    }
-    NaiveDate::parse_from_str(text, "%Y-%m-%d")
-        .ok()
-        .and_then(|date| date.and_hms_opt(0, 0, 0))
-}
-
-fn normalize_offset_text(text: &str) -> String {
-    let trimmed = text.trim();
-    if let Some(prefix) = trimmed
-        .strip_suffix('Z')
-        .or_else(|| trimmed.strip_suffix('z'))
-    {
-        return format!("{prefix}+00:00");
-    }
-    let bytes = trimmed.as_bytes();
-    let mut position = None;
-    for index in (11..bytes.len()).rev() {
-        if bytes[index] == b'+' || bytes[index] == b'-' {
-            position = Some(index);
-            break;
-        }
-    }
-    let Some(position) = position else {
-        return trimmed.to_owned();
-    };
-    let (head, offset) = trimmed.split_at(position);
-    let sign = &offset[..1];
-    let mut digits = offset[1..].replace(':', "");
-    match digits.len() {
-        2 => digits.push_str(":00"),
-        4 => digits.insert(2, ':'),
-        _ => return trimmed.to_owned(),
-    }
-    format!("{head}{sign}{digits}")
-}
-
-fn parse_stored_iso(value: &str, zone: &Zone) -> Result<DateTime<Utc>, String> {
-    parse_iso_instant(value, zone).map(|parsed| parsed.instant)
-}
-
 fn parse_duration(text: &str) -> Result<i64, String> {
     let text = text.trim().to_ascii_lowercase();
     let digit_end = text
@@ -2418,48 +2077,4 @@ fn looks_like_natural_phrase(rest: &str) -> bool {
                 || part == "noon"
                 || part == "midnight"
         })
-}
-
-fn compute_next_run(home: &ProfileHome, job: &Map<String, Value>) -> Result<String, String> {
-    let schedule = job
-        .get("schedule")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "job has no stored schedule".to_owned())?;
-    let kind = schedule.get("kind").and_then(Value::as_str).unwrap_or("");
-    match kind {
-        "once" => {
-            let run_at = schedule
-                .get("run_at")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "one-shot schedule has no run_at".to_owned())?;
-            let zone = zone_for_job(home, job);
-            let instant = parse_stored_iso(run_at, &zone)?;
-            if Utc::now().signed_duration_since(instant)
-                > ChronoDuration::seconds(ONESHOT_GRACE_SECONDS)
-            {
-                return Err(format!(
-                    "Requested one-shot time {run_at} is more than {ONESHOT_GRACE_SECONDS}s \
-                     in the past and cannot be scheduled."
-                ));
-            }
-            Ok(run_at.to_owned())
-        }
-        "interval" => {
-            let minutes = schedule
-                .get("minutes")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| "interval schedule has no minutes".to_owned())?;
-            let duration = ChronoDuration::try_minutes(minutes)
-                .ok_or_else(|| "interval is too large".to_owned())?;
-            let next = Utc::now()
-                .checked_add_signed(duration)
-                .ok_or_else(|| "interval is too large".to_owned())?;
-            Ok(profile_zone(home).format_iso(next))
-        }
-        _ => Err(
-            "this job's schedule kind is not supported by this offline candidate; \
-             edit the schedule to an interval, one-shot delay, or ISO timestamp"
-                .to_owned(),
-        ),
-    }
 }

@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS discovered_repos (
 );
 ";
 
-const DESCRIPTION: &str = "Create or switch desktop Projects (named workspaces). create: make one; pass path to anchor it to a repo/folder. This chat stays where it is and the active project is unchanged. switch: move this chat into an existing project by name/slug/id (the chat's workspace moves there, the sidebar follows); the intentional way to move the session, not `cd`. list: all projects + which one this chat is in.";
+const DESCRIPTION: &str = "Create or switch desktop Projects (named workspaces). create: make one; pass path to anchor it to a repo/folder. This chat stays where it is and the active project is unchanged. switch: move this chat into an existing project by name/slug/id (the chat's workspace moves there, the sidebar follows); the intentional way to move the session, not `cd`. show: inspect one project by name/slug/id. list: all projects + which one this chat is in.";
 
 #[derive(Clone, Debug)]
 struct Project {
@@ -491,7 +491,9 @@ fn handle_project(context: &ToolContext, arguments: &Value) -> Result<Value, Too
             let token = arguments.get("name").and_then(Value::as_str).unwrap_or("");
             project_switch(&connection, token)
         }
-        _ => Ok(json!({"success": false, "error": "action must be one of: create, switch, list."})),
+        _ => Ok(
+            json!({"success": false, "error": "action must be one of: create, switch, list, show."}),
+        ),
     }
 }
 
@@ -504,7 +506,7 @@ fn project_schema() -> ToolSchema {
         .property_documented(
             "name",
             PropertySchema::plain_string(),
-            "create: human name. switch: name, slug, or id.",
+            "create: human name. switch/show: name, slug, or id.",
         )
         .property_documented(
             "path",

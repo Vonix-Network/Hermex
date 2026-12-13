@@ -321,11 +321,13 @@ fn timeout_kills_the_owned_job_and_reports_metadata() {
     let code = concat!(
         "import time\n",
         "print('before-timeout', flush=True)\n",
-        "time.sleep(2)\n",
+        "time.sleep(30)\n",
         "open('survivor.txt', 'w', encoding='utf-8').write('still alive')\n",
     );
     let started = Instant::now();
-    let outcome = call_code(&runtime, code, Some(Duration::from_millis(900)));
+    // Headroom for sandbox startup under parallel test load; the deadline
+    // still fires long before the script's 30s sleep ends.
+    let outcome = call_code(&runtime, code, Some(Duration::from_millis(4_000)));
     let elapsed = started.elapsed();
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
     assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
@@ -369,7 +371,9 @@ fn terminal_rpc_deadline_returns_and_joins_the_sandbox() {
         "print('after', flush=True)\n",
     );
     let started = Instant::now();
-    let outcome = call_code(&runtime, code, Some(Duration::from_millis(1_200)));
+    // Headroom for sandbox startup under parallel test load; the deadline
+    // still fires during the terminal RPC's 30s sleep.
+    let outcome = call_code(&runtime, code, Some(Duration::from_millis(4_000)));
     let elapsed = started.elapsed();
     assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
@@ -1067,11 +1071,15 @@ fn forged_out_of_order_rpc_request_fails_closed() {
     fs::write(workspace.join("note.txt"), "note").expect("note");
     let runtime = runtime_with(config(&root).with_cwd(&workspace));
     let code = concat!(
-        "import os, hermes_tools\n",
+        "import os, hermes_tools, time\n",
         "payload = hermes_tools._build_request(99, 'read_file', {'path': 'note.txt'})\n",
         "path = os.path.join(hermes_tools._RPC_DIR, 'req_000099.json')\n",
         "with open(path, 'wb') as handle:\n",
         "    handle.write(payload)\n",
+        // Stay alive long enough for the host's 5ms poll loop to service the
+        // forged request and fail closed on the sequence gap; without this
+        // the script can exit first and the check becomes a race.
+        "time.sleep(5)\n",
         "print(hermes_tools.read_file('note.txt').get('content'))\n",
     );
     let outcome = call_code(&runtime, code, None);

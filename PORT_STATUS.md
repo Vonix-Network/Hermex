@@ -8,8 +8,10 @@ candidate and is not accepted as the product.
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3`
 - Branch: `port/full-v1.0.3`
-- Candidate base: `0cf2d13e06f691f09280cb28cbf7ac9a849ab503`
-- Candidate base tree: `faf293102715212db53c7436fe834743f4a63286`
+- Candidate base: `b87b1a0fe06e56228cf82c84ff184c85544edeee`
+- Candidate base tree: `2925fab1b60ff082126ad8ae2a1b051ea703b1ef`
+- Candidate base label: interrupted-worker handoff checkpoint; not accepted (see the
+  `hermes-rust-full-v1.0.3-muse-ember-build-review-20261213` pin)
 - Inherited implementation candidate: prior candidate history (not accepted)
 - Upstream tag: `v1.0.3`
 - Upstream tag object: `be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`
@@ -37,9 +39,9 @@ exercised it. `VERIFIED` means parent-owned checks on the exact merged candidate
 
 | Surface | Upstream evidence | Rust candidate state | Required witness |
 |---|---|---|---|
-| CLI/front door | `cli.py`, `run_agent.py`, `hermes_cli/` | PARTIAL: Rust version/help metadata and bounded setup/update/doctor/pm preflights are wired; v1.0.3 parity unproven | Complete help/error/command diff and real command matrix |
+| CLI/front door | `cli.py`, `run_agent.py`, `hermes_cli/` | PARTIAL: Rust version/help metadata and bounded setup/update/doctor/pm preflights are wired; `--ignore-user-config`/`HERMES_IGNORE_USER_CONFIG=1` now gates settings-changing commands and the user config is not read in ignored runs; v1.0.3 parity unproven | Complete help/error/command diff and real command matrix |
 | Setup/update/doctor/packaging | `pm/`, `scripts/install.sh`, `scripts/bundles/native.py`, `pyproject.toml`, `package.json` | PARTIAL: local redacted preflight reports are wired; install/update/package effects fail closed | Disposable install/update/doctor/package probes on supported hosts |
-| Identity, profiles, configuration | `hermes_constants.py`, `hermes_scope.py`, `hermes_cli/config*`, profile modules | PARTIAL: bounded profile/config path exists; v1.0.3 semantics unproven | Profile isolation, merge, permissions, env, migration, and negative controls |
+| Identity, profiles, configuration | `hermes_constants.py`, `hermes_scope.py`, `hermes_cli/config*`, profile modules | PARTIAL: bounded profile/config path exists plus a bounded `config check` (strict shape validation, `_config_version` stamp vs the pinned latest of 58, missing keys against the candidate defaults only; no values emitted, `edit`/`migrate` fail closed); v1.0.3 semantics unproven | Profile isolation, merge, permissions, env, migration, and negative controls |
 | Persistence and sessions | `persistence/`, `persistence_assembly.py`, `sqlite_support.py`, `session_*` | PARTIAL: bounded store exists; full schema/recovery absent | Round trips, migrations, restart/replay, retention, corruption, isolation |
 | Agent turn kernel | `run_agent.py`, `agent/`, `session_rules/` | PARTIAL: local mock seam only | Provider streaming, compression, interruption, cancellation, recovery, failure parity |
 | Providers and model routing | `providers/`, `model_tools.py`, provider configuration | SOURCE_PRESENT only | Provider registry, defaults, auth refusal, request/response fixtures, streaming |

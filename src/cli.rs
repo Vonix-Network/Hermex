@@ -338,6 +338,9 @@ pub enum ConfigCommand {
     Unset { key: String },
     Path,
     EnvPath,
+    Check,
+    Edit,
+    Migrate,
 }
 
 #[derive(Debug, Args)]
@@ -467,25 +470,47 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
     // Resolve once, then establish the selected profile's private tree before any command reads
     // or writes config, state, profile metadata, or gateway paths.
     home.ensure()?;
+    // Upstream exports the flag as HERMES_IGNORE_USER_CONFIG=1 and its
+    // loaders honour that variable too (`config_backend.user_config_ignored`).
+    let ignore_user_config = cli.ignore_user_config
+        || std::env::var("HERMES_IGNORE_USER_CONFIG").is_ok_and(|value| value == "1");
     match cli.command {
         None => Ok(help_text()),
-        Some(Command::Config(args)) => config_command(&home, cli.ignore_user_config, args.command),
-        Some(Command::Profile(args)) => profile_command(&home, args.command),
+        Some(Command::Config(args)) => config_command(&home, ignore_user_config, args.command),
+        Some(Command::Profile(args)) => profile_command(&home, ignore_user_config, args.command),
         Some(Command::Sessions(args)) => sessions_command(&home, args.command),
         Some(Command::Gateway(args)) => gateway_command(&home, args),
         Some(Command::Tools(args)) => tools_command(&home, args),
-        Some(Command::Mcp(args)) => mcp_command(&home, cli.ignore_user_config, args),
+        Some(Command::Mcp(args)) => mcp_command(&home, ignore_user_config, args),
         Some(Command::Plugins(args)) => plugins_command(args),
-        Some(Command::Setup(args)) => setup_command(&home, args),
-        Some(Command::Update(args)) => update_command(&home, args),
-        Some(Command::Pm(args)) => pm_command(&home, args),
-        Some(Command::Doctor(args)) => doctor_command(&home, args),
-        Some(Command::Status) => status(&home, cli.ignore_user_config),
-        Some(Command::Chat(args)) => chat(&home, cli.ignore_user_config, args),
+        Some(Command::Setup(args)) => setup_command(&home, ignore_user_config, args),
+        Some(Command::Update(args)) => update_command(&home, ignore_user_config, args),
+        Some(Command::Pm(args)) => pm_command(&home, ignore_user_config, args),
+        Some(Command::Doctor(args)) => doctor_command(&home, ignore_user_config, args),
+        Some(Command::Status) => status(&home, ignore_user_config),
+        Some(Command::Chat(args)) => chat(&home, ignore_user_config, args),
     }
 }
 
-fn setup_command(home: &ProfileHome, args: SetupArgs) -> Result<String, AppError> {
+/// Upstream `ConfigIgnoredError` refusal: a run that ignores user config
+/// serves built-in defaults, so a settings-changing command is refused
+/// instead of editing a view that is not the file.
+fn config_ignored_error() -> AppError {
+    AppError::InvalidInput(
+        "config.yaml is ignored in this run (--ignore-user-config, --safe-mode): \
+         start Hermes without it to change settings"
+            .to_owned(),
+    )
+}
+
+fn setup_command(
+    home: &ProfileHome,
+    ignore_user_config: bool,
+    args: SetupArgs,
+) -> Result<String, AppError> {
+    if ignore_user_config {
+        return Err(config_ignored_error());
+    }
     if !args.non_interactive {
         return Err(operations::unsupported_effect("interactive setup"));
     }
@@ -494,10 +519,17 @@ fn setup_command(home: &ProfileHome, args: SetupArgs) -> Result<String, AppError
             "setup configuration changes",
         ));
     }
-    operations::setup_preflight(home, setup_section_name(args.section))
+    operations::setup_preflight(home, setup_section_name(args.section), ignore_user_config)
 }
 
-fn update_command(home: &ProfileHome, args: UpdateArgs) -> Result<String, AppError> {
+fn update_command(
+    home: &ProfileHome,
+    ignore_user_config: bool,
+    args: UpdateArgs,
+) -> Result<String, AppError> {
+    if ignore_user_config {
+        return Err(config_ignored_error());
+    }
     if args.list_venv_holders {
         return Err(operations::unsupported_effect(
             "venv-holder process inspection",
@@ -523,10 +555,20 @@ fn update_command(home: &ProfileHome, args: UpdateArgs) -> Result<String, AppErr
         return Err(operations::unsupported_effect("live update"));
     }
     let mode = if args.plan { "plan" } else { "check" };
-    operations::update_preflight(home, mode, args.branch.as_deref(), args.channel.as_deref())
+    operations::update_preflight(
+        home,
+        mode,
+        args.branch.as_deref(),
+        args.channel.as_deref(),
+        ignore_user_config,
+    )
 }
 
-fn doctor_command(home: &ProfileHome, args: DoctorArgs) -> Result<String, AppError> {
+fn doctor_command(
+    home: &ProfileHome,
+    ignore_user_config: bool,
+    args: DoctorArgs,
+) -> Result<String, AppError> {
     if args.fix {
         return Err(operations::unsupported_effect("doctor repair"));
     }
@@ -538,13 +580,22 @@ fn doctor_command(home: &ProfileHome, args: DoctorArgs) -> Result<String, AppErr
             "doctor advisory acknowledgement",
         ));
     }
-    operations::doctor_preflight(home)
+    operations::doctor_preflight(home, ignore_user_config)
 }
 
-fn pm_command(home: &ProfileHome, args: PmArgs) -> Result<String, AppError> {
+fn pm_command(
+    home: &ProfileHome,
+    ignore_user_config: bool,
+    args: PmArgs,
+) -> Result<String, AppError> {
+    if ignore_user_config {
+        return Err(config_ignored_error());
+    }
     match args.command {
-        PmCommand::Doctor { repair: false } => operations::pm_preflight(home, "doctor"),
-        PmCommand::Status => operations::pm_preflight(home, "status"),
+        PmCommand::Doctor { repair: false } => {
+            operations::pm_preflight(home, "doctor", ignore_user_config)
+        }
+        PmCommand::Status => operations::pm_preflight(home, "status", ignore_user_config),
         PmCommand::Doctor { repair: true } => {
             Err(operations::unsupported_effect("pm doctor repair"))
         }
@@ -624,26 +675,59 @@ fn config_command(
             })?;
             Ok(format!("{}\n", config::scalar_text(value)))
         }
+        ConfigCommand::Check => operations::config_check_report(home, ignore),
+        ConfigCommand::Edit => {
+            if ignore {
+                return Err(config_ignored_error());
+            }
+            Err(operations::unsupported_effect("config edit"))
+        }
+        ConfigCommand::Migrate => {
+            if ignore {
+                return Err(config_ignored_error());
+            }
+            Err(operations::unsupported_effect("config migration"))
+        }
         ConfigCommand::Set { key, value } => {
+            if ignore {
+                return Err(config_ignored_error());
+            }
             home.ensure()?;
             config::set(home, &key, &value)?;
             Ok(format!("set {key}\n"))
         }
-        ConfigCommand::Unset { key } => Ok(format!(
-            "{}\n",
-            if config::unset(home, &key)? {
-                "unset"
-            } else {
-                "not set"
+        ConfigCommand::Unset { key } => {
+            if ignore {
+                return Err(config_ignored_error());
             }
-        )),
+            Ok(format!(
+                "{}\n",
+                if config::unset(home, &key)? {
+                    "unset"
+                } else {
+                    "not set"
+                }
+            ))
+        }
     }
 }
 
 fn profile_command(
     home: &ProfileHome,
+    ignore_user_config: bool,
     command: Option<ProfileCommand>,
 ) -> Result<String, AppError> {
+    // Creating a profile writes its config; selecting one writes the
+    // active-profile marker. Both change settings, so an ignored run
+    // (which upstream never lets through for `profile`) refuses them.
+    if ignore_user_config
+        && matches!(
+            command,
+            Some(ProfileCommand::Create { .. } | ProfileCommand::Use { .. })
+        )
+    {
+        return Err(config_ignored_error());
+    }
     match command.unwrap_or(ProfileCommand::Show) {
         ProfileCommand::Show => Ok(format!(
             "name: {}\nhome: {}\nroot: {}\n",

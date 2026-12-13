@@ -1017,6 +1017,12 @@ fn operational_preflights_are_local_deterministic_and_profile_scoped() {
     assert_eq!(report["checks"]["config"]["status"], "missing");
     assert_eq!(report["checks"]["redaction"]["credentials_read"], false);
     assert_eq!(report["checks"]["packaging"]["status"], "ready");
+    assert_eq!(report["release"]["version"], "1.0.3");
+    assert_eq!(report["release"]["date"], "2026.9.24");
+    assert_eq!(
+        report["release"]["upstream_commit"],
+        "0d1146454c1f98757ec420f14ab480c29dc8367e"
+    );
 
     let alpha = run_cli(&[
         "hermes",
@@ -1095,6 +1101,245 @@ fn doctor_rejects_symlinked_profile_files() {
 
     let error = run_cli(&["hermes", "doctor"]).unwrap_err();
     assert!(error.contains("config path is unsafe"));
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "model: {}\n");
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
+fn config_check_reports_version_missing_keys_and_emits_no_values() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("config-check");
+    std::env::set_var("HERMES_HOME", &root);
+    fs::write(
+        root.join("config.yaml"),
+        "_config_version: 12\nmodel:\n  provider: secret-provider-value\n",
+    )
+    .unwrap();
+
+    let first = run_cli(&["hermes", "config", "check"]).unwrap();
+    let second = run_cli(&["hermes", "config", "check"]).unwrap();
+    assert_eq!(first, second, "config check output must be deterministic");
+    assert!(!first.contains("secret-provider-value"));
+    let report: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(report["schema"], "hermes-rs/config-check@1");
+    assert_eq!(report["command"], "config");
+    assert_eq!(report["mode"], "check");
+    assert_eq!(report["external_effects"], false);
+    assert_eq!(report["mutations"], json!([]));
+    assert_eq!(report["checks"]["config"]["status"], "ok");
+    assert_eq!(report["checks"]["config"]["current_version"], 12);
+    assert_eq!(report["checks"]["config"]["latest_version"], 58);
+    assert_eq!(report["checks"]["config"]["update_available"], true);
+    assert_eq!(
+        report["missing_config_keys"],
+        json!([
+            "providers",
+            "fallback_providers",
+            "toolsets",
+            "database",
+            "agent"
+        ])
+    );
+    assert_eq!(
+        report["checks"]["redaction"]["config_values_emitted"],
+        false
+    );
+
+    // Nested mappings recurse like upstream get_missing_config_fields.
+    fs::write(
+        root.join("config.yaml"),
+        "_config_version: 58\nmodel: ''\nproviders: {}\nfallback_providers: []\ntoolsets: []\ndatabase: {}\nagent: {}\n",
+    )
+    .unwrap();
+    let report: Value =
+        serde_json::from_str(&run_cli(&["hermes", "config", "check"]).unwrap()).unwrap();
+    assert_eq!(report["checks"]["config"]["update_available"], false);
+    assert_eq!(
+        report["missing_config_keys"],
+        json!(["database.journal_mode", "agent.max_turns"])
+    );
+
+    // A present file with no stamp reads as version 0 (legacy), and an
+    // unparseable stamp coerces to 0 rather than guessing.
+    fs::write(root.join("config.yaml"), "model: {}\n").unwrap();
+    let report: Value =
+        serde_json::from_str(&run_cli(&["hermes", "config", "check"]).unwrap()).unwrap();
+    assert_eq!(report["checks"]["config"]["current_version"], 0);
+    assert_eq!(report["checks"]["config"]["update_available"], true);
+    fs::write(root.join("config.yaml"), "_config_version: banana\n").unwrap();
+    let report: Value =
+        serde_json::from_str(&run_cli(&["hermes", "config", "check"]).unwrap()).unwrap();
+    assert_eq!(report["checks"]["config"]["current_version"], 0);
+
+    // A fresh profile reads as latest/latest with nothing missing, and the
+    // default profile's stale stamp never leaks into it.
+    let alpha: Value = serde_json::from_str(
+        &run_cli(&["hermes", "--profile", "alpha", "config", "check"]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(alpha["checks"]["profile"]["name"], "alpha");
+    assert_eq!(alpha["checks"]["config"]["status"], "missing");
+    assert_eq!(alpha["checks"]["config"]["current_version"], 58);
+    assert_eq!(alpha["missing_config_keys"], json!([]));
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
+fn ignored_user_config_refuses_writes_and_never_reads_the_user_file() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("config-ignored");
+    std::env::set_var("HERMES_HOME", &root);
+    let malformed = "model: [unclosed\nsecret_marker: leaked\n";
+    fs::write(root.join("config.yaml"), malformed).unwrap();
+
+    // Without the flag the malformed file is a hard error.
+    let error = run_cli(&["hermes", "config", "check"]).unwrap_err();
+    assert!(error.contains("configuration is malformed"), "{error}");
+    assert!(!error.contains("secret_marker"));
+
+    // With --ignore-user-config the file is not opened: doctor and config
+    // check serve the defaults view instead of failing or leaking.
+    let doctor = run_cli(&["hermes", "--ignore-user-config", "doctor"]).unwrap();
+    assert!(!doctor.contains("secret_marker"));
+    let doctor: Value = serde_json::from_str(&doctor).unwrap();
+    assert_eq!(doctor["checks"]["config"]["status"], "ignored");
+    assert_eq!(doctor["status"], "ok");
+
+    let check = run_cli(&["hermes", "--ignore-user-config", "config", "check"]).unwrap();
+    let check: Value = serde_json::from_str(&check).unwrap();
+    assert_eq!(check["checks"]["config"]["status"], "ignored");
+    assert_eq!(check["checks"]["config"]["current_version"], 58);
+    assert_eq!(check["missing_config_keys"], json!([]));
+
+    // Settings-changing commands are refused, upstream-style, and the
+    // malformed file is left byte-for-byte untouched.
+    for args in [
+        vec![
+            "hermes",
+            "--ignore-user-config",
+            "config",
+            "set",
+            "model.provider",
+            "mock",
+        ],
+        vec![
+            "hermes",
+            "--ignore-user-config",
+            "config",
+            "unset",
+            "model.provider",
+        ],
+        vec!["hermes", "--ignore-user-config", "config", "migrate"],
+        vec![
+            "hermes",
+            "--ignore-user-config",
+            "setup",
+            "--non-interactive",
+        ],
+        vec!["hermes", "--ignore-user-config", "update", "--check"],
+        vec!["hermes", "--ignore-user-config", "pm", "status"],
+        vec![
+            "hermes",
+            "--ignore-user-config",
+            "profile",
+            "create",
+            "gamma",
+        ],
+        vec!["hermes", "--ignore-user-config", "profile", "use", "alpha"],
+    ] {
+        let error = run_cli(&args).unwrap_err();
+        assert!(error.contains("config.yaml is ignored"), "{error}");
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("config.yaml")).unwrap(),
+        malformed
+    );
+    assert!(
+        !root.join("profiles/gamma").exists(),
+        "ignored profile create must not create a profile"
+    );
+    // Read-only profile views still run under ignore.
+    let shown = run_cli(&["hermes", "--ignore-user-config", "profile", "show"]).unwrap();
+    assert!(shown.contains("name: default"), "{shown}");
+
+    // The HERMES_IGNORE_USER_CONFIG=1 environment form gates the same way.
+    std::env::set_var("HERMES_IGNORE_USER_CONFIG", "1");
+    let doctor = run_cli(&["hermes", "doctor"]).unwrap();
+    let doctor: Value = serde_json::from_str(&doctor).unwrap();
+    assert_eq!(doctor["checks"]["config"]["status"], "ignored");
+    let error = run_cli(&["hermes", "config", "set", "model.provider", "mock"]).unwrap_err();
+    assert!(error.contains("config.yaml is ignored"), "{error}");
+    std::env::remove_var("HERMES_IGNORE_USER_CONFIG");
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
+fn config_edit_and_migrate_fail_closed_without_touching_the_file() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("config-edit-migrate");
+    std::env::set_var("HERMES_HOME", &root);
+    fs::write(root.join("config.yaml"), "model: {}\n").unwrap();
+
+    let error = run_cli(&["hermes", "config", "edit"]).unwrap_err();
+    assert!(
+        error.contains("error: unsupported effect: config edit"),
+        "{error}"
+    );
+    let error = run_cli(&["hermes", "config", "migrate"]).unwrap_err();
+    assert!(
+        error.contains("error: unsupported effect: config migration"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("config.yaml")).unwrap(),
+        "model: {}\n"
+    );
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
+fn update_branch_is_trimmed_and_option_like_values_fail_closed() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("update-branch");
+    std::env::set_var("HERMES_HOME", &root);
+
+    let blank: Value =
+        serde_json::from_str(&run_cli(&["hermes", "update", "--check", "--branch", "  "]).unwrap())
+            .unwrap();
+    assert_eq!(blank["request"]["branch"], Value::Null);
+
+    let trimmed: Value = serde_json::from_str(
+        &run_cli(&["hermes", "update", "--check", "--branch", " feature/x "]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(trimmed["request"]["branch"], "feature/x");
+
+    let error = run_cli(&["hermes", "update", "--check", "--branch=-evil"]).unwrap_err();
+    assert!(error.contains("invalid update branch"), "{error}");
+    let error = run_cli(&["hermes", "update", "--check", "--branch", "a b"]).unwrap_err();
+    assert!(error.contains("invalid update branch"), "{error}");
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[cfg(unix)]
+#[test]
+fn config_check_rejects_a_symlinked_config_without_following_it() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    use std::os::unix::fs::symlink;
+
+    let root = temp_home("config-check-symlink");
+    let outside = root.with_file_name("hermes-rs-config-check-symlink-outside");
+    fs::write(&outside, "model: {}\n").unwrap();
+    std::env::set_var("HERMES_HOME", &root);
+    symlink(&outside, root.join("config.yaml")).unwrap();
+
+    let error = run_cli(&["hermes", "config", "check"]).unwrap_err();
+    assert!(error.contains("config path is unsafe"), "{error}");
     assert_eq!(fs::read_to_string(&outside).unwrap(), "model: {}\n");
 
     std::env::remove_var("HERMES_HOME");

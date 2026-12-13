@@ -163,7 +163,9 @@ async fn connect(address: SocketAddr, ticket: &str) -> Socket {
 
 async fn next_json(socket: &mut Socket) -> Value {
     loop {
-        match timeout(Duration::from_secs(10), socket.next())
+        // Liveness bound only: on a heavily loaded shared host the gateway
+        // tasks can be starved well past 10s without any frame being lost.
+        match timeout(Duration::from_secs(30), socket.next())
             .await
             .expect("gateway receive timed out")
             .expect("gateway socket ended unexpectedly")

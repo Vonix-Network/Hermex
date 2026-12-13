@@ -3,13 +3,13 @@
   "scope_state": "FULL_V1.0.3_REQUIRED",
   "candidate": {
     "root": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3",
-    "base_commit": "0cf2d13e06f691f09280cb28cbf7ac9a849ab503",
-    "base_tree": "faf293102715212db53c7436fe834743f4a63286",
+    "base_commit": "b87b1a0fe06e56228cf82c84ff184c85544edeee",
+    "base_tree": "2925fab1b60ff082126ad8ae2a1b051ea703b1ef",
     "branch": "port/full-v1.0.3",
     "status": "CANDIDATE_SCOPE_PINNED_NOT_ACCEPTED"
   },
   "candidate_pin": {
-    "path": "candidate-pins/hermes-rust-full-v1.0.3-wave2-cli-20261212/PIN.json",
+    "path": "/home/vibegonex/.hermes/profiles/murphy/work/coordination/candidates/hermes-rust-full-v1.0.3-muse-ember-build-review-20261213/PIN.json",
     "digest": null
   },
   "oracle": {
@@ -47,9 +47,9 @@
     }
   },
   "release_inventory": [
-    {"id":"cli-front-door","upstream":"cli.py; run_agent.py; hermes_cli/","candidate_source_present":true,"wired":"bounded-cli-and-local-preflight","executed":false,"verified":false,"status":"partial-v1.0.3-unverified"},
-    {"id":"setup-update-doctor-packaging","upstream":"pm/; scripts/install.sh; scripts/bundles/native.py; pyproject.toml; package.json","candidate_source_present":true,"wired":"bounded-local-preflight","executed":false,"verified":false,"status":"partial-v1.0.3-unverified"},
-    {"id":"identity-profile-config","upstream":"hermes_constants.py; hermes_scope.py; hermes_cli/config*; profiles","candidate_source_present":true,"wired":"bounded-historical-slice","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
+    {"id":"cli-front-door","upstream":"cli.py; run_agent.py; hermes_cli/","candidate_source_present":true,"wired":"bounded-cli-local-preflight-config-check-and-ignore-user-config-gate","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
+    {"id":"setup-update-doctor-packaging","upstream":"pm/; scripts/install.sh; scripts/bundles/native.py; pyproject.toml; package.json","candidate_source_present":true,"wired":"bounded-local-preflight","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
+    {"id":"identity-profile-config","upstream":"hermes_constants.py; hermes_scope.py; hermes_cli/config*; profiles","candidate_source_present":true,"wired":"bounded-historical-slice-plus-config-check","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
     {"id":"persistence-sessions","upstream":"persistence/; persistence_assembly.py; sqlite_support.py; session_*","candidate_source_present":true,"wired":"bounded-store-only","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
     {"id":"agent-kernel","upstream":"agent/; run_agent.py; session_rules/","candidate_source_present":true,"wired":"mock-seam-only","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
     {"id":"providers-routing","upstream":"providers/; model_tools.py; provider configuration","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
@@ -94,7 +94,11 @@
     {"command":"git ls-remote --tags https://github.com/NousResearch/hermes-agent.git refs/tags/v1.0.3","exit_code":0,"result":"be3ead9c1f29aa2236dfcc5f46f33122f15cb95a"},
     {"command":"git -C hermes-agent-upstream-v1.0.3 rev-parse HEAD HEAD^{tree}","exit_code":0,"result":"0d1146454c1f98757ec420f14ab480c29dc8367e e457870982bb1b3092ad159e3d94a2a58d070a46"},
     {"command":"git -C hermes-agent-upstream-v1.0.3 ls-files | wc -l","exit_code":0,"result":"31253"},
-    {"command":"two isolated baseline gate runs","exit_code":0,"artifact":"/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-baseline-v1.0.3","notes":"5 tests passed, 0 failed, 0 ignored per run"}
+    {"command":"two isolated baseline gate runs","exit_code":0,"artifact":"/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-baseline-v1.0.3","notes":"5 tests passed, 0 failed, 0 ignored per run"},
+    {"command":"cargo test --all-targets --offline --locked --no-fail-fast (attempt 1, base b87b1a0 + candidate)","exit_code":101,"notes":"gateway_provider_turn timing failures under host load average 10-13 on 4 cores; execute_code flake reproduced 2/4 runs at the unmodified pinned base and repaired (RPC queue NOENT tolerance, 2s timeout margin)"},
+    {"command":"cargo test --offline --locked --test execute_code (8 consecutive direct-binary runs after repair)","exit_code":0,"notes":"43 passed each run; previously ~50% flake rate at base"},
+    {"command":"cargo test --all-targets --offline --locked --no-fail-fast (attempt 2, candidate)","exit_code":0,"notes":"all 21 test targets passed (308 passed, 1 ignored); see candidate handoff for exact counts"},
+    {"command":"cargo test --offline --locked --test gateway_provider_turn at unmodified base b87b1a0 (4 runs)","exit_code":101,"notes":"2/4 runs failed with the same load-sensitive timing tests (incl. cancelled_clarify_rejects_a_late_answer_and_keeps_one_terminal_outcome, gateway receive timeouts) under host load average 8-13 on 4 cores; pre-existing, not introduced by this candidate"}
   ],
   "next_wave": "complete the full v1.0.3 CLI contract matrix and expand the remaining release inventory; preserve local preflight effects as fail-closed candidate behavior"
 }

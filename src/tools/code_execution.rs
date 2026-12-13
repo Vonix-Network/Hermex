@@ -172,7 +172,14 @@ const MAX_RPC_QUEUE_ENTRIES: usize = 32;
 const MAX_RPC_QUEUE_BYTES: u64 = MAX_RPC_REQUEST_BYTES as u64 * MAX_RPC_QUEUE_ENTRIES as u64;
 const RPC_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
-const RESULT_MARGIN: Duration = Duration::from_millis(75);
+/// Cleanup allowance before the hard dispatch deadline: the execution loop
+/// stops this long before the deadline so the graceful timeout result
+/// (kill, capture join, sandbox removal, rendering) completes while the
+/// dispatch worker is still inside its deadline. Synchronous dispatch has
+/// no grace period, and capture settling alone can exceed a sub-second
+/// allowance under load, which previously turned graceful timeouts with
+/// preserved output into bare dispatch timeouts.
+const RESULT_MARGIN: Duration = Duration::from_secs(2);
 const SANDBOX_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const BACKEND_IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
 const CAPTURE_SETTLE: Duration = Duration::from_millis(150);
@@ -3420,16 +3427,26 @@ impl<'a> RpcService<'a> {
                 ))
             })?;
             let entry_name = entry.file_name();
-            let stat = rfs::statat(
+            let stat = match rfs::statat(
                 &self.sandbox.requests_dir,
                 entry_name,
                 AtFlags::SYMLINK_NOFOLLOW,
-            )
-            .map_err(|error| {
-                ToolError::handler(format!(
-                    "execute_code could not inspect an RPC queue entry: {error}"
-                ))
-            })?;
+            ) {
+                Ok(stat) => stat,
+                // The stub publishes by renaming `req_<seq>.json.<pid>.tmp`
+                // onto its final name, so an enumerated `.tmp` entry can
+                // vanish before it is inspected. That is the producer's own
+                // publication race, not a queue error: skip the entry and
+                // let the next poll (or this loop's next entry) see the
+                // final name. Mirrors the stub's `_rpc_queue_usage`, which
+                // already skips entries that disappear under it.
+                Err(rustix::io::Errno::NOENT) => continue,
+                Err(error) => {
+                    return Err(ToolError::handler(format!(
+                        "execute_code could not inspect an RPC queue entry: {error}"
+                    )));
+                }
+            };
             queue_bytes = queue_bytes.saturating_add(stat.st_size as u64);
             if queue_bytes > MAX_RPC_QUEUE_BYTES {
                 return Err(ToolError::handler(format!(

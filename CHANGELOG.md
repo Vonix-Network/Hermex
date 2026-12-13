@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- Fixed two pre-existing `execute_code` flakes reproduced at the pinned base: the host RPC
+  queue scan now tolerates stub `.tmp` publication entries that vanish under enumeration
+  (matching the stub's own queue scan), and the timeout cleanup margin now covers capture
+  joining/sandbox removal so graceful timeout results are not preempted by the bare dispatch
+  deadline. Timing-sensitive sandbox tests gained load headroom without weakening assertions.
+- Added bounded `config check` (strict shape validation, `_config_version` stamp vs the
+  pinned latest of 58, missing keys against the candidate defaults; no values emitted),
+  fail-closed `config edit`/`config migrate`, and upstream-style `--ignore-user-config` /
+  `HERMES_IGNORE_USER_CONFIG=1` gating: settings-changing commands are refused and the user
+  config file is not read in ignored runs. Preflight reports now carry the release identity
+  (version, release date, upstream commit), and `update --branch` is trimmed/validated.
 - Added candidate-only `setup --non-interactive`, `update --check/--plan`, `doctor`, and
   `pm` preflight wiring. Reports are local, deterministic, redacted, and profile-scoped;
   interactive setup, live updates, package installation, and bundle staging fail closed.

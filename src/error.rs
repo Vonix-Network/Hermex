@@ -30,17 +30,6 @@ impl Display for AppError {
 
 impl std::error::Error for AppError {}
 
-impl AppError {
-    pub fn exit_code(&self) -> i32 {
-        1
-    }
-
-    pub fn print(&self) -> Result<(), std::io::Error> {
-        eprintln!("{self}");
-        Ok(())
-    }
-}
-
 impl From<std::io::Error> for AppError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)

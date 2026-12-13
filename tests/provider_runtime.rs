@@ -3,8 +3,8 @@ use hermes_agent_rs::error::AppError;
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::persistence::SessionStore;
 use hermes_agent_rs::provider::{
-    parse_streaming_sse, resolve_route, CompletionMode, LocalOpenAiProvider, MockProvider,
-    Provider, ProviderRegistry, ProviderRoute,
+    default_provider_registry, parse_streaming_sse, resolve_route, CompletionMode,
+    LocalOpenAiProvider, MockProvider, Provider, ProviderRegistry, ProviderRoute,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -147,6 +147,15 @@ fn build_short_timeout_provider(route: &ProviderRoute) -> Result<Box<dyn Provide
         LocalOpenAiProvider::new(base_url, route.model.clone())
             .with_timeout(Duration::from_millis(50)),
     ))
+}
+
+#[test]
+fn default_provider_registry_names_are_deterministic_and_explicit() {
+    let registry = default_provider_registry();
+    assert_eq!(
+        registry.names(),
+        vec!["custom".to_owned(), "mock".to_owned()]
+    );
 }
 
 #[test]

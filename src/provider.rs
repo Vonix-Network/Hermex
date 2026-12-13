@@ -518,6 +518,15 @@ impl ProviderRegistry {
         Ok(self.registration(provider)?.default_model)
     }
 
+    /// Return the normalized provider names in deterministic order.
+    ///
+    /// The registry is intentionally explicit: callers can expose this list to
+    /// configuration and diagnostics without probing credentials or attempting
+    /// network discovery.
+    pub fn names(&self) -> Vec<String> {
+        self.registrations.keys().cloned().collect()
+    }
+
     pub fn validate_route(&self, route: &ProviderRoute) -> Result<(), AppError> {
         let registration = self.registration(&route.provider)?;
         (registration.validate)(route)

@@ -154,7 +154,13 @@ fn default_provider_registry_names_are_deterministic_and_explicit() {
     let registry = default_provider_registry();
     assert_eq!(
         registry.names(),
-        vec!["custom".to_owned(), "mock".to_owned()]
+        vec![
+            "anthropic".to_owned(),
+            "custom".to_owned(),
+            "gemini".to_owned(),
+            "mock".to_owned(),
+            "ollama".to_owned(),
+        ]
     );
 }
 

@@ -76,10 +76,10 @@ percentage.
 | L1 | Substrate parity | 12 | 0 |
 | L2 | Config, profiles, secrets | 10 | 0 |
 | L3 | Persistence, sessions, search, export | 11 | 0 |
-| L4 | Providers, auth, model routing, streaming | 16 | 2 |
+| L4 | Providers, auth, model routing, streaming | 16 | 3 |
 | L5 | Agent kernel | 14 | 0 |
 | L6 | Tools and toolsets | 18 | 2 |
-| L7 | Terminal backends and process registry | 9 | 0 |
+| L7 | Terminal backends and process registry | 9 | 2 |
 | L8 | Cron and scheduler | 9 | 0 |
 | L9 | Gateway wire, platforms, TUI, ACP | 12 | 0 |
 | L10 | Plugins, skills hub, memory providers | 8 | 0 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 0 |
-| **Total** | | **162** | **10** |
+| **Total** | | **162** | **13** |
 
 ---
 
@@ -215,7 +215,9 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   loopback server. **ev:** `tests/provider_runtime.rs`
 - [ ] **L4-03 API-mode abstraction** — `openai_chat`, `openai_responses`, `anthropic_messages`,
   `google_generate`, `bedrock_converse`, `vertex`, `ollama` request/response encoders selected by
-  `api_mode`, not by provider name.
+  `api_mode`, not by provider name. **partial:** chat/messages/generate/ollama modes implemented
+  with path + auth + encoder dispatch and registry entries; `openai_responses`, `bedrock` and
+  `vertex` still absent. **ev:** `src/provider/api_mode.rs`
 - [ ] **L4-04 Built-in provider catalog** — the v1.0.3 provider list with default models, base
   URLs, env keys, capability flags. Accept: table diff against upstream `provider_catalog.py`.
 - [ ] **L4-05 Auth: API key** — env/keychain/config resolution order, refusal text when missing.
@@ -224,11 +226,16 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
 - [ ] **L4-07 Auth: provider-specific** — Codex, Nous, xAI, Qwen, MiniMax, Z.AI/Kimi, Copilot,
   OpenRouter. Accept: one refusal test each + one stored-token happy path each.
 - [ ] **L4-08 Anthropic Messages** — content blocks, `tool_use`/`tool_result`, cache_control,
-  streaming deltas, stop reasons.
-- [ ] **L4-09 Google Gemini** — `generateContent`, functionCall parts, streaming, safety blocks.
+  streaming deltas, stop reasons. **partial:** blocks, tool_use/result, SSE deltas and stop
+  reasons done; `cache_control` only on tool definitions (no message-block marker in
+  `ProviderMessage` yet). **ev:** `src/provider/anthropic.rs`
+- [x] **L4-09 Google Gemini** — `generateContent`, functionCall parts, streaming, safety blocks.
+  **ev:** `src/provider/gemini.rs`, `tests/provider_gemini.rs`
 - [ ] **L4-10 Bedrock/Vertex/Azure** — signed requests or documented refusal with exact error.
 - [ ] **L4-11 Local servers** — Ollama, llama.cpp, LM Studio: model listing, no-auth tolerance,
-  context limits.
+  context limits. **partial:** Ollama `/api/chat` with no-auth tolerance, tool calls, NDJSON
+  streaming and `eval_count`; model listing and context limits missing. **ev:**
+  `src/provider/ollama.rs`
 - [ ] **L4-12 Model catalog, pricing, caps** — `models_pricing.py`, `models_reasoning_caps.py`,
   context window, cost accounting per turn.
 - [ ] **L4-13 Model aliases and switching** — `model_aliases`, `/model` switch semantics (once,
@@ -305,14 +312,17 @@ capability-dispatchable, 18 host-contract, 24 external-contract, `clarify` seam.
 
 Oracle: `terminal_backends/` (51 modules), `tools/terminal_*.py`, `tools/process_registry*.py`.
 
-- [ ] **L7-01 Local backend** — shell selection, cwd, env, timeout, exit codes, ANSI passthrough.
+- [x] **L7-01 Local backend** — shell selection, cwd, env, timeout, exit codes, ANSI passthrough.
+  **ev:** `src/terminal/local.rs`, `tests/terminal_backends.rs` (15 passed)
 - [ ] **L7-02 Docker backend** — image, mounts, egress policy, ownership, cleanup.
 - [ ] **L7-03 SSH backend** — host config, key/agent auth, workspace sync, reconnect.
 - [ ] **L7-04 Modal/Daytona/Vercel sandbox** — lifecycle, file sync, teardown, cost guard.
 - [ ] **L7-05 Device backend** — Windows/macOS device execution, path mapping, PTY.
-- [ ] **L7-06 Process registry** — ownership, checkpoints, env scoping, output logs, wait policy.
+- [x] **L7-06 Process registry** — ownership, checkpoints, env scoping, output logs, wait policy.
+  **ev:** `src/terminal/registry.rs`, `src/terminal/streams.rs`
 - [ ] **L7-07 Sudo/askpass** — password note, askpass helper, never log the secret.
-- [ ] **L7-08 PTY handling** — resize, key encoding, query responder.
+- [ ] **L7-08 PTY handling** — resize, key encoding, query responder. **partial:** a `tty` spec is
+  refused with a typed error instead of silently using pipes; no PTY yet.
 - [ ] **L7-09 File sync and workspace paths** — remote↔local mapping, conflict policy.
 
 ## L8 — Cron and scheduler

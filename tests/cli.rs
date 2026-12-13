@@ -120,6 +120,38 @@ fn cli_final_body(content: &str) -> String {
 }
 
 #[test]
+fn project_cli_reaches_the_profile_bound_project_tool() {
+    let _env_guard = ENV_LOCK.lock().unwrap();
+    let root = temp_home("project-cli");
+    std::env::set_var("HERMES_HOME", &root);
+
+    let created = run_cli(&[
+        "hermes",
+        "project",
+        "create",
+        "Rust Port",
+        "--path",
+        root.to_str().unwrap(),
+    ])
+    .unwrap();
+    let created: Value = serde_json::from_str(&created).unwrap();
+    assert_eq!(created["success"], true);
+    assert_eq!(created["name"], "Rust Port");
+
+    let listed = run_cli(&["hermes", "project", "list"]).unwrap();
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
+
+    let slug = listed["projects"][0]["slug"].as_str().unwrap().to_owned();
+    let switched = run_cli(&["hermes", "project", "switch", &slug]).unwrap();
+    let switched: Value = serde_json::from_str(&switched).unwrap();
+    assert_eq!(switched["success"], true);
+    assert_eq!(switched["slug"], slug);
+
+    std::env::remove_var("HERMES_HOME");
+}
+
+#[test]
 fn config_round_trip_and_profile_isolation() {
     let root = temp_home("config");
     let alpha = ProfileHome::resolve_from(Some("alpha"), Some(root.clone().into_os_string()), None)

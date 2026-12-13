@@ -41,6 +41,7 @@ pub enum Command {
     Sessions(SessionsArgs),
     Gateway(GatewayArgs),
     Tools(ToolsArgs),
+    Project(ProjectArgs),
     Mcp(McpArgs),
     Plugins(PluginsArgs),
     Setup(SetupArgs),
@@ -228,6 +229,26 @@ pub enum ToolsCommand {
         #[arg(long)]
         timeout_ms: Option<u64>,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectArgs {
+    #[command(subcommand)]
+    pub command: Option<ProjectCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectCommand {
+    /// List active projects in the selected profile.
+    List,
+    /// Create a project, optionally anchored to a folder or repository.
+    Create {
+        name: String,
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Switch the selected profile's active project.
+    Switch { name: String },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -481,6 +502,7 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Sessions(args)) => sessions_command(&home, args.command),
         Some(Command::Gateway(args)) => gateway_command(&home, args),
         Some(Command::Tools(args)) => tools_command(&home, args),
+        Some(Command::Project(args)) => project_command(&home, args),
         Some(Command::Mcp(args)) => mcp_command(&home, ignore_user_config, args),
         Some(Command::Plugins(args)) => plugins_command(args),
         Some(Command::Setup(args)) => setup_command(&home, ignore_user_config, args),
@@ -823,6 +845,38 @@ fn sessions_command(
                 + "\n")
         }
     }
+}
+
+fn project_command(home: &ProfileHome, args: ProjectArgs) -> Result<String, AppError> {
+    let arguments = match args.command {
+        None => {
+            return Ok("Usage: hermes project <list|create|switch>\n".to_owned());
+        }
+        Some(ProjectCommand::List) => json!({"action": "list"}),
+        Some(ProjectCommand::Create { name, path }) => {
+            let mut value = json!({"action": "create", "name": name});
+            if let Some(path) = path {
+                value["path"] = json!(path);
+            }
+            value
+        }
+        Some(ProjectCommand::Switch { name }) => json!({"action": "switch", "name": name}),
+    };
+    let runtime =
+        tools::ToolRuntime::production_for_home(home.clone()).without_background_processes();
+    let outcome = runtime.dispatch(
+        tools::DispatchRequest::new("desktop_project", &arguments.to_string())
+            .scope(tools::Scope::Local),
+    );
+    if outcome.status != tools::DispatchStatus::Ok {
+        let code = outcome.code.map(|code| code.as_str()).unwrap_or("internal");
+        return Err(AppError::InvalidInput(format!(
+            "project command {} ({code}): {}",
+            outcome.status.as_str(),
+            outcome.content
+        )));
+    }
+    Ok(format!("{}\n", outcome.content))
 }
 
 fn tools_command(home: &ProfileHome, args: ToolsArgs) -> Result<String, AppError> {

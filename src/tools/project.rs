@@ -470,6 +470,18 @@ fn handle_project(context: &ToolContext, arguments: &Value) -> Result<Value, Too
     let connection = open_projects(&home)?;
     match action.as_str() {
         "list" => project_list(&connection),
+        "show" => {
+            let token = arguments.get("name").and_then(Value::as_str).unwrap_or("");
+            let Some(project) = resolve_project(&connection, token)? else {
+                return Ok(
+                    json!({"success": false, "error": format!("no project matching '{token}")}),
+                );
+            };
+            Ok(project_summary(
+                &project,
+                active_id(&connection)?.as_deref(),
+            ))
+        }
         "create" => {
             let name = arguments.get("name").and_then(Value::as_str).unwrap_or("");
             let path = arguments.get("path").and_then(Value::as_str);
@@ -487,7 +499,7 @@ fn project_schema() -> ToolSchema {
     ToolSchema::new()
         .property(
             "action",
-            PropertySchema::string_enum(&["create", "switch", "list"]),
+            PropertySchema::string_enum(&["create", "switch", "list", "show"]),
         )
         .property_documented(
             "name",

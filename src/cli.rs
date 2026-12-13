@@ -247,6 +247,8 @@ pub enum ProjectCommand {
         #[arg(long)]
         path: Option<String>,
     },
+    /// Show one project by slug, name, or id.
+    Show { name: String },
     /// Switch the selected profile's active project.
     Switch { name: String },
 }
@@ -860,6 +862,7 @@ fn project_command(home: &ProfileHome, args: ProjectArgs) -> Result<String, AppE
             }
             value
         }
+        Some(ProjectCommand::Show { name }) => json!({"action": "show", "name": name}),
         Some(ProjectCommand::Switch { name }) => json!({"action": "switch", "name": name}),
     };
     let runtime =

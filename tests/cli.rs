@@ -143,6 +143,10 @@ fn project_cli_reaches_the_profile_bound_project_tool() {
     assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
 
     let slug = listed["projects"][0]["slug"].as_str().unwrap().to_owned();
+    let shown = run_cli(&["hermes", "project", "show", &slug]).unwrap();
+    let shown: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(shown["slug"], slug);
+
     let switched = run_cli(&["hermes", "project", "switch", &slug]).unwrap();
     let switched: Value = serde_json::from_str(&switched).unwrap();
     assert_eq!(switched["success"], true);

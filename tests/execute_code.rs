@@ -372,8 +372,11 @@ fn terminal_rpc_deadline_returns_and_joins_the_sandbox() {
     );
     let started = Instant::now();
     // Headroom for sandbox startup under parallel test load; the deadline
-    // still fires during the terminal RPC's 30s sleep.
-    let outcome = call_code(&runtime, code, Some(Duration::from_millis(4_000)));
+    // still fires during the terminal RPC's 30s sleep. The dispatch budget
+    // must also cover the 2s cleanup margin plus startup, otherwise a
+    // loaded host turns the graceful deadline result into a bare dispatch
+    // timeout before the RPC deadline is even reached.
+    let outcome = call_code(&runtime, code, Some(Duration::from_secs(8)));
     let elapsed = started.elapsed();
     assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
@@ -950,10 +953,16 @@ fn normal_completion_kills_descendants_and_joins_captures() {
         marker = marker_literal,
     );
     let started = Instant::now();
-    let outcome = call_code(&runtime, &code, Some(Duration::from_secs(3)));
+    // Headroom for sandbox startup under parallel test load (the same
+    // allowance the sibling timeout tests use): with the 2s cleanup margin
+    // a 3s dispatch leaves ~1s of script budget, which startup alone can
+    // exceed on a loaded host and turn a healthy completion into a graceful
+    // timeout. The descendant still sleeps 30s, so the elapsed bound keeps
+    // proving the child was killed rather than awaited.
+    let outcome = call_code(&runtime, &code, Some(Duration::from_secs(10)));
     let elapsed = started.elapsed();
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
-    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
     let body = result(&outcome);
     assert_eq!(body["status"], "success", "{}", body);
     assert!(body["output"]

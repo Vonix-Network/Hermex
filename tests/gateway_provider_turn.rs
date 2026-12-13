@@ -145,7 +145,33 @@ impl Drop for EnvGuard {
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(address: SocketAddr, ticket: &str) -> Socket {
+/// Test client socket that buffers notification/event frames read while awaiting a
+/// response. The gateway's connection task serializes direct responses and queued
+/// events on one socket, but their relative order is scheduling-dependent: a
+/// terminal `message.complete` can reach the client just before the response to a
+/// concurrent `prompt.cancel`/`control.status` call. Discarding it in `call_ok`
+/// loses the terminal event and hangs the next read; buffering and replaying it
+/// keeps the wire order observable without touching production delivery.
+struct TestSocket {
+    inner: Socket,
+    pending: VecDeque<Value>,
+}
+
+impl std::ops::Deref for TestSocket {
+    type Target = Socket;
+
+    fn deref(&self) -> &Socket {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for TestSocket {
+    fn deref_mut(&mut self) -> &mut Socket {
+        &mut self.inner
+    }
+}
+
+async fn connect(address: SocketAddr, ticket: &str) -> TestSocket {
     let mut request = format!("ws://{address}/api/ws")
         .into_client_request()
         .unwrap();
@@ -158,14 +184,28 @@ async fn connect(address: SocketAddr, ticket: &str) -> Socket {
     );
     let (socket, response) = connect_async(request).await.expect("gateway handshake");
     assert_eq!(response.status(), 101);
-    socket
+    TestSocket {
+        inner: socket,
+        pending: VecDeque::new(),
+    }
 }
 
-async fn next_json(socket: &mut Socket) -> Value {
+async fn next_json(socket: &mut TestSocket) -> Value {
+    if let Some(frame) = socket.pending.pop_front() {
+        return frame;
+    }
+    next_raw_json(socket).await
+}
+
+/// Read the next frame from the wire only, ignoring buffered frames. Response
+/// waits use this so a buffered event is never mistaken for the response (or
+/// re-read forever); buffered frames stay queued in wire order because every
+/// frame skipped here is appended after them.
+async fn next_raw_json(socket: &mut TestSocket) -> Value {
     loop {
         // Liveness bound only: on a heavily loaded shared host the gateway
         // tasks can be starved well past 10s without any frame being lost.
-        match timeout(Duration::from_secs(30), socket.next())
+        match timeout(Duration::from_secs(30), socket.inner.next())
             .await
             .expect("gateway receive timed out")
             .expect("gateway socket ended unexpectedly")
@@ -174,7 +214,7 @@ async fn next_json(socket: &mut Socket) -> Value {
             Message::Text(text) => {
                 return serde_json::from_str(&text).expect("gateway sent invalid JSON")
             }
-            Message::Ping(payload) => socket.send(Message::Pong(payload)).await.unwrap(),
+            Message::Ping(payload) => socket.inner.send(Message::Pong(payload)).await.unwrap(),
             Message::Pong(_) => {}
             Message::Frame(_) => {}
             other => panic!("unexpected gateway frame: {other:?}"),
@@ -188,11 +228,14 @@ fn request(id: i64, method: &str, params: Value) -> Message {
     )
 }
 
-async fn call_ok(socket: &mut Socket, id: i64, method: &str, params: Value) -> Value {
+async fn call_ok(socket: &mut TestSocket, id: i64, method: &str, params: Value) -> Value {
     socket.send(request(id, method, params)).await.unwrap();
     loop {
-        let frame = next_json(socket).await;
+        let frame = next_raw_json(socket).await;
         if frame.get("method").is_some() {
+            // Buffer, do not drop: a terminal event can precede this response
+            // on the wire and later reads must still observe it in order.
+            socket.pending.push_back(frame);
             continue;
         }
         assert_eq!(frame["id"], id, "unexpected response frame: {frame}");
@@ -204,11 +247,12 @@ async fn call_ok(socket: &mut Socket, id: i64, method: &str, params: Value) -> V
     }
 }
 
-async fn call_error(socket: &mut Socket, id: i64, method: &str, params: Value) -> Value {
+async fn call_error(socket: &mut TestSocket, id: i64, method: &str, params: Value) -> Value {
     socket.send(request(id, method, params)).await.unwrap();
     loop {
-        let frame = next_json(socket).await;
+        let frame = next_raw_json(socket).await;
         if frame.get("method").is_some() {
+            socket.pending.push_back(frame);
             continue;
         }
         assert_eq!(frame["id"], id, "unexpected response frame: {frame}");
@@ -220,7 +264,10 @@ async fn call_error(socket: &mut Socket, id: i64, method: &str, params: Value) -
     }
 }
 
-async fn connect_session(harness: &Harness, toolsets: Option<Value>) -> (Socket, String, Value) {
+async fn connect_session(
+    harness: &Harness,
+    toolsets: Option<Value>,
+) -> (TestSocket, String, Value) {
     let mut socket = connect(harness.address, &harness.ticket()).await;
     let ready = next_json(&mut socket).await;
     assert_eq!(ready["params"]["type"], "gateway.ready");
@@ -245,7 +292,7 @@ async fn connect_session(harness: &Harness, toolsets: Option<Value>) -> (Socket,
     (socket, session_id, created)
 }
 
-async fn next_clarify_frame(socket: &mut Socket) -> Value {
+async fn next_clarify_frame(socket: &mut TestSocket) -> Value {
     loop {
         let frame = next_json(socket).await;
         if frame["method"] == "clarify" {
@@ -255,7 +302,7 @@ async fn next_clarify_frame(socket: &mut Socket) -> Value {
     }
 }
 
-async fn next_event(socket: &mut Socket) -> Value {
+async fn next_event(socket: &mut TestSocket) -> Value {
     loop {
         let frame = next_json(socket).await;
         if frame["method"] == "event" {
@@ -265,7 +312,7 @@ async fn next_event(socket: &mut Socket) -> Value {
 }
 
 /// Read events until the terminal `message.complete`, returning every event frame seen.
-async fn terminal_events(socket: &mut Socket) -> (Vec<Value>, Value) {
+async fn terminal_events(socket: &mut TestSocket) -> (Vec<Value>, Value) {
     let mut seen = Vec::new();
     loop {
         let frame = next_event(socket).await;
@@ -277,7 +324,7 @@ async fn terminal_events(socket: &mut Socket) -> (Vec<Value>, Value) {
     }
 }
 
-async fn answer(socket: &mut Socket, request_id: &str, result: Value) {
+async fn answer(socket: &mut TestSocket, request_id: &str, result: Value) {
     let text = json!({"jsonrpc": "2.0", "id": request_id, "result": result}).to_string();
     socket.send(Message::Text(text)).await.unwrap();
 }
@@ -349,7 +396,12 @@ impl FixtureServer {
     /// response, so this is the deterministic point to race an RPC against a provider
     /// response that is still in flight.
     fn wait_for_requests(&self, count: usize) {
-        for _ in 0..500 {
+        // Liveness bound only (30s, matching `next_json`): under parallel
+        // load the worker thread plus store/registry setup can take well
+        // over 5s of wall time to issue its first provider request, while
+        // the request itself is never lost. Panicking earlier only converts
+        // host starvation into a spurious fixture failure.
+        for _ in 0..3_000 {
             if self.raw.lock().unwrap().len() >= count {
                 return;
             }
@@ -462,8 +514,14 @@ fn clarify_arguments() -> String {
 }
 
 fn capability_provider(base_url: String) -> GatewayProviderConfig {
+    // Production-default deadlines (`GatewayProviderConfig::new`: 5s per
+    // provider request, 60s per turn). A tighter artificial turn bound made
+    // loaded-host runs fail with failure_reason=timeout ("tool turn deadline
+    // expired") even though every round trip was healthy loopback work; the
+    // pinned oracle's clarify wait defaults to 90s, so a 5s whole-turn bound
+    // (including time parked awaiting the test's own answer) is tighter than
+    // any contract under test. The dedicated timeout test overrides this.
     GatewayProviderConfig::new(base_url, "gateway-fixture")
-        .with_timeouts(Duration::from_secs(2), Duration::from_secs(5))
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

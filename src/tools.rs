@@ -98,10 +98,12 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 /// Default cap on the result bytes returned by one call.
 pub const DEFAULT_MAX_RESULT_BYTES: usize = 64 * 1024;
-/// Default per-call deadline.
-pub const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(2);
-/// Hard upper bound a per-call deadline may request.
-pub const MAX_TOOL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Default per-call deadline. Upstream tools are bounded by their own budgets (terminal 600s,
+/// web/HTTP clients, code execution), not by a 2s runtime cap; a tight default turned ordinary
+/// filesystem and SQLite-backed tools into spurious `timeout` results under any machine load.
+pub const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Hard upper bound a per-call deadline may request without a per-tool ceiling.
+pub const MAX_TOOL_TIMEOUT: Duration = Duration::from_secs(300);
 /// Extra wall time the asynchronous interactive executor allows its worker to report a
 /// deadline-driven result before the runtime itself gives up.
 const INTERACTIVE_SETTLE_GRACE: Duration = Duration::from_millis(250);

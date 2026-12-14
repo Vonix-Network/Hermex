@@ -1,8 +1,9 @@
 use hermes_agent_rs::provider::anthropic;
 use hermes_agent_rs::provider::api_mode::{ApiMode, ApiModeProvider};
 use hermes_agent_rs::provider::{
-    default_provider_registry, DeltaSink, Provider, ProviderDelta, ProviderErrorKind,
-    ProviderMessage, ProviderRequest, ProviderToolCall, ProviderToolCallingRequest,
+    default_provider_registry, CompletionMode, DeltaSink, Provider, ProviderConversationRequest,
+    ProviderDelta, ProviderErrorKind, ProviderMessage, ProviderRequest, ProviderToolCall,
+    ProviderToolCallingRequest,
 };
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -396,6 +397,47 @@ fn anthropic_tool_calling_request_places_the_system_prompt_at_top_level() {
         body["messages"],
         json!([{"role": "user", "content": "hello"}])
     );
+}
+
+#[test]
+fn anthropic_streaming_transport_delivers_deltas_from_the_socket() {
+    let response_body = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    let server = fixture_server(http_response("text/event-stream", response_body));
+    let provider = ApiModeProvider::new(
+        ApiMode::AnthropicMessages,
+        &server.base_url,
+        "claude-sonnet-4-6",
+    )
+    .with_api_key("sk-ant-test");
+    let messages = vec![ProviderMessage::user("hello")];
+    let request = ProviderConversationRequest {
+        model: "claude-sonnet-4-6",
+        messages: &messages,
+        mode: CompletionMode::Streaming,
+        system: None,
+    };
+    let mut sink = CollectedDeltas::default();
+    let response = provider
+        .execute_conversation_with_sink(&request, &mut sink)
+        .expect("anthropic streaming transport");
+    assert_eq!(response.content, "hi");
+    assert_eq!(sink.0, vec![ProviderDelta::Text("hi".into())]);
+
+    let request = server.finish();
+    assert_eq!(request_body(&request)["stream"], true);
 }
 
 #[test]

@@ -4,7 +4,7 @@ use serde_json::{json, Map};
 use serde_yaml::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -1034,6 +1034,17 @@ impl LocalOpenAiProvider {
         stream
             .shutdown(std::net::Shutdown::Write)
             .map_err(|error| ProviderError::from_io("request shutdown", error))?;
+        if mode == CompletionMode::Streaming {
+            if let Some(sink) = sink {
+                let mut reader = BufReader::new(stream);
+                let (status, framing) = read_http_stream_head(&mut reader)?;
+                if !(200..300).contains(&status) {
+                    return Err(ProviderError::http_status(status));
+                }
+                let mut body = HttpBodyReader::new(&mut reader, framing);
+                return parse_streaming_sse_reader(&mut body, sink);
+            }
+        }
         let mut response = Vec::new();
         stream
             .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
@@ -1370,7 +1381,254 @@ fn find_http_header_end(response: &[u8]) -> Option<(usize, usize)> {
         })
 }
 
-enum ResponseFraming {
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+const MAX_CHUNK_LINE_BYTES: usize = 1024;
+const MAX_CHUNK_TRAILER_BYTES: usize = 64 * 1024;
+
+/// Read and validate an HTTP response head from a buffered transport, leaving
+/// the body unread. Used by the incremental streaming path.
+pub(crate) fn read_http_stream_head(
+    reader: &mut impl BufRead,
+) -> Result<(u16, ResponseFraming), ProviderError> {
+    let mut head = Vec::new();
+    loop {
+        let mut line = Vec::new();
+        let read = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|error| ProviderError::from_io("response header read", error))?;
+        if read == 0 {
+            return Err(ProviderError::malformed_response(
+                "provider returned an incomplete HTTP response",
+            ));
+        }
+        head.extend_from_slice(&line);
+        if head.len() > MAX_HTTP_HEADER_BYTES {
+            return Err(ProviderError::malformed_response(
+                "provider HTTP headers exceed the bounded size",
+            ));
+        }
+        if line == b"\r\n" || line == b"\n" {
+            break;
+        }
+    }
+    let headers = std::str::from_utf8(&head)
+        .map_err(|_| ProviderError::malformed_response("provider returned invalid HTTP headers"))?;
+    let status_line = headers.lines().next().ok_or_else(|| {
+        ProviderError::malformed_response("provider returned an empty HTTP status line")
+    })?;
+    let mut status_parts = status_line.split_whitespace();
+    let version = status_parts.next().unwrap_or_default();
+    let status = status_parts
+        .next()
+        .and_then(|code| code.parse::<u16>().ok())
+        .filter(|code| (100..=999).contains(code))
+        .ok_or_else(|| {
+            ProviderError::malformed_response("provider returned an invalid HTTP status")
+        })?;
+    if !version.starts_with("HTTP/") {
+        return Err(ProviderError::malformed_response(
+            "provider returned an invalid HTTP protocol",
+        ));
+    }
+    Ok((status, response_framing(headers)?))
+}
+
+/// Incrementally decode an HTTP response body over a buffered transport.
+///
+/// `Content-Length`, `Transfer-Encoding: chunked`, and read-until-close bodies
+/// are all supported; decoded bytes are capped at [`MAX_HTTP_RESPONSE_BYTES`].
+pub(crate) struct HttpBodyReader<'a, R: BufRead> {
+    reader: &'a mut R,
+    state: HttpBodyState,
+    decoded: usize,
+}
+
+enum HttpBodyState {
+    ContentLength(usize),
+    Chunked { remaining: usize, need_crlf: bool },
+    UntilClose,
+    Done,
+}
+
+impl<'a, R: BufRead> HttpBodyReader<'a, R> {
+    pub(crate) fn new(reader: &'a mut R, framing: ResponseFraming) -> Self {
+        let state = match framing {
+            ResponseFraming::ContentLength(length) => HttpBodyState::ContentLength(length),
+            ResponseFraming::Chunked => HttpBodyState::Chunked {
+                remaining: 0,
+                need_crlf: false,
+            },
+            ResponseFraming::UntilClose => HttpBodyState::UntilClose,
+        };
+        Self {
+            reader,
+            state,
+            decoded: 0,
+        }
+    }
+
+    fn account(&mut self, bytes: usize) -> std::io::Result<()> {
+        self.decoded = self.decoded.saturating_add(bytes);
+        if self.decoded > MAX_HTTP_RESPONSE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "provider response exceeds the bounded response size",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> std::io::Result<Vec<u8>> {
+        let mut line = Vec::new();
+        let read = self.reader.read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "provider chunked body ended without a size line",
+            ));
+        }
+        if line.len() > MAX_CHUNK_LINE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "provider chunk size line exceeds the bounded size",
+            ));
+        }
+        if line.ends_with(b"\n") {
+            line.pop();
+        }
+        if line.ends_with(b"\r") {
+            line.pop();
+        }
+        Ok(line)
+    }
+
+    fn read_trailers(&mut self) -> std::io::Result<()> {
+        let mut total = 0usize;
+        loop {
+            let line = self.read_line()?;
+            total = total.saturating_add(line.len().saturating_add(2));
+            if total > MAX_CHUNK_TRAILER_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "provider chunked trailers exceed the bounded size",
+                ));
+            }
+            if line.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn parse_chunk_size(line: &[u8]) -> std::io::Result<usize> {
+        let text = std::str::from_utf8(line).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "provider chunk size is not UTF-8",
+            )
+        })?;
+        let size_text = text.split(';').next().unwrap_or_default().trim();
+        if size_text.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "provider returned an empty chunk size",
+            ));
+        }
+        let size = usize::from_str_radix(size_text, 16).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "provider returned an invalid chunk size",
+            )
+        })?;
+        if size > MAX_HTTP_RESPONSE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "provider chunk exceeds the bounded response size",
+            ));
+        }
+        Ok(size)
+    }
+}
+
+impl<R: BufRead> Read for HttpBodyReader<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            match std::mem::replace(&mut self.state, HttpBodyState::Done) {
+                HttpBodyState::Done => return Ok(0),
+                HttpBodyState::UntilClose => {
+                    self.state = HttpBodyState::UntilClose;
+                    let read = self.reader.read(out)?;
+                    if read > 0 {
+                        self.account(read)?;
+                    }
+                    return Ok(read);
+                }
+                HttpBodyState::ContentLength(remaining) => {
+                    if remaining == 0 {
+                        return Ok(0);
+                    }
+                    let want = out.len().min(remaining);
+                    let read = self.reader.read(&mut out[..want])?;
+                    if read == 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "provider response body ended before its content length",
+                        ));
+                    }
+                    self.account(read)?;
+                    self.state = HttpBodyState::ContentLength(remaining - read);
+                    return Ok(read);
+                }
+                HttpBodyState::Chunked {
+                    remaining,
+                    need_crlf,
+                } => {
+                    if remaining == 0 {
+                        if need_crlf {
+                            let mut boundary = [0u8; 2];
+                            self.reader.read_exact(&mut boundary)?;
+                            if boundary != *b"\r\n" {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "provider returned a malformed chunk boundary",
+                                ));
+                            }
+                        }
+                        let line = self.read_line()?;
+                        let size = Self::parse_chunk_size(&line)?;
+                        if size == 0 {
+                            self.read_trailers()?;
+                            return Ok(0);
+                        }
+                        self.state = HttpBodyState::Chunked {
+                            remaining: size,
+                            need_crlf: true,
+                        };
+                        continue;
+                    }
+                    let want = out.len().min(remaining);
+                    let read = self.reader.read(&mut out[..want])?;
+                    if read == 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "provider chunked body ended before its chunk",
+                        ));
+                    }
+                    self.account(read)?;
+                    self.state = HttpBodyState::Chunked {
+                        remaining: remaining - read,
+                        need_crlf,
+                    };
+                    return Ok(read);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) enum ResponseFraming {
     ContentLength(usize),
     Chunked,
     UntilClose,
@@ -1755,6 +2013,22 @@ pub fn parse_streaming_sse_with_sink(
         }
     }
     accumulator.consume_event(event_name.as_deref(), &data)?;
+    accumulator.finish()
+}
+
+/// Decode an OpenAI-compatible SSE stream as its bytes arrive, feeding every
+/// native delta to `sink` before the response completes.
+pub fn parse_streaming_sse_reader(
+    reader: &mut dyn Read,
+    sink: &mut dyn DeltaSink,
+) -> Result<ProviderResponse, ProviderError> {
+    let mut accumulator = StreamingAccumulator {
+        sink: Some(sink),
+        ..StreamingAccumulator::default()
+    };
+    api_mode::for_each_sse_event_reader(reader, |event_name, data| {
+        accumulator.consume_event(event_name, data)
+    })?;
     accumulator.finish()
 }
 

@@ -76,8 +76,8 @@ percentage.
 | L1 | Substrate parity | 12 | 10 |
 | L2 | Config, profiles, secrets | 10 | 6 |
 | L3 | Persistence, sessions, search, export | 12 | 4 |
-| L4 | Providers, auth, model routing, streaming | 17 | 6 |
-| L5 | Agent kernel | 14 | 1 |
+| L4 | Providers, auth, model routing, streaming | 19 | 6 |
+| L5 | Agent kernel | 14 | 4 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 2 |
 | L8 | Cron and scheduler | 9 | 3 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **164** | **41** |
+| **Total** | | **166** | **44** |
 
 ---
 
@@ -285,16 +285,31 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   counts and catalog-priced cost, accumulated durably per session (schema v5 `usage` ledger) and
   exposed through `session.usage`. **ev:** `src/provider.rs`, `src/provider/*`, `src/agent.rs`,
   `src/persistence.rs`, `src/gateway.rs`, `tests/usage_accounting.rs`
+- [ ] **L4-18 Streaming delta channel** — `ProviderResponse` carries a finished response only, so
+  the agent's `text_delta` is one chunk per call and `reasoning_delta` never fires from built-ins
+  (kernel lane blocker). Accept: an incremental channel (text + reasoning + tool-call deltas) that
+  every API-mode decoder feeds, with the agent emitting per-chunk events.
+- [ ] **L4-19 System prompt slot in tool-calling requests** — `ProviderToolCallingRequest` has no
+  system slot, so the assembled system prompt and memory block cannot ride a tool-calling turn
+  (kernel lane blocker). Accept: a `system` field encoded per API mode (top-level `system` for
+  Anthropic, `systemInstruction` for Gemini, leading system message for chat/Responses) with tests
+  asserting placement per mode.
 
 ## L5 — Agent kernel
 
 Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_compressor.py`.
 
-- [ ] **L5-01 Turn loop parity** — message assembly, tool dispatch rounds, iteration cap,
-  stop conditions, final answer shaping.
-- [ ] **L5-02 System prompt assembly** — identity, memory block, project block, tool guidance,
-  token budget, stable ordering (prompt-cache friendly).
+- [x] **L5-01 Turn loop parity** — message assembly, tool dispatch rounds, iteration cap, stop
+  conditions, final answer shaping. **ev:** `src/agent.rs` (caps and stop conditions preserved; a
+  provider error mid-round emits `error` and commits no fabricated row), `tests/agent_kernel.rs`
+- [x] **L5-02 System prompt assembly** — identity, memory block, project block, tool guidance,
+  token budget, stable ordering (prompt-cache friendly). **ev:** `build_system_prompt` with
+  deterministic section order, `compress::Budget` hard cap, byte-stability test
 - [ ] **L5-03 Streaming UI events** — delta/reasoning/tool events in the upstream event shape.
+  **partial:** typed `text_delta`/`reasoning_delta`/`tool_start`/`tool_result`/`turn_done`/`error`
+  exist and the SSE text path and tool events are wired; the provider tool-calling seam is buffered
+  (`ProviderResponse` has no delta channel), so `text_delta` is one chunk per response and
+  `reasoning_delta` never fires from built-ins. Blocked on L4-18. **ev:** `src/agent.rs`
 - [ ] **L5-04 Tool executor** — argument validation, parallel batches, result truncation,
   deduplication, per-tool error copy.
 - [ ] **L5-05 Approvals in the loop** — `approval/` gate: ask/allow/deny, yolo mode, floor rules,
@@ -303,13 +318,19 @@ Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_co
   refusal wording, fail-closed config parsing; still open: approval timeout, session/permanent
   grants, smart-mode model call, interactive prompt transport and agent-loop wiring. **ev:**
   `src/approval.rs`, `tests/approval.rs` (26 passed)
-- [ ] **L5-06 Cancellation and interruption** — cancel mid-stream and mid-tool, no fabricated
-  answer, resumable state.
+- [x] **L5-06 Cancellation and interruption** — cancel mid-stream and mid-tool, no fabricated
+  answer, resumable state. **ev:** post-provider cancel commits no assistant row, the pending turn
+  is released exactly once and the session resumes; mid-tool cancel keeps only the structural call
+  row plus a cancelled placeholder, never partial tool output
 - [x] **L5-07 Compression** — `partial_compress.py`, `trajectory_compressor.py`, `mem_trim.py`:
   thresholds, protected turns, deterministic summary boundaries. **ev:** `src/compress.rs`
   (token estimator, protected spans, turn-grouped boundaries, budget assembly order, stable
   elision markers), `tests/compress.rs` (18 passed)
 - [ ] **L5-08 Memory injection** — MEMORY/USER blocks, char budget, consolidation.
+  **partial:** load, dedupe, oldest-first whole-entry trimming, stable block and
+  missing-file-as-empty are implemented and exposed through `Agent::system_prompt`, but the block
+  is not auto-attached to tool-calling provider requests because those requests have no system slot
+  (L4-19). **ev:** `src/agent.rs`
 - [ ] **L5-09 Session rules** — `session_rules/` (18 modules): create, turns, surfaces, media,
   imports, results.
 - [ ] **L5-10 Delegation/subagents** — spawn, isolation, context passing, return contract,

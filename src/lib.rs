@@ -23,5 +23,6 @@ pub mod terminal;
 pub mod tools;
 pub mod turns;
 pub mod util;
+pub mod web_server;
 
 pub use error::AppError;

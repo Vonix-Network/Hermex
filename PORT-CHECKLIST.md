@@ -76,7 +76,7 @@ percentage.
 | L1 | Substrate parity | 12 | 0 |
 | L2 | Config, profiles, secrets | 10 | 0 |
 | L3 | Persistence, sessions, search, export | 12 | 4 |
-| L4 | Providers, auth, model routing, streaming | 17 | 5 |
+| L4 | Providers, auth, model routing, streaming | 17 | 6 |
 | L5 | Agent kernel | 14 | 0 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 2 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 0 |
-| **Total** | | **164** | **22** |
+| **Total** | | **164** | **23** |
 
 ---
 
@@ -260,10 +260,10 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   stream abort, partial-response handling.
 - [ ] **L4-16 Provider plugins** — `providers/plugin_reload.py`, `plugin_provider_requests.py`:
   third-party provider load and request shaping.
-- [ ] **L4-17 Usage and cost surface** — `ProviderResponse` carries no token/cost fields, so the
-  gateway `session.usage` meter reports zero/unknown while counting provider responses exactly
-  (gateway lane G blocker). Accept: prompt/completion/cached token counts and cost per response,
-  accumulated per session and exposed through `session.usage`.
+- [x] **L4-17 Usage and cost surface** — per-response prompt/completion/cached/reasoning token
+  counts and catalog-priced cost, accumulated durably per session (schema v5 `usage` ledger) and
+  exposed through `session.usage`. **ev:** `src/provider.rs`, `src/provider/*`, `src/agent.rs`,
+  `src/persistence.rs`, `src/gateway.rs`, `tests/usage_accounting.rs`
 
 ## L5 — Agent kernel
 

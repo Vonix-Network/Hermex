@@ -392,7 +392,14 @@ fn timeout_is_bounded_and_recorded() {
     let (session, response) = agent
         .chat_with_tools_options("slow", None, None, &options)
         .expect("timeout is a tool result, not a turn crash");
-    assert!(started.elapsed() < Duration::from_secs(1));
+    // The invariant is "the 25 ms tool deadline fired instead of waiting out the probe's 5 s
+    // sleep". A 1 s bound asserted machine speed as much as behaviour and flaked whenever other
+    // lanes were compiling; 3 s still proves the deadline won, with margin for a loaded host.
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(response, "timed out");
     let _ = server.finish();
 

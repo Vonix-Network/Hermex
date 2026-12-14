@@ -101,4 +101,14 @@ a proxy front door and a parseable original. The candidate is the app, so the pa
 - **Inventory reconciliation** for L15-03: the committed `parity/inventory/*.json` plus
   `parity/CLI-COVERAGE.md`, where every family is covered or explicitly listed as a gap.
 
+## D7 — Port map, correction ledger and audits are repository scripts
 
+**Status:** accepted (L0-07, L0-08, L0-09, L15-03, L15-04, L15-05, L15-06)
+
+`rust-anything map`, `rules` and `app drift` operate on a `rust/` proxy-unit scaffold; the candidate is one standalone crate (D4, D6). The records are generated instead by `scripts/parity/port-map.py` (`parity/PORT-MAP.md`), `scripts/parity/rules.py` (`parity/RULES.md`, with `--add` appending to this log), `scripts/parity/reconcile-obligations.py` (`parity/OBLIGATIONS-RECONCILED.md`), `scripts/parity/drift-check.py` (`parity/UPSTREAM-PIN.json`) and `scripts/parity/audit.py` (`parity/AUDIT.md`, `parity/NON-FUNCTIONAL.json`). Each reads the checklist, the pinned tree and the built binary; none fetches.
+
+**Why:** the measured record must describe the real app, not a proxy crate that does not exist.
+
+**Cost:** family-to-file knowledge lives in the ordered table in `scripts/parity/port-map.py`; a new upstream family or Rust home must be added there or it shows as absent.
+
+**Revisit when:** a `rust/` proxy layout is reintroduced, or rust-anything gains a standalone-crate mode for map/rules/drift.

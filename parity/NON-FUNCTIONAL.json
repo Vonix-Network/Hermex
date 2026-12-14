@@ -1,0 +1,30 @@
+{
+ "schema": "hermes-port/nonfunctional@1",
+ "recorded_at": "2026-12-14T08:36:36+00:00",
+ "binary": "hermes-agent-rs",
+ "binary_sha256": "f5990ae0b31ca0550ab94e2a6e899e9841c37ada4700b52884955a6873ec371f",
+ "binary_size_mib": 15.75,
+ "version": {
+  "exit": 0,
+  "median_ms": 2.62,
+  "max_ms": 3.9,
+  "rss_mib": 5.14
+ },
+ "tools_list_json": {
+  "exit": 0,
+  "median_ms": 7.82,
+  "max_ms": 8.49,
+  "rss_mib": 11.17
+ },
+ "envelope": {
+  "schema": "hermes-port/nonfunctional-envelope@1",
+  "binary": "release",
+  "runs": 15,
+  "binary_size_mib_max": 24,
+  "version_median_ms_max": 100,
+  "version_rss_mib_max": 32,
+  "tools_list_json_median_ms_max": 250,
+  "tools_list_json_rss_mib_max": 64,
+  "rationale": "Release build on the 4-core CI host. Envelope is ~1.5x the measured binary size and >10x the measured startup/RSS headroom, so a routine dependency bump does not red the gate while a debug binary, a Python fallback or an accidental runtime load does."
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "schema": "hermes-port/nonfunctional-envelope@1",
+ "binary": "release",
+ "runs": 15,
+ "binary_size_mib_max": 24,
+ "version_median_ms_max": 100,
+ "version_rss_mib_max": 32,
+ "tools_list_json_median_ms_max": 250,
+ "tools_list_json_rss_mib_max": 64,
+ "rationale": "Release build on the 4-core CI host. Envelope is ~1.5x the measured binary size and >10x the measured startup/RSS headroom, so a routine dependency bump does not red the gate while a debug binary, a Python fallback or an accidental runtime load does."
+}

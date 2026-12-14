@@ -4,45 +4,27 @@
 Reads the upstream module list and parses the Rust `Command` enum from src/cli.rs, then
 writes parity/CLI-COVERAGE.md with one row per upstream command family.
 
-Usage: scripts/parity/cli-coverage.py [--upstream DIR] [--rust DIR] [--write]
+Usage: scripts/parity/cli-coverage.py [--upstream DIR] [--rust DIR] [--write|--check]
 """
 from __future__ import annotations
 
 import argparse
-import re
+import sys
 from pathlib import Path
 
-# Rust `Command` variants that are not upstream subcommand modules, and vice versa.
-RUST_ONLY = {"chat", "project", "pm"}
-UPSTREAM_ALIASES = {"import_cmd": "import", "computer_use_screen": "computer-use"}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import parity_lib as lib
+
+UPSTREAM_ALIASES = lib.UPSTREAM_ALIASES
 
 
 def rust_commands(cli_rs: Path) -> list[str]:
-    text = cli_rs.read_text(encoding="utf-8")
-    m = re.search(r"pub enum Command \{(.*?)\n\}", text, re.S)
-    if not m:
-        raise SystemExit(f"cannot find `pub enum Command` in {cli_rs}")
-    names: list[str] = []
-    for line in m.group(1).splitlines():
-        line = line.strip()
-        v = re.match(r"([A-Z][A-Za-z0-9]*)\s*[(,]", line) or re.match(r"([A-Z][A-Za-z0-9]*)\s*$", line)
-        if v:
-            names.append(re.sub(r"(?<!^)(?=[A-Z])", "-", v.group(1)).lower())
-    return names
+    return lib.rust_commands(cli_rs)
 
 
 def rust_subcommands(cli_rs: Path) -> dict[str, list[str]]:
-    text = cli_rs.read_text(encoding="utf-8")
-    out: dict[str, list[str]] = {}
-    for m in re.finditer(r"pub enum (\w+Command) \{(.*?)\n\}", text, re.S):
-        name = re.sub(r"(?<!^)(?=[A-Z])", "-", m.group(1)).lower().replace("-command", "")
-        variants = []
-        for line in m.group(2).splitlines():
-            v = re.match(r"\s*([A-Z][A-Za-z0-9]*)", line)
-            if v:
-                variants.append(re.sub(r"(?<!^)(?=[A-Z])", "-", v.group(1)).lower())
-        out[name] = variants
-    return out
+    return lib.rust_subcommands(cli_rs)
 
 
 def main() -> int:
@@ -50,6 +32,7 @@ def main() -> int:
     ap.add_argument("--upstream", default="/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3")
     ap.add_argument("--rust", default=".")
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
 
     up = Path(args.upstream) / "hermes_cli" / "subcommands"
@@ -70,6 +53,7 @@ def main() -> int:
     implemented = sum(1 for r in rows if r[2] == "yes")
     total = len(rows)
     lines = [
+        lib.generated_notice("cli-coverage.py"),
         "# CLI coverage: upstream command families vs Rust front door",
         "",
         f"- Upstream modules: `hermes_cli/subcommands/*.py` → **{total}** command families",
@@ -85,12 +69,22 @@ def main() -> int:
     ]
     for alias, mod, state, detail in rows:
         lines.append(f"| {alias} | `{mod}.py` | {state} | {detail} |")
+    upstream_names = {UPSTREAM_ALIASES.get(mod, mod) for mod in modules}
+    rust_only = sorted(have - upstream_names)
     lines += [
         "",
-        f"Rust-only front-door commands: {', '.join(f'`{c}`' for c in sorted(RUST_ONLY))}",
+        f"Rust-only front-door commands: {', '.join(f'`{c}`' for c in rust_only)}",
         "",
     ]
     md = "\n".join(lines)
+    if args.check:
+        out = Path(args.rust) / "parity" / "CLI-COVERAGE.md"
+        current = out.read_text(encoding="utf-8") if out.is_file() else ""
+        if current != md:
+            print(f"CLI_COVERAGE_DRIFT {out} is not generated; run scripts/parity/cli-coverage.py --write", file=sys.stderr)
+            return 1
+        print(f"CLI_COVERAGE_OK {implemented}/{total}")
+        return 0
     if args.write:
         out = Path(args.rust) / "parity" / "CLI-COVERAGE.md"
         out.parent.mkdir(parents=True, exist_ok=True)

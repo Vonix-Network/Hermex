@@ -84,11 +84,11 @@ percentage.
 | L9 | Gateway wire, platforms, TUI, ACP | 12 | 1 |
 | L10 | Plugins, skills hub, memory providers | 8 | 0 |
 | L11 | CLI front door and command surface | 10 | 0 |
-| L12 | Web server, dashboard, desktop app | 7 | 2 |
+| L12 | Web server, dashboard, desktop app | 7 | 3 |
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **167** | **61** |
+| **Total** | | **167** | **62** |
 
 ---
 
@@ -571,7 +571,12 @@ Oracle: `hermes_cli/web_server*.py` (≈40), `dashboard_*.py`, `apps/`, `web/`, 
   `POST /api/chat` streams `delta`/`done`/`error` frames, `GET /api/events` resumes a session
   stream, client disconnect cancels through the shared cancel path, `POST /api/files` enforces a
   size cap, refuses executable extensions and never overwrites
-- [ ] **L12-03 Dashboard** — process/status views, cron, kanban, memory, profiles panels.
+- [x] **L12-03 Dashboard** — process/status views, cron, kanban, memory, profiles panels. **ev:**
+  `src/dashboard.rs` (typed `PanelData` for status, sessions, usage, cron, kanban, memory and
+  profiles read from the same production stores as the CLI, row caps with `total`/`truncated`),
+  JSON routes `GET /api/dashboard/*` behind the existing auth, and `GET /dashboard` server-rendered
+  HTML with escaped interpolation, profile-timezone timestamps, per-panel empty states and a golden
+  file. `tests/dashboard.rs` 8 + `web_server` 11 passed
 - [ ] **L12-04 Desktop app** — build/run the desktop shell, window lifecycle, tray/menu.
 - [ ] **L12-05 Preview pane bridge** — `desktop_preview`/`drive_preview`/annotate over CDP.
 - [ ] **L12-06 Themes and skins** — theme tokens, skin engine, persistence.

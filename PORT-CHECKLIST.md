@@ -80,7 +80,7 @@ percentage.
 | L5 | Agent kernel | 14 | 6 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 3 |
-| L8 | Cron and scheduler | 9 | 3 |
+| L8 | Cron and scheduler | 9 | 7 |
 | L9 | Gateway wire, platforms, TUI, ACP | 12 | 0 |
 | L10 | Plugins, skills hub, memory providers | 8 | 0 |
 | L11 | CLI front door and command surface | 10 | 0 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **166** | **51** |
+| **Total** | | **166** | **55** |
 
 ---
 
@@ -418,15 +418,25 @@ Oracle: `cron/` (70 modules). Rust today: create/list/update/pause/resume/remove
 - [x] **L8-03 Scheduler tick** — `scheduler_tick.py`: due selection, claim, fire, bookkeeping.
   **ev:** `Scheduler::tick` in `src/cron.rs`; in-process (no background thread), atomic claim under
   the store lock
-- [ ] **L8-04 Worker bootstrap** — detached worker, env, prompt build, turn verdict.
+- [x] **L8-04 Worker bootstrap** — detached worker, env, prompt build, turn verdict. **ev:**
+  `src/cron/worker.rs` (`JobWorker` trait, ok/error/cancelled/timeout verdict mapping,
+  `HERMES_HOME`/`PROFILE`/`SESSION_ID`/`CRON_JOB_ID` snapshot builder, deterministic test worker;
+  no real detached spawn in this lane)
 - [x] **L8-05 Cancellation** — `cancellation.py`: cancel an in-flight run by execution id, kill the
   worker, record the outcome. **ev:** `src/cron/cancel.rs` (process-group signal, bounded grace,
   `cancelled` record; no-live-run no-op preserved)
-- [ ] **L8-06 Delivery** — `scheduler_delivery*.py`: origin room, media, standalone, unloaded,
-  failure copy.
-- [ ] **L8-07 Missed runs and incidents** — `missed_runs.py`, `incidents.py`, `unreachable_retry.py`.
-- [ ] **L8-08 Ownership/adoption** — `scheduler_ownership.py`, `scheduler_adoption.py`: two
-  gateways cannot double-fire.
+- [x] **L8-06 Delivery** — `scheduler_delivery*.py`: origin room, media, standalone, unloaded,
+  failure copy. **ev:** `src/cron/delivery.rs` (`DeliveryPayload` for Origin/Standalone/Room;
+  non-empty stdout → payload, empty → none, error/timeout → failure copy with exit code; media refs
+  from the output dir; missing transport returns `DeliveryError::Unavailable`)
+- [x] **L8-07 Missed runs and incidents** — `missed_runs.py`, `incidents.py`, `unreachable_retry.py`.
+  **ev:** `src/cron/missed.rs` + `retry.rs` (1 h grace window, missed ledger rows, one
+  `{job_id,kind,at,detail}` incident per occurrence, schedule re-anchored so no backlog fires,
+  N-attempt backoff ending `failed` with attempt history)
+- [x] **L8-08 Ownership/adoption** — `scheduler_ownership.py`, `scheduler_adoption.py`: two
+  gateways cannot double-fire. **ev:** `src/cron/ownership.rs` (`owner.json` with instance/boot/pid/
+  heartbeat, 60 s lease, death checks on boot id, pid and heartbeat, atomic claim under the store
+  lock, `running` rows adopted as `interrupted`)
 - [ ] **L8-09 Script and monitor jobs** — `scheduler_script.py`, `monitor.py`: no-agent mode,
   verbatim stdout, empty-stdout silence, timeout alert. **partial:** script/no-agent execution done
   with verbatim non-empty stdout, empty-stdout silence, non-zero/timeout error payload and output

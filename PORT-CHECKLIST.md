@@ -79,7 +79,7 @@ percentage.
 | L4 | Providers, auth, model routing, streaming | 19 | 6 |
 | L5 | Agent kernel | 14 | 4 |
 | L6 | Tools and toolsets | 18 | 2 |
-| L7 | Terminal backends and process registry | 9 | 2 |
+| L7 | Terminal backends and process registry | 9 | 3 |
 | L8 | Cron and scheduler | 9 | 3 |
 | L9 | Gateway wire, platforms, TUI, ACP | 12 | 0 |
 | L10 | Plugins, skills hub, memory providers | 8 | 0 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **166** | **44** |
+| **Total** | | **166** | **45** |
 
 ---
 
@@ -384,8 +384,16 @@ Oracle: `terminal_backends/` (51 modules), `tools/terminal_*.py`, `tools/process
 
 - [x] **L7-01 Local backend** — shell selection, cwd, env, timeout, exit codes, ANSI passthrough.
   **ev:** `src/terminal/local.rs`, `tests/terminal_backends.rs` (15 passed)
-- [ ] **L7-02 Docker backend** — image, mounts, egress policy, ownership, cleanup.
+- [x] **L7-02 Docker backend** — image, mounts, egress policy, ownership, cleanup. **ev:**
+  `src/terminal/docker.rs` (`docker run --rm -i` per command, rw/ro workspace bind, host uid:gid,
+  `--network none` default with host-network refusal, workspace-confined mounts, deterministic
+  names reaped on success/error/timeout, root-owned output reported not chowned),
+  `tests/terminal_remote.rs` (17 passed, fake `docker` argv assertions)
 - [ ] **L7-03 SSH backend** — host config, key/agent auth, workspace sync, reconnect.
+  **partial:** argv construction (`BatchMode`, `ConnectTimeout`, port, identity, `--` placement),
+  remote `cd` + env prefix, agent/key auth only with a typed password-auth refusal, faithful exit
+  codes and `255` as a distinct connection failure; workspace sync and reconnect remain. **ev:**
+  `src/terminal/ssh.rs`
 - [ ] **L7-04 Modal/Daytona/Vercel sandbox** — lifecycle, file sync, teardown, cost guard.
 - [ ] **L7-05 Device backend** — Windows/macOS device execution, path mapping, PTY.
 - [x] **L7-06 Process registry** — ownership, checkpoints, env scoping, output logs, wait policy.

@@ -22,6 +22,7 @@ pub mod provider;
 pub mod skills_hub;
 pub mod speech;
 pub mod terminal;
+pub mod tls;
 pub mod tools;
 pub mod turns;
 pub mod util;

@@ -1988,12 +1988,12 @@ async fn per_session_exclusive_turn_and_execution_generation_are_enforced() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn non_loopback_or_credential_bearing_provider_routes_are_rejected() {
+async fn plaintext_remote_or_credential_bearing_provider_routes_are_rejected() {
     for (base_url, expected) in [
         ("http://10.2.3.4:8080", "loopback"),
         ("http://example.com:8080", "loopback"),
-        ("https://127.0.0.1:8080", "http://"),
         ("http://user:pass@127.0.0.1:8080", "unsupported components"),
+        ("https://user:pass@example.com", "unsupported components"),
     ] {
         let config = GatewayProviderConfig::new(base_url, "gateway-fixture");
         let error = config.validate().unwrap_err().to_string();
@@ -2002,21 +2002,22 @@ async fn non_loopback_or_credential_bearing_provider_routes_are_rejected() {
             "{base_url} rejection was {error:?}, expected {expected:?}"
         );
     }
-    assert!(
-        GatewayProviderConfig::new("http://127.0.0.1:8080", "gateway-fixture")
-            .validate()
-            .is_ok()
-    );
-    assert!(
-        GatewayProviderConfig::new("http://[::1]:8080", "gateway-fixture")
-            .validate()
-            .is_ok()
-    );
-    assert!(
-        GatewayProviderConfig::new("http://localhost:8080", "gateway-fixture")
-            .validate()
-            .is_ok()
-    );
+    // Loopback plaintext and any TLS route (loopback or remote) are allowed:
+    // https carries the credential inside a verified session.
+    for base_url in [
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+        "http://localhost:8080",
+        "https://127.0.0.1:8080",
+        "https://api.example.test",
+    ] {
+        assert!(
+            GatewayProviderConfig::new(base_url, "gateway-fixture")
+                .validate()
+                .is_ok(),
+            "{base_url} should be accepted"
+        );
+    }
 
     let root = std::env::temp_dir().join(format!(
         "hermes-rs-gateway-public-{}-{}",

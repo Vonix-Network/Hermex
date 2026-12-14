@@ -12,25 +12,28 @@
 //!   bearer token when set. No public reader is contacted by default.
 //! - `web_extract` fetches targets directly with the bounded std-only HTTP
 //!   transport below (the oracle delegates this to vendor extract backends;
-//!   those vendor APIs need credentials and TLS this build does not have, so
-//!   direct fetch is the seam and its limits are stated on every error).
+//!   those vendor APIs need credentials this build does not have, so direct
+//!   fetch is the seam and its limits are stated on every error).
 //!
-//! The transport is plain `http://` only: there is no TLS stack in this build,
-//! so an `https://` provider endpoint or target fails explicitly instead of
-//! pretending. Model-supplied URLs are SSRF-gated in production mode (every
-//! resolved address is checked against the blocked ranges and the dial uses
-//! a checked address); loopback/private targets are reachable only through
-//! [`WebProviderConfig::for_fixtures`], which exists for deterministic tests.
-//! Operator-configured provider endpoints are trusted to be loopback/private
-//! (a self-hosted SearXNG is legitimately local) but the cloud-metadata floor
-//! stays blocked in every mode.
+//! The transport speaks `http://` and `https://`; `https` goes through the
+//! rustls client in [`crate::tls`], verified against the system roots (or a
+//! pinned PEM bundle for fixture tests). There is no plaintext fallback: a
+//! certificate failure surfaces as an error entry. Model-supplied URLs are
+//! SSRF-gated in production mode (every resolved address is checked against
+//! the blocked ranges and the dial uses a checked address); loopback/private
+//! targets are reachable only through [`WebProviderConfig::for_fixtures`],
+//! which exists for deterministic tests. Operator-configured provider
+//! endpoints are trusted to be loopback/private (a self-hosted SearXNG is
+//! legitimately local) but the cloud-metadata floor stays blocked in every
+//! mode.
 
 use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolRegistry, ToolSchema,
 };
+use crate::tls::{HttpStream, TlsClient};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 
@@ -69,6 +72,7 @@ pub struct WebProviderConfig {
     reader_endpoint: Option<String>,
     reader_api_key: Option<String>,
     allow_loopback_targets: bool,
+    tls_roots_pem: Option<String>,
 }
 
 impl WebProviderConfig {
@@ -80,6 +84,7 @@ impl WebProviderConfig {
             reader_endpoint: env_trimmed("JINA_READER_URL"),
             reader_api_key: env_trimmed("JINA_API_KEY"),
             allow_loopback_targets: false,
+            tls_roots_pem: None,
         }
     }
 
@@ -97,7 +102,16 @@ impl WebProviderConfig {
             reader_endpoint: Some(reader_endpoint.into()),
             reader_api_key: None,
             allow_loopback_targets: true,
+            tls_roots_pem: None,
         }
+    }
+
+    /// Pin the TLS root store for `https` fetches (PEM bundle). Fixture tests
+    /// use this to trust a generated certificate authority; production leaves
+    /// it unset and verifies against the system roots.
+    pub fn with_tls_roots_pem(mut self, pem: impl Into<String>) -> Self {
+        self.tls_roots_pem = Some(pem.into());
+        self
     }
 
     /// Attach the reader bearer key (sent only to the configured reader
@@ -131,6 +145,16 @@ impl WebProviderConfig {
             SsrfMode::Fixture
         } else {
             SsrfMode::Production
+        }
+    }
+
+    /// TLS client for `https` hops: the pinned bundle when configured, else
+    /// the cached system-root client.
+    fn tls_client(&self) -> Result<TlsClient, String> {
+        match &self.tls_roots_pem {
+            Some(pem) => TlsClient::from_pem_roots(pem.as_bytes())
+                .map_err(|error| format!("web lane TLS roots: {error}")),
+            None => crate::tls::system_client().map_err(|error| error.to_string()),
         }
     }
 }
@@ -198,6 +222,16 @@ impl ParsedUrl {
 
     fn host_header(&self) -> String {
         format!("{}:{}", self.host.as_str(), self.port)
+    }
+
+    /// The TLS server name: the DNS name, or the bare IP literal (no
+    /// brackets) so rustls can match it against an IP SAN.
+    fn tls_name(&self) -> String {
+        match &self.host {
+            Host::Name(name) => name.clone(),
+            Host::V4(ip) => ip.to_string(),
+            Host::V6(ip) => ip.to_string(),
+        }
     }
 
     fn request_target(&self) -> String {
@@ -653,9 +687,8 @@ fn check_target_allowed(url: &ParsedUrl, mode: SsrfMode) -> Result<(), String> {
 
 /// Fetch `raw_url` under the production SSRF policy with a byte cap,
 /// following redirects hop-by-hop (each hop re-checked). Used by the
-/// kanban attachment lane; the built-in transport is plain HTTP only, so
-/// an https target fails closed with an explicit message rather than a
-/// synthesized body.
+/// kanban attachment lane; `http` and `https` are both supported and a TLS
+/// failure is reported as an error rather than a synthesized body.
 pub(super) fn fetch_with_cap(
     context: &ToolContext,
     raw_url: &str,
@@ -670,6 +703,7 @@ pub(super) fn fetch_with_cap(
     }
     let response = http_get(
         context,
+        None,
         &parsed,
         &[],
         "*/*",
@@ -682,7 +716,7 @@ pub(super) fn fetch_with_cap(
     Ok((response.body, response.content_type))
 }
 
-// ── Bounded plain-HTTP transport ────────────────────────────────────────────
+// ── Bounded HTTP/HTTPS transport ────────────────────────────────────────────
 
 struct HttpResponse {
     status: u16,
@@ -697,6 +731,7 @@ fn io_error(context: &str, error: &std::io::Error) -> String {
 
 fn http_get(
     context: &ToolContext,
+    config: Option<&WebProviderConfig>,
     target: &ParsedUrl,
     extra_headers: &[(String, String)],
     accept: &str,
@@ -707,18 +742,22 @@ fn http_get(
     let mut visited: Vec<String> = Vec::new();
     for _ in 0..=MAX_REDIRECTS {
         context.check().map_err(|error| error.message.clone())?;
-        if current.scheme == "https" {
-            return Err(
-                "https is not supported by the built-in transport in this build; configure an http endpoint"
-                    .to_owned(),
-            );
-        }
         let current_string = current.to_url_string();
         if visited.contains(&current_string) {
             return Err("redirect loop detected".to_owned());
         }
         visited.push(current_string);
         let addresses = resolve_checked(&current, mode)?;
+        // The root store is resolved per hop so a redirect may upgrade an
+        // `http` target to `https` without ever downgrading the reverse.
+        let tls = if current.scheme == "https" {
+            Some(match config {
+                Some(config) => config.tls_client()?,
+                None => crate::tls::system_client().map_err(|error| error.to_string())?,
+            })
+        } else {
+            None
+        };
         let response = http_get_once(
             context,
             &current,
@@ -728,6 +767,7 @@ fn http_get(
             extra_headers,
             accept,
             max_body_bytes,
+            tls.as_ref(),
         )?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let Some(location) = response.location else {
@@ -738,7 +778,13 @@ fn http_get(
                     final_url: current,
                 });
             };
-            current = resolve_redirect(&current, &location)?;
+            let next = resolve_redirect(&current, &location)?;
+            // Never downgrade: an https request must not be replayed in clear
+            // text because the peer answered with a redirect.
+            if current.scheme == "https" && next.scheme != "https" {
+                return Err("refusing to follow an https redirect to a non-https URL".to_owned());
+            }
+            current = next;
             continue;
         }
         return Ok(HttpResponse {
@@ -758,13 +804,14 @@ struct RawResponse {
     body: Vec<u8>,
 }
 
-/// One plain-HTTP JSON request for the A2A client lane.
+/// One HTTP/HTTPS JSON request for the A2A client lane.
 ///
 /// Peers are operator-configured (or an explicit model-passed URL), so the
 /// operator SSRF policy applies: private/loopback peers are legitimate,
-/// the cloud-metadata floor stays blocked. Redirects are not followed here;
-/// a peer that redirects is reported by status instead of having its
-/// credential-bearing request replayed to another origin.
+/// the cloud-metadata floor stays blocked. `https` peers verify against the
+/// system roots. Redirects are not followed here; a peer that redirects is
+/// reported by status instead of having its credential-bearing request
+/// replayed to another origin.
 pub(super) fn a2a_http_request(
     context: &ToolContext,
     raw_url: &str,
@@ -774,13 +821,7 @@ pub(super) fn a2a_http_request(
     max_body_bytes: usize,
 ) -> Result<(u16, Vec<u8>, Option<String>), String> {
     let parsed = parse_url(raw_url)?;
-    if parsed.scheme == "https" {
-        return Err(
-            "https is not supported by the built-in transport in this build; use an http peer"
-                .to_owned(),
-        );
-    }
-    if parsed.scheme != "http" {
+    if parsed.scheme != "http" && parsed.scheme != "https" {
         return Err(format!("unsupported URL scheme '{}'", parsed.scheme));
     }
     let addresses = resolve_checked(&parsed, SsrfMode::Operator)?;
@@ -793,6 +834,7 @@ pub(super) fn a2a_http_request(
         extra_headers,
         "application/json",
         max_body_bytes,
+        None,
     )?;
     if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
         return Err(format!(
@@ -813,6 +855,7 @@ fn http_get_once(
     extra_headers: &[(String, String)],
     accept: &str,
     max_body_bytes: usize,
+    tls: Option<&TlsClient>,
 ) -> Result<RawResponse, String> {
     let mut last_error: Option<String> = None;
     let mut stream: Option<TcpStream> = None;
@@ -830,12 +873,14 @@ fn http_get_once(
             Err(error) => last_error = Some(io_error("connect failed", &error)),
         }
     }
-    let mut stream =
-        stream.ok_or_else(|| last_error.unwrap_or_else(|| "connect failed".to_owned()))?;
+    let tcp = stream.ok_or_else(|| last_error.unwrap_or_else(|| "connect failed".to_owned()))?;
     let remaining = context.remaining();
     if remaining.is_zero() {
         return Err("tool execution deadline expired".to_owned());
     }
+    let mut stream =
+        HttpStream::establish(url.scheme == "https", tcp, &url.tls_name(), remaining, tls)
+            .map_err(|error| error.to_string())?;
     stream
         .set_read_timeout(Some(remaining))
         .map_err(|error| io_error("could not set read timeout", &error))?;
@@ -877,7 +922,7 @@ fn http_get_once(
 
 fn read_status_and_headers(
     context: &ToolContext,
-    reader: &mut BufReader<TcpStream>,
+    reader: &mut impl BufRead,
 ) -> Result<(u16, BTreeMap<String, String>), String> {
     let mut headers: BTreeMap<String, String> = BTreeMap::new();
     let mut total = 0usize;
@@ -925,7 +970,7 @@ fn read_status_and_headers(
 
 fn read_body(
     context: &ToolContext,
-    reader: &mut BufReader<TcpStream>,
+    reader: &mut impl BufRead,
     headers: &BTreeMap<String, String>,
     max_body_bytes: usize,
 ) -> Result<Vec<u8>, String> {
@@ -968,7 +1013,7 @@ fn read_body(
 
 fn read_chunked_body(
     context: &ToolContext,
-    reader: &mut BufReader<TcpStream>,
+    reader: &mut impl BufRead,
     max_body_bytes: usize,
 ) -> Result<Vec<u8>, String> {
     let mut body: Vec<u8> = Vec::new();
@@ -1427,6 +1472,7 @@ fn web_search_handler(
     request_url.query = Some(format!("q={}&format=json&pageno=1", percent_encode(&query)));
     let response = http_get(
         context,
+        Some(config),
         &request_url,
         &[],
         "application/json",
@@ -1513,6 +1559,7 @@ fn extract_one(
     }
     let response = match http_get(
         context,
+        Some(config),
         &parsed,
         &[],
         "text/html,application/xhtml+xml,text/plain;q=0.8,*/*;q=0.5",
@@ -1639,6 +1686,7 @@ fn jina_extract_handler(
     }
     let response = http_get(
         context,
+        Some(config),
         &request_url,
         &headers,
         "text/plain",

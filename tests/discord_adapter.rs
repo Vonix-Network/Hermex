@@ -1124,16 +1124,52 @@ fn token_never_leaks_from_config_or_an_error_body() {
 }
 
 #[test]
-fn https_api_base_fails_closed_before_a_socket() {
+fn https_api_base_never_sends_the_token_over_plaintext() {
+    // A listener that accepts TCP and drops the connection: it can never
+    // complete a TLS handshake, so `deliver` must fail before the token is
+    // written in clear text.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind plaintext trap");
+    let port = listener.local_addr().expect("trap address").port();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&received);
+    let trap = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buffer = [0u8; 4096];
+            if let Ok(read) = stream.read(&mut buffer) {
+                sink.lock()
+                    .expect("trap log")
+                    .extend_from_slice(&buffer[..read]);
+            }
+        }
+    });
     let config = AdapterConfig::new(TOKEN)
         .with_bot_user(BOT_ID)
-        .with_allowlists(&[GUILD], &[CHANNEL]);
+        .with_allowlists(&[GUILD], &[CHANNEL])
+        .with_api_base(format!("https://127.0.0.1:{port}"))
+        .with_retry(
+            1,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            Duration::from_secs(1),
+        );
     let mut adapter = DiscordAdapter::new(config);
     let error = adapter
         .deliver(&OutboundMessage::new(CHANNEL, "hello"))
-        .expect_err("TLS is unavailable");
-    assert!(matches!(error, DeliveryError::UnsupportedTransport(_)));
+        .expect_err("the plaintext trap cannot complete a TLS handshake");
+    assert!(matches!(error, DeliveryError::Transport(_)), "{error:?}");
     assert!(!error.to_string().contains(TOKEN));
+    trap.join().expect("trap thread");
+    let captured = received.lock().expect("trap log").clone();
+    let plaintext = String::from_utf8_lossy(&captured);
+    assert!(
+        !plaintext.contains(TOKEN),
+        "the bot token crossed a plaintext link"
+    );
+    assert!(
+        !plaintext.contains("POST /channels"),
+        "an HTTP request was sent before the TLS handshake completed"
+    );
 }
 
 // ---------------------------------------------------------------------------

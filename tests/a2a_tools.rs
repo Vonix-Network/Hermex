@@ -232,23 +232,27 @@ fn a2a_call_refuses_unknown_and_unsupported_transports() {
         unknown.content
     );
 
+    // An https peer is attempted through the TLS transport (there is no
+    // plaintext refusal); a closed loopback port surfaces the connect failure.
     let https = dispatch(
         &runtime,
         "a2a_call",
-        json!({"agent": "https://example.invalid/agent", "message": "hi"}),
+        json!({"agent": "https://127.0.0.1:1/agent", "message": "hi"}),
     );
     let text = string_payload(&https);
     assert!(text.starts_with("Error: call to"), "{text}");
-    assert!(text.contains("https is not supported"), "{text}");
+    assert!(text.contains("connect"), "{text}");
+    assert!(!text.contains("not supported"), "{text}");
 
     let discovered = dispatch(
         &runtime,
         "a2a_discover",
-        json!({"url": "https://example.invalid"}),
+        json!({"url": "https://127.0.0.1:1"}),
     );
     let text = string_payload(&discovered);
     assert!(text.starts_with("Error: could not reach"), "{text}");
-    assert!(text.contains("https is not supported"), "{text}");
+    assert!(text.contains("connect"), "{text}");
+    assert!(!text.contains("not supported"), "{text}");
 }
 
 #[test]

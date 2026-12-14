@@ -81,14 +81,14 @@ percentage.
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 3 |
 | L8 | Cron and scheduler | 9 | 7 |
-| L9 | Gateway wire, platforms, TUI, ACP | 12 | 1 |
+| L9 | Gateway wire, platforms, TUI, ACP | 12 | 2 |
 | L10 | Plugins, skills hub, memory providers | 8 | 0 |
 | L11 | CLI front door and command surface | 10 | 0 |
 | L12 | Web server, dashboard, desktop app | 7 | 3 |
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **167** | **63** |
+| **Total** | | **167** | **64** |
 
 ---
 
@@ -490,7 +490,14 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
   contract + delivery + retries.
 - [ ] **L9-08 Relay and voice realtime** — relay socket, voice session media path.
 - [ ] **L9-09 TUI gateway** — dock widgets, status bar, session dock, process notifications.
-- [ ] **L9-10 ACP adapter** — editor protocol: initialize, session, content, permissions, tools.
+- [x] **L9-10 ACP adapter** — editor protocol: initialize, session, content, permissions, tools.
+  **ev:** `src/acp.rs` — stdio JSON-RPC with `initialize`/`authenticate`/`shutdown`,
+  `session/new|load|prompt|cancel|available_commands|set_mode`, outbound `session/update`,
+  `session/request_permission` and `elicitation/create`; text/image/tool-call content blocks with
+  typed refusal for unsupported types; an `Ask` decision becomes a permission round whose answer
+  gates dispatch (a `Deny` never reaches the tool); version mismatch refused; cancel goes through
+  the shared path with no committed partial row. `tests/acp_adapter.rs` 14 passed, driven over an
+  in-process pipe pair.
 - [ ] **L9-11 Restart/rollback supervision** — service identity, lock repair, supervised restart.
 - [ ] **L9-12 Multi-gateway multiplexing** — one host, several gateways, no cross-talk.
 

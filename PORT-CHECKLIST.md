@@ -429,22 +429,24 @@ Oracle: `cron/` (70 modules). Rust today: create/list/update/pause/resume/remove
 Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bots/` (20).
 
 - [ ] **L9-01 JSON-RPC method surface** — every method in the v1.0.3 gateway, exact shapes,
-  error codes (`-32603`, `4001`, `5001`, …). **partial:** 30 methods now served — `session.info`,
-  `session.active_list`, `session.usage`, `session.title`, `session.interrupt`, `session.compress`
-  (refusal), `groups.list|capabilities`, `approvals.mode`, `skills.changed`, `reload.mcp` (refusal),
-  `preview.act` (host refusal), `notification.show` (host refusal) plus the `tool.start|output|complete`
-  events; `activate/history/status/stats/account_usage/mutate/delete/archive/prune`, `commands.*`,
-  `tools.*` and the hosted-task verbs remain. **ev:** `src/gateway.rs`,
-  `tests/gateway_methods.rs`
+  error codes (`-32603`, `4001`, `5001`, …). **partial:** 46 methods served — the session
+  lifecycle set, `prompt.*`, `control.*`, `client.*`, `groups.*`, `approvals.mode`,
+  `skills.changed`, `reload.mcp`/`preview.act`/`notification.show` refusals, the
+  `tool.start|output|complete` events, and now `cron.list|show|pause|resume|remove|run`,
+  `kanban.boards|list|show`, `memory.list|add|remove`, `files.list|read`,
+  `session.history|search`; `activate/status/stats/account_usage/mutate/delete/archive/prune`,
+  `commands.*`, `tools.*` and the hosted-task verbs remain. **ev:** `src/gateway.rs`,
+  `tests/gateway_methods.rs`, `tests/gateway_surfaces.rs`
 - [ ] **L9-02 Tickets and auth** — ticket issue/redeem/expiry, canonical client identity, device
   capabilities.
 - [ ] **L9-03 Session lifecycle over the wire** — create/resume/close/detach, pending admission,
   replay snapshot, `events_since` gap handling.
 - [ ] **L9-04 Controls and prompts** — control open/list/status, prompt receipt/cancel, steering.
 - [ ] **L9-05 Gateway surfaces** — profiles, cron, kanban, memory, files, MCP over the gateway.
-  **partial:** capability groups (read + no-driver report), persisted `approvals.mode`, skills
-  revision query and an explicit `reload.mcp` refusal exist; cron, kanban, memory, files and MCP
-  execution RPCs remain absent. **ev:** `src/gateway.rs`
+  **partial:** cron (list/show/pause/resume/remove/run), kanban reads (boards/list/show), memory
+  (list/add/remove), workspace-scoped files (list/read) and session reads (history/search) are
+  served; profiles control and MCP execution RPCs remain. **ev:** `src/gateway.rs`,
+  `tests/gateway_surfaces.rs`
 - [ ] **L9-06 Discord adapter** — intents, mention policy, threads, embeds, attachments, slash.
 - [ ] **L9-07 Other platforms** — Slack, Telegram, WhatsApp, Signal, Matrix, email/webhook: adapter
   contract + delivery + retries.

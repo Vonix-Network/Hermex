@@ -1,10 +1,14 @@
-//! Bounded native plugin manifest, registration, consent-gated activation, and hosted stdio runtime.
+//! Bounded native plugin manifest, discovery, transactional lifecycle, registration,
+//! consent-gated activation, and hosted stdio runtime.
 //!
-//! Oracle sources: `hermes_cli/plugins_manifest.py` (`PluginManifest`, `parse_manifest_file`),
-//! `hermes_cli/plugin_capabilities.py` (`VALID_CAPABILITY_IDS`, `granted_capabilities`),
-//! `hermes_cli/plugins.py` (discovery/duplicate precedence), `hermes_cli/plugin_validate.py`
-//! (admission checks), `hermes_cli/plugin_host.py` / `plugin_host_wire.py` (child process and
-//! newline-delimited JSON-RPC), and `hermes_cli/plugin_isolation_audit.py`.
+//! Oracle sources: `hermes_cli/plugins_manifest.py` (`PluginManifest`, `parse_manifest_file`,
+//! `manifest_version`), `hermes_cli/plugins_discovery.py` (`scan_directory`,
+//! `resolve_manifest_winners`, `gate_manifest`), `hermes_cli/plugin_capabilities.py`
+//! (`VALID_CAPABILITY_IDS`, `granted_capabilities`), `hermes_cli/plugins.py` (discovery/duplicate
+//! precedence), `hermes_cli/plugin_validate.py` (admission checks),
+//! `hermes_cli/plugins_transaction.py` / `plugins_cmd_install.py` (staged publication, backups),
+//! `hermes_cli/plugin_host.py` / `plugin_host_wire.py` (child process and newline-delimited
+//! JSON-RPC), and `hermes_cli/plugin_isolation_audit.py`.
 //!
 //! Manifest parsing and registration stay declarative: no plugin code is imported, no secret is
 //! read, and no network connection is opened. The manifest subset is deliberately narrower than
@@ -15,18 +19,25 @@
 //! and kills/reaps the child on drop.
 
 use crate::error::AppError;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::OsStr;
 use std::fmt::{Display, Formatter};
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub const MAX_PLUGIN_MANIFEST_BYTES: usize = 64 * 1024;
+/// Highest `plugin.yaml` schema version this candidate understands. A newer manifest is refused
+/// rather than loaded with unknown-field semantics: this port fails closed where the oracle warns.
+pub const SUPPORTED_MANIFEST_VERSION: u32 = 2;
 
 const MAX_NAME_BYTES: usize = 64;
 const MAX_VERSION_BYTES: usize = 32;
@@ -41,6 +52,19 @@ const MAX_ENTRYPOINT_DEPTH: usize = 4;
 const MAX_PATH_COMPONENT_BYTES: usize = 128;
 const MAX_SOURCE_ROOT_BYTES: usize = 4096;
 const MAX_ERROR_CHARS: usize = 240;
+const MAX_DISCOVERY_KEY_BYTES: usize = 160;
+const MAX_DISCOVERY_DEPTH: usize = 2;
+const MAX_PLUGIN_TREE_FILES: usize = 4096;
+const MAX_PLUGIN_TREE_DEPTH: usize = 32;
+const MAX_PLUGIN_TREE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// On-disk format version of the lifecycle state file and the transaction journal.
+pub const PLUGIN_LIFECYCLE_FORMAT_VERSION: u32 = 1;
+const PLUGIN_LIFECYCLE_DIR: &str = ".plugin-lifecycle";
+const PLUGIN_LIFECYCLE_STATE_FILE: &str = "state.json";
+const PLUGIN_LIFECYCLE_JOURNAL_FILE: &str = "journal.json";
+const PLUGIN_LIFECYCLE_TRANSACTIONS_DIR: &str = "transactions";
+const PLUGIN_LIFECYCLE_LOCK_DIR: &str = "lock";
 
 pub const PLUGIN_PROTOCOL_VERSION: u64 = 1;
 pub const MAX_PLUGIN_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -65,7 +89,9 @@ pub enum PluginErrorCode {
     UnknownField,
     InvalidName,
     InvalidVersion,
+    UnsupportedManifestVersion,
     UnsupportedTransport,
+    UnsupportedManifestFormat,
     UnknownCapability,
     DuplicateCapability,
     DuplicatePlugin,
@@ -85,7 +111,9 @@ impl PluginErrorCode {
             Self::UnknownField => "unknown_field",
             Self::InvalidName => "invalid_name",
             Self::InvalidVersion => "invalid_version",
+            Self::UnsupportedManifestVersion => "unsupported_manifest_version",
             Self::UnsupportedTransport => "unsupported_transport",
+            Self::UnsupportedManifestFormat => "unsupported_manifest_format",
             Self::UnknownCapability => "unknown_capability",
             Self::DuplicateCapability => "duplicate_capability",
             Self::DuplicatePlugin => "duplicate_plugin",
@@ -257,6 +285,8 @@ impl PluginScope {
 pub struct PluginManifest {
     pub name: String,
     pub version: String,
+    /// Schema version of the manifest file itself (`1` when absent). Newer files are refused.
+    pub manifest_version: u32,
     pub description: String,
     pub kind: PluginKind,
     pub transport: PluginTransport,
@@ -272,6 +302,7 @@ impl PluginManifest {
     pub fn validate(&self) -> Result<(), PluginError> {
         validate_name(&self.name)?;
         validate_version(&self.version)?;
+        validate_manifest_version(self.manifest_version)?;
         validate_description(&self.description)?;
         if self.transport != PluginTransport::InProcess {
             return Err(PluginError::new(
@@ -327,6 +358,9 @@ pub struct PluginToolDefinition {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegisteredPlugin {
+    /// Registry key. Direct registration uses the manifest name; directory discovery uses the
+    /// path-derived key (`name` or `category/name`) that `plugins.enabled`/`plugins.disabled` name.
+    pub key: String,
     pub scope: PluginScope,
     pub source_root: PathBuf,
     pub manifest: PluginManifest,
@@ -384,18 +418,44 @@ impl PluginRegistry {
         source_root: &Path,
         manifest: PluginManifest,
     ) -> Result<(), PluginError> {
+        let key = manifest.name.clone();
+        self.insert(key, scope, source_root, manifest)
+    }
+
+    /// Register one winning discovery result under its path-derived key.
+    pub fn register_discovered(
+        &mut self,
+        discovered: &DiscoveredPlugin,
+    ) -> Result<(), PluginError> {
+        self.insert(
+            discovered.key.clone(),
+            discovered.scope,
+            &discovered.source_root,
+            discovered.manifest.clone(),
+        )
+    }
+
+    fn insert(
+        &mut self,
+        key: String,
+        scope: PluginScope,
+        source_root: &Path,
+        manifest: PluginManifest,
+    ) -> Result<(), PluginError> {
+        validate_registry_key(&key)?;
         manifest.validate()?;
         validate_source_root(source_root)?;
         ensure_within(source_root, &manifest.entrypoint)?;
-        if self.plugins.contains_key(&manifest.name) {
+        if self.plugins.contains_key(&key) {
             return Err(PluginError::new(
                 PluginErrorCode::DuplicatePlugin,
-                format!("plugin {:?} is already registered", manifest.name),
+                format!("plugin {key:?} is already registered"),
             ));
         }
         self.plugins.insert(
-            manifest.name.clone(),
+            key.clone(),
             RegisteredPlugin {
+                key,
                 scope,
                 source_root: source_root.to_path_buf(),
                 manifest,
@@ -438,10 +498,10 @@ impl PluginRegistry {
     /// Declarative only: no plugin import, host spawn, or capability grant write is performed.
     pub fn activation_plan(&self, policy: &PluginActivationPolicy) -> Vec<PlannedPlugin> {
         self.plugins
-            .values()
-            .map(|registered| {
+            .iter()
+            .map(|(key, registered)| {
                 let manifest = &registered.manifest;
-                let granted = policy.grants.get(&manifest.name);
+                let granted = policy.grants.get(key);
                 let pending_capabilities: Vec<PluginCapability> = manifest
                     .capabilities
                     .iter()
@@ -451,7 +511,7 @@ impl PluginRegistry {
                         None => true,
                     })
                     .collect();
-                let state = if !policy.is_enabled(&manifest.name) {
+                let state = if !policy.is_enabled(key) {
                     PluginActivationState::Disabled
                 } else if pending_capabilities.is_empty() {
                     PluginActivationState::Active
@@ -459,6 +519,7 @@ impl PluginRegistry {
                     PluginActivationState::Denied
                 };
                 PlannedPlugin {
+                    key: key.clone(),
                     name: manifest.name.clone(),
                     version: manifest.version.clone(),
                     transport: manifest.transport,
@@ -507,12 +568,1269 @@ pub enum PluginActivationState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedPlugin {
+    /// Registry key the activation policy names (`category/name` for directory-discovered plugins).
+    pub key: String,
     pub name: String,
     pub version: String,
     pub transport: PluginTransport,
     pub capabilities: Vec<PluginCapability>,
     pub pending_capabilities: Vec<PluginCapability>,
     pub state: PluginActivationState,
+}
+
+// ── Directory discovery (oracle: `plugins_discovery.py`) ─────────────────────────────────────
+
+/// One directory a discovery sweep scans. Roots are processed in the given order; a later root
+/// wins a key collision (`project` > `user` > `bundled`), matching the oracle's precedence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginDiscoveryRoot {
+    pub scope: PluginScope,
+    pub root: PathBuf,
+}
+
+impl PluginDiscoveryRoot {
+    pub fn new(scope: PluginScope, root: impl Into<PathBuf>) -> Self {
+        Self {
+            scope,
+            root: root.into(),
+        }
+    }
+}
+
+/// One manifest that won its path-derived registry key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredPlugin {
+    pub key: String,
+    pub scope: PluginScope,
+    pub source_root: PathBuf,
+    pub manifest: PluginManifest,
+}
+
+/// One plugin directory refused while scanning; the rest of the sweep still loads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginDiscoveryRejection {
+    pub scope: PluginScope,
+    pub path: PathBuf,
+    pub key: Option<String>,
+    pub error: PluginError,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginDiscoveryReport {
+    /// Winners in ascending registry-key order, independent of directory iteration order.
+    pub plugins: Vec<DiscoveredPlugin>,
+    /// Refusals in `(path, error)` order.
+    pub rejected: Vec<PluginDiscoveryRejection>,
+}
+
+impl PluginDiscoveryReport {
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.plugins.iter().map(|plugin| plugin.key.as_str())
+    }
+}
+
+/// Scan every root for `plugin.yaml`/`plugin.yml` manifests: flat `<root>/<name>/plugin.yaml`
+/// (key `name`) or one category level `<root>/<category>/<name>/plugin.yaml` (key
+/// `category/name`). Portable `plugin.json` packages are refused explicitly instead of being
+/// misparsed as YAML. A refusal is per plugin and never aborts the sweep. Winners are sorted by
+/// registry key, so listing order never depends on filesystem iteration order.
+pub fn discover_plugins(roots: &[PluginDiscoveryRoot]) -> PluginDiscoveryReport {
+    let mut scanned: Vec<DiscoveredPlugin> = Vec::new();
+    let mut rejected: Vec<PluginDiscoveryRejection> = Vec::new();
+    for root in roots {
+        scan_discovery_root(root, &mut scanned, &mut rejected);
+    }
+
+    // Record bundled identities before overrides are applied so an impostor directory is caught
+    // even when a legitimate override of the same key won earlier in the sweep.
+    let mut bundled_dirs: BTreeMap<String, String> = BTreeMap::new();
+    for candidate in &scanned {
+        if candidate.scope == PluginScope::Bundled {
+            if let Some(directory) = directory_name(&candidate.source_root) {
+                bundled_dirs
+                    .entry(candidate.manifest.name.clone())
+                    .or_insert(directory);
+            }
+        }
+    }
+
+    let mut winners: BTreeMap<String, DiscoveredPlugin> = BTreeMap::new();
+    for candidate in scanned {
+        if candidate.scope != PluginScope::Bundled {
+            if let (Some(bundled_dir), Some(own_dir)) = (
+                bundled_dirs.get(&candidate.manifest.name),
+                directory_name(&candidate.source_root),
+            ) {
+                if own_dir != *bundled_dir {
+                    rejected.push(PluginDiscoveryRejection {
+                        scope: candidate.scope,
+                        path: candidate.source_root.clone(),
+                        key: Some(candidate.key.clone()),
+                        error: PluginError::new(
+                            PluginErrorCode::DuplicatePlugin,
+                            format!(
+                                "manifest name {:?} claims the bundled plugin's key from a \
+                                 differently named directory ({own_dir:?}); rename the directory \
+                                 to {bundled_dir:?} to override it",
+                                candidate.manifest.name
+                            ),
+                        ),
+                    });
+                    continue;
+                }
+            }
+        }
+        winners.insert(candidate.key.clone(), candidate);
+    }
+
+    rejected.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.error.code.as_str().cmp(right.error.code.as_str()))
+            .then_with(|| left.error.detail.cmp(&right.error.detail))
+    });
+    PluginDiscoveryReport {
+        plugins: winners.into_values().collect(),
+        rejected,
+    }
+}
+
+fn scan_discovery_root(
+    root: &PluginDiscoveryRoot,
+    scanned: &mut Vec<DiscoveredPlugin>,
+    rejected: &mut Vec<PluginDiscoveryRejection>,
+) {
+    let Ok(entries) = fs::read_dir(&root.root) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    children.sort();
+    for child in children {
+        let Some(name) = directory_name(&child) else {
+            continue;
+        };
+        if is_skipped_plugin_dir(&name) || !child.is_dir() {
+            continue;
+        }
+        scan_plugin_directory(&child, &name, None, root.scope, 1, scanned, rejected);
+    }
+}
+
+fn scan_plugin_directory(
+    directory: &Path,
+    name: &str,
+    parent_key: Option<&str>,
+    scope: PluginScope,
+    depth: usize,
+    scanned: &mut Vec<DiscoveredPlugin>,
+    rejected: &mut Vec<PluginDiscoveryRejection>,
+) {
+    let key = match parent_key {
+        Some(parent) => format!("{parent}/{name}"),
+        None => name.to_owned(),
+    };
+    if let Err(error) = validate_registry_key(&key) {
+        rejected.push(PluginDiscoveryRejection {
+            scope,
+            path: directory.to_path_buf(),
+            key: Some(key),
+            error,
+        });
+        return;
+    }
+    if let Some(manifest_file) = find_manifest_file(directory) {
+        match read_manifest_bounded(&manifest_file) {
+            Ok(manifest) => scanned.push(DiscoveredPlugin {
+                key,
+                scope,
+                source_root: directory.to_path_buf(),
+                manifest,
+            }),
+            Err(error) => rejected.push(PluginDiscoveryRejection {
+                scope,
+                path: manifest_file,
+                key: Some(key),
+                error,
+            }),
+        }
+        return;
+    }
+    if path_exists(&directory.join("plugin.json")) {
+        rejected.push(PluginDiscoveryRejection {
+            scope,
+            path: directory.to_path_buf(),
+            key: Some(key),
+            error: PluginError::new(
+                PluginErrorCode::UnsupportedManifestFormat,
+                "plugin.json packages are not supported; ship a plugin.yaml manifest",
+            ),
+        });
+        return;
+    }
+    if depth >= MAX_DISCOVERY_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    children.sort();
+    for child in children {
+        let Some(child_name) = directory_name(&child) else {
+            continue;
+        };
+        if is_skipped_plugin_dir(&child_name) || !child.is_dir() {
+            continue;
+        }
+        scan_plugin_directory(
+            &child,
+            &child_name,
+            Some(&key),
+            scope,
+            depth + 1,
+            scanned,
+            rejected,
+        );
+    }
+}
+
+fn directory_name(path: &Path) -> Option<String> {
+    path.file_name().and_then(OsStr::to_str).map(str::to_owned)
+}
+
+fn is_skipped_plugin_dir(name: &str) -> bool {
+    name.is_empty() || name.starts_with('.') || name.starts_with("__")
+}
+
+fn find_manifest_file(directory: &Path) -> Option<PathBuf> {
+    ["plugin.yaml", "plugin.yml"]
+        .into_iter()
+        .map(|name| directory.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Read one manifest through the same size gate `parse_manifest` enforces, so a multi-gigabyte
+/// file is refused before it is loaded.
+fn read_manifest_bounded(path: &Path) -> Result<PluginManifest, PluginError> {
+    let metadata = fs::metadata(path).map_err(|error| {
+        PluginError::new(
+            PluginErrorCode::Malformed,
+            format!("cannot read manifest: {error}"),
+        )
+    })?;
+    if metadata.len() > MAX_PLUGIN_MANIFEST_BYTES as u64 {
+        return Err(PluginError::new(
+            PluginErrorCode::TooLarge,
+            format!("manifest exceeds {MAX_PLUGIN_MANIFEST_BYTES} bytes"),
+        ));
+    }
+    let text = fs::read_to_string(path).map_err(|error| {
+        PluginError::new(
+            PluginErrorCode::Malformed,
+            format!("manifest is not readable UTF-8: {error}"),
+        )
+    })?;
+    if text.len() > MAX_PLUGIN_MANIFEST_BYTES {
+        return Err(PluginError::new(
+            PluginErrorCode::TooLarge,
+            format!("manifest exceeds {MAX_PLUGIN_MANIFEST_BYTES} bytes"),
+        ));
+    }
+    parse_manifest(&text)
+}
+
+fn validate_registry_key(key: &str) -> Result<(), PluginError> {
+    let segments: Vec<&str> = key.split('/').collect();
+    let valid = !key.is_empty()
+        && key.len() <= MAX_DISCOVERY_KEY_BYTES
+        && segments.len() <= 2
+        && segments.iter().all(|segment| {
+            !segment.is_empty()
+                && segment.len() <= MAX_NAME_BYTES
+                && *segment != "."
+                && *segment != ".."
+                && segment.as_bytes()[0].is_ascii_alphanumeric()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        });
+    if !valid {
+        return Err(PluginError::new(
+            PluginErrorCode::InvalidName,
+            format!("invalid plugin registry key {key:?}"),
+        ));
+    }
+    Ok(())
+}
+
+// ── Transactional lifecycle (oracle: `plugins_transaction.py`, `plugins_cmd_*.py`) ────────────
+
+/// Lifecycle view of one installed plugin: disable wins when both lists name the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginLifecycleStatus {
+    Enabled,
+    Disabled,
+    Inactive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledPluginRecord {
+    pub name: String,
+    pub version: String,
+    pub manifest_version: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginLifecycleEntry {
+    pub key: String,
+    pub name: String,
+    pub version: String,
+    pub status: PluginLifecycleStatus,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginLifecycleState {
+    pub enabled: BTreeSet<String>,
+    pub disabled: BTreeSet<String>,
+    pub installed: BTreeMap<String, InstalledPluginRecord>,
+}
+
+impl PluginLifecycleState {
+    pub fn status(&self, key: &str) -> PluginLifecycleStatus {
+        if self.disabled.contains(key) {
+            PluginLifecycleStatus::Disabled
+        } else if self.enabled.contains(key) {
+            PluginLifecycleStatus::Enabled
+        } else {
+            PluginLifecycleStatus::Inactive
+        }
+    }
+
+    pub fn is_enabled(&self, key: &str) -> bool {
+        matches!(self.status(key), PluginLifecycleStatus::Enabled)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemovePluginOptions {
+    /// Delete `plugin-data/<namespace>` after the tree and state commit. Off by default: removing
+    /// a plugin, enabled or disabled, must not destroy its data unless the operator asked.
+    pub purge_data: bool,
+}
+
+/// Progress points a caller can observe — and abort at — inside one lifecycle transaction.
+/// An error from [`PluginTransactionObserver::observe`] rolls the whole transaction back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginTransactionPhase {
+    /// The candidate tree is staged and validated; nothing visible has changed.
+    Staged,
+    /// The previous tree (if any) is parked in the transaction backup.
+    BackedUp,
+    /// The staged tree is in place; the state file is not written yet.
+    Published,
+    /// The state file records the new tree; cleanup has not run yet.
+    StateRecorded,
+}
+
+pub trait PluginTransactionObserver {
+    fn observe(&self, phase: PluginTransactionPhase) -> Result<(), PluginLifecycleError>;
+}
+
+/// Observer used by the plain `install`/`update`/`remove` entry points.
+pub struct NoopPluginTransactionObserver;
+
+impl PluginTransactionObserver for NoopPluginTransactionObserver {
+    fn observe(&self, _phase: PluginTransactionPhase) -> Result<(), PluginLifecycleError> {
+        Ok(())
+    }
+}
+
+/// Durable journal of an in-flight lifecycle transaction. A process that dies mid-transaction
+/// leaves this file behind; the next [`PluginLifecycle::open`] restores the previous tree and the
+/// previous state file before any new operation runs. The schema is versioned by
+/// [`PLUGIN_LIFECYCLE_FORMAT_VERSION`] and is public because recovery must read the exact file a
+/// previous process wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginTransactionJournal {
+    pub version: u32,
+    pub operation: String,
+    pub key: String,
+    pub phase: PluginTransactionPhase,
+    pub had_previous: bool,
+    #[serde(default)]
+    pub previous_state: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginRecoveryOutcome {
+    pub recovered: bool,
+    pub operation: Option<String>,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginLifecycleError {
+    Plugin(PluginError),
+    Io(String),
+    State(String),
+    UnsupportedFormatVersion(u32),
+    Busy(PathBuf),
+    InvalidSource(String),
+    AlreadyInstalled(String),
+    NotInstalled(String),
+    RollbackFailed { key: String, detail: String },
+}
+
+impl Display for PluginLifecycleError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plugin(error) => write!(f, "{error}"),
+            Self::Io(detail) => write!(f, "plugin lifecycle I/O error: {detail}"),
+            Self::State(detail) => write!(f, "plugin lifecycle state error: {detail}"),
+            Self::UnsupportedFormatVersion(version) => write!(
+                f,
+                "plugin lifecycle format version {version} is newer than the supported \
+                 {PLUGIN_LIFECYCLE_FORMAT_VERSION}"
+            ),
+            Self::Busy(path) => write!(
+                f,
+                "another plugin lifecycle transaction holds {}",
+                path.display()
+            ),
+            Self::InvalidSource(detail) => write!(f, "invalid plugin source: {detail}"),
+            Self::AlreadyInstalled(key) => write!(f, "plugin {key:?} is already installed"),
+            Self::NotInstalled(key) => write!(f, "plugin {key:?} is not installed"),
+            Self::RollbackFailed { key, detail } => write!(
+                f,
+                "plugin {key:?} rollback failed; the transaction backup was kept: {detail}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PluginLifecycleError {}
+
+impl From<PluginError> for PluginLifecycleError {
+    fn from(error: PluginError) -> Self {
+        Self::Plugin(error)
+    }
+}
+
+impl From<std::io::Error> for PluginLifecycleError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.to_string())
+    }
+}
+
+impl From<PluginLifecycleError> for AppError {
+    fn from(error: PluginLifecycleError) -> Self {
+        Self::InvalidInput(error.to_string())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LifecycleStateFile {
+    version: u32,
+    #[serde(default)]
+    enabled: BTreeSet<String>,
+    #[serde(default)]
+    disabled: BTreeSet<String>,
+    #[serde(default)]
+    installed: BTreeMap<String, InstalledPluginRecord>,
+}
+
+struct LifecycleLock {
+    path: PathBuf,
+}
+
+impl Drop for LifecycleLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[derive(Default)]
+struct TreeBudget {
+    files: usize,
+    bytes: u64,
+}
+
+static LIFECYCLE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Filesystem-backed plugin lifecycle rooted at one profile home.
+///
+/// Layout: `<home>/plugins/<name>/` trees, `<home>/plugin-data/<namespace>/` data,
+/// `<home>/.plugin-lifecycle/{state.json,journal.json,transactions/,lock/}` bookkeeping.
+/// Every mutation runs under one lock directory. A tree replacement records a journal first,
+/// parks the old tree in `transactions/backup`, publishes the staged candidate, then records the
+/// state; any failure (or an observer abort) restores the old tree and the exact previous state
+/// file. A process that dies mid-transaction is recovered by [`Self::open`].
+pub struct PluginLifecycle {
+    home: PathBuf,
+    plugins_dir: PathBuf,
+    data_root: PathBuf,
+    lifecycle_dir: PathBuf,
+    transactions_dir: PathBuf,
+}
+
+impl PluginLifecycle {
+    /// Open (creating if needed) the lifecycle rooted at *home* and recover any interrupted
+    /// transaction under the lock. `home` must be absolute.
+    pub fn open(home: impl Into<PathBuf>) -> Result<Self, PluginLifecycleError> {
+        let home = home.into();
+        if !home.is_absolute() {
+            return Err(PluginLifecycleError::InvalidSource(
+                "plugin lifecycle home must be an absolute path".to_owned(),
+            ));
+        }
+        fs::create_dir_all(&home).map_err(|error| io_failure(&home, error))?;
+        let home = fs::canonicalize(&home).map_err(|error| io_failure(&home, error))?;
+        let lifecycle_dir = home.join(PLUGIN_LIFECYCLE_DIR);
+        let lifecycle = Self {
+            plugins_dir: home.join("plugins"),
+            data_root: home.join("plugin-data"),
+            transactions_dir: lifecycle_dir.join(PLUGIN_LIFECYCLE_TRANSACTIONS_DIR),
+            lifecycle_dir,
+            home,
+        };
+        fs::create_dir_all(&lifecycle.plugins_dir)
+            .map_err(|error| io_failure(&lifecycle.plugins_dir, error))?;
+        fs::create_dir_all(&lifecycle.transactions_dir)
+            .map_err(|error| io_failure(&lifecycle.transactions_dir, error))?;
+        let _lock = lifecycle.acquire_lock()?;
+        lifecycle.recover_locked()?;
+        Ok(lifecycle)
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    pub fn plugins_dir(&self) -> &Path {
+        &self.plugins_dir
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_root
+    }
+
+    pub fn lifecycle_dir(&self) -> &Path {
+        &self.lifecycle_dir
+    }
+
+    pub fn transactions_dir(&self) -> &Path {
+        &self.transactions_dir
+    }
+
+    pub fn state_path(&self) -> PathBuf {
+        self.lifecycle_dir.join(PLUGIN_LIFECYCLE_STATE_FILE)
+    }
+
+    pub fn journal_path(&self) -> PathBuf {
+        self.lifecycle_dir.join(PLUGIN_LIFECYCLE_JOURNAL_FILE)
+    }
+
+    /// Profile-scoped data directory for one plugin key (the same namespace portable plugins get
+    /// as `PLUGIN_DATA`).
+    pub fn plugin_data_path(&self, key: &str) -> PathBuf {
+        self.data_root.join(plugin_data_namespace(key))
+    }
+
+    pub fn state(&self) -> Result<PluginLifecycleState, PluginLifecycleError> {
+        let _lock = self.begin()?;
+        let raw = self.read_state_raw()?;
+        match raw {
+            Some(text) => self.parse_state(&text),
+            None => Ok(PluginLifecycleState::default()),
+        }
+    }
+
+    /// Installed plugins in ascending key order, with the disable list winning over enable.
+    pub fn list(&self) -> Result<Vec<PluginLifecycleEntry>, PluginLifecycleError> {
+        let state = self.state()?;
+        Ok(state
+            .installed
+            .iter()
+            .map(|(key, record)| PluginLifecycleEntry {
+                key: key.clone(),
+                name: record.name.clone(),
+                version: record.version.clone(),
+                status: state.status(key),
+            })
+            .collect())
+    }
+
+    pub fn install(&self, source: &Path) -> Result<InstalledPluginRecord, PluginLifecycleError> {
+        self.install_with_observer(source, &NoopPluginTransactionObserver)
+    }
+
+    pub fn install_with_observer(
+        &self,
+        source: &Path,
+        observer: &dyn PluginTransactionObserver,
+    ) -> Result<InstalledPluginRecord, PluginLifecycleError> {
+        let _lock = self.begin()?;
+        let result = self.stage_and_publish("install", source, observer, false);
+        if result.is_err() {
+            let _ = remove_path(&self.transactions_dir.join("staged"));
+        }
+        result
+    }
+
+    /// Replace an installed plugin's tree. The candidate manifest must name the installed plugin;
+    /// unknown names are refused rather than creating a second installation.
+    pub fn update(&self, source: &Path) -> Result<InstalledPluginRecord, PluginLifecycleError> {
+        self.update_with_observer(source, &NoopPluginTransactionObserver)
+    }
+
+    pub fn update_with_observer(
+        &self,
+        source: &Path,
+        observer: &dyn PluginTransactionObserver,
+    ) -> Result<InstalledPluginRecord, PluginLifecycleError> {
+        let _lock = self.begin()?;
+        let result = self.stage_and_publish("update", source, observer, true);
+        if result.is_err() {
+            let _ = remove_path(&self.transactions_dir.join("staged"));
+        }
+        result
+    }
+
+    /// Remove one installed plugin. The tree and its state entries commit together; plugin data
+    /// survives unless [`RemovePluginOptions::purge_data`] is set.
+    pub fn remove(
+        &self,
+        key: &str,
+        options: RemovePluginOptions,
+    ) -> Result<(), PluginLifecycleError> {
+        self.remove_with_observer(key, options, &NoopPluginTransactionObserver)
+    }
+
+    pub fn remove_with_observer(
+        &self,
+        key: &str,
+        options: RemovePluginOptions,
+        observer: &dyn PluginTransactionObserver,
+    ) -> Result<(), PluginLifecycleError> {
+        let _lock = self.begin()?;
+        validate_name(key).map_err(PluginLifecycleError::Plugin)?;
+        let target = self.plugins_dir.join(key);
+        let previous_raw = self.read_state_raw()?;
+        let mut state = match previous_raw.as_deref() {
+            Some(text) => self.parse_state(text)?,
+            None => PluginLifecycleState::default(),
+        };
+        let target_exists = path_exists(&target);
+        let recorded = state.installed.remove(key);
+        if !target_exists && recorded.is_none() {
+            return Err(PluginLifecycleError::NotInstalled(key.to_owned()));
+        }
+        state.enabled.remove(key);
+        state.disabled.remove(key);
+        if target_exists {
+            self.run_remove(key, &state, previous_raw, observer)?;
+        } else {
+            self.write_state(&state)?;
+        }
+        if options.purge_data {
+            let data = self.plugin_data_path(key);
+            remove_path(&data).map_err(|error| io_failure(&data, error))?;
+        }
+        Ok(())
+    }
+
+    /// Enable one installed plugin: add its key to the enable list and remove it from the disable
+    /// list. Returns `false` when the key was already enabled.
+    pub fn enable(&self, key: &str) -> Result<bool, PluginLifecycleError> {
+        let _lock = self.begin()?;
+        validate_name(key).map_err(PluginLifecycleError::Plugin)?;
+        let previous_raw = self.read_state_raw()?;
+        let mut state = match previous_raw.as_deref() {
+            Some(text) => self.parse_state(text)?,
+            None => PluginLifecycleState::default(),
+        };
+        if !state.installed.contains_key(key) {
+            return Err(PluginLifecycleError::NotInstalled(key.to_owned()));
+        }
+        let removed = state.disabled.remove(key);
+        let inserted = state.enabled.insert(key.to_owned());
+        if !removed && !inserted {
+            return Ok(false);
+        }
+        self.write_state(&state)?;
+        Ok(true)
+    }
+
+    /// Disable one installed plugin: remove its key from the enable list and record it in the
+    /// disable list. Returns `false` when the key was already disabled.
+    pub fn disable(&self, key: &str) -> Result<bool, PluginLifecycleError> {
+        let _lock = self.begin()?;
+        validate_name(key).map_err(PluginLifecycleError::Plugin)?;
+        let previous_raw = self.read_state_raw()?;
+        let mut state = match previous_raw.as_deref() {
+            Some(text) => self.parse_state(text)?,
+            None => PluginLifecycleState::default(),
+        };
+        if !state.installed.contains_key(key) {
+            return Err(PluginLifecycleError::NotInstalled(key.to_owned()));
+        }
+        let removed = state.enabled.remove(key);
+        let inserted = state.disabled.insert(key.to_owned());
+        if !removed && !inserted {
+            return Ok(false);
+        }
+        self.write_state(&state)?;
+        Ok(true)
+    }
+
+    /// Recover an interrupted transaction, if any. Idempotent; also runs on every `open`.
+    pub fn recover(&self) -> Result<PluginRecoveryOutcome, PluginLifecycleError> {
+        let _lock = self.acquire_lock()?;
+        self.recover_locked()
+    }
+
+    fn stage_and_publish(
+        &self,
+        operation: &str,
+        source: &Path,
+        observer: &dyn PluginTransactionObserver,
+        require_existing: bool,
+    ) -> Result<InstalledPluginRecord, PluginLifecycleError> {
+        let (manifest, staged) = self.stage_source(source)?;
+        let key = manifest.name.clone();
+        let target = self.plugins_dir.join(&key);
+        let target_exists = path_exists(&target);
+        if require_existing && !target_exists {
+            return Err(PluginLifecycleError::NotInstalled(key));
+        }
+        if !require_existing && target_exists {
+            return Err(PluginLifecycleError::AlreadyInstalled(key));
+        }
+        let previous_raw = self.read_state_raw()?;
+        let mut state = match previous_raw.as_deref() {
+            Some(text) => self.parse_state(text)?,
+            None => PluginLifecycleState::default(),
+        };
+        let record = InstalledPluginRecord {
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            manifest_version: manifest.manifest_version,
+        };
+        state.installed.insert(key.clone(), record.clone());
+        self.run_publish(operation, &key, &state, previous_raw, &staged, observer)?;
+        Ok(record)
+    }
+
+    /// Copy the candidate into `transactions/staged` and validate the manifest of the copied tree,
+    /// so a source that changes (or is replaced) between validation and publication is refused.
+    fn stage_source(
+        &self,
+        source: &Path,
+    ) -> Result<(PluginManifest, PathBuf), PluginLifecycleError> {
+        let source = fs::canonicalize(source)
+            .map_err(|error| PluginLifecycleError::InvalidSource(format!("{error}")))?;
+        if !source.is_dir() {
+            return Err(PluginLifecycleError::InvalidSource(
+                "source must be a directory".to_owned(),
+            ));
+        }
+        validate_source_root(&source).map_err(PluginLifecycleError::Plugin)?;
+        let manifest_file = find_manifest_file(&source).ok_or_else(|| {
+            PluginLifecycleError::InvalidSource(
+                "source has no plugin.yaml or plugin.yml manifest".to_owned(),
+            )
+        })?;
+        let manifest = read_manifest_bounded(&manifest_file)?;
+        ensure_within(&source, &manifest.entrypoint).map_err(PluginLifecycleError::Plugin)?;
+        let staged = self.transactions_dir.join("staged");
+        remove_path(&staged).map_err(|error| io_failure(&staged, error))?;
+        copy_plugin_tree(&source, &staged)?;
+        let staged_file = find_manifest_file(&staged).ok_or_else(|| {
+            PluginLifecycleError::InvalidSource("copied plugin tree lost its manifest".to_owned())
+        })?;
+        let staged_manifest = read_manifest_bounded(&staged_file)?;
+        if staged_manifest != manifest {
+            return Err(PluginLifecycleError::InvalidSource(
+                "source changed while it was being staged".to_owned(),
+            ));
+        }
+        Ok((manifest, staged))
+    }
+
+    fn run_publish(
+        &self,
+        operation: &str,
+        key: &str,
+        state: &PluginLifecycleState,
+        previous_state: Option<String>,
+        staged: &Path,
+        observer: &dyn PluginTransactionObserver,
+    ) -> Result<(), PluginLifecycleError> {
+        let target = self.plugins_dir.join(key);
+        let backup = self.transactions_dir.join("backup");
+        remove_path(&backup).map_err(|error| io_failure(&backup, error))?;
+        let mut journal = PluginTransactionJournal {
+            version: PLUGIN_LIFECYCLE_FORMAT_VERSION,
+            operation: operation.to_owned(),
+            key: key.to_owned(),
+            phase: PluginTransactionPhase::Staged,
+            had_previous: path_exists(&target),
+            previous_state,
+        };
+        self.write_journal(&journal)?;
+        let mut published = false;
+        let outcome = (|| -> Result<(), PluginLifecycleError> {
+            observer.observe(PluginTransactionPhase::Staged)?;
+            if journal.had_previous {
+                fs::rename(&target, &backup).map_err(|error| io_failure(&target, error))?;
+            }
+            journal.phase = PluginTransactionPhase::BackedUp;
+            self.write_journal(&journal)?;
+            observer.observe(PluginTransactionPhase::BackedUp)?;
+            fs::rename(staged, &target).map_err(|error| io_failure(&target, error))?;
+            published = true;
+            journal.phase = PluginTransactionPhase::Published;
+            self.write_journal(&journal)?;
+            observer.observe(PluginTransactionPhase::Published)?;
+            self.write_state(state)?;
+            journal.phase = PluginTransactionPhase::StateRecorded;
+            self.write_journal(&journal)?;
+            observer.observe(PluginTransactionPhase::StateRecorded)?;
+            Ok(())
+        })();
+        match outcome {
+            Ok(()) => {
+                let _ = remove_path(&backup);
+                let _ = remove_path(staged);
+                let _ = fs::remove_file(self.journal_path());
+                Ok(())
+            }
+            Err(error) => self.rollback_transaction(&journal, published, error),
+        }
+    }
+
+    fn run_remove(
+        &self,
+        key: &str,
+        state: &PluginLifecycleState,
+        previous_state: Option<String>,
+        observer: &dyn PluginTransactionObserver,
+    ) -> Result<(), PluginLifecycleError> {
+        let target = self.plugins_dir.join(key);
+        let backup = self.transactions_dir.join("backup");
+        remove_path(&backup).map_err(|error| io_failure(&backup, error))?;
+        let mut journal = PluginTransactionJournal {
+            version: PLUGIN_LIFECYCLE_FORMAT_VERSION,
+            operation: "remove".to_owned(),
+            key: key.to_owned(),
+            phase: PluginTransactionPhase::Staged,
+            had_previous: true,
+            previous_state,
+        };
+        self.write_journal(&journal)?;
+        let outcome = (|| -> Result<(), PluginLifecycleError> {
+            observer.observe(PluginTransactionPhase::Staged)?;
+            fs::rename(&target, &backup).map_err(|error| io_failure(&target, error))?;
+            journal.phase = PluginTransactionPhase::BackedUp;
+            self.write_journal(&journal)?;
+            observer.observe(PluginTransactionPhase::BackedUp)?;
+            self.write_state(state)?;
+            journal.phase = PluginTransactionPhase::StateRecorded;
+            self.write_journal(&journal)?;
+            observer.observe(PluginTransactionPhase::StateRecorded)?;
+            Ok(())
+        })();
+        match outcome {
+            Ok(()) => {
+                let _ = remove_path(&backup);
+                let _ = remove_path(&self.transactions_dir.join("staged"));
+                let _ = fs::remove_file(self.journal_path());
+                Ok(())
+            }
+            Err(error) => self.rollback_transaction(&journal, false, error),
+        }
+    }
+
+    fn rollback_transaction(
+        &self,
+        journal: &PluginTransactionJournal,
+        published: bool,
+        error: PluginLifecycleError,
+    ) -> Result<(), PluginLifecycleError> {
+        let target = self.plugins_dir.join(&journal.key);
+        let backup = self.transactions_dir.join("backup");
+        let staged = self.transactions_dir.join("staged");
+        let restored = (|| -> Result<(), PluginLifecycleError> {
+            if path_exists(&backup) {
+                remove_path(&target).map_err(|error| io_failure(&target, error))?;
+                fs::rename(&backup, &target).map_err(|error| io_failure(&target, error))?;
+            } else if published && !journal.had_previous {
+                remove_path(&target).map_err(|error| io_failure(&target, error))?;
+            }
+            remove_path(&staged).map_err(|error| io_failure(&staged, error))?;
+            self.restore_previous_state(&journal.previous_state)?;
+            match fs::remove_file(self.journal_path()) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(io_failure(&self.journal_path(), error)),
+            }
+        })();
+        match restored {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(PluginLifecycleError::RollbackFailed {
+                key: journal.key.clone(),
+                detail: format!("{error}; rollback: {rollback}"),
+            }),
+        }
+    }
+
+    fn begin(&self) -> Result<LifecycleLock, PluginLifecycleError> {
+        let lock = self.acquire_lock()?;
+        self.recover_locked()?;
+        Ok(lock)
+    }
+
+    fn acquire_lock(&self) -> Result<LifecycleLock, PluginLifecycleError> {
+        let path = self.lifecycle_dir.join(PLUGIN_LIFECYCLE_LOCK_DIR);
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists && lock_is_stale(&path) =>
+            {
+                fs::remove_dir_all(&path).map_err(|error| io_failure(&path, error))?;
+                fs::create_dir(&path).map_err(|error| io_failure(&path, error))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(PluginLifecycleError::Busy(path));
+            }
+            Err(error) => return Err(io_failure(&path, error)),
+        }
+        let _ = fs::write(path.join("owner"), std::process::id().to_string());
+        Ok(LifecycleLock { path })
+    }
+
+    fn recover_locked(&self) -> Result<PluginRecoveryOutcome, PluginLifecycleError> {
+        let journal_path = self.journal_path();
+        let bytes = match fs::read(&journal_path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.sweep_transactions();
+                return Ok(PluginRecoveryOutcome::default());
+            }
+            Err(error) => return Err(io_failure(&journal_path, error)),
+        };
+        let journal: PluginTransactionJournal =
+            serde_json::from_slice(&bytes).map_err(|error| {
+                PluginLifecycleError::State(format!(
+                    "cannot parse {}: {error}",
+                    journal_path.display()
+                ))
+            })?;
+        if journal.version != PLUGIN_LIFECYCLE_FORMAT_VERSION {
+            return Err(PluginLifecycleError::UnsupportedFormatVersion(
+                journal.version,
+            ));
+        }
+        validate_name(&journal.key).map_err(PluginLifecycleError::Plugin)?;
+        let target = self.plugins_dir.join(&journal.key);
+        let backup = self.transactions_dir.join("backup");
+        let staged = self.transactions_dir.join("staged");
+        // A previous tree gone from the backup while the journal says the state was recorded means
+        // the commit's cleanup had started: the old tree no longer exists, so rolling the tree back
+        // is impossible and the new tree + new state are the truthful pair. Every other shape is
+        // rolled back.
+        let commit_started = journal.had_previous
+            && journal.phase == PluginTransactionPhase::StateRecorded
+            && !path_exists(&backup);
+        if !commit_started {
+            if path_exists(&backup) {
+                remove_path(&target).map_err(|error| io_failure(&target, error))?;
+                fs::rename(&backup, &target).map_err(|error| io_failure(&target, error))?;
+            } else if !journal.had_previous {
+                remove_path(&target).map_err(|error| io_failure(&target, error))?;
+            }
+            remove_path(&staged).map_err(|error| io_failure(&staged, error))?;
+            if journal.phase != PluginTransactionPhase::Staged {
+                self.restore_previous_state(&journal.previous_state)?;
+            }
+        }
+        match fs::remove_file(&journal_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_failure(&journal_path, error)),
+        }
+        self.sweep_transactions();
+        Ok(PluginRecoveryOutcome {
+            recovered: true,
+            operation: Some(journal.operation),
+            key: Some(journal.key),
+        })
+    }
+
+    fn sweep_transactions(&self) {
+        let _ = remove_path(&self.transactions_dir.join("staged"));
+        let _ = remove_path(&self.transactions_dir.join("backup"));
+        if let Ok(entries) = fs::read_dir(&self.lifecycle_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with(".state.json.tmp-") || name.starts_with(".journal.json.tmp-") {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
+    fn read_state_raw(&self) -> Result<Option<String>, PluginLifecycleError> {
+        let path = self.state_path();
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io_failure(&path, error)),
+        }
+    }
+
+    fn parse_state(&self, text: &str) -> Result<PluginLifecycleState, PluginLifecycleError> {
+        let file: LifecycleStateFile = serde_json::from_str(text).map_err(|error| {
+            PluginLifecycleError::State(format!(
+                "cannot parse {}: {error}",
+                self.state_path().display()
+            ))
+        })?;
+        if file.version != PLUGIN_LIFECYCLE_FORMAT_VERSION {
+            return Err(PluginLifecycleError::UnsupportedFormatVersion(file.version));
+        }
+        Ok(PluginLifecycleState {
+            enabled: file.enabled,
+            disabled: file.disabled,
+            installed: file.installed,
+        })
+    }
+
+    fn write_state(&self, state: &PluginLifecycleState) -> Result<(), PluginLifecycleError> {
+        let file = LifecycleStateFile {
+            version: PLUGIN_LIFECYCLE_FORMAT_VERSION,
+            enabled: state.enabled.clone(),
+            disabled: state.disabled.clone(),
+            installed: state.installed.clone(),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&file)
+            .map_err(|error| PluginLifecycleError::State(error.to_string()))?;
+        bytes.push(b'\n');
+        let path = self.state_path();
+        write_atomic(&path, &bytes).map_err(|error| io_failure(&path, error))
+    }
+
+    fn restore_previous_state(
+        &self,
+        previous: &Option<String>,
+    ) -> Result<(), PluginLifecycleError> {
+        let path = self.state_path();
+        match previous {
+            Some(text) => {
+                write_atomic(&path, text.as_bytes()).map_err(|error| io_failure(&path, error))
+            }
+            None => match fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(io_failure(&path, error)),
+            },
+        }
+    }
+
+    fn write_journal(
+        &self,
+        journal: &PluginTransactionJournal,
+    ) -> Result<(), PluginLifecycleError> {
+        let mut bytes = serde_json::to_vec_pretty(journal)
+            .map_err(|error| PluginLifecycleError::State(error.to_string()))?;
+        bytes.push(b'\n');
+        let path = self.journal_path();
+        write_atomic(&path, &bytes).map_err(|error| io_failure(&path, error))
+    }
+}
+
+/// Stable, Windows-safe `plugin-data` directory name: `agent-plugin-<slug>-<sha256[:8]>`, the
+/// oracle's shape, so data is found again after rename, reinstall, or reordering.
+pub fn plugin_data_namespace(key: &str) -> String {
+    let mut slug = String::with_capacity(key.len().min(96));
+    for character in key.chars() {
+        let lower = character.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() || matches!(lower, '_' | '-') {
+            slug.push(lower);
+        } else {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches(|character| character == '_' || character == '-');
+    let slug = if slug.is_empty() { "plugin" } else { slug };
+    let slug: String = slug.chars().take(96).collect();
+    let digest = Sha256::digest(key.as_bytes());
+    let mut hex = String::with_capacity(8);
+    for byte in digest.iter().take(4) {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    format!("agent-plugin-{slug}-{hex}")
+}
+
+fn copy_plugin_tree(source: &Path, destination: &Path) -> Result<(), PluginLifecycleError> {
+    let metadata = fs::symlink_metadata(source).map_err(|error| io_failure(source, error))?;
+    if metadata.file_type().is_symlink() {
+        return Err(PluginLifecycleError::InvalidSource(
+            "source is a symlink".to_owned(),
+        ));
+    }
+    fs::create_dir_all(destination).map_err(|error| io_failure(destination, error))?;
+    let mut budget = TreeBudget::default();
+    copy_directory(source, destination, 0, &mut budget)
+}
+
+fn copy_directory(
+    source: &Path,
+    destination: &Path,
+    depth: usize,
+    budget: &mut TreeBudget,
+) -> Result<(), PluginLifecycleError> {
+    if depth > MAX_PLUGIN_TREE_DEPTH {
+        return Err(PluginLifecycleError::InvalidSource(format!(
+            "plugin tree is deeper than {MAX_PLUGIN_TREE_DEPTH} directories"
+        )));
+    }
+    let entries = fs::read_dir(source).map_err(|error| io_failure(source, error))?;
+    let mut children: Vec<fs::DirEntry> = Vec::new();
+    for entry in entries {
+        children.push(entry.map_err(|error| io_failure(source, error))?);
+    }
+    children.sort_by_key(|entry| entry.file_name());
+    for entry in children {
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|error| io_failure(&path, error))?;
+        let target = destination.join(entry.file_name());
+        if file_type.is_symlink() {
+            return Err(PluginLifecycleError::InvalidSource(format!(
+                "plugin tree contains a symlink: {}",
+                path.display()
+            )));
+        }
+        if file_type.is_dir() {
+            fs::create_dir(&target).map_err(|error| io_failure(&target, error))?;
+            copy_directory(&path, &target, depth + 1, budget)?;
+            continue;
+        }
+        if !file_type.is_file() {
+            return Err(PluginLifecycleError::InvalidSource(format!(
+                "plugin tree contains an unsupported file type: {}",
+                path.display()
+            )));
+        }
+        budget.files += 1;
+        if budget.files > MAX_PLUGIN_TREE_FILES {
+            return Err(PluginLifecycleError::InvalidSource(format!(
+                "plugin tree exceeds {MAX_PLUGIN_TREE_FILES} files"
+            )));
+        }
+        budget.bytes = budget.bytes.saturating_add(
+            entry
+                .metadata()
+                .map_err(|error| io_failure(&path, error))?
+                .len(),
+        );
+        if budget.bytes > MAX_PLUGIN_TREE_BYTES {
+            return Err(PluginLifecycleError::InvalidSource(format!(
+                "plugin tree exceeds {MAX_PLUGIN_TREE_BYTES} bytes"
+            )));
+        }
+        fs::copy(&path, &target).map_err(|error| io_failure(&path, error))?;
+    }
+    Ok(())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} has no parent directory", path.display()),
+        )
+    })?;
+    fs::create_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let temporary = parent.join(format!(
+        ".{name}.tmp-{}-{}",
+        std::process::id(),
+        LIFECYCLE_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| -> std::io::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn io_failure(path: &Path, error: std::io::Error) -> PluginLifecycleError {
+    PluginLifecycleError::Io(format!("{}: {error}", path.display()))
+}
+
+fn path_exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_file() => {
+            fs::remove_file(path)
+        }
+        Ok(_) => fs::remove_dir_all(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn lock_is_stale(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path.join("owner")) else {
+        return false;
+    };
+    let Ok(pid) = text.trim().parse::<u32>() else {
+        return false;
+    };
+    #[cfg(target_os = "linux")]
+    {
+        !Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 /// Typed failures of the hosted plugin runtime. Initialization and capability failures are decided
@@ -1399,6 +2717,7 @@ fn read_frame<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Result<Optio
 struct RawPluginManifest {
     name: Option<String>,
     version: Option<String>,
+    manifest_version: Option<serde_yaml::Value>,
     description: Option<String>,
     kind: Option<String>,
     transport: Option<String>,
@@ -1428,6 +2747,7 @@ pub fn parse_manifest(input: &str) -> Result<PluginManifest, PluginError> {
     validate_name(&name)?;
     let version = raw.version.ok_or_else(|| missing("version"))?;
     validate_version(&version)?;
+    let manifest_version = parse_manifest_version(raw.manifest_version)?;
     let description = raw.description.ok_or_else(|| missing("description"))?;
     validate_description(&description)?;
     let kind = match raw.kind {
@@ -1458,6 +2778,7 @@ pub fn parse_manifest(input: &str) -> Result<PluginManifest, PluginError> {
     let manifest = PluginManifest {
         name,
         version,
+        manifest_version,
         description,
         kind,
         transport,
@@ -1527,6 +2848,42 @@ fn yaml_error(error: serde_yaml::Error) -> PluginError {
         PluginErrorCode::Malformed
     };
     PluginError::new(code, format!("manifest: {text}"))
+}
+
+/// `manifest_version` versions the manifest file format: absent means v1, which stays supported
+/// forever. Unlike the oracle (warning + load) this port refuses a newer file, because the fields
+/// it does not understand may carry semantics that silence would corrupt.
+fn parse_manifest_version(raw: Option<serde_yaml::Value>) -> Result<u32, PluginError> {
+    let Some(value) = raw else {
+        return Ok(1);
+    };
+    let number = value.as_u64().ok_or_else(|| {
+        PluginError::new(
+            PluginErrorCode::UnsupportedManifestVersion,
+            "manifest_version must be a positive integer",
+        )
+    })?;
+    if number == 0 || number > u64::from(SUPPORTED_MANIFEST_VERSION) {
+        return Err(PluginError::new(
+            PluginErrorCode::UnsupportedManifestVersion,
+            format!(
+                "manifest_version {number} is outside the supported range 1..={SUPPORTED_MANIFEST_VERSION}"
+            ),
+        ));
+    }
+    Ok(number as u32)
+}
+
+fn validate_manifest_version(version: u32) -> Result<(), PluginError> {
+    if version == 0 || version > SUPPORTED_MANIFEST_VERSION {
+        return Err(PluginError::new(
+            PluginErrorCode::UnsupportedManifestVersion,
+            format!(
+                "manifest_version {version} is outside the supported range 1..={SUPPORTED_MANIFEST_VERSION}"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_name(name: &str) -> Result<(), PluginError> {

@@ -75,7 +75,7 @@ percentage.
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 6 |
 | L1 | Substrate parity | 12 | 0 |
 | L2 | Config, profiles, secrets | 10 | 0 |
-| L3 | Persistence, sessions, search, export | 12 | 0 |
+| L3 | Persistence, sessions, search, export | 12 | 4 |
 | L4 | Providers, auth, model routing, streaming | 17 | 5 |
 | L5 | Agent kernel | 14 | 0 |
 | L6 | Tools and toolsets | 18 | 2 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 0 |
-| **Total** | | **164** | **18** |
+| **Total** | | **164** | **22** |
 
 ---
 
@@ -192,17 +192,21 @@ Oracle: `persistence/` (182 modules), `persistence_assembly.py`, `sqlite_support
 - [ ] **L3-04 Session lifecycle** — create/append/end/reopen, message ordering, tool-call rows.
 - [ ] **L3-05 Resume and replay** — `resume`, `events_since`, canonical snapshots, gap detection.
   Accept: restart mid-turn and replay to the same transcript.
-- [ ] **L3-06 Search** — FTS5 indexing, ranking, snippet, scope filters. Accept: golden query set.
-- [ ] **L3-07 Retention and pruning** — age/size caps, vacuum policy, never prune active session.
+- [x] **L3-06 Search** — FTS5 indexing, ranking, snippet, scope filters. **ev:** schema v4 FTS5 index
+  (v3→v4 backfill, `USING fts5` asserted in `sqlite_master`), append/prune sync, profile and session
+  scope, snippet + bm25 rank, blank/syntax-safe queries; `tests/persistence.rs`
+- [x] **L3-07 Retention and pruning** — age/size caps, vacuum policy, never prune active session.
+  **ev:** `PruneReport` with exact counts, active and newest-N protection, opt-in `VACUUM`
 - [ ] **L3-08 Corruption recovery** — `session_rescue.py`, `backup_integrity.py`: detect, quarantine,
   restore. Accept: truncated DB fixture recovered.
-- [ ] **L3-09 Export** — `session_export_html.py`, `session_export_md.py`: byte-comparable output.
+- [x] **L3-09 Export** — `session_export_html.py`, `session_export_md.py`: byte-comparable output.
+  **ev:** deterministic UTC Markdown/HTML with golden files under `tests/golden/persistence/`
 - [ ] **L3-10 Foreign/legacy sessions** — `foreign_sessions*.py`: import and refuse correctly.
 - [ ] **L3-11 Storage limits** — `storage_limits.py`: per-session and global caps, error text.
-- [ ] **L3-12 Session title mutation API** — `SessionStore` has no title-update path, so
-  `session.title` can only persist the first write and serves later sets live with `pending=true`
-  (gateway lane G blocker). Accept: a durable title update that survives reopen and a test that the
-  gateway method persists through it.
+- [x] **L3-12 Session title mutation API** — durable `set_title` with oracle sanitization and the
+  existing ended/empty-holder conflict rules; survives reopen, and the gateway `session.title`
+  handler now persists with `pending=false`. **ev:** `src/persistence.rs`, `src/gateway.rs`,
+  `tests/persistence.rs`, `tests/gateway_methods.rs`
 
 ## L4 — Providers, auth, model routing, streaming
 

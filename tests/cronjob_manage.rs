@@ -40,7 +40,9 @@ fn runtime_for(home: &ProfileHome) -> ToolRuntime {
 fn call(runtime: &ToolRuntime, args: Value) -> (DispatchStatus, Value) {
     let outcome = runtime.dispatch(
         DispatchRequest::new("cronjob_manage", &args.to_string())
-            .timeout(std::time::Duration::from_secs(5)),
+            // Generous on purpose: these tests assert cron semantics, and a 5s budget lost the
+            // race whenever another lane was compiling alongside the suite.
+            .timeout(std::time::Duration::from_secs(30)),
     );
     let parsed: Value = serde_json::from_str(&outcome.content).unwrap_or(Value::Null);
     (outcome.status, parsed)

@@ -30,7 +30,9 @@ struct FixtureServer {
 impl FixtureServer {
     fn wait_for_request(&self) -> Vec<u8> {
         self.requests
-            .recv_timeout(Duration::from_secs(2))
+            // Generous on purpose: a loopback accept loses to a machine busy compiling other
+            // lanes, and 2s made this fixture fail for reasons unrelated to the behavior tested.
+            .recv_timeout(Duration::from_secs(30))
             .expect("loopback provider request was not received")
     }
 

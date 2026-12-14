@@ -48,7 +48,18 @@ struct Harness {
 
 impl Harness {
     async fn start() -> Self {
-        let root = std::env::temp_dir().join(format!(
+        // Unix-domain sockets cap the whole path at ~108 bytes. `TMPDIR` on a CI or agent host
+        // can be deep enough that a nested `gateway.sock` exceeds it, so the fixture root goes to
+        // `/tmp` when that is usable and falls back to the platform temp dir otherwise.
+        let base = {
+            let short = std::path::PathBuf::from("/tmp");
+            if short.is_dir() && fs::metadata(&short).is_ok() {
+                short
+            } else {
+                std::env::temp_dir()
+            }
+        };
+        let root = base.join(format!(
             "hermes-rs-tool-turn-{}-{}",
             std::process::id(),
             NEXT_ROOT.fetch_add(1, Ordering::Relaxed)

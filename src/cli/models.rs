@@ -45,11 +45,13 @@ pub struct ModelArgs {
 pub enum ModelCommand {
     /// Show the current default model and provider
     Show,
-    /// Set the default provider and model as <provider>/<model>
+    /// Set the default provider and model as <provider>/<model> or an alias
     Set {
-        /// Route in <provider>/<model> form; model IDs may contain '/'
+        /// Route in <provider>/<model> form or a `model_aliases` name
         route: String,
     },
+    /// List configured model aliases
+    Aliases,
 }
 
 struct Configured {
@@ -130,6 +132,24 @@ pub fn model_command(
             ))
         }
         ModelCommand::Set { route } => set(home, ignore_user_config, &route),
+        ModelCommand::Aliases => {
+            let aliases = provider::model_aliases(&config::load(home, ignore_user_config)?);
+            if aliases.is_empty() {
+                return Ok("No model aliases configured.\n".to_owned());
+            }
+            let rows = aliases
+                .iter()
+                .map(|alias| {
+                    vec![
+                        alias.name.clone(),
+                        alias.provider.clone(),
+                        alias.model.clone(),
+                        alias.base_url.clone().unwrap_or_default(),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            Ok(table(&["ALIAS", "PROVIDER", "MODEL", "ENDPOINT"], &rows))
+        }
     }
 }
 
@@ -137,13 +157,33 @@ fn set(home: &ProfileHome, ignore_user_config: bool, route: &str) -> Result<Stri
     if ignore_user_config {
         return Err(config_ignored_error());
     }
-    let (provider_name, model_name) = route.split_once('/').ok_or_else(|| {
-        AppError::InvalidInput(
-            "model set expects <provider>/<model>, e.g. 'ollama/qwen3.5:4b'".to_owned(),
-        )
-    })?;
-    let provider_name = provider_name.trim().to_ascii_lowercase();
-    let model_name = model_name.trim();
+    let loaded = config::load_unexpanded(home, ignore_user_config)?;
+    let current = configured(&loaded);
+    let alias = (!route.contains('/'))
+        .then(|| provider::resolve_alias(&loaded, route))
+        .flatten();
+    let (provider_name, model_name, alias_base_url) = match alias {
+        Some(alias) => (
+            alias.provider.trim().to_ascii_lowercase(),
+            alias.model,
+            alias.base_url,
+        ),
+        None => {
+            let (provider_name, model_name) = route.split_once('/').ok_or_else(|| {
+                AppError::InvalidInput(
+                    "model set expects <provider>/<model> or a configured alias, e.g. \
+                     'ollama/qwen3.5:4b'"
+                        .to_owned(),
+                )
+            })?;
+            (
+                provider_name.trim().to_ascii_lowercase(),
+                model_name.trim().to_owned(),
+                None,
+            )
+        }
+    };
+    let model_name = model_name.as_str();
     if provider_name.is_empty() || model_name.is_empty() {
         return Err(AppError::InvalidInput(
             "model set expects a non-empty provider and model: <provider>/<model>".to_owned(),
@@ -169,12 +209,12 @@ fn set(home: &ProfileHome, ignore_user_config: bool, route: &str) -> Result<Stri
         )));
     }
 
-    let loaded = config::load_unexpanded(home, ignore_user_config)?;
-    let current = configured(&loaded);
-    let base_url = if provider_name == current.provider || provider_name == "custom" {
-        current.base_url.clone()
-    } else {
-        None
+    let base_url = match alias_base_url {
+        Some(base_url) => Some(base_url),
+        None if provider_name == current.provider || provider_name == "custom" => {
+            current.base_url.clone()
+        }
+        None => None,
     };
     let validated = ProviderRoute {
         provider: provider_name.clone(),

@@ -487,8 +487,18 @@ Oracle: `plugins/` (305 modules), `plugin-catalog/`, `hermes_cli/plugin*.py` (�
 
 - [ ] **L10-01 Plugin manifest and discovery** — schema, versioning, capability declaration.
 - [ ] **L10-02 Plugin host** — child process, RPC wire, HTTP auth, profile scoping, isolation audit.
+  **partial:** child spawn from the manifest command, `initialize` handshake with protocol, identity
+  and capability-subset validation, bounded newline JSON-RPC with id correlation, per-call
+  timeouts, typed errors, **capability denial before the child is called**, `PATH` + allowlist env
+  only, plugin cwd, crash exit code with a bounded stderr tail, kill/reap on drop — all exercised
+  against a real shell fixture; gateway HTTP auth, profile scoping, restart supervision and the
+  isolation audit remain. **ev:** `src/plugins.rs`, `tests/plugin_host.rs` (11 passed),
+  `tests/fixtures/plugin-echo.sh`
 - [ ] **L10-03 Plugin lifecycle** — install/enable/disable/update/remove, transaction + rollback.
 - [ ] **L10-04 Plugin contributions** — tools, backends, providers, platforms, dashboard auth.
+  **partial:** a hosted plugin's `tools/list` definitions are validated and registered on
+  `RegisteredPlugin`/`PluginRegistry` for reporting; dispatch, backends, providers, platforms and
+  dashboard auth remain. **ev:** `src/plugins.rs`
 - [ ] **L10-05 Skills hub** — GitHub/ClawHub/skills.sh sources, install, provenance, lock.
   **partial (module level):** source parsing (`official`, `github:owner/repo@ref`, `clawhub:`,
   `skillssh:`, https), GitHub/ClawHub payload shaping with malformed-payload refusal, install

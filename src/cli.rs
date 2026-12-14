@@ -178,7 +178,7 @@ pub struct UpdateArgs {
     pub set_channel: Option<String>,
     #[arg(long = "install-id")]
     pub install_id: bool,
-    #[arg(long, value_parser = parse_channel)]
+    #[arg(long, value_parser = parse_release_channel)]
     pub channel: Option<String>,
     #[arg(long = "no-gateway-restart")]
     pub no_gateway_restart: bool,
@@ -572,6 +572,18 @@ fn parse_channel(value: &str) -> Result<String, String> {
     valid
         .then(|| value.to_owned())
         .ok_or_else(|| "Invalid channel name".to_owned())
+}
+
+/// Release channels accepted by `hermes update --channel`. `packaging/CHANNELS.md`
+/// is the resolution authority; this parser only refuses names outside it.
+fn parse_release_channel(value: &str) -> Result<String, String> {
+    if matches!(value, "stable" | "beta" | "dev") {
+        Ok(value.to_owned())
+    } else {
+        Err(format!(
+            "invalid choice: '{value}' (choose from 'stable', 'beta', 'dev')"
+        ))
+    }
 }
 
 fn setup_section_name(section: Option<SetupSectionArg>) -> Option<&'static str> {

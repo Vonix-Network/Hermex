@@ -1,0 +1,26 @@
+# Build context is source only: no build output, profiles, credentials, or
+# local runtime state may leak into the builder or the runtime image.
+target/
+dist/
+.git/
+.gitignore
+.hermes/
+.env
+.env.*
+*.log
+tests/
+parity/
+candidate-pins/
+hermes-agent-upstream*/
+_reference/
+.omp/
+Dockerfile
+.dockerignore
+packaging/
+CHANGELOG.md
+MIGRATION_LEDGER.json
+PORT-CHECKLIST.md
+PORT-DECISIONS.md
+PORTING.md
+PORT_STATUS.md
+AUTONOMOUS-PORT-PLAN.md

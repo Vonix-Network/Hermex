@@ -8,9 +8,11 @@
 
 use super::anthropic::{self, AnthropicRequest};
 use super::auth;
+use super::bedrock::{self, BedrockCredentials};
 use super::gemini::{self, GeminiRequest};
 use super::ollama::{self, OllamaRequest};
 use super::openai_responses;
+use super::vertex::{self, VertexRequest};
 use super::{
     decode_chunked_body, find_http_header_end, parse_json_completion, parse_streaming_sse,
     response_framing, validate_tool_call, CompletionMode, DeltaSink, Provider,
@@ -45,6 +47,10 @@ pub enum ApiMode {
     Ollama,
     /// OpenAI Responses API (upstream `codex_responses`).
     OpenAiResponses,
+    /// AWS Bedrock Converse API (upstream `bedrock_converse`).
+    BedrockConverse,
+    /// Google Vertex AI's OpenAI-compatible endpoint.
+    Vertex,
 }
 
 impl ApiMode {
@@ -64,6 +70,11 @@ impl ApiMode {
             "codex_responses" | "openai_responses" | "openai-responses" | "responses" => {
                 Ok(Self::OpenAiResponses)
             }
+            "bedrock_converse" | "bedrock" | "bedrock-converse" | "converse" => {
+                Ok(Self::BedrockConverse)
+            }
+            "vertex" | "google-vertex" | "google_vertex" | "vertex-ai" | "gcp-vertex"
+            | "vertexai" => Ok(Self::Vertex),
             _ => Err(ProviderError::unsupported(format!(
                 "unsupported provider api mode {:?}",
                 raw.trim()
@@ -78,6 +89,8 @@ impl ApiMode {
             Self::GoogleGenerate => "google_generate",
             Self::Ollama => "ollama",
             Self::OpenAiResponses => "codex_responses",
+            Self::BedrockConverse => "bedrock_converse",
+            Self::Vertex => "vertex",
         }
     }
 
@@ -90,6 +103,8 @@ impl ApiMode {
             Self::GoogleGenerate => "gemini",
             Self::Ollama => "ollama",
             Self::OpenAiResponses => "openai-responses",
+            Self::BedrockConverse => "bedrock",
+            Self::Vertex => "vertex",
         }
     }
 
@@ -112,6 +127,8 @@ impl ApiMode {
             }
             Self::Ollama => Ok(ollama::CHAT_PATH.into()),
             Self::OpenAiResponses => Ok(openai_responses::RESPONSES_PATH.into()),
+            Self::BedrockConverse => bedrock::request_path(model, streaming),
+            Self::Vertex => Ok(vertex::CHAT_PATH.into()),
         }
     }
 
@@ -151,6 +168,19 @@ impl ApiMode {
                     validate_api_key(required_api_key(api_key, self)?, self)?
                 ),
             )]),
+            // Bedrock is signed per request by `sign_request`; this method has
+            // no body/path timestamp inputs, so it fails closed instead of
+            // emitting an unsigned request.
+            Self::BedrockConverse => Err(ProviderError::unsupported(
+                "bedrock_converse requests are signed with AWS Signature Version 4 by the transport",
+            )),
+            Self::Vertex => Ok(vec![(
+                "Authorization".into(),
+                format!(
+                    "Bearer {}",
+                    validate_api_key(required_api_key(api_key, self)?, self)?
+                ),
+            )]),
         }
     }
 
@@ -166,6 +196,7 @@ impl ApiMode {
                 system: request.system,
                 max_tokens: request.max_tokens,
                 stream: request.mode == CompletionMode::Streaming,
+                prompt_cache: request.prompt_cache,
             }),
             Self::GoogleGenerate => gemini::encode_request(&GeminiRequest {
                 model: request.model,
@@ -187,6 +218,22 @@ impl ApiMode {
                 tools: request.tools,
                 system: request.system,
                 stream: request.mode == CompletionMode::Streaming,
+                num_ctx: request.num_ctx,
+            }),
+            Self::BedrockConverse => bedrock::encode_request(&bedrock::BedrockRequest {
+                model: request.model,
+                messages: request.messages,
+                tools: request.tools,
+                system: request.system,
+                max_tokens: request.max_tokens,
+            }),
+            Self::Vertex => vertex::encode_request(&VertexRequest {
+                model: request.model,
+                messages: request.messages,
+                tools: request.tools,
+                system: request.system,
+                max_tokens: request.max_tokens,
+                stream: request.mode == CompletionMode::Streaming,
             }),
         }
     }
@@ -207,6 +254,10 @@ impl ApiMode {
                 Self::OpenAiResponses => {
                     openai_responses::decode_response(body).map(|parsed| parsed.response)
                 }
+                Self::BedrockConverse => {
+                    bedrock::decode_response(body).map(|parsed| parsed.response)
+                }
+                Self::Vertex => vertex::decode_response(body),
             },
             CompletionMode::Streaming => match self {
                 Self::OpenAiChat => parse_streaming_sse(body),
@@ -218,6 +269,8 @@ impl ApiMode {
                 Self::OpenAiResponses => {
                     openai_responses::decode_stream(body).map(|parsed| parsed.response)
                 }
+                Self::BedrockConverse => bedrock::decode_stream(body).map(|parsed| parsed.response),
+                Self::Vertex => vertex::decode_stream(body),
             },
         }
     }
@@ -242,6 +295,10 @@ impl ApiMode {
             Self::OpenAiResponses => {
                 openai_responses::decode_stream_with_sink(body, sink).map(|parsed| parsed.response)
             }
+            Self::BedrockConverse => {
+                bedrock::decode_stream_with_sink(body, sink).map(|parsed| parsed.response)
+            }
+            Self::Vertex => vertex::decode_stream_with_sink(body, sink),
         }
     }
 
@@ -266,6 +323,10 @@ impl ApiMode {
             Self::OpenAiResponses => {
                 openai_responses::decode_stream_reader(reader, sink).map(|parsed| parsed.response)
             }
+            Self::BedrockConverse => {
+                bedrock::decode_stream_reader(reader, sink).map(|parsed| parsed.response)
+            }
+            Self::Vertex => vertex::decode_stream_reader(reader, sink),
         }
     }
 }
@@ -280,9 +341,13 @@ pub struct ModeRequest<'a> {
     pub system: Option<&'a str>,
     pub max_tokens: u32,
     pub mode: CompletionMode,
+    /// Native Anthropic cache-control breakpoints (ignored by other modes).
+    pub prompt_cache: bool,
+    /// Ollama runtime context window (ignored by other modes).
+    pub num_ctx: Option<u64>,
 }
 
-fn encode_openai_chat(request: &ModeRequest<'_>) -> Result<Value, ProviderError> {
+pub(crate) fn encode_openai_chat(request: &ModeRequest<'_>) -> Result<Value, ProviderError> {
     validate_request_messages(request.model, request.messages)?;
     let mut messages =
         Vec::with_capacity(request.messages.len() + usize::from(request.system.is_some()));
@@ -315,6 +380,11 @@ pub struct ApiModeProvider {
     timeout: Duration,
     max_tokens: u32,
     system: Option<String>,
+    prompt_cache: bool,
+    num_ctx: Option<u64>,
+    bedrock_credentials: Option<BedrockCredentials>,
+    bedrock_signing_timestamp: Option<String>,
+    virtual_host: Option<String>,
 }
 
 impl ApiModeProvider {
@@ -327,6 +397,11 @@ impl ApiModeProvider {
             timeout: Duration::from_secs(5),
             max_tokens: DEFAULT_MAX_TOKENS,
             system: None,
+            prompt_cache: false,
+            num_ctx: None,
+            bedrock_credentials: None,
+            bedrock_signing_timestamp: None,
+            virtual_host: None,
         }
     }
 
@@ -350,6 +425,38 @@ impl ApiModeProvider {
         self
     }
 
+    /// Enable native Anthropic message-block `cache_control` breakpoints.
+    pub fn with_prompt_cache(mut self, prompt_cache: bool) -> Self {
+        self.prompt_cache = prompt_cache;
+        self
+    }
+
+    /// Send an explicit Ollama runtime context window (`options.num_ctx`).
+    pub fn with_num_ctx(mut self, num_ctx: u64) -> Self {
+        self.num_ctx = Some(num_ctx);
+        self
+    }
+
+    /// Supply AWS SigV4 credentials for the Bedrock Converse mode.
+    pub fn with_bedrock_credentials(mut self, credentials: BedrockCredentials) -> Self {
+        self.bedrock_credentials = Some(credentials);
+        self
+    }
+
+    /// Pin the SigV4 timestamp (`YYYYMMDDTHHMMSSZ`) instead of using the clock.
+    pub fn with_bedrock_signing_timestamp(mut self, timestamp: impl Into<String>) -> Self {
+        self.bedrock_signing_timestamp = Some(timestamp.into());
+        self
+    }
+
+    /// `Host` header (and SigV4 canonical host) to use when a local
+    /// TLS-terminating proxy fronts the real provider host. The socket still
+    /// connects to `base_url`'s loopback address.
+    pub fn with_virtual_host(mut self, host: impl Into<String>) -> Self {
+        self.virtual_host = Some(host.into());
+        self
+    }
+
     pub fn mode(&self) -> ApiMode {
         self.mode
     }
@@ -366,7 +473,6 @@ impl ApiModeProvider {
         let path = self
             .mode
             .request_path(model, mode == CompletionMode::Streaming)?;
-        let headers = self.mode.auth_headers(self.api_key.as_deref())?;
         let request = ModeRequest {
             model,
             messages,
@@ -374,6 +480,8 @@ impl ApiModeProvider {
             system: system.or(self.system.as_deref()),
             max_tokens: self.max_tokens,
             mode,
+            prompt_cache: self.prompt_cache,
+            num_ctx: self.num_ctx,
         };
         let body = serde_json::to_vec(&self.mode.encode_request(&request)?).map_err(|error| {
             ProviderError::new(
@@ -388,6 +496,30 @@ impl ApiModeProvider {
         }
         let endpoint = ModeEndpoint::parse(&self.base_url)?;
         let target = endpoint.request_target(&path);
+        if let Some(host) = &self.virtual_host {
+            if host.is_empty() || !host.bytes().all(|byte| byte.is_ascii_graphic()) {
+                return Err(ProviderError::invalid_request(
+                    "provider virtual host is malformed",
+                ));
+            }
+        }
+        let host_header = self
+            .virtual_host
+            .clone()
+            .unwrap_or_else(|| endpoint.host_header());
+        let headers = if self.mode == ApiMode::BedrockConverse {
+            let credentials = self
+                .bedrock_credentials
+                .as_ref()
+                .ok_or_else(|| ProviderError::invalid_request(bedrock::CREDENTIALS_REFUSAL))?;
+            let amz_date = self
+                .bedrock_signing_timestamp
+                .clone()
+                .unwrap_or_else(bedrock::current_amz_date);
+            bedrock::sign_request(credentials, "POST", &target, &host_header, &body, &amz_date)?
+        } else {
+            self.mode.auth_headers(self.api_key.as_deref())?
+        };
         let addresses = endpoint
             .socket_address()
             .to_socket_addrs()
@@ -436,7 +568,7 @@ impl ApiModeProvider {
         let mut request_head = format!(
             "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
             target,
-            endpoint.host_header(),
+            host_header,
             body.len()
         );
         for (name, value) in headers {
@@ -599,14 +731,14 @@ impl Provider for ApiModeProvider {
     }
 }
 
-struct ModeEndpoint {
+pub(crate) struct ModeEndpoint {
     host: String,
     port: u16,
     base_path: String,
 }
 
 impl ModeEndpoint {
-    fn parse(raw: &str) -> Result<Self, ProviderError> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, ProviderError> {
         let rest = raw.strip_prefix("http://").ok_or_else(|| {
             ProviderError::invalid_request("provider requires an http:// loopback base URL")
         })?;
@@ -657,7 +789,7 @@ impl ModeEndpoint {
         })
     }
 
-    fn socket_address(&self) -> String {
+    pub(crate) fn socket_address(&self) -> String {
         if self.host == "[::1]" {
             format!("[::1]:{}", self.port)
         } else {
@@ -665,13 +797,17 @@ impl ModeEndpoint {
         }
     }
 
-    fn host_header(&self) -> String {
+    pub(crate) fn host_header(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+
+    pub(crate) fn base_path(&self) -> &str {
+        &self.base_path
     }
 
     /// Join the mode's absolute path with the configured base path without
     /// duplicating a shared version segment (`/v1` + `/v1/messages`).
-    fn request_target(&self, mode_path: &str) -> String {
+    pub(crate) fn request_target(&self, mode_path: &str) -> String {
         if self.base_path.is_empty() {
             return mode_path.into();
         }
@@ -690,7 +826,7 @@ impl ModeEndpoint {
     }
 }
 
-fn parse_http_envelope(
+pub(crate) fn parse_http_envelope(
     response: &[u8],
 ) -> Result<(u16, Cow<'_, [u8]>, Option<Duration>), ProviderError> {
     if response.len() > MAX_HTTP_RESPONSE_BYTES {
@@ -770,7 +906,14 @@ fn validate_gemini_model_segment(model: &str) -> Result<&str, ProviderError> {
 
 fn required_api_key<'a>(api_key: Option<&'a str>, mode: ApiMode) -> Result<&'a str, ProviderError> {
     api_key.ok_or_else(|| {
-        ProviderError::invalid_request(format!("{} requires a configured API key", mode.as_str()))
+        if mode == ApiMode::Vertex {
+            ProviderError::invalid_request(vertex::CREDENTIALS_REFUSAL)
+        } else {
+            ProviderError::invalid_request(format!(
+                "{} requires a configured API key",
+                mode.as_str()
+            ))
+        }
     })
 }
 
@@ -1185,6 +1328,14 @@ pub fn validate_openai_responses_route(route: &ProviderRoute) -> Result<(), AppE
     require_loopback_base_url(route, "openai-responses")
 }
 
+pub fn validate_bedrock_route(route: &ProviderRoute) -> Result<(), AppError> {
+    require_loopback_base_url(route, "bedrock")
+}
+
+pub fn validate_vertex_route(route: &ProviderRoute) -> Result<(), AppError> {
+    require_loopback_base_url(route, "vertex")
+}
+
 pub fn build_anthropic_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
     build_mode_provider(
         route,
@@ -1196,6 +1347,7 @@ pub fn build_anthropic_provider(route: &ProviderRoute) -> Result<Box<dyn Provide
             "CLAUDE_CODE_OAUTH_TOKEN",
         ],
         true,
+        true,
     )
 }
 
@@ -1206,6 +1358,7 @@ pub fn build_gemini_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>,
         None,
         &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         true,
+        false,
     )
 }
 
@@ -1215,6 +1368,7 @@ pub fn build_ollama_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>,
         ApiMode::Ollama,
         Some("http://127.0.0.1:11434"),
         &[],
+        false,
         false,
     )
 }
@@ -1228,7 +1382,49 @@ pub fn build_openai_responses_provider(
         None,
         &["OPENAI_API_KEY"],
         true,
+        false,
     )
+}
+
+/// Bedrock uses the AWS credential chain, not a provider API key. Only the
+/// environment pair is supported by this build; every other oracle source
+/// (profile/SSO/instance role) refuses with the oracle's exact text.
+pub fn build_bedrock_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    let base_url = bedrock_base_url(route)?;
+    let credentials = BedrockCredentials::from_env()
+        .ok_or_else(|| AppError::Provider(bedrock::CREDENTIALS_REFUSAL.to_owned()))?;
+    Ok(Box::new(
+        ApiModeProvider::new(ApiMode::BedrockConverse, base_url, route.model.clone())
+            .with_bedrock_credentials(credentials),
+    ))
+}
+
+/// Vertex requires an externally minted OAuth access token. Missing
+/// credentials refuse with the oracle's exact text instead of falling back.
+pub fn build_vertex_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    validate_vertex_route(route)?;
+    let base_url = require_base_url(route, ApiMode::Vertex)?;
+    let credential = resolve_mode_credential(route, &["VERTEX_ACCESS_TOKEN"])?;
+    let token =
+        credential.ok_or_else(|| AppError::Provider(vertex::CREDENTIALS_REFUSAL.to_owned()))?;
+    Ok(Box::new(
+        ApiModeProvider::new(ApiMode::Vertex, base_url, route.model.clone())
+            .with_api_key(token.key.expose().to_owned()),
+    ))
+}
+
+fn bedrock_base_url(route: &ProviderRoute) -> Result<String, AppError> {
+    validate_bedrock_route(route)?;
+    require_base_url(route, ApiMode::BedrockConverse)
+}
+
+fn require_base_url(route: &ProviderRoute, mode: ApiMode) -> Result<String, AppError> {
+    route.base_url.clone().ok_or_else(|| {
+        AppError::Provider(format!(
+            "{} provider requires a base URL in this build",
+            mode.as_str()
+        ))
+    })
 }
 
 fn build_mode_provider(
@@ -1237,6 +1433,7 @@ fn build_mode_provider(
     default_base_url: Option<&str>,
     env_keys: &[&str],
     key_required: bool,
+    prompt_cache: bool,
 ) -> Result<Box<dyn Provider>, AppError> {
     let base_url = route
         .base_url
@@ -1248,6 +1445,25 @@ fn build_mode_provider(
                 mode.as_str()
             ))
         })?;
+    let credential = resolve_mode_credential(route, env_keys)?;
+    let provider =
+        ApiModeProvider::new(mode, base_url, route.model.clone()).with_prompt_cache(prompt_cache);
+    match credential {
+        Some(credential) => Ok(Box::new(
+            provider.with_api_key(credential.key.expose().to_owned()),
+        )),
+        None if key_required => Err(AppError::from(auth::AuthError::missing_credential(
+            &route.provider,
+            env_keys,
+        ))),
+        None => Ok(Box::new(provider)),
+    }
+}
+
+fn resolve_mode_credential(
+    route: &ProviderRoute,
+    env_keys: &[&str],
+) -> Result<Option<auth::ResolvedCredential>, AppError> {
     let home = ProfileHome::resolve(None).ok();
     let config_value = match home.as_ref() {
         Some(home) => Some(config::load(home, false)?),
@@ -1255,7 +1471,7 @@ fn build_mode_provider(
     };
     let store = home.as_ref().map(|home| auth::AuthFileStore { home });
     let env = auth::ProcessEnv;
-    let credential = auth::resolve_credential(&auth::CredentialRequest {
+    auth::resolve_credential(&auth::CredentialRequest {
         provider: &route.provider,
         explicit_api_key: None,
         config: config_value.as_ref(),
@@ -1265,25 +1481,5 @@ fn build_mode_provider(
             .as_ref()
             .map(|store| store as &dyn auth::StoredCredentialSource),
     })
-    .map_err(AppError::from)?;
-    let credential = match credential {
-        Some(credential) => credential,
-        None if key_required => {
-            return Err(AppError::from(auth::AuthError::missing_credential(
-                &route.provider,
-                env_keys,
-            )))
-        }
-        None => {
-            return Ok(Box::new(ApiModeProvider::new(
-                mode,
-                base_url,
-                route.model.clone(),
-            )))
-        }
-    };
-    Ok(Box::new(
-        ApiModeProvider::new(mode, base_url, route.model.clone())
-            .with_api_key(credential.key.expose().to_owned()),
-    ))
+    .map_err(AppError::from)
 }

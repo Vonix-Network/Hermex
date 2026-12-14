@@ -12,11 +12,13 @@ use std::time::Duration;
 pub mod anthropic;
 pub mod api_mode;
 pub mod auth;
+pub mod bedrock;
 pub mod catalog;
 pub mod gemini;
 pub mod ollama;
 pub mod openai_responses;
 pub mod resilience;
+pub mod vertex;
 
 pub use resilience::{
     model_aliases, resolve_alias, AuthorizedChain, ChainAuth, ChainResponse, ChainSkipReason,

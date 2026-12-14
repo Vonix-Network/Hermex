@@ -31,6 +31,10 @@ pub struct AnthropicRequest<'a> {
     pub system: Option<&'a str>,
     pub max_tokens: u32,
     pub stream: bool,
+    /// Place `cache_control` breakpoints on the system prompt and the last
+    /// message blocks (the oracle's default native-Anthropic layout). Disabled
+    /// for one-shot requests, which have no later call to read the cache.
+    pub prompt_cache: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -80,13 +84,28 @@ pub fn encode_request(request: &AnthropicRequest<'_>) -> Result<Value, ProviderE
             "anthropic messages requests require a positive max_tokens",
         ));
     }
-    let messages = encode_messages(request.messages)?;
+    let cache = request.prompt_cache && !is_one_shot(request.messages, request.tools);
+    let message_breakpoints = if !cache {
+        0
+    } else if request.system.is_some() {
+        3
+    } else {
+        4
+    };
+    let messages = encode_messages(request.messages, message_breakpoints)?;
     let mut body = Map::new();
     body.insert("model".into(), json!(request.model));
     body.insert("max_tokens".into(), json!(request.max_tokens));
     if let Some(system) = request.system {
         validate_system(system)?;
-        body.insert("system".into(), json!(system));
+        if cache {
+            body.insert(
+                "system".into(),
+                json!([{"type": "text", "text": system, "cache_control": cache_marker()}]),
+            );
+        } else {
+            body.insert("system".into(), json!(system));
+        }
     }
     body.insert("messages".into(), Value::Array(messages));
     if !request.tools.is_empty() {
@@ -96,7 +115,30 @@ pub fn encode_request(request: &AnthropicRequest<'_>) -> Result<Value, ProviderE
     Ok(Value::Object(body))
 }
 
-fn encode_messages(messages: &[ProviderMessage]) -> Result<Vec<Value>, ProviderError> {
+fn cache_marker() -> Value {
+    json!({"type": "ephemeral"})
+}
+
+/// The oracle skips cache markers for a request no later call can read back:
+/// no tools, at most one user turn, and no assistant/tool history.
+fn is_one_shot(messages: &[ProviderMessage], tools: &[Value]) -> bool {
+    if !tools.is_empty() {
+        return false;
+    }
+    let mut users = 0usize;
+    for message in messages {
+        match message.role {
+            ProviderMessageRole::User => users = users.saturating_add(1),
+            ProviderMessageRole::Assistant | ProviderMessageRole::Tool => return false,
+        }
+    }
+    users <= 1
+}
+
+fn encode_messages(
+    messages: &[ProviderMessage],
+    message_breakpoints: usize,
+) -> Result<Vec<Value>, ProviderError> {
     let mut encoded = Vec::with_capacity(messages.len());
     let mut merging_tool_results = false;
     for (index, message) in messages.iter().enumerate() {
@@ -211,7 +253,49 @@ fn encode_messages(messages: &[ProviderMessage]) -> Result<Vec<Value>, ProviderE
             }
         }
     }
+    if message_breakpoints > 0 {
+        for turn in encoded.iter_mut().rev().take(message_breakpoints) {
+            mark_last_content_block(turn)?;
+        }
+    }
     Ok(encoded)
+}
+
+/// Native Anthropic accepts `cache_control` on the last content block of a
+/// message, including a `tool_result` block (the adapter relocates a top-level
+/// role:tool marker there). A string user turn becomes one text part so the
+/// breakpoint has a block to sit on.
+fn mark_last_content_block(turn: &mut Value) -> Result<(), ProviderError> {
+    let content = turn.get_mut("content").ok_or_else(|| {
+        ProviderError::invalid_request("anthropic cache marker found a turn without content")
+    })?;
+    match content {
+        Value::String(text) => {
+            let text = std::mem::take(text);
+            *content = Value::Array(vec![
+                json!({"type": "text", "text": text, "cache_control": cache_marker()}),
+            ]);
+        }
+        Value::Array(blocks) => {
+            let last = blocks.last_mut().ok_or_else(|| {
+                ProviderError::invalid_request(
+                    "anthropic cache marker found an empty content block list",
+                )
+            })?;
+            let object = last.as_object_mut().ok_or_else(|| {
+                ProviderError::invalid_request(
+                    "anthropic cache marker found a non-object content block",
+                )
+            })?;
+            object.insert("cache_control".into(), cache_marker());
+        }
+        _ => {
+            return Err(ProviderError::invalid_request(
+                "anthropic cache marker found an unsupported content shape",
+            ))
+        }
+    }
+    Ok(())
 }
 
 fn encode_tools(tools: &[Value]) -> Result<Value, ProviderError> {

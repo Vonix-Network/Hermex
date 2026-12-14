@@ -35,8 +35,25 @@ use crate::tools::CancelToken;
 use runner::ExecutionOutput;
 
 pub(crate) mod cancel;
+pub mod delivery;
+pub mod missed;
+pub mod ownership;
+pub mod retry;
 pub(crate) mod runner;
 pub(crate) mod store;
+pub mod worker;
+
+pub use delivery::{
+    build_delivery_payload, output_dir, DeliveryError, DeliveryPayload, DeliveryTarget, MediaKind,
+    MediaRef,
+};
+pub use missed::{
+    Incident, MissedRunReport, StartupReport, INCIDENT_MISSED_RUN, MAX_MISSED_SLOTS,
+    MISSED_RUN_GRACE_SECONDS,
+};
+pub use ownership::{current_boot_id, OwnerRecord, OwnershipClaim, OWNER_LEASE_SECONDS};
+pub use retry::{policy_for_job, RetryAttempt, RetryDecision, RetryPolicy};
+pub use worker::{turn_verdict, DeterministicWorker, Job, JobWorker, TurnVerdict, WorkerEnv};
 
 /// Grace window accepted for a one-shot whose stored instant is slightly past.
 pub(crate) const ONESHOT_GRACE_SECONDS: i64 = 120;
@@ -59,6 +76,9 @@ pub enum RunStatus {
     Error,
     Cancelled,
     Timeout,
+    /// The occurrence was due while no scheduler owned the profile. Booked in
+    /// the ledger and raised as an incident; never fired late as a backlog.
+    Missed,
     /// Reconciliation-only: the worker that owned a `running` record is gone.
     Interrupted,
 }
@@ -71,6 +91,7 @@ impl RunStatus {
             Self::Error => "error",
             Self::Cancelled => "cancelled",
             Self::Timeout => "timeout",
+            Self::Missed => "missed",
             Self::Interrupted => "interrupted",
         }
     }

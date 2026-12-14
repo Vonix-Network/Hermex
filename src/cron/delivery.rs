@@ -1,0 +1,210 @@
+//! Delivery payloads: what a finished run would send.
+//!
+//! This module only *produces* a payload; it never transmits. The shape is the
+//! one a transport lane consumes: a resolved target, the text, media files
+//! collected from the run's output directory, and a status note for failures.
+//!
+//! Semantics follow the script/no-agent contract already used by the runner:
+//! non-empty output is delivered, an empty success stays silent, and an error
+//! or timeout produces failure copy that names the exit code. When there is
+//! text but no configured transport the builder fails with
+//! [`DeliveryError::Unavailable`] rather than dropping the output.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::{RunRecord, RunStatus};
+use crate::home::ProfileHome;
+
+const MAX_MEDIA_FILES: usize = 32;
+const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif"];
+const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "avi", "mkv", "webm", "3gp"];
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "ogg", "oga", "opus", "wav", "m4a", "flac"];
+
+/// Where a payload would go. `Origin` replies where the job was created,
+/// `Standalone` uses the job's home channel, `Room` names a shared room.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum DeliveryTarget {
+    Origin,
+    Standalone,
+    Room { id: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+    Document,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct MediaRef {
+    pub path: PathBuf,
+    pub kind: MediaKind,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryPayload {
+    pub target: DeliveryTarget,
+    pub text: String,
+    pub media: Vec<MediaRef>,
+    /// Failure marker (empty for a normal delivery), e.g. `failed: exit code 2`.
+    pub status_note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeliveryError {
+    /// There is output to deliver but no transport/target is configured.
+    Unavailable(String),
+}
+
+impl fmt::Display for DeliveryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(detail) => write!(formatter, "delivery unavailable: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for DeliveryError {}
+
+/// `<profile HERMES_HOME>/cron/output/<execution_id>` — where a run's produced
+/// files are looked for when media refs are collected.
+pub fn output_dir(home: &ProfileHome, execution_id: &str) -> PathBuf {
+    home.home.join("cron").join("output").join(execution_id)
+}
+
+/// Build the payload a run would deliver.
+///
+/// `Ok(None)` means there is nothing to send (empty output, cancellation, or
+/// an interrupted/missed row). `Err(unavailable)` means there *is* something
+/// to send but no transport was supplied — never silently dropped.
+pub fn build_delivery_payload(
+    record: &RunRecord,
+    target: Option<DeliveryTarget>,
+    output_dir: Option<&Path>,
+) -> Result<Option<DeliveryPayload>, DeliveryError> {
+    let (text, status_note) = match record.status {
+        RunStatus::Ok => {
+            let text = record
+                .delivery_payload
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .or_else(|| {
+                    Some(record.stdout_tail.as_str()).filter(|text| !text.trim().is_empty())
+                });
+            let Some(text) = text else {
+                return Ok(None);
+            };
+            (text.to_owned(), String::new())
+        }
+        RunStatus::Error => (
+            failure_copy(record, "failed"),
+            format!("failed: exit code {}", exit_code(record)),
+        ),
+        RunStatus::Timeout => (
+            failure_copy(record, "timed out"),
+            format!("timed out: exit code {}", exit_code(record)),
+        ),
+        RunStatus::Running | RunStatus::Cancelled | RunStatus::Missed | RunStatus::Interrupted => {
+            return Ok(None)
+        }
+    };
+
+    let Some(target) = target else {
+        return Err(DeliveryError::Unavailable(format!(
+            "no delivery transport is configured for cron job '{}' ({}, execution {}); \
+             refusing to drop the output",
+            display_name(record),
+            record.job_id,
+            record.execution_id
+        )));
+    };
+
+    Ok(Some(DeliveryPayload {
+        target,
+        text,
+        media: collect_media(output_dir),
+        status_note,
+    }))
+}
+
+fn display_name(record: &RunRecord) -> &str {
+    if record.job_name.trim().is_empty() {
+        &record.job_id
+    } else {
+        &record.job_name
+    }
+}
+
+fn exit_code(record: &RunRecord) -> String {
+    record
+        .exit_code
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "none".to_owned())
+}
+
+fn failure_copy(record: &RunRecord, verb: &str) -> String {
+    let detail = record
+        .error
+        .as_deref()
+        .unwrap_or("no error detail was recorded");
+    format!(
+        "⚠ Cron job '{}' {verb}\n\n{detail}\n\nExit code: {}\nExecution: {}",
+        display_name(record),
+        exit_code(record),
+        record.execution_id
+    )
+}
+
+/// Files in the output directory, sorted by path for deterministic payloads.
+/// Non-regular entries (directories, symlinks) are skipped.
+fn collect_media(output_dir: Option<&Path>) -> Vec<MediaRef> {
+    let Some(directory) = output_dir else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_type()
+                .map(|kind| kind.is_file())
+                .unwrap_or(false)
+        })
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .take(MAX_MEDIA_FILES)
+        .map(|path| MediaRef {
+            kind: media_kind(&path),
+            path,
+        })
+        .collect()
+}
+
+fn media_kind(path: &Path) -> MediaKind {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+        MediaKind::Image
+    } else if VIDEO_EXTENSIONS.contains(&extension.as_str()) {
+        MediaKind::Video
+    } else if AUDIO_EXTENSIONS.contains(&extension.as_str()) {
+        MediaKind::Audio
+    } else {
+        MediaKind::Document
+    }
+}

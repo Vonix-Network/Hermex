@@ -11,6 +11,7 @@
 //! and non-private modes so a tampered store fails closed instead of being
 //! overwritten.
 
+use super::missed::Incident;
 use super::{cancel, process_start_time, profile_zone, RunRecord, RunStatus};
 use crate::home::ProfileHome;
 use crate::tools::ToolError;
@@ -26,6 +27,7 @@ use std::sync::{Mutex, MutexGuard};
 
 pub(crate) const MAX_STORE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EXECUTIONS_BYTES: usize = 32 * 1024 * 1024;
+const MAX_INCIDENTS_BYTES: usize = 8 * 1024 * 1024;
 const MAX_EXECUTIONS: usize = 1000;
 
 /// A small fixed set of store locks, selected by home path. Homes that hash
@@ -219,7 +221,7 @@ fn validate_private_ledger_file(path: &Path) -> Result<(), String> {
     }
 }
 
-fn read_bounded_text(path: &Path, max_bytes: usize) -> Result<Option<String>, String> {
+pub(crate) fn read_bounded_text(path: &Path, max_bytes: usize) -> Result<Option<String>, String> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -405,6 +407,53 @@ pub(crate) fn write_executions(home: &ProfileHome, records: &[RunRecord]) -> Res
     )
 }
 
+/// Read the incident log without reconciliation. Incidents are append-only
+/// records of failures that have no run outcome of their own (missed
+/// occurrences today).
+pub(crate) fn read_incidents(home: &ProfileHome) -> Result<Vec<Incident>, String> {
+    let dir = cron_dir(home);
+    ensure_private_dir(&dir)?;
+    let path = dir.join("incidents.json");
+    let text = read_bounded_text(&path, MAX_INCIDENTS_BYTES)?;
+    let Some(text) = text else {
+        return Ok(Vec::new());
+    };
+    validate_private_store_file(&path)?;
+    let root: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("cron incident log is not valid JSON: {error}"))?;
+    let object = root.as_object().ok_or_else(|| {
+        "cron incident log root must be a JSON object; refusing to overwrite it".to_owned()
+    })?;
+    let rows = object
+        .get("incidents")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            "cron incident log has no incidents array; refusing to overwrite it".to_owned()
+        })?;
+    let mut result = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let parsed = serde_json::from_value::<Incident>(row.clone())
+            .map_err(|error| format!("cron incident row {index} is invalid: {error}"))?;
+        result.push(parsed);
+    }
+    Ok(result)
+}
+
+pub(crate) fn write_incidents(home: &ProfileHome, incidents: &[Incident]) -> Result<(), String> {
+    let dir = cron_dir(home);
+    let payload = json!({
+        "incidents": incidents,
+        "updated_at": profile_zone(home).now_iso(),
+    });
+    write_private_json(
+        &dir,
+        &dir.join("incidents.json"),
+        &payload,
+        "incidents",
+        validate_private_store_file,
+    )
+}
+
 fn prune_executions(records: &mut Vec<RunRecord>) {
     while records.len() > MAX_EXECUTIONS {
         let Some(index) = records
@@ -417,7 +466,7 @@ fn prune_executions(records: &mut Vec<RunRecord>) {
     }
 }
 
-fn write_private_json(
+pub(crate) fn write_private_json(
     dir: &Path,
     path: &Path,
     payload: &Value,

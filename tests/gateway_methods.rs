@@ -395,8 +395,7 @@ async fn session_title_reads_sets_and_persists_a_row() {
     .await;
     assert_eq!(info["title"], "Alpha chat");
 
-    // The durable row already exists; `SessionStore` has no public title update in this lane,
-    // so the live value is served and reported pending rather than silently claimed persisted.
+    // The durable row already exists; the second set is a real title mutation and persists.
     let changed = call_ok(
         &mut socket,
         6,
@@ -405,7 +404,15 @@ async fn session_title_reads_sets_and_persists_a_row() {
     )
     .await;
     assert_eq!(changed["title"], "Beta chat");
-    assert_eq!(changed["pending"], true);
+    assert_eq!(changed["pending"], false);
+    let stored_title: String = stored
+        .query_row(
+            "SELECT title FROM sessions ORDER BY started_at DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("mutated durable title");
+    assert_eq!(stored_title, "Beta chat");
 
     let empty = call_error(
         &mut socket,

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quarterly report - export-session</title>
+<style>
+body { font-family: system-ui, sans-serif; line-height: 1.5; margin: 2rem auto; max-width: 52rem; padding: 0 1rem; color: #111; background: #fff; }
+h1 { margin-bottom: 0.25rem; }
+.meta { color: #444; margin: 0.15rem 0; }
+.message { border-top: 1px solid #ddd; padding-top: 1rem; margin-top: 1rem; }
+.message h2 { font-size: 1rem; margin: 0 0 0.5rem; }
+.message h2 time { color: #666; font-weight: normal; margin-left: 0.5rem; }
+pre { background: #f6f8fa; padding: 0.75rem; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+footer { border-top: 1px solid #ddd; margin-top: 2rem; padding-top: 1rem; color: #444; }
+</style>
+</head>
+<body>
+<header>
+<h1>Quarterly report</h1>
+<p class="meta">Session ID: <code>export-session</code></p>
+<p class="meta">Model: <code>model-a</code></p>
+<p class="meta">Started: <time datetime="2023-11-14T22:13:20Z">2023-11-14T22:13:20Z</time></p>
+<p class="meta">Ended: <time datetime="2023-11-14T22:20:00Z">2023-11-14T22:20:00Z</time> (agent_close)</p>
+<p class="meta">Messages: 3</p>
+</header>
+<main>
+<section class="message user">
+<h2>User <time datetime="2023-11-14T22:14:00Z">2023-11-14T22:14:00Z</time></h2>
+<pre>hello **world**</pre>
+</section>
+<section class="message assistant">
+<h2>Assistant <time datetime="2023-11-14T22:15:00Z">2023-11-14T22:15:00Z</time></h2>
+<pre>done</pre>
+<h3>Tool calls</h3>
+<pre>[
+  {
+    "function": {
+      "arguments": "{\"message\":\"x\"}",
+      "name": "echo"
+    },
+    "id": "call_1",
+    "type": "function"
+  }
+]</pre>
+</section>
+<section class="message tool">
+<h2>Tool - echo <time datetime="2023-11-14T22:16:00Z">2023-11-14T22:16:00Z</time></h2>
+<pre>{"echo":"x"}</pre>
+</section>
+</main>
+<footer>
+<h2>Export verification</h2>
+<ul>
+<li>Session id: <code>export-session</code></li>
+<li>Exported messages: <code>3</code></li>
+<li>SHA256 of exported body: <code>3bbb3fa71ca3f97342e3c22152a4dd796f390d895ec606a993f398a7b9a69cfa</code></li>
+</ul>
+</footer>
+</body>
+</html>

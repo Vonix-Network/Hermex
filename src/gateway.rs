@@ -6108,9 +6108,15 @@ impl GatewayState {
             }
             Some(row) if row.title.as_deref() == Some(title.as_str()) => false,
             Some(_) => {
-                // `SessionStore` has no public title-update seam in this lane; keep the live value
-                // and report it pending instead of silently claiming the row was rewritten.
-                true
+                store
+                    .set_title(&durable_session_id, Some(title.as_str()))
+                    .map_err(|error| match error {
+                        AppError::InvalidInput(detail) => {
+                            invalid_params_field(id.clone(), "title", &detail)
+                        }
+                        _ => storage_unavailable(id.clone()),
+                    })?;
+                false
             }
         };
         let session = self

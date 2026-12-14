@@ -3,18 +3,39 @@ use crate::home::ProfileHome;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const LEGACY_SCHEMA_VERSION: i64 = 1;
 const PREVIOUS_SCHEMA_VERSION: i64 = 2;
+const TOOL_SCHEMA_VERSION: i64 = 3;
 const MAX_TITLE_LENGTH: usize = 100;
 const MAX_MESSAGE_TOOL_CALLS: usize = 8;
 const MAX_MESSAGE_TOOL_CALLS_BYTES: usize = 64 * 1024;
 const MAX_TOOL_NAME_BYTES: usize = 64;
 const MAX_TOOL_CALL_ID_BYTES: usize = 128;
+/// Oracle `MAX_SEARCH_QUERY_CHARS`: the raw query is cut before sanitizing.
+const MAX_SEARCH_QUERY_CHARS: usize = 2048;
+const SEARCH_INDEX_NAME: &str = "message_fts";
+const SEARCH_INDEX_SHADOW_TABLES: [&str; 5] = [
+    "message_fts_config",
+    "message_fts_content",
+    "message_fts_data",
+    "message_fts_docsize",
+    "message_fts_idx",
+];
+const SEARCH_INDEX_DDL: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(
+         content,
+         tool_name,
+         tool_calls,
+         tokenize = 'unicode61 remove_diacritics 2'
+     )";
+const EXPORTER_VERSION: &str = "hermes-agent-rs session export v1";
+const EXPORT_SHA_PLACEHOLDER: &str = "__SHA256_PLACEHOLDER__";
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -60,7 +81,7 @@ pub struct SessionResume {
 /// One bounded full-text hit for profile-scoped session search. The message
 /// row plus the owning session's display metadata, joined in SQL so callers
 /// never open the database themselves.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SessionMessageHit {
     pub session_id: String,
     pub message_id: i64,
@@ -71,6 +92,50 @@ pub struct SessionMessageHit {
     pub model: String,
     pub session_started_at: i64,
     pub session_profile: String,
+    /// Excerpt of the matching message content with `>>>match<<<` markers.
+    pub snippet: String,
+    /// FTS5 `bm25` score: lower is a better match, so the default order is best first.
+    pub rank: f64,
+}
+
+/// Retention caps applied by [`SessionStore::prune`]. Age is measured from the
+/// oracle recency (the freshest of the session start and its newest message),
+/// size from the stored transcript bytes. An active (non-ended) session and the
+/// newest `keep_newest` sessions are never removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    pub max_age_seconds: Option<i64>,
+    pub max_total_bytes: Option<i64>,
+    pub keep_newest: usize,
+    /// Opt-in: `VACUUM` after the prune commits to return freed pages to the OS.
+    pub vacuum: bool,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_age_seconds: None,
+            max_total_bytes: None,
+            keep_newest: 0,
+            vacuum: false,
+        }
+    }
+}
+
+/// Exactly what [`SessionStore::prune`] removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PruneReport {
+    pub removed_ids: Vec<String>,
+    pub removed_messages: i64,
+    pub reclaimed_bytes: i64,
+    pub vacuumed: bool,
+}
+
+/// Export surface: the Markdown and standalone HTML renderings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    Markdown,
+    Html,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +327,9 @@ impl MessageInput {
 
 pub struct SessionStore {
     connection: Connection,
+    /// The profile this home serves; search never returns another profile's rows even if a
+    /// state database were copied between homes.
+    profile: String,
 }
 
 impl SessionStore {
@@ -280,7 +348,10 @@ impl SessionStore {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o600))?;
         }
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            profile: home.name.clone(),
+        })
     }
 
     pub fn create_session(
@@ -334,6 +405,32 @@ impl SessionStore {
             )?;
             claim_title(connection, id, title.as_deref())?;
             Ok(())
+        })
+    }
+
+    /// Oracle `set_session_title`: sanitize the title, free an ended empty ghost holding the
+    /// same name inside this transaction, then write the row. `None` (or an all-whitespace
+    /// title) clears it. Returns `false` when the session does not exist. Conflicts with a
+    /// live holder are refused and the whole write rolls back.
+    pub fn set_title(&self, session_id: &str, title: Option<&str>) -> Result<bool, AppError> {
+        let title = sanitize_title(title)?;
+        self.write_transaction(|connection| {
+            // The oracle reads the row before resolving a conflict: a missing session is a
+            // no-op, not a conflict with whoever happens to hold the requested title.
+            let exists: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                params![session_id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Ok(false);
+            }
+            claim_title(connection, session_id, title.as_deref())?;
+            let changed = connection.execute(
+                "UPDATE sessions SET title = ?1 WHERE id = ?2",
+                params![title.as_deref(), session_id],
+            )?;
+            Ok(changed == 1)
         })
     }
 
@@ -402,6 +499,18 @@ impl SessionStore {
                         tool_calls.as_deref(),
                     ],
                 )?;
+                // The FTS row shares the message id and is written in the same transaction, so a
+                // failed batch can never leave a searchable phantom or an unsearchable row.
+                connection.execute(
+                    "INSERT INTO message_fts (rowid, content, tool_name, tool_calls)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        connection.last_insert_rowid(),
+                        &message.content,
+                        message.tool_name.as_deref().unwrap_or(""),
+                        tool_calls.as_deref().unwrap_or(""),
+                    ],
+                )?;
             }
             Ok(messages.len())
         })
@@ -427,6 +536,32 @@ impl SessionStore {
 
     pub fn read_messages(&self, session_id: &str) -> Result<Vec<SessionMessage>, AppError> {
         self.read_transaction(|connection| read_messages_from(connection, session_id))
+    }
+
+    /// Full-text search over this profile's messages. A blank query, or one that sanitizes
+    /// to nothing, returns no hits (the oracle contract) instead of reaching FTS5 with an
+    /// empty MATCH. `limit == 0` also returns nothing; hits are best-rank first.
+    pub fn search_messages(
+        &self,
+        query: &str,
+        limit: u32,
+        session_id: Option<&str>,
+    ) -> Result<Vec<SessionMessageHit>, AppError> {
+        let Some(match_query) = sanitize_search_query(query) else {
+            return Ok(Vec::new());
+        };
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.read_transaction(|connection| {
+            search_messages_from(
+                connection,
+                &self.profile,
+                &match_query,
+                i64::from(limit),
+                session_id,
+            )
+        })
     }
 
     /// The newest non-empty `role` message row of a session, `offset` rows
@@ -504,6 +639,9 @@ impl SessionStore {
                 "session end reason must not be empty".to_owned(),
             ));
         }
+        // Ending a session does not touch its message rows, so message_fts remains in sync:
+        // the index is only ever mutated by append and prune, both inside their write
+        // transaction. Search keeps returning the rows of an ended session.
         self.write_transaction(|connection| {
             let changed = connection.execute(
                 "UPDATE sessions
@@ -537,6 +675,50 @@ impl SessionStore {
 
     pub fn get(&self, session_id: &str) -> Result<Option<SessionSummary>, AppError> {
         self.read_transaction(|connection| query_session_summary(connection, session_id))
+    }
+
+    /// Apply age and total-size caps. Only ended sessions outside the protected newest set
+    /// are eligible; the FTS rows of removed sessions are deleted in the same transaction,
+    /// and every message row comes back through the schema's cascade. Returns the exact ids,
+    /// message count and logical transcript bytes removed.
+    pub fn prune(&self, retention: RetentionPolicy) -> Result<PruneReport, AppError> {
+        self.prune_at(retention, now_seconds())
+    }
+
+    /// Deterministic clock seam for tests and callers replaying a maintenance pass.
+    pub fn prune_at(&self, retention: RetentionPolicy, now: i64) -> Result<PruneReport, AppError> {
+        if retention.max_age_seconds.is_some_and(|age| age < 0) {
+            return Err(AppError::InvalidInput(
+                "retention max_age_seconds must not be negative".to_owned(),
+            ));
+        }
+        if retention.max_total_bytes.is_some_and(|bytes| bytes < 0) {
+            return Err(AppError::InvalidInput(
+                "retention max_total_bytes must not be negative".to_owned(),
+            ));
+        }
+        let mut report =
+            self.write_transaction(|connection| prune_in_transaction(connection, retention, now))?;
+        if retention.vacuum {
+            self.connection.execute_batch("VACUUM")?;
+            report.vacuumed = true;
+        }
+        Ok(report)
+    }
+
+    /// Render one session's transcript. The output is a pure function of the stored rows:
+    /// no wall-clock export time, no locale-dependent formatting and no random nonce, so
+    /// repeated exports and golden files compare byte for byte.
+    pub fn export_session(
+        &self,
+        session_id: &str,
+        format: ExportFormat,
+    ) -> Result<String, AppError> {
+        let resume = self.resume(session_id)?;
+        Ok(match format {
+            ExportFormat::Markdown => render_markdown_export(&resume),
+            ExportFormat::Html => render_html_export(&resume),
+        })
     }
 
     fn write_transaction<T, F>(&self, operation: F) -> Result<T, AppError>
@@ -615,6 +797,580 @@ fn read_messages_from(
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+}
+
+/// Oracle `_sanitize_fts5_query`: bound the text, keep balanced quoted phrases, turn every
+/// FTS5 special character outside a phrase into whitespace, collapse repeated `*`, drop a
+/// leading `*`, drop one dangling boolean operator at either end, and quote a term joined by
+/// `.`, `_` or `-` so FTS5 reads it as one phrase instead of a NOT/column expression.
+/// `None` means the text is blank after sanitizing; the caller returns no hits and never
+/// sends an empty MATCH (which FTS5 rejects).
+fn sanitize_search_query(query: &str) -> Option<String> {
+    let capped: Vec<char> = query.chars().take(MAX_SEARCH_QUERY_CHARS).collect();
+    let mut units: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < capped.len() {
+        if capped[index] == '"' {
+            let start = index + 1;
+            let mut end = start;
+            while end < capped.len() && capped[end] != '"' {
+                end += 1;
+            }
+            if end < capped.len() {
+                let phrase: String = capped[start..end].iter().collect();
+                let phrase = phrase.trim();
+                if !phrase.is_empty() {
+                    units.push(format!("\"{phrase}\""));
+                }
+                index = end + 1;
+            } else {
+                // A stray quote is whitespace, not a syntax error.
+                index += 1;
+            }
+            continue;
+        }
+        let start = index;
+        while index < capped.len() && capped[index] != '"' {
+            index += 1;
+        }
+        let run: String = capped[start..index].iter().collect();
+        push_plain_search_units(&run, &mut units);
+    }
+    // The oracle drops one leading and one trailing operator word, case-insensitively.
+    if units
+        .first()
+        .is_some_and(|unit| is_search_operator_word(unit))
+    {
+        units.remove(0);
+    }
+    if units
+        .last()
+        .is_some_and(|unit| is_search_operator_word(unit))
+    {
+        units.pop();
+    }
+    if units.is_empty() {
+        None
+    } else {
+        Some(units.join(" "))
+    }
+}
+
+fn is_search_operator_word(word: &str) -> bool {
+    word.eq_ignore_ascii_case("AND")
+        || word.eq_ignore_ascii_case("OR")
+        || word.eq_ignore_ascii_case("NOT")
+}
+
+fn is_fts5_special_character(character: char) -> bool {
+    matches!(
+        character,
+        '+' | '{'
+            | '}'
+            | '('
+            | ')'
+            | ':'
+            | '"'
+            | '^'
+            | '@'
+            | '/'
+            | '#'
+            | '&'
+            | '|'
+            | '~'
+            | '['
+            | ']'
+            | '<'
+            | '>'
+            | ','
+            | ';'
+            | '!'
+            | '?'
+            | '$'
+            | '='
+            | '\\'
+            | '\''
+    )
+}
+
+fn push_plain_search_units(run: &str, units: &mut Vec<String>) {
+    let mut cleaned = String::with_capacity(run.len());
+    for character in run.chars() {
+        // `%` is a LIKE wildcard in the oracle's fallback routes; FTS5 treats it as junk.
+        if is_fts5_special_character(character) || character == '%' || character.is_control() {
+            cleaned.push(' ');
+        } else {
+            cleaned.push(character);
+        }
+    }
+    for raw in cleaned.split_whitespace() {
+        let mut collapsed = String::with_capacity(raw.len());
+        let mut previous_star = false;
+        for character in raw.chars() {
+            if character == '*' {
+                if !previous_star {
+                    collapsed.push(character);
+                }
+                previous_star = true;
+            } else {
+                previous_star = false;
+                collapsed.push(character);
+            }
+        }
+        let token = collapsed.trim_start_matches('*');
+        if token.is_empty() {
+            continue;
+        }
+        if token == "AND" || token == "OR" || token == "NOT" {
+            units.push(token.to_owned());
+        } else {
+            units.push(quote_compound_search_term(token));
+        }
+    }
+}
+
+fn quote_compound_search_term(token: &str) -> String {
+    let core = token.trim_end_matches('*');
+    let stars = &token[core.len()..];
+    let mut characters = core.chars();
+    let starts_with_word = characters
+        .next()
+        .is_some_and(|character| character.is_alphanumeric());
+    let has_separator = core
+        .chars()
+        .any(|character| character == '.' || character == '_' || character == '-');
+    let only_word_separators = core.chars().all(|character| {
+        character.is_alphanumeric() || character == '.' || character == '_' || character == '-'
+    });
+    if starts_with_word && has_separator && only_word_separators {
+        format!("\"{core}\"{stars}")
+    } else {
+        token.to_owned()
+    }
+}
+
+fn is_fts_query_error(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(_, Some(message))
+            if message.contains("fts5: syntax error")
+                || message.contains("unknown special query")
+                || message.contains("unterminated string")
+    )
+}
+
+fn search_messages_from(
+    connection: &Connection,
+    profile: &str,
+    match_query: &str,
+    limit: i64,
+    session_id: Option<&str>,
+) -> Result<Vec<SessionMessageHit>, AppError> {
+    let mut statement = connection.prepare(
+        "SELECT m.id, m.session_id, m.role, m.content, m.created_at,
+                s.title, s.model, s.started_at, s.profile,
+                snippet(message_fts, 0, '>>>', '<<<', '...', 32),
+                bm25(message_fts)
+         FROM message_fts
+         JOIN messages AS m ON m.id = message_fts.rowid
+         JOIN sessions AS s ON s.id = m.session_id
+         WHERE message_fts MATCH ?1
+           AND s.profile = ?2
+           AND (?3 IS NULL OR m.session_id = ?3)
+         ORDER BY rank, m.created_at DESC, m.id DESC
+         LIMIT ?4",
+    )?;
+    let rows = statement.query_map(params![match_query, profile, session_id, limit], |row| {
+        Ok(SessionMessageHit {
+            message_id: row.get(0)?,
+            session_id: row.get(1)?,
+            role: row.get(2)?,
+            content: row.get(3)?,
+            created_at: row.get(4)?,
+            title: row.get(5)?,
+            model: row.get(6)?,
+            session_started_at: row.get(7)?,
+            session_profile: row.get(8)?,
+            snippet: row.get(9)?,
+            rank: row.get(10)?,
+        })
+    })?;
+    match rows.collect::<Result<Vec<_>, _>>() {
+        Ok(hits) => Ok(hits),
+        // FTS5 rejects some user syntax outright (`a OR NOT b`, an unbalanced phrase after
+        // sanitizing). The oracle contract is no matches for that text, never a failed search.
+        Err(error) if is_fts_query_error(&error) => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+struct PruneSessionRow {
+    id: String,
+    ended_at: Option<i64>,
+    last_active: i64,
+    bytes: i64,
+    messages: i64,
+}
+
+fn prune_in_transaction(
+    connection: &Connection,
+    retention: RetentionPolicy,
+    now: i64,
+) -> Result<PruneReport, AppError> {
+    let mut statement = connection.prepare(
+        "SELECT s.id, s.ended_at,
+                MAX(s.started_at, COALESCE(
+                    (SELECT MAX(m.created_at) FROM messages AS m WHERE m.session_id = s.id),
+                    s.started_at)),
+                COALESCE((
+                    SELECT SUM(length(m.content)
+                               + length(COALESCE(m.tool_name, ''))
+                               + length(COALESCE(m.tool_call_id, ''))
+                               + length(COALESCE(m.tool_calls, '')))
+                    FROM messages AS m WHERE m.session_id = s.id
+                ), 0),
+                (SELECT COUNT(*) FROM messages AS m WHERE m.session_id = s.id)
+         FROM sessions AS s",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(PruneSessionRow {
+            id: row.get(0)?,
+            ended_at: row.get(1)?,
+            last_active: row.get(2)?,
+            bytes: row.get(3)?,
+            messages: row.get(4)?,
+        })
+    })?;
+    let mut sessions = rows.collect::<Result<Vec<_>, _>>()?;
+    // Oldest recency first, id as the stable tie-break, so a prune pass is reproducible.
+    sessions.sort_by(|left, right| {
+        left.last_active
+            .cmp(&right.last_active)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+
+    let protected: std::collections::BTreeSet<&str> = sessions
+        .iter()
+        .rev()
+        .take(retention.keep_newest)
+        .map(|session| session.id.as_str())
+        .collect();
+    let total_bytes: i64 = sessions.iter().map(|session| session.bytes).sum();
+
+    let mut selected: Vec<&PruneSessionRow> = Vec::new();
+    if let Some(max_age_seconds) = retention.max_age_seconds {
+        let cutoff = now.saturating_sub(max_age_seconds);
+        for session in &sessions {
+            if session.ended_at.is_some()
+                && session.last_active < cutoff
+                && !protected.contains(session.id.as_str())
+            {
+                selected.push(session);
+            }
+        }
+    }
+
+    if let Some(max_total_bytes) = retention.max_total_bytes {
+        let mut remaining = total_bytes - selected.iter().map(|session| session.bytes).sum::<i64>();
+        for session in &sessions {
+            if remaining <= max_total_bytes {
+                break;
+            }
+            if session.ended_at.is_none()
+                || protected.contains(session.id.as_str())
+                || selected.iter().any(|chosen| chosen.id == session.id)
+            {
+                continue;
+            }
+            selected.push(session);
+            remaining -= session.bytes;
+        }
+    }
+
+    let mut removed_ids = Vec::with_capacity(selected.len());
+    let mut removed_messages = 0i64;
+    let mut reclaimed_bytes = 0i64;
+    for session in selected {
+        connection.execute(
+            "DELETE FROM message_fts
+             WHERE rowid IN (SELECT id FROM messages WHERE session_id = ?1)",
+            params![&session.id],
+        )?;
+        connection.execute("DELETE FROM sessions WHERE id = ?1", params![&session.id])?;
+        removed_ids.push(session.id.clone());
+        removed_messages += session.messages;
+        reclaimed_bytes += session.bytes;
+    }
+    Ok(PruneReport {
+        removed_ids,
+        removed_messages,
+        reclaimed_bytes,
+        vacuumed: false,
+    })
+}
+
+fn format_export_timestamp(seconds: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0)
+        .map(|timestamp| timestamp.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_else(|| seconds.to_string())
+}
+
+fn export_json_scalar(value: Option<&str>) -> String {
+    match value {
+        Some(value) => serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned()),
+        None => "null".to_owned(),
+    }
+}
+
+fn export_tool_calls(tool_calls: &Value) -> String {
+    serde_json::to_string_pretty(tool_calls).unwrap_or_else(|_| tool_calls.to_string())
+}
+
+fn export_message_label(message: &SessionMessage) -> String {
+    match message.role.as_str() {
+        "user" => "User".to_owned(),
+        "assistant" => "Assistant".to_owned(),
+        "tool" => match message.tool_name.as_deref() {
+            Some(name) if !name.is_empty() => format!("Tool - {name}"),
+            _ => "Tool".to_owned(),
+        },
+        other => {
+            let mut characters = other.chars();
+            match characters.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
+                None => "Message".to_owned(),
+            }
+        }
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn render_markdown_export(resume: &SessionResume) -> String {
+    let session = &resume.session;
+    let display_title = session.title.as_deref().unwrap_or(&session.id);
+    let mut body = String::new();
+    body.push_str("---\n");
+    let _ = writeln!(
+        body,
+        "session_id: {}",
+        export_json_scalar(Some(&session.id))
+    );
+    let _ = writeln!(
+        body,
+        "title: {}",
+        export_json_scalar(session.title.as_deref())
+    );
+    let _ = writeln!(body, "model: {}", export_json_scalar(Some(&session.model)));
+    let _ = writeln!(
+        body,
+        "started_at: {}",
+        export_json_scalar(Some(&format_export_timestamp(session.started_at)))
+    );
+    let _ = writeln!(
+        body,
+        "ended_at: {}",
+        export_json_scalar(session.ended_at.map(format_export_timestamp).as_deref())
+    );
+    let _ = writeln!(
+        body,
+        "end_reason: {}",
+        export_json_scalar(session.end_reason.as_deref())
+    );
+    let _ = writeln!(body, "message_count: {}", session.message_count);
+    let _ = writeln!(body, "format: \"markdown\"");
+    let _ = writeln!(
+        body,
+        "exporter: {}",
+        export_json_scalar(Some(EXPORTER_VERSION))
+    );
+    body.push_str("---\n\n");
+
+    let _ = writeln!(body, "# {display_title}\n");
+    let _ = writeln!(body, "Session ID: `{}`\n", session.id);
+    let _ = writeln!(body, "- Model: `{}`", session.model);
+    let _ = writeln!(
+        body,
+        "- Started: `{}`",
+        format_export_timestamp(session.started_at)
+    );
+    if let Some(ended_at) = session.ended_at {
+        let timestamp = format_export_timestamp(ended_at);
+        match session.end_reason.as_deref() {
+            Some(reason) if !reason.is_empty() => {
+                let _ = writeln!(body, "- Ended: `{timestamp}` (`{reason}`)");
+            }
+            _ => {
+                let _ = writeln!(body, "- Ended: `{timestamp}`");
+            }
+        }
+    }
+    let _ = writeln!(body, "- Messages: `{}`\n", session.message_count);
+
+    body.push_str("## Messages\n\n");
+    if resume.messages.is_empty() {
+        body.push_str("_No messages in this session._\n\n");
+    }
+    for message in &resume.messages {
+        let _ = writeln!(
+            body,
+            "### {} - {}\n",
+            export_message_label(message),
+            format_export_timestamp(message.created_at)
+        );
+        if !message.content.is_empty() {
+            body.push_str(&message.content);
+            body.push('\n');
+        }
+        if let Some(tool_calls) = &message.tool_calls {
+            body.push_str("\n#### Tool calls\n\n```json\n");
+            body.push_str(&export_tool_calls(tool_calls));
+            body.push_str("\n```\n");
+        }
+        body.push('\n');
+    }
+
+    body.push_str("## Export verification\n\n");
+    let _ = writeln!(body, "- Session id: `{}`", session.id);
+    let _ = writeln!(body, "- Exported messages: `{}`", session.message_count);
+    let _ = writeln!(
+        body,
+        "- SHA256 of exported body: `{EXPORT_SHA_PLACEHOLDER}`"
+    );
+    let digest = sha256_hex(body.replace(EXPORT_SHA_PLACEHOLDER, "pending").as_bytes());
+    body.replace(EXPORT_SHA_PLACEHOLDER, &digest)
+}
+
+fn escape_html(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+fn render_html_export(resume: &SessionResume) -> String {
+    let session = &resume.session;
+    let display_title = session.title.as_deref().unwrap_or(&session.id);
+    let mut body = String::new();
+    body.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
+    let _ = writeln!(
+        body,
+        "<title>{}</title>",
+        escape_html(&format!("{display_title} - {}", session.id))
+    );
+    body.push_str(
+        "<style>\n\
+body { font-family: system-ui, sans-serif; line-height: 1.5; margin: 2rem auto; max-width: 52rem; padding: 0 1rem; color: #111; background: #fff; }\n\
+h1 { margin-bottom: 0.25rem; }\n\
+.meta { color: #444; margin: 0.15rem 0; }\n\
+.message { border-top: 1px solid #ddd; padding-top: 1rem; margin-top: 1rem; }\n\
+.message h2 { font-size: 1rem; margin: 0 0 0.5rem; }\n\
+.message h2 time { color: #666; font-weight: normal; margin-left: 0.5rem; }\n\
+pre { background: #f6f8fa; padding: 0.75rem; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }\n\
+footer { border-top: 1px solid #ddd; margin-top: 2rem; padding-top: 1rem; color: #444; }\n\
+</style>\n</head>\n<body>\n<header>\n",
+    );
+    let _ = writeln!(body, "<h1>{}</h1>", escape_html(display_title));
+    let _ = writeln!(
+        body,
+        "<p class=\"meta\">Session ID: <code>{}</code></p>",
+        escape_html(&session.id)
+    );
+    let _ = writeln!(
+        body,
+        "<p class=\"meta\">Model: <code>{}</code></p>",
+        escape_html(&session.model)
+    );
+    let _ = writeln!(
+        body,
+        "<p class=\"meta\">Started: <time datetime=\"{}\">{}</time></p>",
+        format_export_timestamp(session.started_at),
+        format_export_timestamp(session.started_at)
+    );
+    if let Some(ended_at) = session.ended_at {
+        let timestamp = format_export_timestamp(ended_at);
+        match session.end_reason.as_deref() {
+            Some(reason) if !reason.is_empty() => {
+                let _ = writeln!(
+                    body,
+                    "<p class=\"meta\">Ended: <time datetime=\"{timestamp}\">{timestamp}</time> ({})</p>",
+                    escape_html(reason)
+                );
+            }
+            _ => {
+                let _ = writeln!(
+                    body,
+                    "<p class=\"meta\">Ended: <time datetime=\"{timestamp}\">{timestamp}</time></p>"
+                );
+            }
+        }
+    }
+    let _ = writeln!(
+        body,
+        "<p class=\"meta\">Messages: {}</p>",
+        session.message_count
+    );
+    body.push_str("</header>\n<main>\n");
+    if resume.messages.is_empty() {
+        body.push_str("<p><em>No messages in this session.</em></p>\n");
+    }
+    for message in &resume.messages {
+        let role = match message.role.as_str() {
+            "user" | "assistant" | "tool" => message.role.as_str(),
+            _ => "message",
+        };
+        let timestamp = format_export_timestamp(message.created_at);
+        let _ = writeln!(body, "<section class=\"message {role}\">");
+        let _ = writeln!(
+            body,
+            "<h2>{}</h2>",
+            escape_html(&export_message_label(message))
+                + &format!(" <time datetime=\"{timestamp}\">{timestamp}</time>")
+        );
+        if !message.content.is_empty() {
+            let _ = writeln!(body, "<pre>{}</pre>", escape_html(&message.content));
+        }
+        if let Some(tool_calls) = &message.tool_calls {
+            let _ = writeln!(
+                body,
+                "<h3>Tool calls</h3>\n<pre>{}</pre>",
+                escape_html(&export_tool_calls(tool_calls))
+            );
+        }
+        body.push_str("</section>\n");
+    }
+    body.push_str("</main>\n<footer>\n<h2>Export verification</h2>\n<ul>\n");
+    let _ = writeln!(
+        body,
+        "<li>Session id: <code>{}</code></li>",
+        escape_html(&session.id)
+    );
+    let _ = writeln!(
+        body,
+        "<li>Exported messages: <code>{}</code></li>",
+        session.message_count
+    );
+    let _ = writeln!(
+        body,
+        "<li>SHA256 of exported body: <code>{EXPORT_SHA_PLACEHOLDER}</code></li>"
+    );
+    body.push_str("</ul>\n</footer>\n</body>\n</html>\n");
+    let digest = sha256_hex(body.replace(EXPORT_SHA_PLACEHOLDER, "pending").as_bytes());
+    body.replace(EXPORT_SHA_PLACEHOLDER, &digest)
 }
 
 fn query_session_summary(
@@ -875,6 +1631,10 @@ fn initialize_schema_in_transaction(connection: &Connection) -> Result<(), AppEr
                 validate_previous_schema(connection)?;
                 migrate_previous_schema(connection)?;
             }
+            TOOL_SCHEMA_VERSION => {
+                validate_tool_schema(connection)?;
+                migrate_tool_schema(connection)?;
+            }
             _ => {}
         }
         validate_current_schema(connection)?;
@@ -894,11 +1654,11 @@ fn initialize_schema_in_transaction(connection: &Connection) -> Result<(), AppEr
 }
 
 fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
-    connection.execute_batch(
+    let schema = format!(
         "CREATE TABLE schema_version (
              version INTEGER NOT NULL CHECK (version > 0)
          );
-         INSERT INTO schema_version (version) VALUES (3);
+         INSERT INTO schema_version (version) VALUES (4);
          CREATE TABLE sessions (
              id TEXT PRIMARY KEY,
              profile TEXT NOT NULL,
@@ -920,8 +1680,10 @@ fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
          );
          CREATE INDEX idx_messages_session ON messages(session_id, id);
          CREATE INDEX idx_sessions_started ON sessions(started_at DESC);
-         PRAGMA user_version = 3;",
-    )?;
+         {SEARCH_INDEX_DDL};
+         PRAGMA user_version = 4;"
+    );
+    connection.execute_batch(&schema)?;
     Ok(())
 }
 
@@ -937,12 +1699,13 @@ fn migrate_unversioned_schema(connection: &Connection) -> Result<(), AppError> {
         connection.execute("ALTER TABLE sessions ADD COLUMN end_reason TEXT", [])?;
     }
     migrate_messages_to_current(connection)?;
+    create_search_index(connection)?;
     connection.execute_batch(
         "CREATE TABLE schema_version (
              version INTEGER NOT NULL CHECK (version > 0)
          );
-         INSERT INTO schema_version (version) VALUES (3);
-         PRAGMA user_version = 3;",
+         INSERT INTO schema_version (version) VALUES (4);
+         PRAGMA user_version = 4;",
     )?;
     Ok(())
 }
@@ -950,21 +1713,59 @@ fn migrate_unversioned_schema(connection: &Connection) -> Result<(), AppError> {
 fn migrate_legacy_schema(connection: &Connection) -> Result<(), AppError> {
     connection.execute("ALTER TABLE sessions ADD COLUMN end_reason TEXT", [])?;
     migrate_messages_to_current(connection)?;
+    create_search_index(connection)?;
     connection.execute(
         "UPDATE schema_version SET version = ?1 WHERE version = ?2",
         params![SCHEMA_VERSION, LEGACY_SCHEMA_VERSION],
     )?;
-    connection.execute_batch("PRAGMA user_version = 3;")?;
+    connection.execute_batch("PRAGMA user_version = 4;")?;
     Ok(())
 }
 
 fn migrate_previous_schema(connection: &Connection) -> Result<(), AppError> {
     migrate_messages_to_current(connection)?;
+    create_search_index(connection)?;
     connection.execute(
         "UPDATE schema_version SET version = ?1 WHERE version = ?2",
         params![SCHEMA_VERSION, PREVIOUS_SCHEMA_VERSION],
     )?;
-    connection.execute_batch("PRAGMA user_version = 3;")?;
+    connection.execute_batch("PRAGMA user_version = 4;")?;
+    Ok(())
+}
+
+/// v3 -> v4: add the FTS5 index and backfill every stored message. Running against an
+/// index that already exists (a retried migration inside a rolled-back transaction) inserts
+/// only the rows that are missing by message id, so it is idempotent.
+fn migrate_tool_schema(connection: &Connection) -> Result<(), AppError> {
+    create_search_index(connection)?;
+    connection.execute(
+        "UPDATE schema_version SET version = ?1 WHERE version = ?2",
+        params![SCHEMA_VERSION, TOOL_SCHEMA_VERSION],
+    )?;
+    connection.execute_batch("PRAGMA user_version = 4;")?;
+    Ok(())
+}
+
+fn create_search_index(connection: &Connection) -> Result<(), AppError> {
+    connection
+        .execute_batch(&format!("{SEARCH_INDEX_DDL};"))
+        .map_err(|error| match error {
+            rusqlite::Error::SqliteFailure(_, Some(message))
+                if message.contains("no such module: fts5") =>
+            {
+                AppError::InvalidInput(
+                    "persistence requires a SQLite build compiled with FTS5".to_owned(),
+                )
+            }
+            error => error.into(),
+        })?;
+    connection.execute(
+        "INSERT INTO message_fts (rowid, content, tool_name, tool_calls)
+         SELECT id, content, COALESCE(tool_name, ''), COALESCE(tool_calls, '')
+         FROM messages
+         WHERE id NOT IN (SELECT rowid FROM message_fts)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -1053,12 +1854,54 @@ fn validate_previous_schema(connection: &Connection) -> Result<(), AppError> {
     Ok(())
 }
 
-fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
+fn validate_tool_schema(connection: &Connection) -> Result<(), AppError> {
     let tables = user_tables(connection)?;
     let expected = ["messages", "schema_version", "sessions"];
     if tables != expected {
         return Err(schema_refusal(format!("unexpected table set: {tables:?}")));
     }
+    validate_core_schema(connection)?;
+    validate_schema_stamp(connection, TOOL_SCHEMA_VERSION)?;
+    validate_integrity(connection)
+}
+
+fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
+    let tables = user_tables(connection)?;
+    if !tables.iter().any(|table| table == SEARCH_INDEX_NAME) {
+        return Err(schema_refusal(format!(
+            "required search index is missing: {SEARCH_INDEX_NAME}"
+        )));
+    }
+    let shadow_tables: Vec<&str> = tables
+        .iter()
+        .filter(|table| table.starts_with("message_fts_"))
+        .map(String::as_str)
+        .collect();
+    if shadow_tables != SEARCH_INDEX_SHADOW_TABLES {
+        return Err(schema_refusal(format!(
+            "search index shadow tables are incompatible: {shadow_tables:?}"
+        )));
+    }
+    let base_tables: Vec<&str> = tables
+        .iter()
+        .filter(|table| !table.starts_with("message_fts_"))
+        .map(String::as_str)
+        .collect();
+    let expected = ["message_fts", "messages", "schema_version", "sessions"];
+    if base_tables != expected {
+        return Err(schema_refusal(format!(
+            "unexpected table set: {base_tables:?}"
+        )));
+    }
+    validate_core_schema(connection)?;
+    validate_schema_stamp(connection, SCHEMA_VERSION)?;
+    // Integrity first: a foreign-key or page corruption refusal must win over the derived
+    // index's row-count check, which a raw insert by a repair tool would also trip.
+    validate_integrity(connection)?;
+    validate_search_index(connection)
+}
+
+fn validate_core_schema(connection: &Connection) -> Result<(), AppError> {
     validate_table_layout(
         connection,
         "schema_version",
@@ -1078,9 +1921,11 @@ fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
         ],
     )?;
     validate_message_table(connection)?;
-    validate_common_objects(connection)?;
+    validate_common_objects(connection)
+}
 
-    if sqlite_user_version(connection)? != SCHEMA_VERSION {
+fn validate_schema_stamp(connection: &Connection, expected: i64) -> Result<(), AppError> {
+    if sqlite_user_version(connection)? != expected {
         return Err(schema_refusal(
             "SQLite user_version does not match schema_version",
         ));
@@ -1093,12 +1938,39 @@ fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
         ));
     }
     let (version, value_type) = schema_version_cell(connection)?;
-    if version != SCHEMA_VERSION || value_type != "integer" {
+    if version != expected || value_type != "integer" {
         return Err(schema_refusal(format!(
             "schema_version contains {version:?} ({value_type})"
         )));
     }
-    validate_integrity(connection)
+    Ok(())
+}
+
+fn validate_search_index(connection: &Connection) -> Result<(), AppError> {
+    let sql: String = connection.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![SEARCH_INDEX_NAME],
+        |row| row.get(0),
+    )?;
+    let normalized: String = sql
+        .split_whitespace()
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if !normalized.contains("usingfts5(") {
+        return Err(schema_refusal("search index is not an FTS5 table"));
+    }
+    let columns = table_column_names(connection, SEARCH_INDEX_NAME)?;
+    if columns != ["content", "tool_name", "tool_calls"] {
+        return Err(schema_refusal("search index columns are incompatible"));
+    }
+    let indexed: i64 =
+        connection.query_row("SELECT COUNT(*) FROM message_fts", [], |row| row.get(0))?;
+    let stored: i64 =
+        connection.query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))?;
+    if indexed != stored {
+        return Err(schema_refusal("search index is out of sync with messages"));
+    }
+    Ok(())
 }
 
 fn validate_message_table(connection: &Connection) -> Result<(), AppError> {
@@ -1222,6 +2094,7 @@ fn table_columns(connection: &Connection, table: &str) -> Result<Vec<ColumnInfo>
         "schema_version" => "PRAGMA table_info(schema_version)",
         "sessions" => "PRAGMA table_info(sessions)",
         "messages" => "PRAGMA table_info(messages)",
+        "message_fts" => "PRAGMA table_info(message_fts)",
         _ => return Err(schema_refusal(format!("unknown table: {table}"))),
     };
     let mut statement = connection.prepare(pragma)?;

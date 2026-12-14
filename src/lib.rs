@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod acp;
 pub mod agent;
 pub mod approval;
 pub mod browser;

@@ -2116,7 +2116,13 @@ fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
         .filter(|table| !table.starts_with("message_fts_"))
         .map(String::as_str)
         .collect();
-    let expected = ["message_fts", "messages", "schema_version", "sessions", "usage"];
+    let expected = [
+        "message_fts",
+        "messages",
+        "schema_version",
+        "sessions",
+        "usage",
+    ];
     if base_tables != expected {
         return Err(schema_refusal(format!(
             "unexpected table set: {base_tables:?}"

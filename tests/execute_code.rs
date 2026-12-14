@@ -321,17 +321,17 @@ fn timeout_kills_the_owned_job_and_reports_metadata() {
     let code = concat!(
         "import time\n",
         "print('before-timeout', flush=True)\n",
-        "time.sleep(30)\n",
+        "time.sleep(180)\n",
         "open('survivor.txt', 'w', encoding='utf-8').write('still alive')\n",
     );
     let started = Instant::now();
-    // Headroom for sandbox startup under parallel build/test load: the deadline must
-    // still fire long before the script's 30s sleep ends, but a 4s budget raced the
-    // Python sandbox boot whenever another cargo job shared the machine.
-    let outcome = call_code(&runtime, code, Some(Duration::from_secs(12)));
+    // This test measures a wall-clock budget against real sandbox startup, so the budget must
+    // clear a loaded machine's Python+bubblewrap boot (observed up to ~25s when lanes compile
+    // alongside the gate) while staying far below the script's 180s sleep.
+    let outcome = call_code(&runtime, code, Some(Duration::from_secs(45)));
     let elapsed = started.elapsed();
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
-    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(75), "{elapsed:?}");
     let body = result(&outcome);
     assert_eq!(body["status"], "timeout", "{}", body);
     assert!(body["error"].as_str().expect("error").contains("timed out"));
@@ -366,19 +366,22 @@ fn terminal_rpc_deadline_returns_and_joins_the_sandbox() {
     fs::create_dir_all(&workspace).expect("workspace");
     let runtime = runtime_with(config(&root).with_cwd(&workspace));
     let code = concat!(
+        "import time\n",
         "from hermes_tools import terminal\n",
         "print('before', flush=True)\n",
-        "terminal('sleep 30', timeout=30)\n",
+        "terminal('sleep 600', timeout=600)\n",
+        "print('rpc-returned', flush=True)\n",
+        "time.sleep(600)\n",
         "print('after', flush=True)\n",
     );
     let started = Instant::now();
-    // Headroom for sandbox startup under parallel build/test load; the deadline still
-    // fires during the terminal RPC's 30s sleep. The dispatch budget must also cover
-    // the 2s cleanup margin plus startup, otherwise a loaded host turns the graceful
-    // deadline result into a bare dispatch timeout before the RPC deadline is reached.
-    let outcome = call_code(&runtime, code, Some(Duration::from_secs(20)));
+    // The script must outlive the dispatch deadline no matter where the deadline lands: if the
+    // terminal RPC hits its own cap first the script keeps sleeping, and if the deadline lands
+    // during the RPC the sandbox is killed there. Either way the dispatch reports a timeout and
+    // the sandbox must be joined with no descendant left writing to the workspace.
+    let outcome = call_code(&runtime, code, Some(Duration::from_secs(45)));
     let elapsed = started.elapsed();
-    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(75), "{elapsed:?}");
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
     let body = result(&outcome);
     assert_eq!(body["status"], "timeout", "{}", body);

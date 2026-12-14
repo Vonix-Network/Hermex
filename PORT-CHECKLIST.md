@@ -315,6 +315,10 @@ capability-dispatchable, 18 host-contract, 24 external-contract, `clarify` seam.
 - [ ] **L6-04 Shell/process family** — terminal, background, process_manage, pty, kill, output log.
 - [ ] **L6-05 Web family** — search, extract, jina fallback, blocked-page recovery, result cache.
 - [ ] **L6-06 Browser family** — CDP sessions, vault fill, screenshots, dialogs, profile login.
+  **partial:** CDP transport (id correlation, event buffering, deadlines, frame caps, typed errors,
+  clean close), redirect-rechecked http/https URL policy with SSRF floors, and
+  navigate/screenshot/evaluate/targets calls; vault fill, dialogs and profile login remain. **ev:**
+  `src/browser.rs`, `tests/browser.rs` (21 passed)
 - [ ] **L6-07 Code execution** — kernel lifecycle, RPC, sandbox/bwrap, quotas, remote kernels.
 - [ ] **L6-08 Memory family** — memory add/patch/remove, store backend, budgets.
 - [ ] **L6-09 Skills family** — skill_view/manage, hub install/search, lint/guard, ledger.
@@ -418,7 +422,13 @@ Oracle: `plugins/` (305 modules), `plugin-catalog/`, `hermes_cli/plugin*.py` (�
 - [ ] **L10-03 Plugin lifecycle** — install/enable/disable/update/remove, transaction + rollback.
 - [ ] **L10-04 Plugin contributions** — tools, backends, providers, platforms, dashboard auth.
 - [ ] **L10-05 Skills hub** — GitHub/ClawHub/skills.sh sources, install, provenance, lock.
+  **partial (module level):** source parsing (`official`, `github:owner/repo@ref`, `clawhub:`,
+  `skillssh:`, https), GitHub/ClawHub payload shaping with malformed-payload refusal, install
+  planning with destination-conflict refusal, provenance plus a JSON lock with round-trip, tamper
+  and hash checks, and trust policy; live network fetch and CLI wiring remain. **ev:**
+  `src/skills_hub.rs`, `tests/skills_hub.rs` (18 passed)
 - [ ] **L10-06 Skill linting/guarding** — credential scan, AST audit, dedup, linter.
+  **partial:** hub-side trust/provenance gating only. **ev:** `src/skills_hub.rs`
 - [ ] **L10-07 Memory providers** — backend selection, setup/oauth, migration, fallback.
 - [ ] **L10-08 Bundled/optional skills sync** — sync, upgrade, user-edit preservation.
 

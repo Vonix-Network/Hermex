@@ -697,7 +697,7 @@ fn oracle_v1_schema_migrates_forward_without_losing_rows() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (3, 3));
+    assert_eq!((version, user_version), (4, 4));
     drop(connection);
 
     let reopened = SessionStore::open(&home).unwrap();
@@ -846,7 +846,7 @@ fn v2_schema_migrates_to_tool_rows_without_losing_history() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (3, 3));
+    assert_eq!((version, user_version), (4, 4));
     fs::remove_dir_all(root).unwrap();
 }
 

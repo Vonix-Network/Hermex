@@ -22,7 +22,9 @@ use crate::controls::{
 };
 use crate::error::AppError;
 use crate::home::ProfileHome;
-use crate::persistence::{now_seconds, MessageInput, SessionStore};
+use crate::persistence::{
+    now_seconds, MessageInput, SessionStore, SessionUsageTotals, UsageRecord,
+};
 use crate::provider::{default_provider_registry, LocalOpenAiProvider, ProviderRoute};
 use crate::tools::{
     gateway_registry_for_toolsets_with_code_config, CancelToken, CodeExecutionConfig,
@@ -906,8 +908,9 @@ pub struct CanonicalListResult {
 }
 
 /// `Usage` from the oracle's `tui_gateway/contracts/common.py`: token/cost counters for a
-/// session's status bar and `/usage`. Counters this candidate cannot meter stay zero; optional
-/// fields that the oracle omits when unknown stay `None`.
+/// session's status bar and `/usage`. Token counters come from the durable ledger written
+/// atomically with each provider call's transcript rows; optional fields the oracle omits when
+/// unknown stay `None`, and a metered call with no catalog rate sets `pricing_unavailable`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CanonicalUsage {
     #[serde(default)]
@@ -956,6 +959,10 @@ pub struct CanonicalUsage {
     pub cost_usd: Option<f64>,
     #[serde(default)]
     pub cost_status: Option<String>,
+    /// Set when a call was metered but its model has no catalog rate, so `cost_usd` is `null`
+    /// because pricing is unavailable rather than because the session was free.
+    #[serde(default)]
+    pub pricing_unavailable: Option<bool>,
     #[serde(default)]
     pub plan_gauge: Option<Value>,
     #[serde(default)]
@@ -2023,6 +2030,7 @@ impl ToolRoundCommitFence for GatewayToolRoundFence {
         store: &SessionStore,
         session_id: &str,
         batch: &[MessageInput],
+        usage: &UsageRecord,
     ) -> Result<(), AppError> {
         if session_id != self.durable_session_id {
             return Err(AppError::InvalidInput(
@@ -2049,7 +2057,7 @@ impl ToolRoundCommitFence for GatewayToolRoundFence {
         }
         // The same state lock still guards this append, so `prompt.cancel` cannot claim
         // the admission between the check above and the durable rows.
-        store.append_messages(&self.durable_session_id, batch)?;
+        store.append_messages_with_usage(&self.durable_session_id, batch, Some(usage))?;
         if let Some(session) = state.sessions.get_mut(&self.session_id) {
             // Each committed batch is one provider response (the round's tool-call reply).
             session.api_calls = session.api_calls.saturating_add(1);
@@ -2060,11 +2068,21 @@ impl ToolRoundCommitFence for GatewayToolRoundFence {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum GatewayTurnFinish {
-    Completed(String),
-    Failed { reason: String, message: String },
-    Cancelled { reason: String },
+    Completed {
+        text: String,
+        /// Final provider call's usage, when the worker reached a response. Tool-round usage is
+        /// already in the ledger; this record is committed with the deferred assistant row.
+        usage: Option<UsageRecord>,
+    },
+    Failed {
+        reason: String,
+        message: String,
+    },
+    Cancelled {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -5815,21 +5833,61 @@ impl GatewayState {
     }
 
     fn canonical_usage_for(&self, session: &SessionRecord) -> CanonicalUsage {
+        let model = session
+            .model
+            .clone()
+            .or_else(|| {
+                self.config
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.clone())
+            })
+            .unwrap_or_default();
+        Self::canonical_usage_from_totals(
+            model,
+            session.api_calls,
+            self.session_usage_totals(session),
+        )
+    }
+
+    fn session_usage_totals(&self, session: &SessionRecord) -> SessionUsageTotals {
+        self.open_store()
+            .and_then(|store| store.usage(&session.durable_session_id))
+            .unwrap_or_default()
+    }
+
+    fn canonical_usage_from_totals(
+        model: String,
+        calls: u64,
+        totals: SessionUsageTotals,
+    ) -> CanonicalUsage {
+        let priced = calls > 0 && totals.unpriced_calls == 0 && totals.priced_calls > 0;
+        let cache_hit_pct = (totals.prompt_tokens > 0 && totals.cached_tokens > 0).then(|| {
+            totals
+                .cached_tokens
+                .saturating_mul(100)
+                .saturating_add(totals.prompt_tokens / 2)
+                .checked_div(totals.prompt_tokens)
+                .unwrap_or(0)
+                .min(100)
+        });
         CanonicalUsage {
-            model: session
-                .model
-                .clone()
-                .or_else(|| {
-                    self.config
-                        .provider
-                        .as_ref()
-                        .map(|provider| provider.model.clone())
-                })
-                .unwrap_or_default(),
-            calls: session.api_calls,
-            // Token metering is not exposed by the provider response seam this candidate reads.
-            // Zero counters plus an explicit unknown cost status are honest, not fabricated.
-            cost_status: Some("unknown".to_owned()),
+            model,
+            input: totals.input_tokens,
+            output: totals.output_tokens,
+            reasoning: totals.reasoning_tokens,
+            prompt: totals.prompt_tokens,
+            completion: totals.output_tokens,
+            total: totals.total_tokens,
+            calls,
+            cache_hit_pct,
+            cache_read: (totals.cached_tokens > 0).then_some(totals.cached_tokens),
+            cache_write: (totals.cache_creation_tokens > 0).then_some(totals.cache_creation_tokens),
+            cost_usd: priced.then(|| totals.cost_usd.unwrap_or(0.0)),
+            // Catalog pricing is an estimate; a metered call without a rate says so instead of
+            // reporting a fabricated $0.
+            cost_status: Some(if priced { "estimated" } else { "unknown" }.to_owned()),
+            pricing_unavailable: (calls > 0 && !priced).then_some(true),
             ..CanonicalUsage::default()
         }
     }
@@ -5988,18 +6046,51 @@ impl GatewayState {
             .values()
             .filter(|session| session.owner_subject == connection.grant.subject)
             .collect::<Vec<_>>();
-        let usage = CanonicalUsage {
-            model: self
-                .config
-                .provider
-                .as_ref()
-                .map(|provider| provider.model.clone())
-                .or_else(|| owned.first().and_then(|session| session.model.clone()))
-                .unwrap_or_default(),
-            calls: owned.iter().map(|session| session.api_calls).sum(),
-            cost_status: Some("unknown".to_owned()),
-            ..CanonicalUsage::default()
-        };
+        let model = self
+            .config
+            .provider
+            .as_ref()
+            .map(|provider| provider.model.clone())
+            .or_else(|| owned.first().and_then(|session| session.model.clone()))
+            .unwrap_or_default();
+        let calls = owned.iter().map(|session| session.api_calls).sum();
+        let mut totals = SessionUsageTotals::default();
+        let mut cost_sum = 0.0;
+        for session in &owned {
+            let session_totals = self.session_usage_totals(session);
+            totals.input_tokens = totals
+                .input_tokens
+                .saturating_add(session_totals.input_tokens);
+            totals.output_tokens = totals
+                .output_tokens
+                .saturating_add(session_totals.output_tokens);
+            totals.prompt_tokens = totals
+                .prompt_tokens
+                .saturating_add(session_totals.prompt_tokens);
+            totals.cached_tokens = totals
+                .cached_tokens
+                .saturating_add(session_totals.cached_tokens);
+            totals.cache_creation_tokens = totals
+                .cache_creation_tokens
+                .saturating_add(session_totals.cache_creation_tokens);
+            totals.reasoning_tokens = totals
+                .reasoning_tokens
+                .saturating_add(session_totals.reasoning_tokens);
+            totals.total_tokens = totals
+                .total_tokens
+                .saturating_add(session_totals.total_tokens);
+            totals.calls = totals.calls.saturating_add(session_totals.calls);
+            totals.priced_calls = totals
+                .priced_calls
+                .saturating_add(session_totals.priced_calls);
+            totals.unpriced_calls = totals
+                .unpriced_calls
+                .saturating_add(session_totals.unpriced_calls);
+            cost_sum += session_totals.cost_usd.unwrap_or(0.0);
+        }
+        totals.cost_usd =
+            (totals.unpriced_calls == 0 && totals.priced_calls > 0).then_some(cost_sum);
+        let usage = Self::canonical_usage_from_totals(model, calls, totals);
         let message_count = owned
             .iter()
             .map(|session| session.messages.len() as u64)
@@ -6953,7 +7044,8 @@ impl GatewayState {
             session.revision += 1;
             session.last_active_at = unix_timestamp();
             // One provider response is read for this turn; each committed tool round adds one
-            // more in the fence below. Token counters stay zero (the provider seam exposes none).
+            // more in the fence below. Token counts arrive with those same commits and are read
+            // from the durable usage ledger by session.info / session.usage.
             session.api_calls = session.api_calls.saturating_add(1);
             session.execution_generation = execution_generation;
             session.active_turn = Some(ActiveTurn {
@@ -7381,7 +7473,7 @@ impl GatewayState {
         };
 
         if !claimed_terminal {
-            if let GatewayTurnFinish::Completed(text) = finish.clone() {
+            if let GatewayTurnFinish::Completed { text, usage } = finish.clone() {
                 if !text.is_empty() {
                     let quota_ok = self.sessions.get(session_id).is_some_and(|session| {
                         let current_bytes = session
@@ -7396,7 +7488,11 @@ impl GatewayState {
                                 <= MAX_TOTAL_TEXT_BYTES
                     });
                     if quota_ok {
-                        match self.commit_gateway_assistant(&durable_session_id, &text) {
+                        match self.commit_gateway_assistant(
+                            &durable_session_id,
+                            &text,
+                            usage.as_ref(),
+                        ) {
                             Ok(()) => completed_text = Some(text),
                             Err(error) => {
                                 finish = GatewayTurnFinish::Failed {
@@ -7409,6 +7505,13 @@ impl GatewayState {
                         finish = GatewayTurnFinish::Failed {
                             reason: "quota_exceeded".to_owned(),
                             message: "assistant response exceeds the session text quota".to_owned(),
+                        };
+                    }
+                } else if let Some(usage) = usage {
+                    if let Err(error) = self.commit_gateway_usage(&durable_session_id, &usage) {
+                        finish = GatewayTurnFinish::Failed {
+                            reason: "persistence_error".to_owned(),
+                            message: error.to_string(),
                         };
                     }
                 }
@@ -7431,7 +7534,7 @@ impl GatewayState {
             session.last_active_at = unix_timestamp();
             if !claimed_terminal {
                 let outcome = match &finish {
-                    GatewayTurnFinish::Completed(_) => "complete",
+                    GatewayTurnFinish::Completed { .. } => "complete",
                     GatewayTurnFinish::Failed { reason, .. } => reason.as_str(),
                     GatewayTurnFinish::Cancelled { .. } => "cancelled",
                 };
@@ -7446,7 +7549,7 @@ impl GatewayState {
         }
         self.total_text_bytes = self.total_text_bytes.saturating_add(assistant_bytes);
         match finish {
-            GatewayTurnFinish::Completed(text) => self.emit_session_event(
+            GatewayTurnFinish::Completed { text, .. } => self.emit_session_event(
                 session_id,
                 "message.complete",
                 json!({"text": text, "status": "complete"}),
@@ -7492,14 +7595,32 @@ impl GatewayState {
         &self,
         durable_session_id: &str,
         text: &str,
+        usage: Option<&UsageRecord>,
     ) -> Result<(), AppError> {
+        let store = self.open_store()?;
+        store.append_messages_with_usage(
+            durable_session_id,
+            &[MessageInput::new("assistant", text, now_seconds())],
+            usage,
+        )?;
+        Ok(())
+    }
+
+    fn commit_gateway_usage(
+        &self,
+        durable_session_id: &str,
+        usage: &UsageRecord,
+    ) -> Result<(), AppError> {
+        self.open_store()?.record_usage(durable_session_id, usage)
+    }
+
+    fn open_store(&self) -> Result<SessionStore, AppError> {
         let home = ProfileHome {
             root: self.config.profile_home.clone(),
             home: self.config.profile_home.clone(),
             name: self.config.profile_id.clone(),
         };
-        let store = SessionStore::open(&home)?;
-        store.append_message(durable_session_id, "assistant", text)
+        SessionStore::open(&home)
     }
 
     fn cancel_all_active_turns(&mut self) {
@@ -7598,7 +7719,10 @@ fn execute_gateway_turn(job: &GatewayTurnJob) -> GatewayTurnFinish {
         };
     }
     match execute_gateway_turn_inner(job) {
-        Ok(text) => GatewayTurnFinish::Completed(text),
+        Ok((text, usage)) => GatewayTurnFinish::Completed {
+            text,
+            usage: Some(usage),
+        },
         Err(_error) if job.cancel.is_cancelled() => GatewayTurnFinish::Cancelled {
             reason: "cancelled".to_owned(),
         },
@@ -7626,7 +7750,7 @@ fn execute_gateway_turn(job: &GatewayTurnJob) -> GatewayTurnFinish {
     }
 }
 
-fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<String, AppError> {
+fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageRecord), AppError> {
     let home = ProfileHome {
         root: job.profile_home.clone(),
         home: job.profile_home.clone(),
@@ -7692,7 +7816,7 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<String, AppError> 
         defer_final_assistant_commit: true,
         tool_round_fence: Some(tool_round_fence),
     };
-    agent.chat_existing_with_tools_options_and_provider_current_turn(
+    agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage(
         &job.durable_session_id,
         &job.text,
         &provider,

@@ -7,9 +7,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const LEGACY_SCHEMA_VERSION: i64 = 1;
 const PREVIOUS_SCHEMA_VERSION: i64 = 2;
+const V3_SCHEMA_VERSION: i64 = 3;
 const MAX_TITLE_LENGTH: usize = 100;
 const MAX_MESSAGE_TOOL_CALLS: usize = 8;
 const MAX_MESSAGE_TOOL_CALLS_BYTES: usize = 64 * 1024;
@@ -81,6 +82,40 @@ pub struct MessageInput {
     pub tool_name: Option<String>,
     pub tool_call_id: Option<String>,
     pub tool_calls: Option<Value>,
+}
+
+/// One provider call's usage, recorded atomically with the transcript rows that call produced.
+/// `cost_usd` is `Some` only when the call's model had a catalog rate; an unpriced call still
+/// counts toward the session's call total.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UsageRecord {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
+/// Session-cumulative usage read back from the durable ledger.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct SessionUsageTotals {
+    /// Prompt tokens outside both cache buckets.
+    pub input_tokens: u64,
+    /// Total output/completion tokens.
+    pub output_tokens: u64,
+    /// Total prompt side: uncached + cache reads + cache writes.
+    pub prompt_tokens: u64,
+    pub cached_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub total_tokens: u64,
+    pub calls: u64,
+    pub priced_calls: u64,
+    pub unpriced_calls: u64,
+    /// Sum of the priced calls, or `None` when no call has a catalog price or any call in the
+    /// session is unpriced.
+    pub cost_usd: Option<f64>,
 }
 
 fn bounded_identity(value: Option<&str>, label: &str, limit: usize) -> Result<(), AppError> {
@@ -271,8 +306,11 @@ impl SessionStore {
         ensure_private_state_file(&state_path)?;
         let connection = Connection::open(&state_path)?;
         connection.execute_batch(
+            // Several gateway/agent stores can open the same profile database; a writer waiting
+            // on another connection's short transaction must outlast scheduler stalls and the
+            // schema/integrity work every open performs.
             "PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;",
+             PRAGMA busy_timeout = 30000;",
         )?;
         initialize_schema(&connection)?;
         #[cfg(unix)]
@@ -363,7 +401,18 @@ impl SessionStore {
         session_id: &str,
         messages: &[MessageInput],
     ) -> Result<usize, AppError> {
-        if messages.is_empty() {
+        self.append_messages_with_usage(session_id, messages, None)
+    }
+
+    /// Append transcript rows and, when supplied, this call's usage in one transaction. A
+    /// cancellation or failure therefore never leaves usage counted for rows that did not commit.
+    pub fn append_messages_with_usage(
+        &self,
+        session_id: &str,
+        messages: &[MessageInput],
+        usage: Option<&UsageRecord>,
+    ) -> Result<usize, AppError> {
+        if messages.is_empty() && usage.is_none() {
             return Ok(0);
         }
         self.write_transaction(|connection| {
@@ -403,7 +452,86 @@ impl SessionStore {
                     ],
                 )?;
             }
+            if let Some(usage) = usage {
+                apply_usage(connection, session_id, usage)?;
+            }
             Ok(messages.len())
+        })
+    }
+
+    /// Record one provider call whose response produced no transcript row (an empty final
+    /// answer). Callers that do persist rows should prefer [`Self::append_messages_with_usage`].
+    pub fn record_usage(&self, session_id: &str, usage: &UsageRecord) -> Result<(), AppError> {
+        self.append_messages_with_usage(session_id, &[], Some(usage))
+            .map(|_| ())
+    }
+
+    /// The session's durable usage ledger. A session with no metered call returns zeros with
+    /// `cost_usd: None`.
+    pub fn usage(&self, session_id: &str) -> Result<SessionUsageTotals, AppError> {
+        self.read_transaction(|connection| {
+            let row = connection
+                .query_row(
+                    "SELECT prompt_tokens, completion_tokens, cached_tokens,
+                            cache_creation_tokens, reasoning_tokens, calls,
+                            priced_calls, unpriced_calls, cost_usd
+                     FROM usage WHERE session_id = ?1",
+                    params![session_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, i64>(3)?,
+                            row.get::<_, i64>(4)?,
+                            row.get::<_, i64>(5)?,
+                            row.get::<_, i64>(6)?,
+                            row.get::<_, i64>(7)?,
+                            row.get::<_, f64>(8)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((
+                prompt,
+                completion,
+                cached,
+                creation,
+                reasoning,
+                calls,
+                priced_calls,
+                unpriced_calls,
+                cost,
+            )) = row
+            else {
+                return Ok(SessionUsageTotals::default());
+            };
+            let prompt_tokens = nonnegative(prompt);
+            let cached_tokens = nonnegative(cached).min(prompt_tokens);
+            let cache_creation_tokens =
+                nonnegative(creation).min(prompt_tokens.saturating_sub(cached_tokens));
+            let output_tokens = nonnegative(completion);
+            let calls = nonnegative(calls);
+            let priced_calls = nonnegative(priced_calls);
+            let unpriced_calls = nonnegative(unpriced_calls);
+            let cost_usd =
+                (calls > 0 && unpriced_calls == 0 && priced_calls > 0 && cost.is_finite())
+                    .then_some(cost);
+            Ok(SessionUsageTotals {
+                input_tokens: prompt_tokens
+                    .saturating_sub(cached_tokens)
+                    .saturating_sub(cache_creation_tokens),
+                output_tokens,
+                prompt_tokens,
+                cached_tokens,
+                cache_creation_tokens,
+                reasoning_tokens: nonnegative(reasoning),
+                total_tokens: prompt_tokens.saturating_add(output_tokens),
+                calls,
+                priced_calls,
+                unpriced_calls,
+                cost_usd,
+            })
         })
     }
 
@@ -578,6 +706,58 @@ impl SessionStore {
             }
         }
     }
+}
+
+fn sql_count(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn nonnegative(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+/// Fold one provider call into the session ledger. The caller's transaction also carries the
+/// transcript rows for that call.
+fn apply_usage(
+    connection: &Connection,
+    session_id: &str,
+    usage: &UsageRecord,
+) -> Result<(), AppError> {
+    let priced = i64::from(usage.cost_usd.is_some());
+    let unpriced = 1 - priced;
+    let cost = usage
+        .cost_usd
+        .filter(|cost| cost.is_finite())
+        .unwrap_or(0.0);
+    connection.execute(
+        "INSERT INTO usage
+             (session_id, prompt_tokens, completion_tokens, cached_tokens,
+              cache_creation_tokens, reasoning_tokens, calls, priced_calls,
+              unpriced_calls, cost_usd)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9)
+         ON CONFLICT(session_id) DO UPDATE SET
+             prompt_tokens = usage.prompt_tokens + excluded.prompt_tokens,
+             completion_tokens = usage.completion_tokens + excluded.completion_tokens,
+             cached_tokens = usage.cached_tokens + excluded.cached_tokens,
+             cache_creation_tokens = usage.cache_creation_tokens + excluded.cache_creation_tokens,
+             reasoning_tokens = usage.reasoning_tokens + excluded.reasoning_tokens,
+             calls = usage.calls + 1,
+             priced_calls = usage.priced_calls + excluded.priced_calls,
+             unpriced_calls = usage.unpriced_calls + excluded.unpriced_calls,
+             cost_usd = usage.cost_usd + excluded.cost_usd",
+        params![
+            session_id,
+            sql_count(usage.prompt_tokens),
+            sql_count(usage.completion_tokens),
+            sql_count(usage.cached_tokens),
+            sql_count(usage.cache_creation_tokens),
+            sql_count(usage.reasoning_tokens),
+            priced,
+            unpriced,
+            cost,
+        ],
+    )?;
+    Ok(())
 }
 
 fn read_messages_from(
@@ -875,6 +1055,10 @@ fn initialize_schema_in_transaction(connection: &Connection) -> Result<(), AppEr
                 validate_previous_schema(connection)?;
                 migrate_previous_schema(connection)?;
             }
+            V3_SCHEMA_VERSION => {
+                validate_v3_schema(connection)?;
+                migrate_v3_schema(connection)?;
+            }
             _ => {}
         }
         validate_current_schema(connection)?;
@@ -898,7 +1082,7 @@ fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
         "CREATE TABLE schema_version (
              version INTEGER NOT NULL CHECK (version > 0)
          );
-         INSERT INTO schema_version (version) VALUES (3);
+         INSERT INTO schema_version (version) VALUES (4);
          CREATE TABLE sessions (
              id TEXT PRIMARY KEY,
              profile TEXT NOT NULL,
@@ -920,7 +1104,19 @@ fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
          );
          CREATE INDEX idx_messages_session ON messages(session_id, id);
          CREATE INDEX idx_sessions_started ON sessions(started_at DESC);
-         PRAGMA user_version = 3;",
+         CREATE TABLE usage (
+             session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+             prompt_tokens INTEGER NOT NULL DEFAULT 0,
+             completion_tokens INTEGER NOT NULL DEFAULT 0,
+             cached_tokens INTEGER NOT NULL DEFAULT 0,
+             cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+             reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+             calls INTEGER NOT NULL DEFAULT 0,
+             priced_calls INTEGER NOT NULL DEFAULT 0,
+             unpriced_calls INTEGER NOT NULL DEFAULT 0,
+             cost_usd REAL NOT NULL DEFAULT 0
+         );
+         PRAGMA user_version = 4;",
     )?;
     Ok(())
 }
@@ -937,12 +1133,13 @@ fn migrate_unversioned_schema(connection: &Connection) -> Result<(), AppError> {
         connection.execute("ALTER TABLE sessions ADD COLUMN end_reason TEXT", [])?;
     }
     migrate_messages_to_current(connection)?;
+    create_usage_table(connection)?;
     connection.execute_batch(
         "CREATE TABLE schema_version (
              version INTEGER NOT NULL CHECK (version > 0)
          );
-         INSERT INTO schema_version (version) VALUES (3);
-         PRAGMA user_version = 3;",
+         INSERT INTO schema_version (version) VALUES (4);
+         PRAGMA user_version = 4;",
     )?;
     Ok(())
 }
@@ -950,21 +1147,51 @@ fn migrate_unversioned_schema(connection: &Connection) -> Result<(), AppError> {
 fn migrate_legacy_schema(connection: &Connection) -> Result<(), AppError> {
     connection.execute("ALTER TABLE sessions ADD COLUMN end_reason TEXT", [])?;
     migrate_messages_to_current(connection)?;
+    create_usage_table(connection)?;
     connection.execute(
         "UPDATE schema_version SET version = ?1 WHERE version = ?2",
         params![SCHEMA_VERSION, LEGACY_SCHEMA_VERSION],
     )?;
-    connection.execute_batch("PRAGMA user_version = 3;")?;
+    connection.execute_batch("PRAGMA user_version = 4;")?;
     Ok(())
 }
 
 fn migrate_previous_schema(connection: &Connection) -> Result<(), AppError> {
     migrate_messages_to_current(connection)?;
+    create_usage_table(connection)?;
     connection.execute(
         "UPDATE schema_version SET version = ?1 WHERE version = ?2",
         params![SCHEMA_VERSION, PREVIOUS_SCHEMA_VERSION],
     )?;
-    connection.execute_batch("PRAGMA user_version = 3;")?;
+    connection.execute_batch("PRAGMA user_version = 4;")?;
+    Ok(())
+}
+
+fn migrate_v3_schema(connection: &Connection) -> Result<(), AppError> {
+    create_usage_table(connection)?;
+    connection.execute(
+        "UPDATE schema_version SET version = ?1 WHERE version = ?2",
+        params![SCHEMA_VERSION, V3_SCHEMA_VERSION],
+    )?;
+    connection.execute_batch("PRAGMA user_version = 4;")?;
+    Ok(())
+}
+
+fn create_usage_table(connection: &Connection) -> Result<(), AppError> {
+    connection.execute_batch(
+        "CREATE TABLE usage (
+             session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+             prompt_tokens INTEGER NOT NULL DEFAULT 0,
+             completion_tokens INTEGER NOT NULL DEFAULT 0,
+             cached_tokens INTEGER NOT NULL DEFAULT 0,
+             cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+             reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+             calls INTEGER NOT NULL DEFAULT 0,
+             priced_calls INTEGER NOT NULL DEFAULT 0,
+             unpriced_calls INTEGER NOT NULL DEFAULT 0,
+             cost_usd REAL NOT NULL DEFAULT 0
+         );",
+    )?;
     Ok(())
 }
 
@@ -1053,7 +1280,7 @@ fn validate_previous_schema(connection: &Connection) -> Result<(), AppError> {
     Ok(())
 }
 
-fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
+fn validate_v3_schema(connection: &Connection) -> Result<(), AppError> {
     let tables = user_tables(connection)?;
     let expected = ["messages", "schema_version", "sessions"];
     if tables != expected {
@@ -1079,6 +1306,36 @@ fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
     )?;
     validate_message_table(connection)?;
     validate_common_objects(connection)?;
+    Ok(())
+}
+
+fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
+    let tables = user_tables(connection)?;
+    let expected = ["messages", "schema_version", "sessions", "usage"];
+    if tables != expected {
+        return Err(schema_refusal(format!("unexpected table set: {tables:?}")));
+    }
+    validate_table_layout(
+        connection,
+        "schema_version",
+        &[("version", "INTEGER", true, false)],
+    )?;
+    validate_table_layout(
+        connection,
+        "sessions",
+        &[
+            ("id", "TEXT", false, true),
+            ("profile", "TEXT", true, false),
+            ("model", "TEXT", true, false),
+            ("title", "TEXT", false, false),
+            ("started_at", "INTEGER", true, false),
+            ("ended_at", "INTEGER", false, false),
+            ("end_reason", "TEXT", false, false),
+        ],
+    )?;
+    validate_usage_table(connection)?;
+    validate_message_table(connection)?;
+    validate_common_objects(connection)?;
 
     if sqlite_user_version(connection)? != SCHEMA_VERSION {
         return Err(schema_refusal(
@@ -1099,6 +1356,25 @@ fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
         )));
     }
     validate_integrity(connection)
+}
+
+fn validate_usage_table(connection: &Connection) -> Result<(), AppError> {
+    validate_table_layout(
+        connection,
+        "usage",
+        &[
+            ("session_id", "TEXT", false, true),
+            ("prompt_tokens", "INTEGER", true, false),
+            ("completion_tokens", "INTEGER", true, false),
+            ("cached_tokens", "INTEGER", true, false),
+            ("cache_creation_tokens", "INTEGER", true, false),
+            ("reasoning_tokens", "INTEGER", true, false),
+            ("calls", "INTEGER", true, false),
+            ("priced_calls", "INTEGER", true, false),
+            ("unpriced_calls", "INTEGER", true, false),
+            ("cost_usd", "REAL", true, false),
+        ],
+    )
 }
 
 fn validate_message_table(connection: &Connection) -> Result<(), AppError> {
@@ -1222,6 +1498,7 @@ fn table_columns(connection: &Connection, table: &str) -> Result<Vec<ColumnInfo>
         "schema_version" => "PRAGMA table_info(schema_version)",
         "sessions" => "PRAGMA table_info(sessions)",
         "messages" => "PRAGMA table_info(messages)",
+        "usage" => "PRAGMA table_info(usage)",
         _ => return Err(schema_refusal(format!("unknown table: {table}"))),
     };
     let mut statement = connection.prepare(pragma)?;

@@ -7,14 +7,15 @@
 //! Messages SSE event sequence.
 
 use super::api_mode::{
-    append_content, as_malformed, for_each_sse_event, optional_u64, parse_arguments,
-    parse_json_object, push_tool_call, serialize_object, validate_request_messages,
-    validate_system, validate_tool_definitions,
+    append_content, as_malformed, for_each_sse_event, parse_arguments, parse_json_object,
+    push_tool_call, serialize_object, usage_u64, validate_request_messages, validate_system,
+    validate_tool_definitions,
 };
 use super::{
     validate_tool_name, CompletionMode, ProviderError, ProviderMessage, ProviderMessageRole,
-    ProviderResponse, ProviderToolCall, MAX_ASSISTANT_CONTENT_BYTES, MAX_PROVIDER_TOOL_CALLS,
-    MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES, MAX_PROVIDER_TOOL_CALL_ID_BYTES,
+    ProviderResponse, ProviderToolCall, Usage, MAX_ASSISTANT_CONTENT_BYTES,
+    MAX_PROVIDER_TOOL_CALLS, MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES,
+    MAX_PROVIDER_TOOL_CALL_ID_BYTES,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,9 +37,35 @@ pub struct AnthropicRequest<'a> {
 pub struct AnthropicUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub cache_read_input_tokens: Option<u64>,
+    pub cache_creation_input_tokens: Option<u64>,
+    pub thinking_tokens: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl AnthropicUsage {
+    fn provider_usage(&self) -> Usage {
+        Usage {
+            // Anthropic reports uncached input directly; the canonical prompt total also
+            // includes both cache buckets.
+            prompt_tokens: sum_present([
+                self.input_tokens,
+                self.cache_read_input_tokens,
+                self.cache_creation_input_tokens,
+            ]),
+            completion_tokens: self.output_tokens,
+            cached_tokens: self.cache_read_input_tokens,
+            cache_creation_tokens: self.cache_creation_input_tokens,
+            reasoning_tokens: self.thinking_tokens,
+            cost_usd: None,
+        }
+    }
+}
+
+fn sum_present(values: [Option<u64>; 3]) -> Option<u64> {
+    values.into_iter().flatten().reduce(u64::saturating_add)
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct AnthropicResponse {
     pub response: ProviderResponse,
     pub thinking: Vec<String>,
@@ -382,32 +409,33 @@ pub fn decode_response(body: &[u8]) -> Result<AnthropicResponse, ProviderError> 
             ))
         }
     };
-    let usage = decode_usage(object.get("usage"))?;
+    let usage = decode_usage(object.get("usage"));
     Ok(AnthropicResponse {
         response: ProviderResponse {
             content: text,
             mode: CompletionMode::NonStreaming,
             finish_reason,
             tool_calls,
+            usage: usage.provider_usage(),
         },
         thinking,
         usage,
     })
 }
 
-fn decode_usage(usage: Option<&Value>) -> Result<AnthropicUsage, ProviderError> {
-    match usage {
-        None | Some(Value::Null) => Ok(AnthropicUsage::default()),
-        Some(Value::Object(object)) => Ok(AnthropicUsage {
-            input_tokens: optional_u64(object.get("input_tokens"), "anthropic usage.input_tokens")?,
-            output_tokens: optional_u64(
-                object.get("output_tokens"),
-                "anthropic usage.output_tokens",
-            )?,
-        }),
-        Some(_) => Err(ProviderError::malformed_response(
-            "anthropic response usage is not an object",
-        )),
+fn decode_usage(usage: Option<&Value>) -> AnthropicUsage {
+    let Some(Value::Object(object)) = usage else {
+        return AnthropicUsage::default();
+    };
+    AnthropicUsage {
+        input_tokens: usage_u64(object.get("input_tokens")),
+        output_tokens: usage_u64(object.get("output_tokens")),
+        cache_read_input_tokens: usage_u64(object.get("cache_read_input_tokens")),
+        cache_creation_input_tokens: usage_u64(object.get("cache_creation_input_tokens")),
+        thinking_tokens: object
+            .get("output_tokens_details")
+            .and_then(Value::as_object)
+            .and_then(|details| usage_u64(details.get("thinking_tokens"))),
     }
 }
 
@@ -489,7 +517,7 @@ impl StreamState {
                         }
                     }
                 }
-                self.usage = decode_usage(message.get("usage"))?;
+                self.usage = decode_usage(message.get("usage"));
                 self.started = true;
                 Ok(())
             }
@@ -714,7 +742,7 @@ impl StreamState {
                     }
                 }
                 if let Some(usage) = object.get("usage") {
-                    merge_usage(&mut self.usage, usage)?;
+                    merge_usage(&mut self.usage, usage);
                 }
                 self.saw_message_delta = true;
                 Ok(())
@@ -789,6 +817,7 @@ impl StreamState {
                 mode: CompletionMode::Streaming,
                 finish_reason: self.finish_reason,
                 tool_calls: self.tool_calls,
+                usage: self.usage.provider_usage(),
             },
             thinking: self.thinking,
             usage: self.usage,
@@ -796,19 +825,29 @@ impl StreamState {
     }
 }
 
-fn merge_usage(usage: &mut AnthropicUsage, value: &Value) -> Result<(), ProviderError> {
-    let object = value.as_object().ok_or_else(|| {
-        ProviderError::malformed_response("anthropic stream usage is not an object")
-    })?;
-    if let Some(input) = optional_u64(object.get("input_tokens"), "anthropic usage.input_tokens")? {
+fn merge_usage(usage: &mut AnthropicUsage, value: &Value) {
+    let Some(object) = value.as_object() else {
+        return;
+    };
+    if let Some(input) = usage_u64(object.get("input_tokens")) {
         usage.input_tokens = Some(input);
     }
-    if let Some(output) =
-        optional_u64(object.get("output_tokens"), "anthropic usage.output_tokens")?
-    {
+    if let Some(output) = usage_u64(object.get("output_tokens")) {
         usage.output_tokens = Some(output);
     }
-    Ok(())
+    if let Some(cached) = usage_u64(object.get("cache_read_input_tokens")) {
+        usage.cache_read_input_tokens = Some(cached);
+    }
+    if let Some(created) = usage_u64(object.get("cache_creation_input_tokens")) {
+        usage.cache_creation_input_tokens = Some(created);
+    }
+    if let Some(thinking) = object
+        .get("output_tokens_details")
+        .and_then(Value::as_object)
+        .and_then(|details| usage_u64(details.get("thinking_tokens")))
+    {
+        usage.thinking_tokens = Some(thinking);
+    }
 }
 
 fn event_index(object: &Map<String, Value>) -> Result<usize, ProviderError> {

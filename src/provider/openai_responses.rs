@@ -9,12 +9,12 @@
 //! the `usage` object.
 
 use super::api_mode::{
-    append_content, for_each_sse_event, optional_u64, parse_json_object, push_tool_call,
+    append_content, for_each_sse_event, parse_json_object, push_tool_call, usage_u64,
     validate_request_messages, validate_system, validate_tool_definitions,
 };
 use super::{
     CompletionMode, ProviderError, ProviderMessage, ProviderMessageRole, ProviderResponse,
-    ProviderToolCall, MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES,
+    ProviderToolCall, Usage as ProviderUsage, MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,9 +35,23 @@ pub struct Usage {
     pub reasoning_tokens: Option<u64>,
 }
 
-/// One decoded Responses payload. `usage` is separate because the generic
-/// provider response type has no usage slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Usage {
+    fn provider_usage(&self) -> ProviderUsage {
+        ProviderUsage {
+            prompt_tokens: Some(self.input_tokens),
+            completion_tokens: Some(self.output_tokens),
+            cached_tokens: self.cached_input_tokens,
+            cache_creation_tokens: None,
+            reasoning_tokens: self.reasoning_tokens,
+            cost_usd: None,
+        }
+    }
+}
+
+/// One decoded Responses payload. The wire-specific `usage` view is kept for
+/// callers that assert exact token fields; the generic response also carries the
+/// normalized usage used by accounting.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParsedResponses {
     pub response: ProviderResponse,
     pub usage: Option<Usage>,
@@ -213,46 +227,25 @@ fn decode_value(value: &Value, mode: CompletionMode) -> Result<ParsedResponses, 
     Ok(parser.finish(mode, status, usage))
 }
 
-/// Map the Responses `usage` object. Missing fields default to zero; unknown
-/// fields are ignored.
+/// Map the Responses `usage` object. Missing fields default to zero; wrongly
+/// typed fields stay absent; unknown fields are ignored. Usage never fails a
+/// response.
 pub fn parse_usage(value: Option<&Value>) -> Result<Option<Usage>, ProviderError> {
-    let Some(value) = value else {
+    let Some(object) = value.and_then(Value::as_object) else {
         return Ok(None);
     };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let object = value
-        .as_object()
-        .ok_or_else(|| ProviderError::malformed_response("responses usage is not a JSON object"))?;
-    let input_tokens =
-        optional_u64(object.get("input_tokens"), "responses usage input_tokens")?.unwrap_or(0);
-    let output_tokens =
-        optional_u64(object.get("output_tokens"), "responses usage output_tokens")?.unwrap_or(0);
-    let total_tokens = optional_u64(object.get("total_tokens"), "responses usage total_tokens")?
-        .unwrap_or(input_tokens.saturating_add(output_tokens));
+    let input_tokens = usage_u64(object.get("input_tokens")).unwrap_or(0);
+    let output_tokens = usage_u64(object.get("output_tokens")).unwrap_or(0);
+    let total_tokens =
+        usage_u64(object.get("total_tokens")).unwrap_or(input_tokens.saturating_add(output_tokens));
     let cached_input_tokens = object
         .get("input_tokens_details")
         .and_then(Value::as_object)
-        .map(|details| {
-            optional_u64(
-                details.get("cached_tokens"),
-                "responses usage input_tokens_details.cached_tokens",
-            )
-        })
-        .transpose()?
-        .flatten();
+        .and_then(|details| usage_u64(details.get("cached_tokens")));
     let reasoning_tokens = object
         .get("output_tokens_details")
         .and_then(Value::as_object)
-        .map(|details| {
-            optional_u64(
-                details.get("reasoning_tokens"),
-                "responses usage output_tokens_details.reasoning_tokens",
-            )
-        })
-        .transpose()?
-        .flatten();
+        .and_then(|details| usage_u64(details.get("reasoning_tokens")));
     Ok(Some(Usage {
         input_tokens,
         output_tokens,
@@ -450,12 +443,17 @@ impl OutputParser {
                 Some(other) => Some(other.to_owned()),
             }
         };
+        let provider_usage = usage
+            .as_ref()
+            .map(Usage::provider_usage)
+            .unwrap_or_default();
         ParsedResponses {
             response: ProviderResponse {
                 content: self.content,
                 mode,
                 finish_reason,
                 tool_calls: self.calls,
+                usage: provider_usage,
             },
             usage,
         }
@@ -714,12 +712,18 @@ impl StreamState {
                 Some(other) => other.to_owned(),
             })
         };
+        let provider_usage = self
+            .usage
+            .as_ref()
+            .map(Usage::provider_usage)
+            .unwrap_or_default();
         Ok(ParsedResponses {
             response: ProviderResponse {
                 content: self.content,
                 mode: CompletionMode::Streaming,
                 finish_reason,
                 tool_calls: self.calls,
+                usage: provider_usage,
             },
             usage: self.usage,
         })

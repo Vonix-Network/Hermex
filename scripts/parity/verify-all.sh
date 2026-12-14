@@ -37,4 +37,10 @@ if [ "$cli_rc" -ne 0 ]; then
   echo "VERIFY_FAIL cli_parity rc=$cli_rc"
   exit "$cli_rc"
 fi
-echo "VERIFY_OK gate and cli parity"
+
+echo "== standalone (no python) =="
+"$REPO/scripts/parity/no-python-check.sh" "$TARGET/debug/hermes-agent-rs" || {
+  echo "VERIFY_FAIL no_python"; exit 1;
+}
+
+echo "VERIFY_OK gate, cli parity and standalone binary"

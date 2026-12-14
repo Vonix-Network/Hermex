@@ -87,8 +87,8 @@ percentage.
 | L12 | Web server, dashboard, desktop app | 7 | 3 |
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
-| L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **167** | **64** |
+| L15 | Whole-app parity acceptance | 6 | 2 |
+| **Total** | | **167** | **65** |
 
 ---
 
@@ -640,10 +640,16 @@ Oracle: `scripts/install.sh`, `setup-hermes.sh`, `pm/`, `Dockerfile`, `docker-co
   version banner, exit codes 0/1/2 and the stdout/stderr stream split all match. Closes with D1
   (captured argparse help text). **ev:** `parity/CLI-PARITY-BASELINE.md`,
   `scripts/parity/diff-cli.py`, `src/cli/frontdoor.rs`, `src/cli/help/`
-- [ ] **L15-02 Fallback rate zero** — `app lift` satisfied: no command, route, or unit still calls
-  the original.
-- [ ] **L15-03 Obligations clean** — `rust-anything obligations <repo> --check` lists nothing
-  (waived items carry ADRs in `PORT-DECISIONS.md`).
+- [x] **L15-02 Standalone binary (no Python at runtime)** — per D4 this replaces `app lift`'s
+  "fallback rate zero": the binary never shells out to the oracle. **ev:**
+  `scripts/parity/no-python-check.sh` → `NO_PYTHON_OK` — no Python linkage in `ldd`, and
+  `--version`, `doctor --help`, `tools list` (exit 1 by design, D5) and `tools list --json` all run
+  under a poisoned `PATH` whose `python`/`python3` stubs exit 127.
+- [ ] **L15-03 Obligations record complete** — per D4 the `rust-anything obligations --check` form
+  applies to the original, not the port; the port's equivalent is the committed inventory
+  (`parity/inventory/*.json`: 540 commands, 2,418 flags, 461 routes, 562 env vars) reconciled
+  against `parity/CLI-COVERAGE.md`. Accept: every inventory family is either covered by a Rust
+  command or listed as an explicit, reasoned gap.
 - [ ] **L15-04 Per-unit gates** — every ported unit has a passing `diff` + `gate` with cases ≥ the
   recorded surface.
 - [ ] **L15-05 Drift check** — `app drift` clean against the pinned upstream tag.

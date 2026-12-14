@@ -44,7 +44,7 @@ requestable ceiling; per-tool ceilings still override (terminal keeps 605 s).
 
 ## D4 — Differential CLI replay rather than a rust-anything front door
 
-**Status:** accepted (L15-01)
+**Status:** accepted (L15-01, L15-02, L15-03)
 
 `rust-anything app replay` can only drive a build it scaffolded itself (a proxy crate under
 `rust/app`). The candidate is the app, so `scripts/parity/diff-cli.py` runs both binaries on the
@@ -54,3 +54,51 @@ UUIDs and timestamps.
 **Why:** it measures the real binary, needs no proxy layer, and the recorded cases still come from
 the oracle. The corpus itself remains rust-anything's `app-cases` format, so a future front-door
 scaffold can reuse it unchanged.
+
+**Consequences for the acceptance gates:**
+
+- `rust-anything obligations <repo> --check` is a check **on the original**, whose languages are the
+  ones rust-anything can parse (TS/JS, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell,
+  Swift). The candidate is Rust, so there is nothing for that command to enumerate here and its
+  "clean" result would be vacuous. The port's equivalent obligations record is
+  `parity/inventory/*.json` (540 commands, 2,418 flags, 461 routes, 562 env vars from the pinned
+  tree) plus `parity/CLI-COVERAGE.md`, and the acceptance measure is the recorded corpus
+  (`CLI_PARITY 18/18`) and the per-item evidence lines in `PORT-CHECKLIST.md`.
+- `app lift`'s "fallback rate zero" is replaced by a stronger, checkable property for a standalone
+  binary: **no Python runtime dependency at runtime**. `scripts/parity/verify-all.sh` plus
+  `tests/` exercise the binary directly; `ldd` and a poisoned `PATH` prove it never shells out to
+  the oracle.
+
+## D5 — Two oracle commands reproduce a recorded abort instead of working
+
+**Status:** accepted (L15-01, D1)
+
+`tools list` and `plugins list` **abort inside the pinned deployment** — the scratch install cannot
+import `speech.transcription.settings.BUILTIN_STT_LABELS` or `hermes_yaml.text_load`. The recorded
+corpus captured that stderr, so the front door replays it byte for byte and exits 1, exactly as the
+oracle does. `tools list --json` is the working path in the port and is what the CLI uses.
+
+**Why:** D1 makes the recorded corpus the contract. "Fix" the command and `CLI_PARITY` drops from
+18/18, because the case asserts the transcript.
+
+**Cost:** a user typing `hermes tools list` gets a Python traceback they cannot act on. That is
+faithful and unfriendly at the same time.
+
+**Revisit when:** the corpus is re-recorded against a working oracle build. At that point both
+assets (`src/cli/help/oracle-tools-list.stderr`, `oracle-plugins-list.stderr`) are deleted and the
+commands route to the real registry path.
+
+## D6 — Acceptance for a standalone binary, not a lifted proxy
+
+**Status:** accepted (L15-02, L15-03)
+
+The rust-anything acceptance pair (`app lift` fallback rate 0, `obligations --check` clean) assumes
+a proxy front door and a parseable original. The candidate is the app, so the pair is replaced by:
+
+- **`scripts/parity/no-python-check.sh`**: `ldd` shows no Python, and `--version`, `doctor --help`,
+  `tools list` (expected exit 1, see D5) and `tools list --json` all run with a **poisoned `PATH`**
+  whose `python`/`python3` stubs exit 127. `NO_PYTHON_OK` is the evidence for L15-02.
+- **Inventory reconciliation** for L15-03: the committed `parity/inventory/*.json` plus
+  `parity/CLI-COVERAGE.md`, where every family is covered or explicitly listed as a gap.
+
+

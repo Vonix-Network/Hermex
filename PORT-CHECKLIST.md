@@ -76,7 +76,7 @@ percentage.
 | L1 | Substrate parity | 12 | 0 |
 | L2 | Config, profiles, secrets | 10 | 0 |
 | L3 | Persistence, sessions, search, export | 11 | 0 |
-| L4 | Providers, auth, model routing, streaming | 16 | 3 |
+| L4 | Providers, auth, model routing, streaming | 16 | 5 |
 | L5 | Agent kernel | 14 | 0 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 2 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 0 |
-| **Total** | | **162** | **16** |
+| **Total** | | **162** | **18** |
 
 ---
 
@@ -215,12 +215,16 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   loopback server. **ev:** `tests/provider_runtime.rs`
 - [ ] **L4-03 API-mode abstraction** — `openai_chat`, `openai_responses`, `anthropic_messages`,
   `google_generate`, `bedrock_converse`, `vertex`, `ollama` request/response encoders selected by
-  `api_mode`, not by provider name. **partial:** chat/messages/generate/ollama modes implemented
-  with path + auth + encoder dispatch and registry entries; `openai_responses`, `bedrock` and
-  `vertex` still absent. **ev:** `src/provider/api_mode.rs`
-- [ ] **L4-04 Built-in provider catalog** — the v1.0.3 provider list with default models, base
-  URLs, env keys, capability flags. Accept: table diff against upstream `provider_catalog.py`.
-- [ ] **L4-05 Auth: API key** — env/keychain/config resolution order, refusal text when missing.
+  `api_mode`, not by provider name. **partial:** chat/messages/generate/ollama/responses modes
+  implemented with path + auth + encoder dispatch and registry entries; `bedrock` and `vertex`
+  still absent. **ev:** `src/provider/api_mode.rs`, `src/provider/openai_responses.rs`
+- [x] **L4-04 Built-in provider catalog** — the v1.0.3 provider list with default models, base
+  URLs, env keys, capability flags. **ev:** `assets/provider_catalog.json` (41 rows, each citing its
+  oracle file: `provider_catalog.py`, `auth.py#_REGISTRY_ROWS`, `models_catalog_static.py`,
+  `providers.py#HERMES_OVERLAYS`, `model_metadata.py`), `src/provider/catalog.rs`
+- [x] **L4-05 Auth: API key** — env/keychain/config resolution order, refusal text when missing.
+  **ev:** `src/provider/auth.rs` (config → provider env → `MODEL_API_KEY` → profile `auth.json`;
+  `Secret` with redacted `Debug`; upstream-shaped missing-credential refusal)
 - [ ] **L4-06 Auth: OAuth device flow** — `auth_device_flow.py`, PKCE, token store, refresh.
   Accept: mock IdP end-to-end, tokens never logged.
 - [ ] **L4-07 Auth: provider-specific** — Codex, Nous, xAI, Qwen, MiniMax, Z.AI/Kimi, Copilot,
@@ -237,7 +241,9 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   streaming and `eval_count`; model listing and context limits missing. **ev:**
   `src/provider/ollama.rs`
 - [ ] **L4-12 Model catalog, pricing, caps** — `models_pricing.py`, `models_reasoning_caps.py`,
-  context window, cost accounting per turn.
+  context window, cost accounting per turn. **partial:** static context windows, per-1M pricing and
+  capability flags per catalog row; live pricing/reasoning-cap refresh and per-turn cost accounting
+  absent. **ev:** `assets/provider_catalog.json`, `src/provider/catalog.rs`
 - [ ] **L4-13 Model aliases and switching** — `model_aliases`, `/model` switch semantics (once,
   restore, session-scoped), `model_normalize.py`.
 - [ ] **L4-14 Fallback chains** — `fallback_check.py`, `fallback_config.py`: ordered fallback,

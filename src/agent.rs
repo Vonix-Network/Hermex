@@ -3,11 +3,11 @@ use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::persistence::{now_seconds, MessageInput, SessionMessage, SessionStore, UsageRecord};
 use crate::provider::{
-    catalog, default_provider_registry, CompletionMode, Provider, ProviderConversationRequest,
-    ProviderMessage, ProviderRegistry, ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
-    Usage, MAX_PROVIDER_TOOL_ARGUMENTS_TOTAL_BYTES, MAX_PROVIDER_TOOL_CALLS,
-    MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES, MAX_PROVIDER_TOOL_CALL_ID_BYTES,
-    MAX_PROVIDER_TOOL_NAME_BYTES, MAX_TOOL_CONVERSATION_MESSAGES,
+    catalog, default_provider_registry, CompletionMode, DeltaSink, Provider,
+    ProviderConversationRequest, ProviderDelta, ProviderMessage, ProviderRegistry, ProviderRoute,
+    ProviderToolCall, ProviderToolCallingRequest, Usage, MAX_PROVIDER_TOOL_ARGUMENTS_TOTAL_BYTES,
+    MAX_PROVIDER_TOOL_CALLS, MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES,
+    MAX_PROVIDER_TOOL_CALL_ID_BYTES, MAX_PROVIDER_TOOL_NAME_BYTES, MAX_TOOL_CONVERSATION_MESSAGES,
 };
 use crate::tools::{
     CancelToken, DispatchRequest, DispatchStatus, Scope, ToolErrorCode, ToolRuntime,
@@ -191,7 +191,8 @@ impl MemoryInjection {
 /// Typed event emitted by a streaming turn.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TurnEvent {
-    /// One provider text chunk. The buffered provider seam emits one chunk per response.
+    /// One provider text chunk. Streaming providers emit one event per native delta;
+    /// buffered providers fall back to one chunk per response.
     TextDelta { text: String },
     /// One provider reasoning chunk. Providers without a reasoning channel emit none.
     ReasoningDelta { text: String },
@@ -234,6 +235,87 @@ impl TurnEvent {
 /// No-op sink for the non-streaming entry points.
 fn no_events(_event: TurnEvent) -> Result<(), AppError> {
     Ok(())
+}
+
+/// Token budget for the system prompt attached to tool-calling requests.
+pub const DEFAULT_SYSTEM_PROMPT_TOKENS: usize = 10_000;
+
+/// Bridges the provider delta channel into typed [`TurnEvent`]s.
+///
+/// Tool-call deltas are not forwarded here: the turn loop emits `tool_start`
+/// only after the complete response validates the call. A text/reasoning delta
+/// seen here sets the flag that suppresses the buffered one-chunk fallback.
+struct TurnDeltaSink<'a> {
+    emit: &'a mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    cancel: Option<CancelToken>,
+    deadline: Option<Instant>,
+    text: bool,
+    reasoning: bool,
+    aborted: bool,
+    error: Option<AppError>,
+}
+
+impl<'a> TurnDeltaSink<'a> {
+    fn new(
+        emit: &'a mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+        options: Option<&AgentToolOptions>,
+    ) -> Self {
+        Self {
+            emit,
+            cancel: options.and_then(|options| options.cancel.clone()),
+            deadline: options.and_then(|options| options.deadline),
+            text: false,
+            reasoning: false,
+            aborted: false,
+            error: None,
+        }
+    }
+
+    /// A delta produced after the turn's cancellation/deadline boundary is
+    /// dropped; the loop's post-provider check returns the matching error.
+    fn closed(&mut self) -> bool {
+        if self.aborted {
+            return true;
+        }
+        let cancelled = self.cancel.as_ref().is_some_and(CancelToken::is_cancelled);
+        let expired = self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline);
+        if cancelled || expired {
+            self.aborted = true;
+        }
+        self.aborted
+    }
+}
+
+impl DeltaSink for TurnDeltaSink<'_> {
+    fn on_delta(&mut self, delta: ProviderDelta) {
+        if self.error.is_some() || self.closed() {
+            return;
+        }
+        let event = match delta {
+            ProviderDelta::Text(text) => {
+                if text.is_empty() {
+                    return;
+                }
+                self.text = true;
+                TurnEvent::TextDelta { text }
+            }
+            ProviderDelta::Reasoning(text) => {
+                if text.is_empty() {
+                    return;
+                }
+                self.reasoning = true;
+                TurnEvent::ReasoningDelta { text }
+            }
+            ProviderDelta::ToolCallStart { .. }
+            | ProviderDelta::ToolCallArgs(_)
+            | ProviderDelta::ToolCallEnd { .. } => return,
+        };
+        if let Err(error) = (self.emit)(event) {
+            self.error = Some(error);
+        }
+    }
 }
 
 /// Atomic commit boundary for one tool-call round.
@@ -389,9 +471,9 @@ impl Agent {
         self.chat_with_mode_events(message, session_id, title, mode, &mut no_events)
     }
 
-    /// Text turn with typed events. `CompletionMode::Streaming` uses the provider's SSE
-    /// reader; the buffered provider seam surfaces the assembled answer as one
-    /// [`TurnEvent::TextDelta`].
+    /// Text turn with typed events. `CompletionMode::Streaming` decodes the provider's
+    /// native SSE stream and emits one [`TurnEvent::TextDelta`] per delta; a buffered
+    /// provider without a delta channel falls back to one chunk for the assembled answer.
     pub fn chat_streaming(
         &self,
         message: &str,
@@ -434,13 +516,31 @@ impl Agent {
         self.store.append_message(&session, "user", message)?;
         let transcript = provider_messages(&self.store.read_messages(&session)?)?;
         let provider = self.registry.resolve(&self.route)?;
-        let response = provider
-            .execute_conversation(&ProviderConversationRequest {
-                model: &self.route.model,
-                messages: &transcript,
-                mode,
-            })
-            .map_err(AppError::from)?;
+        let request = ProviderConversationRequest {
+            model: &self.route.model,
+            messages: &transcript,
+            mode,
+            system: None,
+        };
+        let (response, saw_text_delta) = if mode == CompletionMode::Streaming {
+            let mut sink = TurnDeltaSink::new(emit, None);
+            let response = provider
+                .execute_conversation_with_sink(&request, &mut sink)
+                .map_err(AppError::from)?;
+            if let Some(error) = sink.error.take() {
+                return Err(error);
+            }
+            let saw = sink.text;
+            drop(sink);
+            (response, saw)
+        } else {
+            (
+                provider
+                    .execute_conversation(&request)
+                    .map_err(AppError::from)?,
+                false,
+            )
+        };
         if !response.tool_calls.is_empty() {
             return Err(AppError::InvalidInput(
                 "provider returned tool calls on the text chat path; use chat with tools".into(),
@@ -456,7 +556,7 @@ impl Agent {
             )],
             Some(&usage),
         )?;
-        if !response.content.is_empty() {
+        if !saw_text_delta && !response.content.is_empty() {
             emit(TurnEvent::TextDelta {
                 text: response.content.clone(),
             })?;
@@ -490,6 +590,12 @@ impl Agent {
             ),
             budget,
         )
+    }
+
+    /// System prompt attached to every tool-calling request: identity, memory blocks,
+    /// tool guidance and output rules under the default prompt budget.
+    pub fn tool_system_prompt(&self) -> SystemPrompt {
+        self.system_prompt("", &Budget::new(DEFAULT_SYSTEM_PROMPT_TOKENS, 0))
     }
     fn resolve_session(
         &self,
@@ -542,12 +648,20 @@ impl Agent {
         title: Option<&str>,
         options: &AgentToolOptions,
     ) -> Result<(String, String), AppError> {
-        self.chat_with_tools_options_events(message, session_id, title, options, &mut no_events)
+        self.chat_with_tools_options_events_mode(
+            message,
+            session_id,
+            title,
+            options,
+            CompletionMode::NonStreaming,
+            &mut no_events,
+        )
     }
 
     /// Tool-calling turn with typed events (`text_delta`, `reasoning_delta`, `tool_start`,
     /// `tool_result`, `turn_done`, `error`). The final transcript is identical to the
-    /// non-streaming entry point.
+    /// non-streaming entry point; the provider is asked for its native stream so text and
+    /// reasoning deltas arrive per chunk.
     pub fn chat_with_tools_streaming(
         &self,
         message: &str,
@@ -556,7 +670,14 @@ impl Agent {
         options: &AgentToolOptions,
         emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
     ) -> Result<(String, String), AppError> {
-        self.chat_with_tools_options_events(message, session_id, title, options, emit)
+        self.chat_with_tools_options_events_mode(
+            message,
+            session_id,
+            title,
+            options,
+            CompletionMode::Streaming,
+            emit,
+        )
     }
 
     pub fn chat_with_tools_options_events(
@@ -567,7 +688,27 @@ impl Agent {
         options: &AgentToolOptions,
         emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
     ) -> Result<(String, String), AppError> {
-        let result = self.chat_with_tools_options_inner(message, session_id, title, options, emit);
+        self.chat_with_tools_options_events_mode(
+            message,
+            session_id,
+            title,
+            options,
+            CompletionMode::NonStreaming,
+            emit,
+        )
+    }
+
+    fn chat_with_tools_options_events_mode(
+        &self,
+        message: &str,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        options: &AgentToolOptions,
+        mode: CompletionMode,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<(String, String), AppError> {
+        let result =
+            self.chat_with_tools_options_inner(message, session_id, title, options, mode, emit);
         if let Err(error) = &result {
             let _ = emit(TurnEvent::Error {
                 message: error.to_string(),
@@ -582,6 +723,7 @@ impl Agent {
         session_id: Option<&str>,
         title: Option<&str>,
         options: &AgentToolOptions,
+        mode: CompletionMode,
         emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
     ) -> Result<(String, String), AppError> {
         if message.trim().is_empty() {
@@ -592,7 +734,8 @@ impl Agent {
         self.store.append_message(&session, "user", message)?;
         let provider = self.registry.resolve(&self.route)?;
         let messages = provider_messages(&self.store.read_messages(&session)?)?;
-        let (content, usage) = self.run_tool_turn(&session, messages, &*provider, options, emit)?;
+        let (content, usage) =
+            self.run_tool_turn(&session, messages, &*provider, options, mode, true, emit)?;
         emit(TurnEvent::TurnDone {
             session_id: session.clone(),
             content: content.clone(),
@@ -611,7 +754,12 @@ impl Agent {
         emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
     ) -> Result<String, AppError> {
         let result = self.chat_existing_with_tools_options_and_provider_inner(
-            session_id, message, provider, options, emit,
+            session_id,
+            message,
+            provider,
+            options,
+            CompletionMode::Streaming,
+            emit,
         );
         if let Err(error) = &result {
             let _ = emit(TurnEvent::Error {
@@ -627,12 +775,14 @@ impl Agent {
         message: &str,
         provider: &dyn Provider,
         options: &AgentToolOptions,
+        mode: CompletionMode,
         emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
     ) -> Result<String, AppError> {
         self.validate_existing_tool_turn(session_id, message, options)?;
         self.store.append_message(session_id, "user", message)?;
         let messages = provider_messages(&self.store.read_messages(session_id)?)?;
-        let (content, usage) = self.run_tool_turn(session_id, messages, provider, options, emit)?;
+        let (content, usage) =
+            self.run_tool_turn(session_id, messages, provider, options, mode, false, emit)?;
         emit(TurnEvent::TurnDone {
             session_id: session_id.to_owned(),
             content: content.clone(),
@@ -657,6 +807,7 @@ impl Agent {
             message,
             provider,
             options,
+            CompletionMode::NonStreaming,
             &mut no_events,
         )
     }
@@ -681,6 +832,8 @@ impl Agent {
             vec![ProviderMessage::user(message)],
             provider,
             options,
+            CompletionMode::NonStreaming,
+            false,
             &mut no_events,
         )
         .map(|(content, _)| content)
@@ -703,6 +856,8 @@ impl Agent {
             vec![ProviderMessage::user(message)],
             provider,
             options,
+            CompletionMode::NonStreaming,
+            false,
             &mut no_events,
         )
     }
@@ -740,22 +895,47 @@ impl Agent {
         mut messages: Vec<ProviderMessage>,
         provider: &dyn Provider,
         options: &AgentToolOptions,
+        mode: CompletionMode,
+        attach_system: bool,
         emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
     ) -> Result<(String, UsageRecord), AppError> {
         let definitions = self.tools.definitions();
+        let system_prompt = attach_system.then(|| self.tool_system_prompt());
+        let system = system_prompt
+            .as_ref()
+            .map(|prompt| prompt.text.as_str())
+            .filter(|text| !text.is_empty());
         let mut seen_call_ids = BTreeSet::new();
         let mut total_calls = 0u32;
         let mut rounds = 0u32;
 
         loop {
             check_turn_stop(options)?;
-            let response = provider
-                .execute_tool_calling(&ProviderToolCallingRequest {
-                    model: &self.route.model,
-                    messages: &messages,
-                    tools: &definitions,
-                })
-                .map_err(AppError::from)?;
+            let request = ProviderToolCallingRequest {
+                model: &self.route.model,
+                messages: &messages,
+                tools: &definitions,
+                system,
+            };
+            let (response, saw_text_delta) = if mode == CompletionMode::Streaming {
+                let mut sink = TurnDeltaSink::new(emit, Some(options));
+                let response = provider
+                    .execute_tool_calling_with_sink(&request, &mut sink)
+                    .map_err(AppError::from)?;
+                if let Some(error) = sink.error.take() {
+                    return Err(error);
+                }
+                let saw = sink.text;
+                drop(sink);
+                (response, saw)
+            } else {
+                (
+                    provider
+                        .execute_tool_calling(&request)
+                        .map_err(AppError::from)?,
+                    false,
+                )
+            };
             // A provider call that straddled the turn cancellation/deadline must not commit
             // any row or emit text it produced after the boundary.
             if options
@@ -785,7 +965,7 @@ impl Agent {
                         Some(&call_usage),
                     )?;
                 }
-                if !response.content.is_empty() {
+                if !saw_text_delta && !response.content.is_empty() {
                     emit(TurnEvent::TextDelta {
                         text: response.content.clone(),
                     })?;
@@ -916,7 +1096,7 @@ impl Agent {
                 }
             }
 
-            if !cancelled && !response.content.is_empty() {
+            if !cancelled && !saw_text_delta && !response.content.is_empty() {
                 emit(TurnEvent::TextDelta {
                     text: response.content.clone(),
                 })?;

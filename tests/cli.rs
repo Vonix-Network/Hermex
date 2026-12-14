@@ -634,10 +634,10 @@ fn chat_tools_flag_executes_the_bounded_loop_and_persists_once() {
 
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[1]["messages"][1]["role"], "assistant");
-    assert_eq!(requests[1]["messages"][2]["role"], "tool");
+    assert_eq!(requests[1]["messages"][2]["role"], "assistant");
+    assert_eq!(requests[1]["messages"][3]["role"], "tool");
     let content: Value = serde_json::from_str(
-        requests[1]["messages"][2]["content"]
+        requests[1]["messages"][3]["content"]
             .as_str()
             .expect("tool content"),
     )
@@ -710,7 +710,7 @@ fn chat_tools_default_path_does_not_advertise_or_run_clarify() {
         "the default tool path must not advertise clarify"
     );
     let result: Value = serde_json::from_str(
-        requests[1]["messages"][2]["content"]
+        requests[1]["messages"][3]["content"]
             .as_str()
             .expect("tool result content"),
     )
@@ -760,7 +760,7 @@ fn chat_tools_executes_todo_list_and_reads_its_state_in_the_same_turn() {
     let requests = server.finish();
     assert_eq!(requests.len(), 3);
     let written: Value = serde_json::from_str(
-        requests[1]["messages"][2]["content"]
+        requests[1]["messages"][3]["content"]
             .as_str()
             .expect("write tool content"),
     )
@@ -776,7 +776,7 @@ fn chat_tools_executes_todo_list_and_reads_its_state_in_the_same_turn() {
         ["1", "3", "2"]
     );
     let read_back: Value = serde_json::from_str(
-        requests[2]["messages"][4]["content"]
+        requests[2]["messages"][5]["content"]
             .as_str()
             .expect("read tool content"),
     )

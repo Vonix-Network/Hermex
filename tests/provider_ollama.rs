@@ -1,8 +1,8 @@
 use hermes_agent_rs::provider::api_mode::{ApiMode, ApiModeProvider};
 use hermes_agent_rs::provider::ollama;
 use hermes_agent_rs::provider::{
-    CompletionMode, Provider, ProviderErrorKind, ProviderMessage, ProviderRequest,
-    ProviderToolCall, ProviderToolCallingRequest,
+    CompletionMode, DeltaSink, Provider, ProviderDelta, ProviderErrorKind, ProviderMessage,
+    ProviderRequest, ProviderToolCall, ProviderToolCallingRequest,
 };
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -90,6 +90,15 @@ fn request_body(request: &[u8]) -> Value {
         .position(|window| window == b"\r\n\r\n")
         .expect("captured request headers");
     serde_json::from_slice(&request[header_end + 4..]).expect("captured request JSON")
+}
+
+#[derive(Default)]
+struct CollectedDeltas(Vec<ProviderDelta>);
+
+impl DeltaSink for CollectedDeltas {
+    fn on_delta(&mut self, delta: ProviderDelta) {
+        self.0.push(delta);
+    }
 }
 
 #[test]
@@ -182,6 +191,7 @@ fn ollama_tool_calls_are_surfaced_and_tool_history_encoded() {
             model: "qwen3.5:4b",
             messages: &messages,
             tools: &tools,
+            system: None,
         })
         .expect("ollama tool-calling response");
     assert_eq!(
@@ -244,6 +254,45 @@ fn ollama_streaming_ndjson_assembles_content_and_reports_eval_count() {
     let parsed = ollama::decode_stream(response_body.as_bytes()).expect("ollama stream usage");
     assert_eq!(parsed.usage.eval_count, Some(9));
     assert_eq!(parsed.usage.prompt_eval_count, Some(4));
+
+    let mut sink = CollectedDeltas::default();
+    let streamed = ollama::decode_stream_with_sink(response_body.as_bytes(), &mut sink)
+        .expect("ollama stream deltas");
+    assert_eq!(streamed.response.content, "sunny");
+    assert_eq!(
+        sink.0,
+        vec![
+            ProviderDelta::Text("sun".into()),
+            ProviderDelta::Text("ny".into()),
+        ]
+    );
+}
+
+#[test]
+fn ollama_tool_calling_request_places_the_system_prompt_in_a_leading_message() {
+    let response_body =
+        r#"{"message":{"role":"assistant","content":"ok"},"done":true,"done_reason":"stop"}"#;
+    let server = fixture_server(http_response("application/json", response_body));
+    let provider = ApiModeProvider::new(ApiMode::Ollama, &server.base_url, "qwen3.5:4b");
+    let messages = vec![ProviderMessage::user("hello")];
+    let response = provider
+        .execute_tool_calling(&ProviderToolCallingRequest {
+            model: "qwen3.5:4b",
+            messages: &messages,
+            tools: &[],
+            system: Some("Be terse."),
+        })
+        .expect("ollama tool-calling response");
+    assert_eq!(response.content, "ok");
+
+    let body = request_body(&server.finish());
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role": "system", "content": "Be terse."},
+            {"role": "user", "content": "hello"},
+        ])
+    );
 }
 
 #[test]

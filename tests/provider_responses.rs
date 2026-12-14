@@ -1,8 +1,9 @@
 use hermes_agent_rs::provider::api_mode::{ApiMode, ApiModeProvider};
 use hermes_agent_rs::provider::openai_responses::{self, Usage};
 use hermes_agent_rs::provider::{
-    default_provider_registry, CompletionMode, Provider, ProviderErrorKind, ProviderMessage,
-    ProviderRequest, ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
+    default_provider_registry, CompletionMode, DeltaSink, Provider, ProviderDelta,
+    ProviderErrorKind, ProviderMessage, ProviderRequest, ProviderRoute, ProviderToolCall,
+    ProviderToolCallingRequest,
 };
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -67,6 +68,15 @@ fn request_body(request: &[u8]) -> Value {
         .position(|window| window == b"\r\n\r\n")
         .expect("captured responses request headers");
     serde_json::from_slice(&request[header_end + 4..]).expect("captured responses request JSON")
+}
+
+#[derive(Default)]
+struct CollectedDeltas(Vec<ProviderDelta>);
+
+impl DeltaSink for CollectedDeltas {
+    fn on_delta(&mut self, delta: ProviderDelta) {
+        self.0.push(delta);
+    }
 }
 
 fn provider(base_url: &str) -> ApiModeProvider {
@@ -156,6 +166,7 @@ fn loopback_request_carries_bearer_auth_and_parses_output_items_and_usage() {
             model: "gpt-6.2-sol",
             messages: &messages,
             tools: &tools(),
+            system: None,
         })
         .expect("responses tool-calling request");
     assert_eq!(response.content, "hello");
@@ -241,6 +252,50 @@ fn streaming_parses_text_and_function_call_argument_deltas() {
             reasoning_tokens: None,
         })
     );
+
+    let mut sink = CollectedDeltas::default();
+    let streamed = openai_responses::decode_stream_with_sink(stream.as_bytes(), &mut sink)
+        .expect("decode responses deltas");
+    assert_eq!(streamed.response.content, "Hello");
+    assert_eq!(
+        sink.0,
+        vec![
+            ProviderDelta::ToolCallStart {
+                id: "call_1".into(),
+                name: "get_weather".into(),
+            },
+            ProviderDelta::Text("Hel".into()),
+            ProviderDelta::Text("lo".into()),
+            ProviderDelta::ToolCallArgs(r#"{"city":"#.into()),
+            ProviderDelta::ToolCallArgs(r#""Paris"}"#.into()),
+            ProviderDelta::ToolCallEnd {
+                id: "call_1".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn responses_tool_calling_request_places_the_system_prompt_in_instructions() {
+    let response_body = r#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}"#;
+    let server = fixture_server(http_response(200, "application/json", response_body));
+    let provider = ApiModeProvider::new(ApiMode::OpenAiResponses, &server.base_url, "gpt-6.2-sol")
+        .with_api_key(FIXTURE_KEY);
+    let messages = vec![ProviderMessage::user("hello")];
+    let response = provider
+        .execute_tool_calling(&ProviderToolCallingRequest {
+            model: "gpt-6.2-sol",
+            messages: &messages,
+            tools: &[],
+            system: Some("Be terse."),
+        })
+        .expect("responses tool-calling response");
+    assert_eq!(response.content, "ok");
+
+    let body = request_body(&server.finish());
+    assert_eq!(body["instructions"], "Be terse.");
+    assert_eq!(body["input"][0]["role"], "user");
+    assert_eq!(body["input"][0]["content"], "hello");
 }
 
 #[test]

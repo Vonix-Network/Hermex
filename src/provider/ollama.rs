@@ -11,8 +11,8 @@ use super::api_mode::{
     validate_tool_definitions,
 };
 use super::{
-    validate_tool_name, CompletionMode, ProviderError, ProviderMessage, ProviderMessageRole,
-    ProviderResponse, ProviderToolCall, Usage, MAX_PROVIDER_TOOL_CALLS,
+    validate_tool_name, CompletionMode, DeltaSink, ProviderDelta, ProviderError, ProviderMessage,
+    ProviderMessageRole, ProviderResponse, ProviderToolCall, Usage, MAX_PROVIDER_TOOL_CALLS,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -321,7 +321,25 @@ fn decode_tool_calls(
 }
 
 pub fn decode_stream(body: &[u8]) -> Result<OllamaResponse, ProviderError> {
-    let mut state = StreamState::default();
+    decode_stream_inner(body, None)
+}
+
+/// Decode Ollama NDJSON lines, feeding every native delta to `sink`.
+pub fn decode_stream_with_sink(
+    body: &[u8],
+    sink: &mut dyn DeltaSink,
+) -> Result<OllamaResponse, ProviderError> {
+    decode_stream_inner(body, Some(sink))
+}
+
+fn decode_stream_inner(
+    body: &[u8],
+    sink: Option<&mut dyn DeltaSink>,
+) -> Result<OllamaResponse, ProviderError> {
+    let mut state = StreamState {
+        sink,
+        ..StreamState::default()
+    };
     for raw_line in body.split(|byte| *byte == b'\n') {
         let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -338,7 +356,7 @@ pub fn decode_stream(body: &[u8]) -> Result<OllamaResponse, ProviderError> {
 }
 
 #[derive(Default)]
-struct StreamState {
+struct StreamState<'a> {
     content: String,
     tool_calls: Vec<ProviderToolCall>,
     total_argument_bytes: usize,
@@ -347,9 +365,16 @@ struct StreamState {
     finish_reason: Option<String>,
     done: bool,
     lines: usize,
+    sink: Option<&'a mut dyn DeltaSink>,
 }
 
-impl StreamState {
+impl StreamState<'_> {
+    fn emit(&mut self, delta: ProviderDelta) {
+        if let Some(sink) = self.sink.as_deref_mut() {
+            sink.on_delta(delta);
+        }
+    }
+
     fn consume(&mut self, line: &[u8]) -> Result<(), ProviderError> {
         self.lines = self.lines.saturating_add(1);
         if self.lines > super::MAX_SSE_EVENTS {
@@ -375,16 +400,41 @@ impl StreamState {
                         )
                     })?;
                     append_content(&mut self.content, content)?;
+                    if !content.is_empty() {
+                        self.emit(ProviderDelta::Text(content.to_owned()));
+                    }
+                }
+            }
+            if let Some(thinking) = message.get("thinking") {
+                if !thinking.is_null() {
+                    let thinking = thinking.as_str().ok_or_else(|| {
+                        ProviderError::malformed_response(
+                            "ollama stream message.thinking is not a string",
+                        )
+                    })?;
+                    if !thinking.is_empty() {
+                        self.emit(ProviderDelta::Reasoning(thinking.to_owned()));
+                    }
                 }
             }
             if let Some(tool_calls) = message.get("tool_calls") {
                 if !tool_calls.is_null() {
+                    let before = self.tool_calls.len();
                     decode_tool_calls(
                         tool_calls,
                         &mut self.tool_calls,
                         &mut self.total_argument_bytes,
                         &mut self.seen_ids,
                     )?;
+                    let completed = self.tool_calls[before..].to_vec();
+                    for call in completed {
+                        self.emit(ProviderDelta::ToolCallStart {
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                        });
+                        self.emit(ProviderDelta::ToolCallArgs(call.arguments));
+                        self.emit(ProviderDelta::ToolCallEnd { id: call.id });
+                    }
                 }
             }
         }

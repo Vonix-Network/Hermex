@@ -141,6 +141,56 @@ fn streaming_body(chunks: &[&str]) -> String {
     http_response(200, "text/event-stream", &body)
 }
 
+fn streaming_sse(body: String) -> String {
+    http_response(200, "text/event-stream", &body)
+}
+
+fn streaming_final_body(content: &str) -> String {
+    let mut body = String::new();
+    body.push_str(&format!(
+        "data: {}\n\n",
+        json!({"choices": [{"delta": {"content": content}, "finish_reason": null}]})
+    ));
+    body.push_str(&format!(
+        "data: {}\n\n",
+        json!({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    ));
+    body.push_str("data: [DONE]\n\n");
+    streaming_sse(body)
+}
+
+fn streaming_tool_call_body(calls: &[(&str, &str, &str)], content: Option<&str>) -> String {
+    let deltas = calls
+        .iter()
+        .enumerate()
+        .map(|(index, (id, name, arguments))| {
+            json!({
+                "index": index,
+                "id": id,
+                "type": "function",
+                "function": {"name": name, "arguments": arguments}
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut body = String::new();
+    if let Some(content) = content.filter(|content| !content.is_empty()) {
+        body.push_str(&format!(
+            "data: {}\n\n",
+            json!({"choices": [{"delta": {"content": content}, "finish_reason": null}]})
+        ));
+    }
+    body.push_str(&format!(
+        "data: {}\n\n",
+        json!({"choices": [{"delta": {"tool_calls": deltas}, "finish_reason": null}]})
+    ));
+    body.push_str(&format!(
+        "data: {}\n\n",
+        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+    ));
+    body.push_str("data: [DONE]\n\n");
+    streaming_sse(body)
+}
+
 fn request_body(request: &[u8]) -> Value {
     let header_end = request
         .windows(4)
@@ -373,7 +423,7 @@ fn missing_memory_files_are_empty_not_errors() {
 #[test]
 fn tool_turn_events_are_typed_and_match_the_non_streaming_transcript() {
     let response = vec![
-        tool_call_body(
+        streaming_tool_call_body(
             &[(
                 "call_echo",
                 "port_probe_echo",
@@ -381,7 +431,7 @@ fn tool_turn_events_are_typed_and_match_the_non_streaming_transcript() {
             )],
             None,
         ),
-        final_body("done"),
+        streaming_final_body("done"),
         tool_call_body(
             &[(
                 "call_echo",
@@ -496,10 +546,14 @@ fn text_streaming_uses_the_provider_sse_path() {
     assert_eq!(content, "Hello world");
     assert_eq!(
         events.iter().map(TurnEvent::kind).collect::<Vec<_>>(),
-        vec!["text_delta", "turn_done"]
+        vec!["text_delta", "text_delta", "turn_done"]
     );
     match &events[0] {
-        TurnEvent::TextDelta { text } => assert_eq!(text, "Hello world"),
+        TurnEvent::TextDelta { text } => assert_eq!(text, "Hello "),
+        other => panic!("expected text_delta, got {other:?}"),
+    }
+    match &events[1] {
+        TurnEvent::TextDelta { text } => assert_eq!(text, "world"),
         other => panic!("expected text_delta, got {other:?}"),
     }
     let requests = server.finish();
@@ -515,7 +569,7 @@ fn text_streaming_uses_the_provider_sse_path() {
 #[test]
 fn provider_error_mid_round_emits_error_and_never_fabricates_an_answer() {
     let server = fixture_server(vec![
-        tool_call_body(
+        streaming_tool_call_body(
             &[("call_echo", "port_probe_echo", r#"{"message":"x"}"#)],
             None,
         ),
@@ -561,7 +615,7 @@ fn provider_error_mid_round_emits_error_and_never_fabricates_an_answer() {
 #[test]
 fn cancellation_during_a_provider_call_commits_no_assistant_row_and_stays_resumable() {
     let server = fixture_server_with_delay(
-        vec![final_body("must not persist")],
+        vec![streaming_final_body("must not persist")],
         Duration::from_millis(250),
     );
     let (root, home) = temp_home("cancel-stream");
@@ -662,8 +716,8 @@ fn cancelled_pending_turn_is_released_exactly_once() {
 fn tool_round_cap_refuses_the_over_limit_round_before_any_second_round_event() {
     let calls = [("call_echo", "port_probe_echo", r#"{"message":"x"}"#)];
     let server = fixture_server(vec![
-        tool_call_body(&calls, None),
-        tool_call_body(&calls, None),
+        streaming_tool_call_body(&calls, None),
+        streaming_tool_call_body(&calls, None),
     ]);
     let (root, home) = temp_home("round-cap");
     let agent = custom_agent(&home, &server.base_url);

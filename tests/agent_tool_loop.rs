@@ -203,15 +203,15 @@ fn echo_round_executes_and_persists_exactly_once() {
         .expect("tools array")
         .iter()
         .any(|definition| definition["function"]["name"] == "port_probe_echo"));
-    assert_eq!(requests[1]["messages"][1]["role"], "assistant");
+    assert_eq!(requests[1]["messages"][2]["role"], "assistant");
     assert_eq!(
-        requests[1]["messages"][1]["tool_calls"][0]["id"],
+        requests[1]["messages"][2]["tool_calls"][0]["id"],
         "call_echo"
     );
-    assert_eq!(requests[1]["messages"][2]["role"], "tool");
-    assert_eq!(requests[1]["messages"][2]["tool_call_id"], "call_echo");
+    assert_eq!(requests[1]["messages"][3]["role"], "tool");
+    assert_eq!(requests[1]["messages"][3]["tool_call_id"], "call_echo");
     let tool_content: Value = serde_json::from_str(
-        requests[1]["messages"][2]["content"]
+        requests[1]["messages"][3]["content"]
             .as_str()
             .expect("tool content string"),
     )

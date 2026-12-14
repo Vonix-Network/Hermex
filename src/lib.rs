@@ -16,6 +16,7 @@ pub mod home;
 pub mod mcp;
 pub mod operations;
 pub mod persistence;
+pub mod platforms;
 pub mod plugins;
 pub mod provider;
 pub mod skills_hub;

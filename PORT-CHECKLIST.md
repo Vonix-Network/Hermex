@@ -85,10 +85,10 @@ percentage.
 | L10 | Plugins, skills hub, memory providers | 8 | 0 |
 | L11 | CLI front door and command surface | 10 | 0 |
 | L12 | Web server, dashboard, desktop app | 7 | 3 |
-| L13 | Voice, vision, media generation | 5 | 0 |
+| L13 | Voice, vision, media generation | 5 | 1 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 2 |
-| **Total** | | **167** | **71** |
+| **Total** | | **167** | **72** |
 
 ---
 
@@ -502,7 +502,11 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
   redacting wrapper), `tests/discord_adapter.rs` (28 passed). **Deployment caveat:** `deliver` fails
   closed on `https://` because the runtime has no TLS — see L4-20.
 - [ ] **L9-07 Other platforms** — Slack, Telegram, WhatsApp, Signal, Matrix, email/webhook: adapter
-  contract + delivery + retries.
+  contract + delivery + retries. **partial:** Telegram (20 tests) and Slack (21 tests) are done —
+  update/edit handling, callback queries, mention and allowlist policy, 4096/4000-char
+  markdown-safe chunking, `retry_after` and 5xx backoff, dedupe, and **Slack HMAC-SHA256 signature
+  verification with stale-timestamp rejection**. WhatsApp, Signal, Matrix and email/webhook remain.
+  **ev:** `src/platforms/{telegram,slack}.rs`, `tests/platform_{telegram,slack}.rs`
 - [ ] **L9-08 Relay and voice realtime** — relay socket, voice session media path.
 - [ ] **L9-09 TUI gateway** — dock widgets, status bar, session dock, process notifications.
 - [x] **L9-10 ACP adapter** — editor protocol: initialize, session, content, permissions, tools.
@@ -617,9 +621,15 @@ Oracle: `speech/`, `tools/tts_*.py`, `tools/vision_tools*.py`, `tools/image_gene
 - [ ] **L13-02 STT / voice mode** — capture, chunking, transcript shaping, barge-in.
   **partial:** transcript shaping only; no STT capture/transcription or barge-in latch. **ev:**
   `src/speech.rs`
-- [ ] **L13-03 Image generation** — provider catalog, managed vs bring-your-own key, reference
-  images, provenance.
-- [ ] **L13-04 Video generation** — job submit/poll, artifact storage.
+- [x] **L13-03 Image generation** — provider catalog, managed vs bring-your-own key, reference
+  images, provenance. **ev:** `src/media.rs` (catalog with a per-row oracle citation, managed/BYOK
+  resolution through `auth.rs`, two request/response schema families, reference-image caps and
+  fields, `{provider, model, prompt, seed, request_id, created_at}` provenance, byte/mime/timeout
+  caps), `tests/media.rs` (13 passed)
+- [ ] **L13-04 Video generation** — job submit/poll, artifact storage. **partial:** submit/poll with
+  `pending|completed|failed`, exponential backoff under a hard deadline, and a `NotVideoModel`
+  refusal; artifact persistence to disk is not done in this lane — bytes are returned to the
+  caller. **ev:** `src/media.rs`
 - [ ] **L13-05 Vision analysis** — image prep, history budget, region crops, OCR fallback.
 
 ## L14 — Install, update, packaging, release channels

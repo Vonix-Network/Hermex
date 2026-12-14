@@ -302,10 +302,18 @@ async fn next_clarify_frame(socket: &mut TestSocket) -> Value {
     }
 }
 
+/// Next lifecycle event. Tool-turn events (`tool.start` / `tool.output` / `tool.complete`)
+/// are additive server→client rows from the same turn; these lifecycle tests ignore them and
+/// keep asserting the message/control sequence.
 async fn next_event(socket: &mut TestSocket) -> Value {
     loop {
         let frame = next_json(socket).await;
-        if frame["method"] == "event" {
+        if frame["method"] == "event"
+            && !frame["params"]["type"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("tool.")
+        {
             return frame;
         }
     }

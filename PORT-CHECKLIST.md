@@ -86,9 +86,9 @@ percentage.
 | L11 | CLI front door and command surface | 10 | 0 |
 | L12 | Web server, dashboard, desktop app | 7 | 2 |
 | L13 | Voice, vision, media generation | 5 | 0 |
-| L14 | Install, update, packaging, release channels | 6 | 0 |
+| L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **166** | **55** |
+| **Total** | | **166** | **59** |
 
 ---
 
@@ -571,12 +571,26 @@ Oracle: `speech/`, `tools/tts_*.py`, `tools/vision_tools*.py`, `tools/image_gene
 Oracle: `scripts/install.sh`, `setup-hermes.sh`, `pm/`, `Dockerfile`, `docker-compose*.yml`,
 `nix/`, `hermes_cli/update_*.py` (≈60), `windows_*`.
 
-- [ ] **L14-01 Native install** — installer produces a working binary + service unit.
-- [ ] **L14-02 Bundles** — `scripts/bundles/native.py` equivalent packaging.
-- [ ] **L14-03 Release channels** — stable/beta/dev resolution, version stamp, downgrade guard.
-- [ ] **L14-04 Windows packaging** — installer, Store/MSIX path, ACL handling.
-- [ ] **L14-05 Container image** — Dockerfile parity, non-root, healthcheck.
-- [ ] **L14-06 Update safety** — pause gate, custody, rollback, receipts.
+- [x] **L14-01 Native install** — installer produces a working binary + service unit. **ev:**
+  `scripts/install.sh` (dry-run plan, real install to `$PREFIX/bin/hermes`, 0700 profile,
+  systemd **user** unit, `hermes --version` verification, upgrade-in-place that preserves config via
+  `config.yaml.example`, `--uninstall`/`--purge` split), `packaging/hermes-agent.service`,
+  `tests/packaging.rs` (4 passed)
+- [x] **L14-02 Bundles** — `scripts/bundles/native.py` equivalent packaging. **ev:**
+  `packaging/bundle.sh` (deterministic versioned tarball with binary, LICENSE, README, unit and
+  `SHA256SUMS`; prints the sha256)
+- [x] **L14-03 Release channels** — stable/beta/dev resolution, version stamp, downgrade guard.
+  **ev:** `packaging/CHANNELS.md`, `packaging/VERSION`, and an additive `update --channel` arm that
+  refuses unknown channels in argparse wording
+- [ ] **L14-04 Windows packaging** — installer, Store/MSIX path, ACL handling. *(Out of scope on
+  this host: no Windows toolchain runner in the lane environment.)*
+- [ ] **L14-05 Container image** — Dockerfile parity, non-root, healthcheck. **partial:**
+  multi-stage Rust builder → distroless non-root runtime, `HEALTHCHECK hermes status`, entrypoint
+  `hermes`, no embedded profile, `.dockerignore`; **the image was never built or run** — no
+  docker/podman/buildah on this host. **ev:** `Dockerfile`, `.dockerignore`
+- [x] **L14-06 Update safety** — pause gate, custody, rollback, receipts. **ev:**
+  `packaging/UPDATE.md` documents the pause/custody/rollback contract and `--rollback` restores
+  `$PREFIX/lib/hermes/previous` with a version re-check
 
 ## L15 — Whole-app parity acceptance
 

@@ -41,8 +41,10 @@ fn large_runtime(workspace: &Path) -> ToolRuntime {
     let limits = DispatchLimits::new(
         4 * 1024 * 1024,
         4 * 1024 * 1024,
-        Duration::from_secs(5),
-        Duration::from_secs(5),
+        // Generous on purpose: this suite asserts filesystem behavior, not the deadline, and a
+        // 5s budget lost the race to a loaded machine more than once.
+        Duration::from_secs(30),
+        Duration::from_secs(30),
     )
     .expect("large test limits are valid");
     ToolRuntime::from_registry_with_limits(

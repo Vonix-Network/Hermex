@@ -76,19 +76,19 @@ percentage.
 | L1 | Substrate parity | 12 | 10 |
 | L2 | Config, profiles, secrets | 10 | 6 |
 | L3 | Persistence, sessions, search, export | 12 | 4 |
-| L4 | Providers, auth, model routing, streaming | 19 | 6 |
-| L5 | Agent kernel | 14 | 4 |
+| L4 | Providers, auth, model routing, streaming | 19 | 8 |
+| L5 | Agent kernel | 14 | 6 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 3 |
 | L8 | Cron and scheduler | 9 | 3 |
 | L9 | Gateway wire, platforms, TUI, ACP | 12 | 0 |
 | L10 | Plugins, skills hub, memory providers | 8 | 0 |
 | L11 | CLI front door and command surface | 10 | 0 |
-| L12 | Web server, dashboard, desktop app | 7 | 0 |
+| L12 | Web server, dashboard, desktop app | 7 | 2 |
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **166** | **45** |
+| **Total** | | **166** | **51** |
 
 ---
 
@@ -285,15 +285,16 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   counts and catalog-priced cost, accumulated durably per session (schema v5 `usage` ledger) and
   exposed through `session.usage`. **ev:** `src/provider.rs`, `src/provider/*`, `src/agent.rs`,
   `src/persistence.rs`, `src/gateway.rs`, `tests/usage_accounting.rs`
-- [ ] **L4-18 Streaming delta channel** — `ProviderResponse` carries a finished response only, so
-  the agent's `text_delta` is one chunk per call and `reasoning_delta` never fires from built-ins
-  (kernel lane blocker). Accept: an incremental channel (text + reasoning + tool-call deltas) that
-  every API-mode decoder feeds, with the agent emitting per-chunk events.
-- [ ] **L4-19 System prompt slot in tool-calling requests** — `ProviderToolCallingRequest` has no
-  system slot, so the assembled system prompt and memory block cannot ride a tool-calling turn
-  (kernel lane blocker). Accept: a `system` field encoded per API mode (top-level `system` for
-  Anthropic, `systemInstruction` for Gemini, leading system message for chat/Responses) with tests
-  asserting placement per mode.
+- [x] **L4-18 Streaming delta channel** — `ProviderDelta { Text, Reasoning, ToolCallStart,
+  ToolCallArgs, ToolCallEnd }` + `DeltaSink`, fed per chunk by every API-mode decoder
+  (OpenAI chat/Responses deltas, Anthropic `content_block_delta`, Gemini parts, Ollama NDJSON);
+  the finished `ProviderResponse` is unchanged. **ev:** `src/provider.rs`, `src/provider/*`,
+  `src/agent.rs` (`TurnDeltaSink`)
+- [x] **L4-19 System prompt slot in tool-calling requests** — `system: Option<&str>` on both
+  request types, encoded per mode (leading system message for chat, `instructions` for Responses,
+  top-level `system` for Anthropic, `systemInstruction` for Gemini), with `None` byte-identical to
+  the old request. The tool loop now attaches `tool_system_prompt()`. **ev:** `src/provider.rs`,
+  `src/agent.rs`
 
 ## L5 — Agent kernel
 
@@ -305,11 +306,10 @@ Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_co
 - [x] **L5-02 System prompt assembly** — identity, memory block, project block, tool guidance,
   token budget, stable ordering (prompt-cache friendly). **ev:** `build_system_prompt` with
   deterministic section order, `compress::Budget` hard cap, byte-stability test
-- [ ] **L5-03 Streaming UI events** — delta/reasoning/tool events in the upstream event shape.
-  **partial:** typed `text_delta`/`reasoning_delta`/`tool_start`/`tool_result`/`turn_done`/`error`
-  exist and the SSE text path and tool events are wired; the provider tool-calling seam is buffered
-  (`ProviderResponse` has no delta channel), so `text_delta` is one chunk per response and
-  `reasoning_delta` never fires from built-ins. Blocked on L4-18. **ev:** `src/agent.rs`
+- [x] **L5-03 Streaming UI events** — delta/reasoning/tool events in the upstream event shape.
+  **ev:** typed `text_delta`/`reasoning_delta`/`tool_start`/`tool_result`/`turn_done`/`error`, fed
+  per chunk through `TurnDeltaSink` from the provider delta channel; non-streaming yields the same
+  final transcript. **ev:** `src/agent.rs`
 - [ ] **L5-04 Tool executor** — argument validation, parallel batches, result truncation,
   deduplication, per-tool error copy.
 - [ ] **L5-05 Approvals in the loop** — `approval/` gate: ask/allow/deny, yolo mode, floor rules,
@@ -326,11 +326,11 @@ Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_co
   thresholds, protected turns, deterministic summary boundaries. **ev:** `src/compress.rs`
   (token estimator, protected spans, turn-grouped boundaries, budget assembly order, stable
   elision markers), `tests/compress.rs` (18 passed)
-- [ ] **L5-08 Memory injection** — MEMORY/USER blocks, char budget, consolidation.
-  **partial:** load, dedupe, oldest-first whole-entry trimming, stable block and
-  missing-file-as-empty are implemented and exposed through `Agent::system_prompt`, but the block
-  is not auto-attached to tool-calling provider requests because those requests have no system slot
-  (L4-19). **ev:** `src/agent.rs`
+- [x] **L5-08 Memory injection** — MEMORY/USER blocks, char budget, consolidation. **ev:**
+  `memory_injection()` loads and consolidates with oldest-first whole-entry trimming;
+  `system_prompt()` embeds the block and `tool_system_prompt()` attaches it to every tool-calling
+  request through the L4-19 system slot; a missing file is empty, not an error. **ev:**
+  `src/agent.rs`
 - [ ] **L5-09 Session rules** — `session_rules/` (18 modules): create, turns, surfaces, media,
   imports, results.
 - [ ] **L5-10 Delegation/subagents** — spawn, isolation, context passing, return contract,
@@ -524,8 +524,14 @@ Rust today: `chat`, `config`, `profile`, `sessions`, `gateway`, `tools`, `projec
 
 Oracle: `hermes_cli/web_server*.py` (≈40), `dashboard_*.py`, `apps/`, `web/`, `ui-tui/`.
 
-- [ ] **L12-01 Web server core** — routes, auth/session token, static assets, MIME, upload limits.
-- [ ] **L12-02 Chat surface** — SSE/WS chat, cancel, attachments, file tickets.
+- [x] **L12-01 Web server core** — routes, auth/session token, static assets, MIME, upload limits.
+  **ev:** `src/web_server.rs` (HTTP/1.1 parser with header/body/connection caps, constant-time
+  bearer/cookie auth on `/api/*` only, traversal-checked static with MIME and `HEAD`,
+  `/api/health|sessions|sessions/{id}|search`), `tests/web_server.rs` (11 + 6 lib tests)
+- [x] **L12-02 Chat surface** — SSE/WS chat, cancel, attachments, file tickets. **ev:**
+  `POST /api/chat` streams `delta`/`done`/`error` frames, `GET /api/events` resumes a session
+  stream, client disconnect cancels through the shared cancel path, `POST /api/files` enforces a
+  size cap, refuses executable extensions and never overwrites
 - [ ] **L12-03 Dashboard** — process/status views, cron, kanban, memory, profiles panels.
 - [ ] **L12-04 Desktop app** — build/run the desktop shell, window lifecycle, tray/menu.
 - [ ] **L12-05 Preview pane bridge** — `desktop_preview`/`drive_preview`/annotate over CDP.

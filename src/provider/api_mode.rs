@@ -81,6 +81,18 @@ impl ApiMode {
         }
     }
 
+    /// Catalog provider slug this wire mode belongs to. Used only to attach the catalog's rate
+    /// card to decoded usage; a mode without a priced catalog row stays unpriced.
+    pub fn provider_slug(self) -> &'static str {
+        match self {
+            Self::OpenAiChat => "openai-api",
+            Self::AnthropicMessages => "anthropic",
+            Self::GoogleGenerate => "gemini",
+            Self::Ollama => "ollama",
+            Self::OpenAiResponses => "openai-responses",
+        }
+    }
+
     /// Absolute request target for this mode. `model` is only part of the path
     /// for Gemini; the other modes carry it in the JSON body.
     pub fn request_path(self, model: &str, streaming: bool) -> Result<String, ProviderError> {
@@ -408,7 +420,12 @@ impl ApiModeProvider {
         if !(200..300).contains(&status) {
             return Err(ProviderError::http_status(status));
         }
-        self.mode.decode_response(&body, mode)
+        let mut response = self.mode.decode_response(&body, mode)?;
+        if response.usage.cost_usd.is_none() {
+            response.usage.cost_usd =
+                super::catalog::usage_cost_usd(self.mode.provider_slug(), model, &response.usage);
+        }
+        Ok(response)
     }
 }
 
@@ -872,19 +889,10 @@ pub(crate) fn push_tool_call(
     Ok(())
 }
 
-pub(crate) fn optional_u64(
-    value: Option<&Value>,
-    context: &str,
-) -> Result<Option<u64>, ProviderError> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(number)) => number.as_u64().map(Some).ok_or_else(|| {
-            ProviderError::malformed_response(format!("{context} is not a non-negative integer"))
-        }),
-        Some(_) => Err(ProviderError::malformed_response(format!(
-            "{context} is not a non-negative integer"
-        ))),
-    }
+/// Lenient numeric read for usage blocks: a missing, null, or wrongly typed counter is `None`.
+/// Usage is ancillary metadata, so this never produces a provider error.
+pub(crate) fn usage_u64(value: Option<&Value>) -> Option<u64> {
+    value.and_then(Value::as_u64)
 }
 
 // ── registry integration ────────────────────────────────────────────────────

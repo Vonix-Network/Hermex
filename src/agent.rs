@@ -1,10 +1,10 @@
 use crate::error::AppError;
 use crate::home::ProfileHome;
-use crate::persistence::{now_seconds, MessageInput, SessionMessage, SessionStore};
+use crate::persistence::{now_seconds, MessageInput, SessionMessage, SessionStore, UsageRecord};
 use crate::provider::{
-    default_provider_registry, CompletionMode, Provider, ProviderConversationRequest,
+    catalog, default_provider_registry, CompletionMode, Provider, ProviderConversationRequest,
     ProviderMessage, ProviderRegistry, ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
-    MAX_PROVIDER_TOOL_ARGUMENTS_TOTAL_BYTES, MAX_PROVIDER_TOOL_CALLS,
+    Usage, MAX_PROVIDER_TOOL_ARGUMENTS_TOTAL_BYTES, MAX_PROVIDER_TOOL_CALLS,
     MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES, MAX_PROVIDER_TOOL_CALL_ID_BYTES,
     MAX_PROVIDER_TOOL_NAME_BYTES, MAX_TOOL_CONVERSATION_MESSAGES,
 };
@@ -43,6 +43,7 @@ pub trait ToolRoundCommitFence: Send + Sync + std::fmt::Debug {
         store: &SessionStore,
         session_id: &str,
         batch: &[MessageInput],
+        usage: &UsageRecord,
     ) -> Result<(), AppError>;
 }
 
@@ -197,8 +198,16 @@ impl Agent {
                 "provider returned tool calls on the text chat path; use chat with tools".into(),
             ));
         }
-        self.store
-            .append_message(&session, "assistant", &response.content)?;
+        let usage = usage_record(&self.route, &response.usage);
+        self.store.append_messages_with_usage(
+            &session,
+            &[MessageInput::new(
+                "assistant",
+                &response.content,
+                now_seconds(),
+            )],
+            Some(&usage),
+        )?;
         Ok((session, response.content))
     }
     fn resolve_session(
@@ -260,7 +269,7 @@ impl Agent {
         self.store.append_message(&session, "user", message)?;
         let provider = self.registry.resolve(&self.route)?;
         let messages = provider_messages(&self.store.read_messages(&session)?)?;
-        let content = self.run_tool_turn(&session, messages, &*provider, options)?;
+        let (content, _) = self.run_tool_turn(&session, messages, &*provider, options)?;
         Ok((session, content))
     }
 
@@ -279,6 +288,7 @@ impl Agent {
         self.store.append_message(session_id, "user", message)?;
         let messages = provider_messages(&self.store.read_messages(session_id)?)?;
         self.run_tool_turn(session_id, messages, provider, options)
+            .map(|(content, _)| content)
     }
 
     /// Run a gateway-owned turn using only the newly admitted user prompt.
@@ -294,6 +304,27 @@ impl Agent {
         provider: &dyn Provider,
         options: &AgentToolOptions,
     ) -> Result<String, AppError> {
+        self.validate_existing_tool_turn(session_id, message, options)?;
+        self.store.append_message(session_id, "user", message)?;
+        self.run_tool_turn(
+            session_id,
+            vec![ProviderMessage::user(message)],
+            provider,
+            options,
+        )
+        .map(|(content, _)| content)
+    }
+
+    /// Gateway-owned turn variant that also returns the final provider call's usage. Tool-round
+    /// usage is already committed by the round fence; the caller commits the final assistant row
+    /// and this final usage in one transaction.
+    pub fn chat_existing_with_tools_options_and_provider_current_turn_with_usage(
+        &self,
+        session_id: &str,
+        message: &str,
+        provider: &dyn Provider,
+        options: &AgentToolOptions,
+    ) -> Result<(String, UsageRecord), AppError> {
         self.validate_existing_tool_turn(session_id, message, options)?;
         self.store.append_message(session_id, "user", message)?;
         self.run_tool_turn(
@@ -337,7 +368,7 @@ impl Agent {
         mut messages: Vec<ProviderMessage>,
         provider: &dyn Provider,
         options: &AgentToolOptions,
-    ) -> Result<String, AppError> {
+    ) -> Result<(String, UsageRecord), AppError> {
         let definitions = self.tools.definitions();
         let mut seen_call_ids = BTreeSet::new();
         let mut total_calls = 0u32;
@@ -354,6 +385,7 @@ impl Agent {
                 .map_err(AppError::from)?;
             // A provider call that straddled the turn deadline must not commit its text.
             check_turn_deadline(options)?;
+            let call_usage = usage_record(&self.route, &response.usage);
 
             if response.tool_calls.is_empty() {
                 if response.finish_reason.as_deref() == Some("tool_calls") {
@@ -362,10 +394,17 @@ impl Agent {
                     ));
                 }
                 if !options.defer_final_assistant_commit {
-                    self.store
-                        .append_message(session, "assistant", &response.content)?;
+                    self.store.append_messages_with_usage(
+                        session,
+                        &[MessageInput::new(
+                            "assistant",
+                            &response.content,
+                            now_seconds(),
+                        )],
+                        Some(&call_usage),
+                    )?;
                 }
-                return Ok(response.content);
+                return Ok((response.content, call_usage));
             }
 
             if rounds >= options.max_rounds {
@@ -471,9 +510,12 @@ impl Agent {
                 ));
             }
             match &options.tool_round_fence {
-                Some(fence) => fence.commit_tool_round(&self.store, session, &batch)?,
+                Some(fence) => {
+                    fence.commit_tool_round(&self.store, session, &batch, &call_usage)?
+                }
                 None => {
-                    self.store.append_messages(session, &batch)?;
+                    self.store
+                        .append_messages_with_usage(session, &batch, Some(&call_usage))?;
                 }
             }
 
@@ -514,6 +556,21 @@ struct ToolResultInput {
     call_id: String,
     tool_name: String,
     content: String,
+}
+
+/// Convert one provider call's decoded usage into the durable ledger row. A provider-reported
+/// cost wins; otherwise the catalog prices the call only when its exact model has a rate card.
+fn usage_record(route: &ProviderRoute, usage: &Usage) -> UsageRecord {
+    UsageRecord {
+        prompt_tokens: usage.prompt_tokens.unwrap_or(0),
+        completion_tokens: usage.completion_tokens.unwrap_or(0),
+        cached_tokens: usage.cached_tokens.unwrap_or(0),
+        cache_creation_tokens: usage.cache_creation_tokens.unwrap_or(0),
+        reasoning_tokens: usage.reasoning_tokens.unwrap_or(0),
+        cost_usd: usage
+            .cost_usd
+            .or_else(|| catalog::usage_cost_usd(&route.provider, &route.model, usage)),
+    }
 }
 fn provider_messages(messages: &[SessionMessage]) -> Result<Vec<ProviderMessage>, AppError> {
     let mut converted = Vec::with_capacity(messages.len());

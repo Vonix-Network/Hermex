@@ -276,7 +276,39 @@ pub struct ProviderConversationRequest<'a> {
     pub mode: CompletionMode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Token and cost usage reported by one provider response.
+///
+/// Counters are deliberately optional: a provider that omits a bucket, or reports one with an
+/// unexpected type, leaves that field `None` instead of failing the turn. `prompt_tokens` is
+/// normalized to the total prompt side (uncached + cache read + cache write), matching the
+/// oracle's `CanonicalUsage.prompt_tokens`; `completion_tokens` is the total output side and may
+/// include `reasoning_tokens` when the wire reports reasoning as part of completion.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Usage {
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub cache_creation_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    /// Provider-reported cost, when the provider's own response carries one. Catalog pricing is
+    /// applied by the accounting path and does not invent a value here.
+    pub cost_usd: Option<f64>,
+}
+
+impl Usage {
+    /// Prompt-side tokens not served from or written to a cache.
+    pub fn uncached_prompt_tokens(&self) -> u64 {
+        let prompt = self.prompt_tokens.unwrap_or(0);
+        let cached = self.cached_tokens.unwrap_or(0).min(prompt);
+        let created = self
+            .cache_creation_tokens
+            .unwrap_or(0)
+            .min(prompt.saturating_sub(cached));
+        prompt.saturating_sub(cached).saturating_sub(created)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProviderResponse {
     pub content: String,
     pub mode: CompletionMode,
@@ -284,6 +316,9 @@ pub struct ProviderResponse {
     /// Empty for text-only responses. Non-empty responses are only executed by
     /// the explicit tool-calling agent path; the text chat path refuses them.
     pub tool_calls: Vec<ProviderToolCall>,
+    /// Usage decoded from the provider's response block. Missing or malformed
+    /// usage is represented by empty fields, never by a turn failure.
+    pub usage: Usage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,6 +441,7 @@ pub trait Provider {
             mode: request.mode,
             finish_reason: None,
             tool_calls: Vec::new(),
+            usage: Usage::default(),
         })
     }
     /// Execute a durable conversation without dropping replayed context.
@@ -667,6 +703,7 @@ impl Provider for MockProvider {
             mode: CompletionMode::NonStreaming,
             finish_reason: None,
             tool_calls: Vec::new(),
+            usage: Usage::default(),
         })
     }
     fn execute_conversation(
@@ -706,6 +743,7 @@ impl Provider for MockProvider {
             mode: request.mode,
             finish_reason: None,
             tool_calls: Vec::new(),
+            usage: Usage::default(),
         })
     }
 }
@@ -1424,7 +1462,44 @@ fn parse_json_completion(
         mode,
         finish_reason,
         tool_calls,
+        usage: decode_chat_usage(value.get("usage")),
     })
+}
+
+/// Decode an OpenAI-compatible `usage` block. Every field is optional and every type mismatch is
+/// ignored: metering is diagnostic metadata and must never turn a valid completion into an error.
+pub(crate) fn decode_chat_usage(value: Option<&serde_json::Value>) -> Usage {
+    let Some(serde_json::Value::Object(object)) = value else {
+        return Usage::default();
+    };
+    let details = object
+        .get("prompt_tokens_details")
+        .and_then(serde_json::Value::as_object);
+    let completion_details = object
+        .get("completion_tokens_details")
+        .and_then(serde_json::Value::as_object);
+    Usage {
+        prompt_tokens: lossy_u64(object.get("prompt_tokens")),
+        completion_tokens: lossy_u64(object.get("completion_tokens")),
+        cached_tokens: details.and_then(|details| lossy_u64(details.get("cached_tokens"))),
+        cache_creation_tokens: details.and_then(|details| {
+            lossy_u64(details.get("cache_write_tokens"))
+                .or_else(|| lossy_u64(details.get("cache_creation_tokens")))
+        }),
+        reasoning_tokens: completion_details
+            .and_then(|details| lossy_u64(details.get("reasoning_tokens"))),
+        cost_usd: lossy_f64(object.get("cost")).or_else(|| lossy_f64(object.get("cost_usd"))),
+    }
+}
+
+fn lossy_u64(value: Option<&serde_json::Value>) -> Option<u64> {
+    value.and_then(serde_json::Value::as_u64)
+}
+
+fn lossy_f64(value: Option<&serde_json::Value>) -> Option<f64> {
+    value
+        .and_then(serde_json::Value::as_f64)
+        .filter(|value| value.is_finite() && *value >= 0.0)
 }
 
 fn parse_provider_tool_calls(
@@ -1570,6 +1645,7 @@ pub fn parse_streaming_sse(body: &[u8]) -> Result<ProviderResponse, ProviderErro
 struct StreamingAccumulator {
     content: String,
     finish_reason: Option<String>,
+    usage: Usage,
     saw_choice: bool,
     terminal: bool,
     done: bool,
@@ -1616,6 +1692,7 @@ impl StreamingAccumulator {
                 "local provider returned an SSE error payload",
             ));
         }
+        merge_chat_usage(&mut self.usage, decode_chat_usage(value.get("usage")));
         let Some(choices) = value.get("choices") else {
             return Ok(());
         };
@@ -1675,7 +1752,29 @@ impl StreamingAccumulator {
             mode: CompletionMode::Streaming,
             finish_reason: self.finish_reason,
             tool_calls: Vec::new(),
+            usage: self.usage,
         })
+    }
+}
+
+fn merge_chat_usage(target: &mut Usage, incoming: Usage) {
+    if incoming.prompt_tokens.is_some() {
+        target.prompt_tokens = incoming.prompt_tokens;
+    }
+    if incoming.completion_tokens.is_some() {
+        target.completion_tokens = incoming.completion_tokens;
+    }
+    if incoming.cached_tokens.is_some() {
+        target.cached_tokens = incoming.cached_tokens;
+    }
+    if incoming.cache_creation_tokens.is_some() {
+        target.cache_creation_tokens = incoming.cache_creation_tokens;
+    }
+    if incoming.reasoning_tokens.is_some() {
+        target.reasoning_tokens = incoming.reasoning_tokens;
+    }
+    if incoming.cost_usd.is_some() {
+        target.cost_usd = incoming.cost_usd;
     }
 }
 

@@ -697,7 +697,7 @@ fn oracle_v1_schema_migrates_forward_without_losing_rows() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (4, 4));
+    assert_eq!((version, user_version), (5, 5));
     drop(connection);
 
     let reopened = SessionStore::open(&home).unwrap();
@@ -846,7 +846,7 @@ fn v2_schema_migrates_to_tool_rows_without_losing_history() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (4, 4));
+    assert_eq!((version, user_version), (5, 5));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1149,7 +1149,7 @@ fn v3_schema_migrates_to_fts5_and_backfills_history() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (4, 4));
+    assert_eq!((version, user_version), (5, 5));
     let fts_sql: String = connection
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'message_fts'",

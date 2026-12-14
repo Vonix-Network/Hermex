@@ -6,12 +6,13 @@
 //! `done`, and `eval_count`; streaming is newline-delimited JSON.
 
 use super::api_mode::{
-    append_content, as_malformed, optional_u64, parse_arguments, parse_json_object, push_tool_call,
-    serialize_object, validate_request_messages, validate_system, validate_tool_definitions,
+    append_content, as_malformed, parse_arguments, parse_json_object, push_tool_call,
+    serialize_object, usage_u64, validate_request_messages, validate_system,
+    validate_tool_definitions,
 };
 use super::{
     validate_tool_name, CompletionMode, ProviderError, ProviderMessage, ProviderMessageRole,
-    ProviderResponse, ProviderToolCall, MAX_PROVIDER_TOOL_CALLS,
+    ProviderResponse, ProviderToolCall, Usage, MAX_PROVIDER_TOOL_CALLS,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -33,7 +34,17 @@ pub struct OllamaUsage {
     pub prompt_eval_count: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl OllamaUsage {
+    fn provider_usage(&self) -> Usage {
+        Usage {
+            prompt_tokens: self.prompt_eval_count,
+            completion_tokens: self.eval_count,
+            ..Usage::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct OllamaResponse {
     pub response: ProviderResponse,
     pub usage: OllamaUsage,
@@ -247,11 +258,8 @@ pub fn decode_response(body: &[u8]) -> Result<OllamaResponse, ProviderError> {
         }
     };
     let usage = OllamaUsage {
-        eval_count: optional_u64(object.get("eval_count"), "ollama eval_count")?,
-        prompt_eval_count: optional_u64(
-            object.get("prompt_eval_count"),
-            "ollama prompt_eval_count",
-        )?,
+        eval_count: usage_u64(object.get("eval_count")),
+        prompt_eval_count: usage_u64(object.get("prompt_eval_count")),
     };
     Ok(OllamaResponse {
         response: ProviderResponse {
@@ -259,6 +267,7 @@ pub fn decode_response(body: &[u8]) -> Result<OllamaResponse, ProviderError> {
             mode: CompletionMode::NonStreaming,
             finish_reason,
             tool_calls: calls,
+            usage: usage.provider_usage(),
         },
         usage,
     })
@@ -393,11 +402,8 @@ impl StreamState {
                     }
                 };
                 self.usage = OllamaUsage {
-                    eval_count: optional_u64(object.get("eval_count"), "ollama eval_count")?,
-                    prompt_eval_count: optional_u64(
-                        object.get("prompt_eval_count"),
-                        "ollama prompt_eval_count",
-                    )?,
+                    eval_count: usage_u64(object.get("eval_count")),
+                    prompt_eval_count: usage_u64(object.get("prompt_eval_count")),
                 };
             }
             Some(Value::Bool(false)) => {}
@@ -432,6 +438,7 @@ impl StreamState {
                 mode: CompletionMode::Streaming,
                 finish_reason: self.finish_reason,
                 tool_calls: self.tool_calls,
+                usage: self.usage.provider_usage(),
             },
             usage: self.usage,
         })

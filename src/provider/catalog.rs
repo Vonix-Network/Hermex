@@ -7,6 +7,7 @@
 //! `agent/usage_pricing.py#_SNAPSHOTS`. Every row carries the oracle file it came
 //! from; the table is data, never network discovery.
 
+use super::Usage;
 use crate::error::AppError;
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -107,4 +108,43 @@ pub fn require_default_model(slug: &str) -> Result<&'static str, AppError> {
             entry.slug
         ))
     })
+}
+
+/// Price one decoded usage with the bundled rate card.
+///
+/// The bundled table carries one rate snapshot per provider and names the exact model that
+/// snapshot belongs to (`ProviderEntry::default_model`); it has no per-model price map. A
+/// different model id therefore has no catalog price and returns `None` rather than borrowing
+/// the default model's rate. The same refusal applies to a provider row without a snapshot and
+/// to any cache bucket whose rate the snapshot does not define.
+pub fn usage_cost_usd(provider: &str, model: &str, usage: &Usage) -> Option<f64> {
+    let entry = find(provider)?;
+    let pricing = entry.pricing?;
+    if entry.default_model.as_deref() != Some(model.trim()) {
+        return None;
+    }
+    let prompt = usage.prompt_tokens.unwrap_or(0);
+    let cached = usage.cached_tokens.unwrap_or(0).min(prompt);
+    let creation = usage
+        .cache_creation_tokens
+        .unwrap_or(0)
+        .min(prompt.saturating_sub(cached));
+    let uncached = usage.uncached_prompt_tokens();
+    let completion = usage.completion_tokens.unwrap_or(0);
+    let cached_rate = if cached == 0 {
+        Some(0.0)
+    } else {
+        Some(pricing.cache_read_per_million?)
+    };
+    let creation_rate = if creation == 0 {
+        Some(0.0)
+    } else {
+        Some(pricing.cache_write_per_million?)
+    };
+    let cost = (uncached as f64 * pricing.input_per_million
+        + cached as f64 * cached_rate.unwrap_or(0.0)
+        + creation as f64 * creation_rate.unwrap_or(0.0)
+        + completion as f64 * pricing.output_per_million)
+        / 1_000_000.0;
+    cost.is_finite().then_some(cost)
 }

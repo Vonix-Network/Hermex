@@ -7,13 +7,14 @@
 //! `usageMetadata`; streaming chunks are SSE `data:` payloads.
 
 use super::api_mode::{
-    append_content, as_malformed, for_each_sse_event, optional_u64, parse_arguments,
-    parse_json_object, push_tool_call, serialize_object, validate_request_messages,
-    validate_system, validate_tool_definitions,
+    append_content, as_malformed, for_each_sse_event, parse_arguments, parse_json_object,
+    push_tool_call, serialize_object, usage_u64, validate_request_messages, validate_system,
+    validate_tool_definitions,
 };
 use super::{
     validate_tool_name, CompletionMode, ProviderError, ProviderMessage, ProviderMessageRole,
-    ProviderResponse, ProviderToolCall, MAX_ASSISTANT_CONTENT_BYTES, MAX_PROVIDER_TOOL_CALLS,
+    ProviderResponse, ProviderToolCall, Usage, MAX_ASSISTANT_CONTENT_BYTES,
+    MAX_PROVIDER_TOOL_CALLS,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -32,9 +33,31 @@ pub struct GeminiUsage {
     pub prompt_tokens: Option<u64>,
     pub candidates_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub thoughts_tokens: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl GeminiUsage {
+    fn provider_usage(&self) -> Usage {
+        Usage {
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: match (self.candidates_tokens, self.thoughts_tokens) {
+                (None, None) => None,
+                (candidates, thoughts) => Some(
+                    candidates
+                        .unwrap_or(0)
+                        .saturating_add(thoughts.unwrap_or(0)),
+                ),
+            },
+            cached_tokens: self.cached_tokens,
+            cache_creation_tokens: None,
+            reasoning_tokens: self.thoughts_tokens,
+            cost_usd: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct GeminiResponse {
     pub response: ProviderResponse,
     pub thinking: Vec<String>,
@@ -322,7 +345,7 @@ pub fn decode_response(body: &[u8]) -> Result<GeminiResponse, ProviderError> {
             "gemini response contained no text or functionCall content",
         ));
     }
-    let usage = decode_usage(object.get("usageMetadata"))?;
+    let usage = decode_usage(object.get("usageMetadata"));
     let thinking = if thinking.is_empty() {
         Vec::new()
     } else {
@@ -334,6 +357,7 @@ pub fn decode_response(body: &[u8]) -> Result<GeminiResponse, ProviderError> {
             mode: CompletionMode::NonStreaming,
             finish_reason: Some(finish_reason.to_owned()),
             tool_calls,
+            usage: usage.provider_usage(),
         },
         thinking,
         usage,
@@ -471,26 +495,16 @@ fn blocked_error(reason: &str) -> ProviderError {
     ))
 }
 
-fn decode_usage(usage: Option<&Value>) -> Result<GeminiUsage, ProviderError> {
-    match usage {
-        None | Some(Value::Null) => Ok(GeminiUsage::default()),
-        Some(Value::Object(object)) => Ok(GeminiUsage {
-            prompt_tokens: optional_u64(
-                object.get("promptTokenCount"),
-                "gemini usageMetadata.promptTokenCount",
-            )?,
-            candidates_tokens: optional_u64(
-                object.get("candidatesTokenCount"),
-                "gemini usageMetadata.candidatesTokenCount",
-            )?,
-            total_tokens: optional_u64(
-                object.get("totalTokenCount"),
-                "gemini usageMetadata.totalTokenCount",
-            )?,
-        }),
-        Some(_) => Err(ProviderError::malformed_response(
-            "gemini response usageMetadata is not an object",
-        )),
+fn decode_usage(usage: Option<&Value>) -> GeminiUsage {
+    let Some(Value::Object(object)) = usage else {
+        return GeminiUsage::default();
+    };
+    GeminiUsage {
+        prompt_tokens: usage_u64(object.get("promptTokenCount")),
+        candidates_tokens: usage_u64(object.get("candidatesTokenCount")),
+        total_tokens: usage_u64(object.get("totalTokenCount")),
+        cached_tokens: usage_u64(object.get("cachedContentTokenCount")),
+        thoughts_tokens: usage_u64(object.get("thoughtsTokenCount")),
     }
 }
 
@@ -520,7 +534,7 @@ impl StreamState {
             return Err(blocked_error(&reason));
         }
         if let Some(usage) = object.get("usageMetadata") {
-            self.usage = decode_usage(Some(usage))?;
+            self.usage = decode_usage(Some(usage));
         }
         let Some(candidates) = object.get("candidates") else {
             return Ok(());
@@ -612,6 +626,7 @@ impl StreamState {
                 mode: CompletionMode::Streaming,
                 finish_reason: self.finish_reason,
                 tool_calls: self.tool_calls,
+                usage: self.usage.provider_usage(),
             },
             thinking,
             usage: self.usage,

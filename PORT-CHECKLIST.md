@@ -75,8 +75,8 @@ percentage.
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 6 |
 | L1 | Substrate parity | 12 | 0 |
 | L2 | Config, profiles, secrets | 10 | 0 |
-| L3 | Persistence, sessions, search, export | 11 | 0 |
-| L4 | Providers, auth, model routing, streaming | 16 | 5 |
+| L3 | Persistence, sessions, search, export | 12 | 0 |
+| L4 | Providers, auth, model routing, streaming | 17 | 5 |
 | L5 | Agent kernel | 14 | 0 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 2 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 0 |
-| **Total** | | **162** | **18** |
+| **Total** | | **164** | **18** |
 
 ---
 
@@ -199,6 +199,10 @@ Oracle: `persistence/` (182 modules), `persistence_assembly.py`, `sqlite_support
 - [ ] **L3-09 Export** — `session_export_html.py`, `session_export_md.py`: byte-comparable output.
 - [ ] **L3-10 Foreign/legacy sessions** — `foreign_sessions*.py`: import and refuse correctly.
 - [ ] **L3-11 Storage limits** — `storage_limits.py`: per-session and global caps, error text.
+- [ ] **L3-12 Session title mutation API** — `SessionStore` has no title-update path, so
+  `session.title` can only persist the first write and serves later sets live with `pending=true`
+  (gateway lane G blocker). Accept: a durable title update that survives reopen and a test that the
+  gateway method persists through it.
 
 ## L4 — Providers, auth, model routing, streaming
 
@@ -252,6 +256,10 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   stream abort, partial-response handling.
 - [ ] **L4-16 Provider plugins** — `providers/plugin_reload.py`, `plugin_provider_requests.py`:
   third-party provider load and request shaping.
+- [ ] **L4-17 Usage and cost surface** — `ProviderResponse` carries no token/cost fields, so the
+  gateway `session.usage` meter reports zero/unknown while counting provider responses exactly
+  (gateway lane G blocker). Accept: prompt/completion/cached token counts and cost per response,
+  accumulated per session and exposed through `session.usage`.
 
 ## L5 — Agent kernel
 
@@ -365,13 +373,22 @@ Oracle: `cron/` (70 modules). Rust today: create/list/update/pause/resume/remove
 Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bots/` (20).
 
 - [ ] **L9-01 JSON-RPC method surface** — every method in the v1.0.3 gateway, exact shapes,
-  error codes (`-32603`, `4001`, `5001`, …).
+  error codes (`-32603`, `4001`, `5001`, …). **partial:** 30 methods now served — `session.info`,
+  `session.active_list`, `session.usage`, `session.title`, `session.interrupt`, `session.compress`
+  (refusal), `groups.list|capabilities`, `approvals.mode`, `skills.changed`, `reload.mcp` (refusal),
+  `preview.act` (host refusal), `notification.show` (host refusal) plus the `tool.start|output|complete`
+  events; `activate/history/status/stats/account_usage/mutate/delete/archive/prune`, `commands.*`,
+  `tools.*` and the hosted-task verbs remain. **ev:** `src/gateway.rs`,
+  `tests/gateway_methods.rs`
 - [ ] **L9-02 Tickets and auth** — ticket issue/redeem/expiry, canonical client identity, device
   capabilities.
 - [ ] **L9-03 Session lifecycle over the wire** — create/resume/close/detach, pending admission,
   replay snapshot, `events_since` gap handling.
 - [ ] **L9-04 Controls and prompts** — control open/list/status, prompt receipt/cancel, steering.
 - [ ] **L9-05 Gateway surfaces** — profiles, cron, kanban, memory, files, MCP over the gateway.
+  **partial:** capability groups (read + no-driver report), persisted `approvals.mode`, skills
+  revision query and an explicit `reload.mcp` refusal exist; cron, kanban, memory, files and MCP
+  execution RPCs remain absent. **ev:** `src/gateway.rs`
 - [ ] **L9-06 Discord adapter** — intents, mention policy, threads, embeds, attachments, slash.
 - [ ] **L9-07 Other platforms** — Slack, Telegram, WhatsApp, Signal, Matrix, email/webhook: adapter
   contract + delivery + retries.

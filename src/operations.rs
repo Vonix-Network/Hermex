@@ -369,7 +369,7 @@ fn missing_candidate_keys(raw: &serde_yaml::Value) -> Vec<String> {
     }
     let mut missing = Vec::new();
     if let (serde_yaml::Value::Mapping(defaults), serde_yaml::Value::Mapping(current)) =
-        (config::default_config(), raw)
+        (config::check_default_config(), raw)
     {
         walk(&defaults, current, "", &mut missing);
     }

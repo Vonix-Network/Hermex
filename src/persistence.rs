@@ -1,11 +1,12 @@
 use crate::error::AppError;
 use crate::home::ProfileHome;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,8 +38,16 @@ const SEARCH_INDEX_DDL: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS message_fts U
          tokenize = 'unicode61 remove_diacritics 2'
      )";
 const EXPORTER_VERSION: &str = "hermes-agent-rs session export v1";
+const JSON_EXPORT_FORMAT: &str = "hermes-agent-rs session transcript v1";
 const EXPORT_SHA_PLACEHOLDER: &str = "__SHA256_PLACEHOLDER__";
+/// The upstream foreign-log preview cap: a larger transcript is refused before parsing.
+const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
+/// Upstream's per-session import message limit (`IMPORT_MAX_MESSAGES_PER_SESSION`).
+const MAX_IMPORT_MESSAGES: usize = 20_000;
+const MAX_IMPORT_SESSION_ID_BYTES: usize = 256;
+const IMPORT_MARKER_VERSION: u32 = 1;
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
+static IMPORT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionSummary {
@@ -131,6 +140,107 @@ pub struct PruneReport {
     pub removed_messages: i64,
     pub reclaimed_bytes: i64,
     pub vacuumed: bool,
+}
+
+/// Database-growth caps. `storage.max_total_bytes` is enforced by SQLite's page limit, so a
+/// refused write never allocates a page; `storage.max_sessions` is checked inside the write
+/// transaction that would insert a session. `None` disables the corresponding cap.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct StorageLimits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_total_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_sessions: Option<u64>,
+}
+
+impl StorageLimits {
+    /// Read `storage.max_total_bytes` and `storage.max_sessions` from a merged config value.
+    /// Missing keys disable the cap; a present non-integer or negative value is refused rather
+    /// than silently ignored.
+    pub fn from_config(config: &serde_yaml::Value) -> Result<Self, AppError> {
+        let Some(storage) = config.get("storage") else {
+            return Ok(Self::default());
+        };
+        if !storage.is_mapping() {
+            return Err(AppError::InvalidInput(
+                "storage must be a mapping".to_owned(),
+            ));
+        }
+        Ok(Self {
+            max_total_bytes: config_count(storage, "max_total_bytes")?,
+            max_sessions: config_count(storage, "max_sessions")?,
+        })
+    }
+}
+
+fn config_count(section: &serde_yaml::Value, key: &str) -> Result<Option<u64>, AppError> {
+    let Some(value) = section.get(key) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let number = value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|number| u64::try_from(number).ok()));
+    number.map(Some).ok_or_else(|| {
+        AppError::InvalidInput(format!("storage.{key} must be a non-negative integer"))
+    })
+}
+
+/// What the store actually occupies and holds, plus the configured byte cap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StorageReport {
+    /// Main database plus its WAL sidecar, in bytes.
+    pub db_bytes: u64,
+    pub sessions: u64,
+    pub messages: u64,
+    pub limit_bytes: Option<u64>,
+}
+
+/// Outcome of [`SessionStore::open_recovering`]. A healthy database reports all `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RecoveryReport {
+    /// Where the damaged database (and its sidecars) was moved, if it was quarantined.
+    pub quarantined: Option<PathBuf>,
+    /// The backup copied over the damaged database.
+    pub restored_from: Option<PathBuf>,
+    /// Message rows the damaged database held that the restored backup does not. `None` when
+    /// the damaged file was too broken to count.
+    pub rows_lost: Option<u64>,
+}
+
+/// One imported session's provenance, stored beside the database because the schema is fixed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportProvenance {
+    pub session_id: String,
+    /// `json` or `markdown`: the interchange format that was read.
+    pub source: String,
+    /// The exporter string from the file, or `unknown`.
+    pub exporter: String,
+    /// The id the file carried, which may differ from the local id if a caller remaps it.
+    pub original_id: String,
+    /// The profile named by the file, when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    pub imported_at: i64,
+}
+
+/// Outcome of an import. An identical session already present is reported as `imported: false`
+/// and is not rewritten.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImportResult {
+    pub session_id: String,
+    pub imported: bool,
+    pub messages: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<ImportProvenance>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ImportMarkerFile {
+    version: u32,
+    imports: Vec<ImportProvenance>,
 }
 
 /// Export surface: the Markdown and standalone HTML renderings.
@@ -366,14 +476,37 @@ pub struct SessionStore {
     /// The profile this home serves; search never returns another profile's rows even if a
     /// state database were copied between homes.
     profile: String,
+    state_path: PathBuf,
+    limits: StorageLimits,
 }
 
 impl SessionStore {
+    /// Open the profile store without growth caps. Existing callers keep their behavior;
+    /// use [`Self::open_with_limits`] or [`Self::open_configured`] to enforce storage caps.
     pub fn open(home: &ProfileHome) -> Result<Self, AppError> {
+        Self::open_with_limits(home, StorageLimits::default())
+    }
+
+    /// Open with the `storage.max_total_bytes` / `storage.max_sessions` values from this home's
+    /// merged config. A malformed cap is refused instead of silently ignored.
+    pub fn open_configured(home: &ProfileHome) -> Result<Self, AppError> {
+        let limits = StorageLimits::from_config(&crate::config::load(home, false)?)?;
+        Self::open_with_limits(home, limits)
+    }
+
+    pub fn open_with_limits(home: &ProfileHome, limits: StorageLimits) -> Result<Self, AppError> {
         home.ensure()?;
         let state_path = home.state_path();
-        ensure_private_state_file(&state_path)?;
-        let connection = Connection::open(&state_path)?;
+        Self::open_path(&state_path, &home.name, limits)
+    }
+
+    fn open_path(
+        state_path: &Path,
+        profile: &str,
+        limits: StorageLimits,
+    ) -> Result<Self, AppError> {
+        ensure_private_state_file(state_path)?;
+        let connection = Connection::open(state_path)?;
         connection.execute_batch(
             // Several gateway/agent stores can open the same profile database; a writer waiting
             // on another connection's short transaction must outlast scheduler stalls and the
@@ -381,16 +514,95 @@ impl SessionStore {
             "PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 30000;",
         )?;
-        initialize_schema(&connection)?;
+        apply_storage_limits(&connection, limits)?;
+        if let Err(error) = initialize_schema(&connection) {
+            return Err(map_open_error(limits, state_path, error));
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&state_path, std::fs::Permissions::from_mode(0o600))?;
+            std::fs::set_permissions(state_path, std::fs::Permissions::from_mode(0o600))?;
         }
         Ok(Self {
             connection,
-            profile: home.name.clone(),
+            profile: profile.to_owned(),
+            state_path: state_path.to_owned(),
+            limits,
         })
+    }
+
+    /// Open the profile store, quarantining a corrupt database and restoring the newest backup
+    /// that opens cleanly. A damaged database with no usable backup is an error: this never
+    /// returns a fresh empty store over data that failed to load.
+    pub fn open_recovering(home: &ProfileHome) -> Result<(Self, RecoveryReport), AppError> {
+        Self::open_recovering_with_limits(home, StorageLimits::default())
+    }
+
+    pub fn open_recovering_with_limits(
+        home: &ProfileHome,
+        limits: StorageLimits,
+    ) -> Result<(Self, RecoveryReport), AppError> {
+        match Self::open_with_limits(home, limits) {
+            Ok(store) => Ok((store, RecoveryReport::default())),
+            Err(open_error) => {
+                let state_path = home.state_path();
+                if !state_path.is_file() {
+                    return Err(open_error);
+                }
+                let damage = match quick_check(&state_path) {
+                    QuickCheck::Corrupt(reason) => reason,
+                    QuickCheck::Clean | QuickCheck::Unavailable => return Err(open_error),
+                };
+                let damaged_rows = count_messages_best_effort(&state_path);
+                let backups = backup_candidates(&state_path);
+                for backup in backups {
+                    if !backup_is_valid(&backup) {
+                        continue;
+                    }
+                    let quarantined = match quarantine_database(&state_path) {
+                        Ok(path) => path,
+                        Err(error) => {
+                            return Err(AppError::InvalidInput(format!(
+                                "session database is corrupt ({damage}) and could not be quarantined: {error}"
+                            )))
+                        }
+                    };
+                    if let Err(error) = restore_backup(&backup, &state_path) {
+                        let _ = restore_quarantine(&quarantined, &state_path);
+                        return Err(AppError::InvalidInput(format!(
+                            "session database is corrupt ({damage}); restoring backup {} failed: {error}",
+                            backup.display()
+                        )));
+                    }
+                    let store = match Self::open_with_limits(home, limits) {
+                        Ok(store) => store,
+                        Err(error) => {
+                            return Err(AppError::InvalidInput(format!(
+                                "session database is corrupt ({damage}); backup {} restored but does not open: {error}",
+                                backup.display()
+                            )))
+                        }
+                    };
+                    let restored_rows = store.storage_report().map(|report| report.messages).ok();
+                    let rows_lost = match (damaged_rows, restored_rows) {
+                        (Some(damaged), Some(restored)) => Some(damaged.saturating_sub(restored)),
+                        _ => None,
+                    };
+                    return Ok((
+                        store,
+                        RecoveryReport {
+                            quarantined: Some(quarantined),
+                            restored_from: Some(backup),
+                            rows_lost,
+                        },
+                    ));
+                }
+                Err(AppError::InvalidInput(format!(
+                    "session database is corrupt ({damage}) and no valid backup was found in {}; refusing to open an empty store",
+                    state_path.display()
+                )))
+            }
+        }
     }
 
     pub fn create_session(
@@ -410,7 +622,9 @@ impl SessionStore {
         started_at: i64,
     ) -> Result<String, AppError> {
         let title = sanitize_title(title)?;
+        let max_sessions = self.limits.max_sessions;
         self.write_transaction(|connection| loop {
+            enforce_session_capacity(connection, max_sessions)?;
             let id = next_session_id(started_at);
             match connection.execute(
                 "INSERT INTO sessions (id, profile, model, title, started_at)
@@ -436,7 +650,9 @@ impl SessionStore {
         started_at: i64,
     ) -> Result<(), AppError> {
         let title = sanitize_title(title)?;
+        let max_sessions = self.limits.max_sessions;
         self.write_transaction(|connection| {
+            enforce_session_capacity(connection, max_sessions)?;
             connection.execute(
                 "INSERT INTO sessions (id, profile, model, title, started_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -850,23 +1066,428 @@ impl SessionStore {
         })
     }
 
+    /// Deterministic JSON transcript: the interchange format [`Self::import_session_json`]
+    /// reads back without losing tool-call ids or session lifecycle fields.
+    pub fn export_session_json(&self, session_id: &str) -> Result<String, AppError> {
+        let resume = self.resume(session_id)?;
+        let messages: Vec<Value> = resume
+            .messages
+            .iter()
+            .map(|message| {
+                json!({
+                    "role": message.role,
+                    "content": message.content,
+                    "created_at": message.created_at,
+                    "tool_name": message.tool_name,
+                    "tool_call_id": message.tool_call_id,
+                    "tool_calls": message.tool_calls,
+                })
+            })
+            .collect();
+        let transcript = json!({
+            "format": JSON_EXPORT_FORMAT,
+            "exporter": "hermes-agent-rs",
+            "profile": resume.session.profile,
+            "session": {
+                "id": resume.session.id,
+                "profile": resume.session.profile,
+                "model": resume.session.model,
+                "title": resume.session.title,
+                "started_at": resume.session.started_at,
+                "ended_at": resume.session.ended_at,
+                "end_reason": resume.session.end_reason,
+                "message_count": resume.session.message_count,
+            },
+            "messages": messages,
+        });
+        let mut text = serde_json::to_string_pretty(&transcript).map_err(|error| {
+            AppError::InvalidInput(format!("cannot render session JSON: {error}"))
+        })?;
+        text.push('\n');
+        Ok(text)
+    }
+
+    /// Import one JSON transcript (this store's [`Self::export_session_json`], or an upstream
+    /// `sessions export --format jsonl` session object). Validation is complete before the
+    /// write transaction, and an identical existing session is reported instead of duplicated.
+    pub fn import_session_json(&self, text: &str) -> Result<ImportResult, AppError> {
+        check_import_size(text)?;
+        let value: Value = serde_json::from_str(text).map_err(|error| {
+            AppError::InvalidInput(format!("invalid session import JSON: {error}"))
+        })?;
+        let value = match value {
+            Value::Array(mut entries) => {
+                if entries.len() != 1 {
+                    return Err(AppError::InvalidInput(
+                        "session import JSON must contain exactly one session".to_owned(),
+                    ));
+                }
+                entries.remove(0)
+            }
+            other => other,
+        };
+        let root = value.as_object().ok_or_else(|| {
+            AppError::InvalidInput("session import JSON must be an object".to_owned())
+        })?;
+        let (session, messages_value) = match root.get("session") {
+            Some(Value::Object(session)) => (
+                session,
+                root.get("messages").or_else(|| session.get("messages")),
+            ),
+            Some(_) => {
+                return Err(AppError::InvalidInput(
+                    "session import `session` must be an object".to_owned(),
+                ))
+            }
+            None => (root, root.get("messages")),
+        };
+        if let Some(format) = root
+            .get("format")
+            .or_else(|| session.get("format"))
+            .and_then(Value::as_str)
+        {
+            if format != JSON_EXPORT_FORMAT && format != "json" && format != "jsonl" {
+                return Err(AppError::InvalidInput(format!(
+                    "unsupported session import format: {format:?}"
+                )));
+            }
+        }
+        let session_profile = value_string(
+            session
+                .get("profile")
+                .or_else(|| session.get("profile_name")),
+            "profile",
+        )?;
+        let root_profile = value_string(root.get("profile"), "profile")?;
+        if let (Some(session_profile), Some(root_profile)) = (&session_profile, &root_profile) {
+            if session_profile != root_profile {
+                return Err(AppError::InvalidInput(format!(
+                    "session import names conflicting profiles: {session_profile:?} and {root_profile:?}"
+                )));
+            }
+        }
+        let exported_profile = session_profile.or(root_profile);
+        let exporter = value_string(
+            root.get("exporter").or_else(|| session.get("exporter")),
+            "exporter",
+        )?
+        .unwrap_or_else(|| "json".to_owned());
+        let id = value_string(
+            session
+                .get("id")
+                .or_else(|| session.get("session_id"))
+                .or_else(|| root.get("session_id")),
+            "id",
+        )?
+        .ok_or_else(|| AppError::InvalidInput("session import is missing id".to_owned()))?;
+        let title = value_string(session.get("title"), "title")?;
+        let model = value_string(session.get("model"), "model")?.unwrap_or_default();
+        let started_at = import_timestamp(
+            session
+                .get("started_at")
+                .or_else(|| session.get("created_at"))
+                .or_else(|| session.get("started")),
+            "started_at",
+        )?
+        .unwrap_or_else(now_seconds);
+        let ended_at = import_timestamp(session.get("ended_at"), "ended_at")?;
+        let end_reason = if ended_at.is_some() {
+            value_string(session.get("end_reason"), "end_reason")?
+        } else {
+            None
+        };
+        let messages_value = messages_value.ok_or_else(|| {
+            AppError::InvalidInput("session import is missing messages".to_owned())
+        })?;
+        let messages = messages_value.as_array().ok_or_else(|| {
+            AppError::InvalidInput("session import messages must be an array".to_owned())
+        })?;
+        let header_count = session
+            .get("message_count")
+            .or_else(|| root.get("message_count"))
+            .and_then(Value::as_i64);
+        let mut imported = Vec::with_capacity(messages.len());
+        let mut skipped_system = 0usize;
+        for (index, message) in messages.iter().enumerate() {
+            let message = message.as_object().ok_or_else(|| {
+                AppError::InvalidInput(format!(
+                    "session import messages[{index}] must be an object"
+                ))
+            })?;
+            let role = value_string(message.get("role"), &format!("messages[{index}].role"))?
+                .ok_or_else(|| {
+                    AppError::InvalidInput(format!(
+                        "session import messages[{index}].role is required"
+                    ))
+                })?;
+            if matches!(role.as_str(), "system" | "developer") {
+                // The fixed schema stores conversation roles only; foreign harness prompts are
+                // not part of the transcript a resumed conversation renders.
+                skipped_system += 1;
+                continue;
+            }
+            let content = imported_content(message.get("content").unwrap_or(&Value::Null));
+            let created_at = import_timestamp(
+                message
+                    .get("created_at")
+                    .or_else(|| message.get("timestamp")),
+                &format!("messages[{index}].created_at"),
+            )?
+            .unwrap_or(0);
+            let tool_name = value_string(
+                message.get("tool_name").or_else(|| message.get("name")),
+                &format!("messages[{index}].tool_name"),
+            )?;
+            let tool_call_id = value_string(
+                message.get("tool_call_id"),
+                &format!("messages[{index}].tool_call_id"),
+            )?;
+            let tool_calls = match message.get("tool_calls") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) => {
+                    Some(serde_json::from_str::<Value>(text).map_err(|error| {
+                        AppError::InvalidInput(format!(
+                            "session import messages[{index}].tool_calls is not valid JSON: {error}"
+                        ))
+                    })?)
+                }
+                Some(value) => Some(value.clone()),
+            };
+            imported.push(MessageInput {
+                role,
+                content,
+                created_at,
+                tool_name,
+                tool_call_id,
+                tool_calls,
+            });
+        }
+        if let Some(expected) = header_count {
+            let parsed = imported.len().saturating_add(skipped_system);
+            if expected != parsed as i64 {
+                return Err(AppError::InvalidInput(format!(
+                    "session import message count mismatch: header says {expected}, parsed {parsed}"
+                )));
+            }
+        }
+        self.import_validated(ImportedSession {
+            id,
+            title,
+            model,
+            started_at,
+            ended_at,
+            end_reason,
+            messages: finish_imported_messages(imported)?,
+            source: "json".to_owned(),
+            exporter,
+            profile: exported_profile,
+        })
+    }
+
+    /// Import a Markdown session export (this store's [`Self::export_session`] or the upstream
+    /// `session_export_md` renderer). The export checksum is verified when the file carries one.
+    pub fn import_session_markdown(&self, text: &str) -> Result<ImportResult, AppError> {
+        check_import_size(text)?;
+        let import = parse_markdown_export(text)?;
+        self.import_validated(import)
+    }
+
+    /// The provenance marker written when `session_id` was imported, if it still exists.
+    pub fn import_provenance(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<ImportProvenance>, AppError> {
+        let exists = self.read_transaction(|connection| {
+            let present: i64 = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                params![session_id],
+                |row| row.get(0),
+            )?;
+            Ok(present != 0)
+        })?;
+        if !exists {
+            return Ok(None);
+        }
+        let marker = read_import_marker(&self.import_marker_path())?;
+        Ok(marker
+            .imports
+            .into_iter()
+            .find(|provenance| provenance.session_id == session_id))
+    }
+
+    /// What the store holds now and the configured byte cap. `db_bytes` counts the main file
+    /// and its WAL sidecar.
+    pub fn storage_report(&self) -> Result<StorageReport, AppError> {
+        let (sessions, messages): (i64, i64) = self.read_transaction(|connection| {
+            let sessions =
+                connection.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))?;
+            let messages =
+                connection.query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))?;
+            Ok((sessions, messages))
+        })?;
+        Ok(StorageReport {
+            db_bytes: database_bytes(&self.state_path),
+            sessions: nonnegative(sessions),
+            messages: nonnegative(messages),
+            limit_bytes: self.limits.max_total_bytes,
+        })
+    }
+
+    fn import_marker_path(&self) -> PathBuf {
+        with_suffix(&self.state_path, ".imports.json")
+    }
+
+    fn import_validated(&self, import: ImportedSession) -> Result<ImportResult, AppError> {
+        if let Some(profile) = import.profile.as_deref() {
+            if !profile.is_empty() && profile != self.profile {
+                return Err(AppError::InvalidInput(format!(
+                    "cannot import session from profile {profile:?} into profile {:?}",
+                    self.profile
+                )));
+            }
+        }
+        validate_import_session_id(&import.id)?;
+        if import.messages.len() > MAX_IMPORT_MESSAGES {
+            return Err(AppError::InvalidInput(format!(
+                "session import exceeds the per-session message limit of {MAX_IMPORT_MESSAGES}"
+            )));
+        }
+        let title = sanitize_title(import.title.as_deref())?;
+        for message in &import.messages {
+            prepare_message(message)?;
+        }
+        let provenance = ImportProvenance {
+            session_id: import.id.clone(),
+            source: import.source,
+            exporter: import.exporter,
+            original_id: import.id.clone(),
+            profile: import.profile,
+            imported_at: now_seconds(),
+        };
+        let marker_path = self.import_marker_path();
+        let max_sessions = self.limits.max_sessions;
+        let profile = self.profile.clone();
+        let id = import.id;
+        let model = import.model;
+        let started_at = import.started_at;
+        let ended_at = import.ended_at;
+        let end_reason = import.end_reason;
+        let messages = import.messages;
+        self.write_transaction(|connection| {
+            let present: i64 = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                params![&id],
+                |row| row.get(0),
+            )?;
+            if present != 0 {
+                if existing_transcript_matches(connection, &id, &messages)? {
+                    let marker = read_import_marker(&marker_path)?;
+                    let provenance = marker
+                        .imports
+                        .into_iter()
+                        .find(|entry| entry.session_id == id);
+                    return Ok(ImportResult {
+                        session_id: id.clone(),
+                        imported: false,
+                        messages: messages.len(),
+                        provenance,
+                    });
+                }
+                return Err(AppError::InvalidInput(format!(
+                    "session already exists with a different transcript: {id}"
+                )));
+            }
+            enforce_session_capacity(connection, max_sessions)?;
+            connection.execute(
+                "INSERT INTO sessions (id, profile, model, title, started_at, ended_at, end_reason)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    &id,
+                    &profile,
+                    &model,
+                    title.as_deref(),
+                    started_at,
+                    ended_at,
+                    end_reason.as_deref()
+                ],
+            )?;
+            claim_title(connection, &id, title.as_deref())?;
+            for message in &messages {
+                insert_imported_message(connection, &id, message)?;
+            }
+            let mut marker = read_import_marker(&marker_path)?;
+            marker.imports.retain(|entry| entry.session_id != id);
+            marker.imports.push(provenance.clone());
+            marker
+                .imports
+                .sort_by(|left, right| left.session_id.cmp(&right.session_id));
+            write_import_marker(&marker_path, &marker)?;
+            Ok(ImportResult {
+                session_id: id.clone(),
+                imported: true,
+                messages: messages.len(),
+                provenance: Some(provenance),
+            })
+        })
+    }
+
     fn write_transaction<T, F>(&self, operation: F) -> Result<T, AppError>
     where
         F: FnOnce(&Connection) -> Result<T, AppError>,
     {
-        self.connection.execute_batch("BEGIN IMMEDIATE")?;
+        if let Err(error) = self.connection.execute_batch("BEGIN IMMEDIATE") {
+            return Err(self.map_write_error(error));
+        }
         match operation(&self.connection) {
             Ok(value) => match self.connection.execute_batch("COMMIT") {
                 Ok(()) => Ok(value),
                 Err(error) => {
                     let _ = self.connection.execute_batch("ROLLBACK");
-                    Err(error.into())
+                    let error = self.map_write_error(error);
+                    self.discard_wal_residue(&error);
+                    Err(error)
                 }
             },
             Err(error) => {
                 let _ = self.connection.execute_batch("ROLLBACK");
+                let error = self.map_app_write_error(error);
+                self.discard_wal_residue(&error);
                 Err(error)
             }
+        }
+    }
+
+    /// Translate SQLITE_FULL into the configured cap when a cap caused it. With no cap, a full
+    /// disk is a real filesystem failure and keeps SQLite's error.
+    fn map_write_error(&self, error: rusqlite::Error) -> AppError {
+        match (is_disk_full(&error), self.limits.max_total_bytes) {
+            (true, Some(limit)) => AppError::InvalidInput(storage_limit_message(
+                limit,
+                database_bytes(&self.state_path),
+            )),
+            _ => error.into(),
+        }
+    }
+
+    fn map_app_write_error(&self, error: AppError) -> AppError {
+        match error {
+            AppError::Persistence(error) => self.map_write_error(error),
+            other => other,
+        }
+    }
+
+    /// A failed write must not leave WAL frames that turn the cap into a residue: the rollback
+    /// already discarded the transaction; truncate the log so the next open starts from the
+    /// committed database image.
+    fn discard_wal_residue(&self, error: &AppError) {
+        let full = match error {
+            AppError::InvalidInput(message) => message.starts_with("storage limit reached:"),
+            _ => false,
+        };
+        if full {
+            let _ = self
+                .connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
         }
     }
 
@@ -1333,6 +1954,976 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+struct ImportedSession {
+    id: String,
+    title: Option<String>,
+    model: String,
+    started_at: i64,
+    ended_at: Option<i64>,
+    end_reason: Option<String>,
+    messages: Vec<MessageInput>,
+    source: String,
+    exporter: String,
+    profile: Option<String>,
+}
+
+fn check_import_size(text: &str) -> Result<(), AppError> {
+    if text.len() > MAX_IMPORT_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "session import exceeds the {MAX_IMPORT_BYTES} byte limit"
+        )));
+    }
+    Ok(())
+}
+
+fn value_string(value: Option<&Value>, field: &str) -> Result<Option<String>, AppError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(AppError::InvalidInput(format!(
+            "session import {field} must be a string"
+        ))),
+    }
+}
+
+fn import_timestamp(value: Option<&Value>, field: &str) -> Result<Option<i64>, AppError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number.as_i64().map(Some).ok_or_else(|| {
+            AppError::InvalidInput(format!(
+                "session import {field} must be an integer timestamp"
+            ))
+        }),
+        Some(Value::String(text)) => parse_timestamp_text(text).map(Some).ok_or_else(|| {
+            AppError::InvalidInput(format!(
+                "session import {field} is not a supported timestamp: {text:?}"
+            ))
+        }),
+        Some(_) => Err(AppError::InvalidInput(format!(
+            "session import {field} must be a timestamp"
+        ))),
+    }
+}
+
+fn parse_timestamp_text(text: &str) -> Option<i64> {
+    if let Ok(seconds) = text.parse::<i64>() {
+        return Some(seconds);
+    }
+    if let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(text) {
+        return Some(timestamp.timestamp());
+    }
+    chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%SZ")
+        .ok()
+        .map(|timestamp| timestamp.and_utc().timestamp())
+}
+
+/// JSON transcript content may be a string, an OpenAI content-part array, or a structured
+/// value. Structured parts flatten to text the way the upstream foreign-session reader does.
+fn imported_content(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .map(imported_content_part)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(object) => object
+            .get("text")
+            .or_else(|| object.get("content"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default()),
+        other => other.to_string(),
+    }
+}
+
+fn imported_content_part(value: &Value) -> String {
+    match value {
+        Value::Object(object) => object
+            .get("text")
+            .or_else(|| object.get("content"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| serde_json::to_string(value).unwrap_or_default()),
+        other => imported_content(other),
+    }
+}
+
+/// A Markdown export carries tool results without their `tool_call_id`. Pair each result with
+/// the nearest unmatched assistant call of the same tool name; anything still missing gets a
+/// stable synthetic id so the row stays a valid tool row.
+fn finish_imported_messages(
+    mut messages: Vec<MessageInput>,
+) -> Result<Vec<MessageInput>, AppError> {
+    let mut used = std::collections::BTreeSet::new();
+    for index in 0..messages.len() {
+        if messages[index].role != "tool" || messages[index].tool_call_id.is_some() {
+            continue;
+        }
+        let tool_name = messages[index].tool_name.clone().unwrap_or_default();
+        let mut pair = None;
+        'outer: for previous in (0..index).rev() {
+            if messages[previous].role != "assistant" {
+                continue;
+            }
+            let Some(calls) = messages[previous]
+                .tool_calls
+                .as_ref()
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for (call_index, call) in calls.iter().enumerate() {
+                if used.contains(&(previous, call_index)) {
+                    continue;
+                }
+                if tool_call_name(call).as_deref() == Some(tool_name.as_str()) {
+                    pair = Some((
+                        previous,
+                        call_index,
+                        tool_call_name(call).unwrap_or_default(),
+                        tool_call_id(call),
+                    ));
+                    break 'outer;
+                }
+            }
+        }
+        if let Some((previous, call_index, name, id)) = pair {
+            used.insert((previous, call_index));
+            if messages[index]
+                .tool_name
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                messages[index].tool_name = Some(name);
+            }
+            messages[index].tool_call_id = id;
+        }
+        if messages[index]
+            .tool_name
+            .as_deref()
+            .unwrap_or("")
+            .is_empty()
+        {
+            messages[index].tool_name = Some("tool".to_owned());
+        }
+        if messages[index].tool_call_id.is_none() {
+            messages[index].tool_call_id = Some(format!("imported-tool-{index}"));
+        }
+    }
+    for message in &messages {
+        prepare_message(message)?;
+    }
+    Ok(messages)
+}
+
+fn tool_call_name(call: &Value) -> Option<String> {
+    call.get("function")
+        .and_then(|function| function.get("name"))
+        .or_else(|| call.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn tool_call_id(call: &Value) -> Option<String> {
+    call.get("id").and_then(Value::as_str).map(str::to_owned)
+}
+
+fn validate_import_session_id(id: &str) -> Result<(), AppError> {
+    if id.is_empty() {
+        return Err(AppError::InvalidInput(
+            "session import id is empty".to_owned(),
+        ));
+    }
+    if id.len() > MAX_IMPORT_SESSION_ID_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "session import id exceeds {MAX_IMPORT_SESSION_ID_BYTES} bytes"
+        )));
+    }
+    if id.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput(
+            "session import id contains control characters".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn existing_transcript_matches(
+    connection: &Connection,
+    session_id: &str,
+    messages: &[MessageInput],
+) -> Result<bool, AppError> {
+    let mut statement = connection.prepare(
+        "SELECT role, content, created_at, tool_name, tool_call_id, tool_calls
+         FROM messages WHERE session_id = ?1 ORDER BY id ASC",
+    )?;
+    let mut rows = statement.query(params![session_id])?;
+    let mut index = 0usize;
+    while let Some(row) = rows.next()? {
+        let Some(message) = messages.get(index) else {
+            return Ok(false);
+        };
+        let role: String = row.get(0)?;
+        let content: String = row.get(1)?;
+        let created_at: i64 = row.get(2)?;
+        let tool_name: Option<String> = row.get(3)?;
+        let tool_call_id: Option<String> = row.get(4)?;
+        let tool_calls: Option<String> = row.get(5)?;
+        if role != message.role
+            || content != message.content
+            || created_at != message.created_at
+            || tool_name != message.tool_name
+            || tool_call_id != message.tool_call_id
+            || tool_calls != prepare_message(message)?
+        {
+            return Ok(false);
+        }
+        index += 1;
+    }
+    Ok(index == messages.len())
+}
+
+fn insert_imported_message(
+    connection: &Connection,
+    session_id: &str,
+    message: &MessageInput,
+) -> Result<(), AppError> {
+    let tool_calls = prepare_message(message)?;
+    connection.execute(
+        "INSERT INTO messages
+             (session_id, role, content, created_at, tool_name, tool_call_id, tool_calls)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            session_id,
+            &message.role,
+            &message.content,
+            message.created_at,
+            message.tool_name.as_deref(),
+            message.tool_call_id.as_deref(),
+            tool_calls.as_deref(),
+        ],
+    )?;
+    connection.execute(
+        "INSERT INTO message_fts (rowid, content, tool_name, tool_calls)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            connection.last_insert_rowid(),
+            &message.content,
+            message.tool_name.as_deref().unwrap_or(""),
+            tool_calls.as_deref().unwrap_or(""),
+        ],
+    )?;
+    Ok(())
+}
+
+fn read_import_marker(path: &Path) -> Result<ImportMarkerFile, AppError> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let marker: ImportMarkerFile = serde_json::from_slice(&bytes).map_err(|error| {
+                AppError::InvalidInput(format!(
+                    "import provenance file is malformed: {}: {error}",
+                    path.display()
+                ))
+            })?;
+            if marker.version != IMPORT_MARKER_VERSION {
+                return Err(AppError::InvalidInput(format!(
+                    "import provenance file has unsupported version {}: {}",
+                    marker.version,
+                    path.display()
+                )));
+            }
+            Ok(marker)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ImportMarkerFile {
+            version: IMPORT_MARKER_VERSION,
+            imports: Vec::new(),
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn write_import_marker(path: &Path, marker: &ImportMarkerFile) -> Result<(), AppError> {
+    let mut bytes = serde_json::to_vec_pretty(marker).map_err(|error| {
+        AppError::InvalidInput(format!("cannot encode import provenance: {error}"))
+    })?;
+    bytes.push(b'\n');
+    let temporary = with_suffix(
+        path,
+        &format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            IMPORT_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ),
+    );
+    let result = (|| -> Result<(), AppError> {
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn parse_markdown_export(text: &str) -> Result<ImportedSession, AppError> {
+    let (metadata, body) = markdown_frontmatter(text)?;
+    let format = metadata
+        .get("format")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            AppError::InvalidInput(
+                "session import is not a Hermes Markdown export (missing format)".to_owned(),
+            )
+        })?;
+    if !matches!(format, "markdown" | "md" | "qmd") {
+        return Err(AppError::InvalidInput(format!(
+            "unsupported session export format: {format:?}"
+        )));
+    }
+    let exporter = metadata
+        .get("exporter")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            AppError::InvalidInput(
+                "session import is not a Hermes Markdown export (missing exporter)".to_owned(),
+            )
+        })?;
+    if !exporter.to_ascii_lowercase().contains("hermes") {
+        return Err(AppError::InvalidInput(format!(
+            "session import exporter is not Hermes: {exporter:?}"
+        )));
+    }
+    let id = metadata
+        .get("session_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::InvalidInput("session import is missing session_id".to_owned()))?
+        .to_owned();
+    let title = metadata
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let model = metadata
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let profile = metadata
+        .get("profile")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let started_at = metadata_timestamp(&metadata, &["started_at", "created_at", "started"])?
+        .unwrap_or_else(now_seconds);
+    let ended_at = metadata_timestamp(&metadata, &["ended_at"])?;
+    let end_reason = if ended_at.is_some() {
+        metadata
+            .get("end_reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    verify_markdown_checksum(text)?;
+    let messages = parse_markdown_messages(body, format == "markdown")?;
+    if format == "markdown" {
+        // This store's renderer never writes system rows; upstream Markdown exports may, and
+        // those are skipped rather than imported with an invented role.
+        if let Some(expected) = metadata.get("message_count").and_then(Value::as_i64) {
+            if expected != messages.len() as i64 {
+                return Err(AppError::InvalidInput(format!(
+                    "session import message count mismatch: header says {expected}, parsed {}",
+                    messages.len()
+                )));
+            }
+        }
+    }
+    Ok(ImportedSession {
+        id,
+        title,
+        model,
+        started_at,
+        ended_at,
+        end_reason,
+        messages: finish_imported_messages(messages)?,
+        source: "markdown".to_owned(),
+        exporter: exporter.to_owned(),
+        profile,
+    })
+}
+
+fn markdown_frontmatter(text: &str) -> Result<(serde_json::Map<String, Value>, &str), AppError> {
+    let rest = text.strip_prefix("---\n").ok_or_else(|| {
+        AppError::InvalidInput(
+            "session import is not a Markdown export (missing frontmatter)".to_owned(),
+        )
+    })?;
+    let end = rest.find("\n---\n").ok_or_else(|| {
+        AppError::InvalidInput("session import Markdown frontmatter is not terminated".to_owned())
+    })?;
+    let header = &rest[..end];
+    let body = &rest[end + "\n---\n".len()..];
+    let mut metadata = serde_json::Map::new();
+    for line in header.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            return Err(AppError::InvalidInput(format!(
+                "session import frontmatter line is malformed: {line:?}"
+            )));
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(AppError::InvalidInput(
+                "session import frontmatter has an empty key".to_owned(),
+            ));
+        }
+        let raw = value.trim();
+        let parsed =
+            serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
+        metadata.insert(key.to_owned(), parsed);
+    }
+    Ok((metadata, body))
+}
+
+fn metadata_timestamp(
+    metadata: &serde_json::Map<String, Value>,
+    keys: &[&str],
+) -> Result<Option<i64>, AppError> {
+    for key in keys {
+        if let Some(value) = metadata.get(*key) {
+            if !value.is_null() {
+                return import_timestamp(Some(value), key);
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn verify_markdown_checksum(text: &str) -> Result<(), AppError> {
+    let mut digest = None;
+    for segment in text.split_inclusive('\n') {
+        let line = segment.trim_end_matches(['\n', '\r']);
+        let Some(value) = line
+            .strip_prefix("- SHA256 of exported body: `")
+            .and_then(|rest| rest.strip_suffix('`'))
+        else {
+            continue;
+        };
+        if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            digest = Some(value.to_owned());
+            break;
+        }
+    }
+    let Some(digest) = digest else {
+        return Ok(());
+    };
+    let expected_line = format!("- SHA256 of exported body: `{digest}`");
+    let mut pending = String::with_capacity(text.len());
+    for segment in text.split_inclusive('\n') {
+        let line = segment.trim_end_matches(['\n', '\r']);
+        if line == expected_line {
+            pending.push_str("- SHA256 of exported body: `pending`");
+            if segment.ends_with('\n') {
+                pending.push('\n');
+            }
+        } else {
+            pending.push_str(segment);
+        }
+    }
+    if sha256_hex(pending.as_bytes()) != digest {
+        return Err(AppError::InvalidInput(
+            "session import checksum mismatch".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_markdown_messages(
+    body: &str,
+    exact_separators: bool,
+) -> Result<Vec<MessageInput>, AppError> {
+    let heading = "## Messages\n";
+    let start = body.find(heading).ok_or_else(|| {
+        AppError::InvalidInput("session import has no Messages section".to_owned())
+    })?;
+    let mut section = &body[start + heading.len()..];
+    if let Some(end) = section.find("\n## Export verification") {
+        section = &section[..end];
+    }
+    let mut raw = Vec::new();
+    let mut current: Option<RawMarkdownMessage> = None;
+    for segment in section.split_inclusive('\n') {
+        let line = segment.trim_end_matches(['\n', '\r']);
+        if let Some((role, tool_name, created_at)) = parse_markdown_heading(line) {
+            if let Some(previous) = current.take() {
+                if previous.role != "system" {
+                    raw.push(previous.finish(exact_separators)?);
+                }
+            }
+            current = Some(RawMarkdownMessage {
+                role,
+                tool_name,
+                created_at: created_at.unwrap_or(0),
+                content: String::new(),
+            });
+        } else if let Some(message) = current.as_mut() {
+            message.content.push_str(segment);
+        }
+    }
+    if let Some(previous) = current.take() {
+        if previous.role != "system" {
+            raw.push(previous.finish(exact_separators)?);
+        }
+    }
+    Ok(raw)
+}
+
+struct RawMarkdownMessage {
+    role: String,
+    tool_name: Option<String>,
+    created_at: i64,
+    content: String,
+}
+
+impl RawMarkdownMessage {
+    fn finish(self, exact_separators: bool) -> Result<MessageInput, AppError> {
+        let (mut content, tool_calls) = split_markdown_section(&self.content, exact_separators)?;
+        // Both renderers put one blank line between a message heading and its body.
+        if let Some(rest) = content.strip_prefix('\n') {
+            content = rest.to_owned();
+        }
+        Ok(MessageInput {
+            role: self.role,
+            content,
+            created_at: self.created_at,
+            tool_name: self.tool_name,
+            tool_call_id: None,
+            tool_calls,
+        })
+    }
+}
+
+fn parse_markdown_heading(line: &str) -> Option<(String, Option<String>, Option<i64>)> {
+    let rest = line.strip_prefix("### ")?;
+    let (label, timestamp) = split_heading_timestamp(rest);
+    let created_at = timestamp.and_then(parse_timestamp_text);
+    let (role, tool_name) = match label {
+        "User" => ("user", None),
+        "Assistant" => ("assistant", None),
+        "System" | "Developer" => ("system", None),
+        "Tool" => ("tool", None),
+        other => {
+            if let Some(name) = other.strip_prefix("Tool - ") {
+                ("tool", Some(name.to_owned()))
+            } else if let Some(name) = other.strip_prefix("Tool — ") {
+                ("tool", Some(name.to_owned()))
+            } else if let Some(name) = other.strip_prefix("Tool: ") {
+                ("tool", Some(name.to_owned()))
+            } else {
+                return None;
+            }
+        }
+    };
+    Some((role.to_owned(), tool_name, created_at))
+}
+
+fn split_heading_timestamp(rest: &str) -> (&str, Option<&str>) {
+    for separator in [" — ", " - "] {
+        if let Some((label, stamp)) = rest.rsplit_once(separator) {
+            if parse_timestamp_text(stamp).is_some() {
+                return (label, Some(stamp));
+            }
+        }
+    }
+    (rest, None)
+}
+
+fn split_markdown_section(
+    section: &str,
+    exact_separators: bool,
+) -> Result<(String, Option<Value>), AppError> {
+    let markers = ["\n#### Tool calls\n", "\n## Tool calls\n"];
+    let mut found = None;
+    for marker in markers {
+        if let Some(index) = section.find(marker) {
+            if found.map_or(true, |(best, _)| index < best) {
+                found = Some((index, marker));
+            }
+        }
+    }
+    match found {
+        Some((index, marker)) => {
+            let mut content = section[..index].to_owned();
+            // Our renderer leaves one structural newline before its four-hash marker; the
+            // upstream renderer leaves two before its two-hash marker.
+            let structural = if marker.starts_with("\n####") { 1 } else { 2 };
+            for _ in 0..structural {
+                if content.ends_with('\n') {
+                    content.pop();
+                }
+            }
+            let tool_calls = parse_tool_calls_block(&section[index + marker.len()..])?;
+            Ok((content, Some(tool_calls)))
+        }
+        None if exact_separators => Ok((strip_message_separator(section), None)),
+        None => Ok((section.trim_end_matches('\n').to_owned(), None)),
+    }
+}
+
+fn strip_message_separator(section: &str) -> String {
+    if let Some(rest) = section.strip_suffix("\n\n") {
+        rest.to_owned()
+    } else if let Some(rest) = section.strip_suffix('\n') {
+        rest.to_owned()
+    } else {
+        section.to_owned()
+    }
+}
+
+fn parse_tool_calls_block(rest: &str) -> Result<Value, AppError> {
+    let fence = "```json\n";
+    let start = rest.find(fence).ok_or_else(|| {
+        AppError::InvalidInput("session import tool-call section has no JSON block".to_owned())
+    })? + fence.len();
+    let end = rest[start..].find("\n```").ok_or_else(|| {
+        AppError::InvalidInput("session import tool-call JSON block is not terminated".to_owned())
+    })?;
+    serde_json::from_str(&rest[start..start + end]).map_err(|error| {
+        AppError::InvalidInput(format!(
+            "session import tool-call JSON is malformed: {error}"
+        ))
+    })
+}
+
+enum QuickCheck {
+    Clean,
+    Corrupt(String),
+    Unavailable,
+}
+
+fn quick_check(path: &Path) -> QuickCheck {
+    let connection =
+        match Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            Ok(connection) => connection,
+            Err(error) => return classify_quick_check_error(error.to_string()),
+        };
+    let mut statement = match connection.prepare("PRAGMA quick_check") {
+        Ok(statement) => statement,
+        Err(error) => return classify_quick_check_error(error.to_string()),
+    };
+    let mut rows = match statement.query([]) {
+        Ok(rows) => rows,
+        Err(error) => return classify_quick_check_error(error.to_string()),
+    };
+    let mut checked = false;
+    loop {
+        match rows.next() {
+            Ok(Some(row)) => {
+                checked = true;
+                let value: String = match row.get(0) {
+                    Ok(value) => value,
+                    Err(_error) => return QuickCheck::Unavailable,
+                };
+                if value != "ok" {
+                    return QuickCheck::Corrupt(value);
+                }
+            }
+            Ok(None) => break,
+            Err(error) => return classify_quick_check_error(error.to_string()),
+        }
+    }
+    if checked {
+        QuickCheck::Clean
+    } else {
+        QuickCheck::Unavailable
+    }
+}
+
+fn classify_quick_check_error(message: String) -> QuickCheck {
+    let lowered = message.to_ascii_lowercase();
+    let corrupt = [
+        "malformed",
+        "not a database",
+        "corrupt",
+        "database disk image",
+        "file is encrypted",
+        "invalid page",
+    ]
+    .iter()
+    .any(|marker| lowered.contains(marker));
+    if corrupt {
+        QuickCheck::Corrupt(message)
+    } else {
+        QuickCheck::Unavailable
+    }
+}
+
+fn count_messages_best_effort(path: &Path) -> Option<u64> {
+    let connection =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    connection
+        .query_row("SELECT COUNT(*) FROM messages", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .ok()
+        .and_then(|count| u64::try_from(count).ok())
+}
+
+fn backup_candidates(state_path: &Path) -> Vec<PathBuf> {
+    let Some(parent) = state_path.parent() else {
+        return Vec::new();
+    };
+    let Some(name) = state_path.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.bak-");
+    let mut candidates = Vec::new();
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        if !file_name.starts_with(&prefix) {
+            continue;
+        }
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let suffix = &file_name[prefix.len()..];
+        let stamp = suffix
+            .split(['-', '_', '.'])
+            .next()
+            .and_then(|part| part.parse::<i64>().ok())
+            .unwrap_or(i64::MIN);
+        let mtime = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+            .unwrap_or(i64::MIN);
+        candidates.push((stamp, mtime, file_name, entry.path()));
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| right.1.cmp(&left.1))
+            .then_with(|| right.2.cmp(&left.2))
+    });
+    candidates.into_iter().map(|(_, _, _, path)| path).collect()
+}
+
+fn backup_is_valid(backup: &Path) -> bool {
+    match quick_check(backup) {
+        QuickCheck::Clean => {}
+        QuickCheck::Corrupt(_) | QuickCheck::Unavailable => return false,
+    }
+    if !backup_has_core_schema(backup) {
+        return false;
+    }
+    backup_schema_opens(backup)
+}
+
+fn backup_has_core_schema(backup: &Path) -> bool {
+    let Ok(connection) =
+        Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return false;
+    };
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'table' AND name IN ('sessions', 'messages')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count == 2)
+        .unwrap_or(false)
+}
+
+fn backup_schema_opens(backup: &Path) -> bool {
+    let temporary = temporary_sqlite_path(backup);
+    cleanup_sqlite_files(&temporary);
+    if std::fs::copy(backup, &temporary).is_err() {
+        cleanup_sqlite_files(&temporary);
+        return false;
+    }
+    let wal = with_suffix(backup, "-wal");
+    if wal.is_file() {
+        let _ = std::fs::copy(&wal, with_suffix(&temporary, "-wal"));
+    }
+    let valid =
+        SessionStore::open_path(&temporary, "recovery-check", StorageLimits::default()).is_ok();
+    cleanup_sqlite_files(&temporary);
+    valid
+}
+
+fn quarantine_database(state_path: &Path) -> Result<PathBuf, AppError> {
+    let stamp = now_seconds();
+    let mut quarantined = with_suffix(state_path, &format!(".corrupt-{stamp}"));
+    let mut attempt = 0u32;
+    while quarantined.exists() {
+        attempt = attempt.saturating_add(1);
+        quarantined = with_suffix(state_path, &format!(".corrupt-{stamp}-{attempt}"));
+    }
+    std::fs::rename(state_path, &quarantined)?;
+    for suffix in ["-wal", "-shm"] {
+        let source = with_suffix(state_path, suffix);
+        if source.exists() {
+            let _ = std::fs::rename(&source, with_suffix(&quarantined, suffix));
+        }
+    }
+    let marker = with_suffix(state_path, ".imports.json");
+    if marker.exists() {
+        let _ = std::fs::rename(&marker, with_suffix(&quarantined, ".imports.json"));
+    }
+    Ok(quarantined)
+}
+
+fn restore_backup(backup: &Path, state_path: &Path) -> Result<(), AppError> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let destination = with_suffix(state_path, suffix);
+        match std::fs::remove_file(&destination) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    std::fs::copy(backup, state_path)?;
+    let wal = with_suffix(backup, "-wal");
+    if wal.is_file() {
+        std::fs::copy(wal, with_suffix(state_path, "-wal"))?;
+    }
+    let _ = std::fs::remove_file(with_suffix(state_path, ".imports.json"));
+    let marker = with_suffix(backup, ".imports.json");
+    if marker.is_file() {
+        std::fs::copy(marker, with_suffix(state_path, ".imports.json"))?;
+    }
+    Ok(())
+}
+
+fn restore_quarantine(quarantined: &Path, state_path: &Path) -> Result<(), AppError> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(with_suffix(state_path, suffix));
+    }
+    std::fs::rename(quarantined, state_path)?;
+    for suffix in ["-wal", "-shm"] {
+        let source = with_suffix(quarantined, suffix);
+        if source.exists() {
+            let _ = std::fs::rename(source, with_suffix(state_path, suffix));
+        }
+    }
+    let marker = with_suffix(quarantined, ".imports.json");
+    if marker.exists() {
+        let _ = std::fs::rename(marker, with_suffix(state_path, ".imports.json"));
+    }
+    Ok(())
+}
+
+fn cleanup_sqlite_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(with_suffix(path, suffix));
+    }
+}
+
+fn temporary_sqlite_path(reference: &Path) -> PathBuf {
+    let name = reference
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "restore-check".to_owned());
+    reference.with_file_name(format!(
+        ".{name}.restore-check-{}-{}",
+        std::process::id(),
+        IMPORT_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn apply_storage_limits(connection: &Connection, limits: StorageLimits) -> Result<(), AppError> {
+    let Some(limit) = limits.max_total_bytes else {
+        return Ok(());
+    };
+    let page_size: i64 = connection.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+    let page_size = u64::try_from(page_size).unwrap_or(4096).max(1);
+    let pages = (limit / page_size).max(1);
+    let pages = i64::try_from(pages).unwrap_or(i64::MAX);
+    connection.pragma_update(None, "max_page_count", pages)?;
+    Ok(())
+}
+
+fn map_open_error(limits: StorageLimits, state_path: &Path, error: AppError) -> AppError {
+    match error {
+        AppError::Persistence(error) if is_disk_full(&error) => match limits.max_total_bytes {
+            Some(limit) => {
+                AppError::InvalidInput(storage_limit_message(limit, database_bytes(state_path)))
+            }
+            None => error.into(),
+        },
+        other => other,
+    }
+}
+
+fn is_disk_full(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.code == rusqlite::ErrorCode::DiskFull
+    )
+}
+
+fn storage_limit_message(limit: u64, current: u64) -> String {
+    format!(
+        "storage limit reached: state database is {current} bytes, limit is {limit} bytes (storage.max_total_bytes)"
+    )
+}
+
+fn session_limit_message(limit: u64, current: u64) -> String {
+    format!(
+        "session limit reached: {current} sessions stored, limit is {limit} (storage.max_sessions)"
+    )
+}
+
+fn enforce_session_capacity(connection: &Connection, limit: Option<u64>) -> Result<(), AppError> {
+    let Some(limit) = limit else {
+        return Ok(());
+    };
+    let count: i64 = connection.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))?;
+    let count = nonnegative(count);
+    if count >= limit {
+        return Err(AppError::InvalidInput(session_limit_message(limit, count)));
+    }
+    Ok(())
+}
+
+fn database_bytes(state_path: &Path) -> u64 {
+    ["", "-wal"]
+        .iter()
+        .filter_map(|suffix| std::fs::metadata(with_suffix(state_path, suffix)).ok())
+        .map(|metadata| metadata.len())
+        .sum()
 }
 
 fn render_markdown_export(resume: &SessionResume) -> String {

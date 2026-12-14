@@ -18,6 +18,8 @@ pub mod home;
 pub mod mcp;
 pub mod media;
 pub mod operations;
+pub mod profile_lifecycle;
+pub mod session_rules;
 pub mod persistence;
 pub mod platforms;
 pub mod plugins;

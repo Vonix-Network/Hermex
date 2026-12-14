@@ -14,7 +14,9 @@
 //! * [`dirs`] — `hermes_dir_acl` owner-only directory creation and repair.
 //! * [`process`] — boot-id + `/proc/<pid>/stat` start-time fingerprinting.
 //! * [`dotenv`] — `hermes_cli.dotenv_parser` quoting, escapes and `${VAR:-default}`.
-//! * [`yaml`] — `hermes_yaml` duplicate refusal, merge keys, expansion and 1.1 coercion.
+//! * [`redact`] — `agent.redact` log-bound secret shapes and registered values.
+//! * [`logging`] — `hermes_logging` level routing, profile-zone timestamps and sinks.
+//! * [`yaml`] — `hermes_yaml` duplicate refusal, merge keys, expansion and 1.1 accessors.
 
 // ---------------------------------------------------------------------------
 // paths — L1-01
@@ -2707,6 +2709,1316 @@ pub mod dotenv {
 }
 
 // ---------------------------------------------------------------------------
+// redact — L1-04
+// ---------------------------------------------------------------------------
+
+/// Secret redaction for log-bound text.
+///
+/// The oracle's `agent.redact` preserves a head/tail preview for shaped tokens. A log
+/// sink is a persistence boundary, so this port masks the whole value: no prefix or
+/// suffix of a secret reaches a file, stream or ring buffer. Registered exact values
+/// are always masked, even when shape redaction is disabled (the oracle's vault-value
+/// boundary has the same unconditional behaviour).
+pub mod redact {
+    /// Replacement for a masked secret.
+    pub const MARKER: &str = "[REDACTED]";
+
+    const PRIVATE_KEY_MARKER: &str = "[REDACTED PRIVATE KEY]";
+
+    /// Prefixes (longest first), with the minimum opaque body length that makes the
+    /// token a credential rather than prose (``sk-learn`` is not a token).
+    const TOKEN_PREFIXES: &[(&str, usize)] = &[
+        ("AGE-SECRET-KEY-1", 20),
+        ("github_pat_", 10),
+        ("GR1348941", 10),
+        ("ctx7sk-", 10),
+        ("glagent-", 10),
+        ("glcbt-", 10),
+        ("glffct-", 10),
+        ("glimt-", 10),
+        ("gloas-", 10),
+        ("glpat-", 10),
+        ("glptt-", 10),
+        ("glrtr-", 10),
+        ("glrt-", 10),
+        ("glsoat-", 10),
+        ("glwt-", 10),
+        ("glft-", 10),
+        ("gldt-", 10),
+        ("retaindb_", 10),
+        ("bb_live_", 10),
+        ("sk_live_", 10),
+        ("sk_test_", 10),
+        ("dop_v1_", 10),
+        ("doo_v1_", 10),
+        ("am_org_", 20),
+        ("gAAAA", 20),
+        ("GOCSPX-", 8),
+        ("AIza", 30),
+        ("ya29.", 20),
+        ("AQ.", 40),
+        ("1//0", 20),
+        ("xapp-", 10),
+        ("xoxb-", 10),
+        ("xoxa-", 10),
+        ("xoxp-", 10),
+        ("xoxr-", 10),
+        ("xoxs-", 10),
+        ("pplx-", 10),
+        ("pypi-", 10),
+        ("tvly-", 10),
+        ("hsk-", 10),
+        ("xai-", 30),
+        ("fw-", 30),
+        ("pk-lf-", 8),
+        ("glc_", 29),
+        ("glsa_", 10),
+        ("ghp_", 10),
+        ("gho_", 10),
+        ("ghu_", 10),
+        ("ghs_", 10),
+        ("ghr_", 10),
+        ("fal_", 10),
+        ("fc-", 10),
+        ("SG.", 22),
+        ("hf_", 10),
+        ("r8_", 10),
+        ("npm_", 10),
+        ("am_", 20),
+        ("sk_", 10),
+        ("exa_", 10),
+        ("gsk_", 10),
+        ("syt_", 10),
+        ("mem0_", 10),
+        ("brv_", 10),
+        ("ntn_", 10),
+        ("fw_", 30),
+        ("fpk_", 30),
+        ("sk-", 10),
+    ];
+
+    const SENSITIVE_QUERY_PARAMS: &[&str] = &[
+        "accesstoken",
+        "refreshtoken",
+        "idtoken",
+        "token",
+        "apikey",
+        "clientsecret",
+        "password",
+        "auth",
+        "jwt",
+        "session",
+        "secret",
+        "key",
+        "code",
+        "signature",
+        "xamzsignature",
+        "xgoogsignature",
+        "sig",
+        "usertoken",
+    ];
+
+    const SECRET_FLAGS: &[&str] = &[
+        "--client-secret",
+        "--access-token",
+        "--auth-token",
+        "--passphrase",
+        "--password",
+        "--apikey",
+        "--api-key",
+        "--passwd",
+        "--secret",
+        "--token",
+        "--pass",
+    ];
+
+    /// A redaction policy with an explicit on/off switch and registered exact values.
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct Redactor {
+        enabled: bool,
+        secrets: Vec<String>,
+    }
+
+    impl std::fmt::Debug for Redactor {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Redactor")
+                .field("enabled", &self.enabled)
+                .field("registered_values", &self.secrets.len())
+                .finish()
+        }
+    }
+
+    impl Redactor {
+        /// Registered values are sorted longest-first so a shorter value cannot cut a
+        /// longer one apart and leave its tail visible. `Debug` never prints the values.
+        pub fn new(secrets: impl IntoIterator<Item = String>) -> Self {
+            let mut ordered: Vec<String> = Vec::new();
+            for secret in secrets {
+                let secret = secret.trim_matches('\0').to_string();
+                if secret.is_empty()
+                    || secret == MARKER
+                    || secret == PRIVATE_KEY_MARKER
+                    || secret.trim().is_empty()
+                    || ordered.contains(&secret)
+                {
+                    continue;
+                }
+                ordered.push(secret);
+            }
+            ordered.sort_by_key(|value| std::cmp::Reverse(value.len()));
+            Self {
+                enabled: true,
+                secrets: ordered,
+            }
+        }
+
+        /// Disable shape redaction. Registered exact values are still masked.
+        pub fn disabled(mut self) -> Self {
+            self.enabled = false;
+            self
+        }
+
+        pub fn is_enabled(&self) -> bool {
+            self.enabled
+        }
+
+        pub fn redact(&self, text: &str) -> String {
+            let exact = redact_exact(text, &self.secrets);
+            if self.enabled {
+                redact_shapes(&exact)
+            } else {
+                exact
+            }
+        }
+    }
+
+    /// Shape redaction with no registered values.
+    pub fn redact_shapes(text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let mut text = redact_private_keys(text);
+        text = redact_prefixed_tokens(&text);
+        text = redact_scheme_tokens(&text);
+        text = redact_jwts(&text);
+        text = redact_telegram_tokens(&text);
+        text = redact_flags(&text);
+        text = redact_authorization_headers(&text);
+        text = redact_url_credentials(&text);
+        text = redact_assignments(&text);
+        text
+    }
+
+    /// Registered-value redaction plus shape redaction.
+    pub fn redact(text: &str, secrets: &[String]) -> String {
+        Redactor::new(secrets.iter().cloned()).redact(text)
+    }
+
+    fn redact_exact(text: &str, secrets: &[String]) -> String {
+        let mut out = text.to_owned();
+        for secret in secrets {
+            if out.contains(secret.as_str()) {
+                out = out.replace(secret.as_str(), MARKER);
+            }
+        }
+        out
+    }
+
+    fn redact_private_keys(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find("-----BEGIN") {
+            out.push_str(&rest[..start]);
+            let after = &rest[start..];
+            let Some(header_close) = after[10..].find("-----").map(|offset| 10 + offset + 5) else {
+                out.push_str(after);
+                return out;
+            };
+            if !after[..header_close].contains("PRIVATE KEY") {
+                out.push_str(&after[..header_close]);
+                rest = &after[header_close..];
+                continue;
+            }
+            let body = &after[header_close..];
+            let Some(end_start) = body.find("-----END") else {
+                out.push_str(PRIVATE_KEY_MARKER);
+                return out;
+            };
+            let end_tail = &body[end_start..];
+            let end_len = end_tail[8..]
+                .find("-----")
+                .map(|offset| 8 + offset + 5)
+                .unwrap_or(end_tail.len());
+            out.push_str(PRIVATE_KEY_MARKER);
+            rest = &body[end_start + end_len..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn redact_prefixed_tokens(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut index = 0;
+        while index < bytes.len() {
+            let mut matched = None;
+            for &(prefix, minimum) in TOKEN_PREFIXES {
+                if !text[index..].starts_with(prefix) {
+                    continue;
+                }
+                let body_start = index + prefix.len();
+                let body_end = scan_token_body(bytes, body_start, prefix);
+                if body_end - body_start < minimum
+                    || !text[body_start..body_end]
+                        .bytes()
+                        .any(|b| b.is_ascii_alphanumeric())
+                {
+                    continue;
+                }
+                let boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
+                let glued = index > 0
+                    && matches!(bytes[index - 1], b'_' | b'-')
+                    && looks_opaque(&text[index..body_end]);
+                if boundary || glued {
+                    matched = Some(body_end);
+                    break;
+                }
+            }
+            if let Some(end) = matched {
+                out.push_str(&text[copied..index]);
+                out.push_str(MARKER);
+                copied = end;
+                index = end;
+            } else {
+                index += next_char_len(&text[index..]);
+            }
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    fn scan_token_body(bytes: &[u8], mut index: usize, prefix: &str) -> usize {
+        let base64_body = prefix.starts_with("gAAAA") || prefix.starts_with("glc_");
+        while index < bytes.len() {
+            let byte = bytes[index];
+            let allowed = byte.is_ascii_alphanumeric()
+                || byte == b'_'
+                || byte == b'-'
+                || byte == b'.'
+                || (base64_body && matches!(byte, b'+' | b'/' | b'='));
+            if !allowed {
+                break;
+            }
+            index += 1;
+        }
+        index
+    }
+
+    /// A long mixed-case/digit run is a real token body; a hyphenated dictionary word
+    /// glued to a prefix is not.
+    fn looks_opaque(value: &str) -> bool {
+        let mut longest = 0usize;
+        let mut current = 0usize;
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() {
+                current += 1;
+                longest = longest.max(current);
+            } else {
+                current = 0;
+            }
+        }
+        if longest < 16 {
+            return false;
+        }
+        value
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|run| {
+                run.len() >= 16
+                    && !run.chars().all(|c| c.is_ascii_digit())
+                    && !run.chars().all(|c| c.is_ascii_lowercase())
+                    && !run.chars().all(|c| c.is_ascii_uppercase())
+            })
+    }
+
+    fn redact_scheme_tokens(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut search = 0;
+        while let Some(offset) = find_ci(&text[search..], "bearer") {
+            let start = search + offset;
+            let after = &text[start + 6..];
+            if !after.starts_with([' ', '\t']) {
+                search = start + 6;
+                continue;
+            }
+            if start > 0 && text.as_bytes()[start - 1].is_ascii_alphanumeric() {
+                search = start + 6;
+                continue;
+            }
+            let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+            let value_start = start + 6 + spaces;
+            let value_end = scan_until_delimiter(text, value_start);
+            let value = &text[value_start..value_end];
+            if value.len() >= 8 && !is_marker(value) {
+                out.push_str(&text[copied..value_start]);
+                out.push_str(MARKER);
+                copied = value_end;
+            }
+            search = value_end.max(start + 6);
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    fn redact_authorization_headers(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut search = 0;
+        while let Some(offset) = find_ci(&text[search..], "authorization") {
+            let start = search + offset;
+            let after = &text[start + "authorization".len()..];
+            let Some(colon) = after.find(':') else {
+                search = start + "authorization".len();
+                continue;
+            };
+            if colon > 32 {
+                search = start + "authorization".len();
+                continue;
+            }
+            let value_start = start + "authorization".len() + colon + 1;
+            let mut credential_start = value_start;
+            while credential_start < text.len()
+                && matches!(text.as_bytes()[credential_start], b' ' | b'\t')
+            {
+                credential_start += 1;
+            }
+            let scheme_end = scan_until_whitespace(text, credential_start);
+            let has_scheme = text
+                .as_bytes()
+                .get(scheme_end)
+                .is_some_and(|byte| matches!(byte, b' ' | b'\t'));
+            let mut credential = if has_scheme {
+                scheme_end
+            } else {
+                credential_start
+            };
+            while credential < text.len() && matches!(text.as_bytes()[credential], b' ' | b'\t') {
+                credential += 1;
+            }
+            let credential_end = scan_until_delimiter(text, credential);
+            if credential_end > credential
+                && !is_marker(&text[credential..credential_end])
+                && text[credential..credential_end].len() >= 8
+            {
+                out.push_str(&text[copied..credential]);
+                out.push_str(MARKER);
+                copied = credential_end;
+            }
+            search = credential_end.max(start + "authorization".len());
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    fn redact_jwts(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut search = 0;
+        while let Some(offset) = text[search..].find("eyJ") {
+            let start = search + offset;
+            if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
+                search = start + 3;
+                continue;
+            }
+            let mut end = scan_alnum_dash(bytes, start + 3);
+            if end - start < 13 {
+                search = start + 3;
+                continue;
+            }
+            for _ in 0..2 {
+                if end < bytes.len() && bytes[end] == b'.' {
+                    let segment = scan_alnum_dash(bytes, end + 1);
+                    if segment - end - 1 >= 4 {
+                        end = segment;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            out.push_str(&text[copied..start]);
+            out.push_str(MARKER);
+            copied = end;
+            search = end;
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    fn scan_alnum_dash(bytes: &[u8], mut index: usize) -> usize {
+        while index < bytes.len()
+            && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'-'))
+        {
+            index += 1;
+        }
+        index
+    }
+
+    fn redact_telegram_tokens(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index].is_ascii_digit() {
+                let digits_start = index;
+                let mut digits_end = index;
+                while digits_end < bytes.len() && bytes[digits_end].is_ascii_digit() {
+                    digits_end += 1;
+                }
+                let digit_count = digits_end - digits_start;
+                if (8..=10).contains(&digit_count)
+                    && bytes.get(digits_end) == Some(&b':')
+                    && (digits_start == 0 || !bytes[digits_start - 1].is_ascii_alphanumeric())
+                {
+                    let body_start = digits_end + 1;
+                    let body_end = scan_alnum_dash(bytes, body_start);
+                    if body_end - body_start >= 35 {
+                        out.push_str(&text[copied..digits_start]);
+                        out.push_str(MARKER);
+                        copied = body_end;
+                        index = body_end;
+                        continue;
+                    }
+                }
+                index = digits_end;
+            } else {
+                index += next_char_len(&text[index..]);
+            }
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    fn redact_flags(text: &str) -> String {
+        let mut text = text.to_owned();
+        for flag in SECRET_FLAGS {
+            text = redact_flag(&text, flag);
+        }
+        text
+    }
+
+    fn redact_flag(text: &str, flag: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut search = 0;
+        while let Some(offset) = find_ci(&text[search..], flag) {
+            let start = search + offset;
+            let after_flag = &text[start + flag.len()..];
+            if after_flag.starts_with('=') {
+                search = start + flag.len();
+                continue;
+            }
+            if !after_flag.starts_with([' ', '\t']) {
+                search = start + flag.len();
+                continue;
+            }
+            let spaces = after_flag.len() - after_flag.trim_start_matches([' ', '\t']).len();
+            let value_start = start + flag.len() + spaces;
+            let value_end = scan_until_delimiter(text, value_start);
+            let value = &text[value_start..value_end];
+            if !value.is_empty()
+                && !value.starts_with(['-', '$', '<', '{', '%'])
+                && !value.chars().all(|c| c.is_ascii_digit())
+                && !is_flag_placeholder(value)
+                && !is_marker(value)
+            {
+                out.push_str(&text[copied..value_start]);
+                out.push_str(MARKER);
+                copied = value_end;
+            }
+            search = value_end.max(start + flag.len());
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    fn is_flag_placeholder(value: &str) -> bool {
+        value
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || matches!(c, '_' | '-'))
+            || (value.len() <= 8 && value.chars().all(|c| c.is_ascii_lowercase()))
+            || value.starts_with('[')
+            || value.starts_with('(')
+            || value.ends_with("...")
+            || value.ends_with("xxx")
+            || value.ends_with("XXX")
+    }
+
+    fn redact_assignments(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut index = 0;
+        while index < bytes.len() {
+            if matches!(bytes[index], b'=' | b':') {
+                if let Some((value_start, value_end, key_start, key_end)) =
+                    assignment_span(text, index)
+                {
+                    let key = &text[key_start..key_end];
+                    let value = &text[value_start..value_end];
+                    if should_redact_assignment(key, value) {
+                        out.push_str(&text[copied..value_start]);
+                        out.push_str(MARKER);
+                        copied = value_end;
+                        index = value_end;
+                        continue;
+                    }
+                }
+            }
+            index += next_char_len(&text[index..]);
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    /// `(value_start, value_end, key_start, key_end)` for a `key=value`, `key: value`,
+    /// `"key": "value"` or `--flag=value` occurrence. The value span excludes quotes so
+    /// the quotes survive around the marker.
+    fn assignment_span(text: &str, separator: usize) -> Option<(usize, usize, usize, usize)> {
+        let bytes = text.as_bytes();
+        if separator + 1 < bytes.len() && bytes[separator + 1] == b'=' {
+            return None;
+        }
+        if separator > 0 && matches!(bytes[separator - 1], b'!' | b'<' | b'>' | b'=') {
+            return None;
+        }
+        if separator + 2 < bytes.len()
+            && bytes[separator + 1] == b'/'
+            && bytes[separator + 2] == b'/'
+        {
+            return None;
+        }
+        let mut key_end = separator;
+        while key_end > 0 && bytes[key_end - 1] == b' ' {
+            key_end -= 1;
+        }
+        if key_end == 0 || bytes[key_end - 1].is_ascii_whitespace() {
+            return None;
+        }
+        let (key_start, key_stop);
+        if matches!(bytes[key_end - 1], b'"' | b'\'') {
+            let quote = bytes[key_end - 1];
+            let close = key_end - 1;
+            let mut start = close;
+            while start > 0 {
+                start -= 1;
+                if bytes[start] == quote {
+                    break;
+                }
+            }
+            if bytes.get(start) != Some(&quote) || start == close {
+                return None;
+            }
+            key_start = start + 1;
+            key_stop = close;
+        } else {
+            let mut start = key_end;
+            while start > 0 && is_key_byte(bytes[start - 1]) {
+                start -= 1;
+            }
+            if start == key_end {
+                return None;
+            }
+            key_start = start;
+            key_stop = key_end;
+        }
+        if key_stop <= key_start || key_stop - key_start > 128 {
+            return None;
+        }
+        let mut value_start = separator + 1;
+        while value_start < bytes.len() && matches!(bytes[value_start], b' ' | b'\t') {
+            value_start += 1;
+        }
+        if value_start >= bytes.len() {
+            return None;
+        }
+        let value_end = if matches!(bytes[value_start], b'"' | b'\'') {
+            let quote = bytes[value_start];
+            let line_end = bytes[value_start + 1..]
+                .iter()
+                .position(|byte| matches!(byte, b'\n' | b'\r'))
+                .map(|offset| value_start + 1 + offset)
+                .unwrap_or(bytes.len());
+            let mut cursor = value_start + 1;
+            let mut close = None;
+            while cursor < line_end {
+                if quote == b'"' && bytes[cursor] == b'\\' {
+                    cursor += 2;
+                    continue;
+                }
+                if bytes[cursor] == quote {
+                    close = Some(cursor);
+                    break;
+                }
+                cursor += 1;
+            }
+            close.unwrap_or(line_end)
+        } else {
+            scan_until_delimiter(text, value_start)
+        };
+        if value_end <= value_start {
+            return None;
+        }
+        Some((value_start, value_end, key_start, key_stop))
+    }
+
+    fn is_key_byte(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+    }
+
+    fn should_redact_assignment(key: &str, value: &str) -> bool {
+        if !is_secret_key(key) {
+            return false;
+        }
+        let trimmed = value.trim().trim_matches(['"', '\'']);
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty()
+            || is_marker(trimmed)
+            || trimmed.chars().all(|c| c.is_ascii_digit())
+            || trimmed.starts_with(['$', '<', '{', '%'])
+            || lower.starts_with("os.getenv")
+            || lower.starts_with("process.env")
+            || lower.starts_with("$env{")
+            || matches!(
+                lower.as_str(),
+                "true" | "false" | "yes" | "no" | "on" | "off" | "null" | "none" | "~"
+            )
+        {
+            return false;
+        }
+        if !is_password_key(key)
+            && (trimmed.starts_with('/') || trimmed.starts_with('~'))
+            && !trimmed.split('/').any(looks_opaque)
+        {
+            return false;
+        }
+        true
+    }
+
+    fn is_marker(value: &str) -> bool {
+        value == "***"
+            || value == MARKER
+            || value.starts_with("[REDACTED")
+            || value.starts_with("«redacted")
+    }
+
+    fn is_secret_key(key: &str) -> bool {
+        let key = key.trim_matches(['"', '\'']).trim_start_matches('-');
+        let lower = key.to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        if lower.ends_with("password")
+            || lower.ends_with("passwd")
+            || lower.ends_with("passphrase")
+            || lower.ends_with("secret")
+            || lower.ends_with("credential")
+            || lower.ends_with("credentials")
+            || lower.ends_with("privatekey")
+            || lower.ends_with("secretkey")
+            || lower.ends_with("accesskey")
+            || lower.ends_with("signingkey")
+            || lower.ends_with("authkey")
+            || lower.ends_with("apikey")
+            || lower.ends_with("api_key")
+        {
+            return true;
+        }
+        if lower.ends_with("token") {
+            return !(lower.starts_with("max")
+                || lower.ends_with("tokencount")
+                || lower.ends_with("tokenlimit"));
+        }
+        let last = lower
+            .rsplit(|c: char| matches!(c, '_' | '-' | '.' | '/'))
+            .next()
+            .unwrap_or("");
+        match last {
+            "pw" | "pass" | "auth" => true,
+            "key" => {
+                let qualifier = lower
+                    .strip_suffix("key")
+                    .and_then(|rest| {
+                        rest.trim_end_matches(['_', '-', '.', '/'])
+                            .rsplit(|c: char| matches!(c, '_' | '-' | '.' | '/'))
+                            .next()
+                    })
+                    .unwrap_or("");
+                matches!(
+                    qualifier,
+                    "api"
+                        | "secret"
+                        | "access"
+                        | "private"
+                        | "signing"
+                        | "client"
+                        | "auth"
+                        | "aws"
+                        | "account"
+                        | "encryption"
+                        | "master"
+                )
+            }
+            _ => false,
+        }
+    }
+
+    fn is_password_key(key: &str) -> bool {
+        let lower = key.to_ascii_lowercase();
+        lower.ends_with("password")
+            || lower.ends_with("passwd")
+            || lower.ends_with("passphrase")
+            || lower.ends_with("pw")
+            || lower.ends_with("pass")
+    }
+
+    fn redact_url_credentials(text: &str) -> String {
+        let text = redact_query_params(text);
+        redact_userinfo(&text)
+    }
+
+    fn redact_query_params(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut index = 0;
+        while index < bytes.len() {
+            if matches!(bytes[index], b'?' | b'&' | b';') {
+                let name_start = index + 1;
+                let mut name_end = name_start;
+                while name_end < bytes.len()
+                    && (bytes[name_end].is_ascii_alphanumeric()
+                        || matches!(bytes[name_end], b'_' | b'-' | b'.' | b'~' | b'%'))
+                {
+                    name_end += 1;
+                }
+                if name_end > name_start && bytes.get(name_end) == Some(&b'=') {
+                    let compact: String = text[name_start..name_end]
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric())
+                        .map(|c| c.to_ascii_lowercase())
+                        .collect();
+                    if SENSITIVE_QUERY_PARAMS.contains(&compact.as_str()) {
+                        let value_start = name_end + 1;
+                        let mut value_end = value_start;
+                        while value_end < bytes.len()
+                            && !matches!(
+                                bytes[value_end],
+                                b'&' | b'#' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\''
+                            )
+                        {
+                            value_end += 1;
+                        }
+                        let value = &text[value_start..value_end];
+                        if !value.is_empty() && !is_marker(value) {
+                            out.push_str(&text[copied..value_start]);
+                            out.push_str("***");
+                            copied = value_end;
+                            index = value_end;
+                            continue;
+                        }
+                    }
+                }
+            }
+            index += next_char_len(&text[index..]);
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    fn redact_userinfo(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut search = 0;
+        while let Some(offset) = text[search..].find("://") {
+            let scheme_at = search + offset;
+            let authority_start = scheme_at + 3;
+            let mut authority_end = authority_start;
+            while authority_end < bytes.len()
+                && !matches!(
+                    bytes[authority_end],
+                    b'/' | b'?' | b'#' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\''
+                )
+            {
+                authority_end += 1;
+            }
+            if let Some(at) = text[authority_start..authority_end].rfind('@') {
+                let at = authority_start + at;
+                if let Some(colon) = text[authority_start..at].rfind(':') {
+                    let colon = authority_start + colon;
+                    let password = &text[colon + 1..at];
+                    if !password.is_empty() && !is_marker(password) {
+                        out.push_str(&text[copied..colon + 1]);
+                        out.push_str("***");
+                        copied = at;
+                    }
+                }
+            }
+            search = authority_end.max(scheme_at + 3);
+            if search >= text.len() {
+                break;
+            }
+        }
+        out.push_str(&text[copied..]);
+        out
+    }
+
+    fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
+        haystack
+            .as_bytes()
+            .windows(needle.len())
+            .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+    }
+
+    fn scan_until_whitespace(text: &str, mut index: usize) -> usize {
+        let bytes = text.as_bytes();
+        while index < bytes.len() && !matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r') {
+            index += 1;
+        }
+        index
+    }
+
+    fn scan_until_delimiter(text: &str, mut index: usize) -> usize {
+        let bytes = text.as_bytes();
+        while index < bytes.len()
+            && !matches!(
+                bytes[index],
+                b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b',' | b';' | b'}' | b']' | b')'
+            )
+        {
+            index += 1;
+        }
+        index
+    }
+
+    fn next_char_len(text: &str) -> usize {
+        text.chars().next().map_or(1, char::len_utf8)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// logging — L1-04
+// ---------------------------------------------------------------------------
+
+/// Level-routed logging whose formatter redacts every record before any sink sees it.
+///
+/// The oracle installs a `RedactingFormatter` on rotating file handlers and adds a
+/// redacting stderr handler for verbose mode. Sinks are explicit here (file, stream,
+/// in-memory ring) so a caller can prove the same policy on each destination; the
+/// record is redacted once, before routing, so a sink cannot observe the raw value.
+pub mod logging {
+    use super::redact::Redactor;
+    use chrono::{DateTime, Utc};
+    use chrono_tz::Tz;
+    use std::collections::VecDeque;
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{self, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    /// Python logging levels in severity order.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Level {
+        Debug,
+        Info,
+        Warn,
+        Error,
+    }
+
+    impl Level {
+        /// Oracle-style fallback: an unknown name logs at `INFO`.
+        pub fn parse(name: &str) -> Self {
+            match name.trim().to_ascii_uppercase().as_str() {
+                "DEBUG" => Level::Debug,
+                "INFO" => Level::Info,
+                "WARNING" | "WARN" => Level::Warn,
+                "ERROR" | "CRITICAL" | "FATAL" => Level::Error,
+                _ => Level::Info,
+            }
+        }
+
+        pub fn label(self) -> &'static str {
+            match self {
+                Level::Debug => "DEBUG",
+                Level::Info => "INFO",
+                Level::Warn => "WARNING",
+                Level::Error => "ERROR",
+            }
+        }
+    }
+
+    impl std::fmt::Display for Level {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.label())
+        }
+    }
+
+    /// A destination. `emit` receives the already-redacted, single-line record.
+    pub trait Sink: Send + Sync {
+        fn min_level(&self) -> Level;
+        fn emit(&self, line: &str);
+    }
+
+    /// Appending file sink, optionally size-rotated. Parent directories are created and
+    /// the file is opened `0600`, matching the profile's private log directory.
+    pub struct FileSink {
+        min_level: Level,
+        path: PathBuf,
+        max_bytes: Option<u64>,
+        backups: usize,
+        writer: Mutex<Option<File>>,
+    }
+
+    impl FileSink {
+        pub fn new(path: impl AsRef<Path>, min_level: Level) -> io::Result<Self> {
+            Self::build(path.as_ref().to_path_buf(), min_level, None, 0)
+        }
+
+        pub fn rotating(
+            path: impl AsRef<Path>,
+            min_level: Level,
+            max_bytes: u64,
+            backups: usize,
+        ) -> io::Result<Self> {
+            Self::build(
+                path.as_ref().to_path_buf(),
+                min_level,
+                Some(max_bytes.max(1)),
+                backups,
+            )
+        }
+
+        fn build(
+            path: PathBuf,
+            min_level: Level,
+            max_bytes: Option<u64>,
+            backups: usize,
+        ) -> io::Result<Self> {
+            if let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                fs::create_dir_all(parent)?;
+            }
+            let file = Self::open(&path)?;
+            Ok(Self {
+                min_level,
+                path,
+                max_bytes,
+                backups,
+                writer: Mutex::new(Some(file)),
+            })
+        }
+
+        fn open(path: &Path) -> io::Result<File> {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(path)
+        }
+
+        fn rotate(&self, writer: &mut Option<File>) {
+            *writer = None;
+            let path = &self.path;
+            if self.backups == 0 {
+                let _ = fs::remove_file(path);
+            } else {
+                let backup = |number: usize| {
+                    let mut name = path.as_os_str().to_owned();
+                    name.push(format!(".{number}"));
+                    PathBuf::from(name)
+                };
+                let _ = fs::remove_file(backup(self.backups));
+                for number in (1..self.backups).rev() {
+                    let _ = fs::rename(backup(number), backup(number + 1));
+                }
+                let _ = fs::rename(path, backup(1));
+            }
+            *writer = Self::open(path).ok();
+        }
+    }
+
+    impl Sink for FileSink {
+        fn min_level(&self) -> Level {
+            self.min_level
+        }
+
+        fn emit(&self, line: &str) {
+            let mut writer = match self.writer.lock() {
+                Ok(writer) => writer,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some(max_bytes) = self.max_bytes {
+                let current = writer
+                    .as_ref()
+                    .and_then(|file| file.metadata().ok())
+                    .map_or(0, |metadata| metadata.len());
+                if current > 0 && current + line.len() as u64 + 1 > max_bytes {
+                    self.rotate(&mut writer);
+                }
+            }
+            if let Some(file) = writer.as_mut() {
+                let _ = file.write_all(line.as_bytes());
+                let _ = file.write_all(b"\n");
+            }
+        }
+    }
+
+    /// Any writer as a sink: `std::io::stderr()`, a test buffer, a terminal stream.
+    pub struct StreamSink<W: Write + Send + 'static> {
+        min_level: Level,
+        writer: Mutex<W>,
+    }
+
+    impl<W: Write + Send + 'static> StreamSink<W> {
+        pub fn new(writer: W, min_level: Level) -> Self {
+            Self {
+                min_level,
+                writer: Mutex::new(writer),
+            }
+        }
+    }
+
+    impl<W: Write + Send + 'static> Sink for StreamSink<W> {
+        fn min_level(&self) -> Level {
+            self.min_level
+        }
+
+        fn emit(&self, line: &str) {
+            let mut writer = match self.writer.lock() {
+                Ok(writer) => writer,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let _ = writer.write_all(line.as_bytes());
+            let _ = writer.write_all(b"\n");
+            let _ = writer.flush();
+        }
+    }
+
+    /// A stderr sink with the oracle's Unicode-tolerant stream behaviour.
+    pub fn stderr(min_level: Level) -> StreamSink<io::Stderr> {
+        StreamSink::new(io::stderr(), min_level)
+    }
+
+    /// Bounded in-memory ring. Clones share the same buffer.
+    #[derive(Clone)]
+    pub struct MemorySink {
+        min_level: Level,
+        capacity: usize,
+        lines: Arc<Mutex<VecDeque<String>>>,
+    }
+
+    impl MemorySink {
+        pub fn new(capacity: usize, min_level: Level) -> Self {
+            Self {
+                min_level,
+                capacity: capacity.max(1),
+                lines: Arc::new(Mutex::new(VecDeque::new())),
+            }
+        }
+
+        pub fn records(&self) -> Vec<String> {
+            let lines = match self.lines.lock() {
+                Ok(lines) => lines,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            lines.iter().cloned().collect()
+        }
+
+        pub fn clear(&self) {
+            let mut lines = match self.lines.lock() {
+                Ok(lines) => lines,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            lines.clear();
+        }
+    }
+
+    impl Sink for MemorySink {
+        fn min_level(&self) -> Level {
+            self.min_level
+        }
+
+        fn emit(&self, line: &str) {
+            let mut lines = match self.lines.lock() {
+                Ok(lines) => lines,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if lines.len() == self.capacity {
+                lines.pop_front();
+            }
+            lines.push_back(line.to_owned());
+        }
+    }
+
+    /// Fan-out logger. The clock and zone are injected so timestamp tests are exact.
+    pub struct Logger {
+        level: Level,
+        redactor: Redactor,
+        zone: Option<Tz>,
+        clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+        sinks: Vec<Arc<dyn Sink>>,
+        session: Mutex<Option<String>>,
+    }
+
+    impl Logger {
+        pub fn new(level: Level, redactor: Redactor) -> Self {
+            Self {
+                level,
+                redactor,
+                zone: None,
+                clock: Arc::new(Utc::now),
+                sinks: Vec::new(),
+                session: Mutex::new(None),
+            }
+        }
+
+        /// `None` follows the server's local zone, the oracle's absent/invalid-zone rule.
+        pub fn with_zone(mut self, zone: Option<Tz>) -> Self {
+            self.zone = zone;
+            self
+        }
+
+        pub fn with_clock<F>(mut self, clock: F) -> Self
+        where
+            F: Fn() -> DateTime<Utc> + Send + Sync + 'static,
+        {
+            self.clock = Arc::new(clock);
+            self
+        }
+
+        pub fn with_sink(mut self, sink: Arc<dyn Sink>) -> Self {
+            self.sinks.push(sink);
+            self
+        }
+
+        pub fn add_sink(&mut self, sink: Arc<dyn Sink>) {
+            self.sinks.push(sink);
+        }
+
+        pub fn level(&self) -> Level {
+            self.level
+        }
+
+        pub fn set_level(&mut self, level: Level) {
+            self.level = level;
+        }
+
+        pub fn enabled(&self, level: Level) -> bool {
+            level >= self.level
+        }
+
+        /// Per-logger session tag, rendered as `[session]` after the level.
+        pub fn set_session(&self, session: Option<&str>) {
+            let mut slot = match self.session.lock() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *slot = session.map(str::to_owned);
+        }
+
+        pub fn clear_session(&self) {
+            self.set_session(None);
+        }
+
+        pub fn log(&self, level: Level, target: &str, message: impl AsRef<str>) {
+            if !self.enabled(level) {
+                return;
+            }
+            let timestamp = format_timestamp((self.clock)(), self.zone);
+            let session = match self.session.lock() {
+                Ok(session) => session.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            };
+            let message = self.redactor.redact(&sanitize_log_text(message.as_ref()));
+            let sanitized_target = sanitize_log_text(target);
+            let target = canonical_target(&sanitized_target);
+            let mut line = format!("{timestamp} {} ", level.label());
+            if let Some(session) = session.filter(|session| !session.is_empty()) {
+                line.push('[');
+                line.push_str(&sanitize_log_text(&session));
+                line.push_str("] ");
+            }
+            line.push_str(target);
+            line.push_str(": ");
+            line.push_str(&message);
+            let line = self.redactor.redact(&line);
+            for sink in &self.sinks {
+                if level >= sink.min_level() {
+                    sink.emit(&line);
+                }
+            }
+        }
+
+        pub fn debug(&self, target: &str, message: impl AsRef<str>) {
+            self.log(Level::Debug, target, message);
+        }
+
+        pub fn info(&self, target: &str, message: impl AsRef<str>) {
+            self.log(Level::Info, target, message);
+        }
+
+        pub fn warn(&self, target: &str, message: impl AsRef<str>) {
+            self.log(Level::Warn, target, message);
+        }
+
+        pub fn error(&self, target: &str, message: impl AsRef<str>) {
+            self.log(Level::Error, target, message);
+        }
+    }
+
+    /// `2026-01-14 23:05:06,789` — Python's `asctime` shape, in the profile zone.
+    fn format_timestamp(value: DateTime<Utc>, zone: Option<Tz>) -> String {
+        const FORMAT: &str = "%Y-%m-%d %H:%M:%S,%3f";
+        match zone {
+            Some(zone) => value.with_timezone(&zone).format(FORMAT).to_string(),
+            None => value
+                .with_timezone(&chrono::Local)
+                .format(FORMAT)
+                .to_string(),
+        }
+    }
+
+    fn canonical_target(name: &str) -> &str {
+        name.strip_prefix("hermes_agent.").unwrap_or(name)
+    }
+
+    /// Replace control characters and Unicode line separators so interpolated text
+    /// cannot forge a log record.
+    fn sanitize_log_text(text: &str) -> String {
+        text.chars()
+            .map(|character| {
+                if matches!(
+                    character,
+                    '\u{0}'..='\u{1f}' | '\u{7f}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+                ) {
+                    ' '
+                } else {
+                    character
+                }
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
 // yaml — L1-09
 // ---------------------------------------------------------------------------
 
@@ -2859,7 +4171,12 @@ pub mod yaml {
         Some(body.to_string())
     }
 
-    /// YAML 1.1 boolean spellings, plus native `Value::Bool`.
+    /// YAML 1.1 boolean accessor (`scalar_bool_1_1`): the oracle parses with ruamel's
+    /// versioned 1.1 resolver, so `y`/`Y`, `yes`/`Yes`/`YES`, `on`/`On`/`ON` and the
+    /// false spellings are booleans. `serde_yaml` parses YAML 1.2 core and leaves the
+    /// 1.1-only spellings as strings; `load` must keep that 1.2 tree intact (it cannot
+    /// distinguish `yes` from `"yes"` after parsing), so every boolean setting reads
+    /// through this accessor instead of `Value::as_bool`.
     pub fn scalar_bool(value: &Value) -> Option<bool> {
         match value {
             Value::Bool(value) => Some(*value),
@@ -2872,7 +4189,9 @@ pub mod yaml {
         }
     }
 
-    /// YAML 1.1 integer: native numbers plus decimal/hex/binary/octal strings.
+    /// YAML 1.1 integer accessor: native numbers plus decimal, binary (`0b`),
+    /// hexadecimal (`0x`), octal (`0…`/`0o…`) and base-60 (`190:20:30`) strings,
+    /// with `_` digit separators.
     pub fn scalar_i64(value: &Value) -> Option<i64> {
         match value {
             Value::Number(number) => number
@@ -2892,6 +4211,18 @@ pub mod yaml {
         if digits.is_empty() {
             return None;
         }
+        if digits.contains(':') {
+            let mut parts = digits.split(':');
+            let mut total = parts.next()?.parse::<i64>().ok()?;
+            for part in parts {
+                let value = part.parse::<i64>().ok()?;
+                if !(0..60).contains(&value) {
+                    return None;
+                }
+                total = total.checked_mul(60)?.checked_add(value)?;
+            }
+            return Some(sign * total);
+        }
         let value = if let Some(hex) = digits.strip_prefix("0x") {
             i64::from_str_radix(hex, 16).ok()?
         } else if let Some(binary) = digits.strip_prefix("0b") {
@@ -2909,21 +4240,40 @@ pub mod yaml {
         Some(sign * value)
     }
 
-    /// YAML 1.1 float: native numbers, decimal strings, `.inf`/`.nan`.
+    /// YAML 1.1 float accessor: native numbers, decimal strings, base-60
+    /// (`1:30.5`), `.inf`/`.Inf`/`.INF` and `.nan`.
     pub fn scalar_f64(value: &Value) -> Option<f64> {
         match value {
             Value::Number(number) => number.as_f64(),
-            Value::String(text) => {
-                let cleaned = text.trim().replace('_', "");
-                match cleaned.to_ascii_lowercase().as_str() {
-                    ".inf" | "+.inf" => Some(f64::INFINITY),
-                    "-.inf" => Some(f64::NEG_INFINITY),
-                    ".nan" => Some(f64::NAN),
-                    _ => cleaned.parse::<f64>().ok(),
-                }
-            }
+            Value::String(text) => parse_f64(text),
             _ => None,
         }
+    }
+
+    fn parse_f64(text: &str) -> Option<f64> {
+        let cleaned = text.trim().replace('_', "");
+        let (sign, unsigned) = match cleaned.strip_prefix('-') {
+            Some(rest) => (-1.0f64, rest),
+            None => (1.0f64, cleaned.strip_prefix('+').unwrap_or(&cleaned)),
+        };
+        match unsigned.to_ascii_lowercase().as_str() {
+            ".inf" => return Some(sign * f64::INFINITY),
+            ".nan" => return Some(f64::NAN),
+            _ => {}
+        }
+        if unsigned.contains(':') {
+            let mut parts = unsigned.split(':');
+            let mut total = parts.next()?.parse::<f64>().ok()?;
+            for part in parts {
+                let value = part.parse::<f64>().ok()?;
+                if !(0.0..60.0).contains(&value) {
+                    return None;
+                }
+                total = total * 60.0 + value;
+            }
+            return Some(sign * total);
+        }
+        unsigned.parse::<f64>().ok().map(|value| sign * value)
     }
 
     /// Read a mapping key as a string; returns None for non-mapping values.

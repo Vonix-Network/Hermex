@@ -1254,6 +1254,188 @@ mod dotenv {
 }
 
 // ---------------------------------------------------------------------------
+// L1-04 redaction and logging
+// ---------------------------------------------------------------------------
+
+mod redact {
+    use hermes_agent_rs::util::redact::{self, Redactor, MARKER};
+
+    #[test]
+    fn shaped_tokens_assignments_and_url_credentials_are_masked() {
+        let text = concat!(
+            "OPENAI_API_KEY=sk-planted0000000000000000\n",
+            "Authorization: Bearer abcdefghijklmnop\n",
+            "url=https://user:p4ssw0rd@example.test/?token=query-secret-123\n",
+            "password: hunter2\n",
+            "-----BEGIN RSA PRIVATE KEY-----\n",
+            "MIIEowIBAAKCAQEA\n",
+            "-----END RSA PRIVATE KEY-----"
+        );
+        let scrubbed = redact::redact(text, &[]);
+        for secret in [
+            "sk-planted0000000000000000",
+            "abcdefghijklmnop",
+            "p4ssw0rd",
+            "query-secret-123",
+            "hunter2",
+            "MIIEowIBAAKCAQEA",
+        ] {
+            assert!(!scrubbed.contains(secret), "leaked {secret:?}: {scrubbed}");
+        }
+        assert!(scrubbed.contains(MARKER));
+        assert!(scrubbed.contains("[REDACTED PRIVATE KEY]"));
+        assert!(scrubbed.contains("user:***@"));
+        assert!(scrubbed.contains("?token=***"));
+    }
+
+    #[test]
+    fn registered_values_are_masked_even_when_shape_redaction_is_disabled() {
+        let redactor = Redactor::new(vec!["planted-exact-value-9f8e7d".to_string()]).disabled();
+        let out = redactor.redact("before planted-exact-value-9f8e7d after");
+        assert!(!out.contains("planted-exact-value-9f8e7d"));
+        assert_eq!(out, format!("before {MARKER} after"));
+    }
+
+    #[test]
+    fn longer_registered_values_win_and_redaction_is_idempotent() {
+        let secrets = vec!["abc123".to_string(), "abc123456789".to_string()];
+        let once = redact::redact("value=abc123456789", &secrets);
+        assert!(!once.contains("456789"));
+        assert_eq!(once, format!("value={MARKER}"));
+        assert_eq!(redact::redact(&once, &secrets), once);
+    }
+
+    #[test]
+    fn prose_that_only_looks_like_a_prefix_is_not_masked() {
+        for prose in [
+            "sk-learn is a course",
+            "passwordless login",
+            "task-management tools",
+            "the monkey ate",
+        ] {
+            assert_eq!(redact::redact(prose, &[]), prose);
+        }
+    }
+}
+
+mod logging {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use hermes_agent_rs::util::logging::{stderr, FileSink, Level, Logger, MemorySink, StreamSink};
+    use hermes_agent_rs::util::redact::Redactor;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Buffer {
+        fn contents(&self) -> Vec<u8> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn planted_secret_never_reaches_file_stream_or_ring_at_any_level() {
+        let dir = scratch("logging-sinks");
+        let path = dir.join("agent.log");
+        let exact = "planted-exact-value-9f8e7d6c";
+        let shaped = "sk-planted0000000000000000";
+        let buffer = Buffer::default();
+        let ring = MemorySink::new(16, Level::Debug);
+        let logger = Logger::new(Level::Debug, Redactor::new(vec![exact.to_string()]))
+            .with_zone("America/New_York".parse().ok())
+            .with_sink(Arc::new(FileSink::new(&path, Level::Debug).unwrap()))
+            .with_sink(Arc::new(StreamSink::new(buffer.clone(), Level::Debug)))
+            .with_sink(Arc::new(ring.clone()));
+
+        for (level, label) in [
+            (Level::Debug, "debug-line"),
+            (Level::Info, "info-line"),
+            (Level::Warn, "warning-line"),
+            (Level::Error, "error-line"),
+        ] {
+            logger.log(
+                level,
+                "hermes_agent.redaction_test",
+                format!("{label} exact={exact} shaped={shaped}"),
+            );
+        }
+
+        let file = fs::read_to_string(&path).unwrap();
+        let stream = String::from_utf8(buffer.contents()).unwrap();
+        let memory = ring.records().join("\n");
+        for contents in [&file, &stream, &memory] {
+            assert!(!contents.contains(exact), "exact value reached a sink");
+            assert!(!contents.contains(shaped), "shaped token reached a sink");
+            assert!(contents.contains("[REDACTED]"));
+            for label in ["debug-line", "info-line", "warning-line", "error-line"] {
+                assert!(contents.contains(label));
+            }
+        }
+        assert!(file.contains("redaction_test"));
+    }
+
+    #[test]
+    fn logger_and_sink_levels_both_route_records() {
+        let logger_ring = MemorySink::new(8, Level::Debug);
+        let logger = Logger::new(Level::Warn, Redactor::new(Vec::<String>::new()))
+            .with_sink(Arc::new(logger_ring.clone()));
+        logger.debug("t", "debug-drop");
+        logger.info("t", "info-drop");
+        logger.warn("t", "warn-keep");
+        logger.error("t", "error-keep");
+        let records = logger_ring.records();
+        assert_eq!(records.len(), 2);
+        assert!(records[0].contains("WARNING"));
+        assert!(records[1].contains("ERROR"));
+        assert!(!records.concat().contains("info-drop"));
+
+        let sink_ring = MemorySink::new(8, Level::Warn);
+        let logger = Logger::new(Level::Debug, Redactor::new(Vec::<String>::new()))
+            .with_sink(Arc::new(sink_ring.clone()))
+            .with_sink(Arc::new(stderr(Level::Error)));
+        logger.debug("t", "debug-drop");
+        logger.info("t", "info-drop");
+        logger.warn("t", "warn-keep");
+        logger.error("t", "error-keep");
+        let records = sink_ring.records();
+        assert_eq!(records.len(), 2);
+        assert!(!records.concat().contains("debug-drop"));
+        assert!(!records.concat().contains("info-drop"));
+    }
+
+    #[test]
+    fn timestamps_use_the_profile_zone_and_messages_cannot_forge_lines() {
+        let ring = MemorySink::new(8, Level::Debug);
+        let logger = Logger::new(Level::Debug, Redactor::new(Vec::<String>::new()))
+            .with_zone(Some("America/New_York".parse().unwrap()))
+            .with_clock(|| {
+                Utc.with_ymd_and_hms(2026, 1, 15, 4, 5, 6).unwrap()
+                    + chrono::Duration::milliseconds(789)
+            })
+            .with_sink(Arc::new(ring.clone()));
+        logger.set_session(Some("sess-1"));
+        logger.info("hermes_agent.agent.test", "first\nsecond\0third");
+        assert_eq!(
+            ring.records(),
+            vec!["2026-01-14 23:05:06,789 INFO [sess-1] agent.test: first second third"]
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // L1-09 YAML
 // ---------------------------------------------------------------------------
 
@@ -1342,6 +1524,99 @@ mod yaml {
         assert_eq!(scalar_i64(value.get("e").unwrap()), Some(1000));
         assert_eq!(scalar_f64(value.get("f").unwrap()), Some(0.5));
         assert_eq!(scalar_f64(value.get("g").unwrap()), Some(f64::INFINITY));
+    }
+
+    #[test]
+    fn yaml_11_boolean_truth_table_matches_the_oracle() {
+        // ruamel's versioned 1.1 resolver spells booleans exactly like this.
+        for spelling in [
+            "y", "Y", "yes", "Yes", "YES", "true", "True", "TRUE", "on", "On", "ON",
+        ] {
+            let document = load(&format!("value: {spelling}\n")).unwrap();
+            assert_eq!(
+                scalar_bool(document.get("value").unwrap()),
+                Some(true),
+                "{spelling}"
+            );
+        }
+        for spelling in [
+            "n", "N", "no", "No", "NO", "false", "False", "FALSE", "off", "Off", "OFF",
+        ] {
+            let document = load(&format!("value: {spelling}\n")).unwrap();
+            assert_eq!(
+                scalar_bool(document.get("value").unwrap()),
+                Some(false),
+                "{spelling}"
+            );
+        }
+        for spelling in ["maybe", "1", "0", "trueish", "off_", "~"] {
+            let document = load(&format!("value: {spelling}\n")).unwrap();
+            assert_eq!(
+                scalar_bool(document.get("value").unwrap()),
+                None,
+                "{spelling}"
+            );
+        }
+        assert_eq!(scalar_bool(&Value::Bool(true)), Some(true));
+        assert_eq!(scalar_bool(&Value::Null), None);
+
+        // `load` keeps the 1.2 tree intact: the accessor, not the parse, supplies 1.1
+        // semantics. Quoting is unrecoverable after parsing, so a quoted "yes" is also
+        // read as true by the typed accessor.
+        for document in ["value: yes\n", "value: \"yes\"\n"] {
+            let document = load(document).unwrap();
+            assert!(document.get("value").unwrap().is_string());
+            assert_eq!(scalar_bool(document.get("value").unwrap()), Some(true));
+        }
+    }
+
+    #[test]
+    fn yaml_11_integer_and_float_fixtures_cover_underscores_and_base_60() {
+        for (spelling, expected) in [
+            ("0b101", 5),
+            ("+0b101", 5),
+            ("-0x10", -16),
+            ("0o17", 15),
+            ("0777", 511),
+            ("1_000", 1000),
+            ("190:20:30", 685_230),
+            ("+42", 42),
+        ] {
+            let document = load(&format!("value: {spelling}\n")).unwrap();
+            assert_eq!(
+                scalar_i64(document.get("value").unwrap()),
+                Some(expected),
+                "{spelling}"
+            );
+        }
+        assert_eq!(scalar_i64(&Value::String("1.5".into())), None);
+        assert_eq!(scalar_i64(&Value::String("1:60".into())), None);
+
+        for (spelling, expected) in [
+            (".5", 0.5),
+            ("1_000.5", 1000.5),
+            ("1:30.5", 90.5),
+            ("1e3", 1000.0),
+            ("-.INF", f64::NEG_INFINITY),
+        ] {
+            let document = load(&format!("value: {spelling}\n")).unwrap();
+            assert_eq!(
+                scalar_f64(document.get("value").unwrap()),
+                Some(expected),
+                "{spelling}"
+            );
+        }
+        let nan = load("value: .NaN\n").unwrap();
+        assert!(scalar_f64(nan.get("value").unwrap()).unwrap().is_nan());
+
+        for document in [
+            "value: ~\n",
+            "value: null\n",
+            "value: Null\n",
+            "value: NULL\n",
+        ] {
+            assert!(load(document).unwrap().get("value").unwrap().is_null());
+        }
     }
 
     #[test]

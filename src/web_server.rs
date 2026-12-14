@@ -10,6 +10,9 @@
 //! * `GET /api/sessions` — newest-first session list (`limit`, `offset`).
 //! * `GET /api/sessions/{id}` — summary plus a paged transcript (`limit`, `offset`).
 //! * `GET /api/search?q=` — profile-scoped full-text hits (`limit`, `session`).
+//! * `GET /api/dashboard/{status,sessions,usage,cron,kanban,memory,profiles}` — one read-only
+//!   [`crate::dashboard::PanelData`] (`limit` caps rows, default 50).
+//! * `GET /dashboard` — the server-rendered HTML shell; all panels, inline stylesheet, no script.
 //! * `POST /api/chat` — JSON `{session_id?, message}`; streams `text/event-stream` frames
 //!   (`delta`, `reasoning`, `tool_start`, `tool_result`, `done`, `error`).
 //! * `GET /api/events?session=` — long-lived SSE subscription to the same chat frames, with
@@ -18,12 +21,14 @@
 //!   executable extension, and create-only publishing (an existing file is never replaced).
 //!
 //! Every `/api/*` route requires the startup token, presented as `Authorization: Bearer …` or
-//! as the `hermes_web_session` cookie issued on static responses. Static assets do not require
+//! as the `hermes_web_session` cookie issued on static responses. `/dashboard` is gated by the
+//! same rule: it renders profile data and is not a static asset. Static assets do not require
 //! it. Comparisons are constant-time and the 401 body is identical for a missing and a wrong
 //! credential. The token itself is printed once by [`WebServer::bind`]; the cookie carries a
 //! one-way derivation, never the token.
 
 use crate::agent::{Agent, AgentToolOptions, TurnEvent};
+use crate::dashboard::{self, PanelOptions};
 use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::persistence::SessionStore;
@@ -820,6 +825,25 @@ impl Response {
         response
     }
 
+    /// Server-rendered HTML: never cached, no script, inline stylesheet only.
+    fn html(body: String) -> Self {
+        let mut response = Self::new(200);
+        response.headers.push((
+            "content-type".to_owned(),
+            "text/html; charset=utf-8".to_owned(),
+        ));
+        response
+            .headers
+            .push(("cache-control".to_owned(), "no-store".to_owned()));
+        response.headers.push((
+            "content-security-policy".to_owned(),
+            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+                .to_owned(),
+        ));
+        response.body = body.into_bytes();
+        response
+    }
+
     fn header(mut self, name: &str, value: &str) -> Self {
         self.header_mut(name, value);
         self
@@ -934,9 +958,11 @@ async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
                 return;
             }
         };
-        let is_api = parsed.path == "/api" || parsed.path.starts_with("/api/");
+        let requires_auth = parsed.path == "/api"
+            || parsed.path.starts_with("/api/")
+            || parsed.path == "/dashboard";
         let authentication = authenticate(&state, &parsed.headers);
-        if is_api && authentication == AuthKind::Missing {
+        if requires_auth && authentication == AuthKind::Missing {
             let response = Response::error(401, "unauthorized")
                 .header("www-authenticate", "Bearer")
                 .close();
@@ -1133,6 +1159,12 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         session_detail(state, request, session_id).await
     } else if request.path == "/api/search" {
         search_sessions(state, request).await
+    } else if let Some(panel_id) = request.path.strip_prefix("/api/dashboard/") {
+        dashboard_panel(state, request, panel_id).await
+    } else if request.path == "/api/dashboard" {
+        Response::error(404, "not found")
+    } else if request.path == "/dashboard" {
+        dashboard_page(state, request).await
     } else if request.path == "/api/chat" {
         method_not_allowed(&request.method, "POST")
     } else if request.path == "/api/events" {
@@ -1312,6 +1344,71 @@ async fn search_sessions(state: &Arc<ServerState>, request: &Request) -> Respons
                 .collect();
             Response::json(200, &json!({ "query": query, "hits": hits }))
         }
+        Err(error) => internal_error(error),
+    }
+}
+
+async fn dashboard_panel(state: &Arc<ServerState>, request: &Request, panel_id: &str) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let limit = match query_u32(
+        request,
+        "limit",
+        dashboard::DEFAULT_PANEL_LIMIT as u32,
+        1,
+        dashboard::MAX_PANEL_LIMIT as u32,
+    ) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let home = state.config.profile.clone();
+    let uptime_seconds = state.started.elapsed().as_secs();
+    let panel_id = panel_id.to_owned();
+    let result = run_blocking(move || {
+        let options = PanelOptions::for_home(&home)
+            .with_limit(limit as usize)
+            .with_uptime(uptime_seconds);
+        dashboard::panel(&panel_id, &home, &options)
+    })
+    .await;
+    match result {
+        Ok(Some(panel)) => match serde_json::to_value(&panel) {
+            Ok(value) => Response::json(200, &value),
+            Err(_) => Response::error(500, "internal server error"),
+        },
+        Ok(None) => Response::error(404, "not found"),
+        Err(error) => internal_error(error),
+    }
+}
+
+async fn dashboard_page(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let limit = match query_u32(
+        request,
+        "limit",
+        dashboard::DEFAULT_PANEL_LIMIT as u32,
+        1,
+        dashboard::MAX_PANEL_LIMIT as u32,
+    ) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let home = state.config.profile.clone();
+    let uptime_seconds = state.started.elapsed().as_secs();
+    let result = run_blocking(move || {
+        let options = PanelOptions::for_home(&home)
+            .with_limit(limit as usize)
+            .with_uptime(uptime_seconds);
+        let panels = dashboard::all_panels(&home, &options)?;
+        let generated_at = options.time.format_unix(options.now);
+        Ok::<String, AppError>(dashboard::render_html(&home.name, &panels, &generated_at))
+    })
+    .await;
+    match result {
+        Ok(html) => Response::html(html),
         Err(error) => internal_error(error),
     }
 }

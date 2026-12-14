@@ -103,13 +103,14 @@ fn default_registry_exposes_the_new_api_modes_and_defaults() {
             "gemini".to_owned(),
             "mock".to_owned(),
             "ollama".to_owned(),
+            "openai-responses".to_owned(),
         ]
     );
     assert_eq!(
         registry
             .default_model("anthropic")
             .expect("anthropic default"),
-        "claude-sonnet-4-6"
+        "claude-fable-5-2"
     );
     assert_eq!(
         registry.default_model("gemini").expect("gemini default"),

@@ -1,1 +1,2260 @@
-//! Placeholder module filled by the web-server lane. See PORT-CHECKLIST.md L12.
+//! Browser-facing HTTP surface for one profile.
+//!
+//! The oracle's dashboard is FastAPI plus uvicorn; this module is the bounded Rust seam for the
+//! same browser contract without adding a dependency: a loopback HTTP/1.1 listener, a bearer /
+//! cookie gate, static assets, session reads, SSE chat, and bounded uploads.
+//!
+//! Wire contract (L12-01/L12-02):
+//!
+//! * `GET /api/health` — version, profile, uptime.
+//! * `GET /api/sessions` — newest-first session list (`limit`, `offset`).
+//! * `GET /api/sessions/{id}` — summary plus a paged transcript (`limit`, `offset`).
+//! * `GET /api/search?q=` — profile-scoped full-text hits (`limit`, `session`).
+//! * `POST /api/chat` — JSON `{session_id?, message}`; streams `text/event-stream` frames
+//!   (`delta`, `reasoning`, `tool_start`, `tool_result`, `done`, `error`).
+//! * `GET /api/events?session=` — long-lived SSE subscription to the same chat frames, with
+//!   `Last-Event-ID` replay out of a bounded per-session ring.
+//! * `POST /api/files` — raw or multipart upload with a size cap, a generated name, a refused
+//!   executable extension, and create-only publishing (an existing file is never replaced).
+//!
+//! Every `/api/*` route requires the startup token, presented as `Authorization: Bearer …` or
+//! as the `hermes_web_session` cookie issued on static responses. Static assets do not require
+//! it. Comparisons are constant-time and the 401 body is identical for a missing and a wrong
+//! credential. The token itself is printed once by [`WebServer::bind`]; the cookie carries a
+//! one-way derivation, never the token.
+
+use crate::agent::{Agent, AgentToolOptions, TurnEvent};
+use crate::error::AppError;
+use crate::home::ProfileHome;
+use crate::persistence::SessionStore;
+use crate::provider::{default_provider_registry, Provider, ProviderRoute};
+use crate::tools::CancelToken;
+use crate::util::path_safety;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use rand::{rngs::OsRng, RngCore};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
+use std::fs;
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc, watch, Semaphore};
+use tokio::task::JoinSet;
+use tokio::time::Instant as TokioInstant;
+
+/// Cookie carrying the browser credential issued by the server.
+pub const WEB_SESSION_COOKIE: &str = "hermes_web_session";
+
+const DEFAULT_MAX_HEADER_BYTES: usize = 32 * 1024;
+const DEFAULT_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+const DEFAULT_MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
+const DEFAULT_MAX_CONNECTIONS: usize = 64;
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_TURN_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_REQUESTS_PER_CONNECTION: usize = 100;
+const MAX_HEADERS: usize = 100;
+const MAX_TARGET_BYTES: usize = 8 * 1024;
+const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+const MAX_SESSION_ID_BYTES: usize = 200;
+const MAX_SSE_HISTORY: usize = 256;
+/// Room for multipart headers, boundaries and the raw `Content-Type` envelope above the file cap.
+const MAX_MULTIPART_OVERHEAD: usize = 64 * 1024;
+const SSE_KEEPALIVE: Duration = Duration::from_secs(15);
+const MAX_LIST_LIMIT: u32 = 200;
+const MAX_PAGE_LIMIT: u32 = 500;
+const MAX_SEARCH_LIMIT: u32 = 100;
+const COOKIE_DERIVATION_LABEL: &[u8] = b"hermes-web-cookie-v1";
+
+/// Creates a provider for one chat turn. The closure runs inside the turn's blocking worker, so
+/// the returned boxed provider never crosses threads; the factory itself is shareable.
+pub type ProviderFactory =
+    Arc<dyn Fn(&ProviderRoute) -> Result<Box<dyn Provider>, AppError> + Send + Sync>;
+
+/// Listener and policy for one profile's browser surface.
+#[derive(Clone)]
+pub struct WebServerConfig {
+    pub bind_addr: SocketAddr,
+    pub profile: ProfileHome,
+    /// Directory served for non-`/api` paths. `None` disables static serving (404).
+    pub static_dir: Option<PathBuf>,
+    /// Directory uploads are written to. Created private on bind when missing.
+    pub upload_dir: PathBuf,
+    /// Provider route used for chat. When `None`, bind tries the profile's configured route.
+    pub provider: Option<ProviderRoute>,
+    /// Override provider construction (tests, embedding hosts). `None` uses the built-in
+    /// registry, exactly like the CLI chat path.
+    pub provider_factory: Option<ProviderFactory>,
+    /// Startup credential. `None` mints a fresh 256-bit token at construction.
+    pub token: Option<String>,
+    pub max_header_bytes: usize,
+    pub max_body_bytes: usize,
+    pub max_upload_bytes: usize,
+    pub max_connections: usize,
+    pub read_timeout: Duration,
+    pub turn_timeout: Duration,
+}
+
+impl WebServerConfig {
+    pub fn new(profile: ProfileHome) -> Self {
+        Self {
+            bind_addr: "127.0.0.1:0"
+                .parse()
+                .expect("loopback ephemeral address is valid"),
+            upload_dir: profile.home.join("uploads"),
+            profile,
+            static_dir: None,
+            provider: None,
+            provider_factory: None,
+            token: None,
+            max_header_bytes: DEFAULT_MAX_HEADER_BYTES,
+            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            read_timeout: DEFAULT_READ_TIMEOUT,
+            turn_timeout: DEFAULT_TURN_TIMEOUT,
+        }
+    }
+}
+
+/// One-shot shutdown signal, cloneable into whatever task decides the server should stop.
+#[derive(Clone)]
+pub struct ShutdownToken {
+    sender: watch::Sender<bool>,
+}
+
+impl ShutdownToken {
+    pub fn shutdown(&self) {
+        let _ = self.sender.send(true);
+    }
+
+    /// Resolve once the token fires (immediately when it already fired).
+    pub async fn fired(&self) {
+        let mut receiver = self.sender.subscribe();
+        if *receiver.borrow() {
+            return;
+        }
+        while receiver.changed().await.is_ok() {
+            if *receiver.borrow() {
+                return;
+            }
+        }
+    }
+}
+
+struct ServerState {
+    config: WebServerConfig,
+    token: String,
+    cookie: String,
+    started: Instant,
+    bus: EventBus,
+    factory: ProviderFactory,
+}
+
+/// Bound but not-yet-running server.
+pub struct WebServerRuntime {
+    listener: TcpListener,
+    local_addr: SocketAddr,
+    state: Arc<ServerState>,
+    shutdown_sender: watch::Sender<bool>,
+    shutdown_receiver: watch::Receiver<bool>,
+}
+
+impl WebServerRuntime {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    pub fn token(&self) -> &str {
+        &self.state.token
+    }
+
+    pub fn shutdown_handle(&self) -> ShutdownToken {
+        ShutdownToken {
+            sender: self.shutdown_sender.clone(),
+        }
+    }
+
+    /// Serve until Ctrl-C.
+    pub async fn run(self) -> Result<(), AppError> {
+        self.run_until(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+    }
+
+    /// Serve until `shutdown` resolves or the runtime's [`ShutdownToken`] fires. In-flight
+    /// connections are aborted after the listener stops accepting.
+    pub async fn run_until<F>(mut self, shutdown: F) -> Result<(), AppError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let mut shutdown = Box::pin(shutdown);
+        let max_connections = self.state.config.max_connections.max(1);
+        let permits = Arc::new(Semaphore::new(max_connections));
+        let mut children = JoinSet::new();
+        let result = loop {
+            tokio::select! {
+                _ = &mut shutdown => break Ok(()),
+                changed = self.shutdown_receiver.changed() => {
+                    match changed {
+                        Ok(()) if *self.shutdown_receiver.borrow() => break Ok(()),
+                        Ok(()) => {}
+                        Err(_) => break Ok(()),
+                    }
+                }
+                accepted = self.listener.accept() => {
+                    match accepted {
+                        Ok((stream, _)) => {
+                            match Arc::clone(&permits).try_acquire_owned() {
+                                Ok(permit) => {
+                                    let state = Arc::clone(&self.state);
+                                    children.spawn(async move {
+                                        let _permit = permit;
+                                        serve_connection(stream, state).await;
+                                    });
+                                }
+                                Err(_) => refuse_connection(stream),
+                            }
+                        }
+                        Err(error) => break Err(AppError::Io(error)),
+                    }
+                }
+                Some(_) = children.join_next() => {}
+            }
+        };
+        children.abort_all();
+        while children.join_next().await.is_some() {}
+        result
+    }
+}
+
+/// The unbound server facade.
+pub struct WebServer {
+    config: WebServerConfig,
+}
+
+impl WebServer {
+    pub fn new(mut config: WebServerConfig) -> Self {
+        if config
+            .token
+            .as_deref()
+            .map_or(true, |token| token.is_empty())
+        {
+            config.token = Some(generate_token());
+        }
+        if config.max_connections == 0 {
+            config.max_connections = 1;
+        }
+        Self { config }
+    }
+
+    /// The startup token. Printed once by [`Self::bind`]; never included in a response body.
+    pub fn token(&self) -> &str {
+        self.config
+            .token
+            .as_deref()
+            .expect("WebServer::new always installs a token")
+    }
+
+    pub async fn bind(mut self) -> Result<WebServerRuntime, AppError> {
+        if !self.config.bind_addr.ip().is_loopback() {
+            return Err(AppError::InvalidInput(
+                "web server binds must be loopback addresses".to_owned(),
+            ));
+        }
+        self.config.profile.ensure()?;
+        if self.config.provider.is_none() {
+            self.config.provider = configured_provider_route(&self.config.profile);
+        }
+        let factory = self
+            .config
+            .provider_factory
+            .clone()
+            .unwrap_or_else(default_provider_factory);
+        ensure_private_upload_dir(&self.config.upload_dir)?;
+        let listener = TcpListener::bind(self.config.bind_addr).await?;
+        let local_addr = listener.local_addr()?;
+        let token = self.config.token.clone().unwrap_or_else(generate_token);
+        let cookie = cookie_for(&token);
+        let state = Arc::new(ServerState {
+            config: self.config,
+            token: token.clone(),
+            cookie,
+            started: Instant::now(),
+            bus: EventBus::default(),
+            factory,
+        });
+        let (shutdown_sender, shutdown_receiver) = watch::channel(false);
+        // One startup line: the operator needs the credential, and it must never be logged again.
+        println!(
+            "hermes web server listening on http://{local_addr} (profile {}); access token: {token}",
+            state.config.profile.name
+        );
+        Ok(WebServerRuntime {
+            listener,
+            local_addr,
+            state,
+            shutdown_sender,
+            shutdown_receiver,
+        })
+    }
+}
+
+fn configured_provider_route(home: &ProfileHome) -> Option<ProviderRoute> {
+    let config = crate::config::load(home, false).ok()?;
+    crate::provider::route(&config, None, None).ok()
+}
+
+fn default_provider_factory() -> ProviderFactory {
+    Arc::new(|route| default_provider_registry().resolve(route))
+}
+
+fn generate_token() -> String {
+    let mut bytes = [0_u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn cookie_for(token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(token.as_bytes());
+    hasher.update(COOKIE_DERIVATION_LABEL);
+    hex_lower(&hasher.finalize())
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Constant-time equality over fixed-size digests, so neither content nor length leaks through
+/// comparison timing.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    let left = Sha256::digest(left);
+    let right = Sha256::digest(right);
+    let mut difference = 0_u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+
+fn ensure_private_upload_dir(path: &Path) -> Result<(), AppError> {
+    if !path.exists() {
+        fs::create_dir_all(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    if !path.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "upload path is not a directory: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn refuse_connection(stream: TcpStream) {
+    // Best effort, non-blocking: a full admission table must not spawn more work. Finishing the
+    // write half gives the client the 503 before the close, without reading its request.
+    let _ = stream.try_write(
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+    if let Ok(stream) = stream.into_std() {
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Request parsing
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct RequestFailure {
+    status: u16,
+    message: &'static str,
+}
+
+impl RequestFailure {
+    fn new(status: u16, message: &'static str) -> Self {
+        Self { status, message }
+    }
+}
+
+struct Conn {
+    stream: TcpStream,
+    buffer: Vec<u8>,
+}
+
+impl Conn {
+    fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            buffer: Vec::new(),
+        }
+    }
+
+    fn deadline(&self, timeout: Duration) -> TokioInstant {
+        TokioInstant::now() + timeout
+    }
+
+    async fn fill(&mut self, deadline: TokioInstant) -> io::Result<usize> {
+        let mut chunk = [0_u8; 8 * 1024];
+        loop {
+            match tokio::time::timeout_at(deadline, self.stream.readable()).await {
+                Err(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "request read timed out",
+                    ))
+                }
+                Ok(Err(error)) => return Err(error),
+                Ok(Ok(())) => {}
+            }
+            match self.stream.try_read(&mut chunk) {
+                Ok(0) => return Ok(0),
+                Ok(read) => {
+                    self.buffer.extend_from_slice(&chunk[..read]);
+                    return Ok(read);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Read one request head (without the blank-line terminator). `Ok(None)` means the peer
+    /// closed cleanly between requests.
+    async fn read_head(
+        &mut self,
+        max_header_bytes: usize,
+        timeout: Duration,
+    ) -> Result<Option<Vec<u8>>, RequestFailure> {
+        let deadline = self.deadline(timeout);
+        loop {
+            if let Some(position) = find_bytes(&self.buffer, b"\r\n\r\n") {
+                if position > max_header_bytes {
+                    return Err(RequestFailure::new(431, "request header too large"));
+                }
+                let tail = self.buffer.split_off(position + 4);
+                let mut head = std::mem::take(&mut self.buffer);
+                self.buffer = tail;
+                head.truncate(head.len() - 4);
+                return Ok(Some(head));
+            }
+            if self.buffer.len() > max_header_bytes {
+                return Err(RequestFailure::new(431, "request header too large"));
+            }
+            match self.fill(deadline).await {
+                Ok(0) if self.buffer.is_empty() => return Ok(None),
+                Ok(0) => return Err(RequestFailure::new(400, "incomplete request headers")),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                    return Err(RequestFailure::new(408, "request read timed out"))
+                }
+                Err(_) => return Err(RequestFailure::new(400, "request read failed")),
+            }
+        }
+    }
+
+    async fn read_body(
+        &mut self,
+        length: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, RequestFailure> {
+        let deadline = self.deadline(timeout);
+        let mut body = Vec::with_capacity(length.min(64 * 1024));
+        let take = length.min(self.buffer.len());
+        body.extend_from_slice(&self.buffer[..take]);
+        self.buffer.drain(..take);
+        while body.len() < length {
+            match self.fill(deadline).await {
+                Ok(0) => return Err(RequestFailure::new(400, "incomplete request body")),
+                Ok(_) => {
+                    let remaining = length - body.len();
+                    let take = remaining.min(self.buffer.len());
+                    body.extend_from_slice(&self.buffer[..take]);
+                    self.buffer.drain(..take);
+                }
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                    return Err(RequestFailure::new(408, "request read timed out"))
+                }
+                Err(_) => return Err(RequestFailure::new(400, "request read failed")),
+            }
+        }
+        Ok(body)
+    }
+
+    async fn write_all(&mut self, bytes: &[u8], timeout: Duration) -> io::Result<()> {
+        let deadline = self.deadline(timeout);
+        let mut remaining = bytes;
+        while !remaining.is_empty() {
+            match tokio::time::timeout_at(deadline, self.stream.writable()).await {
+                Err(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "response write timed out",
+                    ))
+                }
+                Ok(Err(error)) => return Err(error),
+                Ok(Ok(())) => {}
+            }
+            match self.stream.try_write(remaining) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "peer closed while writing",
+                    ))
+                }
+                Ok(written) => remaining = &remaining[written..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn into_stream(self) -> TcpStream {
+        self.stream
+    }
+}
+
+struct ParsedHead {
+    method: String,
+    path: String,
+    query: Vec<(String, String)>,
+    version: String,
+    headers: Vec<(String, String)>,
+    content_length: usize,
+    keep_alive: bool,
+    expect_continue: bool,
+}
+
+fn parse_head(head: &[u8]) -> Result<ParsedHead, RequestFailure> {
+    let text = std::str::from_utf8(head)
+        .map_err(|_| RequestFailure::new(400, "request headers must be UTF-8"))?;
+    let mut lines = text.split("\r\n");
+    let request_line = lines
+        .next()
+        .ok_or_else(|| RequestFailure::new(400, "missing request line"))?;
+    if request_line.len() > MAX_TARGET_BYTES + 64 {
+        return Err(RequestFailure::new(414, "request target too long"));
+    }
+    let mut parts = request_line.split(' ');
+    let method = parts
+        .next()
+        .filter(|method| !method.is_empty())
+        .ok_or_else(|| RequestFailure::new(400, "missing method"))?;
+    let target = parts
+        .next()
+        .filter(|target| !target.is_empty())
+        .ok_or_else(|| RequestFailure::new(400, "missing request target"))?;
+    let version = parts
+        .next()
+        .ok_or_else(|| RequestFailure::new(400, "missing HTTP version"))?;
+    if parts.next().is_some() {
+        return Err(RequestFailure::new(400, "malformed request line"));
+    }
+    if !method.bytes().all(is_token_byte) {
+        return Err(RequestFailure::new(400, "malformed method"));
+    }
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return Err(RequestFailure::new(400, "unsupported HTTP version"));
+    }
+    if !target.starts_with('/') {
+        return Err(RequestFailure::new(
+            400,
+            "request target must be origin-form",
+        ));
+    }
+    if target.len() > MAX_TARGET_BYTES {
+        return Err(RequestFailure::new(414, "request target too long"));
+    }
+    if target.contains('#') {
+        return Err(RequestFailure::new(
+            400,
+            "request target must not contain a fragment",
+        ));
+    }
+    let (raw_path, raw_query) = match target.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (target, None),
+    };
+    let path = percent_decode(raw_path, false)
+        .ok_or_else(|| RequestFailure::new(400, "malformed request path"))?;
+    let query = match raw_query {
+        Some(raw) => parse_query(raw)?,
+        None => Vec::new(),
+    };
+
+    let mut headers = Vec::new();
+    let mut content_length: Option<usize> = None;
+    let mut connection_value: Option<String> = None;
+    let mut expect_continue = false;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with(' ') || line.starts_with('\t') {
+            return Err(RequestFailure::new(
+                400,
+                "folded request headers are unsupported",
+            ));
+        }
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| RequestFailure::new(400, "malformed request header"))?;
+        if name.is_empty() || !name.bytes().all(is_token_byte) {
+            return Err(RequestFailure::new(400, "malformed request header name"));
+        }
+        let value = value.trim_matches(|character| character == ' ' || character == '\t');
+        if value
+            .chars()
+            .any(|character| character.is_control() && character != '\t')
+        {
+            return Err(RequestFailure::new(400, "unsafe request header value"));
+        }
+        let name = name.to_ascii_lowercase();
+        if headers.len() >= MAX_HEADERS {
+            return Err(RequestFailure::new(431, "too many request headers"));
+        }
+        match name.as_str() {
+            "content-length" => {
+                if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(RequestFailure::new(400, "malformed content-length"));
+                }
+                let parsed: usize = value
+                    .parse()
+                    .map_err(|_| RequestFailure::new(413, "request body too large"))?;
+                if let Some(previous) = content_length {
+                    if previous != parsed {
+                        return Err(RequestFailure::new(400, "conflicting content-length"));
+                    }
+                }
+                content_length = Some(parsed);
+            }
+            "transfer-encoding" => {
+                return Err(RequestFailure::new(400, "transfer-encoding is unsupported"))
+            }
+            "connection" => connection_value = Some(value.to_ascii_lowercase()),
+            "expect" => {
+                if value.eq_ignore_ascii_case("100-continue") {
+                    expect_continue = true;
+                }
+            }
+            _ => {}
+        }
+        headers.push((name, value.to_owned()));
+    }
+
+    let keep_alive = if version == "HTTP/1.1" {
+        !connection_value
+            .as_deref()
+            .is_some_and(|value| header_list_contains(value, "close"))
+    } else {
+        connection_value
+            .as_deref()
+            .is_some_and(|value| header_list_contains(value, "keep-alive"))
+    };
+
+    Ok(ParsedHead {
+        method: method.to_owned(),
+        path,
+        query,
+        version: version.to_owned(),
+        headers,
+        content_length: content_length.unwrap_or(0),
+        keep_alive,
+        expect_continue,
+    })
+}
+
+fn is_token_byte(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'!' | b'#'
+            | b'$'
+            | b'%'
+            | b'&'
+            | b'\''
+            | b'*'
+            | b'+'
+            | b'-'
+            | b'.'
+            | b'^'
+            | b'_'
+            | b'`'
+            | b'|'
+            | b'~'
+    ) || byte.is_ascii_alphanumeric()
+}
+
+fn header_list_contains(value: &str, token: &str) -> bool {
+    value
+        .split(',')
+        .any(|item| item.trim().eq_ignore_ascii_case(token))
+}
+
+fn parse_query(raw: &str) -> Result<Vec<(String, String)>, RequestFailure> {
+    let mut query = Vec::new();
+    for pair in raw.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = percent_decode(key, true)
+            .ok_or_else(|| RequestFailure::new(400, "malformed query string"))?;
+        let value = percent_decode(value, true)
+            .ok_or_else(|| RequestFailure::new(400, "malformed query string"))?;
+        query.push((key, value));
+    }
+    Ok(query)
+}
+
+fn percent_decode(input: &str, plus_as_space: bool) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return None;
+                }
+                let high = hex_value(bytes[index + 1])?;
+                let low = hex_value(bytes[index + 2])?;
+                out.push((high << 4) | low);
+                index += 3;
+            }
+            b'+' if plus_as_space => {
+                out.push(b' ');
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+// ---------------------------------------------------------------------------
+// Responses
+// ---------------------------------------------------------------------------
+
+struct Response {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    close_connection: bool,
+}
+
+impl Response {
+    fn new(status: u16) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: Vec::new(),
+            close_connection: false,
+        }
+    }
+
+    fn json(status: u16, value: &Value) -> Self {
+        let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+        let mut response = Self::new(status);
+        response.headers.push((
+            "content-type".to_owned(),
+            "application/json; charset=utf-8".to_owned(),
+        ));
+        response
+            .headers
+            .push(("cache-control".to_owned(), "no-store".to_owned()));
+        response.body = body;
+        response
+    }
+
+    fn error(status: u16, message: &str) -> Self {
+        Self::json(status, &json!({ "error": message }))
+    }
+
+    fn text(status: u16, message: &str) -> Self {
+        let mut response = Self::new(status);
+        response.headers.push((
+            "content-type".to_owned(),
+            "text/plain; charset=utf-8".to_owned(),
+        ));
+        response.body = message.as_bytes().to_vec();
+        response
+    }
+
+    fn header(mut self, name: &str, value: &str) -> Self {
+        self.header_mut(name, value);
+        self
+    }
+
+    fn header_mut(&mut self, name: &str, value: &str) {
+        self.headers.push((name.to_owned(), value.to_owned()));
+    }
+
+    fn has_header(&self, name: &str) -> bool {
+        self.headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case(name))
+    }
+}
+
+fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        414 => "URI Too Long",
+        415 => "Unsupported Media Type",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "Error",
+    }
+}
+
+async fn write_response(
+    conn: &mut Conn,
+    response: &Response,
+    head_only: bool,
+    keep_alive: bool,
+    timeout: Duration,
+) -> io::Result<()> {
+    let mut head = String::new();
+    let _ = write!(
+        head,
+        "HTTP/1.1 {} {}\r\n",
+        response.status,
+        reason_phrase(response.status)
+    );
+    for (name, value) in &response.headers {
+        let _ = write!(head, "{name}: {value}\r\n");
+    }
+    if !response.has_header("content-length") {
+        let _ = write!(head, "content-length: {}\r\n", response.body.len());
+    }
+    if !response.has_header("x-content-type-options") {
+        let _ = write!(head, "x-content-type-options: nosniff\r\n");
+    }
+    let keep_alive = keep_alive && !response.close_connection;
+    let _ = write!(
+        head,
+        "connection: {}\r\n\r\n",
+        if keep_alive { "keep-alive" } else { "close" }
+    );
+    conn.write_all(head.as_bytes(), timeout).await?;
+    if !head_only && !response.body.is_empty() {
+        conn.write_all(&response.body, timeout).await?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Connection loop and dispatch
+// ---------------------------------------------------------------------------
+
+async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
+    let mut conn = Conn::new(stream);
+    for _ in 0..MAX_REQUESTS_PER_CONNECTION {
+        let head = match conn
+            .read_head(state.config.max_header_bytes, state.config.read_timeout)
+            .await
+        {
+            Ok(Some(head)) => head,
+            Ok(None) => return,
+            Err(failure) => {
+                let response = Response::text(failure.status, failure.message).close();
+                let _ = write_response(
+                    &mut conn,
+                    &response,
+                    false,
+                    false,
+                    state.config.read_timeout,
+                )
+                .await;
+                return;
+            }
+        };
+        let parsed = match parse_head(&head) {
+            Ok(parsed) => parsed,
+            Err(failure) => {
+                let response = Response::text(failure.status, failure.message).close();
+                let _ = write_response(
+                    &mut conn,
+                    &response,
+                    false,
+                    false,
+                    state.config.read_timeout,
+                )
+                .await;
+                return;
+            }
+        };
+        let is_api = parsed.path == "/api" || parsed.path.starts_with("/api/");
+        let authentication = authenticate(&state, &parsed.headers);
+        if is_api && authentication == AuthKind::Missing {
+            let response = Response::error(401, "unauthorized")
+                .header("www-authenticate", "Bearer")
+                .close();
+            let _ = write_response(
+                &mut conn,
+                &response,
+                parsed.method == "HEAD",
+                false,
+                state.config.read_timeout,
+            )
+            .await;
+            return;
+        }
+        let limit = if parsed.method == "POST" && parsed.path == "/api/files" {
+            state
+                .config
+                .max_upload_bytes
+                .saturating_add(MAX_MULTIPART_OVERHEAD)
+        } else {
+            state.config.max_body_bytes
+        };
+        if parsed.content_length > limit {
+            let response = Response::text(413, "request body too large").close();
+            let _ = write_response(
+                &mut conn,
+                &response,
+                parsed.method == "HEAD",
+                false,
+                state.config.read_timeout,
+            )
+            .await;
+            return;
+        }
+        if parsed.expect_continue && parsed.content_length > 0 {
+            if conn
+                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n", state.config.read_timeout)
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        let body = match conn
+            .read_body(parsed.content_length, state.config.read_timeout)
+            .await
+        {
+            Ok(body) => body,
+            Err(failure) => {
+                let response = Response::text(failure.status, failure.message).close();
+                let _ = write_response(
+                    &mut conn,
+                    &response,
+                    false,
+                    false,
+                    state.config.read_timeout,
+                )
+                .await;
+                return;
+            }
+        };
+        let request = Request {
+            method: parsed.method.clone(),
+            path: parsed.path.clone(),
+            query: parsed.query,
+            version: parsed.version,
+            headers: parsed.headers,
+            body,
+            keep_alive: parsed.keep_alive,
+        };
+        let head_only = request.method == "HEAD";
+
+        if request.method == "POST" && request.path == "/api/chat" {
+            serve_chat(state, conn, request, authentication).await;
+            return;
+        }
+        if request.method == "GET" && request.path == "/api/events" {
+            serve_events(state, conn, request, authentication).await;
+            return;
+        }
+
+        let response = dispatch(&state, &request, authentication).await;
+        let keep_alive =
+            request.keep_alive && !response.close_connection && request.version == "HTTP/1.1";
+        if write_response(
+            &mut conn,
+            &response,
+            head_only,
+            keep_alive,
+            state.config.read_timeout,
+        )
+        .await
+        .is_err()
+        {
+            return;
+        }
+        if !keep_alive {
+            return;
+        }
+    }
+}
+
+impl Response {
+    fn close(mut self) -> Self {
+        self.close_connection = true;
+        self
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthKind {
+    Missing,
+    Bearer,
+    Cookie,
+}
+
+fn authenticate(state: &ServerState, headers: &[(String, String)]) -> AuthKind {
+    if let Some(token) = bearer_token(headers) {
+        if constant_time_eq(token.as_bytes(), state.token.as_bytes()) {
+            return AuthKind::Bearer;
+        }
+    }
+    if let Some(value) = cookie_value(headers, WEB_SESSION_COOKIE) {
+        if constant_time_eq(value.as_bytes(), state.cookie.as_bytes()) {
+            return AuthKind::Cookie;
+        }
+    }
+    AuthKind::Missing
+}
+
+fn bearer_token<'a>(headers: &'a [(String, String)]) -> Option<&'a str> {
+    let value = headers
+        .iter()
+        .find(|(name, _)| name == "authorization")
+        .map(|(_, value)| value.as_str())?;
+    let mut parts = value.splitn(2, char::is_whitespace);
+    let scheme = parts.next()?;
+    let token = parts.next()?.trim();
+    if scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() {
+        Some(token)
+    } else {
+        None
+    }
+}
+
+fn cookie_value<'a>(headers: &'a [(String, String)], wanted: &str) -> Option<&'a str> {
+    for (name, value) in headers {
+        if name != "cookie" {
+            continue;
+        }
+        for part in value.split(';') {
+            let part = part.trim();
+            if let Some((name, value)) = part.split_once('=') {
+                if name.trim() == wanted {
+                    return Some(value.trim());
+                }
+            }
+        }
+    }
+    None
+}
+
+struct Request {
+    method: String,
+    path: String,
+    query: Vec<(String, String)>,
+    version: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    keep_alive: bool,
+}
+
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn query_param(&self, name: &str) -> Option<&str> {
+        self.query
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -> Response {
+    let response = if request.path == "/api/health" {
+        health_response(state, request)
+    } else if request.path == "/api/sessions" {
+        list_sessions(state, request).await
+    } else if let Some(session_id) = request.path.strip_prefix("/api/sessions/") {
+        session_detail(state, request, session_id).await
+    } else if request.path == "/api/search" {
+        search_sessions(state, request).await
+    } else if request.path == "/api/chat" {
+        method_not_allowed(&request.method, "POST")
+    } else if request.path == "/api/events" {
+        if request.method == "HEAD" {
+            sse_response_headers()
+        } else {
+            method_not_allowed(&request.method, "GET, HEAD")
+        }
+    } else if request.path == "/api/files" {
+        upload_file(state, request).await
+    } else if request.path == "/api" || request.path.starts_with("/api/") {
+        Response::error(404, "not found")
+    } else {
+        static_asset(state, request).await
+    };
+    attach_cookie(state, request, auth, response)
+}
+
+fn attach_cookie(
+    state: &ServerState,
+    request: &Request,
+    auth: AuthKind,
+    mut response: Response,
+) -> Response {
+    if auth == AuthKind::Cookie {
+        return response;
+    }
+    if cookie_value(&request.headers, WEB_SESSION_COOKIE)
+        .is_some_and(|value| value == state.cookie.as_str())
+    {
+        return response;
+    }
+    response.header_mut(
+        "set-cookie",
+        &format!(
+            "{WEB_SESSION_COOKIE}={}; Path=/; HttpOnly; SameSite=Strict",
+            state.cookie
+        ),
+    );
+    response
+}
+
+fn health_response(state: &ServerState, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    Response::json(
+        200,
+        &json!({
+            "status": "ok",
+            "version": env!("CARGO_PKG_VERSION"),
+            "profile": state.config.profile.name,
+            "uptime_seconds": state.started.elapsed().as_secs(),
+        }),
+    )
+}
+
+async fn list_sessions(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let limit = match query_u32(request, "limit", 50, 1, MAX_LIST_LIMIT) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let offset = match query_u32(request, "offset", 0, 0, 100_000) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let home = state.config.profile.clone();
+    let result = run_blocking(move || {
+        let store = SessionStore::open(&home)?;
+        let fetch = limit.saturating_add(offset).min(1_000);
+        let mut sessions = store.list(fetch)?;
+        if offset as usize >= sessions.len() {
+            sessions.clear();
+        } else {
+            sessions.drain(..offset as usize);
+        }
+        Ok(sessions)
+    })
+    .await;
+    match result {
+        Ok(sessions) => Response::json(200, &json!({ "sessions": sessions })),
+        Err(error) => internal_error(error),
+    }
+}
+
+async fn session_detail(state: &Arc<ServerState>, request: &Request, session_id: &str) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    if session_id.is_empty() || session_id.contains('/') || !safe_session_id(session_id) {
+        return Response::error(404, "session not found");
+    }
+    let limit = match query_u32(request, "limit", 100, 1, MAX_PAGE_LIMIT) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let offset = match query_u32(request, "offset", 0, 0, 100_000) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let home = state.config.profile.clone();
+    let session_id = session_id.to_owned();
+    let result = run_blocking(move || {
+        let store = SessionStore::open(&home)?;
+        let Some(session) = store.get(&session_id)? else {
+            return Ok(None);
+        };
+        let messages = store.read_messages(&session_id)?;
+        Ok(Some((session, messages)))
+    })
+    .await;
+    match result {
+        Ok(None) => Response::error(404, "session not found"),
+        Ok(Some((session, messages))) => {
+            let total = messages.len();
+            let start = (offset as usize).min(total);
+            let end = start.saturating_add(limit as usize).min(total);
+            let page = &messages[start..end];
+            Response::json(
+                200,
+                &json!({
+                    "session": session,
+                    "messages": page,
+                    "offset": start,
+                    "limit": limit,
+                    "total": total,
+                    "has_more": end < total,
+                }),
+            )
+        }
+        Err(error) => internal_error(error),
+    }
+}
+
+async fn search_sessions(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let Some(query) = request.query_param("q") else {
+        return Response::error(400, "missing q");
+    };
+    let limit = match query_u32(request, "limit", 20, 0, MAX_SEARCH_LIMIT) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let session = request.query_param("session").map(str::to_owned);
+    let query = query.to_owned();
+    let search_query = query.clone();
+    let home = state.config.profile.clone();
+    let result = run_blocking(move || {
+        let store = SessionStore::open(&home)?;
+        store.search_messages(&search_query, limit, session.as_deref())
+    })
+    .await;
+    match result {
+        Ok(hits) => {
+            let hits: Vec<Value> = hits
+                .into_iter()
+                .map(|hit| {
+                    json!({
+                        "session_id": hit.session_id,
+                        "message_id": hit.message_id,
+                        "role": hit.role,
+                        "content": hit.content,
+                        "created_at": hit.created_at,
+                        "title": hit.title,
+                        "model": hit.model,
+                        "session_started_at": hit.session_started_at,
+                        "session_profile": hit.session_profile,
+                        "snippet": hit.snippet,
+                        "rank": hit.rank,
+                    })
+                })
+                .collect();
+            Response::json(200, &json!({ "query": query, "hits": hits }))
+        }
+        Err(error) => internal_error(error),
+    }
+}
+
+fn method_not_allowed(method: &str, allow: &str) -> Response {
+    let _ = method;
+    Response::error(405, "method not allowed").header("allow", allow)
+}
+
+fn internal_error(error: AppError) -> Response {
+    // The authenticated caller gets a stable category, not a store path or SQL fragment. The
+    // operator gets the same category on stderr; no message or payload is logged.
+    let category = match &error {
+        AppError::InvalidInput(_) => "input",
+        AppError::Io(_) => "io",
+        AppError::Config(_) => "config",
+        AppError::Persistence(_) => "persistence",
+        AppError::Provider(_) => "provider",
+        AppError::Gateway(_) => "gateway",
+        AppError::OracleFailure(_) => "oracle",
+        AppError::Deadline(_) => "deadline",
+        AppError::UnsupportedEffect(_) => "unsupported-effect",
+    };
+    eprintln!("hermes web: request failed ({category})");
+    Response::error(500, "internal server error")
+}
+
+fn query_u32(
+    request: &Request,
+    name: &str,
+    default: u32,
+    minimum: u32,
+    maximum: u32,
+) -> Result<u32, Response> {
+    match request.query_param(name) {
+        None => Ok(default),
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(value) if value >= minimum && value <= maximum => Ok(value),
+            Ok(_) => Err(Response::error(
+                400,
+                &format!("{name} must be between {minimum} and {maximum}"),
+            )),
+            Err(_) => Err(Response::error(400, &format!("{name} must be an integer"))),
+        },
+    }
+}
+
+fn safe_session_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_SESSION_ID_BYTES
+        && !value
+            .chars()
+            .any(|character| character.is_control() || character == '/')
+}
+
+async fn run_blocking<T, F>(work: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| AppError::Gateway(format!("web worker failed: {error}")))?
+}
+
+// ---------------------------------------------------------------------------
+// Static assets
+// ---------------------------------------------------------------------------
+
+async fn static_asset(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let Some(root) = state.config.static_dir.clone() else {
+        return Response::error(404, "not found");
+    };
+    let mut relative = request.path.trim_start_matches('/').to_owned();
+    if relative.is_empty() {
+        relative.push_str("index.html");
+    }
+    let checked = match path_safety::validate_relative(&relative) {
+        Ok(path) => path,
+        Err(_) => return Response::error(404, "not found"),
+    };
+    let candidate = root.join(checked);
+    let resolved = match path_safety::validate_within_dir(&candidate, &root) {
+        Ok(path) => path,
+        Err(_) => return Response::error(404, "not found"),
+    };
+    let resolved = if resolved.is_dir() {
+        let index = resolved.join("index.html");
+        match path_safety::validate_within_dir(&index, &root) {
+            Ok(path) => path,
+            Err(_) => return Response::error(404, "not found"),
+        }
+    } else {
+        resolved
+    };
+    let read_path = resolved.clone();
+    let result = tokio::task::spawn_blocking(move || fs::read(read_path)).await;
+    let Ok(Ok(bytes)) = result else {
+        return Response::error(404, "not found");
+    };
+    let content_type = content_type_for(&resolved);
+    let mut response = Response::new(200);
+    response
+        .headers
+        .push(("content-type".to_owned(), content_type.to_owned()));
+    response
+        .headers
+        .push(("cache-control".to_owned(), "no-cache".to_owned()));
+    response.body = bytes;
+    response
+}
+
+fn content_type_for(path: &Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" | "map" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "txt" => "text/plain; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
+        "xml" => "application/xml; charset=utf-8",
+        "wasm" => "application/wasm",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "pdf" => "application/pdf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Uploads
+// ---------------------------------------------------------------------------
+
+const EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "exe", "com", "bat", "cmd", "msi", "msp", "scr", "pif", "cpl", "hta", "jar", "js", "jse",
+    "wsf", "wsh", "vbs", "vbe", "ps1", "psm1", "psd1", "sh", "bash", "zsh", "fish", "bin", "run",
+    "elf", "app", "appimage", "dmg", "pkg", "deb", "rpm", "apk", "dll", "so", "dylib", "sys",
+    "drv", "ocx", "reg", "lnk", "py", "pyc", "pl", "php",
+];
+
+struct UploadFields {
+    filename: Option<String>,
+    content_type: Option<String>,
+    data: Vec<u8>,
+}
+
+async fn upload_file(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "POST" {
+        return method_not_allowed(&request.method, "POST");
+    }
+    let content_type = request
+        .header("content-type")
+        .unwrap_or("application/octet-stream");
+    let fields = if content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("multipart/form-data")
+    {
+        let Some(boundary) = multipart_boundary(content_type) else {
+            return Response::error(400, "multipart boundary is missing");
+        };
+        match parse_multipart(&request.body, &boundary) {
+            Some(fields) => fields,
+            None => return Response::error(400, "malformed multipart body"),
+        }
+    } else {
+        let filename = request
+            .header("x-filename")
+            .map(str::to_owned)
+            .or_else(|| request.query_param("name").map(str::to_owned));
+        UploadFields {
+            filename,
+            content_type: Some(content_type.to_owned()),
+            data: request.body.clone(),
+        }
+    };
+    let Some(filename) = fields.filename.filter(|name| !name.is_empty()) else {
+        return Response::error(400, "filename is required");
+    };
+    let extension = upload_extension(&filename);
+    if let Some(extension) = &extension {
+        if EXECUTABLE_EXTENSIONS
+            .iter()
+            .any(|denied| denied.eq_ignore_ascii_case(extension))
+        {
+            return Response::error(415, "executable uploads are refused");
+        }
+    }
+    let upload_dir = state.config.upload_dir.clone();
+    let data = fields.data;
+    if data.len() > state.config.max_upload_bytes {
+        return Response::error(413, "upload too large");
+    }
+    let content_type = fields
+        .content_type
+        .unwrap_or_else(|| "application/octet-stream".to_owned());
+    let size = data.len();
+    let result = run_blocking(move || {
+        for _ in 0..16 {
+            let name = generated_upload_name(extension.as_deref());
+            let path = upload_dir.join(&name);
+            if crate::util::atomic::write_atomic_if_absent(&path, &data)? {
+                return Ok(name);
+            }
+        }
+        Err(AppError::InvalidInput(
+            "could not allocate an unused upload name".to_owned(),
+        ))
+    })
+    .await;
+    match result {
+        Ok(name) => Response::json(
+            201,
+            &json!({ "name": name, "size": size, "content_type": content_type }),
+        ),
+        Err(_) => Response::error(500, "upload could not be stored"),
+    }
+}
+
+fn generated_upload_name(extension: Option<&str>) -> String {
+    let mut bytes = [0_u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    let mut name = hex_lower(&bytes);
+    if let Some(extension) = extension {
+        name.push('.');
+        name.push_str(extension);
+    }
+    name
+}
+
+fn upload_extension(filename: &str) -> Option<String> {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let (_, extension) = base.rsplit_once('.')?;
+    if extension.is_empty()
+        || extension.len() > 16
+        || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    Some(extension.to_ascii_lowercase())
+}
+
+fn multipart_boundary(content_type: &str) -> Option<String> {
+    for parameter in content_type.split(';').skip(1) {
+        let Some((name, value)) = parameter.trim().split_once('=') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("boundary") {
+            continue;
+        }
+        let value = value.trim().trim_matches('"');
+        if value.is_empty()
+            || value.len() > 70
+            || value.chars().any(|character| character.is_control())
+        {
+            return None;
+        }
+        return Some(value.to_owned());
+    }
+    None
+}
+
+fn parse_multipart(body: &[u8], boundary: &str) -> Option<UploadFields> {
+    let delimiter = format!("--{boundary}");
+    let delimiter = delimiter.as_bytes();
+    let separator = format!("\r\n--{boundary}");
+    let mut position = find_bytes(body, delimiter)?;
+    let mut found: Option<UploadFields> = None;
+    loop {
+        position += delimiter.len();
+        if body.get(position..position + 2)? == b"--" {
+            break;
+        }
+        if body.get(position..position + 2)? != b"\r\n" {
+            return None;
+        }
+        position += 2;
+        let header_end = position + find_bytes(&body[position..], b"\r\n\r\n")?;
+        let headers = std::str::from_utf8(&body[position..header_end]).ok()?;
+        let content_start = header_end + 4;
+        let next_marker = find_bytes(&body[content_start..], separator.as_bytes())? + content_start;
+        let content = &body[content_start..next_marker];
+        if found.is_none() {
+            let mut filename = None;
+            let mut part_type = None;
+            for line in headers.split("\r\n") {
+                let Some((name, value)) = line.split_once(':') else {
+                    return None;
+                };
+                if name.eq_ignore_ascii_case("content-disposition") {
+                    filename = disposition_filename(value);
+                } else if name.eq_ignore_ascii_case("content-type") {
+                    part_type = Some(value.trim().to_owned());
+                }
+            }
+            if filename.is_some() {
+                found = Some(UploadFields {
+                    filename,
+                    content_type: part_type,
+                    data: content.to_vec(),
+                });
+            }
+        }
+        position = next_marker + 2;
+    }
+    found
+}
+
+fn disposition_filename(value: &str) -> Option<String> {
+    for parameter in value.split(';') {
+        let Some((name, raw)) = parameter.trim().split_once('=') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case("filename") {
+            let raw = raw.trim().trim_matches('"');
+            if raw.is_empty() {
+                return None;
+            }
+            return Some(raw.to_owned());
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Server-sent events
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct SseEvent {
+    name: String,
+    data: String,
+}
+
+impl SseEvent {
+    fn new(name: impl Into<String>, data: Value) -> Self {
+        Self {
+            name: name.into(),
+            data: data.to_string(),
+        }
+    }
+
+    fn frame(&self, id: Option<u64>) -> String {
+        let mut frame = String::new();
+        if let Some(id) = id {
+            let _ = writeln!(frame, "id: {id}");
+        }
+        let _ = writeln!(frame, "event: {}", self.name);
+        for line in self.data.split('\n') {
+            let _ = writeln!(frame, "data: {line}");
+        }
+        frame.push('\n');
+        frame
+    }
+}
+
+#[derive(Default)]
+struct EventBus {
+    sessions: Mutex<HashMap<String, BusSession>>,
+}
+
+struct BusSession {
+    next_id: u64,
+    history: VecDeque<(u64, Arc<SseEvent>)>,
+    sender: broadcast::Sender<(u64, Arc<SseEvent>)>,
+}
+
+impl EventBus {
+    fn subscribe(
+        &self,
+        session: &str,
+        last_event_id: Option<u64>,
+    ) -> (
+        Vec<(u64, Arc<SseEvent>)>,
+        broadcast::Receiver<(u64, Arc<SseEvent>)>,
+    ) {
+        let mut sessions = self.sessions.lock().expect("event bus mutex poisoned");
+        let entry = sessions
+            .entry(session.to_owned())
+            .or_insert_with(|| BusSession {
+                next_id: 1,
+                history: VecDeque::new(),
+                sender: broadcast::channel(256).0,
+            });
+        let replay = match last_event_id {
+            Some(last) => entry
+                .history
+                .iter()
+                .filter(|(id, _)| *id > last)
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        (replay, entry.sender.subscribe())
+    }
+
+    fn publish(&self, session: &str, event: SseEvent) -> u64 {
+        let mut sessions = self.sessions.lock().expect("event bus mutex poisoned");
+        let entry = sessions
+            .entry(session.to_owned())
+            .or_insert_with(|| BusSession {
+                next_id: 1,
+                history: VecDeque::new(),
+                sender: broadcast::channel(256).0,
+            });
+        let id = entry.next_id;
+        entry.next_id = entry.next_id.saturating_add(1);
+        let event = Arc::new(event);
+        entry.history.push_back((id, Arc::clone(&event)));
+        while entry.history.len() > MAX_SSE_HISTORY {
+            entry.history.pop_front();
+        }
+        let _ = entry.sender.send((id, event));
+        id
+    }
+}
+
+fn sse_response_headers() -> Response {
+    let mut response = Response::new(200);
+    response.headers.push((
+        "content-type".to_owned(),
+        "text/event-stream; charset=utf-8".to_owned(),
+    ));
+    response
+        .headers
+        .push(("cache-control".to_owned(), "no-cache".to_owned()));
+    response
+        .headers
+        .push(("x-accel-buffering".to_owned(), "no".to_owned()));
+    response
+}
+
+async fn write_sse_head(
+    writer: &mut OwnedWriteHalf,
+    state: &ServerState,
+    auth: AuthKind,
+    close: bool,
+    request: &Request,
+) -> io::Result<()> {
+    let mut response = sse_response_headers();
+    if close {
+        response.header_mut("connection", "close");
+    }
+    if auth != AuthKind::Cookie
+        && !cookie_value(&request.headers, WEB_SESSION_COOKIE)
+            .is_some_and(|value| value == state.cookie.as_str())
+    {
+        response.header_mut(
+            "set-cookie",
+            &format!(
+                "{WEB_SESSION_COOKIE}={}; Path=/; HttpOnly; SameSite=Strict",
+                state.cookie
+            ),
+        );
+    }
+    let mut head = String::from("HTTP/1.1 200 OK\r\n");
+    for (name, value) in &response.headers {
+        let _ = write!(head, "{name}: {value}\r\n");
+    }
+    head.push_str("x-content-type-options: nosniff\r\n\r\n");
+    write_socket(writer, head.as_bytes(), state.config.read_timeout).await
+}
+
+async fn write_socket(
+    writer: &mut OwnedWriteHalf,
+    bytes: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    let deadline = TokioInstant::now() + timeout;
+    let mut remaining = bytes;
+    while !remaining.is_empty() {
+        match tokio::time::timeout_at(deadline, writer.writable()).await {
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "sse write timed out",
+                ))
+            }
+            Ok(Err(error)) => return Err(error),
+            Ok(Ok(())) => {}
+        }
+        match writer.try_write(remaining) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "peer closed while writing",
+                ))
+            }
+            Ok(written) => remaining = &remaining[written..],
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Resolve once the peer closes the connection (or sends unexpected pipelined bytes that are
+/// then followed by a close). Cancellation-safe: dropping it leaves the socket readable.
+async fn client_gone(reader: &mut OwnedReadHalf) -> bool {
+    let mut byte = [0_u8; 1];
+    loop {
+        match reader.readable().await {
+            Ok(()) => match reader.try_read(&mut byte) {
+                Ok(0) => return true,
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(_) => return true,
+            },
+            Err(_) => return true,
+        }
+    }
+}
+
+fn turn_event_to_sse(event: TurnEvent) -> SseEvent {
+    match event {
+        TurnEvent::TextDelta { text } => SseEvent::new("delta", json!({ "text": text })),
+        TurnEvent::ReasoningDelta { text } => SseEvent::new("reasoning", json!({ "text": text })),
+        TurnEvent::ToolStart {
+            call_id,
+            name,
+            arguments,
+        } => SseEvent::new(
+            "tool_start",
+            json!({ "call_id": call_id, "name": name, "arguments": arguments }),
+        ),
+        TurnEvent::ToolResult {
+            call_id,
+            name,
+            content,
+            is_error,
+        } => SseEvent::new(
+            "tool_result",
+            json!({
+                "call_id": call_id,
+                "name": name,
+                "content": content,
+                "is_error": is_error,
+            }),
+        ),
+        TurnEvent::TurnDone {
+            session_id,
+            content,
+            usage,
+        } => SseEvent::new(
+            "done",
+            json!({
+                "session_id": session_id,
+                "content": content,
+                "usage": {
+                    "prompt_tokens": usage.prompt_tokens,
+                    "completion_tokens": usage.completion_tokens,
+                    "cached_tokens": usage.cached_tokens,
+                    "cache_creation_tokens": usage.cache_creation_tokens,
+                    "reasoning_tokens": usage.reasoning_tokens,
+                    "cost_usd": usage.cost_usd,
+                },
+            }),
+        ),
+        TurnEvent::Error { message } => SseEvent::new("error", json!({ "message": message })),
+    }
+}
+
+fn is_terminal(event: &SseEvent) -> bool {
+    event.name == "done" || event.name == "error"
+}
+
+async fn finish_json(conn: Conn, state: &ServerState, response: Response) {
+    let mut conn = conn;
+    let _ = write_response(
+        &mut conn,
+        &response,
+        false,
+        false,
+        state.config.read_timeout,
+    )
+    .await;
+}
+
+async fn serve_chat(state: Arc<ServerState>, conn: Conn, request: Request, auth: AuthKind) {
+    let Some(route) = state.config.provider.clone() else {
+        finish_json(
+            conn,
+            &state,
+            Response::error(503, "chat provider is not configured"),
+        )
+        .await;
+        return;
+    };
+    let payload: ChatRequest = match serde_json::from_slice(&request.body) {
+        Ok(payload) => payload,
+        Err(_) => {
+            finish_json(conn, &state, Response::error(400, "invalid chat request")).await;
+            return;
+        }
+    };
+    if payload.message.trim().is_empty() {
+        finish_json(
+            conn,
+            &state,
+            Response::error(400, "message must not be empty"),
+        )
+        .await;
+        return;
+    }
+    if payload.message.len() > MAX_MESSAGE_BYTES {
+        finish_json(conn, &state, Response::error(413, "message too large")).await;
+        return;
+    }
+    let requested_session = match payload.session_id {
+        Some(session) if !safe_session_id(&session) => {
+            finish_json(conn, &state, Response::error(400, "invalid session_id")).await;
+            return;
+        }
+        value => value,
+    };
+    let message = payload.message;
+    let session =
+        match resolve_chat_session(&state, requested_session, &message, &route.model).await {
+            Ok(session) => session,
+            Err(response) => {
+                finish_json(conn, &state, response).await;
+                return;
+            }
+        };
+    let stream = conn.into_stream();
+    let (mut reader, mut writer) = stream.into_split();
+    if write_sse_head(&mut writer, &state, auth, true, &request)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let (sender, mut receiver) = mpsc::unbounded_channel::<SseEvent>();
+    let cancel = CancelToken::new();
+    let task = tokio::task::spawn_blocking({
+        let state = Arc::clone(&state);
+        let session = session.clone();
+        let message = message.clone();
+        let cancel = cancel.clone();
+        move || run_chat_turn(state, route, session, message, cancel, sender)
+    });
+    while let Some(event) = tokio::select! {
+        next = receiver.recv() => next,
+        _gone = client_gone(&mut reader) => None,
+    } {
+        let id = state.bus.publish(&session, event.clone());
+        if write_socket(
+            &mut writer,
+            event.frame(Some(id)).as_bytes(),
+            state.config.read_timeout,
+        )
+        .await
+        .is_err()
+        {
+            cancel.cancel();
+            break;
+        }
+        if is_terminal(&event) {
+            break;
+        }
+    }
+    drop(receiver);
+    cancel.cancel();
+    let _ = task.await;
+}
+
+fn run_chat_turn(
+    state: Arc<ServerState>,
+    route: ProviderRoute,
+    session: String,
+    message: String,
+    cancel: CancelToken,
+    sender: mpsc::UnboundedSender<SseEvent>,
+) {
+    let emit_cancel = cancel.clone();
+    let mut emit = |event: TurnEvent| -> Result<(), AppError> {
+        if sender.send(turn_event_to_sse(event)).is_err() {
+            emit_cancel.cancel();
+            return Err(AppError::Gateway("sse client disconnected".to_owned()));
+        }
+        Ok(())
+    };
+    let provider = match (state.factory)(&route) {
+        Ok(provider) => provider,
+        Err(error) => {
+            let _ = sender.send(SseEvent::new(
+                "error",
+                json!({ "message": error.to_string() }),
+            ));
+            return;
+        }
+    };
+    let agent = match Agent::open(state.config.profile.clone(), route) {
+        Ok(agent) => agent,
+        Err(error) => {
+            let _ = sender.send(SseEvent::new(
+                "error",
+                json!({ "message": error.to_string() }),
+            ));
+            return;
+        }
+    };
+    let options = AgentToolOptions {
+        cancel: Some(cancel),
+        timeout: Some(state.config.turn_timeout),
+        deadline: Some(Instant::now() + state.config.turn_timeout),
+        ..AgentToolOptions::default()
+    };
+    // The agent wrapper emits `error` for every failure path after this point.
+    let _ = agent.chat_existing_with_tools_options_and_provider_streaming(
+        &session, &message, &*provider, &options, &mut emit,
+    );
+}
+
+async fn resolve_chat_session(
+    state: &Arc<ServerState>,
+    requested: Option<String>,
+    message: &str,
+    model: &str,
+) -> Result<String, Response> {
+    let home = state.config.profile.clone();
+    let profile = state.config.profile.name.clone();
+    let model = model.to_owned();
+    let title = message
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(80)
+        .collect::<String>();
+    let result = run_blocking(move || {
+        let store = SessionStore::open(&home)?;
+        match requested {
+            Some(session) => {
+                if store.get(&session)?.is_none() {
+                    return Ok(None);
+                }
+                Ok(Some(session))
+            }
+            None => {
+                let title = title.trim();
+                let title = (!title.is_empty()).then_some(title);
+                store.create_session(&profile, &model, title).map(Some)
+            }
+        }
+    })
+    .await;
+    match result {
+        Ok(Some(session)) => Ok(session),
+        Ok(None) => Err(Response::error(404, "session not found")),
+        Err(_) => Err(Response::error(500, "internal server error")),
+    }
+}
+
+#[derive(Deserialize)]
+struct ChatRequest {
+    #[serde(default)]
+    session_id: Option<String>,
+    message: String,
+}
+
+async fn serve_events(state: Arc<ServerState>, conn: Conn, request: Request, auth: AuthKind) {
+    let Some(session) = request.query_param("session").map(str::to_owned) else {
+        finish_json(conn, &state, Response::error(400, "missing session")).await;
+        return;
+    };
+    if !safe_session_id(&session) {
+        finish_json(conn, &state, Response::error(400, "invalid session")).await;
+        return;
+    }
+    let home = state.config.profile.clone();
+    let wanted = session.clone();
+    let exists = run_blocking(move || {
+        let store = SessionStore::open(&home)?;
+        Ok(store.get(&wanted)?.is_some())
+    })
+    .await;
+    match exists {
+        Ok(true) => {}
+        Ok(false) => {
+            finish_json(conn, &state, Response::error(404, "session not found")).await;
+            return;
+        }
+        Err(_) => {
+            finish_json(conn, &state, Response::error(500, "internal server error")).await;
+            return;
+        }
+    }
+    let last_event_id = request
+        .header("last-event-id")
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    let stream = conn.into_stream();
+    let (mut reader, mut writer) = stream.into_split();
+    if write_sse_head(&mut writer, &state, auth, false, &request)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let (replay, mut receiver) = state.bus.subscribe(&session, last_event_id);
+    let ready = SseEvent::new("ready", json!({ "session_id": session }));
+    if write_socket(
+        &mut writer,
+        ready.frame(None).as_bytes(),
+        state.config.read_timeout,
+    )
+    .await
+    .is_err()
+    {
+        return;
+    }
+    for (id, event) in replay {
+        if write_socket(
+            &mut writer,
+            event.frame(Some(id)).as_bytes(),
+            state.config.read_timeout,
+        )
+        .await
+        .is_err()
+        {
+            return;
+        }
+    }
+    let mut keepalive = tokio::time::interval(SSE_KEEPALIVE);
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            received = receiver.recv() => {
+                match received {
+                    Ok((id, event)) => {
+                        if write_socket(&mut writer, event.frame(Some(id)).as_bytes(), state.config.read_timeout).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        if write_socket(&mut writer, b": lagged\n\n", state.config.read_timeout).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+            _ = keepalive.tick() => {
+                if write_socket(&mut writer, b": keepalive\n\n", state.config.read_timeout).await.is_err() {
+                    return;
+                }
+            }
+            _gone = client_gone(&mut reader) => return,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decoding_rejects_truncated_escapes() {
+        assert_eq!(percent_decode("/a%20b", false).as_deref(), Some("/a b"));
+        assert_eq!(percent_decode("q=a+b", true).as_deref(), Some("q=a b"));
+        assert!(percent_decode("%2", false).is_none());
+        assert!(percent_decode("%zz", false).is_none());
+        assert!(percent_decode("%ff", false).is_none());
+    }
+
+    #[test]
+    fn content_types_cover_the_dashboard_bundle() {
+        assert_eq!(
+            content_type_for(Path::new("index.html")),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            content_type_for(Path::new("app.js")),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            content_type_for(Path::new("style.css")),
+            "text/css; charset=utf-8"
+        );
+        assert_eq!(content_type_for(Path::new("logo.svg")), "image/svg+xml");
+        assert_eq!(content_type_for(Path::new("font.woff2")), "font/woff2");
+        assert_eq!(
+            content_type_for(Path::new("blob")),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn upload_extensions_are_lowercase_and_denied_case_insensitively() {
+        assert_eq!(upload_extension("notes.TXT").as_deref(), Some("txt"));
+        assert_eq!(
+            upload_extension(r"C:\tmp\report.pdf").as_deref(),
+            Some("pdf")
+        );
+        assert_eq!(upload_extension("archive.tar.gz").as_deref(), Some("gz"));
+        assert!(upload_extension("no-extension").is_none());
+        assert!(EXECUTABLE_EXTENSIONS
+            .iter()
+            .any(|denied| denied.eq_ignore_ascii_case(&upload_extension("evil.EXE").unwrap())));
+    }
+
+    #[test]
+    fn multipart_parser_extracts_the_first_file_part() {
+        let body = b"--X\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--X--\r\n";
+        let fields = parse_multipart(body, "X").expect("multipart parses");
+        assert_eq!(fields.filename.as_deref(), Some("a.txt"));
+        assert_eq!(fields.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(fields.data, b"hello");
+    }
+
+    #[test]
+    fn constant_time_equality_matches_only_equal_input() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secreT"));
+        assert!(!constant_time_eq(b"secret", b"secret-longer"));
+    }
+
+    #[test]
+    fn header_parser_rejects_conflicting_lengths() {
+        let head = b"POST /api/chat HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\n";
+        assert!(parse_head(head).is_err());
+    }
+}

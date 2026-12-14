@@ -458,6 +458,21 @@ pub fn decode_stream_with_sink(
     state.finish()
 }
 
+/// Decode a Messages SSE stream as its bytes arrive.
+pub fn decode_stream_reader(
+    reader: &mut dyn std::io::Read,
+    sink: &mut dyn DeltaSink,
+) -> Result<AnthropicResponse, ProviderError> {
+    let mut state = StreamState {
+        sink: Some(sink),
+        ..StreamState::default()
+    };
+    super::api_mode::for_each_sse_event_reader(reader, |event_name, data| {
+        state.consume(event_name, data)
+    })?;
+    state.finish()
+}
+
 #[derive(Default)]
 struct StreamState<'a> {
     content: String,

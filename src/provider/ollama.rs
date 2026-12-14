@@ -332,6 +332,52 @@ pub fn decode_stream_with_sink(
     decode_stream_inner(body, Some(sink))
 }
 
+/// Decode Ollama NDJSON lines as their bytes arrive.
+pub fn decode_stream_reader(
+    reader: &mut dyn std::io::Read,
+    sink: &mut dyn DeltaSink,
+) -> Result<OllamaResponse, ProviderError> {
+    let mut state = StreamState {
+        sink: Some(sink),
+        ..StreamState::default()
+    };
+    let mut pending = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(super::api_mode::stream_read_error)?;
+        if read == 0 {
+            break;
+        }
+        let mut bytes = &buffer[..read];
+        while let Some(position) = bytes.iter().position(|byte| *byte == b'\n') {
+            pending.extend_from_slice(&bytes[..position]);
+            bytes = &bytes[position + 1..];
+            consume_stream_line(&mut state, &pending)?;
+            pending.clear();
+        }
+        pending.extend_from_slice(bytes);
+    }
+    if !pending.is_empty() {
+        consume_stream_line(&mut state, &pending)?;
+    }
+    state.finish()
+}
+
+fn consume_stream_line(state: &mut StreamState<'_>, line: &[u8]) -> Result<(), ProviderError> {
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    if line.len() > super::MAX_SSE_EVENT_BYTES {
+        return Err(ProviderError::malformed_response(
+            "ollama stream line exceeds the bounded size",
+        ));
+    }
+    state.consume(line)
+}
+
 fn decode_stream_inner(
     body: &[u8],
     sink: Option<&mut dyn DeltaSink>,

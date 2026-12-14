@@ -10,7 +10,7 @@ use hermes_agent_rs::provider::{
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -636,4 +636,88 @@ fn tool_calling_request_carries_the_assembled_system_prompt() {
     assert_eq!(messages[1]["content"], "hello");
 
     fs::remove_dir_all(root).expect("remove tool system prompt test home");
+}
+
+fn write_http_chunk(stream: &mut TcpStream, body: &str) {
+    write!(stream, "{:X}\r\n", body.len()).expect("write chunk size");
+    stream.write_all(body.as_bytes()).expect("write chunk body");
+    stream.write_all(b"\r\n").expect("write chunk boundary");
+    stream.flush().expect("flush chunk");
+}
+
+#[test]
+fn streaming_deltas_are_delivered_before_the_provider_response_completes() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind incremental fixture");
+    let port = listener
+        .local_addr()
+        .expect("incremental fixture address")
+        .port();
+    let (request_sender, request_receiver) = mpsc::channel();
+    let (delta_sender, delta_receiver) = mpsc::channel();
+    let join = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept provider request");
+        let mut request = Vec::new();
+        stream
+            .read_to_end(&mut request)
+            .expect("read provider request");
+        request_sender.send(request).expect("capture request");
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            )
+            .expect("write stream headers");
+        stream.flush().expect("flush stream headers");
+        write_http_chunk(
+            &mut stream,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":null}]}\n\n",
+        );
+        let delivered = delta_receiver.recv_timeout(Duration::from_secs(5)).is_ok();
+        write_http_chunk(
+            &mut stream,
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"b\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"c\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ),
+        );
+        stream.write_all(b"0\r\n\r\n").expect("finish chunked body");
+        stream.flush().expect("flush stream tail");
+        delivered
+    });
+
+    let (root, home) = temp_home("stream-incremental");
+    let agent = custom_agent(home, &format!("http://127.0.0.1:{port}"));
+    let mut events = Vec::new();
+    let mut emit = |event: TurnEvent| {
+        if matches!(event, TurnEvent::TextDelta { .. }) {
+            let _ = delta_sender.send(());
+        }
+        events.push(event);
+        Ok(())
+    };
+    let (_session, content) = agent
+        .chat_with_tools_streaming(
+            "stream now",
+            None,
+            None,
+            &AgentToolOptions::default(),
+            &mut emit,
+        )
+        .expect("incremental streaming turn");
+    assert_eq!(content, "abc");
+    assert!(
+        join.join().expect("incremental fixture thread"),
+        "the first delta must be delivered before the response completes"
+    );
+    assert_eq!(
+        events.iter().map(TurnEvent::kind).collect::<Vec<_>>(),
+        vec!["text_delta", "text_delta", "text_delta", "turn_done"]
+    );
+    let request = request_receiver
+        .recv_timeout(Duration::from_secs(1))
+        .expect("captured streaming request");
+    assert_eq!(request_body(&request)["stream"], true);
+
+    fs::remove_dir_all(root).expect("remove incremental streaming test home");
 }

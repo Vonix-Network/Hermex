@@ -25,7 +25,7 @@ use crate::home::ProfileHome;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
@@ -244,6 +244,30 @@ impl ApiMode {
             }
         }
     }
+
+    /// Decode a native stream from a body reader, feeding each delta to `sink`
+    /// before the response completes.
+    pub fn decode_stream_reader(
+        self,
+        reader: &mut dyn Read,
+        sink: &mut dyn DeltaSink,
+    ) -> Result<ProviderResponse, ProviderError> {
+        match self {
+            Self::OpenAiChat => super::parse_streaming_sse_reader(reader, sink),
+            Self::AnthropicMessages => {
+                anthropic::decode_stream_reader(reader, sink).map(|parsed| parsed.response)
+            }
+            Self::GoogleGenerate => {
+                gemini::decode_stream_reader(reader, sink).map(|parsed| parsed.response)
+            }
+            Self::Ollama => {
+                ollama::decode_stream_reader(reader, sink).map(|parsed| parsed.response)
+            }
+            Self::OpenAiResponses => {
+                openai_responses::decode_stream_reader(reader, sink).map(|parsed| parsed.response)
+            }
+        }
+    }
 }
 
 /// One bounded request in API-mode form. `system` is the optional top-level
@@ -431,6 +455,25 @@ impl ApiModeProvider {
         stream
             .shutdown(std::net::Shutdown::Write)
             .map_err(|error| ProviderError::from_io("request shutdown", error))?;
+        if mode == CompletionMode::Streaming {
+            if let Some(sink) = sink {
+                let mut reader = BufReader::new(stream);
+                let (status, framing) = super::read_http_stream_head(&mut reader)?;
+                if !(200..300).contains(&status) {
+                    return Err(ProviderError::http_status(status));
+                }
+                let mut body = super::HttpBodyReader::new(&mut reader, framing);
+                let mut response = self.mode.decode_stream_reader(&mut body, sink)?;
+                if response.usage.cost_usd.is_none() {
+                    response.usage.cost_usd = super::catalog::usage_cost_usd(
+                        self.mode.provider_slug(),
+                        model,
+                        &response.usage,
+                    );
+                }
+                return Ok(response);
+            }
+        }
         let mut response = Vec::new();
         stream
             .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
@@ -445,10 +488,7 @@ impl ApiModeProvider {
         if !(200..300).contains(&status) {
             return Err(ProviderError::http_status(status));
         }
-        let mut response = match sink {
-            Some(sink) => self.mode.decode_stream_with_sink(&body, sink)?,
-            None => self.mode.decode_response(&body, mode)?,
-        };
+        let mut response = self.mode.decode_response(&body, mode)?;
         if response.usage.cost_usd.is_none() {
             response.usage.cost_usd =
                 super::catalog::usage_cost_usd(self.mode.provider_slug(), model, &response.usage);
@@ -879,6 +919,143 @@ pub(crate) fn for_each_sse_event(
         on_event(event_name.as_deref(), &data)?;
     }
     Ok(())
+}
+
+pub(crate) fn stream_read_error(error: std::io::Error) -> ProviderError {
+    match error.kind() {
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof => {
+            ProviderError::malformed_response(format!("provider stream failed: {error}"))
+        }
+        _ => ProviderError::from_io("response read", error),
+    }
+}
+
+/// Incrementally iterate SSE events from a body reader, enforcing the same
+/// byte/event caps as the buffered path. Deltas are delivered as soon as an
+/// event's blank-line terminator arrives.
+pub(crate) fn for_each_sse_event_reader(
+    reader: &mut dyn Read,
+    mut on_event: impl FnMut(Option<&str>, &[u8]) -> Result<(), ProviderError>,
+) -> Result<(), ProviderError> {
+    let mut parser = SseEventParser::default();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = reader.read(&mut buffer).map_err(stream_read_error)?;
+        if read == 0 {
+            break;
+        }
+        parser.push(&buffer[..read], &mut on_event)?;
+    }
+    parser.finish(&mut on_event)
+}
+
+#[derive(Default)]
+struct SseEventParser {
+    line: Vec<u8>,
+    data: Vec<u8>,
+    event_name: Option<String>,
+    events: usize,
+}
+
+impl SseEventParser {
+    fn push(
+        &mut self,
+        mut bytes: &[u8],
+        on_event: &mut impl FnMut(Option<&str>, &[u8]) -> Result<(), ProviderError>,
+    ) -> Result<(), ProviderError> {
+        while let Some(position) = bytes.iter().position(|byte| *byte == b'\n') {
+            self.line.extend_from_slice(&bytes[..position]);
+            bytes = &bytes[position + 1..];
+            self.handle_line(on_event)?;
+        }
+        self.line.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        on_event: &mut impl FnMut(Option<&str>, &[u8]) -> Result<(), ProviderError>,
+    ) -> Result<(), ProviderError> {
+        if !self.line.is_empty() {
+            self.handle_line(on_event)?;
+        }
+        if !self.data.is_empty() {
+            self.emit(on_event)?;
+        }
+        Ok(())
+    }
+
+    fn handle_line(
+        &mut self,
+        on_event: &mut impl FnMut(Option<&str>, &[u8]) -> Result<(), ProviderError>,
+    ) -> Result<(), ProviderError> {
+        let mut line = std::mem::take(&mut self.line);
+        if line.ends_with(b"\r") {
+            line.pop();
+        }
+        if line.is_empty() {
+            if !self.data.is_empty() {
+                self.emit(on_event)?;
+            }
+            return Ok(());
+        }
+        if line.starts_with(b":") {
+            return Ok(());
+        }
+        if line == b"data" || line.starts_with(b"data:") {
+            let mut value = if line == b"data" {
+                &line[4..]
+            } else {
+                &line[5..]
+            };
+            if value.starts_with(b" ") {
+                value = &value[1..];
+            }
+            let required = self
+                .data
+                .len()
+                .saturating_add(value.len())
+                .saturating_add(usize::from(!self.data.is_empty()));
+            if required > super::MAX_SSE_EVENT_BYTES {
+                return Err(ProviderError::malformed_response(
+                    "provider SSE event exceeds the bounded event size",
+                ));
+            }
+            if !self.data.is_empty() {
+                self.data.push(b'\n');
+            }
+            self.data.extend_from_slice(value);
+        } else if line == b"event" || line.starts_with(b"event:") {
+            let mut value = if line == b"event" {
+                &line[5..]
+            } else {
+                &line[6..]
+            };
+            if value.starts_with(b" ") {
+                value = &value[1..];
+            }
+            let value = std::str::from_utf8(value).map_err(|_| {
+                ProviderError::malformed_response("provider SSE event name is not UTF-8")
+            })?;
+            self.event_name = Some(value.to_owned());
+        }
+        Ok(())
+    }
+
+    fn emit(
+        &mut self,
+        on_event: &mut impl FnMut(Option<&str>, &[u8]) -> Result<(), ProviderError>,
+    ) -> Result<(), ProviderError> {
+        self.events = self.events.saturating_add(1);
+        if self.events > super::MAX_SSE_EVENTS {
+            return Err(ProviderError::malformed_response(
+                "provider SSE stream exceeds the bounded event count",
+            ));
+        }
+        let data = std::mem::take(&mut self.data);
+        let event_name = self.event_name.take();
+        on_event(event_name.as_deref(), &data)
+    }
 }
 
 pub(crate) fn append_content(content: &mut String, text: &str) -> Result<(), ProviderError> {

@@ -1,8 +1,9 @@
 use hermes_agent_rs::provider::api_mode::{ApiMode, ApiModeProvider};
 use hermes_agent_rs::provider::ollama;
 use hermes_agent_rs::provider::{
-    CompletionMode, DeltaSink, Provider, ProviderDelta, ProviderErrorKind, ProviderMessage,
-    ProviderRequest, ProviderToolCall, ProviderToolCallingRequest,
+    CompletionMode, DeltaSink, Provider, ProviderConversationRequest, ProviderDelta,
+    ProviderErrorKind, ProviderMessage, ProviderRequest, ProviderToolCall,
+    ProviderToolCallingRequest,
 };
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -293,6 +294,32 @@ fn ollama_tool_calling_request_places_the_system_prompt_in_a_leading_message() {
             {"role": "user", "content": "hello"},
         ])
     );
+}
+
+#[test]
+fn ollama_streaming_transport_delivers_ndjson_deltas_from_the_socket() {
+    let response_body = concat!(
+        "{\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"done\":false}\n",
+        "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"eval_count\":1,\"prompt_eval_count\":1}\n",
+    );
+    let server = fixture_server(http_response("application/x-ndjson", response_body));
+    let provider = ApiModeProvider::new(ApiMode::Ollama, &server.base_url, "qwen3.5:4b");
+    let messages = vec![ProviderMessage::user("hello")];
+    let request = ProviderConversationRequest {
+        model: "qwen3.5:4b",
+        messages: &messages,
+        mode: CompletionMode::Streaming,
+        system: None,
+    };
+    let mut sink = CollectedDeltas::default();
+    let response = provider
+        .execute_conversation_with_sink(&request, &mut sink)
+        .expect("ollama streaming transport");
+    assert_eq!(response.content, "hi");
+    assert_eq!(sink.0, vec![ProviderDelta::Text("hi".into())]);
+
+    let request = server.finish();
+    assert_eq!(request_body(&request)["stream"], true);
 }
 
 #[test]

@@ -474,6 +474,19 @@ pub fn decode_stream_with_sink(
     decode_stream_inner(body, Some(sink))
 }
 
+/// Decode a Responses SSE stream as its bytes arrive.
+pub fn decode_stream_reader(
+    reader: &mut dyn std::io::Read,
+    sink: &mut dyn DeltaSink,
+) -> Result<ParsedResponses, ProviderError> {
+    let mut state = StreamState {
+        sink: Some(sink),
+        ..StreamState::default()
+    };
+    super::api_mode::for_each_sse_event_reader(reader, |event, data| state.consume(event, data))?;
+    state.finish()
+}
+
 fn decode_stream_inner(
     body: &[u8],
     sink: Option<&mut dyn DeltaSink>,

@@ -9,6 +9,7 @@ pub mod compress;
 pub mod config;
 pub mod controls;
 pub mod cron;
+pub mod dashboard;
 pub mod delegate;
 pub mod error;
 pub mod gateway;

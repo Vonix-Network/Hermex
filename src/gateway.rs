@@ -23,12 +23,14 @@ use crate::controls::{
 use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::persistence::{
-    now_seconds, MessageInput, SessionStore, SessionUsageTotals, UsageRecord,
+    now_seconds, MessageInput, SessionMessage, SessionStore, SessionUsageTotals, UsageRecord,
 };
 use crate::provider::{default_provider_registry, LocalOpenAiProvider, ProviderRoute};
 use crate::tools::{
     gateway_registry_for_toolsets_with_code_config, CancelToken, CodeExecutionConfig,
-    DispatchLimits, Scope, ToolRuntime, CLARIFY_TOOLSET, CODE_EXECUTION_TOOLSET,
+    DispatchLimits, DispatchOutcome as ToolDispatchOutcome, DispatchRequest,
+    DispatchStatus as ToolDispatchStatus, Scope, ToolRuntime, CLARIFY_TOOLSET,
+    CODE_EXECUTION_TOOLSET, MAX_TOOL_TIMEOUT,
 };
 use crate::turns::{
     InteractiveControlOpener, InteractiveToolHost, PendingTurn, TurnBinding, TurnError,
@@ -1299,6 +1301,145 @@ pub struct NotificationShowParams {
     pub id: Option<String>,
     #[serde(default)]
     pub detail: Option<String>,
+}
+
+// ── Gateway surface parameters ──────────────────────────────────────────────────────────────
+//
+// Every surface verb validates with a `deny_unknown_fields` struct: an unknown or mistyped
+// member is the JSON-RPC invalid-params error (-32602) with the offending field named.
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CronListParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CronJobParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Job id, or a unique case-insensitive job name (the tool's own resolution rule).
+    #[serde(alias = "name")]
+    pub job_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanBoardsParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanListParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Only the profile's default board exists in this runtime; any other slug is refused.
+    #[serde(default)]
+    pub board: Option<String>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub tenant: Option<String>,
+    #[serde(default)]
+    pub include_archived: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KanbanShowParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub board: Option<String>,
+    pub task_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryListParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// `memory` (default) or `user`.
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryAddParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryRemoveParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
+    pub old_text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilesListParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Explicit workspace root; absent uses the filesystem tools' own default
+    /// (`HERMES_WORKSPACE`, else the process working directory).
+    #[serde(default)]
+    pub workspace: Option<String>,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilesReadParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    pub path: String,
+    #[serde(default)]
+    pub offset: Option<i64>,
+    #[serde(default)]
+    pub limit: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionHistoryParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    #[serde(default)]
+    pub offset: Option<u64>,
+    #[serde(default)]
+    pub limit: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSearchParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub query: String,
+    #[serde(default)]
+    pub limit: Option<u64>,
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -4263,6 +4404,12 @@ fn dispatch_request(
     connection: &mut ConnectionContext,
     request: JsonRpcRequest,
 ) -> DispatchOutcome {
+    // Capability surfaces run registered tools and the durable session store without touching
+    // live gateway state. Dispatch them before the state lock: a slow `cron.run` or a large
+    // listing must not stall other connections' RPCs.
+    if is_surface_method(&request.method) {
+        return dispatch_surface_request(state, connection, request);
+    }
     let id = request.id.clone();
     let event_watermark = event_watermark(request.params.as_ref());
     let state_arc = Arc::clone(state);
@@ -4969,21 +5116,7 @@ impl GatewayState {
         id: &JsonRpcId,
         capability: &str,
     ) -> Result<(), JsonRpcResponse> {
-        if connection.grant.profile_id != self.config.profile_id
-            || !connection
-                .grant
-                .capabilities
-                .iter()
-                .any(|value| value == capability)
-        {
-            return Err(error_response(
-                id.clone(),
-                INVALID_PARAMS_CODE,
-                "permission_denied",
-                Some(json!({"reason": "permission_denied"})),
-            ));
-        }
-        Ok(())
+        authorize_grant(&self.config, connection, id, capability)
     }
 
     fn check_profile(
@@ -4992,18 +5125,7 @@ impl GatewayState {
         requested: Option<&str>,
         id: &JsonRpcId,
     ) -> Result<(), JsonRpcResponse> {
-        if connection.grant.profile_id != self.config.profile_id
-            || requested.is_some_and(|profile| profile != self.config.profile_id)
-        {
-            Err(error_response(
-                id.clone(),
-                INVALID_PARAMS_CODE,
-                "profile_mismatch",
-                Some(json!({"reason": "profile_mismatch"})),
-            ))
-        } else {
-            Ok(())
-        }
+        check_grant_profile(&self.config, connection, requested, id)
     }
 
     fn check_session_access(
@@ -5813,11 +5935,7 @@ impl GatewayState {
     }
 
     fn profile_home(&self) -> ProfileHome {
-        ProfileHome {
-            root: self.config.profile_home.clone(),
-            home: self.config.profile_home.clone(),
-            name: self.config.profile_id.clone(),
-        }
+        profile_home_from_config(&self.config)
     }
 
     fn approval_mode_value(&self) -> String {
@@ -7869,6 +7987,1024 @@ fn event_frame(event: CanonicalReplayEvent) -> GatewayEvent {
             },
         },
     }
+}
+
+// ── Capability surfaces ─────────────────────────────────────────────────────────────────────
+//
+// These verbs expose capability the crate already owns: the cron job store, the kanban board,
+// the built-in memory stores, the workspace-confined file tools, and the durable session
+// transcript. Mutations and reads that a registered tool already implements dispatch through
+// that tool (`cronjob_manage`, `kanban_*`, `memory`, `read_file`) exactly like `hermes <cmd>`
+// does; the gateway never opens those stores itself. The remaining reads hit the same
+// `SessionStore` methods the session kernel uses. None of these verbs creates a live session.
+
+const MAX_HISTORY_PAGE_DEFAULT: u64 = 100;
+const MAX_HISTORY_PAGE_LIMIT: u64 = 500;
+/// Byte budget for one `session.history` page. The wire frame cap is 512 KiB; a page stays
+/// well below it even when individual rows carry tool payloads.
+const MAX_HISTORY_PAGE_BYTES: usize = 256 * 1024;
+/// One transcript row is cut at this many UTF-8 bytes and marked `text_truncated`.
+const MAX_HISTORY_MESSAGE_BYTES: usize = 32 * 1024;
+const MAX_MEMORY_STORE_BYTES: u64 = 1024 * 1024;
+const MAX_SEARCH_QUERY_CHARS: usize = 2048;
+const DEFAULT_SESSION_SEARCH_RESULTS: u64 = 10;
+const MAX_SESSION_SEARCH_RESULTS: u64 = 50;
+const DEFAULT_KANBAN_LIMIT: u64 = 50;
+const MAX_KANBAN_LIMIT: u64 = 200;
+
+fn is_surface_method(method: &str) -> bool {
+    matches!(
+        method,
+        "cron.list"
+            | "cron.show"
+            | "cron.pause"
+            | "cron.resume"
+            | "cron.remove"
+            | "cron.run"
+            | "kanban.boards"
+            | "kanban.list"
+            | "kanban.show"
+            | "memory.list"
+            | "memory.add"
+            | "memory.remove"
+            | "files.list"
+            | "files.read"
+            | "session.history"
+            | "session.search"
+    )
+}
+
+fn dispatch_surface_request(
+    state: &Arc<Mutex<GatewayState>>,
+    connection: &ConnectionContext,
+    request: JsonRpcRequest,
+) -> DispatchOutcome {
+    let id = request.id.clone();
+    let method = request.method;
+    let config = match state.lock() {
+        Ok(state) => state.config.clone(),
+        Err(_) => {
+            return DispatchOutcome {
+                response: Some(storage_unavailable(id)),
+                events: Vec::new(),
+            }
+        }
+    };
+    let result = match method.as_str() {
+        "cron.list" => typed_params_strict::<CronListParams>(&id, request.params)
+            .and_then(|params| surface_cron_list(&config, connection, id.clone(), params)),
+        "cron.show" => typed_params_strict::<CronJobParams>(&id, request.params)
+            .and_then(|params| surface_cron_show(&config, connection, id.clone(), params)),
+        "cron.pause" => {
+            typed_params_strict::<CronJobParams>(&id, request.params).and_then(|params| {
+                surface_cron_action(&config, connection, id.clone(), params, "pause")
+            })
+        }
+        "cron.resume" => {
+            typed_params_strict::<CronJobParams>(&id, request.params).and_then(|params| {
+                surface_cron_action(&config, connection, id.clone(), params, "resume")
+            })
+        }
+        "cron.remove" => {
+            typed_params_strict::<CronJobParams>(&id, request.params).and_then(|params| {
+                surface_cron_action(&config, connection, id.clone(), params, "remove")
+            })
+        }
+        "cron.run" => typed_params_strict::<CronJobParams>(&id, request.params)
+            .and_then(|params| surface_cron_action(&config, connection, id.clone(), params, "run")),
+        "kanban.boards" => typed_params_strict::<KanbanBoardsParams>(&id, request.params)
+            .and_then(|params| surface_kanban_boards(&config, connection, id.clone(), params)),
+        "kanban.list" => typed_params_strict::<KanbanListParams>(&id, request.params)
+            .and_then(|params| surface_kanban_list(&config, connection, id.clone(), params)),
+        "kanban.show" => typed_params_strict::<KanbanShowParams>(&id, request.params)
+            .and_then(|params| surface_kanban_show(&config, connection, id.clone(), params)),
+        "memory.list" => typed_params_strict::<MemoryListParams>(&id, request.params)
+            .and_then(|params| surface_memory_list(&config, connection, id.clone(), params)),
+        "memory.add" => typed_params_strict::<MemoryAddParams>(&id, request.params)
+            .and_then(|params| surface_memory_add(&config, connection, id.clone(), params)),
+        "memory.remove" => typed_params_strict::<MemoryRemoveParams>(&id, request.params)
+            .and_then(|params| surface_memory_remove(&config, connection, id.clone(), params)),
+        "files.list" => typed_params_strict::<FilesListParams>(&id, request.params)
+            .and_then(|params| surface_files_list(&config, connection, id.clone(), params)),
+        "files.read" => typed_params_strict::<FilesReadParams>(&id, request.params)
+            .and_then(|params| surface_files_read(&config, connection, id.clone(), params)),
+        "session.history" => typed_params_strict::<SessionHistoryParams>(&id, request.params)
+            .and_then(|params| {
+                surface_session_history(state, &config, connection, id.clone(), params)
+            }),
+        "session.search" => typed_params_strict::<SessionSearchParams>(&id, request.params)
+            .and_then(|params| {
+                surface_session_search(state, &config, connection, id.clone(), params)
+            }),
+        other => Err(error_response(
+            id.clone(),
+            -32601,
+            &format!("unknown method: {other}"),
+            None,
+        )),
+    };
+    DispatchOutcome {
+        response: Some(match result {
+            Ok(response) => response,
+            Err(response) => response,
+        }),
+        events: Vec::new(),
+    }
+}
+
+fn authorize_grant(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: &JsonRpcId,
+    capability: &str,
+) -> Result<(), JsonRpcResponse> {
+    if connection.grant.profile_id != config.profile_id
+        || !connection
+            .grant
+            .capabilities
+            .iter()
+            .any(|value| value == capability)
+    {
+        return Err(error_response(
+            id.clone(),
+            INVALID_PARAMS_CODE,
+            "permission_denied",
+            Some(json!({"reason": "permission_denied"})),
+        ));
+    }
+    Ok(())
+}
+
+fn check_grant_profile(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    requested: Option<&str>,
+    id: &JsonRpcId,
+) -> Result<(), JsonRpcResponse> {
+    if connection.grant.profile_id != config.profile_id
+        || requested.is_some_and(|profile| profile != config.profile_id)
+    {
+        Err(error_response(
+            id.clone(),
+            INVALID_PARAMS_CODE,
+            "profile_mismatch",
+            Some(json!({"reason": "profile_mismatch"})),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn profile_home_from_config(config: &GatewayConfig) -> ProfileHome {
+    ProfileHome {
+        root: config.profile_home.clone(),
+        home: config.profile_home.clone(),
+        name: config.profile_id.clone(),
+    }
+}
+
+fn profile_tool_runtime(config: &GatewayConfig) -> ToolRuntime {
+    ToolRuntime::production_for_home(profile_home_from_config(config))
+        .without_background_processes()
+}
+
+fn dispatch_surface_tool(
+    runtime: &ToolRuntime,
+    tool: &str,
+    arguments: &Value,
+) -> ToolDispatchOutcome {
+    runtime.dispatch(
+        DispatchRequest::new(tool, &arguments.to_string())
+            .scope(Scope::Local)
+            .timeout(MAX_TOOL_TIMEOUT),
+    )
+}
+
+fn surface_not_found(id: &JsonRpcId, details: impl Into<String>) -> JsonRpcResponse {
+    error_response(
+        id.clone(),
+        INVALID_PARAMS_CODE,
+        "not_found",
+        Some(json!({"reason": "not_found", "details": details.into()})),
+    )
+}
+
+fn surface_tool_failure(
+    id: &JsonRpcId,
+    tool: &str,
+    code: &str,
+    message: String,
+    status: ToolDispatchStatus,
+) -> JsonRpcResponse {
+    match status {
+        ToolDispatchStatus::Timeout => error_response(
+            id.clone(),
+            INTERNAL_ERROR_CODE,
+            "internal_error",
+            Some(json!({"reason": "tool_timeout", "tool": tool})),
+        ),
+        ToolDispatchStatus::Cancelled => error_response(
+            id.clone(),
+            INTERNAL_ERROR_CODE,
+            "internal_error",
+            Some(json!({"reason": "tool_cancelled", "tool": tool})),
+        ),
+        _ if code == "not_implemented" => error_response(
+            id.clone(),
+            INVALID_PARAMS_CODE,
+            "invalid_params",
+            Some(json!({
+                "reason": "not_implemented",
+                "tool": tool,
+                "details": message
+            })),
+        ),
+        _ if code == "internal" => error_response(
+            id.clone(),
+            INTERNAL_ERROR_CODE,
+            "internal_error",
+            Some(json!({
+                "reason": "tool_failure",
+                "tool": tool,
+                "details": message
+            })),
+        ),
+        // Handler refusals (`read_file` path safety, credential denials, store drift) and
+        // argument rejections are client-visible domain errors, exactly as the CLI's
+        // `tool_call` reports them. A missing task/job keeps the not_found shape.
+        _ if matches!(
+            code,
+            "handler_error"
+                | "invalid_arguments"
+                | "missing_argument"
+                | "unknown_argument"
+                | "argument_type"
+                | "argument_range"
+                | "argument_limit"
+        ) =>
+        {
+            surface_domain_failure(id, tool, message)
+        }
+        _ => error_response(
+            id.clone(),
+            INVALID_PARAMS_CODE,
+            "invalid_params",
+            Some(json!({
+                "reason": "invalid_params",
+                "tool": tool,
+                "details": message
+            })),
+        ),
+    }
+}
+
+/// A tool's own success:false refusal (a store/domain rejection, not a dispatch failure).
+/// Missing jobs/entries/tasks keep the gateway's not_found shape; everything else is an
+/// invalid request with the tool's message preserved.
+fn surface_domain_failure(id: &JsonRpcId, tool: &str, message: String) -> JsonRpcResponse {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("not found")
+        || lower.contains("no entry matched")
+        || lower.contains("unknown task")
+    {
+        return error_response(
+            id.clone(),
+            INVALID_PARAMS_CODE,
+            "not_found",
+            Some(json!({
+                "reason": "not_found",
+                "tool": tool,
+                "details": message
+            })),
+        );
+    }
+    error_response(
+        id.clone(),
+        INVALID_PARAMS_CODE,
+        "invalid_params",
+        Some(json!({
+            "reason": "invalid_params",
+            "tool": tool,
+            "details": message
+        })),
+    )
+}
+
+fn surface_tool_result(
+    id: &JsonRpcId,
+    tool: &str,
+    outcome: ToolDispatchOutcome,
+) -> Result<Value, JsonRpcResponse> {
+    if outcome.truncated {
+        return Err(error_response(
+            id.clone(),
+            INTERNAL_ERROR_CODE,
+            "internal_error",
+            Some(json!({"reason": "result_too_large", "tool": tool})),
+        ));
+    }
+    let value: Value = serde_json::from_str(&outcome.content).map_err(|_| {
+        error_response(
+            id.clone(),
+            INTERNAL_ERROR_CODE,
+            "internal_error",
+            Some(json!({"reason": "invalid_tool_result", "tool": tool})),
+        )
+    })?;
+    if outcome.status != ToolDispatchStatus::Ok {
+        let message = value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("tool execution failed")
+            .to_owned();
+        let code = value.get("code").and_then(Value::as_str).unwrap_or("");
+        return Err(surface_tool_failure(
+            id,
+            tool,
+            code,
+            message,
+            outcome.status,
+        ));
+    }
+    if value.get("success").and_then(Value::as_bool) == Some(false) {
+        let message = value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("tool call failed")
+            .to_owned();
+        return Err(surface_domain_failure(id, tool, message));
+    }
+    Ok(value)
+}
+
+// ── cron ────────────────────────────────────────────────────────────────────────────────────
+
+fn surface_cron_list(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: CronListParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:read")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    let runtime = profile_tool_runtime(config);
+    let outcome = dispatch_surface_tool(&runtime, "cronjob_manage", &json!({"action": "list"}));
+    let value = surface_tool_result(&id, "cronjob_manage", outcome)?;
+    Ok(success_response(id, value))
+}
+
+fn surface_cron_show(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: CronJobParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:read")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    if params.job_id.trim().is_empty() {
+        return Err(invalid_params_field(
+            id,
+            "job_id",
+            "job_id must not be empty",
+        ));
+    }
+    let runtime = profile_tool_runtime(config);
+    let outcome = dispatch_surface_tool(&runtime, "cronjob_manage", &json!({"action": "list"}));
+    let value = surface_tool_result(&id, "cronjob_manage", outcome)?;
+    let jobs = value
+        .get("jobs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let job = resolve_cron_job(&id, &jobs, params.job_id.trim())?;
+    Ok(success_response(id, json!({"job": job})))
+}
+
+fn resolve_cron_job(
+    id: &JsonRpcId,
+    jobs: &[Value],
+    reference: &str,
+) -> Result<Value, JsonRpcResponse> {
+    if let Some(job) = jobs
+        .iter()
+        .find(|job| job.get("job_id").and_then(Value::as_str) == Some(reference))
+    {
+        return Ok(job.clone());
+    }
+    let lower = reference.to_lowercase();
+    let matches = jobs
+        .iter()
+        .filter(|job| {
+            job.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.to_lowercase() == lower)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [job] => Ok(job.clone()),
+        [] => Err(surface_not_found(
+            id,
+            format!("cron job '{reference}' not found"),
+        )),
+        _ => {
+            let ids = matches
+                .iter()
+                .filter_map(|job| job.get("job_id").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(invalid_params_field(
+                id.clone(),
+                "job_id",
+                &format!(
+                    "job reference '{reference}' is ambiguous; matches {} jobs: {ids}",
+                    matches.len()
+                ),
+            ))
+        }
+    }
+}
+
+fn surface_cron_action(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: CronJobParams,
+    action: &str,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:control")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    if params.job_id.trim().is_empty() {
+        return Err(invalid_params_field(
+            id,
+            "job_id",
+            "job_id must not be empty",
+        ));
+    }
+    let runtime = profile_tool_runtime(config);
+    let outcome = dispatch_surface_tool(
+        &runtime,
+        "cronjob_manage",
+        &json!({"action": action, "job_id": params.job_id.trim()}),
+    );
+    let value = surface_tool_result(&id, "cronjob_manage", outcome)?;
+    Ok(success_response(id, value))
+}
+
+// ── kanban ──────────────────────────────────────────────────────────────────────────────────
+
+fn surface_kanban_boards(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: KanbanBoardsParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:read")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    let home = profile_home_from_config(config);
+    let db_path = home.home.join("kanban.db");
+    let exists = fs::symlink_metadata(&db_path)
+        .map(|metadata| metadata.is_file())
+        .unwrap_or(false);
+    let board = json!({
+        "slug": "default",
+        "name": "Default",
+        "db_path": db_path.to_string_lossy(),
+        "current": true,
+        "archived": false,
+        "exists": exists,
+    });
+    Ok(success_response(
+        id,
+        json!({"boards": [board], "current": "default", "count": 1}),
+    ))
+}
+
+fn surface_check_board(id: &JsonRpcId, board: Option<&str>) -> Result<(), JsonRpcResponse> {
+    match board {
+        None | Some("default") => Ok(()),
+        Some(other) => Err(invalid_params_field(
+            id.clone(),
+            "board",
+            &format!(
+                "unknown board '{other}': this runtime serves the profile's default board only"
+            ),
+        )),
+    }
+}
+
+fn kanban_board_exists(home: &ProfileHome) -> bool {
+    fs::symlink_metadata(home.home.join("kanban.db"))
+        .map(|metadata| metadata.is_file())
+        .unwrap_or(false)
+}
+
+fn surface_kanban_list(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: KanbanListParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:read")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    surface_check_board(&id, params.board.as_deref())?;
+    let limit = params.limit.unwrap_or(DEFAULT_KANBAN_LIMIT);
+    if !(1..=MAX_KANBAN_LIMIT).contains(&limit) {
+        return Err(invalid_params_field(
+            id,
+            "limit",
+            "limit must be between 1 and 200",
+        ));
+    }
+    let home = profile_home_from_config(config);
+    if !kanban_board_exists(&home) {
+        // The tool bootstraps an empty board on first read. A read path must not create the
+        // database, so answer with the same empty-board shape without opening it.
+        return Ok(success_response(
+            id,
+            json!({
+                "tasks": [],
+                "count": 0,
+                "limit": limit,
+                "truncated": false,
+                "next_limit": Value::Null,
+                "promoted": 0,
+            }),
+        ));
+    }
+    let mut arguments = Map::new();
+    if let Some(value) = params.assignee {
+        arguments.insert("assignee".to_owned(), json!(value));
+    }
+    if let Some(value) = params.status {
+        arguments.insert("status".to_owned(), json!(value));
+    }
+    if let Some(value) = params.tenant {
+        arguments.insert("tenant".to_owned(), json!(value));
+    }
+    if let Some(value) = params.include_archived {
+        arguments.insert("include_archived".to_owned(), json!(value));
+    }
+    arguments.insert("limit".to_owned(), json!(limit));
+    let runtime = profile_tool_runtime(config);
+    let outcome = dispatch_surface_tool(&runtime, "kanban_list", &Value::Object(arguments));
+    let value = surface_tool_result(&id, "kanban_list", outcome)?;
+    Ok(success_response(id, value))
+}
+
+fn surface_kanban_show(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: KanbanShowParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:read")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    surface_check_board(&id, params.board.as_deref())?;
+    let home = profile_home_from_config(config);
+    if !kanban_board_exists(&home) {
+        return Err(surface_not_found(
+            &id,
+            format!("kanban task '{}' not found", params.task_id),
+        ));
+    }
+    let runtime = profile_tool_runtime(config);
+    let outcome =
+        dispatch_surface_tool(&runtime, "kanban_show", &json!({"task_id": params.task_id}));
+    let value = surface_tool_result(&id, "kanban_show", outcome)?;
+    Ok(success_response(id, value))
+}
+
+// ── memory ──────────────────────────────────────────────────────────────────────────────────
+
+fn surface_memory_target(
+    id: &JsonRpcId,
+    target: Option<&str>,
+) -> Result<&'static str, JsonRpcResponse> {
+    match target.unwrap_or("memory") {
+        "memory" => Ok("memory"),
+        "user" => Ok("user"),
+        other => Err(invalid_params_field(
+            id.clone(),
+            "target",
+            &format!("unknown memory target '{other}'; expected 'memory' or 'user'"),
+        )),
+    }
+}
+
+fn memory_store_path(home: &ProfileHome, target: &str) -> PathBuf {
+    home.home.join("memories").join(if target == "user" {
+        "USER.md"
+    } else {
+        "MEMORY.md"
+    })
+}
+
+/// Read-only mirror of the memory tool's store contract: same delimiter, BOM strip, trim,
+/// and first-wins dedupe. The tool has no read action, so `memory.list` reads the store the
+/// tool owns without ever writing it.
+fn read_memory_entries(home: &ProfileHome, target: &str) -> Result<Vec<String>, String> {
+    let path = memory_store_path(home, target);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("cannot stat {}: {error}", path.display())),
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(format!(
+            "refusing to follow symlinked memory store {}",
+            path.display()
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    if metadata.len() > MAX_MEMORY_STORE_BYTES {
+        return Err(format!(
+            "memory store {} exceeds the {}-byte read cap",
+            path.display(),
+            MAX_MEMORY_STORE_BYTES
+        ));
+    }
+    let text = fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::new();
+    for part in text.split("\n§\n") {
+        let entry = part.strip_prefix('\u{feff}').unwrap_or(part).trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let entry = entry.to_owned();
+        if seen.insert(entry.clone()) {
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
+}
+
+fn surface_memory_list(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: MemoryListParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:read")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    let target = surface_memory_target(&id, params.target.as_deref())?;
+    let home = profile_home_from_config(config);
+    let entries = read_memory_entries(&home, target)
+        .map_err(|details| invalid_params_field(id.clone(), "target", &details))?;
+    let count = entries.len();
+    let chars = entries.join("\n§\n").chars().count();
+    let limit = if target == "user" { 1375 } else { 2200 };
+    Ok(success_response(
+        id,
+        json!({
+            "target": target,
+            "entries": entries,
+            "count": count,
+            "chars": chars,
+            "limit": limit,
+        }),
+    ))
+}
+
+fn surface_memory_add(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: MemoryAddParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:control")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    let target = surface_memory_target(&id, params.target.as_deref())?;
+    if params.content.trim().is_empty() {
+        return Err(invalid_params_field(
+            id,
+            "content",
+            "content must not be empty",
+        ));
+    }
+    let runtime = profile_tool_runtime(config);
+    let outcome = dispatch_surface_tool(
+        &runtime,
+        "memory",
+        &json!({"target": target, "action": "add", "content": params.content}),
+    );
+    let value = surface_tool_result(&id, "memory", outcome)?;
+    Ok(success_response(id, value))
+}
+
+fn surface_memory_remove(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: MemoryRemoveParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:control")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    let target = surface_memory_target(&id, params.target.as_deref())?;
+    if params.old_text.trim().is_empty() {
+        return Err(invalid_params_field(
+            id,
+            "old_text",
+            "old_text must not be empty",
+        ));
+    }
+    let runtime = profile_tool_runtime(config);
+    let outcome = dispatch_surface_tool(
+        &runtime,
+        "memory",
+        &json!({"target": target, "action": "remove", "old_text": params.old_text}),
+    );
+    let value = surface_tool_result(&id, "memory", outcome)?;
+    Ok(success_response(id, value))
+}
+
+// ── files ───────────────────────────────────────────────────────────────────────────────────
+
+/// The filesystem tools resolve their own default root when none is given; an explicit
+/// `workspace` member pins this call to that root. A bad root is refused by the registered
+/// tool with its own fail-closed wording.
+fn surface_workspace_root(requested: Option<&str>) -> Option<PathBuf> {
+    if let Some(value) = requested {
+        if !value.trim().is_empty() {
+            return Some(PathBuf::from(value.trim()));
+        }
+    }
+    if let Ok(value) = std::env::var("HERMES_WORKSPACE") {
+        if !value.trim().is_empty() {
+            return Some(PathBuf::from(value.trim()));
+        }
+    }
+    std::env::current_dir().ok()
+}
+
+fn surface_files_list(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: FilesListParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:read")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    let runtime =
+        ToolRuntime::production_with_root(surface_workspace_root(params.workspace.as_deref()))
+            .without_background_processes();
+    let outcome = dispatch_surface_tool(&runtime, "read_file", &json!({"path": params.path}));
+    let value = surface_tool_result(&id, "read_file", outcome)?;
+    if value.get("is_directory").and_then(Value::as_bool) != Some(true) {
+        return Err(invalid_params_field(
+            id,
+            "path",
+            "path is a file; files.list lists directories (use files.read for a file)",
+        ));
+    }
+    Ok(success_response(id, value))
+}
+
+fn surface_files_read(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: FilesReadParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:read")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    let mut arguments = Map::new();
+    arguments.insert("path".to_owned(), json!(params.path));
+    if let Some(offset) = params.offset {
+        arguments.insert("offset".to_owned(), json!(offset));
+    }
+    if let Some(limit) = params.limit {
+        arguments.insert("limit".to_owned(), json!(limit));
+    }
+    let runtime =
+        ToolRuntime::production_with_root(surface_workspace_root(params.workspace.as_deref()))
+            .without_background_processes();
+    let outcome = dispatch_surface_tool(&runtime, "read_file", &Value::Object(arguments));
+    let value = surface_tool_result(&id, "read_file", outcome)?;
+    if value.get("is_directory").and_then(Value::as_bool) == Some(true) {
+        return Err(invalid_params_field(
+            id,
+            "path",
+            "path is a directory; use files.list",
+        ));
+    }
+    Ok(success_response(id, value))
+}
+
+// ── durable session reads ──────────────────────────────────────────────────────────────────
+
+fn state_db_exists(home: &ProfileHome) -> bool {
+    fs::symlink_metadata(home.state_path())
+        .map(|metadata| metadata.is_file())
+        .unwrap_or(false)
+}
+
+/// A live gateway session is addressed by its `session-N` key; its transcript lives under a
+/// process-random durable id. Stored-only sessions use their id directly. Ownership is checked
+/// for a live session without taking the state lock across any store I/O.
+fn surface_durable_session_id(
+    state: &Arc<Mutex<GatewayState>>,
+    connection: &ConnectionContext,
+    id: &JsonRpcId,
+    session_id: &str,
+) -> Result<String, JsonRpcResponse> {
+    let live = {
+        let state = state.lock().map_err(|_| storage_unavailable(id.clone()))?;
+        state.sessions.get(session_id).map(|session| {
+            (
+                session.durable_session_id.clone(),
+                session.owner_subject.clone(),
+            )
+        })
+    };
+    if let Some((durable_id, owner)) = live {
+        if owner != connection.grant.subject {
+            return Err(error_response(
+                id.clone(),
+                INVALID_PARAMS_CODE,
+                "permission_denied",
+                Some(json!({"reason": "permission_denied"})),
+            ));
+        }
+        return Ok(durable_id);
+    }
+    Ok(session_id.to_owned())
+}
+
+fn truncate_history_text(text: &str) -> (String, bool) {
+    const MARKER: &str = "… [truncated]";
+    if text.len() <= MAX_HISTORY_MESSAGE_BYTES {
+        return (text.to_owned(), false);
+    }
+    let mut end = MAX_HISTORY_MESSAGE_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (format!("{}{MARKER}", &text[..end]), true)
+}
+
+fn stored_transcript_message(message: &SessionMessage) -> TranscriptMessage {
+    let (text, text_truncated) = truncate_history_text(&message.content);
+    let mut extra = BTreeMap::new();
+    extra.insert("timestamp".to_owned(), json!(message.created_at as f64));
+    if text_truncated {
+        extra.insert("text_truncated".to_owned(), json!(true));
+        extra.insert("full_text_bytes".to_owned(), json!(message.content.len()));
+    }
+    if let Some(name) = &message.tool_name {
+        extra.insert("name".to_owned(), json!(name));
+    }
+    if let Some(call_id) = &message.tool_call_id {
+        extra.insert("tool_call_id".to_owned(), json!(call_id));
+    }
+    if let Some(tool_calls) = &message.tool_calls {
+        extra.insert("tool_calls".to_owned(), tool_calls.clone());
+    }
+    TranscriptMessage {
+        role: message.role.clone(),
+        text: Some(text.clone()),
+        content: Some(Value::String(text)),
+        row_id: u64::try_from(message.id).ok(),
+        extra,
+    }
+}
+
+fn surface_session_history(
+    state: &Arc<Mutex<GatewayState>>,
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: SessionHistoryParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:read")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    let limit = params.limit.unwrap_or(MAX_HISTORY_PAGE_DEFAULT);
+    if !(1..=MAX_HISTORY_PAGE_LIMIT).contains(&limit) {
+        return Err(invalid_params_field(
+            id,
+            "limit",
+            "limit must be between 1 and 500",
+        ));
+    }
+    let offset = usize::try_from(params.offset.unwrap_or(0)).unwrap_or(usize::MAX);
+    let durable_id = surface_durable_session_id(state, connection, &id, &params.session_id)?;
+    let home = profile_home_from_config(config);
+    if !state_db_exists(&home) {
+        return Err(surface_not_found(
+            &id,
+            format!("session '{}' is not stored", params.session_id),
+        ));
+    }
+    let store = SessionStore::open(&home).map_err(|_| storage_unavailable(id.clone()))?;
+    let resume = store.resume(&durable_id).map_err(|error| match error {
+        AppError::InvalidInput(_) => surface_not_found(
+            &id,
+            format!("session '{}' is not stored", params.session_id),
+        ),
+        _ => storage_unavailable(id.clone()),
+    })?;
+    let total = resume.messages.len();
+    let mut messages = Vec::new();
+    let mut used = 0usize;
+    for message in resume.messages.iter().skip(offset).take(limit as usize) {
+        let transcript = stored_transcript_message(message);
+        let size = transcript.text.as_deref().map(str::len).unwrap_or(0)
+            + transcript.role.len()
+            + transcript
+                .extra
+                .get("tool_calls")
+                .map(|value| value.to_string().len())
+                .unwrap_or(0);
+        if !messages.is_empty() && used.saturating_add(size) > MAX_HISTORY_PAGE_BYTES {
+            break;
+        }
+        used = used.saturating_add(size);
+        messages.push(transcript);
+    }
+    let end = offset.saturating_add(messages.len());
+    let mut response = json!({
+        "session_id": params.session_id,
+        "stored_session_id": durable_id,
+        "count": total,
+        "offset": offset,
+        "limit": limit,
+        "messages": messages,
+        "truncated": end < total,
+    });
+    if end < total {
+        response["next_offset"] = json!(end);
+    }
+    Ok(success_response(id, response))
+}
+
+fn surface_session_search(
+    state: &Arc<Mutex<GatewayState>>,
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: SessionSearchParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    authorize_grant(config, connection, &id, "session:read")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    let query = params.query.trim().to_owned();
+    if query.is_empty() {
+        return Err(invalid_params_field(id, "query", "query must not be empty"));
+    }
+    if query.chars().count() > MAX_SEARCH_QUERY_CHARS {
+        return Err(invalid_params_field(
+            id,
+            "query",
+            &format!("query must be at most {MAX_SEARCH_QUERY_CHARS} characters"),
+        ));
+    }
+    let limit = params.limit.unwrap_or(DEFAULT_SESSION_SEARCH_RESULTS);
+    if !(1..=MAX_SESSION_SEARCH_RESULTS).contains(&limit) {
+        return Err(invalid_params_field(
+            id,
+            "limit",
+            "limit must be between 1 and 50",
+        ));
+    }
+    let session_filter = match params.session_id.as_deref() {
+        Some(session_id) => Some(surface_durable_session_id(
+            state, connection, &id, session_id,
+        )?),
+        None => None,
+    };
+    let home = profile_home_from_config(config);
+    if !state_db_exists(&home) {
+        return Ok(success_response(
+            id,
+            json!({"query": query, "count": 0, "hits": []}),
+        ));
+    }
+    let store = SessionStore::open(&home).map_err(|_| storage_unavailable(id.clone()))?;
+    let hits = store
+        .search_messages(&query, limit as u32, session_filter.as_deref())
+        .map_err(|_| storage_unavailable(id.clone()))?;
+    let hits: Vec<Value> = hits
+        .iter()
+        .map(|hit| {
+            json!({
+                "id": hit.message_id,
+                "session_id": hit.session_id,
+                "title": hit.title,
+                "role": hit.role,
+                "created_at": hit.created_at,
+                "snippet": hit.snippet,
+                "rank": hit.rank,
+            })
+        })
+        .collect();
+    let count = hits.len();
+    Ok(success_response(
+        id,
+        json!({"query": query, "count": count, "hits": hits}),
+    ))
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use hermes_agent_rs::home::ProfileHome;
-use hermes_agent_rs::persistence::{MessageInput, SessionStore};
+use hermes_agent_rs::persistence::{ExportFormat, MessageInput, RetentionPolicy, SessionStore};
 use rusqlite::Connection;
 use serde_json::json;
 use std::fs;
@@ -697,7 +697,7 @@ fn oracle_v1_schema_migrates_forward_without_losing_rows() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (3, 3));
+    assert_eq!((version, user_version), (4, 4));
     drop(connection);
 
     let reopened = SessionStore::open(&home).unwrap();
@@ -846,7 +846,7 @@ fn v2_schema_migrates_to_tool_rows_without_losing_history() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (3, 3));
+    assert_eq!((version, user_version), (4, 4));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1020,6 +1020,468 @@ fn oracle_foreign_key_violation_is_refused_without_repair() {
         .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
         .unwrap();
     assert_eq!((sessions, messages), (1, 1));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn title_mutation_persists_and_respects_the_shared_title_rules() {
+    let (root, home) = test_home("title-mutation");
+    let store = SessionStore::open(&home).unwrap();
+    store
+        .create_session_with_id("title-a", "default", "model", Some("Alpha"), 10)
+        .unwrap();
+    assert!(
+        !store.set_title("missing", Some("Alpha")).unwrap(),
+        "a missing session reports no change instead of inventing a row"
+    );
+
+    // Sanitization runs before the write: zero-width space collapses to one space.
+    assert!(store
+        .set_title("title-a", Some(" Beta\u{200b} chat "))
+        .unwrap());
+    assert_eq!(
+        store.get("title-a").unwrap().unwrap().title.as_deref(),
+        Some("Beta chat")
+    );
+    assert!(store.set_title("title-a", Some("  Beta   chat  ")).unwrap());
+
+    // An ended empty holder yields its title; a live holder refuses and leaves both rows alone.
+    store
+        .create_session_with_id("title-b", "default", "model", Some("Gamma"), 11)
+        .unwrap();
+    store.end_session_at("title-b", "user_exit", 12).unwrap();
+    assert!(store.set_title("title-a", Some("Gamma")).unwrap());
+    assert_eq!(store.get("title-b").unwrap().unwrap().title, None);
+
+    store
+        .create_session_with_id("title-c", "default", "model", Some("Kept"), 13)
+        .unwrap();
+    let error = store.set_title("title-a", Some("Kept")).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("Title 'Kept' is already in use by session title-c"));
+    assert_eq!(
+        store.get("title-a").unwrap().unwrap().title.as_deref(),
+        Some("Gamma")
+    );
+
+    // Over the oracle limit nothing is written; whitespace clears an existing title.
+    let too_long = "x".repeat(101);
+    assert!(store.set_title("title-a", Some(&too_long)).is_err());
+    assert_eq!(
+        store.get("title-a").unwrap().unwrap().title.as_deref(),
+        Some("Gamma")
+    );
+    assert!(store.set_title("title-a", Some("   ")).unwrap());
+    assert_eq!(store.get("title-a").unwrap().unwrap().title, None);
+
+    drop(store);
+    let reopened = SessionStore::open(&home).unwrap();
+    assert!(reopened.set_title("title-a", Some("Delta")).unwrap());
+    drop(reopened);
+    let reopened = SessionStore::open(&home).unwrap();
+    assert_eq!(
+        reopened.get("title-a").unwrap().unwrap().title.as_deref(),
+        Some("Delta"),
+        "a mutated title survives reopen"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn v3_schema_migrates_to_fts5_and_backfills_history() {
+    let (root, home) = test_home("v3-fts-migration");
+    let connection = Connection::open(home.state_path()).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE schema_version (
+                 version INTEGER NOT NULL CHECK (version > 0)
+             );
+             INSERT INTO schema_version (version) VALUES (3);
+             CREATE TABLE sessions (
+                 id TEXT PRIMARY KEY,
+                 profile TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 title TEXT,
+                 started_at INTEGER NOT NULL,
+                 ended_at INTEGER,
+                 end_reason TEXT
+             );
+             CREATE TABLE messages (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
+                 content TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 tool_name TEXT,
+                 tool_call_id TEXT,
+                 tool_calls TEXT
+             );
+             CREATE INDEX idx_messages_session ON messages(session_id, id);
+             CREATE INDEX idx_sessions_started ON sessions(started_at DESC);
+             PRAGMA user_version = 3;
+             INSERT INTO sessions (id, profile, model, started_at)
+                 VALUES ('v3-session', 'default', 'model', 11);
+             INSERT INTO messages (session_id, role, content, created_at)
+                 VALUES ('v3-session', 'user', 'legacy full text needle', 12);",
+        )
+        .unwrap();
+    drop(connection);
+
+    let store = SessionStore::open(&home).unwrap();
+    assert_eq!(store.read_messages("v3-session").unwrap().len(), 1);
+    let hits = store.search_messages("needle", 10, None).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].message_id, 1);
+    assert_eq!(hits[0].session_id, "v3-session");
+    assert!(
+        hits[0].snippet.contains(">>>needle<<<"),
+        "{}",
+        hits[0].snippet
+    );
+    drop(store);
+
+    let connection = Connection::open(home.state_path()).unwrap();
+    let version: i64 = connection
+        .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+        .unwrap();
+    let user_version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!((version, user_version), (4, 4));
+    let fts_sql: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'message_fts'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the v4 search index is a named table");
+    assert!(
+        fts_sql.to_ascii_lowercase().contains("using fts5"),
+        "the index must be FTS5: {fts_sql}"
+    );
+    let indexed: i64 = connection
+        .query_row("SELECT COUNT(*) FROM message_fts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(indexed, 1);
+    drop(connection);
+
+    // Reopening validates the index count and must not duplicate the backfilled row.
+    let reopened = SessionStore::open(&home).unwrap();
+    assert_eq!(
+        reopened.search_messages("needle", 10, None).unwrap().len(),
+        1
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn search_scopes_profile_and_session_and_guards_blank_queries() {
+    let (root, home) = test_home("search");
+    let store = SessionStore::open(&home).unwrap();
+    store
+        .create_session_with_id("search-a", "default", "model-a", Some("Rust"), 100)
+        .unwrap();
+    store
+        .append_message_at("search-a", "user", "The quick brown fox jumps", 110)
+        .unwrap();
+    store
+        .append_message_at("search-a", "assistant", "Rust and SQLite full text", 120)
+        .unwrap();
+    store
+        .append_message_at("search-a", "user", "Café meeting notes", 125)
+        .unwrap();
+    store
+        .append_message_at("search-a", "user", "chat-send is wired", 126)
+        .unwrap();
+    store
+        .create_session_with_id("search-b", "default", "model-b", None, 130)
+        .unwrap();
+    store
+        .append_message_at("search-b", "user", "A quick note about rust", 140)
+        .unwrap();
+    store
+        .create_session_with_id("search-other", "other-profile", "model-c", None, 150)
+        .unwrap();
+    store
+        .append_message_at("search-other", "user", "hidden rust needle", 160)
+        .unwrap();
+
+    let hits = store.search_messages("rust", 10, None).unwrap();
+    assert_eq!(
+        hits.len(),
+        2,
+        "one hit per matching message in this profile"
+    );
+    assert!(hits.iter().all(|hit| hit.session_id != "search-other"));
+    assert!(hits.iter().all(|hit| hit.session_profile == "default"));
+    assert!(hits
+        .windows(2)
+        .all(|window| window[0].rank <= window[1].rank));
+    assert!(hits.iter().all(|hit| hit.snippet.contains(">>>")));
+
+    let scoped = store.search_messages("rust", 10, Some("search-a")).unwrap();
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].session_id, "search-a");
+    assert_eq!(store.search_messages("rust", 1, None).unwrap().len(), 1);
+
+    // Case folding and diacritics: `cafe` matches `Café`; the snippet keeps stored text.
+    let cafe = store.search_messages("cafe", 10, None).unwrap();
+    assert_eq!(cafe.len(), 1);
+    assert!(cafe[0].snippet.contains("Café"), "{}", cafe[0].snippet);
+    // A hyphenated term is a phrase, not an FTS5 NOT expression.
+    assert_eq!(
+        store.search_messages("chat-send", 10, None).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        store
+            .search_messages("\"quick brown\"", 10, None)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Blank, stars-only and syntactically rejected text match nothing without failing.
+    for query in ["", "   ", "***", "a OR NOT b"] {
+        assert!(
+            store.search_messages(query, 10, None).unwrap().is_empty(),
+            "query {query:?} must have no hits"
+        );
+    }
+    assert!(store.search_messages("rust", 0, None).unwrap().is_empty());
+
+    // Tool names and tool-call JSON are indexed alongside content.
+    let calls = json!([{
+        "id": "call_search",
+        "type": "function",
+        "function": {"name": "probe_tool", "arguments": "{\"needle\":\"value\"}"}
+    }]);
+    store
+        .append_messages(
+            "search-a",
+            &[
+                MessageInput::assistant_tool_calls("", calls, 170),
+                MessageInput::tool_result(
+                    "call_search",
+                    "probe_tool",
+                    r#"{"needle":"value"}"#,
+                    170,
+                ),
+            ],
+        )
+        .unwrap();
+    let tool_hits = store
+        .search_messages("needle", 10, Some("search-a"))
+        .unwrap();
+    assert_eq!(tool_hits.len(), 2);
+
+    // Ending a session leaves its rows searchable: the index is only touched by append/prune.
+    store
+        .end_session_at("search-b", "agent_close", 200)
+        .unwrap();
+    assert_eq!(store.search_messages("rust", 10, None).unwrap().len(), 2);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn retention_prunes_only_ended_sessions_outside_age_keep_and_active_rules() {
+    let (root, home) = test_home("retention-age");
+    let store = SessionStore::open(&home).unwrap();
+    store
+        .create_session_with_id("active", "default", "model", None, 10)
+        .unwrap();
+    store
+        .append_message_at("active", "user", "live beta payload", 10)
+        .unwrap();
+    store
+        .create_session_with_id("old-ended", "default", "model", None, 20)
+        .unwrap();
+    store
+        .append_message_at("old-ended", "user", "expired alpha payload", 20)
+        .unwrap();
+    store
+        .end_session_at("old-ended", "agent_close", 30)
+        .unwrap();
+    store
+        .create_session_with_id("ended-mid", "default", "model", None, 40)
+        .unwrap();
+    store
+        .append_message_at("ended-mid", "user", "middle gamma payload", 40)
+        .unwrap();
+    store
+        .end_session_at("ended-mid", "agent_close", 45)
+        .unwrap();
+    store
+        .create_session_with_id("newest", "default", "model", None, 60)
+        .unwrap();
+    store
+        .append_message_at("newest", "user", "newest delta payload", 60)
+        .unwrap();
+    store.end_session_at("newest", "agent_close", 65).unwrap();
+    store
+        .create_session_with_id("active-newest", "default", "model", None, 70)
+        .unwrap();
+
+    let report = store
+        .prune_at(
+            RetentionPolicy {
+                max_age_seconds: Some(50),
+                max_total_bytes: None,
+                keep_newest: 2,
+                vacuum: false,
+            },
+            100,
+        )
+        .unwrap();
+    assert_eq!(report.removed_ids, vec!["old-ended", "ended-mid"]);
+    assert_eq!(report.removed_messages, 2);
+    assert!(report.reclaimed_bytes > 0);
+    assert!(!report.vacuumed);
+    assert!(store.get("old-ended").unwrap().is_none());
+    assert!(store.get("ended-mid").unwrap().is_none());
+    assert!(
+        store.get("active").unwrap().is_some(),
+        "active is never pruned"
+    );
+    assert!(store.get("newest").unwrap().is_some(), "newest N survive");
+    assert!(store.get("active-newest").unwrap().is_some());
+    assert!(store.search_messages("alpha", 10, None).unwrap().is_empty());
+    assert_eq!(store.search_messages("beta", 10, None).unwrap().len(), 1);
+
+    // Negative controls: a negative cap is refused, and an empty policy removes nothing.
+    assert!(store
+        .prune_at(
+            RetentionPolicy {
+                max_age_seconds: Some(-1),
+                ..RetentionPolicy::default()
+            },
+            100,
+        )
+        .is_err());
+    let empty = store.prune_at(RetentionPolicy::default(), 100).unwrap();
+    assert!(empty.removed_ids.is_empty());
+    assert_eq!(empty.removed_messages, 0);
+    assert_eq!(empty.reclaimed_bytes, 0);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn retention_size_cap_and_vacuum_are_reportable_and_opt_in() {
+    let (root, home) = test_home("retention-size");
+    let store = SessionStore::open(&home).unwrap();
+    let payload = "s".repeat(100);
+    for (id, started_at) in [("size-old", 10), ("size-mid", 20), ("size-new", 30)] {
+        store
+            .create_session_with_id(id, "default", "model", None, started_at)
+            .unwrap();
+        store
+            .append_message_at(id, "user", &payload, started_at)
+            .unwrap();
+        store
+            .end_session_at(id, "agent_close", started_at + 1)
+            .unwrap();
+    }
+    store
+        .create_session_with_id("size-active", "default", "model", None, 40)
+        .unwrap();
+    store
+        .append_message_at("size-active", "user", &payload, 40)
+        .unwrap();
+
+    // Total logical transcript bytes are 400; keep the newest session (the active one), then
+    // remove the oldest ended rows until 250 bytes remain.
+    let report = store
+        .prune_at(
+            RetentionPolicy {
+                max_age_seconds: None,
+                max_total_bytes: Some(250),
+                keep_newest: 1,
+                vacuum: true,
+            },
+            100,
+        )
+        .unwrap();
+    assert_eq!(report.removed_ids, vec!["size-old", "size-mid"]);
+    assert_eq!(report.removed_messages, 2);
+    assert_eq!(report.reclaimed_bytes, 200);
+    assert!(report.vacuumed);
+    assert!(store.get("size-new").unwrap().is_some());
+    assert!(store.get("size-active").unwrap().is_some());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn export_is_deterministic_and_matches_golden_files() {
+    let (root, home) = test_home("export");
+    let store = SessionStore::open(&home).unwrap();
+    store
+        .create_session_with_id(
+            "export-session",
+            "default",
+            "model-a",
+            Some("Quarterly report"),
+            1_700_000_000,
+        )
+        .unwrap();
+    store
+        .append_message_at("export-session", "user", "hello **world**", 1_700_000_040)
+        .unwrap();
+    let calls = json!([{
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "echo", "arguments": "{\"message\":\"x\"}"}
+    }]);
+    store
+        .append_messages(
+            "export-session",
+            &[
+                MessageInput::assistant_tool_calls("done", calls, 1_700_000_100),
+                MessageInput::tool_result("call_1", "echo", r#"{"echo":"x"}"#, 1_700_000_160),
+            ],
+        )
+        .unwrap();
+    store
+        .end_session_at("export-session", "agent_close", 1_700_000_400)
+        .unwrap();
+
+    let markdown = store
+        .export_session("export-session", ExportFormat::Markdown)
+        .unwrap();
+    assert_eq!(
+        markdown,
+        include_str!("golden/persistence/session-export.md")
+    );
+    assert_eq!(
+        markdown,
+        store
+            .export_session("export-session", ExportFormat::Markdown)
+            .unwrap(),
+        "repeated exports are byte-identical"
+    );
+
+    let html = store
+        .export_session("export-session", ExportFormat::Html)
+        .unwrap();
+    assert_eq!(html, include_str!("golden/persistence/session-export.html"));
+    assert_eq!(
+        html,
+        store
+            .export_session("export-session", ExportFormat::Html)
+            .unwrap(),
+        "repeated exports are byte-identical"
+    );
+    assert!(html.contains("2023-11-14T22:13:20Z"));
+    assert!(html.contains("hello **world**"));
+
+    let error = store
+        .export_session("missing", ExportFormat::Markdown)
+        .unwrap_err();
+    assert!(error.to_string().contains("session not found: missing"));
 
     fs::remove_dir_all(root).unwrap();
 }

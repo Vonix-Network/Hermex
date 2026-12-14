@@ -16,6 +16,7 @@ pub mod error;
 pub mod gateway;
 pub mod home;
 pub mod mcp;
+pub mod media;
 pub mod operations;
 pub mod persistence;
 pub mod platforms;

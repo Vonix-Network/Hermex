@@ -1,3 +1,4 @@
+use crate::compress::{elide_to_tokens, estimate_tokens, Budget};
 use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::persistence::{now_seconds, MessageInput, SessionMessage, SessionStore, UsageRecord};
@@ -13,6 +14,8 @@ use crate::tools::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,6 +31,210 @@ pub const MAX_TOOL_CALLS_LIMIT: u32 = 64;
 pub const DEFAULT_MAX_TOOL_CALLS_PER_ROUND: u32 = 4;
 /// Absolute ceiling accepted for [`AgentToolOptions::max_calls_per_round`].
 pub const MAX_TOOL_CALLS_PER_ROUND_LIMIT: u32 = 8;
+
+/// Oracle identity block (`agent/prompt_builder.py::DEFAULT_AGENT_IDENTITY`).
+pub const HERMES_AGENT_IDENTITY: &str = "You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask — a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's verified, and what's left, never a replay of the process. No filler (\"Great question,\" \"I'd be happy to\"), no restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's right, not because the user said it. Depth is earned — give it when the user asks for detail, teaches, or the stakes demand it, not by default.";
+
+/// Tool guidance block (`agent/prompt_builder.py::PARALLEL_TOOL_CALL_GUIDANCE`).
+pub const HERMES_TOOL_GUIDANCE: &str = "# Parallel tool calls\nWhen you need several pieces of information that don't depend on each other, request them together in a single response instead of one tool call per turn. Independent reads, searches, web fetches, and read-only commands should be batched into the same assistant turn — the runtime executes independent calls concurrently, and batching avoids resending the whole conversation on every extra round-trip.\nOnly serialize calls when a later call genuinely depends on an earlier call's result (e.g. you must read a file before you can patch it). When in doubt and the calls are independent, batch them.";
+
+/// Output rules (`agent/prompt_builder.py::TASK_COMPLETION_GUIDANCE`).
+pub const HERMES_OUTPUT_RULES: &str = "# Finishing the job\nWhen the user asks you to build, run, or verify something, the deliverable is a working artifact backed by real tool output — not a description of one. Do not stop after writing a stub, a plan, or a single command. Keep working until you have actually exercised the code or produced the requested result, then report what real execution returned.\nIf a tool, install, or network call fails and blocks the real path, say so directly and try an alternative (different package manager, different approach, ask the user). NEVER substitute plausible-looking fabricated output (made-up data, invented file contents, synthesised API responses) for results you couldn't actually produce. Reporting a blocker honestly is always better than inventing a result.";
+
+/// Stable join between prompt sections (the oracle's `_join_tier`).
+pub const SYSTEM_PROMPT_SEPARATOR: &str = "\n\n";
+
+/// Default memory store character budget (`agent.memory_char_limit`).
+pub const MEMORY_STORE_CHAR_LIMIT: usize = 2_200;
+/// Default USER profile character budget (`agent.user_char_limit`).
+pub const USER_PROFILE_CHAR_LIMIT: usize = 1_375;
+/// Entry delimiter used by the oracle's MEMORY.md / USER.md stores.
+pub const MEMORY_ENTRY_DELIMITER: &str = "\n§\n";
+const MEMORY_BLOCK_RULE: &str = "══════════════════════════════════════════════";
+const MEMORY_BLOCK_TITLE: &str = "MEMORY (your personal notes)";
+const USER_BLOCK_TITLE: &str = "USER PROFILE (who the user is)";
+
+/// System-prompt sections in their immutable order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SystemSection {
+    Identity,
+    Memory,
+    Project,
+    ToolGuidance,
+    OutputRules,
+}
+
+/// The one legal section order: identity, memory, project, tool guidance, output rules.
+pub const SYSTEM_PROMPT_ORDER: [SystemSection; 5] = [
+    SystemSection::Identity,
+    SystemSection::Memory,
+    SystemSection::Project,
+    SystemSection::ToolGuidance,
+    SystemSection::OutputRules,
+];
+
+impl SystemSection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Identity => "identity",
+            Self::Memory => "memory",
+            Self::Project => "project",
+            Self::ToolGuidance => "tool_guidance",
+            Self::OutputRules => "output_rules",
+        }
+    }
+}
+
+/// Borrowed inputs to [`build_system_prompt`].
+#[derive(Clone, Copy, Debug)]
+pub struct SystemPromptInput<'a> {
+    pub identity: &'a str,
+    pub memory: &'a str,
+    pub project: &'a str,
+    pub tool_guidance: &'a str,
+    pub output_rules: &'a str,
+}
+
+impl<'a> SystemPromptInput<'a> {
+    pub fn new(
+        identity: &'a str,
+        memory: &'a str,
+        project: &'a str,
+        tool_guidance: &'a str,
+        output_rules: &'a str,
+    ) -> Self {
+        Self {
+            identity,
+            memory,
+            project,
+            tool_guidance,
+            output_rules,
+        }
+    }
+}
+
+/// One rendered system-prompt section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemSectionOutput {
+    pub kind: SystemSection,
+    pub text: String,
+    pub tokens: usize,
+    pub truncated: bool,
+}
+
+/// Deterministic system prompt and the accounting behind it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemPrompt {
+    pub text: String,
+    pub sections: Vec<SystemSectionOutput>,
+    pub used_tokens: usize,
+    pub limit: usize,
+    pub reserve: usize,
+    pub truncated: bool,
+}
+
+impl SystemPrompt {
+    pub fn fits(&self) -> bool {
+        self.used_tokens <= self.limit
+    }
+
+    pub fn fits_reserve(&self) -> bool {
+        self.used_tokens <= self.limit.saturating_sub(self.reserve)
+    }
+
+    pub fn section(&self, kind: SystemSection) -> Option<&SystemSectionOutput> {
+        self.sections.iter().find(|section| section.kind == kind)
+    }
+}
+
+/// One MEMORY.md / USER.md store after consolidation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryBlock {
+    /// Rendered system-prompt block; empty when the store is empty or entirely over budget.
+    pub text: String,
+    pub entries: usize,
+    pub original_chars: usize,
+    pub used_chars: usize,
+    pub limit: usize,
+    pub trimmed: bool,
+    pub dropped_entries: usize,
+}
+
+impl MemoryBlock {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+}
+
+/// Both built-in memory stores for one profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryInjection {
+    pub memory: MemoryBlock,
+    pub user: MemoryBlock,
+}
+
+impl MemoryInjection {
+    /// Join the non-empty blocks in oracle order (MEMORY, then USER).
+    pub fn text(&self) -> String {
+        [self.memory.text.as_str(), self.user.text.as_str()]
+            .into_iter()
+            .filter(|block| !block.is_empty())
+            .collect::<Vec<_>>()
+            .join(SYSTEM_PROMPT_SEPARATOR)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.memory.is_empty() && self.user.is_empty()
+    }
+}
+
+/// Typed event emitted by a streaming turn.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TurnEvent {
+    /// One provider text chunk. The buffered provider seam emits one chunk per response.
+    TextDelta { text: String },
+    /// One provider reasoning chunk. Providers without a reasoning channel emit none.
+    ReasoningDelta { text: String },
+    /// One validated tool call, emitted before dispatch.
+    ToolStart {
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+    /// One persisted tool result.
+    ToolResult {
+        call_id: String,
+        name: String,
+        content: String,
+        is_error: bool,
+    },
+    /// The turn committed its final answer.
+    TurnDone {
+        session_id: String,
+        content: String,
+        usage: UsageRecord,
+    },
+    /// The turn failed; nothing after this event belongs to the turn.
+    Error { message: String },
+}
+
+impl TurnEvent {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::TextDelta { .. } => "text_delta",
+            Self::ReasoningDelta { .. } => "reasoning_delta",
+            Self::ToolStart { .. } => "tool_start",
+            Self::ToolResult { .. } => "tool_result",
+            Self::TurnDone { .. } => "turn_done",
+            Self::Error { .. } => "error",
+        }
+    }
+}
+
+/// No-op sink for the non-streaming entry points.
+fn no_events(_event: TurnEvent) -> Result<(), AppError> {
+    Ok(())
+}
 
 /// Atomic commit boundary for one tool-call round.
 ///
@@ -179,6 +386,47 @@ impl Agent {
         title: Option<&str>,
         mode: CompletionMode,
     ) -> Result<(String, String), AppError> {
+        self.chat_with_mode_events(message, session_id, title, mode, &mut no_events)
+    }
+
+    /// Text turn with typed events. `CompletionMode::Streaming` uses the provider's SSE
+    /// reader; the buffered provider seam surfaces the assembled answer as one
+    /// [`TurnEvent::TextDelta`].
+    pub fn chat_streaming(
+        &self,
+        message: &str,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<(String, String), AppError> {
+        self.chat_with_mode_events(message, session_id, title, CompletionMode::Streaming, emit)
+    }
+
+    pub fn chat_with_mode_events(
+        &self,
+        message: &str,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        mode: CompletionMode,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<(String, String), AppError> {
+        let result = self.chat_with_mode_inner(message, session_id, title, mode, emit);
+        if let Err(error) = &result {
+            let _ = emit(TurnEvent::Error {
+                message: error.to_string(),
+            });
+        }
+        result
+    }
+
+    fn chat_with_mode_inner(
+        &self,
+        message: &str,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        mode: CompletionMode,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<(String, String), AppError> {
         if message.trim().is_empty() {
             return Err(AppError::InvalidInput("query must not be empty".into()));
         }
@@ -208,7 +456,40 @@ impl Agent {
             )],
             Some(&usage),
         )?;
+        if !response.content.is_empty() {
+            emit(TurnEvent::TextDelta {
+                text: response.content.clone(),
+            })?;
+        }
+        emit(TurnEvent::TurnDone {
+            session_id: session.clone(),
+            content: response.content.clone(),
+            usage,
+        })?;
         Ok((session, response.content))
+    }
+
+    /// Load the profile's MEMORY.md and USER.md blocks, applying each store's character
+    /// budget by dropping whole oldest entries (never splitting an entry).
+    pub fn memory_injection(&self) -> MemoryInjection {
+        load_memory_injection(&self.home)
+    }
+
+    /// Build the deterministic system prompt for this agent's profile. The caller supplies
+    /// the project/context block; identity, memory, tool guidance and output rules are fixed.
+    pub fn system_prompt(&self, project: &str, budget: &Budget) -> SystemPrompt {
+        let memory = self.memory_injection();
+        let memory_text = memory.text();
+        build_system_prompt(
+            &SystemPromptInput::new(
+                HERMES_AGENT_IDENTITY,
+                &memory_text,
+                project,
+                HERMES_TOOL_GUIDANCE,
+                HERMES_OUTPUT_RULES,
+            ),
+            budget,
+        )
     }
     fn resolve_session(
         &self,
@@ -261,6 +542,48 @@ impl Agent {
         title: Option<&str>,
         options: &AgentToolOptions,
     ) -> Result<(String, String), AppError> {
+        self.chat_with_tools_options_events(message, session_id, title, options, &mut no_events)
+    }
+
+    /// Tool-calling turn with typed events (`text_delta`, `reasoning_delta`, `tool_start`,
+    /// `tool_result`, `turn_done`, `error`). The final transcript is identical to the
+    /// non-streaming entry point.
+    pub fn chat_with_tools_streaming(
+        &self,
+        message: &str,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        options: &AgentToolOptions,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<(String, String), AppError> {
+        self.chat_with_tools_options_events(message, session_id, title, options, emit)
+    }
+
+    pub fn chat_with_tools_options_events(
+        &self,
+        message: &str,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        options: &AgentToolOptions,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<(String, String), AppError> {
+        let result = self.chat_with_tools_options_inner(message, session_id, title, options, emit);
+        if let Err(error) = &result {
+            let _ = emit(TurnEvent::Error {
+                message: error.to_string(),
+            });
+        }
+        result
+    }
+
+    fn chat_with_tools_options_inner(
+        &self,
+        message: &str,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        options: &AgentToolOptions,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<(String, String), AppError> {
         if message.trim().is_empty() {
             return Err(AppError::InvalidInput("query must not be empty".into()));
         }
@@ -269,8 +592,53 @@ impl Agent {
         self.store.append_message(&session, "user", message)?;
         let provider = self.registry.resolve(&self.route)?;
         let messages = provider_messages(&self.store.read_messages(&session)?)?;
-        let (content, _) = self.run_tool_turn(&session, messages, &*provider, options)?;
+        let (content, usage) = self.run_tool_turn(&session, messages, &*provider, options, emit)?;
+        emit(TurnEvent::TurnDone {
+            session_id: session.clone(),
+            content: content.clone(),
+            usage,
+        })?;
         Ok((session, content))
+    }
+
+    /// Streaming variant of [`Self::chat_existing_with_tools_options_and_provider`].
+    pub fn chat_existing_with_tools_options_and_provider_streaming(
+        &self,
+        session_id: &str,
+        message: &str,
+        provider: &dyn Provider,
+        options: &AgentToolOptions,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<String, AppError> {
+        let result = self.chat_existing_with_tools_options_and_provider_inner(
+            session_id, message, provider, options, emit,
+        );
+        if let Err(error) = &result {
+            let _ = emit(TurnEvent::Error {
+                message: error.to_string(),
+            });
+        }
+        result
+    }
+
+    fn chat_existing_with_tools_options_and_provider_inner(
+        &self,
+        session_id: &str,
+        message: &str,
+        provider: &dyn Provider,
+        options: &AgentToolOptions,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<String, AppError> {
+        self.validate_existing_tool_turn(session_id, message, options)?;
+        self.store.append_message(session_id, "user", message)?;
+        let messages = provider_messages(&self.store.read_messages(session_id)?)?;
+        let (content, usage) = self.run_tool_turn(session_id, messages, provider, options, emit)?;
+        emit(TurnEvent::TurnDone {
+            session_id: session_id.to_owned(),
+            content: content.clone(),
+            usage,
+        })?;
+        Ok(content)
     }
 
     /// Run one tool-calling turn on an already-created durable session with an explicit
@@ -284,11 +652,13 @@ impl Agent {
         provider: &dyn Provider,
         options: &AgentToolOptions,
     ) -> Result<String, AppError> {
-        self.validate_existing_tool_turn(session_id, message, options)?;
-        self.store.append_message(session_id, "user", message)?;
-        let messages = provider_messages(&self.store.read_messages(session_id)?)?;
-        self.run_tool_turn(session_id, messages, provider, options)
-            .map(|(content, _)| content)
+        self.chat_existing_with_tools_options_and_provider_inner(
+            session_id,
+            message,
+            provider,
+            options,
+            &mut no_events,
+        )
     }
 
     /// Run a gateway-owned turn using only the newly admitted user prompt.
@@ -311,6 +681,7 @@ impl Agent {
             vec![ProviderMessage::user(message)],
             provider,
             options,
+            &mut no_events,
         )
         .map(|(content, _)| content)
     }
@@ -332,6 +703,7 @@ impl Agent {
             vec![ProviderMessage::user(message)],
             provider,
             options,
+            &mut no_events,
         )
     }
 
@@ -368,6 +740,7 @@ impl Agent {
         mut messages: Vec<ProviderMessage>,
         provider: &dyn Provider,
         options: &AgentToolOptions,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
     ) -> Result<(String, UsageRecord), AppError> {
         let definitions = self.tools.definitions();
         let mut seen_call_ids = BTreeSet::new();
@@ -383,7 +756,15 @@ impl Agent {
                     tools: &definitions,
                 })
                 .map_err(AppError::from)?;
-            // A provider call that straddled the turn deadline must not commit its text.
+            // A provider call that straddled the turn cancellation/deadline must not commit
+            // any row or emit text it produced after the boundary.
+            if options
+                .cancel
+                .as_ref()
+                .is_some_and(CancelToken::is_cancelled)
+            {
+                return Err(tool_loop_cancelled());
+            }
             check_turn_deadline(options)?;
             let call_usage = usage_record(&self.route, &response.usage);
 
@@ -404,6 +785,11 @@ impl Agent {
                         Some(&call_usage),
                     )?;
                 }
+                if !response.content.is_empty() {
+                    emit(TurnEvent::TextDelta {
+                        text: response.content.clone(),
+                    })?;
+                }
                 return Ok((response.content, call_usage));
             }
 
@@ -420,6 +806,13 @@ impl Agent {
                 &mut seen_call_ids,
             )?;
             total_calls = total_calls.saturating_add(response.tool_calls.len() as u32);
+            for call in &response.tool_calls {
+                emit(TurnEvent::ToolStart {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                })?;
+            }
 
             let mut results = Vec::with_capacity(response.tool_calls.len());
             let mut cancelled = options
@@ -435,6 +828,7 @@ impl Agent {
                         call_id: call.id.clone(),
                         tool_name: call.name.clone(),
                         content: skipped_tool_result(),
+                        is_error: true,
                     });
                     continue;
                 }
@@ -443,6 +837,7 @@ impl Agent {
                         call_id: call.id.clone(),
                         tool_name: call.name.clone(),
                         content: deadline_tool_result(),
+                        is_error: true,
                     });
                     continue;
                 }
@@ -455,6 +850,7 @@ impl Agent {
                             call_id: call.id.clone(),
                             tool_name: call.name.clone(),
                             content: deadline_tool_result(),
+                            is_error: true,
                         });
                         continue;
                     }
@@ -484,6 +880,7 @@ impl Agent {
                     call_id: call.id.clone(),
                     tool_name: outcome.tool,
                     content: outcome.content,
+                    is_error: outcome.status != DispatchStatus::Ok,
                 });
             }
 
@@ -519,6 +916,20 @@ impl Agent {
                 }
             }
 
+            if !cancelled && !response.content.is_empty() {
+                emit(TurnEvent::TextDelta {
+                    text: response.content.clone(),
+                })?;
+            }
+            for result in &results {
+                emit(TurnEvent::ToolResult {
+                    call_id: result.call_id.clone(),
+                    name: result.tool_name.clone(),
+                    content: result.content.clone(),
+                    is_error: result.is_error,
+                })?;
+            }
+
             messages.push(ProviderMessage::assistant_tool_calls(
                 &response.content,
                 response.tool_calls.clone(),
@@ -552,10 +963,237 @@ impl Agent {
     }
 }
 
+/// Load both built-in memory stores for a profile. A missing or unreadable file is an empty
+/// block, never an error; the system prompt must stay buildable on a fresh profile.
+pub fn load_memory_injection(home: &ProfileHome) -> MemoryInjection {
+    let directory = home.home.join("memories");
+    MemoryInjection {
+        memory: load_memory_block(
+            &directory.join("MEMORY.md"),
+            MEMORY_STORE_CHAR_LIMIT,
+            MEMORY_BLOCK_TITLE,
+        ),
+        user: load_memory_block(
+            &directory.join("USER.md"),
+            USER_PROFILE_CHAR_LIMIT,
+            USER_BLOCK_TITLE,
+        ),
+    }
+}
+
+fn load_memory_block(path: &Path, limit: usize, title: &str) -> MemoryBlock {
+    let raw = match fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes).unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::new();
+    for part in raw.split(MEMORY_ENTRY_DELIMITER) {
+        let entry = part.trim();
+        if !entry.is_empty() && seen.insert(entry.to_owned()) {
+            entries.push(entry.to_owned());
+        }
+    }
+    let original_chars = joined_chars(&entries);
+    let mut dropped_entries = 0usize;
+    while !entries.is_empty() && joined_chars(&entries) > limit {
+        entries.remove(0);
+        dropped_entries += 1;
+    }
+    let content = entries.join(MEMORY_ENTRY_DELIMITER);
+    let used_chars = content.chars().count();
+    let text = if content.is_empty() {
+        String::new()
+    } else {
+        let percent = if limit == 0 {
+            0
+        } else {
+            used_chars
+                .saturating_mul(100)
+                .saturating_div(limit)
+                .min(100)
+        };
+        format!(
+            "{MEMORY_BLOCK_RULE}\n{title} [{percent}% — {}/{} chars]\n{MEMORY_BLOCK_RULE}\n{content}",
+            group_digits(used_chars),
+            group_digits(limit)
+        )
+    };
+    MemoryBlock {
+        text,
+        entries: entries.len(),
+        original_chars,
+        used_chars,
+        limit,
+        trimmed: dropped_entries > 0,
+        dropped_entries,
+    }
+}
+
+fn joined_chars(entries: &[String]) -> usize {
+    let delimiter = MEMORY_ENTRY_DELIMITER.chars().count();
+    entries
+        .iter()
+        .map(|entry| entry.chars().count())
+        .sum::<usize>()
+        .saturating_add(delimiter.saturating_mul(entries.len().saturating_sub(1)))
+}
+
+fn group_digits(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// Build the deterministic system prompt.
+///
+/// Sections are emitted in [`SYSTEM_PROMPT_ORDER`]. Every non-empty section is protected from
+/// starvation: under a tight budget the content allowance is split evenly, so a large identity
+/// block cannot consume the memory/project/tool/output sections. Oversized sections are elided
+/// with the oracle marker; the exact same inputs and [`Budget`] always produce the same bytes.
+pub fn build_system_prompt(input: &SystemPromptInput<'_>, budget: &Budget) -> SystemPrompt {
+    let raw = [
+        (SystemSection::Identity, input.identity),
+        (SystemSection::Memory, input.memory),
+        (SystemSection::Project, input.project),
+        (SystemSection::ToolGuidance, input.tool_guidance),
+        (SystemSection::OutputRules, input.output_rules),
+    ];
+    let mut sections: Vec<(SystemSection, &str, usize)> = Vec::new();
+    for (kind, text) in raw {
+        let text = text.trim();
+        if !text.is_empty() {
+            sections.push((kind, text, estimate_tokens(text)));
+        }
+    }
+    let usable = budget.usable();
+    let count = sections.len();
+    if count == 0 {
+        return SystemPrompt {
+            text: String::new(),
+            sections: Vec::new(),
+            used_tokens: 0,
+            limit: budget.limit,
+            reserve: budget.reserve,
+            truncated: false,
+        };
+    }
+
+    let separator_tokens = estimate_tokens(SYSTEM_PROMPT_SEPARATOR);
+    let full_total = sections
+        .iter()
+        .map(|(_, _, tokens)| *tokens)
+        .sum::<usize>()
+        .saturating_add(separator_tokens.saturating_mul(count.saturating_sub(1)));
+
+    let mut allowances = vec![0usize; count];
+    if usable >= full_total {
+        for (index, section) in sections.iter().enumerate() {
+            allowances[index] = section.2;
+        }
+    } else {
+        let content_budget =
+            usable.saturating_sub(separator_tokens.saturating_mul(count.saturating_sub(1)));
+        if content_budget > 0 {
+            let fair = content_budget / count;
+            for (index, section) in sections.iter().enumerate() {
+                allowances[index] = section.2.min(fair);
+            }
+            let mut remaining = content_budget.saturating_sub(allowances.iter().sum::<usize>());
+            while remaining > 0 {
+                let open = (0..count)
+                    .filter(|index| allowances[*index] < sections[*index].2)
+                    .collect::<Vec<_>>();
+                if open.is_empty() {
+                    break;
+                }
+                let share = remaining / open.len();
+                if share == 0 {
+                    for index in open {
+                        if remaining == 0 {
+                            break;
+                        }
+                        allowances[index] += 1;
+                        remaining -= 1;
+                    }
+                    break;
+                }
+                let mut progressed = false;
+                for index in open {
+                    let add = share.min(sections[index].2 - allowances[index]);
+                    if add > 0 {
+                        allowances[index] += add;
+                        remaining -= add;
+                        progressed = true;
+                    }
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+                if !progressed {
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut rendered = Vec::with_capacity(count);
+    let mut truncated = false;
+    for (index, (kind, text, full)) in sections.iter().enumerate() {
+        let allowance = allowances[index];
+        let (output, cut) = if allowance >= *full {
+            ((*text).to_owned(), false)
+        } else {
+            (elide_to_tokens(text, allowance), true)
+        };
+        if output.is_empty() {
+            truncated |= cut;
+            continue;
+        }
+        let tokens = estimate_tokens(&output);
+        truncated |= cut;
+        rendered.push(SystemSectionOutput {
+            kind: *kind,
+            text: output,
+            tokens,
+            truncated: cut,
+        });
+    }
+
+    let mut text = rendered
+        .iter()
+        .map(|section| section.text.as_str())
+        .collect::<Vec<_>>()
+        .join(SYSTEM_PROMPT_SEPARATOR);
+    let mut used_tokens = estimate_tokens(&text);
+    if used_tokens > usable {
+        text = elide_to_tokens(&text, usable);
+        used_tokens = estimate_tokens(&text);
+        truncated = true;
+    }
+
+    SystemPrompt {
+        text,
+        sections: rendered,
+        used_tokens,
+        limit: budget.limit,
+        reserve: budget.reserve,
+        truncated,
+    }
+}
+
 struct ToolResultInput {
     call_id: String,
     tool_name: String,
     content: String,
+    is_error: bool,
 }
 
 /// Convert one provider call's decoded usage into the durable ledger row. A provider-reported

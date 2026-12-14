@@ -487,7 +487,10 @@ Oracle: `scripts/install.sh`, `setup-hermes.sh`, `pm/`, `Dockerfile`, `docker-co
 ## L15 — Whole-app parity acceptance
 
 - [ ] **L15-01 Recorded CLI corpus green** — upstream `app record` corpus replays 100% on the Rust
-  binary.
+  binary. **baseline 0/18** (2026-12-13, commit `d5df580`): program name, argparse-vs-clap help
+  layout, a missing `kanban` command, `models` subcommand contract, human-vs-JSON `project list`
+  output and exit codes all differ. **ev:** `parity/CLI-PARITY-BASELINE.md`,
+  `scripts/parity/diff-cli.py`
 - [ ] **L15-02 Fallback rate zero** — `app lift` satisfied: no command, route, or unit still calls
   the original.
 - [ ] **L15-03 Obligations clean** — `rust-anything obligations <repo> --check` lists nothing

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Differential CLI parity: replay the recorded oracle cases against the Rust binary.
+
+The recorded corpus in `parity/app-cases/` is trycmd-shaped: one `.toml` per case with the
+argument vector and the expectation files next to it. `rust-anything app replay` can only
+drive a build it scaffolded itself (a front door under `rust/app`), so this script does the
+same comparison directly: run the oracle and the Rust binary on the same argv in isolated
+profile homes and diff exit code, stdout and stderr.
+
+Usage:
+  scripts/parity/diff-cli.py [--cases parity/app-cases] [--rust target/debug/hermes-agent-rs]
+                             [--oracle <wrapper>] [--json OUT] [--update]
+
+Exit code 1 when any case differs, so it can gate.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+DEFAULT_ORACLE = os.path.expanduser(
+    "~/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/bin/hermes-oracle"
+)
+
+
+def parse_case(toml_path: Path) -> list[str]:
+    text = toml_path.read_text(encoding="utf-8")
+    match = re.search(r"^args\s*=\s*\[(.*?)\]", text, re.S | re.M)
+    if not match:
+        return []
+    body = match.group(1)
+    return [m.group(1) or m.group(2) for m in re.finditer(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'', body)]
+
+
+def run(binary: list[str], args: list[str], home: Path) -> tuple[int, str, str]:
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "HERMES_HOME": str(home / ".hermes"),
+        "TERM": "dumb",
+        "NO_COLOR": "1",
+        "LANG": "C.UTF-8",
+        "PYTHONIOENCODING": "utf-8",
+    }
+    proc = subprocess.run(
+        binary + args, capture_output=True, text=True, env=env, timeout=120
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def normalize(text: str) -> str:
+    text = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<uuid>", text)
+    text = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?\b", "<ts>", text)
+    return text
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cases", default="parity/app-cases")
+    ap.add_argument("--rust", default="target/debug/hermes-agent-rs")
+    ap.add_argument("--oracle", default=DEFAULT_ORACLE)
+    ap.add_argument("--json")
+    ap.add_argument("--limit", type=int, default=0)
+    args = ap.parse_args()
+
+    cases_dir = Path(args.cases)
+    tomls = sorted(cases_dir.glob("*.toml"))
+    if not tomls:
+        print(f"no cases under {cases_dir}", file=sys.stderr)
+        return 2
+    rust = [str(Path(args.rust).resolve())]
+    oracle = [args.oracle]
+    if not Path(args.rust).exists():
+        print(f"rust binary missing: {args.rust} (cargo build --offline --locked)", file=sys.stderr)
+        return 2
+
+    results = []
+    for toml_path in tomls[: args.limit or None]:
+        name = toml_path.stem
+        argv = parse_case(toml_path)
+        with tempfile.TemporaryDirectory(prefix="cli-diff-") as left_dir, \
+                tempfile.TemporaryDirectory(prefix="cli-diff-") as right_dir:
+            try:
+                o_rc, o_out, o_err = run(oracle, argv, Path(left_dir))
+                r_rc, r_out, r_err = run(rust, argv, Path(right_dir))
+            except subprocess.TimeoutExpired:
+                results.append({"case": name, "args": argv, "ok": False, "reason": "timeout"})
+                continue
+        o_out, r_out = normalize(o_out), normalize(r_out)
+        o_err, r_err = normalize(o_err), normalize(r_err)
+        problems = []
+        if o_rc != r_rc:
+            problems.append(f"exit {o_rc} != {r_rc}")
+        if o_out != r_out:
+            problems.append("stdout differs")
+        if o_err != r_err:
+            problems.append("stderr differs")
+        results.append(
+            {
+                "case": name,
+                "args": argv,
+                "ok": not problems,
+                "problems": problems,
+                "oracle_exit": o_rc,
+                "rust_exit": r_rc,
+                "oracle_stdout_head": o_out.splitlines()[:3],
+                "rust_stdout_head": r_out.splitlines()[:3],
+            }
+        )
+
+    passed = sum(1 for r in results if r["ok"])
+    total = len(results)
+    for r in results:
+        mark = "PASS" if r["ok"] else "FAIL"
+        detail = "" if r["ok"] else " — " + "; ".join(str(p) for p in r.get("problems", []))
+        print(f"{mark} {r['case']} {' '.join(str(a) for a in r.get('args') or [])}{detail}")
+        if not r["ok"]:
+            print(f"     oracle: {r.get('oracle_stdout_head')}")
+            print(f"     rust:   {r.get('rust_stdout_head')}")
+    print(f"\nCLI_PARITY {passed}/{total}")
+
+    if args.json:
+        Path(args.json).write_text(json.dumps(results, indent=1), encoding="utf-8")
+    return 0 if passed == total else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

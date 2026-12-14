@@ -1,0 +1,389 @@
+[
+ {
+  "case": "example-001-version",
+  "args": [
+   "--version"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "Hermes Agent v1.0.3 (2026.9.24) \u00b7 stable \u00b7 local 0d1146454c1f",
+   "Install directory: /home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src",
+   "Install method: git"
+  ],
+  "rust_stdout_head": [
+   "hermes 1.0.3"
+  ]
+ },
+ {
+  "case": "example-002-help",
+  "args": [
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "usage: hermes [-h] [--version] [-z PROMPT] [--usage-file PATH]",
+   "              [--cpu-profile PATH] [-m MODEL] [--provider PROVIDER]",
+   "              [--reasoning LEVEL] [-t TOOLSETS] [--resume SESSION]"
+  ],
+  "rust_stdout_head": [
+   "Hermes Agent - AI assistant with tool-calling capabilities",
+   "",
+   "Usage: hermes-agent-rs [OPTIONS] [COMMAND]"
+  ]
+ },
+ {
+  "case": "example-003-tools",
+  "args": [
+   "tools",
+   "list"
+  ],
+  "ok": false,
+  "problems": [
+   "exit 1 != 0",
+   "stdout differs",
+   "stderr differs"
+  ],
+  "oracle_exit": 1,
+  "rust_exit": 0,
+  "oracle_stdout_head": [],
+  "rust_stdout_head": [
+   "{",
+   "  \"catalogue\": {",
+   "    \"classes\": {"
+  ]
+ },
+ {
+  "case": "example-004-tools",
+  "args": [
+   "tools",
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "usage: hermes tools [-h] [--summary] {list,disable,enable,post-setup} ...",
+   "",
+   "Enable, disable, or list tools for CLI, Telegram, Discord, etc. Built-in"
+  ],
+  "rust_stdout_head": [
+   "Usage: hermes-agent-rs tools [OPTIONS] <COMMAND>",
+   "",
+   "Commands:"
+  ]
+ },
+ {
+  "case": "example-005-sessions",
+  "args": [
+   "sessions",
+   "list"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "No sessions found."
+  ],
+  "rust_stdout_head": [
+   "[]"
+  ]
+ },
+ {
+  "case": "example-006-profile",
+  "args": [
+   "profile",
+   "list"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "",
+   " Profile          Model                        Gateway      Alias        Distribution",
+   " \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+  ],
+  "rust_stdout_head": [
+   "default"
+  ]
+ },
+ {
+  "case": "example-007-config",
+  "args": [
+   "config",
+   "show"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "",
+   "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510",
+   "\u2502              \u2624 Hermes Configuration                    \u2502"
+  ],
+  "rust_stdout_head": [
+   "model: ''",
+   "providers: {}",
+   "fallback_providers: []"
+  ]
+ },
+ {
+  "case": "example-008-config",
+  "args": [
+   "config",
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "usage: hermes config [-h]",
+   "                     {show,edit,get,set,unset,path,env-path,check,migrate} ...",
+   ""
+  ],
+  "rust_stdout_head": [
+   "Usage: hermes-agent-rs config [OPTIONS] [COMMAND]",
+   "",
+   "Commands:"
+  ]
+ },
+ {
+  "case": "example-009-mcp",
+  "args": [
+   "mcp",
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "usage: hermes mcp [-h]",
+   "                  {add,remove,rm,list,ls,get,test,configure,config,login,reauth,logout,enable,disable} ...",
+   ""
+  ],
+  "rust_stdout_head": [
+   "Usage: hermes-agent-rs mcp [OPTIONS] <COMMAND>",
+   "",
+   "Commands:"
+  ]
+ },
+ {
+  "case": "example-010-plugins",
+  "args": [
+   "plugins",
+   "list"
+  ],
+  "ok": false,
+  "problems": [
+   "exit 1 != 2",
+   "stderr differs"
+  ],
+  "oracle_exit": 1,
+  "rust_exit": 2,
+  "oracle_stdout_head": [],
+  "rust_stdout_head": []
+ },
+ {
+  "case": "example-011-project",
+  "args": [
+   "project",
+   "list"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "No projects yet. Create one with `hermes project create <name>`."
+  ],
+  "rust_stdout_head": [
+   "{\"active_id\":null,\"projects\":[]}"
+  ]
+ },
+ {
+  "case": "example-012-doctor",
+  "args": [
+   "doctor",
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "usage: hermes doctor [-h] [--fix] [--live] [--ack ADVISORY_ID]",
+   "",
+   "Diagnose issues with Hermes Agent setup"
+  ],
+  "rust_stdout_head": [
+   "Usage: hermes-agent-rs doctor [OPTIONS]",
+   "",
+   "Options:"
+  ]
+ },
+ {
+  "case": "example-013-gateway",
+  "args": [
+   "gateway",
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "usage: hermes gateway [-h] [--accept-hooks]",
+   "                      {run,ensure,attach,service-status,tickets,start,stop,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll} ...",
+   ""
+  ],
+  "rust_stdout_head": [
+   "Usage: hermes-agent-rs gateway [OPTIONS] --bind <BIND> --control-socket <CONTROL_SOCKET> --readiness <READINESS>",
+   "",
+   "Options:"
+  ]
+ },
+ {
+  "case": "example-014-cron",
+  "args": [
+   "cron",
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "usage: hermes cron [-h] [--accept-hooks]",
+   "                   {list,create,add,edit,pause,resume,run,cancel,remove,rm,delete,status,runs,history,incidents,notepad,doctor,tick} ...",
+   ""
+  ],
+  "rust_stdout_head": [
+   "Cron job management",
+   "",
+   "Usage: hermes-agent-rs cron [OPTIONS] [COMMAND]"
+  ]
+ },
+ {
+  "case": "example-015-skills",
+  "args": [
+   "skills",
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "usage: hermes skills [-h]",
+   "                     {trust,untrust,browse,search,install,inspect,list,check,update,audit,uninstall,reset,list-modified,diff,opt-out,opt-in,repair-official,publish,snapshot,tap,config} ...",
+   ""
+  ],
+  "rust_stdout_head": [
+   "Search, install, configure, and manage skills",
+   "",
+   "Usage: hermes-agent-rs skills [OPTIONS] [COMMAND]"
+  ]
+ },
+ {
+  "case": "example-016-memory",
+  "args": [
+   "memory",
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "stdout differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 0,
+  "oracle_stdout_head": [
+   "usage: hermes memory [-h] {setup,status,off,reset} ...",
+   "",
+   "Set up and manage external memory provider plugins. Catalog providers (e.g."
+  ],
+  "rust_stdout_head": [
+   "Manage the built-in memory store",
+   "",
+   "Usage: hermes-agent-rs memory [OPTIONS] [COMMAND]"
+  ]
+ },
+ {
+  "case": "example-017-models",
+  "args": [
+   "models",
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "exit 2 != 0",
+   "stdout differs",
+   "stderr differs"
+  ],
+  "oracle_exit": 2,
+  "rust_exit": 0,
+  "oracle_stdout_head": [],
+  "rust_stdout_head": [
+   "List configured provider/model routes",
+   "",
+   "Usage: hermes-agent-rs models [OPTIONS]"
+  ]
+ },
+ {
+  "case": "example-018-kanban",
+  "args": [
+   "kanban",
+   "--help"
+  ],
+  "ok": false,
+  "problems": [
+   "exit 0 != 2",
+   "stdout differs",
+   "stderr differs"
+  ],
+  "oracle_exit": 0,
+  "rust_exit": 2,
+  "oracle_stdout_head": [
+   "usage: hermes kanban [-h] [--board <slug>]",
+   "                     {init,boards,create,swarm,list,ls,show,assign,set-model,reclaim,reassign,diagnostics,diag,link,unlink,claim,comment,attach,attachments,attach-rm,complete,edit,block,schedule,unblock,request-review,request-changes,reopen-review,promote,archive,tail,dispatch,daemon,watch,stats,notify-subscribe,notify-list,notify-unsubscribe,log,runs,heartbeat,assignees,context,specify,decompose,gc,repair} ...",
+   ""
+  ],
+  "rust_stdout_head": []
+ }
+]

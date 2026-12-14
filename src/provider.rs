@@ -10,8 +10,11 @@ use std::time::Duration;
 
 pub mod anthropic;
 pub mod api_mode;
+pub mod auth;
+pub mod catalog;
 pub mod gemini;
 pub mod ollama;
+pub mod openai_responses;
 
 const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -520,7 +523,9 @@ impl ProviderRegistry {
     }
 
     pub fn default_model(&self, provider: &str) -> Result<&'static str, AppError> {
-        Ok(self.registration(provider)?.default_model)
+        let provider = normalize_provider_name(provider);
+        let registration = self.registration(&provider)?;
+        Ok(catalog::default_model(&provider).unwrap_or(registration.default_model))
     }
 
     /// Return the normalized provider names in deterministic order.
@@ -594,7 +599,7 @@ pub fn default_provider_registry() -> ProviderRegistry {
     registry
         .register_with_validator_and_default(
             "anthropic",
-            "claude-sonnet-4-6",
+            catalog::default_model("anthropic").unwrap_or("claude-sonnet-4-6"),
             api_mode::validate_anthropic_route,
             api_mode::build_anthropic_provider,
         )
@@ -602,7 +607,7 @@ pub fn default_provider_registry() -> ProviderRegistry {
     registry
         .register_with_validator_and_default(
             "gemini",
-            "gemini-3.8-flash",
+            catalog::default_model("gemini").unwrap_or("gemini-3.8-flash"),
             api_mode::validate_gemini_route,
             api_mode::build_gemini_provider,
         )
@@ -610,11 +615,19 @@ pub fn default_provider_registry() -> ProviderRegistry {
     registry
         .register_with_validator_and_default(
             "ollama",
-            "qwen3.5:4b",
+            catalog::default_model("ollama").unwrap_or("qwen3.5:4b"),
             api_mode::validate_ollama_route,
             api_mode::build_ollama_provider,
         )
         .expect("built-in ollama provider name is valid");
+    registry
+        .register_with_validator_and_default(
+            "openai-responses",
+            catalog::default_model("openai-responses").unwrap_or("gpt-6.2-sol"),
+            api_mode::validate_openai_responses_route,
+            api_mode::build_openai_responses_provider,
+        )
+        .expect("built-in openai-responses provider name is valid");
     registry
 }
 

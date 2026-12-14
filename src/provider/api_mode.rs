@@ -7,8 +7,10 @@
 //! proxy), because the crate has no TLS client dependency.
 
 use super::anthropic::{self, AnthropicRequest};
+use super::auth;
 use super::gemini::{self, GeminiRequest};
 use super::ollama::{self, OllamaRequest};
+use super::openai_responses;
 use super::{
     decode_chunked_body, find_http_header_end, parse_json_completion, parse_streaming_sse,
     response_framing, validate_tool_call, CompletionMode, Provider, ProviderConversationRequest,
@@ -17,7 +19,9 @@ use super::{
     MAX_ASSISTANT_CONTENT_BYTES, MAX_HTTP_RESPONSE_BYTES, MAX_PROVIDER_TOOL_CALLS,
     MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES, MAX_REQUEST_BODY_BYTES, MAX_TOOL_CONVERSATION_MESSAGES,
 };
+use crate::config;
 use crate::error::AppError;
+use crate::home::ProfileHome;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -39,6 +43,8 @@ pub enum ApiMode {
     AnthropicMessages,
     GoogleGenerate,
     Ollama,
+    /// OpenAI Responses API (upstream `codex_responses`).
+    OpenAiResponses,
 }
 
 impl ApiMode {
@@ -55,6 +61,9 @@ impl ApiMode {
                 Ok(Self::GoogleGenerate)
             }
             "ollama" => Ok(Self::Ollama),
+            "codex_responses" | "openai_responses" | "openai-responses" | "responses" => {
+                Ok(Self::OpenAiResponses)
+            }
             _ => Err(ProviderError::unsupported(format!(
                 "unsupported provider api mode {:?}",
                 raw.trim()
@@ -68,6 +77,7 @@ impl ApiMode {
             Self::AnthropicMessages => "anthropic_messages",
             Self::GoogleGenerate => "google_generate",
             Self::Ollama => "ollama",
+            Self::OpenAiResponses => "codex_responses",
         }
     }
 
@@ -89,6 +99,7 @@ impl ApiMode {
                 }
             }
             Self::Ollama => Ok(ollama::CHAT_PATH.into()),
+            Self::OpenAiResponses => Ok(openai_responses::RESPONSES_PATH.into()),
         }
     }
 
@@ -121,6 +132,13 @@ impl ApiMode {
                 validate_api_key(required_api_key(api_key, self)?, self)?.into(),
             )]),
             Self::Ollama => Ok(Vec::new()),
+            Self::OpenAiResponses => Ok(vec![(
+                "Authorization".into(),
+                format!(
+                    "Bearer {}",
+                    validate_api_key(required_api_key(api_key, self)?, self)?
+                ),
+            )]),
         }
     }
 
@@ -144,6 +162,13 @@ impl ApiMode {
                 system: request.system,
                 max_tokens: request.max_tokens,
             }),
+            Self::OpenAiResponses => openai_responses::encode_request(
+                request.model,
+                request.messages,
+                request.tools,
+                request.system,
+                request.mode == CompletionMode::Streaming,
+            ),
             Self::Ollama => ollama::encode_request(&OllamaRequest {
                 model: request.model,
                 messages: request.messages,
@@ -167,6 +192,9 @@ impl ApiMode {
                 }
                 Self::GoogleGenerate => gemini::decode_response(body).map(|parsed| parsed.response),
                 Self::Ollama => ollama::decode_response(body).map(|parsed| parsed.response),
+                Self::OpenAiResponses => {
+                    openai_responses::decode_response(body).map(|parsed| parsed.response)
+                }
             },
             CompletionMode::Streaming => match self {
                 Self::OpenAiChat => parse_streaming_sse(body),
@@ -175,6 +203,9 @@ impl ApiMode {
                 }
                 Self::GoogleGenerate => gemini::decode_stream(body).map(|parsed| parsed.response),
                 Self::Ollama => ollama::decode_stream(body).map(|parsed| parsed.response),
+                Self::OpenAiResponses => {
+                    openai_responses::decode_stream(body).map(|parsed| parsed.response)
+                }
             },
         }
     }
@@ -886,12 +917,21 @@ fn require_loopback_base_url(route: &ProviderRoute, provider: &str) -> Result<()
         .map_err(AppError::from)
 }
 
+pub fn validate_openai_responses_route(route: &ProviderRoute) -> Result<(), AppError> {
+    require_loopback_base_url(route, "openai-responses")
+}
+
 pub fn build_anthropic_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
     build_mode_provider(
         route,
         ApiMode::AnthropicMessages,
         None,
-        &["ANTHROPIC_API_KEY"],
+        &[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ],
+        true,
     )
 }
 
@@ -901,11 +941,30 @@ pub fn build_gemini_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>,
         ApiMode::GoogleGenerate,
         None,
         &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        true,
     )
 }
 
 pub fn build_ollama_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
-    build_mode_provider(route, ApiMode::Ollama, Some("http://127.0.0.1:11434"), &[])
+    build_mode_provider(
+        route,
+        ApiMode::Ollama,
+        Some("http://127.0.0.1:11434"),
+        &[],
+        false,
+    )
+}
+
+pub fn build_openai_responses_provider(
+    route: &ProviderRoute,
+) -> Result<Box<dyn Provider>, AppError> {
+    build_mode_provider(
+        route,
+        ApiMode::OpenAiResponses,
+        None,
+        &["OPENAI_API_KEY"],
+        true,
+    )
 }
 
 fn build_mode_provider(
@@ -913,6 +972,7 @@ fn build_mode_provider(
     mode: ApiMode,
     default_base_url: Option<&str>,
     env_keys: &[&str],
+    key_required: bool,
 ) -> Result<Box<dyn Provider>, AppError> {
     let base_url = route
         .base_url
@@ -924,18 +984,42 @@ fn build_mode_provider(
                 mode.as_str()
             ))
         })?;
-    let mut provider = ApiModeProvider::new(mode, base_url, route.model.clone());
-    if let Some(api_key) = env_api_key(env_keys) {
-        provider = provider.with_api_key(api_key);
-    }
-    Ok(Box::new(provider))
-}
-
-fn env_api_key(names: &[&str]) -> Option<String> {
-    names.iter().find_map(|name| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
+    let home = ProfileHome::resolve(None).ok();
+    let config_value = match home.as_ref() {
+        Some(home) => Some(config::load(home, false)?),
+        None => None,
+    };
+    let store = home.as_ref().map(|home| auth::AuthFileStore { home });
+    let env = auth::ProcessEnv;
+    let credential = auth::resolve_credential(&auth::CredentialRequest {
+        provider: &route.provider,
+        explicit_api_key: None,
+        config: config_value.as_ref(),
+        env_names: env_keys,
+        env: &env,
+        store: store
+            .as_ref()
+            .map(|store| store as &dyn auth::StoredCredentialSource),
     })
+    .map_err(AppError::from)?;
+    let credential = match credential {
+        Some(credential) => credential,
+        None if key_required => {
+            return Err(AppError::from(auth::AuthError::missing_credential(
+                &route.provider,
+                env_keys,
+            )))
+        }
+        None => {
+            return Ok(Box::new(ApiModeProvider::new(
+                mode,
+                base_url,
+                route.model.clone(),
+            )))
+        }
+    };
+    Ok(Box::new(
+        ApiModeProvider::new(mode, base_url, route.model.clone())
+            .with_api_key(credential.key.expose().to_owned()),
+    ))
 }

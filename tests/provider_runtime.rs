@@ -160,6 +160,7 @@ fn default_provider_registry_names_are_deterministic_and_explicit() {
             "gemini".to_owned(),
             "mock".to_owned(),
             "ollama".to_owned(),
+            "openai-responses".to_owned(),
         ]
     );
 }

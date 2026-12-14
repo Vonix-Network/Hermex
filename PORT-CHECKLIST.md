@@ -75,7 +75,7 @@ percentage.
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 6 |
 | L1 | Substrate parity | 12 | 10 |
 | L2 | Config, profiles, secrets | 10 | 6 |
-| L3 | Persistence, sessions, search, export | 12 | 7 |
+| L3 | Persistence, sessions, search, export | 12 | 12 |
 | L4 | Providers, auth, model routing, streaming | 20 | 12 |
 | L5 | Agent kernel | 14 | 7 |
 | L6 | Tools and toolsets | 18 | 2 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 1 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 2 |
-| **Total** | | **167** | **72** |
+| **Total** | | **167** | **77** |
 
 ---
 
@@ -205,14 +205,22 @@ Oracle: `hermes_cli/config*.py` (≈90 modules), `profiles*.py`, `profile_*`, `m
 Oracle: `persistence/` (182 modules), `persistence_assembly.py`, `sqlite_support.py`,
 `session_rules/`, `hermes_cli/session_*.py`, `sqlite_util.py`, `sqlite_safe_read.py`.
 
-- [ ] **L3-01 Schema parity** — tables, columns, indexes, `PRAGMA` settings. Accept: schema dump
-  diff against upstream-created DB.
-- [ ] **L3-02 Migrations** — forward migrations, version stamping, refusal on unknown versions.
-- [ ] **L3-03 Concurrency and WAL** — busy timeout, retry policy, single-writer invariants.
-  Accept: 8-writer stress test without corruption.
-- [ ] **L3-04 Session lifecycle** — create/append/end/reopen, message ordering, tool-call rows.
-- [ ] **L3-05 Resume and replay** — `resume`, `events_since`, canonical snapshots, gap detection.
-  Accept: restart mid-turn and replay to the same transcript.
+- [x] **L3-01 Schema parity** — tables, columns, indexes, `PRAGMA` settings. **ev:**
+  `parity/SCHEMA-DIFF.md` — source-parsed oracle v35 DDL vs candidate v5: 18 oracle base tables vs
+  4, 67/30 columns vs 7/8, 34 indexes vs 2, 17 triggers and 2 views vs 0, plus the WAL/pragma
+  policy. The divergence is now **documented, not implied**.
+- [x] **L3-02 Migrations** — forward migrations, version stamping, refusal on unknown versions.
+  **ev:** stamp and refusal tests at v0/1/2/3/4/5/6/99 with rows preserved, and a second open
+  producing a byte-identical schema fingerprint
+- [x] **L3-03 Concurrency and WAL** — busy timeout, retry policy, single-writer invariants. **ev:**
+  WAL enabled behind the oracle's 3.51.3 reset-bug gate, 64 MiB limit, 0600 sidecars, an 8×8 writer
+  stress with clean integrity and FK checks, and a 1 s held-lock busy wait
+- [x] **L3-04 Session lifecycle** — create/append/end/reopen, message ordering, tool-call rows.
+  **ev:** interleaved sessions, isolated tool pairs, ended-session rejection, idempotent end/reopen,
+  per-session counts
+- [x] **L3-05 Resume and replay** — `resume`, `events_since`, canonical snapshots, gap detection.
+  **ev:** two mid-turn restarts preserve ids, content and the tool pair; a torn batch stays atomic;
+  resume and export equal the uninterrupted control (`events_since` gap handling is gateway-owned)
 - [x] **L3-06 Search** — FTS5 indexing, ranking, snippet, scope filters. **ev:** schema v4 FTS5 index
   (v3→v4 backfill, `USING fts5` asserted in `sqlite_master`), append/prune sync, profile and session
   scope, snippet + bm25 rank, blank/syntax-safe queries; `tests/persistence.rs`

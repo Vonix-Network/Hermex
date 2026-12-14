@@ -5821,7 +5821,10 @@ impl GatewayState {
     }
 
     fn approval_mode_value(&self) -> String {
-        config::load(&self.profile_home(), false)
+        // This surface treats an unset approvals.mode as manual (its
+        // pre-default-tree contract). Read the explicit user/managed layers so
+        // the oracle's default "smart" is only used when someone set it.
+        config::load_explicit(&self.profile_home(), false)
             .ok()
             .and_then(|config| {
                 config::get(&config, "approvals.mode")

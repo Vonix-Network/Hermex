@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+pub mod approval;
+pub mod browser;
 pub mod clarify;
 pub mod cli;
+pub mod compress;
 pub mod config;
 pub mod controls;
 pub mod cron;
@@ -14,6 +17,8 @@ pub mod operations;
 pub mod persistence;
 pub mod plugins;
 pub mod provider;
+pub mod skills_hub;
+pub mod speech;
 pub mod terminal;
 pub mod tools;
 pub mod turns;

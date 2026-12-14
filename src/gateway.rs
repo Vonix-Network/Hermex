@@ -23,7 +23,8 @@ use crate::controls::{
 use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::persistence::{
-    now_seconds, MessageInput, SessionMessage, SessionStore, SessionUsageTotals, UsageRecord,
+    now_seconds, MessageInput, RetentionPolicy, SessionMessage, SessionStore, SessionUsageTotals,
+    UsageRecord,
 };
 use crate::provider::{default_provider_registry, LocalOpenAiProvider, ProviderRoute};
 use crate::tools::{
@@ -87,6 +88,11 @@ const SERVER_REQUEST_METHODS: &[&str] = &["approval", "clarify", "secret", "sudo
 const MAX_OUTBOUND_BYTES: usize = 512 * 1024;
 const OUTBOUND_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_SESSIONS: usize = 256;
+/// Closed sessions retained only until their provider worker reports back. Bounded like the live
+/// set; a tombstone is retired by the worker's terminal transition.
+const MAX_DRAINING_SESSIONS: usize = MAX_SESSIONS;
+/// Steer/redirect texts one running turn may queue before refusing with a quota error.
+const MAX_PENDING_CORRECTIONS: usize = 16;
 const MAX_MESSAGES_PER_SESSION: usize = 256;
 const MAX_EVENT_RING_ENTRIES: usize = 512;
 const MAX_EVENT_BYTES_PER_SESSION: usize = 4 * 1024 * 1024;
@@ -327,9 +333,9 @@ pub struct RuntimeDescribeResult {
 #[serde(deny_unknown_fields)]
 pub struct CanonicalClientIdentity {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
 }
 
@@ -871,6 +877,8 @@ pub struct SessionListParams {
     #[serde(default)]
     pub include_hidden: bool,
     #[serde(default)]
+    pub include_archived: bool,
+    #[serde(default)]
     pub workspace: Option<String>,
     #[serde(default)]
     pub picker: bool,
@@ -998,6 +1006,9 @@ pub struct CanonicalSessionInfoResult {
     pub title: Option<String>,
     #[serde(default)]
     pub archived: Option<bool>,
+    /// The creator's self-declared client label, absent when it sent none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<CanonicalClientIdentity>,
     #[serde(default)]
     pub started_at: Option<f64>,
     #[serde(default)]
@@ -1130,6 +1141,153 @@ pub struct SessionInterruptResult {
     pub interrupted: Option<bool>,
     #[serde(default)]
     pub turn_isolation: Option<bool>,
+}
+
+/// `session.steer` / `session.redirect`: text aimed at the turn that currently holds
+/// `execution_generation`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCorrectionParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    pub text: String,
+    pub execution_generation: u64,
+    /// Accepted for wire compatibility; this candidate has no voice chat to stop or speak in.
+    #[serde(default)]
+    pub voice_aside: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionCorrectionResult {
+    /// `queued`, `redirected`, or `rejected`.
+    pub status: String,
+    pub text: String,
+    pub execution_generation: u64,
+    pub authority_epoch: u64,
+    /// Present only on a `rejected` verdict that no live turn could take; safe to submit anew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionStatusParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionStatusResult {
+    pub output: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionStatsParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+}
+
+/// `gateway/session_usage.py::usage_stats` and the canonical `SessionStats` contract. Fields the
+/// live state cannot know (context compressor figures, latency history, rate limits, subagents)
+/// are reported as zero/absent rather than fabricated.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionStatsResult {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub api_calls: u64,
+    pub last_prompt_tokens: u64,
+    pub context_tokens: u64,
+    #[serde(default)]
+    pub context_length: Option<u64>,
+    #[serde(default)]
+    pub config_context_length: Option<u64>,
+    #[serde(default)]
+    pub context_source: Option<String>,
+    pub compression_count: u64,
+    #[serde(default)]
+    pub avg_latency_s: Option<f64>,
+    #[serde(default)]
+    pub tokens_per_s: Option<f64>,
+    pub last_turn_tokens: u64,
+    #[serde(default)]
+    pub rate_limit: Option<Value>,
+    pub active_subagents: u64,
+    pub model: String,
+    pub provider: String,
+    #[serde(default)]
+    pub fallback_model: Option<String>,
+    #[serde(default)]
+    pub plan_gauge: Option<Value>,
+    #[serde(default)]
+    pub prompt_cache_warm_until: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDeleteParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionDeleteResult {
+    pub deleted: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionArchiveParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub session_key: Option<String>,
+    #[serde(default)]
+    pub archived: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionArchiveResult {
+    pub archived: bool,
+    pub session_key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPruneParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub filters: Option<BTreeMap<String, Value>>,
+    #[serde(default)]
+    pub never_active_days: Option<f64>,
+    #[serde(default)]
+    pub ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub empty: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionPruneResult {
+    pub deleted: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_deleted: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_ids: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1934,6 +2092,150 @@ fn valid_authenticated_subject(subject: &str) -> bool {
         .unwrap_or(false)
 }
 
+// ── Canonical client identity and user device declaration ──────────────────────────────────
+//
+// `client.capabilities` and the folded `client.hello` apply one declaration through the same
+// rule: a malformed client label or device descriptor refuses the whole call (4001) before any
+// part of it takes effect. The identity is attribution only; the device bridge itself is not
+// served here, so this candidate validates the descriptor and reports the bridge as absent.
+
+fn canonical_client_problem(client: &CanonicalClientIdentity) -> Option<String> {
+    let mut name = client.name.chars();
+    let valid_name = matches!(name.next(), Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit())
+        && client.name.len() <= 64
+        && name.all(|value| {
+            value.is_ascii_lowercase() || value.is_ascii_digit() || matches!(value, '.' | '_' | '-')
+        });
+    if !valid_name {
+        return Some(
+            "name must be 1-64 characters of a-z, 0-9, \".\", \"_\" or \"-\" starting with a letter or digit"
+                .to_owned(),
+        );
+    }
+    if let Some(version) = client.version.as_deref() {
+        if version.is_empty()
+            || version.len() > 64
+            || !version.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        {
+            return Some(
+                "version must be 1-64 printable ASCII characters without spaces".to_owned(),
+            );
+        }
+    }
+    if let Some(kind) = client.kind.as_deref() {
+        if kind.is_empty() || kind.chars().count() > 32 {
+            return Some("kind must be a string of 1-32 characters".to_owned());
+        }
+    }
+    None
+}
+
+fn normalized_client_identity(client: &CanonicalClientIdentity) -> CanonicalClientIdentity {
+    CanonicalClientIdentity {
+        name: client.name.clone(),
+        version: client.version.clone(),
+        kind: client
+            .kind
+            .clone()
+            .filter(|kind| matches!(kind.as_str(), "desktop" | "webapp" | "tui" | "mobile")),
+    }
+}
+
+fn valid_device_text(value: &str, limit: usize) -> bool {
+    value.chars().count() <= limit
+}
+
+fn user_device_problem(device: &UserDeviceCapability) -> Option<String> {
+    let (device_id, mode) = match device {
+        UserDeviceCapability::Descriptor(descriptor) => {
+            (&descriptor.device_id, descriptor.mode.as_str())
+        }
+        UserDeviceCapability::Off(off) => (&off.device_id, off.mode.as_str()),
+    };
+    if device_id.len() < 8
+        || device_id.len() > 64
+        || !device_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return Some(
+            "device_id must be 8-64 characters of A-Z, a-z, 0-9, \"_\" or \"-\"".to_owned(),
+        );
+    }
+    match device {
+        UserDeviceCapability::Off(_) => {
+            if mode != "off" {
+                return Some("device mode must be off, ask, or always".to_owned());
+            }
+        }
+        UserDeviceCapability::Descriptor(descriptor) => {
+            if !matches!(mode, "ask" | "always") {
+                return Some("device mode must be off, ask, or always".to_owned());
+            }
+            if !matches!(descriptor.os.as_str(), "windows" | "macos" | "linux") {
+                return Some("device os must be windows, macos, or linux".to_owned());
+            }
+            if !valid_device_text(&descriptor.os_version, 512)
+                || !valid_device_text(&descriptor.hostname, 512)
+                || !valid_device_text(&descriptor.username, 512)
+                || !valid_device_text(&descriptor.home, 512)
+                || !valid_device_text(&descriptor.shell, 512)
+                || !valid_device_text(&descriptor.cwd, 512)
+                || !valid_device_text(&descriptor.temp_dir, 512)
+            {
+                return Some("device text fields must be at most 512 characters".to_owned());
+            }
+            if !valid_device_text(&descriptor.arch, 32) {
+                return Some("device arch must be at most 32 characters".to_owned());
+            }
+            if !valid_device_text(&descriptor.app_version, 64) {
+                return Some("device app_version must be at most 64 characters".to_owned());
+            }
+            if descriptor.off_profiles.len() > 512
+                || descriptor
+                    .off_profiles
+                    .iter()
+                    .any(|profile| !valid_device_text(profile, 128))
+            {
+                return Some(
+                    "device off_profiles must contain at most 512 names of at most 128 characters"
+                        .to_owned(),
+                );
+            }
+            if !valid_device_text(&descriptor.connection_id, 128) {
+                return Some("device connection_id must be at most 128 characters".to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Validate and apply one capability declaration to the connection. Validation runs before any
+/// mutation, so a refused client or device leaves the connection's previous declaration intact.
+fn apply_client_capabilities(
+    connection: &mut ConnectionContext,
+    params: ClientCapabilitiesParams,
+) -> Result<ClientCapabilitiesResult, String> {
+    if let Some(client) = params.client.as_ref() {
+        if let Some(problem) = canonical_client_problem(client) {
+            return Err(format!("client {problem}"));
+        }
+    }
+    if let Some(device) = params.device.as_ref() {
+        if let Some(problem) = user_device_problem(device) {
+            return Err(problem);
+        }
+    }
+    if let Some(client) = params.client.as_ref() {
+        connection.client_identity = Some(normalized_client_identity(client));
+    }
+    if let Some(device) = params.device.clone() {
+        connection.device = Some(device);
+    }
+    connection.client_capabilities = Some(params);
+    Ok(client_capabilities_result())
+}
+
 fn percent_decode_query_component(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -2093,6 +2395,7 @@ struct SessionRecord {
     workspace: Option<String>,
     title: String,
     hidden: bool,
+    archived: bool,
     owner_subject: String,
     started_at: f64,
     last_active_at: f64,
@@ -2113,6 +2416,14 @@ struct SessionRecord {
     /// processes never share a durable transcript for the same `session-N`).
     durable_session_id: String,
     active_turn: Option<ActiveTurn>,
+    /// `session.steer` / `session.redirect` text accepted while a turn runs. The provider loop
+    /// has no mid-turn injection seam, so the text is delivered as the immediate follow-up
+    /// turn(s) when this turn ends rather than dropped; a redirect also claims the running
+    /// admission terminal first.
+    pending_corrections: Vec<TurnCorrection>,
+    /// The creator's self-declared client label. Attribution only: it grants nothing and no
+    /// authorization path reads it.
+    client: Option<CanonicalClientIdentity>,
 }
 
 #[derive(Debug)]
@@ -2124,6 +2435,13 @@ struct ActiveTurn {
     /// Clarify controls opened by this admission that have not reached a terminal state.
     /// `prompt.cancel` invalidates every entry under the gateway lock before returning.
     pending_controls: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
+struct TurnCorrection {
+    text: String,
+    /// A redirect claims the running admission terminal first; a steer only queues.
+    redirect: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -2230,6 +2548,13 @@ enum GatewayTurnFinish {
 struct StoredSubmission {
     frozen_params: Value,
     receipt: AdmissionStatus,
+    /// The admission's own input identifier (`input_id`, else `submission_id`, else request id).
+    input_id: String,
+    /// Final assistant text, saved only for a completed turn and returned by
+    /// `prompt.receipt include_result`.
+    result_text: Option<String>,
+    /// Usage committed with that final assistant row.
+    usage: Option<UsageRecord>,
 }
 
 /// One authenticated WebSocket connection that can receive a server-initiated request.
@@ -2250,6 +2575,10 @@ struct ConnectionRecord {
 struct GatewayState {
     config: GatewayConfig,
     sessions: BTreeMap<String, SessionRecord>,
+    /// Closed sessions whose provider worker has not yet reported back. Kept only long enough for
+    /// the worker to durably record the input it was admitted for and observe cancellation; no
+    /// client-facing verb can see them. See `session_close`.
+    draining_sessions: BTreeMap<String, SessionRecord>,
     create_requests: HashMap<(String, String, String), (Value, String)>,
     connections: BTreeMap<u64, ConnectionRecord>,
     next_connection: u64,
@@ -2615,6 +2944,11 @@ struct ConnectionContext {
     grant: TicketGrant,
     attached_sessions: HashSet<String>,
     client_capabilities: Option<ClientCapabilitiesParams>,
+    /// The self-declared client label, normalized to the kinds this owner knows.
+    client_identity: Option<CanonicalClientIdentity>,
+    /// The user device this connection declared, if any. This candidate never serves
+    /// `device.*` requests, so the declaration is validated and kept for attribution only.
+    device: Option<UserDeviceCapability>,
 }
 
 /// Removes the state-owned connection record on every exit path, including task cancellation.
@@ -2659,6 +2993,7 @@ impl GatewayServer {
         let state = Arc::new(Mutex::new(GatewayState {
             config: self.config.clone(),
             sessions: BTreeMap::new(),
+            draining_sessions: BTreeMap::new(),
             create_requests: HashMap::new(),
             connections: BTreeMap::new(),
             next_connection: 1,
@@ -3764,6 +4099,8 @@ async fn serve_connection(
         grant,
         attached_sessions: HashSet::new(),
         client_capabilities: None,
+        client_identity: None,
+        device: None,
     };
     // Oracle ``tui_gateway/ws.py`` ready: the resolved profile skin, the process replay epoch and
     // per-connection capability flags. ``runtime.describe`` answers the same skin payload, so both
@@ -4448,13 +4785,10 @@ fn dispatch_request(
         }
         "client.capabilities" => {
             match typed_params::<ClientCapabilitiesParams>(&id, request.params) {
-                Ok(params) => {
-                    connection.client_capabilities = Some(params);
-                    Ok((
-                        success_response(id, client_capabilities_result()),
-                        Vec::new(),
-                    ))
-                }
+                Ok(params) => match apply_client_capabilities(connection, params) {
+                    Ok(result) => Ok((success_response(id, result), Vec::new())),
+                    Err(problem) => Err(invalid_params(id, problem)),
+                },
                 Err(error) => Err(error),
             }
         }
@@ -4520,6 +4854,143 @@ fn dispatch_request(
                 Err(error) => Err(error),
             }
         }
+        "session.steer" => {
+            match typed_params_strict::<SessionCorrectionParams>(&id, request.params) {
+                Ok(params) => state.session_correction(id, params, connection, false),
+                Err(error) => Err(error),
+            }
+        }
+        "session.redirect" => {
+            match typed_params_strict::<SessionCorrectionParams>(&id, request.params) {
+                Ok(params) => state.session_correction(id, params, connection, true),
+                Err(error) => Err(error),
+            }
+        }
+        "session.status" => match typed_params_strict::<SessionStatusParams>(&id, request.params) {
+            Ok(params) => state.session_status(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "session.stats" => match typed_params_strict::<SessionStatsParams>(&id, request.params) {
+            Ok(params) => state.session_stats(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "session.delete" => match typed_params_strict::<SessionDeleteParams>(&id, request.params) {
+            Ok(params) => state.session_delete(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "session.archive" => {
+            match typed_params_strict::<SessionArchiveParams>(&id, request.params) {
+                Ok(params) => state.session_archive(id, params, connection),
+                Err(error) => Err(error),
+            }
+        }
+        // Lifecycle verbs the oracle exposes whose owning subsystem this candidate does not
+        // host. Refuse them explicitly so a client can fall back instead of reading -32601 as
+        // an unknown method.
+        "session.activate" => Err(unsupported_host_response(
+            id,
+            "session.activate",
+            "session_frontend",
+        )),
+        "session.branch" | "session.branch_whole" => Err(unsupported_host_response(
+            id,
+            &request.method,
+            "session_lineage_store",
+        )),
+        "session.undo" => Err(unsupported_host_response(
+            id,
+            "session.undo",
+            "session_checkpoint_store",
+        )),
+        "session.save" => Err(unsupported_host_response(
+            id,
+            "session.save",
+            "session_export",
+        )),
+        "session.set_hidden" => Err(unsupported_host_response(
+            id,
+            "session.set_hidden",
+            "session_metadata_store",
+        )),
+        "session.workspace.move" => Err(unsupported_host_response(
+            id,
+            "session.workspace.move",
+            "workspace_store",
+        )),
+        "session.cwd.set" => Err(unsupported_host_response(
+            id,
+            "session.cwd.set",
+            "live_agent_workspace",
+        )),
+        "session.mutate" => Err(unsupported_host_response(
+            id,
+            "session.mutate",
+            "session_mutation_store",
+        )),
+        "session.most_recent" => Err(method_not_available_response(
+            id,
+            "session.most_recent",
+            "stored_session_index",
+        )),
+        "session.account_usage" => Err(method_not_available_response(
+            id,
+            "session.account_usage",
+            "billing_account",
+        )),
+        "session.automation" => Err(method_not_available_response(
+            id,
+            "session.automation",
+            "session_automation",
+        )),
+        "session.export" => Err(method_not_available_response(
+            id,
+            "session.export",
+            "session_export_store",
+        )),
+        "session.worktrees" => Err(method_not_available_response(
+            id,
+            "session.worktrees",
+            "worktree_store",
+        )),
+        "session.control" => Err(method_not_available_response(
+            id,
+            "session.control",
+            "session_control_actions",
+        )),
+        "message.react" => Err(method_not_available_response(
+            id,
+            "message.react",
+            "message_reactions",
+        )),
+        "prompt.resolve_unknown" => Err(method_not_available_response(
+            id,
+            "prompt.resolve_unknown",
+            "unknown_turn_recovery",
+        )),
+        "prompt.steer_queued" => Err(method_not_available_response(
+            id,
+            "prompt.steer_queued",
+            "queued_admission_steering",
+        )),
+        "prompt.resume_queue" | "prompt.replace_queued" => Err(method_not_available_response(
+            id,
+            &request.method,
+            "prompt_queue",
+        )),
+        "command.observe" => Err(method_not_available_response(
+            id,
+            "command.observe",
+            "command_hooks",
+        )),
+        "worker.register" | "worker.adopt" | "worker.persist" => Err(unsupported_host_response(
+            id,
+            &request.method,
+            "hosted_worker",
+        )),
+        "cron.submit" | "cron.recover" | "cron.status" | "cron.cancel" => Err(
+            unsupported_host_response(id, &request.method, "hosted_cron_service"),
+        ),
+        "kanban.run" => Err(unsupported_host_response(id, "kanban.run", "hosted_worker")),
         "groups.list" => match typed_params_strict::<GroupsListParams>(&id, request.params) {
             Ok(params) => state.groups_list(id, params, connection),
             Err(error) => Err(error),
@@ -4813,9 +5284,13 @@ impl GatewayState {
         expected_generation: Option<u64>,
         state: Arc<Mutex<GatewayState>>,
     ) -> Result<InteractiveToolHost, GatewayControlError> {
+        // A worker for a session closed while its turn was live binds against the draining
+        // tombstone: it must still durably append the input it was admitted for before its
+        // cancellation is observed. No client-facing verb can see the tombstone.
         let session = self
             .sessions
             .get(session_id)
+            .or_else(|| self.draining_sessions.get(session_id))
             .ok_or(GatewayControlError::NotFound)?;
         if session.owner_subject != subject {
             return Err(GatewayControlError::Denied);
@@ -5239,6 +5714,15 @@ impl GatewayState {
                 "provider, base_url, api_key, and client_env are unsupported by this candidate",
             ));
         }
+        let client = match params.client.as_ref() {
+            Some(client) => {
+                if let Some(problem) = canonical_client_problem(client) {
+                    return Err(invalid_params(id, format!("client {problem}")));
+                }
+                Some(normalized_client_identity(client))
+            }
+            None => None,
+        };
         let toolsets = normalize_toolsets(params.toolsets.as_deref())
             .map_err(|detail| invalid_params(id.clone(), detail))?;
         if !toolsets.is_empty() {
@@ -5292,7 +5776,12 @@ impl GatewayState {
             if self.sessions.len() >= MAX_SESSIONS {
                 return Err(quota_response(id, "maximum session count reached"));
             }
-            let session_id = self.create_session(&params, &connection.grant.subject, &toolsets);
+            let session_id = self.create_session(
+                &params,
+                &connection.grant.subject,
+                &toolsets,
+                client.clone(),
+            );
             self.create_requests
                 .insert(key, (frozen_params, session_id.clone()));
             let snapshot = self
@@ -5304,7 +5793,7 @@ impl GatewayState {
         if self.sessions.len() >= MAX_SESSIONS {
             return Err(quota_response(id, "maximum session count reached"));
         }
-        let session_id = self.create_session(&params, &connection.grant.subject, &toolsets);
+        let session_id = self.create_session(&params, &connection.grant.subject, &toolsets, client);
         let snapshot = self
             .snapshot(&session_id, false)
             .map_err(|reason| invalid_params(id.clone(), reason))?;
@@ -5317,6 +5806,7 @@ impl GatewayState {
         params: &SessionCreateParams,
         owner_subject: &str,
         toolsets: &[String],
+        client: Option<CanonicalClientIdentity>,
     ) -> String {
         let creation_sequence = self.next_session;
         let session_id = format!("session-{}", creation_sequence);
@@ -5343,6 +5833,7 @@ impl GatewayState {
                 workspace: params.project_id.clone(),
                 title,
                 hidden: params.hidden,
+                archived: false,
                 owner_subject: owner_subject.to_owned(),
                 started_at: unix_timestamp(),
                 last_active_at: unix_timestamp(),
@@ -5359,6 +5850,8 @@ impl GatewayState {
                 toolsets: toolsets.to_vec(),
                 durable_session_id,
                 active_turn: None,
+                pending_corrections: Vec::new(),
+                client,
             },
         );
         session_id
@@ -5436,20 +5929,7 @@ impl GatewayState {
         if let Some(session) = self.sessions.get(&params.session_id) {
             self.check_session_access(connection, session, &id)?;
         }
-        if let Some(session) = self.sessions.get_mut(&params.session_id) {
-            if let Some(turn) = session.active_turn.take() {
-                // The worker may still be blocked in a bounded provider read or tool wait.
-                // Its terminal transition is dropped because the session is about to vanish.
-                turn.cancel.cancel();
-            }
-        }
-        if let Some(handle) = self.control_bindings.remove(&params.session_id) {
-            let _ = self.controls.close_session(&handle);
-            let _ =
-                self.turns
-                    .close_session(handle.profile(), handle.session(), handle.generation());
-        }
-        let Some(session) = self.sessions.remove(&params.session_id) else {
+        let Some(mut session) = self.sessions.remove(&params.session_id) else {
             connection.attached_sessions.remove(&params.session_id);
             return Ok((
                 success_response(
@@ -5462,6 +5942,32 @@ impl GatewayState {
                 Vec::new(),
             ));
         };
+        // A pending turn is settled before it disappears from the live set: every admission
+        // still queued/started becomes terminal `cancelled`, and the worker is told to stop.
+        // The record then moves to the draining map so the worker can still durably append the
+        // input it was admitted for (its host binding finds the tombstone); its terminal work is
+        // discarded by `finish_gateway_turn`, which retires the tombstone.
+        let had_turn = session.active_turn.is_some();
+        let active_generation = session
+            .active_turn
+            .as_ref()
+            .map(|turn| turn.execution_generation);
+        if let Some(turn) = session.active_turn.as_ref() {
+            turn.cancel.cancel();
+        }
+        for submission in session.submissions.values_mut() {
+            if submission.receipt.status != "terminal" {
+                submission.receipt.status = "terminal".to_owned();
+                submission.receipt.outcome = Some("cancelled".to_owned());
+                submission.receipt.execution_generation = active_generation;
+            }
+        }
+        if let Some(handle) = self.control_bindings.remove(&params.session_id) {
+            let _ = self.controls.close_session(&handle);
+            let _ =
+                self.turns
+                    .close_session(handle.profile(), handle.session(), handle.generation());
+        }
         let text_bytes = session
             .messages
             .iter()
@@ -5473,6 +5979,20 @@ impl GatewayState {
         self.create_requests
             .retain(|_, (_, session_id)| session_id != &params.session_id);
         connection.attached_sessions.remove(&params.session_id);
+        if had_turn {
+            if self.draining_sessions.len() >= MAX_DRAINING_SESSIONS {
+                if let Some(oldest) = self
+                    .draining_sessions
+                    .iter()
+                    .min_by(|left, right| left.1.started_at.total_cmp(&right.1.started_at))
+                    .map(|(id, _)| id.clone())
+                {
+                    self.draining_sessions.remove(&oldest);
+                }
+            }
+            self.draining_sessions
+                .insert(params.session_id.clone(), session);
+        }
         Ok((
             success_response(
                 id,
@@ -5539,12 +6059,28 @@ impl GatewayState {
             .get(&params.session_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
         self.check_session_access(connection, session, &id)?;
-        let receipt = session
+        let submission = session
             .submissions
             .values()
             .find(|submission| submission.receipt.admission_id == params.admission_id)
-            .map(|submission| submission.receipt.clone())
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        let mut receipt = serde_json::to_value(&submission.receipt)
+            .map_err(|_| storage_unavailable(id.clone()))?;
+        if params.include_result {
+            if let Some(text) = submission.result_text.as_deref() {
+                receipt["result"] = json!({"text": text});
+            }
+            if let Some(usage) = submission.usage {
+                receipt["usage"] = json!({
+                    "prompt_tokens": usage.prompt_tokens,
+                    "completion_tokens": usage.completion_tokens,
+                    "cached_tokens": usage.cached_tokens,
+                    "cache_creation_tokens": usage.cache_creation_tokens,
+                    "reasoning_tokens": usage.reasoning_tokens,
+                    "cost_usd": usage.cost_usd,
+                });
+            }
+        }
         Ok((success_response(id, receipt), Vec::new()))
     }
 
@@ -5585,6 +6121,17 @@ impl GatewayState {
         session_id: &str,
         admission_id: &str,
     ) -> Option<AdmissionStatus> {
+        self.claim_admission_locked(session_id, admission_id, "cancelled")
+    }
+
+    /// The shared first-terminal-claim path. `outcome` is `cancelled` for a Stop/cancel and
+    /// `redirected` when the caller replaced the turn's direction.
+    fn claim_admission_locked(
+        &mut self,
+        session_id: &str,
+        admission_id: &str,
+        outcome: &'static str,
+    ) -> Option<AdmissionStatus> {
         let session = self.sessions.get_mut(session_id)?;
         let owner_subject = session.owner_subject.clone();
         let mut pending_controls = Vec::new();
@@ -5608,7 +6155,7 @@ impl GatewayState {
                 // the admission is updated so `prompt.receipt` has one outcome regardless of
                 // lookup order.
                 submission.receipt.status = "terminal".to_owned();
-                submission.receipt.outcome = Some("cancelled".to_owned());
+                submission.receipt.outcome = Some(outcome.to_owned());
                 if cancelled_receipt.is_none() {
                     cancelled_receipt = Some(submission.receipt.clone());
                 }
@@ -5873,6 +6420,7 @@ impl GatewayState {
             .values()
             .filter(|session| session.owner_subject == connection.grant.subject)
             .filter(|session| !session.hidden || params.include_hidden)
+            .filter(|session| !session.archived || params.include_archived)
             .filter(|session| {
                 params
                     .title
@@ -6024,7 +6572,8 @@ impl GatewayState {
             profile_name: self.config.profile_id.clone(),
             cwd: session.cwd.clone(),
             title: (!session.title.is_empty()).then(|| session.title.clone()),
-            archived: Some(false),
+            archived: Some(session.archived),
+            client: session.client.clone(),
             started_at: Some(session.started_at),
             last_active_at: Some(session.last_active_at),
             yolo: Some(false),
@@ -6460,6 +7009,346 @@ impl GatewayState {
         ))
     }
 
+    /// `session.steer` and `session.redirect`. The text is accepted against one exact
+    /// execution generation; it runs as the immediate follow-up turn because the provider
+    /// loop has no mid-turn injection seam. `missed_steer` cannot occur: text is never dropped.
+    fn session_correction(
+        &mut self,
+        id: JsonRpcId,
+        params: SessionCorrectionParams,
+        connection: &ConnectionContext,
+        redirect: bool,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:control")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let text = params.text.trim();
+        if text.is_empty() {
+            return Err(invalid_params_field(id, "text", "text must not be empty"));
+        }
+        if text.len() > MAX_SESSION_TEXT_BYTES {
+            return Err(quota_response(
+                id,
+                "correction text exceeds the session text quota",
+            ));
+        }
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        let active = session
+            .active_turn
+            .as_ref()
+            .map(|turn| (turn.admission_id.clone(), turn.execution_generation));
+        let Some((admission_id, execution_generation)) = active else {
+            return Ok((
+                success_response(
+                    id,
+                    SessionCorrectionResult {
+                        status: "rejected".to_owned(),
+                        text: params.text,
+                        execution_generation: params.execution_generation,
+                        authority_epoch: self.authority_epoch,
+                        delivered: Some(false),
+                    },
+                ),
+                Vec::new(),
+            ));
+        };
+        if params.execution_generation != execution_generation {
+            return Err(stale_generation(id));
+        }
+        if session.pending_corrections.len() >= MAX_PENDING_CORRECTIONS {
+            return Err(quota_response(
+                id,
+                "maximum pending corrections reached for this turn",
+            ));
+        }
+        if redirect {
+            if self
+                .claim_admission_locked(&params.session_id, &admission_id, "redirected")
+                .is_none()
+            {
+                return Ok((
+                    success_response(
+                        id,
+                        SessionCorrectionResult {
+                            status: "rejected".to_owned(),
+                            text: params.text,
+                            execution_generation,
+                            authority_epoch: self.authority_epoch,
+                            delivered: Some(false),
+                        },
+                    ),
+                    Vec::new(),
+                ));
+            }
+        }
+        let accepted = {
+            let session = self.sessions.get_mut(&params.session_id).ok_or_else(|| {
+                error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+            })?;
+            if session.pending_corrections.len() >= MAX_PENDING_CORRECTIONS {
+                return Err(quota_response(
+                    id,
+                    "maximum pending corrections reached for this turn",
+                ));
+            }
+            let text = params.text.trim().to_owned();
+            session
+                .pending_corrections
+                .push(TurnCorrection { text, redirect });
+            session.last_active_at = unix_timestamp();
+            session
+                .pending_corrections
+                .last()
+                .map(|correction| correction.text.clone())
+                .unwrap_or_default()
+        };
+        Ok((
+            success_response(
+                id,
+                SessionCorrectionResult {
+                    status: if redirect { "redirected" } else { "queued" }.to_owned(),
+                    text: accepted,
+                    execution_generation,
+                    authority_epoch: self.authority_epoch,
+                    delivered: None,
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn session_status(
+        &self,
+        id: JsonRpcId,
+        params: SessionStatusParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        let totals = self.session_usage_totals(session);
+        let started = chrono::DateTime::<chrono::Utc>::from_timestamp(session.started_at as i64, 0)
+            .map(|value| value.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+            .unwrap_or_else(|| session.started_at.to_string());
+        let last_active =
+            chrono::DateTime::<chrono::Utc>::from_timestamp(session.last_active_at as i64, 0)
+                .map(|value| value.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                .unwrap_or_else(|| session.last_active_at.to_string());
+        let output = [
+            "Hermes TUI Status".to_owned(),
+            String::new(),
+            format!("session_id: {}", session.id),
+            format!("profile: {}", self.config.profile_id),
+            format!("path: {}", self.config.profile_home.display()),
+            format!(
+                "title: {}",
+                if session.title.is_empty() {
+                    "(untitled)"
+                } else {
+                    session.title.as_str()
+                }
+            ),
+            format!(
+                "model: {}",
+                session
+                    .model
+                    .as_deref()
+                    .or_else(|| self
+                        .config
+                        .provider
+                        .as_ref()
+                        .map(|provider| provider.model.as_str()))
+                    .unwrap_or("(none)")
+            ),
+            format!("created: {started}"),
+            format!("last_activity: {last_active}"),
+            format!("tokens: {}", totals.total_tokens),
+            format!(
+                "agent_running: {}",
+                if session.active_turn.is_some() {
+                    "yes"
+                } else {
+                    "no"
+                }
+            ),
+        ]
+        .join("\n");
+        Ok((
+            success_response(id, SessionStatusResult { output }),
+            Vec::new(),
+        ))
+    }
+
+    fn session_stats(
+        &self,
+        id: JsonRpcId,
+        params: SessionStatsParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        let totals = self.session_usage_totals(session);
+        let model = session
+            .model
+            .clone()
+            .or_else(|| {
+                self.config
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.clone())
+            })
+            .unwrap_or_default();
+        Ok((
+            success_response(
+                id,
+                SessionStatsResult {
+                    input_tokens: totals.input_tokens,
+                    output_tokens: totals.output_tokens,
+                    cache_read_tokens: totals.cached_tokens,
+                    cache_write_tokens: totals.cache_creation_tokens,
+                    prompt_tokens: totals.prompt_tokens,
+                    completion_tokens: totals.output_tokens,
+                    total_tokens: totals.total_tokens,
+                    reasoning_tokens: totals.reasoning_tokens,
+                    api_calls: session.api_calls.max(totals.calls),
+                    last_prompt_tokens: 0,
+                    context_tokens: 0,
+                    context_length: None,
+                    config_context_length: None,
+                    context_source: None,
+                    compression_count: 0,
+                    avg_latency_s: None,
+                    tokens_per_s: None,
+                    last_turn_tokens: 0,
+                    rate_limit: None,
+                    active_subagents: 0,
+                    model,
+                    provider: self
+                        .config
+                        .provider
+                        .as_ref()
+                        .map(|_| "openai".to_owned())
+                        .unwrap_or_default(),
+                    fallback_model: None,
+                    plan_gauge: None,
+                    prompt_cache_warm_until: None,
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn session_delete(
+        &self,
+        id: JsonRpcId,
+        params: SessionDeleteParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:control")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        if self.sessions.contains_key(&params.session_id) {
+            return Err(error_response(
+                id,
+                INVALID_PARAMS_CODE,
+                "cannot delete an active session",
+                Some(json!({"reason": "session_delete_active"})),
+            ));
+        }
+        let home = self.profile_home();
+        if !state_db_exists(&home) {
+            return Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None));
+        }
+        let store = SessionStore::open(&home).map_err(|_| storage_unavailable(id.clone()))?;
+        match store.get(&params.session_id) {
+            Ok(Some(_)) => Err(method_not_available_response(
+                id,
+                "session.delete",
+                "durable_session_delete",
+            )),
+            Ok(None) => Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None)),
+            Err(_) => Err(storage_unavailable(id)),
+        }
+    }
+
+    fn session_archive(
+        &mut self,
+        id: JsonRpcId,
+        params: SessionArchiveParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:control")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let archived = params.archived.unwrap_or(true);
+        let target = params
+            .session_id
+            .as_deref()
+            .or(params.session_key.as_deref())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                invalid_params_field(id.clone(), "session_id", "session_id is required")
+            })?
+            .to_owned();
+        let live = self.sessions.contains_key(&target);
+        if live {
+            {
+                let session = self.sessions.get(&target).ok_or_else(|| {
+                    error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+                })?;
+                self.check_session_access(connection, session, &id)?;
+            }
+            let session = self.sessions.get_mut(&target).ok_or_else(|| {
+                error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+            })?;
+            session.archived = archived;
+            session.revision += 1;
+            session.last_active_at = unix_timestamp();
+            let info = self
+                .sessions
+                .get(&target)
+                .map(|session| self.session_info_result(session))
+                .and_then(|info| serde_json::to_value(info).ok());
+            if let Some(info) = info {
+                self.emit_session_event(&target, "session.info", info, None);
+            }
+            return Ok((
+                success_response(
+                    id,
+                    SessionArchiveResult {
+                        archived,
+                        session_key: target,
+                    },
+                ),
+                Vec::new(),
+            ));
+        }
+        let home = self.profile_home();
+        if !state_db_exists(&home) {
+            return Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None));
+        }
+        let store = SessionStore::open(&home).map_err(|_| storage_unavailable(id.clone()))?;
+        match store.get(&target) {
+            Ok(Some(_)) => Err(method_not_available_response(
+                id,
+                "session.archive",
+                "durable_session_archive",
+            )),
+            Ok(None) => Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None)),
+            Err(_) => Err(storage_unavailable(id)),
+        }
+    }
+
     fn session_compress(
         &self,
         id: JsonRpcId,
@@ -6890,7 +7779,10 @@ impl GatewayState {
                 error: None,
             });
         }
-        connection.client_capabilities = params.capabilities.clone();
+        if let Some(capabilities) = params.capabilities.clone() {
+            apply_client_capabilities(connection, capabilities)
+                .map_err(|problem| invalid_params(id.clone(), problem))?;
+        }
         // A producer-created control is replayed once at the top level (oldest first), never per
         // session window, matching the oracle's folded-handshake contract.
         let open_requests =
@@ -7211,7 +8103,8 @@ impl GatewayState {
             Some(admission_id.clone()),
         );
         if start_tx.send(()).is_err() {
-            self.finish_gateway_turn(
+            let _ = self.finish_gateway_turn(
+                &state,
                 &params.session_id,
                 execution_generation,
                 &admission_id,
@@ -7234,6 +8127,7 @@ impl GatewayState {
     ) -> Result<CanonicalSnapshot, &'static str> {
         let open_requests = self.open_request_entries_for(session_id, unix_timestamp_ms());
         let session = self.sessions.get(session_id).ok_or("not_found")?;
+        let pending = Self::pending_admissions(session);
         Ok(CanonicalSnapshot {
             session_id: session.id.clone(),
             stored_session_id: session.id.clone(),
@@ -7252,8 +8146,8 @@ impl GatewayState {
             subscription_id: format!("subscription-{}", session.id),
             revision: session.revision,
             execution_generation: session.execution_generation,
-            pending: Vec::new(),
-            queue_held: None,
+            pending,
+            queue_held: Some(false),
             prompts: Vec::new(),
             info: CanonicalSnapshotInfo {
                 desktop_protocol: GATEWAY_WS_PROTOCOL.to_owned(),
@@ -7264,13 +8158,57 @@ impl GatewayState {
                 profile_name: Some(self.config.profile_id.clone()),
                 cwd: session.cwd.clone(),
                 title: (!session.title.is_empty()).then_some(session.title.clone()),
-                archived: Some(false),
+                archived: Some(session.archived),
                 extra: BTreeMap::new(),
             },
             pending_connection: None,
             todo_state: None,
             open_requests: Some(open_requests),
         })
+    }
+
+    /// Every admission of this session that has not reached a terminal status, deduped across
+    /// its receipt aliases and ordered by the turn sequence. A started admission carries the
+    /// pending controls its turn currently holds and the text the caller submitted.
+    fn pending_admissions(session: &SessionRecord) -> Vec<CanonicalPendingAdmission> {
+        let active = session.active_turn.as_ref();
+        let mut rows: BTreeMap<(u64, String), CanonicalPendingAdmission> = BTreeMap::new();
+        for submission in session.submissions.values() {
+            if submission.receipt.status == "terminal" {
+                continue;
+            }
+            let receipt = &submission.receipt;
+            let frozen = submission.frozen_params.as_object();
+            rows.entry((receipt.sequence, receipt.admission_id.clone()))
+                .or_insert_with(|| CanonicalPendingAdmission {
+                    admission_id: receipt.admission_id.clone(),
+                    reference: receipt.reference.clone(),
+                    sequence: receipt.sequence,
+                    status: receipt.status.clone(),
+                    outcome: receipt.outcome.clone(),
+                    authority_epoch: receipt.authority_epoch,
+                    execution_generation: receipt.execution_generation,
+                    input_id: submission.input_id.clone(),
+                    text: frozen
+                        .and_then(|object| object.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    controls: active
+                        .filter(|turn| turn.admission_id == receipt.admission_id)
+                        .map(|turn| turn.pending_controls.iter().cloned().collect()),
+                    steering: None,
+                    display_kind: frozen
+                        .and_then(|object| object.get("display_kind"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    client: frozen
+                        .and_then(|object| object.get("client"))
+                        .and_then(|value| serde_json::from_value(value.clone()).ok()),
+                    automation: None,
+                });
+        }
+        rows.into_values().collect()
     }
 
     fn events_since(
@@ -7391,6 +8329,11 @@ impl GatewayState {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return;
         };
+        let admission_input = input_id
+            .or(submission_id)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(request_id)
+            .to_owned();
         for identifier in [submission_id, input_id].into_iter().flatten() {
             match session.submissions.entry(identifier.to_owned()) {
                 std::collections::hash_map::Entry::Occupied(existing) => {
@@ -7406,6 +8349,9 @@ impl GatewayState {
                     slot.insert(StoredSubmission {
                         frozen_params: frozen_params.clone(),
                         receipt: receipt.clone(),
+                        input_id: admission_input.clone(),
+                        result_text: None,
+                        usage: None,
                     });
                 }
             }
@@ -7417,6 +8363,9 @@ impl GatewayState {
                 .or_insert(StoredSubmission {
                     frozen_params,
                     receipt,
+                    input_id: admission_input,
+                    result_text: None,
+                    usage: None,
                 });
         }
     }
@@ -7555,46 +8504,70 @@ impl GatewayState {
     /// is terminal with empty text but is not persisted to either transcript.
     fn finish_gateway_turn(
         &mut self,
+        state: &Arc<Mutex<GatewayState>>,
         session_id: &str,
         execution_generation: u64,
         admission_id: &str,
         finish: GatewayTurnFinish,
-    ) {
+    ) -> Option<GatewayTurnJob> {
+        // A close may have moved the record to the draining map so this worker could still
+        // durably append the input it was admitted for. Its terminal work is discarded, and the
+        // record (plus any control binding minted while draining) is retired here.
+        if !self.sessions.contains_key(session_id) {
+            self.draining_sessions.remove(session_id);
+            if let Some(handle) = self.control_bindings.remove(session_id) {
+                let _ = self.controls.close_session(&handle);
+                let _ = self.turns.close_session(
+                    handle.profile(),
+                    handle.session(),
+                    handle.generation(),
+                );
+            }
+            return None;
+        }
         let mut finish = finish;
         let mut assistant_bytes = 0usize;
         let mut completed_text: Option<String> = None;
         let mut claimed_terminal = false;
+        let claimed_outcome: Option<String>;
         let durable_session_id = {
             let Some(session) = self.sessions.get_mut(session_id) else {
-                return;
+                return None;
             };
             let matches = session.active_turn.as_ref().is_some_and(|turn| {
                 turn.admission_id == admission_id
                     && turn.execution_generation == execution_generation
             });
             if !matches {
-                return;
+                return None;
             }
             session.active_turn = None;
-            let claimed_outcome = session
+            claimed_outcome = session
                 .submissions
                 .values()
                 .find(|submission| {
                     submission.receipt.admission_id == admission_id
                         && submission.receipt.status == "terminal"
                 })
-                .map(|submission| submission.receipt.outcome.clone().unwrap_or_default());
-            if let Some(outcome) = claimed_outcome {
+                .and_then(|submission| submission.receipt.outcome.clone());
+            if let Some(outcome) = claimed_outcome.as_deref() {
                 claimed_terminal = true;
-                // Cancellation is the only terminal claim that can precede this method.
-                // Anything else is an impossible second settlement: never emit a
+                // Cancellation and a redirect are the only terminal claims that can precede
+                // this method. Anything else is an impossible second settlement: never emit a
                 // contradictory event or rewrite the receipt.
-                if outcome != "cancelled" {
-                    return;
+                match outcome {
+                    "cancelled" => {
+                        finish = GatewayTurnFinish::Cancelled {
+                            reason: "cancelled".to_owned(),
+                        };
+                    }
+                    "redirected" => {
+                        finish = GatewayTurnFinish::Cancelled {
+                            reason: "redirected".to_owned(),
+                        };
+                    }
+                    _ => return None,
                 }
-                finish = GatewayTurnFinish::Cancelled {
-                    reason: "cancelled".to_owned(),
-                };
             }
             session.durable_session_id.clone()
         };
@@ -7645,9 +8618,14 @@ impl GatewayState {
             }
         }
 
+        let receipt_result = completed_text.clone();
+        let receipt_usage = match &finish {
+            GatewayTurnFinish::Completed { usage, .. } => *usage,
+            _ => None,
+        };
         {
             let Some(session) = self.sessions.get_mut(session_id) else {
-                return;
+                return None;
             };
             if let Some(text) = completed_text {
                 assistant_bytes = text.len();
@@ -7670,8 +8648,15 @@ impl GatewayState {
                         submission.receipt.status = "terminal".to_owned();
                         submission.receipt.outcome = Some(outcome.to_owned());
                         submission.receipt.execution_generation = Some(execution_generation);
+                        submission.result_text = receipt_result.clone();
+                        submission.usage = receipt_usage;
                     }
                 }
+            }
+            // A person's Stop or a close retires everything still queued for this turn. A
+            // redirect is the one terminal claim whose whole point is the text it queued.
+            if claimed_terminal && claimed_outcome.as_deref() != Some("redirected") {
+                session.pending_corrections.clear();
             }
         }
         self.total_text_bytes = self.total_text_bytes.saturating_add(assistant_bytes);
@@ -7713,6 +8698,117 @@ impl GatewayState {
                 Some(admission_id.to_owned()),
             ),
         }
+        // Steer/redirect text accepted while this turn ran becomes the immediate follow-up
+        // turn. Starting it here (after the terminal completion was emitted) keeps the event
+        // order one complete turn at a time.
+        self.take_correction_job(state, session_id)
+    }
+
+    /// Turn the oldest accepted correction into a fresh gateway turn. The caller holds the
+    /// gateway lock, so the admission, active-turn record, receipt and `message.start` all
+    /// commit atomically; the returned job is spawned after the lock is released.
+    fn take_correction_job(
+        &mut self,
+        state: &Arc<Mutex<GatewayState>>,
+        session_id: &str,
+    ) -> Option<GatewayTurnJob> {
+        let provider = self.config.provider.clone()?;
+        let admission_id = format!("admission-{}", self.next_admission);
+        self.next_admission += 1;
+        let job = {
+            let session = self.sessions.get_mut(session_id)?;
+            if session.pending_corrections.is_empty() {
+                return None;
+            }
+            // A redirect outranks steers accepted before it: it is the instruction that
+            // replaced the running turn.
+            if let Some(index) = session
+                .pending_corrections
+                .iter()
+                .position(|correction| correction.redirect)
+            {
+                let redirect = session.pending_corrections.remove(index);
+                session.pending_corrections.insert(0, redirect);
+            }
+            let correction = session.pending_corrections.remove(0);
+            let sequence = session.next_sequence + 1;
+            let execution_generation = session.execution_generation.saturating_add(1);
+            let durable_session_id = session.durable_session_id.clone();
+            let title = session.title.clone();
+            let subject = session.owner_subject.clone();
+            let toolsets = session.toolsets.clone();
+            let text = correction.text;
+            let text_bytes = text.len();
+            self.total_text_bytes = self.total_text_bytes.saturating_add(text_bytes);
+            session.messages.push(TranscriptMessage {
+                role: "user".to_owned(),
+                text: Some(text.clone()),
+                ..TranscriptMessage::default()
+            });
+            session.revision += 1;
+            session.last_active_at = unix_timestamp();
+            session.api_calls = session.api_calls.saturating_add(1);
+            session.execution_generation = execution_generation;
+            let receipt = AdmissionStatus {
+                admission_id: admission_id.clone(),
+                reference: CanonicalSessionRef {
+                    profile_id: self.config.profile_id.clone(),
+                    session_id: session_id.to_owned(),
+                },
+                sequence,
+                status: "started".to_owned(),
+                outcome: None,
+                authority_epoch: self.authority_epoch,
+                execution_generation: Some(execution_generation),
+            };
+            let input_id = admission_id.clone();
+            session.submissions.insert(
+                input_id.clone(),
+                StoredSubmission {
+                    frozen_params: json!({
+                        "session_id": session_id,
+                        "text": text,
+                        "input_id": input_id,
+                        "correction": if correction.redirect { "redirect" } else { "steer" }
+                    }),
+                    receipt,
+                    input_id,
+                    result_text: None,
+                    usage: None,
+                },
+            );
+            let cancel = CancelToken::new();
+            session.active_turn = Some(ActiveTurn {
+                admission_id: admission_id.clone(),
+                execution_generation,
+                started_at: unix_timestamp(),
+                cancel: cancel.clone(),
+                pending_controls: BTreeSet::new(),
+            });
+            let job = GatewayTurnJob {
+                state: Arc::clone(state),
+                provider,
+                profile_id: self.config.profile_id.clone(),
+                subject,
+                session_id: session_id.to_owned(),
+                execution_generation,
+                admission_id: admission_id.clone(),
+                durable_session_id,
+                text,
+                title,
+                cancel,
+                profile_home: self.config.profile_home.clone(),
+                toolsets,
+            };
+            job
+        };
+        self.emit_session_event(
+            session_id,
+            "message.start",
+            json!({"turn_id": admission_id}),
+            Some(admission_id),
+        );
+        Some(job)
     }
 
     /// Commit the deferred final assistant row after the caller has checked the
@@ -7802,6 +8898,11 @@ fn bind_missing_submission_aliases(
     frozen_params: &Value,
     receipt: &AdmissionStatus,
 ) {
+    let admission_input = input_id
+        .or(submission_id)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_owned();
     for identifier in [submission_id, input_id].into_iter().flatten() {
         session
             .submissions
@@ -7809,6 +8910,9 @@ fn bind_missing_submission_aliases(
             .or_insert_with(|| StoredSubmission {
                 frozen_params: frozen_params.clone(),
                 receipt: receipt.clone(),
+                input_id: admission_input.clone(),
+                result_text: None,
+                usage: None,
             });
     }
 }
@@ -7827,24 +8931,54 @@ fn run_gateway_turn(job: GatewayTurnJob) {
                 reason: "internal_error".to_owned(),
                 message: "provider turn worker panicked".to_owned(),
             });
-    let mut state = match job.state.lock() {
+    let state_arc = Arc::clone(&job.state);
+    let mut state = match state_arc.lock() {
         Ok(state) => state,
         Err(poisoned) => poisoned.into_inner(),
     };
-    state.finish_gateway_turn(
+    let followup = state.finish_gateway_turn(
+        &state_arc,
         &job.session_id,
         job.execution_generation,
         &job.admission_id,
         finish,
     );
+    drop(state);
+    if let Some(followup) = followup {
+        let state = Arc::clone(&followup.state);
+        let session_id = followup.session_id.clone();
+        let execution_generation = followup.execution_generation;
+        let admission_id = followup.admission_id.clone();
+        match std::thread::Builder::new()
+            .name("hermes-gw-turn".to_owned())
+            .spawn(move || run_gateway_turn(followup))
+        {
+            Ok(_) => {}
+            Err(_) => {
+                let mut state = match state.lock() {
+                    Ok(state) => state,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                let _ = state.finish_gateway_turn(
+                    &state_arc,
+                    &session_id,
+                    execution_generation,
+                    &admission_id,
+                    GatewayTurnFinish::Failed {
+                        reason: "provider_turn_worker_unavailable".to_owned(),
+                        message: "follow-up turn worker unavailable".to_owned(),
+                    },
+                );
+            }
+        }
+    }
 }
 
 fn execute_gateway_turn(job: &GatewayTurnJob) -> GatewayTurnFinish {
-    if job.cancel.is_cancelled() {
-        return GatewayTurnFinish::Cancelled {
-            reason: "cancelled".to_owned(),
-        };
-    }
+    // A cancellation observed here still runs one bounded setup pass: the input the caller was
+    // admitted for must reach the durable transcript before the turn is reported cancelled.
+    // `run_tool_turn` observes the token at its first round boundary, so no provider call or
+    // tool side effect follows a stop.
     match execute_gateway_turn_inner(job) {
         Ok((text, usage)) => GatewayTurnFinish::Completed {
             text,
@@ -8031,6 +9165,7 @@ fn is_surface_method(method: &str) -> bool {
             | "files.read"
             | "session.history"
             | "session.search"
+            | "session.prune"
     )
 }
 
@@ -8096,6 +9231,8 @@ fn dispatch_surface_request(
             .and_then(|params| {
                 surface_session_search(state, &config, connection, id.clone(), params)
             }),
+        "session.prune" => typed_params_strict::<SessionPruneParams>(&id, request.params)
+            .and_then(|params| surface_session_prune(&config, connection, id.clone(), params)),
         other => Err(error_response(
             id.clone(),
             -32601,
@@ -9007,6 +10144,141 @@ fn surface_session_search(
     ))
 }
 
+/// `session.prune`: the owner runs the store's retention pass. This candidate's store models
+/// age and total-size caps only, so the supported filter is a last-activity cutoff
+/// (`older_than_days` or the epoch `last_active_before`); named-id, empty-sweep and
+/// never-active passes are refused explicitly instead of deleting the wrong rows.
+fn surface_session_prune(
+    config: &GatewayConfig,
+    connection: &ConnectionContext,
+    id: JsonRpcId,
+    params: SessionPruneParams,
+) -> Result<JsonRpcResponse, JsonRpcResponse> {
+    // The oracle gates this on a native-owner ticket carrying `session:operator`. This
+    // candidate serves one local profile over loopback tickets, so the owning subject's
+    // `session:control` is the equivalent local-operator check for the same store.
+    authorize_grant(config, connection, &id, "session:control")?;
+    check_grant_profile(config, connection, params.profile.as_deref(), &id)?;
+    let modes = [
+        params.filters.is_some(),
+        params.never_active_days.is_some(),
+        params.ids.is_some(),
+        params.empty == Some(true),
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count();
+    if modes != 1 {
+        return Err(invalid_params(
+            id,
+            "exactly one of filters, never_active_days, ids, or empty is required",
+        ));
+    }
+    if params.never_active_days.is_some() {
+        return Err(method_not_available_response(
+            id,
+            "session.prune",
+            "prune_never_active",
+        ));
+    }
+    if params.ids.is_some() {
+        return Err(method_not_available_response(
+            id,
+            "session.prune",
+            "prune_named_ids",
+        ));
+    }
+    if params.empty == Some(true) {
+        return Err(method_not_available_response(
+            id,
+            "session.prune",
+            "prune_empty",
+        ));
+    }
+    let Some(filters) = params.filters else {
+        return Err(invalid_params(id, "filters is required"));
+    };
+    if filters.is_empty() {
+        return Err(invalid_params(
+            id,
+            "filters must select at least one criterion",
+        ));
+    }
+    let now = now_seconds();
+    let mut max_age_seconds: Option<i64> = None;
+    for (key, value) in &filters {
+        match key.as_str() {
+            "older_than_days" => {
+                let days = value
+                    .as_f64()
+                    .filter(|days| days.is_finite() && *days >= 0.0)
+                    .ok_or_else(|| {
+                        invalid_params_field(
+                            id.clone(),
+                            "filters.older_than_days",
+                            "older_than_days must be a non-negative number",
+                        )
+                    })?;
+                let seconds = (days * 86_400.0).min(i64::MAX as f64) as i64;
+                max_age_seconds =
+                    Some(max_age_seconds.map_or(seconds, |current| current.min(seconds)));
+            }
+            "last_active_before" => {
+                let cutoff = value
+                    .as_f64()
+                    .filter(|cutoff| cutoff.is_finite())
+                    .ok_or_else(|| {
+                        invalid_params_field(
+                            id.clone(),
+                            "filters.last_active_before",
+                            "last_active_before must be an epoch-seconds number",
+                        )
+                    })?;
+                let seconds = (now as f64 - cutoff).max(0.0).min(i64::MAX as f64) as i64;
+                max_age_seconds =
+                    Some(max_age_seconds.map_or(seconds, |current| current.min(seconds)));
+            }
+            other => {
+                return Err(method_not_available_response(
+                    id,
+                    "session.prune",
+                    &format!("prune_filter:{other}"),
+                ))
+            }
+        }
+    }
+    let home = profile_home_from_config(config);
+    if !state_db_exists(&home) {
+        return Ok(success_response(
+            id,
+            SessionPruneResult {
+                deleted: 0,
+                routing_deleted: None,
+                skipped: None,
+                skipped_ids: None,
+            },
+        ));
+    }
+    let store = SessionStore::open(&home).map_err(|_| storage_unavailable(id.clone()))?;
+    let report = store
+        .prune(RetentionPolicy {
+            max_age_seconds,
+            max_total_bytes: None,
+            keep_newest: 0,
+            vacuum: false,
+        })
+        .map_err(|_| storage_unavailable(id.clone()))?;
+    Ok(success_response(
+        id,
+        SessionPruneResult {
+            deleted: report.removed_ids.len() as u64,
+            routing_deleted: None,
+            skipped: None,
+            skipped_ids: None,
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9045,6 +10317,8 @@ mod tests {
             },
             attached_sessions: HashSet::new(),
             client_capabilities: None,
+            client_identity: None,
+            device: None,
         }
     }
 
@@ -9052,6 +10326,7 @@ mod tests {
         Arc::new(Mutex::new(GatewayState {
             config,
             sessions: BTreeMap::new(),
+            draining_sessions: BTreeMap::new(),
             create_requests: HashMap::new(),
             connections: BTreeMap::new(),
             next_connection: 1,
@@ -9567,6 +10842,7 @@ mod tests {
             },
             "foreign-subject",
             &[],
+            None,
         );
         let resumed = dispatch_request(
             &state,
@@ -9973,6 +11249,7 @@ mod tests {
             },
             "unit",
             &[],
+            None,
         );
         let replay = state.add_event(
             &session_id,

@@ -75,7 +75,7 @@ percentage.
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 6 |
 | L1 | Substrate parity | 12 | 10 |
 | L2 | Config, profiles, secrets | 10 | 6 |
-| L3 | Persistence, sessions, search, export | 12 | 4 |
+| L3 | Persistence, sessions, search, export | 12 | 7 |
 | L4 | Providers, auth, model routing, streaming | 20 | 12 |
 | L5 | Agent kernel | 14 | 7 |
 | L6 | Tools and toolsets | 18 | 2 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 2 |
-| **Total** | | **167** | **68** |
+| **Total** | | **167** | **71** |
 
 ---
 
@@ -218,12 +218,20 @@ Oracle: `persistence/` (182 modules), `persistence_assembly.py`, `sqlite_support
   scope, snippet + bm25 rank, blank/syntax-safe queries; `tests/persistence.rs`
 - [x] **L3-07 Retention and pruning** — age/size caps, vacuum policy, never prune active session.
   **ev:** `PruneReport` with exact counts, active and newest-N protection, opt-in `VACUUM`
-- [ ] **L3-08 Corruption recovery** — `session_rescue.py`, `backup_integrity.py`: detect, quarantine,
-  restore. Accept: truncated DB fixture recovered.
+- [x] **L3-08 Corruption recovery** — `session_rescue.py`, `backup_integrity.py`: detect, quarantine,
+  restore. **ev:** `SessionStore::open_recovering` runs `PRAGMA quick_check`, quarantines to
+  `<db>.corrupt-<ts>`, restores the newest `<db>.bak-*` that passes both quick_check and a schema
+  open, and reports `{ quarantined, restored_from, rows_lost }`; a corrupt DB **with no usable
+  backup returns an error and leaves the damaged file in place** rather than opening an empty store
 - [x] **L3-09 Export** — `session_export_html.py`, `session_export_md.py`: byte-comparable output.
   **ev:** deterministic UTC Markdown/HTML with golden files under `tests/golden/persistence/`
-- [ ] **L3-10 Foreign/legacy sessions** — `foreign_sessions*.py`: import and refuse correctly.
-- [ ] **L3-11 Storage limits** — `storage_limits.py`: per-session and global caps, error text.
+- [x] **L3-10 Foreign/legacy sessions** — `foreign_sessions*.py`: import and refuse correctly. **ev:**
+  JSON and Markdown import (own export plus an upstream fixture), provenance sidecar,
+  foreign-profile/checksum/malformed refusals, and an export→import transcript round trip
+- [x] **L3-11 Storage limits** — `storage_limits.py`: per-session and global caps, error text. **ev:**
+  `storage.max_total_bytes` enforced through SQLite `max_page_count`, `storage.max_sessions` checked
+  inside the write transaction, precise limit/current-size errors, `storage_report()`, and a refused
+  write rolling back with the WAL truncated
 - [x] **L3-12 Session title mutation API** — durable `set_title` with oracle sanitization and the
   existing ended/empty-holder conflict rules; survives reopen, and the gateway `session.title`
   handler now persists with `pending=false`. **ev:** `src/persistence.rs`, `src/gateway.rs`,

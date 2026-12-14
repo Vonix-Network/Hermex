@@ -1,8 +1,8 @@
 use hermes_agent_rs::provider::anthropic;
 use hermes_agent_rs::provider::api_mode::{ApiMode, ApiModeProvider};
 use hermes_agent_rs::provider::{
-    default_provider_registry, Provider, ProviderErrorKind, ProviderMessage, ProviderRequest,
-    ProviderToolCall, ProviderToolCallingRequest,
+    default_provider_registry, DeltaSink, Provider, ProviderDelta, ProviderErrorKind,
+    ProviderMessage, ProviderRequest, ProviderToolCall, ProviderToolCallingRequest,
 };
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -90,6 +90,15 @@ fn request_body(request: &[u8]) -> Value {
         .position(|window| window == b"\r\n\r\n")
         .expect("captured request headers");
     serde_json::from_slice(&request[header_end + 4..]).expect("captured request JSON")
+}
+
+#[derive(Default)]
+struct CollectedDeltas(Vec<ProviderDelta>);
+
+impl DeltaSink for CollectedDeltas {
+    fn on_delta(&mut self, delta: ProviderDelta) {
+        self.0.push(delta);
+    }
 }
 
 #[test]
@@ -240,6 +249,7 @@ fn anthropic_tool_use_response_and_request_encoding_round_trip() {
             model: "claude-sonnet-4-6",
             messages: &messages,
             tools: &tools,
+            system: None,
         })
         .expect("anthropic tool-calling response");
     assert_eq!(response.finish_reason.as_deref(), Some("tool_use"));
@@ -336,6 +346,56 @@ fn anthropic_streaming_assembles_text_and_tool_use() {
 
     let request = server.finish();
     assert_eq!(request_body(&request)["stream"], true);
+
+    let mut sink = CollectedDeltas::default();
+    let streamed = anthropic::decode_stream_with_sink(response_body.as_bytes(), &mut sink)
+        .expect("anthropic stream deltas");
+    assert_eq!(streamed.response.content, "sunny");
+    assert_eq!(
+        sink.0,
+        vec![
+            ProviderDelta::Text("sun".into()),
+            ProviderDelta::Text("ny".into()),
+            ProviderDelta::ToolCallStart {
+                id: "toolu_1".into(),
+                name: "get_weather".into(),
+            },
+            ProviderDelta::ToolCallArgs(r#"{"city":"Paris"}"#.into()),
+            ProviderDelta::ToolCallEnd {
+                id: "toolu_1".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn anthropic_tool_calling_request_places_the_system_prompt_at_top_level() {
+    let response_body =
+        r#"{"type":"message","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}"#;
+    let server = fixture_server(http_response("application/json", response_body));
+    let provider = ApiModeProvider::new(
+        ApiMode::AnthropicMessages,
+        &server.base_url,
+        "claude-sonnet-4-6",
+    )
+    .with_api_key("sk-ant-test");
+    let messages = vec![ProviderMessage::user("hello")];
+    let response = provider
+        .execute_tool_calling(&ProviderToolCallingRequest {
+            model: "claude-sonnet-4-6",
+            messages: &messages,
+            tools: &[],
+            system: Some("Be terse."),
+        })
+        .expect("anthropic tool-calling response");
+    assert_eq!(response.content, "ok");
+
+    let body = request_body(&server.finish());
+    assert_eq!(body["system"], "Be terse.");
+    assert_eq!(
+        body["messages"],
+        json!([{"role": "user", "content": "hello"}])
+    );
 }
 
 #[test]

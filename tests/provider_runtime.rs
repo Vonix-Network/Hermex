@@ -1,10 +1,11 @@
-use hermes_agent_rs::agent::Agent;
+use hermes_agent_rs::agent::{Agent, AgentToolOptions, TurnEvent};
 use hermes_agent_rs::error::AppError;
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::persistence::SessionStore;
 use hermes_agent_rs::provider::{
-    default_provider_registry, parse_streaming_sse, resolve_route, CompletionMode,
-    LocalOpenAiProvider, MockProvider, Provider, ProviderRegistry, ProviderRoute,
+    default_provider_registry, parse_streaming_sse, parse_streaming_sse_with_sink, resolve_route,
+    CompletionMode, DeltaSink, LocalOpenAiProvider, MockProvider, Provider, ProviderDelta,
+    ProviderMessage, ProviderRegistry, ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -482,4 +483,157 @@ fn read_timeout_through_agent_appends_no_assistant_message() {
     assert_eq!(agent.resume(&session.id).unwrap().messages.len(), 1);
 
     fs::remove_dir_all(root).expect("remove read timeout test home");
+}
+
+#[test]
+fn local_tool_calling_request_without_system_keeps_the_existing_message_list() {
+    let response_body = r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#;
+    let server = fixture_server(http_response(200, "application/json", response_body));
+    let provider = LocalOpenAiProvider::new(&server.base_url, "fixture-model");
+    let messages = vec![ProviderMessage::user("hello")];
+    let response = provider
+        .execute_tool_calling(&ProviderToolCallingRequest {
+            model: "fixture-model",
+            messages: &messages,
+            tools: &[],
+            system: None,
+        })
+        .expect("local tool-calling response");
+    assert_eq!(response.content, "ok");
+
+    let body = request_body(&server.finish());
+    assert_eq!(
+        body["messages"],
+        json!([{"role": "user", "content": "hello"}])
+    );
+    assert_eq!(body["stream"], false);
+    assert!(body.get("tools").is_some());
+}
+
+#[derive(Default)]
+struct CollectedDeltas(Vec<ProviderDelta>);
+
+impl DeltaSink for CollectedDeltas {
+    fn on_delta(&mut self, delta: ProviderDelta) {
+        self.0.push(delta);
+    }
+}
+
+#[test]
+fn openai_chat_stream_feeds_text_reasoning_and_tool_call_deltas() {
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Paris\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let mut sink = CollectedDeltas::default();
+    let response =
+        parse_streaming_sse_with_sink(body.as_bytes(), Some(&mut sink)).expect("stream deltas");
+
+    assert_eq!(response.content, "hel");
+    assert_eq!(
+        response.tool_calls,
+        vec![ProviderToolCall::new(
+            "call_1",
+            "get_weather",
+            r#"{"city":"Paris"}"#,
+        )]
+    );
+    assert_eq!(
+        sink.0,
+        vec![
+            ProviderDelta::Text("hel".into()),
+            ProviderDelta::Reasoning("think".into()),
+            ProviderDelta::ToolCallStart {
+                id: "call_1".into(),
+                name: "get_weather".into(),
+            },
+            ProviderDelta::ToolCallArgs(r#"{"city":"#.into()),
+            ProviderDelta::ToolCallArgs(r#""Paris"}"#.into()),
+            ProviderDelta::ToolCallEnd {
+                id: "call_1".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn tool_calling_stream_turn_emits_one_text_delta_per_provider_chunk() {
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"b\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"c\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = fixture_server(http_response(200, "text/event-stream", body));
+    let (root, home) = temp_home("tool-stream-deltas");
+    let agent = custom_agent(home, &server.base_url);
+
+    let mut events = Vec::new();
+    let (_session, content) = agent
+        .chat_with_tools_streaming(
+            "stream three",
+            None,
+            None,
+            &AgentToolOptions::default(),
+            &mut |event| {
+                events.push(event);
+                Ok(())
+            },
+        )
+        .expect("streaming tool turn");
+    assert_eq!(content, "abc");
+    assert_eq!(
+        events.iter().map(TurnEvent::kind).collect::<Vec<_>>(),
+        vec!["text_delta", "text_delta", "text_delta", "turn_done"]
+    );
+    let texts = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["a", "b", "c"]);
+    let request = request_body(&server.finish());
+    assert_eq!(request["stream"], true);
+
+    fs::remove_dir_all(root).expect("remove tool stream delta test home");
+}
+
+#[test]
+fn tool_calling_request_carries_the_assembled_system_prompt() {
+    let body = r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#;
+    let server = fixture_server(http_response(200, "application/json", body));
+    let (root, home) = temp_home("tool-system-prompt");
+    fs::create_dir_all(home.home.join("memories")).expect("create memories directory");
+    fs::write(
+        home.home.join("memories").join("MEMORY.md"),
+        "profile fact: prefers terse answers",
+    )
+    .expect("write memory store");
+    let agent = custom_agent(home, &server.base_url);
+
+    let response = agent
+        .chat_with_tools_options("hello", None, None, &AgentToolOptions::default())
+        .expect("tool turn with system prompt");
+    assert_eq!(response.1, "ok");
+
+    let request = request_body(&server.finish());
+    let messages = request["messages"]
+        .as_array()
+        .expect("request messages array");
+    assert_eq!(messages[0]["role"], "system");
+    let system = messages[0]["content"].as_str().expect("system content");
+    assert!(system.contains("Hermes Agent"));
+    assert!(system.contains("MEMORY (your personal notes)"));
+    assert!(system.contains("profile fact: prefers terse answers"));
+    assert_eq!(messages[1]["role"], "user");
+    assert_eq!(messages[1]["content"], "hello");
+
+    fs::remove_dir_all(root).expect("remove tool system prompt test home");
 }

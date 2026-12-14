@@ -12,8 +12,8 @@ use super::api_mode::{
     validate_tool_definitions,
 };
 use super::{
-    validate_tool_name, CompletionMode, ProviderError, ProviderMessage, ProviderMessageRole,
-    ProviderResponse, ProviderToolCall, Usage, MAX_ASSISTANT_CONTENT_BYTES,
+    validate_tool_name, CompletionMode, DeltaSink, ProviderDelta, ProviderError, ProviderMessage,
+    ProviderMessageRole, ProviderResponse, ProviderToolCall, Usage, MAX_ASSISTANT_CONTENT_BYTES,
     MAX_PROVIDER_TOOL_CALLS,
 };
 use serde_json::{json, Map, Value};
@@ -339,6 +339,7 @@ pub fn decode_response(body: &[u8]) -> Result<GeminiResponse, ProviderError> {
         &mut tool_calls,
         &mut total_argument_bytes,
         &mut seen_ids,
+        None,
     )?;
     if text.is_empty() && tool_calls.is_empty() {
         return Err(ProviderError::malformed_response(
@@ -364,13 +365,14 @@ pub fn decode_response(body: &[u8]) -> Result<GeminiResponse, ProviderError> {
     })
 }
 
-fn decode_parts(
+fn decode_parts<'s>(
     parts: &[Value],
     text: &mut String,
     thinking: &mut String,
     tool_calls: &mut Vec<ProviderToolCall>,
     total_argument_bytes: &mut usize,
     seen_ids: &mut BTreeSet<String>,
+    mut sink: Option<&mut (dyn DeltaSink + 's)>,
 ) -> Result<(), ProviderError> {
     for (index, part) in parts.iter().enumerate() {
         let part = part.as_object().ok_or_else(|| {
@@ -408,8 +410,18 @@ fn decode_parts(
                         ));
                     }
                     thinking.push_str(value);
+                    if !value.is_empty() {
+                        if let Some(sink) = sink.as_deref_mut() {
+                            sink.on_delta(ProviderDelta::Reasoning(value.to_owned()));
+                        }
+                    }
                 } else {
                     append_content(text, value)?;
+                    if !value.is_empty() {
+                        if let Some(sink) = sink.as_deref_mut() {
+                            sink.on_delta(ProviderDelta::Text(value.to_owned()));
+                        }
+                    }
                 }
             }
             (None, Some(call_value)) => {
@@ -444,8 +456,16 @@ fn decode_parts(
                     tool_calls,
                     total_argument_bytes,
                     seen_ids,
-                    ProviderToolCall::new(id, name, arguments),
+                    ProviderToolCall::new(id.clone(), name.to_owned(), arguments.clone()),
                 )?;
+                if let Some(sink) = sink.as_deref_mut() {
+                    sink.on_delta(ProviderDelta::ToolCallStart {
+                        id: id.clone(),
+                        name: name.to_owned(),
+                    });
+                    sink.on_delta(ProviderDelta::ToolCallArgs(arguments));
+                    sink.on_delta(ProviderDelta::ToolCallEnd { id });
+                }
             }
             (None, None) => {
                 return Err(ProviderError::malformed_response(format!(
@@ -509,13 +529,31 @@ fn decode_usage(usage: Option<&Value>) -> GeminiUsage {
 }
 
 pub fn decode_stream(body: &[u8]) -> Result<GeminiResponse, ProviderError> {
-    let mut state = StreamState::default();
+    decode_stream_inner(body, None)
+}
+
+/// Decode a Gemini SSE stream, feeding every native delta to `sink`.
+pub fn decode_stream_with_sink(
+    body: &[u8],
+    sink: &mut dyn DeltaSink,
+) -> Result<GeminiResponse, ProviderError> {
+    decode_stream_inner(body, Some(sink))
+}
+
+fn decode_stream_inner(
+    body: &[u8],
+    sink: Option<&mut dyn DeltaSink>,
+) -> Result<GeminiResponse, ProviderError> {
+    let mut state = StreamState {
+        sink,
+        ..StreamState::default()
+    };
     for_each_sse_event(body, |_event_name, data| state.consume(data))?;
     state.finish()
 }
 
 #[derive(Default)]
-struct StreamState {
+struct StreamState<'a> {
     content: String,
     thinking: String,
     tool_calls: Vec<ProviderToolCall>,
@@ -524,9 +562,10 @@ struct StreamState {
     usage: GeminiUsage,
     finish_reason: Option<String>,
     chunks: usize,
+    sink: Option<&'a mut dyn DeltaSink>,
 }
 
-impl StreamState {
+impl StreamState<'_> {
     fn consume(&mut self, data: &[u8]) -> Result<(), ProviderError> {
         let object = parse_json_object(data, "gemini stream chunk")?;
         self.chunks = self.chunks.saturating_add(1);
@@ -592,6 +631,7 @@ impl StreamState {
             &mut self.tool_calls,
             &mut self.total_argument_bytes,
             &mut self.seen_ids,
+            self.sink.as_deref_mut(),
         )?;
         if finish_reason.is_some() {
             self.finish_reason = finish_reason;

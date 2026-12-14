@@ -12,8 +12,8 @@ use super::api_mode::{
     validate_tool_definitions,
 };
 use super::{
-    validate_tool_name, CompletionMode, ProviderError, ProviderMessage, ProviderMessageRole,
-    ProviderResponse, ProviderToolCall, Usage, MAX_ASSISTANT_CONTENT_BYTES,
+    validate_tool_name, CompletionMode, DeltaSink, ProviderDelta, ProviderError, ProviderMessage,
+    ProviderMessageRole, ProviderResponse, ProviderToolCall, Usage, MAX_ASSISTANT_CONTENT_BYTES,
     MAX_PROVIDER_TOOL_CALLS, MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES,
     MAX_PROVIDER_TOOL_CALL_ID_BYTES,
 };
@@ -445,8 +445,21 @@ pub fn decode_stream(body: &[u8]) -> Result<AnthropicResponse, ProviderError> {
     state.finish()
 }
 
+/// Decode a Messages SSE stream, feeding every native delta to `sink`.
+pub fn decode_stream_with_sink(
+    body: &[u8],
+    sink: &mut dyn DeltaSink,
+) -> Result<AnthropicResponse, ProviderError> {
+    let mut state = StreamState {
+        sink: Some(sink),
+        ..StreamState::default()
+    };
+    for_each_sse_event(body, |event_name, data| state.consume(event_name, data))?;
+    state.finish()
+}
+
 #[derive(Default)]
-struct StreamState {
+struct StreamState<'a> {
     content: String,
     thinking: Vec<String>,
     blocks: BTreeMap<usize, OpenBlock>,
@@ -458,6 +471,7 @@ struct StreamState {
     started: bool,
     saw_message_delta: bool,
     stopped: bool,
+    sink: Option<&'a mut dyn DeltaSink>,
 }
 
 enum OpenBlock {
@@ -471,7 +485,13 @@ enum OpenBlock {
     Redacted,
 }
 
-impl StreamState {
+impl StreamState<'_> {
+    fn emit(&mut self, delta: ProviderDelta) {
+        if let Some(sink) = self.sink.as_deref_mut() {
+            sink.on_delta(delta);
+        }
+    }
+
     fn consume(&mut self, event_name: Option<&str>, data: &[u8]) -> Result<(), ProviderError> {
         let object = parse_json_object(data, "anthropic stream event")?;
         let event_type = object.get("type").and_then(Value::as_str).ok_or_else(|| {
@@ -542,10 +562,14 @@ impl StreamState {
                         "anthropic content_block_start block has no string type",
                     )
                 })?;
+                let mut inline_deltas = Vec::new();
                 let open = match kind {
                     "text" => {
                         let text = block.get("text").and_then(Value::as_str).unwrap_or("");
                         append_content(&mut self.content, text)?;
+                        if !text.is_empty() {
+                            inline_deltas.push(ProviderDelta::Text(text.to_owned()));
+                        }
                         OpenBlock::Text
                     }
                     "thinking" => {
@@ -558,6 +582,9 @@ impl StreamState {
                                         "anthropic thinking block has no string thinking",
                                     )
                                 })?;
+                        if !text.is_empty() {
+                            inline_deltas.push(ProviderDelta::Reasoning(text.to_owned()));
+                        }
                         OpenBlock::Thinking(text.to_owned())
                     }
                     "tool_use" => {
@@ -582,6 +609,13 @@ impl StreamState {
                             serialize_object(input, "anthropic streamed tool input")
                                 .map_err(as_malformed)?
                         };
+                        inline_deltas.push(ProviderDelta::ToolCallStart {
+                            id: id.to_owned(),
+                            name: name.to_owned(),
+                        });
+                        if !input.is_empty() {
+                            inline_deltas.push(ProviderDelta::ToolCallArgs(input.clone()));
+                        }
                         OpenBlock::ToolUse {
                             id: id.to_owned(),
                             name: name.to_owned(),
@@ -596,6 +630,9 @@ impl StreamState {
                     }
                 };
                 self.blocks.insert(index, open);
+                for delta in inline_deltas {
+                    self.emit(delta);
+                }
                 Ok(())
             }
             "content_block_delta" => {
@@ -619,6 +656,7 @@ impl StreamState {
                         "anthropic content_block_delta references an unopened block",
                     )
                 })?;
+                let mut emitted = None;
                 match (block, kind) {
                     (OpenBlock::Text, "text_delta") => {
                         let text = delta.get("text").and_then(Value::as_str).ok_or_else(|| {
@@ -627,6 +665,9 @@ impl StreamState {
                             )
                         })?;
                         append_content(&mut self.content, text)?;
+                        if !text.is_empty() {
+                            emitted = Some(ProviderDelta::Text(text.to_owned()));
+                        }
                     }
                     (OpenBlock::Text, "citations_delta") => {}
                     (OpenBlock::Thinking(buffer), "thinking_delta") => {
@@ -645,6 +686,9 @@ impl StreamState {
                             ));
                         }
                         buffer.push_str(text);
+                        if !text.is_empty() {
+                            emitted = Some(ProviderDelta::Reasoning(text.to_owned()));
+                        }
                     }
                     (OpenBlock::Thinking(_), "signature_delta") => {
                         if !delta
@@ -674,6 +718,9 @@ impl StreamState {
                             ));
                         }
                         input.push_str(partial);
+                        if !partial.is_empty() {
+                            emitted = Some(ProviderDelta::ToolCallArgs(partial.to_owned()));
+                        }
                     }
                     (OpenBlock::Redacted, "signature_delta") => {}
                     _ => {
@@ -681,6 +728,9 @@ impl StreamState {
                             "anthropic stream delta type {kind:?} does not match its content block"
                         )))
                     }
+                }
+                if let Some(delta) = emitted {
+                    self.emit(delta);
                 }
                 Ok(())
             }
@@ -712,12 +762,14 @@ impl StreamState {
                         })?;
                         let arguments = serialize_object(&value, "anthropic streamed tool input")
                             .map_err(as_malformed)?;
+                        let call_id = id.clone();
                         push_tool_call(
                             &mut self.tool_calls,
                             &mut self.total_argument_bytes,
                             &mut self.seen_ids,
                             ProviderToolCall::new(id, name, arguments),
                         )?;
+                        self.emit(ProviderDelta::ToolCallEnd { id: call_id });
                     }
                 }
                 Ok(())

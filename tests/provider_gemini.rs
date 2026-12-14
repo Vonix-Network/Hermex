@@ -1,8 +1,8 @@
 use hermes_agent_rs::provider::api_mode::{ApiMode, ApiModeProvider};
 use hermes_agent_rs::provider::gemini;
 use hermes_agent_rs::provider::{
-    CompletionMode, Provider, ProviderErrorKind, ProviderMessage, ProviderRequest,
-    ProviderToolCall, ProviderToolCallingRequest,
+    CompletionMode, DeltaSink, Provider, ProviderDelta, ProviderErrorKind, ProviderMessage,
+    ProviderRequest, ProviderToolCall, ProviderToolCallingRequest,
 };
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -90,6 +90,15 @@ fn request_body(request: &[u8]) -> Value {
         .position(|window| window == b"\r\n\r\n")
         .expect("captured request headers");
     serde_json::from_slice(&request[header_end + 4..]).expect("captured request JSON")
+}
+
+#[derive(Default)]
+struct CollectedDeltas(Vec<ProviderDelta>);
+
+impl DeltaSink for CollectedDeltas {
+    fn on_delta(&mut self, delta: ProviderDelta) {
+        self.0.push(delta);
+    }
 }
 
 #[test]
@@ -203,6 +212,7 @@ fn gemini_function_call_response_and_request_encoding_round_trip() {
             model: "gemini-3.8-flash",
             messages: &messages,
             tools: &tools,
+            system: None,
         })
         .expect("gemini tool-calling response");
     assert_eq!(response.finish_reason.as_deref(), Some("STOP"));
@@ -290,6 +300,51 @@ fn gemini_streaming_assembles_text_and_reports_usage() {
 
     let parsed = gemini::decode_stream(response_body.as_bytes()).expect("gemini stream usage");
     assert_eq!(parsed.usage.total_tokens, Some(7));
+
+    let mut sink = CollectedDeltas::default();
+    let streamed = gemini::decode_stream_with_sink(response_body.as_bytes(), &mut sink)
+        .expect("gemini stream deltas");
+    assert_eq!(streamed.response.content, "sunny");
+    assert_eq!(
+        sink.0,
+        vec![
+            ProviderDelta::Text("sun".into()),
+            ProviderDelta::Text("ny".into()),
+        ]
+    );
+}
+
+#[test]
+fn gemini_tool_calling_request_places_the_system_prompt_in_system_instruction() {
+    let response_body =
+        r#"{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"#;
+    let server = fixture_server(http_response("application/json", response_body));
+    let provider = ApiModeProvider::new(
+        ApiMode::GoogleGenerate,
+        &server.base_url,
+        "gemini-3.8-flash",
+    )
+    .with_api_key("gemini-test-key");
+    let messages = vec![ProviderMessage::user("hello")];
+    let response = provider
+        .execute_tool_calling(&ProviderToolCallingRequest {
+            model: "gemini-3.8-flash",
+            messages: &messages,
+            tools: &[],
+            system: Some("Be terse."),
+        })
+        .expect("gemini tool-calling response");
+    assert_eq!(response.content, "ok");
+
+    let body = request_body(&server.finish());
+    assert_eq!(
+        body["systemInstruction"],
+        json!({"parts": [{"text": "Be terse."}]})
+    );
+    assert_eq!(
+        body["contents"],
+        json!([{"role": "user", "parts": [{"text": "hello"}]}])
+    );
 }
 
 #[test]

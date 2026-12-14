@@ -13,10 +13,10 @@ use super::ollama::{self, OllamaRequest};
 use super::openai_responses;
 use super::{
     decode_chunked_body, find_http_header_end, parse_json_completion, parse_streaming_sse,
-    response_framing, validate_tool_call, CompletionMode, Provider, ProviderConversationRequest,
-    ProviderError, ProviderErrorKind, ProviderMessage, ProviderRequest, ProviderResponse,
-    ProviderRoute, ProviderToolCall, ProviderToolCallingRequest, ResponseFraming,
-    MAX_ASSISTANT_CONTENT_BYTES, MAX_HTTP_RESPONSE_BYTES, MAX_PROVIDER_TOOL_CALLS,
+    response_framing, validate_tool_call, CompletionMode, DeltaSink, Provider,
+    ProviderConversationRequest, ProviderError, ProviderErrorKind, ProviderMessage,
+    ProviderRequest, ProviderResponse, ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
+    ResponseFraming, MAX_ASSISTANT_CONTENT_BYTES, MAX_HTTP_RESPONSE_BYTES, MAX_PROVIDER_TOOL_CALLS,
     MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES, MAX_REQUEST_BODY_BYTES, MAX_TOOL_CONVERSATION_MESSAGES,
 };
 use crate::config;
@@ -221,6 +221,29 @@ impl ApiMode {
             },
         }
     }
+
+    /// Decode a native stream, feeding each delta to `sink`.
+    pub fn decode_stream_with_sink(
+        self,
+        body: &[u8],
+        sink: &mut dyn DeltaSink,
+    ) -> Result<ProviderResponse, ProviderError> {
+        match self {
+            Self::OpenAiChat => super::parse_streaming_sse_with_sink(body, Some(sink)),
+            Self::AnthropicMessages => {
+                anthropic::decode_stream_with_sink(body, sink).map(|parsed| parsed.response)
+            }
+            Self::GoogleGenerate => {
+                gemini::decode_stream_with_sink(body, sink).map(|parsed| parsed.response)
+            }
+            Self::Ollama => {
+                ollama::decode_stream_with_sink(body, sink).map(|parsed| parsed.response)
+            }
+            Self::OpenAiResponses => {
+                openai_responses::decode_stream_with_sink(body, sink).map(|parsed| parsed.response)
+            }
+        }
+    }
 }
 
 /// One bounded request in API-mode form. `system` is the optional top-level
@@ -312,7 +335,9 @@ impl ApiModeProvider {
         model: &str,
         messages: &[ProviderMessage],
         tools: &[Value],
+        system: Option<&str>,
         mode: CompletionMode,
+        sink: Option<&mut dyn DeltaSink>,
     ) -> Result<ProviderResponse, ProviderError> {
         let path = self
             .mode
@@ -322,7 +347,7 @@ impl ApiModeProvider {
             model,
             messages,
             tools,
-            system: self.system.as_deref(),
+            system: system.or(self.system.as_deref()),
             max_tokens: self.max_tokens,
             mode,
         };
@@ -420,7 +445,10 @@ impl ApiModeProvider {
         if !(200..300).contains(&status) {
             return Err(ProviderError::http_status(status));
         }
-        let mut response = self.mode.decode_response(&body, mode)?;
+        let mut response = match sink {
+            Some(sink) => self.mode.decode_stream_with_sink(&body, sink)?,
+            None => self.mode.decode_response(&body, mode)?,
+        };
         if response.usage.cost_usd.is_none() {
             response.usage.cost_usd =
                 super::catalog::usage_cost_usd(self.mode.provider_slug(), model, &response.usage);
@@ -456,6 +484,7 @@ impl Provider for ApiModeProvider {
             model: request.model,
             messages: std::slice::from_ref(&message),
             mode: request.mode,
+            system: None,
         })
     }
 
@@ -464,7 +493,30 @@ impl Provider for ApiModeProvider {
         request: &ProviderConversationRequest<'_>,
     ) -> Result<ProviderResponse, ProviderError> {
         validate_request_messages(request.model, request.messages)?;
-        self.send(request.model, request.messages, &[], request.mode)
+        self.send(
+            request.model,
+            request.messages,
+            &[],
+            request.system,
+            request.mode,
+            None,
+        )
+    }
+
+    fn execute_conversation_with_sink(
+        &self,
+        request: &ProviderConversationRequest<'_>,
+        sink: &mut dyn DeltaSink,
+    ) -> Result<ProviderResponse, ProviderError> {
+        validate_request_messages(request.model, request.messages)?;
+        self.send(
+            request.model,
+            request.messages,
+            &[],
+            request.system,
+            CompletionMode::Streaming,
+            Some(sink),
+        )
     }
 
     fn execute_tool_calling(
@@ -477,7 +529,26 @@ impl Provider for ApiModeProvider {
             request.model,
             request.messages,
             request.tools,
+            request.system,
             CompletionMode::NonStreaming,
+            None,
+        )
+    }
+
+    fn execute_tool_calling_with_sink(
+        &self,
+        request: &ProviderToolCallingRequest<'_>,
+        sink: &mut dyn DeltaSink,
+    ) -> Result<ProviderResponse, ProviderError> {
+        validate_request_messages(request.model, request.messages)?;
+        validate_tool_definitions(request.tools)?;
+        self.send(
+            request.model,
+            request.messages,
+            request.tools,
+            request.system,
+            CompletionMode::Streaming,
+            Some(sink),
         )
     }
 }

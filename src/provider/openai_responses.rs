@@ -13,8 +13,9 @@ use super::api_mode::{
     validate_request_messages, validate_system, validate_tool_definitions,
 };
 use super::{
-    CompletionMode, ProviderError, ProviderMessage, ProviderMessageRole, ProviderResponse,
-    ProviderToolCall, Usage as ProviderUsage, MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES,
+    CompletionMode, DeltaSink, ProviderDelta, ProviderError, ProviderMessage, ProviderMessageRole,
+    ProviderResponse, ProviderToolCall, Usage as ProviderUsage,
+    MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -462,13 +463,31 @@ impl OutputParser {
 
 /// Decode an SSE Responses stream.
 pub fn decode_stream(body: &[u8]) -> Result<ParsedResponses, ProviderError> {
-    let mut state = StreamState::default();
+    decode_stream_inner(body, None)
+}
+
+/// Decode a Responses SSE stream, feeding every native delta to `sink`.
+pub fn decode_stream_with_sink(
+    body: &[u8],
+    sink: &mut dyn DeltaSink,
+) -> Result<ParsedResponses, ProviderError> {
+    decode_stream_inner(body, Some(sink))
+}
+
+fn decode_stream_inner(
+    body: &[u8],
+    sink: Option<&mut dyn DeltaSink>,
+) -> Result<ParsedResponses, ProviderError> {
+    let mut state = StreamState {
+        sink,
+        ..StreamState::default()
+    };
     for_each_sse_event(body, |event, data| state.consume(event, data))?;
     state.finish()
 }
 
 #[derive(Default)]
-struct StreamState {
+struct StreamState<'a> {
     content: String,
     calls: Vec<ProviderToolCall>,
     usage: Option<Usage>,
@@ -479,6 +498,8 @@ struct StreamState {
     seen_call_ids: BTreeSet<String>,
     total_argument_bytes: usize,
     completed_payload: Option<Value>,
+    started_items: BTreeSet<String>,
+    sink: Option<&'a mut dyn DeltaSink>,
 }
 
 struct PendingCall {
@@ -487,7 +508,13 @@ struct PendingCall {
     arguments: String,
 }
 
-impl StreamState {
+impl StreamState<'_> {
+    fn emit(&mut self, delta: ProviderDelta) {
+        if let Some(sink) = self.sink.as_deref_mut() {
+            sink.on_delta(delta);
+        }
+    }
+
     fn consume(&mut self, event: Option<&str>, data: &[u8]) -> Result<(), ProviderError> {
         if data == b"[DONE]" {
             return Ok(());
@@ -513,6 +540,19 @@ impl StreamState {
                     )
                 })?;
                 append_content(&mut self.content, delta)?;
+                if !delta.is_empty() {
+                    self.emit(ProviderDelta::Text(delta.to_owned()));
+                }
+            }
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                let delta = object.get("delta").and_then(Value::as_str).ok_or_else(|| {
+                    ProviderError::malformed_response(
+                        "responses reasoning delta has no delta string",
+                    )
+                })?;
+                if !delta.is_empty() {
+                    self.emit(ProviderDelta::Reasoning(delta.to_owned()));
+                }
             }
             "response.output_item.added" => {
                 if let Some(item) = object.get("item").and_then(Value::as_object) {
@@ -543,7 +583,16 @@ impl StreamState {
                                 .unwrap_or_default()
                                 .to_owned(),
                         };
-                        self.pending.insert(key, pending);
+                        let start = pending.id.clone().zip(pending.name.clone());
+                        let initial_arguments = pending.arguments.clone();
+                        self.pending.insert(key.clone(), pending);
+                        if let Some((id, name)) = start {
+                            self.started_items.insert(key);
+                            self.emit(ProviderDelta::ToolCallStart { id, name });
+                            if !initial_arguments.is_empty() {
+                                self.emit(ProviderDelta::ToolCallArgs(initial_arguments));
+                            }
+                        }
                     }
                 }
             }
@@ -554,19 +603,41 @@ impl StreamState {
                         "responses function_call_arguments.delta has no delta string",
                     )
                 })?;
-                let pending = self.pending.entry(key).or_insert_with(|| PendingCall {
-                    id: None,
-                    name: None,
-                    arguments: String::new(),
-                });
-                if pending.arguments.len().saturating_add(delta.len())
-                    > MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES
+                let start;
                 {
-                    return Err(ProviderError::malformed_response(
-                        "responses function_call arguments exceed the bounded argument size",
-                    ));
+                    let pending = self
+                        .pending
+                        .entry(key.clone())
+                        .or_insert_with(|| PendingCall {
+                            id: None,
+                            name: None,
+                            arguments: String::new(),
+                        });
+                    if pending.arguments.len().saturating_add(delta.len())
+                        > MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES
+                    {
+                        return Err(ProviderError::malformed_response(
+                            "responses function_call arguments exceed the bounded argument size",
+                        ));
+                    }
+                    pending.arguments.push_str(delta);
+                    start = if self.started_items.contains(&key) {
+                        None
+                    } else {
+                        pending
+                            .id
+                            .clone()
+                            .zip(pending.name.clone())
+                            .map(|(id, name)| ProviderDelta::ToolCallStart { id, name })
+                    };
                 }
-                pending.arguments.push_str(delta);
+                if let Some(start) = start {
+                    self.started_items.insert(key);
+                    self.emit(start);
+                }
+                if !delta.is_empty() {
+                    self.emit(ProviderDelta::ToolCallArgs(delta.to_owned()));
+                }
             }
             "response.function_call_arguments.done" => {
                 let key = self.event_item_key(object)?;
@@ -694,6 +765,15 @@ impl StreamState {
                 if parsed.usage.is_none() {
                     parsed.usage = self.usage;
                 }
+                let ids = parsed
+                    .response
+                    .tool_calls
+                    .iter()
+                    .map(|call| call.id.clone())
+                    .collect::<Vec<_>>();
+                for id in ids {
+                    self.emit(ProviderDelta::ToolCallEnd { id });
+                }
                 return Ok(parsed);
             }
         }
@@ -702,6 +782,14 @@ impl StreamState {
             if let Some(pending) = self.pending.remove(&key) {
                 self.push_call(&key, pending)?;
             }
+        }
+        let ids = self
+            .calls
+            .iter()
+            .map(|call| call.id.clone())
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.emit(ProviderDelta::ToolCallEnd { id });
         }
         let finish_reason = if !self.calls.is_empty() {
             Some("tool_calls".to_owned())

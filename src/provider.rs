@@ -239,6 +239,9 @@ pub struct ProviderToolCallingRequest<'a> {
     pub model: &'a str,
     pub messages: &'a [ProviderMessage],
     pub tools: &'a [serde_json::Value],
+    /// Optional system prompt placed in the mode's native slot. `None` keeps the
+    /// request byte-identical to a request built before this slot existed.
+    pub system: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,6 +277,8 @@ pub struct ProviderConversationRequest<'a> {
     pub model: &'a str,
     pub messages: &'a [ProviderMessage],
     pub mode: CompletionMode,
+    /// Optional system prompt placed in the mode's native slot.
+    pub system: Option<&'a str>,
 }
 
 /// Token and cost usage reported by one provider response.
@@ -319,6 +324,30 @@ pub struct ProviderResponse {
     /// Usage decoded from the provider's response block. Missing or malformed
     /// usage is represented by empty fields, never by a turn failure.
     pub usage: Usage,
+}
+
+/// One incremental piece of a provider response, delivered while its native
+/// stream is decoded. The finished [`ProviderResponse`] is still returned in
+/// full: the delta channel is additive and never replaces it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderDelta {
+    /// A non-empty assistant text fragment.
+    Text(String),
+    /// A non-empty reasoning/thinking fragment.
+    Reasoning(String),
+    /// A tool call announced by the stream, before its arguments finish.
+    ToolCallStart { id: String, name: String },
+    /// One raw argument fragment for the most recently started tool call.
+    ToolCallArgs(String),
+    /// The stream finished the tool call identified by `id`.
+    ToolCallEnd { id: String },
+}
+
+/// Receives [`ProviderDelta`] values from a provider's native stream.
+///
+/// Implementations must not block; the provider calls this from its decoder.
+pub trait DeltaSink {
+    fn on_delta(&mut self, delta: ProviderDelta);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -484,6 +513,18 @@ pub trait Provider {
         })
     }
 
+    /// Sink-aware conversation execution. The default implementation is the
+    /// buffered seam and emits no deltas; a streaming transport overrides it.
+    /// Callers that receive no text deltas still emit the assembled answer once,
+    /// so buffered providers keep their existing single-chunk behavior.
+    fn execute_conversation_with_sink(
+        &self,
+        request: &ProviderConversationRequest<'_>,
+        _sink: &mut dyn DeltaSink,
+    ) -> Result<ProviderResponse, ProviderError> {
+        self.execute_conversation(request)
+    }
+
     /// Explicit opt-in seam for provider tool-call responses. The default is a
     /// capability refusal, not a silent text fallback: a provider that cannot
     /// return tool calls must not look like one the agent loop can drive.
@@ -494,6 +535,17 @@ pub trait Provider {
         Err(ProviderError::unsupported(
             "tool-calling completions are unsupported by this provider",
         ))
+    }
+
+    /// Sink-aware tool-calling execution. A streaming transport requests its
+    /// native stream and feeds every decoded event to `sink`; the default keeps
+    /// the buffered request and emits no deltas.
+    fn execute_tool_calling_with_sink(
+        &self,
+        request: &ProviderToolCallingRequest<'_>,
+        _sink: &mut dyn DeltaSink,
+    ) -> Result<ProviderResponse, ProviderError> {
+        self.execute_tool_calling(request)
     }
 }
 
@@ -789,6 +841,7 @@ impl Provider for LocalOpenAiProvider {
             model: request.model,
             messages: std::slice::from_ref(&message),
             mode: request.mode,
+            system: None,
         })
     }
 
@@ -796,64 +849,40 @@ impl Provider for LocalOpenAiProvider {
         &self,
         request: &ProviderConversationRequest<'_>,
     ) -> Result<ProviderResponse, ProviderError> {
-        if request.model.trim().is_empty() {
-            return Err(ProviderError::invalid_request(
-                "provider request model must not be empty",
-            ));
-        }
-        if request.messages.is_empty() {
-            return Err(ProviderError::invalid_request(
-                "conversation request must contain at least one message",
-            ));
-        }
-        if request.messages.len() > MAX_TOOL_CONVERSATION_MESSAGES {
-            return Err(ProviderError::invalid_request(
-                "conversation request exceeds the bounded conversation length",
-            ));
-        }
-        let messages = request
-            .messages
-            .iter()
-            .map(ProviderMessage::to_wire)
-            .collect::<Result<Vec<_>, _>>()?;
+        validate_local_request(request.model, request.messages, "conversation")?;
+        let messages = encode_openai_messages(request.messages, request.system)?;
         let body = serde_json::to_vec(&json!({
             "model": request.model,
             "messages": messages,
             "stream": request.mode == CompletionMode::Streaming
         }))
         .map_err(encode_error)?;
-        self.send_json(body, request.mode)
+        self.send_json(body, request.mode, None)
+    }
+
+    fn execute_conversation_with_sink(
+        &self,
+        request: &ProviderConversationRequest<'_>,
+        sink: &mut dyn DeltaSink,
+    ) -> Result<ProviderResponse, ProviderError> {
+        validate_local_request(request.model, request.messages, "conversation")?;
+        let messages = encode_openai_messages(request.messages, request.system)?;
+        let body = serde_json::to_vec(&json!({
+            "model": request.model,
+            "messages": messages,
+            "stream": true
+        }))
+        .map_err(encode_error)?;
+        self.send_json(body, CompletionMode::Streaming, Some(sink))
     }
 
     fn execute_tool_calling(
         &self,
         request: &ProviderToolCallingRequest<'_>,
     ) -> Result<ProviderResponse, ProviderError> {
-        if request.model.trim().is_empty() {
-            return Err(ProviderError::invalid_request(
-                "provider request model must not be empty",
-            ));
-        }
-        if request.messages.is_empty() {
-            return Err(ProviderError::invalid_request(
-                "tool-calling request must contain at least one message",
-            ));
-        }
-        if request.messages.len() > MAX_TOOL_CONVERSATION_MESSAGES {
-            return Err(ProviderError::invalid_request(
-                "tool-calling request exceeds the bounded conversation length",
-            ));
-        }
-        if request.tools.len() > 128 {
-            return Err(ProviderError::invalid_request(
-                "tool-calling request exceeds the bounded tool definition count",
-            ));
-        }
-        let messages = request
-            .messages
-            .iter()
-            .map(ProviderMessage::to_wire)
-            .collect::<Result<Vec<_>, _>>()?;
+        validate_local_request(request.model, request.messages, "tool-calling")?;
+        validate_local_tools(request.tools)?;
+        let messages = encode_openai_messages(request.messages, request.system)?;
         let body = serde_json::to_vec(&json!({
             "model": request.model,
             "messages": messages,
@@ -861,8 +890,75 @@ impl Provider for LocalOpenAiProvider {
             "stream": false
         }))
         .map_err(encode_error)?;
-        self.send_json(body, CompletionMode::NonStreaming)
+        self.send_json(body, CompletionMode::NonStreaming, None)
     }
+
+    fn execute_tool_calling_with_sink(
+        &self,
+        request: &ProviderToolCallingRequest<'_>,
+        sink: &mut dyn DeltaSink,
+    ) -> Result<ProviderResponse, ProviderError> {
+        validate_local_request(request.model, request.messages, "tool-calling")?;
+        validate_local_tools(request.tools)?;
+        let messages = encode_openai_messages(request.messages, request.system)?;
+        let body = serde_json::to_vec(&json!({
+            "model": request.model,
+            "messages": messages,
+            "tools": request.tools,
+            "stream": true
+        }))
+        .map_err(encode_error)?;
+        self.send_json(body, CompletionMode::Streaming, Some(sink))
+    }
+}
+
+fn validate_local_request(
+    model: &str,
+    messages: &[ProviderMessage],
+    context: &str,
+) -> Result<(), ProviderError> {
+    if model.trim().is_empty() {
+        return Err(ProviderError::invalid_request(
+            "provider request model must not be empty",
+        ));
+    }
+    if messages.is_empty() {
+        return Err(ProviderError::invalid_request(format!(
+            "{context} request must contain at least one message"
+        )));
+    }
+    if messages.len() > MAX_TOOL_CONVERSATION_MESSAGES {
+        return Err(ProviderError::invalid_request(format!(
+            "{context} request exceeds the bounded conversation length"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_local_tools(tools: &[serde_json::Value]) -> Result<(), ProviderError> {
+    if tools.len() > 128 {
+        return Err(ProviderError::invalid_request(
+            "tool-calling request exceeds the bounded tool definition count",
+        ));
+    }
+    Ok(())
+}
+
+/// Encode chat-completions messages with the optional system prompt in the
+/// leading `system` slot. `None` produces exactly the previous message list.
+fn encode_openai_messages(
+    messages: &[ProviderMessage],
+    system: Option<&str>,
+) -> Result<Vec<serde_json::Value>, ProviderError> {
+    let mut encoded = Vec::with_capacity(messages.len() + usize::from(system.is_some()));
+    if let Some(system) = system {
+        api_mode::validate_system(system)?;
+        encoded.push(json!({"role": "system", "content": system}));
+    }
+    for message in messages {
+        encoded.push(message.to_wire()?);
+    }
+    Ok(encoded)
 }
 
 impl LocalOpenAiProvider {
@@ -870,6 +966,7 @@ impl LocalOpenAiProvider {
         &self,
         body: Vec<u8>,
         mode: CompletionMode,
+        sink: Option<&mut dyn DeltaSink>,
     ) -> Result<ProviderResponse, ProviderError> {
         if body.len() > MAX_REQUEST_BODY_BYTES {
             return Err(ProviderError::invalid_request(
@@ -947,7 +1044,7 @@ impl LocalOpenAiProvider {
                 "local provider response exceeds the bounded response size",
             ));
         }
-        parse_provider_response(&response, mode)
+        parse_provider_response_with_sink(&response, mode, sink)
     }
 }
 
@@ -1195,9 +1292,18 @@ fn parse_local_response(response: &[u8]) -> Result<CompletionResponse, AppError>
         .map_err(AppError::from)
 }
 
+#[cfg(test)]
 fn parse_provider_response(
     response: &[u8],
     mode: CompletionMode,
+) -> Result<ProviderResponse, ProviderError> {
+    parse_provider_response_with_sink(response, mode, None)
+}
+
+fn parse_provider_response_with_sink(
+    response: &[u8],
+    mode: CompletionMode,
+    sink: Option<&mut dyn DeltaSink>,
 ) -> Result<ProviderResponse, ProviderError> {
     if response.len() > MAX_HTTP_RESPONSE_BYTES {
         return Err(ProviderError::malformed_response(
@@ -1246,7 +1352,7 @@ fn parse_provider_response(
     }
     let body = decoded_body.as_deref().unwrap_or(raw_body);
     match mode {
-        CompletionMode::Streaming => parse_streaming_sse(body),
+        CompletionMode::Streaming => parse_streaming_sse_with_sink(body, sink),
         CompletionMode::NonStreaming => parse_json_completion(body, mode),
     }
 }
@@ -1581,7 +1687,18 @@ fn parse_provider_tool_calls(
 }
 
 pub fn parse_streaming_sse(body: &[u8]) -> Result<ProviderResponse, ProviderError> {
-    let mut accumulator = StreamingAccumulator::default();
+    parse_streaming_sse_with_sink(body, None)
+}
+
+/// Decode an OpenAI-compatible SSE stream, feeding every native delta to `sink`.
+pub fn parse_streaming_sse_with_sink(
+    body: &[u8],
+    sink: Option<&mut dyn DeltaSink>,
+) -> Result<ProviderResponse, ProviderError> {
+    let mut accumulator = StreamingAccumulator {
+        sink,
+        ..StreamingAccumulator::default()
+    };
     let mut data = Vec::new();
     let mut event_name = None;
 
@@ -1642,7 +1759,15 @@ pub fn parse_streaming_sse(body: &[u8]) -> Result<ProviderResponse, ProviderErro
 }
 
 #[derive(Default)]
-struct StreamingAccumulator {
+struct StreamingToolCall {
+    id: Option<String>,
+    name: String,
+    arguments: String,
+    started: bool,
+}
+
+#[derive(Default)]
+struct StreamingAccumulator<'a> {
     content: String,
     finish_reason: Option<String>,
     usage: Usage,
@@ -1650,9 +1775,18 @@ struct StreamingAccumulator {
     terminal: bool,
     done: bool,
     events: usize,
+    sink: Option<&'a mut dyn DeltaSink>,
+    tool_calls: BTreeMap<usize, StreamingToolCall>,
+    tool_call_order: Vec<usize>,
 }
 
-impl StreamingAccumulator {
+impl StreamingAccumulator<'_> {
+    fn emit(&mut self, delta: ProviderDelta) {
+        if let Some(sink) = self.sink.as_deref_mut() {
+            sink.on_delta(delta);
+        }
+    }
+
     fn consume_event(
         &mut self,
         event_name: Option<&str>,
@@ -1722,12 +1856,38 @@ impl StreamingAccumulator {
             let delta = delta.as_object().ok_or_else(|| {
                 ProviderError::malformed_response("local provider SSE delta is not an object")
             })?;
+            let mut pending = Vec::new();
+            if let Some(reasoning) = delta.get("reasoning_content") {
+                if !reasoning.is_null() {
+                    let reasoning = reasoning.as_str().ok_or_else(|| {
+                        ProviderError::malformed_response(
+                            "local provider SSE reasoning_content is not a string or null",
+                        )
+                    })?;
+                    if !reasoning.is_empty() {
+                        pending.push(ProviderDelta::Reasoning(reasoning.to_owned()));
+                    }
+                }
+            }
+            let before = self.content.len();
             append_stream_content(&mut self.content, delta.get("content"))?;
+            if self.content.len() > before {
+                pending.push(ProviderDelta::Text(self.content[before..].to_owned()));
+            }
+            self.consume_tool_call_deltas(delta.get("tool_calls"), &mut pending)?;
+            for delta in pending {
+                self.emit(delta);
+            }
         } else if let Some(message) = choice.get("message") {
             let message = message.as_object().ok_or_else(|| {
                 ProviderError::malformed_response("local provider SSE message is not an object")
             })?;
+            let before = self.content.len();
             append_stream_content(&mut self.content, message.get("content"))?;
+            if self.content.len() > before {
+                let text = self.content[before..].to_owned();
+                self.emit(ProviderDelta::Text(text));
+            }
         } else if !self.terminal {
             return Err(ProviderError::malformed_response(
                 "local provider SSE choice has no delta or message",
@@ -1736,7 +1896,139 @@ impl StreamingAccumulator {
         Ok(())
     }
 
-    fn finish(self) -> Result<ProviderResponse, ProviderError> {
+    fn consume_tool_call_deltas(
+        &mut self,
+        value: Option<&serde_json::Value>,
+        pending: &mut Vec<ProviderDelta>,
+    ) -> Result<(), ProviderError> {
+        let Some(value) = value else {
+            return Ok(());
+        };
+        if value.is_null() {
+            return Ok(());
+        }
+        let calls = value.as_array().ok_or_else(|| {
+            ProviderError::malformed_response("local provider SSE tool_calls is not an array")
+        })?;
+        for (position, call) in calls.iter().enumerate() {
+            let object = call.as_object().ok_or_else(|| {
+                ProviderError::malformed_response("local provider SSE tool call is not an object")
+            })?;
+            if let Some(kind) = object.get("type") {
+                if !kind.is_null() && kind.as_str() != Some("function") {
+                    return Err(ProviderError::malformed_response(
+                        "local provider SSE tool call has an unsupported type",
+                    ));
+                }
+            }
+            let index = match object.get("index") {
+                None | Some(serde_json::Value::Null) => position as u64,
+                Some(value) => value.as_u64().ok_or_else(|| {
+                    ProviderError::malformed_response(
+                        "local provider SSE tool call index is not an integer",
+                    )
+                })?,
+            };
+            let index = usize::try_from(index).map_err(|_| {
+                ProviderError::malformed_response(
+                    "local provider SSE tool call index is out of range",
+                )
+            })?;
+            if !self.tool_calls.contains_key(&index) {
+                if self.tool_calls.len() >= MAX_PROVIDER_TOOL_CALLS {
+                    return Err(ProviderError::malformed_response(
+                        "provider response exceeds the bounded tool-call count",
+                    ));
+                }
+                self.tool_calls.insert(index, StreamingToolCall::default());
+                self.tool_call_order.push(index);
+            }
+            let mut argument_fragment = None;
+            let mut start = None;
+            let entry = self
+                .tool_calls
+                .get_mut(&index)
+                .expect("tool-call entry was inserted above");
+            if let Some(id) = object.get("id") {
+                if !id.is_null() {
+                    entry.id = Some(
+                        id.as_str()
+                            .ok_or_else(|| {
+                                ProviderError::malformed_response(
+                                    "local provider SSE tool call id is not a string",
+                                )
+                            })?
+                            .to_owned(),
+                    );
+                }
+            }
+            if let Some(function) = object.get("function") {
+                let function = function.as_object().ok_or_else(|| {
+                    ProviderError::malformed_response(
+                        "local provider SSE tool call function is not an object",
+                    )
+                })?;
+                if let Some(name) = function.get("name") {
+                    if !name.is_null() {
+                        entry.name = name
+                            .as_str()
+                            .ok_or_else(|| {
+                                ProviderError::malformed_response(
+                                    "local provider SSE tool call name is not a string",
+                                )
+                            })?
+                            .to_owned();
+                    }
+                }
+                if let Some(arguments) = function.get("arguments") {
+                    if !arguments.is_null() {
+                        let fragment = arguments.as_str().ok_or_else(|| {
+                            ProviderError::malformed_response(
+                                "local provider SSE tool call arguments are not a string",
+                            )
+                        })?;
+                        if entry.arguments.len().saturating_add(fragment.len())
+                            > MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES
+                        {
+                            return Err(ProviderError::malformed_response(
+                                "streamed tool-call arguments exceed the bounded size",
+                            ));
+                        }
+                        entry.arguments.push_str(fragment);
+                        if !fragment.is_empty() {
+                            argument_fragment = Some(fragment.to_owned());
+                        }
+                    }
+                }
+            }
+            if !entry.started {
+                if let Some(id) = entry.id.clone() {
+                    if !entry.name.is_empty() {
+                        entry.started = true;
+                        start = Some(ProviderDelta::ToolCallStart {
+                            id,
+                            name: entry.name.clone(),
+                        });
+                    }
+                }
+            }
+            if let Some(start) = start {
+                pending.push(start);
+                // A fragment that arrived before the call's identity is delivered
+                // once, with the start, in stream order.
+                if !entry.arguments.is_empty() {
+                    pending.push(ProviderDelta::ToolCallArgs(entry.arguments.clone()));
+                }
+            } else if entry.started {
+                if let Some(fragment) = argument_fragment {
+                    pending.push(ProviderDelta::ToolCallArgs(fragment));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<ProviderResponse, ProviderError> {
         if !self.saw_choice {
             return Err(ProviderError::malformed_response(
                 "local provider SSE stream has no choices[0] entry",
@@ -1747,11 +2039,48 @@ impl StreamingAccumulator {
                 "local provider SSE stream ended without a terminal completion event",
             ));
         }
+        let mut tool_calls = Vec::with_capacity(self.tool_call_order.len());
+        let mut total_argument_bytes = 0usize;
+        let mut seen_ids = BTreeSet::new();
+        for index in std::mem::take(&mut self.tool_call_order) {
+            let call = self.tool_calls.remove(&index).ok_or_else(|| {
+                ProviderError::malformed_response(
+                    "local provider SSE tool call disappeared before completion",
+                )
+            })?;
+            let id = call
+                .id
+                .ok_or_else(|| ProviderError::malformed_response("streamed tool call has no id"))?;
+            if call.name.is_empty() {
+                return Err(ProviderError::malformed_response(
+                    "streamed tool call has no name",
+                ));
+            }
+            let arguments = if call.arguments.trim().is_empty() {
+                "{}".to_owned()
+            } else {
+                call.arguments
+            };
+            let call = ProviderToolCall::new(id, call.name, arguments);
+            validate_tool_call(
+                &call,
+                tool_calls.len(),
+                &mut total_argument_bytes,
+                &mut seen_ids,
+            )
+            .map_err(|error| ProviderError::malformed_response(error.message))?;
+            tool_calls.push(call);
+        }
+        for call in &tool_calls {
+            self.emit(ProviderDelta::ToolCallEnd {
+                id: call.id.clone(),
+            });
+        }
         Ok(ProviderResponse {
             content: self.content,
             mode: CompletionMode::Streaming,
             finish_reason: self.finish_reason,
-            tool_calls: Vec::new(),
+            tool_calls,
             usage: self.usage,
         })
     }

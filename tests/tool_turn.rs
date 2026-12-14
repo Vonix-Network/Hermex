@@ -477,7 +477,7 @@ async fn provider_tool_loop_resumes_clarify_and_persists_in_order() {
     );
     // The tool result carries the raw choices, not the display labels.
     let result: Value = serde_json::from_str(
-        requests[1]["messages"][2]["content"]
+        requests[1]["messages"][3]["content"]
             .as_str()
             .expect("tool result content"),
     )
@@ -490,7 +490,7 @@ async fn provider_tool_loop_resumes_clarify_and_persists_in_order() {
     // The second call in the same provider response ran only after the parked turn settled,
     // and its result follows the clarify result in call order.
     let echo: Value = serde_json::from_str(
-        requests[1]["messages"][3]["content"]
+        requests[1]["messages"][4]["content"]
             .as_str()
             .expect("echo result content"),
     )

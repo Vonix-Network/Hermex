@@ -1,32 +1,56 @@
 //! Terminal backend contracts ported from Hermes Agent v1.0.3 `terminal_backends/`.
 //!
-//! The local, Docker and SSH backends are implemented. Docker and SSH are selected by
-//! environment configuration in [`BackendKind::backend`]; without it they fail closed through
-//! [`UnavailableBackend`]. Modal is represented by [`UnavailableBackend`] only. Asking for an
+//! The local, Docker, SSH, sandbox (Modal/Daytona/Vercel CLI) and device backends are implemented
+//! here. Each is selected by environment configuration in [`BackendKind::backend`]; a backend
+//! whose CLI/config is absent fails closed through [`UnavailableBackend`] (or, for the device
+//! backend, [`device::DeviceBackend`]'s typed [`TerminalError::DeviceNotPaired`]). Asking for an
 //! unconfigured remote backend never falls back to executing on the host.
+//!
+//! PTY execution, sudo askpass delivery and file sync live in [`pty`], [`sudo`] and [`sync`]; they
+//! are deliberately separate from the pipe-based backends so no backend silently substitutes
+//! pipes for a terminal.
 //!
 //! Security rules enforced here:
 //! - child environments start empty and inherit only names listed on the spec (plus `PATH`),
 //!   so a secret that is present in the parent environment does not leak by default;
 //! - environment values are never logged or persisted by this module;
 //! - command strings stored by the process registry redact `NAME=value` assignments whose name
-//!   looks like a credential (see [`redact_secrets_in_command`]).
+//!   looks like a credential (see [`redact_secrets_in_command`]);
+//! - a sudo password never appears on a command line, in a helper script, or in a log line: the
+//!   askpass helper reads it from a 0600 FIFO inside a 0700 directory that is removed afterwards.
 
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub mod device;
 pub mod docker;
 pub mod local;
+pub mod modal;
+pub mod pty;
 pub mod registry;
 pub mod ssh;
 pub mod streams;
+pub mod sudo;
+pub mod sync;
 
+pub use device::{
+    DeviceBackend, DeviceBridgeConfig, DeviceDescriptor, DevicePathMap, DeviceTransport,
+    SocketDeviceTransport, NOT_RUN_PREFIX,
+};
 pub use docker::{DockerBackend, DockerConfig, DockerMount};
 pub use local::LocalBackend;
+pub use modal::{SandboxBackend, SandboxConfig, SandboxLimits, SandboxProvider};
+pub use pty::{PtyBackend, PtyExit, PtyQueryResponder, PtySession, PtySize};
 pub use registry::{global_registry, ProcessRegistry, ProcessSnapshot, WaitOutcome};
 pub use ssh::{SshAuth, SshBackend, SshConfig};
 pub use streams::{BoundedCapture, StreamStats, DEFAULT_OUTPUT_LIMIT_BYTES};
+pub use sudo::{SudoConfig, SudoError, SudoPlan, SudoSecret};
+pub use sync::{
+    decide as decide_sync_action, quoted_mkdir_command, quoted_rm_command,
+    sanitize_task_id_for_path, unique_parent_dirs, FileSync, LocalDirTransport, LocalFile, Mapping,
+    RemoteFile, SyncAction, SyncDecision, SyncError, SyncOperation, SyncReport, SyncTransport,
+};
 
 /// Default foreground deadline when a spec does not choose one.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -46,14 +70,20 @@ pub enum BackendKind {
     Docker,
     Ssh,
     Modal,
+    Daytona,
+    Vercel,
+    Device,
 }
 
 impl BackendKind {
-    pub const ALL: [BackendKind; 4] = [
+    pub const ALL: [BackendKind; 7] = [
         BackendKind::Local,
         BackendKind::Docker,
         BackendKind::Ssh,
         BackendKind::Modal,
+        BackendKind::Daytona,
+        BackendKind::Vercel,
+        BackendKind::Device,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -62,6 +92,9 @@ impl BackendKind {
             Self::Docker => "docker",
             Self::Ssh => "ssh",
             Self::Modal => "modal",
+            Self::Daytona => "daytona",
+            Self::Vercel => "vercel",
+            Self::Device => "device",
         }
     }
 
@@ -71,6 +104,9 @@ impl BackendKind {
             "docker" => Some(Self::Docker),
             "ssh" => Some(Self::Ssh),
             "modal" => Some(Self::Modal),
+            "daytona" => Some(Self::Daytona),
+            "vercel" => Some(Self::Vercel),
+            "device" => Some(Self::Device),
             _ => None,
         }
     }
@@ -88,7 +124,16 @@ impl BackendKind {
                 "ssh terminal backend is not configured (set HERMES_SSH_HOST, HERMES_SSH_USER and HERMES_SSH_WORKSPACE); it is not ported as a local fallback and no remote connection is attempted",
             ),
             Self::Modal => Some(
-                "modal terminal backend is not ported in this build; no sandbox is created",
+                "modal terminal backend is not configured or its CLI was not found; it is not ported as a host fallback, and no sandbox is created (set HERMES_MODAL_IMAGE and install the modal CLI)",
+            ),
+            Self::Daytona => Some(
+                "daytona terminal backend is not configured or its CLI was not found; it is not ported as a host fallback, and no sandbox is created (set HERMES_DAYTONA_IMAGE and install the daytona CLI)",
+            ),
+            Self::Vercel => Some(
+                "vercel terminal backend is not configured or its CLI was not found; it is not ported as a host fallback, and no sandbox is created (set HERMES_VERCEL_IMAGE and install the vercel CLI)",
+            ),
+            Self::Device => Some(
+                "device terminal backend has no paired device; the user's computer is not connected to this chat, so nothing is executed on this host instead",
             ),
         }
     }
@@ -96,9 +141,12 @@ impl BackendKind {
     /// Build a backend for this kind.
     ///
     /// Docker and SSH read their connection settings from the environment
-    /// ([`DockerConfig::from_env`], [`SshConfig::from_env`]). A kind that is not configured returns
-    /// an [`UnavailableBackend`] whose `run` fails with [`TerminalError::BackendUnavailable`]; it
-    /// never executes the command locally.
+    /// ([`DockerConfig::from_env`], [`SshConfig::from_env`]). The sandbox kinds read their image,
+    /// executable and limits from the environment ([`SandboxConfig::from_env`]). A kind that is
+    /// not configured returns an [`UnavailableBackend`] whose `run` fails with
+    /// [`TerminalError::BackendUnavailable`]; it never executes the command locally. The device
+    /// kind always returns a [`DeviceBackend`] so an unpaired device fails with the typed
+    /// [`TerminalError::DeviceNotPaired`] instead of a generic refusal.
     pub fn backend(self) -> Box<dyn TerminalBackend> {
         match self {
             Self::Local => Box::new(LocalBackend::new()),
@@ -110,7 +158,11 @@ impl BackendKind {
                 Ok(backend) => Box::new(backend),
                 Err(_) => Box::new(UnavailableBackend::new(Self::Ssh)),
             },
-            Self::Modal => Box::new(UnavailableBackend::new(Self::Modal)),
+            Self::Modal | Self::Daytona | Self::Vercel => match SandboxConfig::from_env(self) {
+                Ok(config) => Box::new(SandboxBackend::new(config)),
+                Err(_) => Box::new(UnavailableBackend::new(self)),
+            },
+            Self::Device => Box::new(DeviceBackend::from_env()),
         }
     }
 }
@@ -267,6 +319,15 @@ pub enum TerminalError {
         backend: BackendKind,
         reason: String,
     },
+    /// The user's computer is not paired with this chat; nothing ran on this host instead.
+    DeviceNotPaired {
+        reason: String,
+    },
+    /// A sandbox cost guard refused the operation before it was sent.
+    CostGuard {
+        backend: BackendKind,
+        reason: String,
+    },
     /// The backend exists but this feature (currently only `tty`) is not available.
     Unsupported {
         backend: BackendKind,
@@ -304,6 +365,12 @@ impl fmt::Display for TerminalError {
         match self {
             Self::BackendUnavailable { backend, reason } => {
                 write!(f, "terminal backend {backend} unavailable: {reason}")
+            }
+            Self::DeviceNotPaired { reason } => {
+                write!(f, "no paired device can run this command: {reason}")
+            }
+            Self::CostGuard { backend, reason } => {
+                write!(f, "terminal backend {backend} cost guard refused: {reason}")
             }
             Self::Unsupported {
                 backend,

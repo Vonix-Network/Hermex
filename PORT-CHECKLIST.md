@@ -74,7 +74,7 @@ percentage.
 |---|---|---|---|
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 6 |
 | L1 | Substrate parity | 12 | 10 |
-| L2 | Config, profiles, secrets | 10 | 0 |
+| L2 | Config, profiles, secrets | 10 | 6 |
 | L3 | Persistence, sessions, search, export | 12 | 4 |
 | L4 | Providers, auth, model routing, streaming | 17 | 6 |
 | L5 | Agent kernel | 14 | 1 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **164** | **35** |
+| **Total** | | **164** | **41** |
 
 ---
 
@@ -174,24 +174,29 @@ Oracle: `hermes_constants.py`, `hermes_scope.py`, `hermes_time.py`, `hermes_logg
 Oracle: `hermes_cli/config*.py` (≈90 modules), `profiles*.py`, `profile_*`, `managed_scope.py`,
 `config_backends/` plugin family.
 
-- [ ] **L2-01 Config schema and defaults** — defaults, `_config_version` (58 at v1.0.3),
-  strict read, unknown-key policy. Accept: parity test over the upstream default tree.
-- [ ] **L2-02 Config migrations** — versioned migrations 1..58, idempotent, backup-before-write.
-  Accept: migrate a v30 fixture to 58 and diff against upstream output.
-- [ ] **L2-03 Env references and secret refs** — `${VAR}` expansion, secret refs, 1Password/BWS
-  backends, redacted display. Accept: no secret value ever printed; reference resolution test.
-- [ ] **L2-04 Merge semantics** — user + managed + profile precedence, bare `model:` string
-  promotion. Accept: matrix test.
+- [x] **L2-01 Config schema and defaults** — defaults, `_config_version` (58 at v1.0.3),
+  strict read, unknown-key policy. **ev:** `src/config_defaults.yaml` (exact 101-key v1.0.3 tree,
+  `_config_version: 58`), strict typed reads in `src/config.rs`, `tests/config_semantics.rs`
+- [x] **L2-02 Config migrations** — versioned migrations 1..58, idempotent, backup-before-write.
+  **ev:** forward ladder, idempotent, `.bak` before the first write, refuses a version above 58;
+  a v30 fixture migrates with every value preserved
+- [x] **L2-03 Env references and secret refs** — `${VAR}` expansion, secret refs, 1Password/BWS
+  backends, redacted display. **ev:** `${VAR}` / `${VAR:-default}`, injectable `op://`/`bws://`/env
+  resolver, keys-only redacted `Debug`/`Display`
+- [x] **L2-04 Merge semantics** — user + managed + profile precedence, bare `model:` string
+  promotion. **ev:** deep map merge, list replacement, `model: "x"` promotion
 - [ ] **L2-05 Profile lifecycle** — create/list/rename/remove, per-profile home, isolation,
   shared-profile warning. Accept: two profiles cannot read each other's state.
 - [ ] **L2-06 Profile model seed** — `profile_model_seed.py`: fresh profile inherits the launch
   profile's model block and provider definition. Accept: seeded config equals upstream output.
 - [ ] **L2-07 Profile distribution/export** — `profiles_export_scrub.py`: export scrubs secrets.
   Accept: planted secret absent from export.
-- [ ] **L2-08 Config route guard** — `config_route_guard.py`: refuses provider routes missing
-  base_url/key/model. Accept: refusal table.
-- [ ] **L2-09 Config check diagnostics** — `config_check_diagnostics.py`: issue list shape, exit
-  codes. Accept: fixture configs produce identical issue text.
+- [x] **L2-08 Config route guard** — `config_route_guard.py`: refuses provider routes missing
+  base_url/key/model. **ev:** missing provider/model/base_url for custom routes and unknown
+  provider refused with the oracle's message shape
+- [x] **L2-09 Config check diagnostics** — `config_check_diagnostics.py`: issue list shape, exit
+  codes. **ev:** deterministic code/path/message issue list and the 0/1 exit mapping;
+  `src/operations.rs` reads the check defaults, not the full tree
 - [ ] **L2-10 Managed scope** — `managed_scope.py`: managed config wins where required, user
   config preserved elsewhere. Accept: merge test.
 

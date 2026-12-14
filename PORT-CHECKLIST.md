@@ -476,7 +476,12 @@ Oracle: `speech/`, `tools/tts_*.py`, `tools/vision_tools*.py`, `tools/image_gene
 `tools/video_generation_tool.py`, plugins `image_gen`, `video_gen`.
 
 - [ ] **L13-01 TTS** — ElevenLabs + command provider, voice list, streaming, container muxing.
+  **partial:** provider seam with ElevenLabs request/response shapes, voice listing, command
+  provider, WAV muxing and container sniff/MIME; not yet wired to config/CLI delivery or speaker
+  playback, and no streaming-PCM provider. **ev:** `src/speech.rs`, `tests/speech.rs` (26 passed)
 - [ ] **L13-02 STT / voice mode** — capture, chunking, transcript shaping, barge-in.
+  **partial:** transcript shaping only; no STT capture/transcription or barge-in latch. **ev:**
+  `src/speech.rs`
 - [ ] **L13-03 Image generation** — provider catalog, managed vs bring-your-own key, reference
   images, provenance.
 - [ ] **L13-04 Video generation** — job submit/poll, artifact storage.

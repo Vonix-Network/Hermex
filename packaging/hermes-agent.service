@@ -1,0 +1,32 @@
+# Hermes Agent gateway — systemd user unit.
+#
+# This unit runs as the invoking user: it needs no root and must never be
+# installed in /etc/systemd/system. The installer writes it to
+# ~/.config/systemd/user/hermes-agent.service; the documented install step is:
+#
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now hermes-agent.service
+#
+# `scripts/install.sh` rewrites the %h/.local prefix in ExecStart when a
+# non-default --prefix is used.
+
+[Unit]
+Description=Hermes Agent gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/hermes gateway run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hermes-agent
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

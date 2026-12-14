@@ -77,7 +77,7 @@ percentage.
 | L2 | Config, profiles, secrets | 10 | 6 |
 | L3 | Persistence, sessions, search, export | 12 | 4 |
 | L4 | Providers, auth, model routing, streaming | 19 | 8 |
-| L5 | Agent kernel | 14 | 6 |
+| L5 | Agent kernel | 14 | 7 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 3 |
 | L8 | Cron and scheduler | 9 | 7 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **166** | **59** |
+| **Total** | | **166** | **60** |
 
 ---
 
@@ -334,8 +334,13 @@ Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_co
   `src/agent.rs`
 - [ ] **L5-09 Session rules** — `session_rules/` (18 modules): create, turns, surfaces, media,
   imports, results.
-- [ ] **L5-10 Delegation/subagents** — spawn, isolation, context passing, return contract,
-  timeout ≥2h, kill tree.
+- [x] **L5-10 Delegation/subagents** — spawn, isolation, context passing, return contract,
+  timeout ≥2h, kill tree. **ev:** `src/delegate.rs` (task-spec validation and caps, per-child
+  session/profile isolation with tests for both directions, `completed|failed|cancelled|timed_out`
+  with partial output, 2 h default / 24 h max, per-child and whole-batch cancellation, bounded
+  fan-out default 4 / cap 16 with FIFO remainder and deterministic index ordering, provider work
+  behind a `SubagentExecutor` seam whose `unavailable()` fails closed), `tests/delegate.rs`
+  (22 passed)
 - [ ] **L5-11 Goal loop** — judge, turn budget, block-on-exhaustion.
 - [ ] **L5-12 MoA** — `moa_config.py`, reference models, aggregator, degraded policy.
 - [ ] **L5-13 Model overrides per session** — provider/model/alias pinning, reasoning config,

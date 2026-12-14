@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCHEMA_VERSION: i64 = 5;
@@ -16,6 +16,9 @@ const PREVIOUS_SCHEMA_VERSION: i64 = 2;
 const TOOL_SCHEMA_VERSION: i64 = 3;
 /// Schema v4: the token/cost ledger (`usage`), one row per session.
 const USAGE_SCHEMA_VERSION: i64 = 4;
+/// Oracle `sqlite_support._WAL_SIZE_LIMIT_BYTES`: a checkpointed WAL is reused in place, so
+/// without this the sidecar keeps the high-water mark of the largest transaction ever.
+const WAL_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 const MAX_TITLE_LENGTH: usize = 100;
 const MAX_MESSAGE_TOOL_CALLS: usize = 8;
 const MAX_MESSAGE_TOOL_CALLS_BYTES: usize = 64 * 1024;
@@ -478,6 +481,10 @@ pub struct SessionStore {
     profile: String,
     state_path: PathBuf,
     limits: StorageLimits,
+    /// WAL sidecars hold transcript bytes and SQLite creates them with the process umask. The
+    /// first write that materializes them tightens them to 0600; this flag keeps that syscall
+    /// off every later append.
+    sidecars_private: AtomicBool,
 }
 
 impl SessionStore {
@@ -514,10 +521,14 @@ impl SessionStore {
             "PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 30000;",
         )?;
+        // The oracle's writer stores are WAL-first (`database.journal_mode: wal`), subject to
+        // its WAL-reset-bug version gate. A non-WAL filesystem keeps the rollback journal.
+        configure_journal_mode(&connection)?;
         apply_storage_limits(&connection, limits)?;
         if let Err(error) = initialize_schema(&connection) {
             return Err(map_open_error(limits, state_path, error));
         }
+        let sidecars_private = ensure_private_sqlite_sidecars(state_path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -528,6 +539,7 @@ impl SessionStore {
             profile: profile.to_owned(),
             state_path: state_path.to_owned(),
             limits,
+            sidecars_private: AtomicBool::new(sidecars_private),
         })
     }
 
@@ -1439,15 +1451,24 @@ impl SessionStore {
             return Err(self.map_write_error(error));
         }
         match operation(&self.connection) {
-            Ok(value) => match self.connection.execute_batch("COMMIT") {
-                Ok(()) => Ok(value),
-                Err(error) => {
+            Ok(value) => {
+                // A WAL write creates its sidecars (umask permissions) inside this transaction.
+                // Tighten them before commit so a transcript is never exposed by a committed
+                // row; a permission failure rolls the write back instead of leaking it.
+                if let Err(error) = self.ensure_sidecars_private() {
                     let _ = self.connection.execute_batch("ROLLBACK");
-                    let error = self.map_write_error(error);
-                    self.discard_wal_residue(&error);
-                    Err(error)
+                    return Err(error);
                 }
-            },
+                match self.connection.execute_batch("COMMIT") {
+                    Ok(()) => Ok(value),
+                    Err(error) => {
+                        let _ = self.connection.execute_batch("ROLLBACK");
+                        let error = self.map_write_error(error);
+                        self.discard_wal_residue(&error);
+                        Err(error)
+                    }
+                }
+            }
             Err(error) => {
                 let _ = self.connection.execute_batch("ROLLBACK");
                 let error = self.map_app_write_error(error);
@@ -1455,6 +1476,16 @@ impl SessionStore {
                 Err(error)
             }
         }
+    }
+
+    fn ensure_sidecars_private(&self) -> Result<(), AppError> {
+        if self.sidecars_private.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if ensure_private_sqlite_sidecars(&self.state_path)? {
+            self.sidecars_private.store(true, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     /// Translate SQLITE_FULL into the configured cap when a cap caused it. With no cap, a full
@@ -3354,6 +3385,132 @@ fn ensure_private_state_file(path: &Path) -> Result<(), AppError> {
         }
         Err(error) => Err(error.into()),
     }
+}
+
+/// Whether the linked SQLite carries the WAL-reset bug (3.7.0 through 3.51.2, with the
+/// 3.44.6 and 3.50.7 backports fixed). Mirror of `sqlite_support.is_sqlite_wal_reset_vulnerable`;
+/// vulnerable runtimes never enable WAL on a non-WAL file.
+fn sqlite_wal_reset_vulnerable(version: i32) -> bool {
+    let version = (
+        version / 1_000_000,
+        (version / 1_000) % 1_000,
+        version % 1_000,
+    );
+    if version < (3, 7, 0) || version >= (3, 51, 3) {
+        return false;
+    }
+    let backported =
+        ((3, 44, 6)..(3, 45, 0)).contains(&version) || ((3, 50, 7)..(3, 51, 0)).contains(&version);
+    !backported
+}
+
+fn wal_pragma(connection: &Connection) -> rusqlite::Result<String> {
+    connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+}
+
+fn is_database_locked(error: &rusqlite::Error) -> bool {
+    match error {
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.code == rusqlite::ErrorCode::DatabaseBusy =>
+        {
+            true
+        }
+        rusqlite::Error::SqliteFailure(_, Some(message)) => {
+            message.to_ascii_lowercase().contains("database is locked")
+        }
+        _ => false,
+    }
+}
+
+/// The oracle falls back to the rollback journal when the filesystem refuses WAL. It does not
+/// swallow unrelated failures, so neither do we.
+fn is_wal_incompatible(error: &rusqlite::Error) -> bool {
+    match error {
+        rusqlite::Error::SqliteFailure(_, Some(message)) => {
+            let message = message.to_ascii_lowercase();
+            ["locking protocol", "not authorized", "disk i/o error"]
+                .iter()
+                .any(|marker| message.contains(marker))
+        }
+        _ => false,
+    }
+}
+
+fn configure_journal_mode(connection: &Connection) -> Result<(), AppError> {
+    if sqlite_wal_reset_vulnerable(rusqlite::version_number()) {
+        return Ok(());
+    }
+    // A first opener initializing a shared database can make `PRAGMA journal_mode=WAL`
+    // ignore the busy timeout (notably on Windows); the oracle retries that one transient.
+    match wal_pragma(connection) {
+        Ok(mode) => {
+            if mode.eq_ignore_ascii_case("wal") {
+                connection.pragma_update(
+                    None,
+                    "journal_size_limit",
+                    WAL_JOURNAL_SIZE_LIMIT_BYTES,
+                )?;
+            }
+            Ok(())
+        }
+        Err(error) if is_database_locked(&error) => {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            match wal_pragma(connection) {
+                Ok(mode) => {
+                    if mode.eq_ignore_ascii_case("wal") {
+                        connection.pragma_update(
+                            None,
+                            "journal_size_limit",
+                            WAL_JOURNAL_SIZE_LIMIT_BYTES,
+                        )?;
+                    }
+                    Ok(())
+                }
+                Err(error) if is_wal_incompatible(&error) => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
+        Err(error) if is_wal_incompatible(&error) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Tighten `state.db-wal` / `state.db-shm` to 0600 without opening them (opening and closing a
+/// sidecar would drop the POSIX locks a live SQLite connection holds on it). Returns whether the
+/// WAL sidecar existed, so a caller can skip the syscall once the data-bearing sidecar is known
+/// private; a `-shm`-only sighting keeps the check active until the first real commit.
+fn ensure_private_sqlite_sidecars(state_path: &Path) -> Result<bool, AppError> {
+    let mut wal_present = false;
+    for suffix in ["-wal", "-shm"] {
+        let path = with_suffix(state_path, suffix);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(AppError::InvalidInput(format!(
+                    "SQLite sidecar cannot be a symlink: {}",
+                    path.display()
+                )));
+            }
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(AppError::InvalidInput(format!(
+                    "SQLite sidecar is not a regular file: {}",
+                    path.display()
+                )));
+            }
+            Ok(_) => {
+                if suffix == "-wal" {
+                    wal_present = true;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(wal_present)
 }
 
 fn initialize_schema(connection: &Connection) -> Result<(), AppError> {

@@ -77,7 +77,7 @@ percentage.
 | L2 | Config, profiles, secrets | 10 | 0 |
 | L3 | Persistence, sessions, search, export | 12 | 4 |
 | L4 | Providers, auth, model routing, streaming | 17 | 6 |
-| L5 | Agent kernel | 14 | 0 |
+| L5 | Agent kernel | 14 | 1 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 2 |
 | L8 | Cron and scheduler | 9 | 3 |
@@ -87,8 +87,8 @@ percentage.
 | L12 | Web server, dashboard, desktop app | 7 | 0 |
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
-| L15 | Whole-app parity acceptance | 6 | 0 |
-| **Total** | | **164** | **23** |
+| L15 | Whole-app parity acceptance | 6 | 1 |
+| **Total** | | **164** | **25** |
 
 ---
 
@@ -277,11 +277,17 @@ Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_co
 - [ ] **L5-04 Tool executor** — argument validation, parallel batches, result truncation,
   deduplication, per-tool error copy.
 - [ ] **L5-05 Approvals in the loop** — `approval/` gate: ask/allow/deny, yolo mode, floor rules,
-  threat patterns, timeout.
+  threat patterns, timeout. **partial:** policy engine complete — modes and aliases, yolo,
+  hardline/guarded floors, operator deny globs, allowlist, 9 threat patterns, stable prompts and
+  refusal wording, fail-closed config parsing; still open: approval timeout, session/permanent
+  grants, smart-mode model call, interactive prompt transport and agent-loop wiring. **ev:**
+  `src/approval.rs`, `tests/approval.rs` (26 passed)
 - [ ] **L5-06 Cancellation and interruption** — cancel mid-stream and mid-tool, no fabricated
   answer, resumable state.
-- [ ] **L5-07 Compression** — `partial_compress.py`, `trajectory_compressor.py`, `mem_trim.py`:
-  thresholds, protected turns, deterministic summary boundaries.
+- [x] **L5-07 Compression** — `partial_compress.py`, `trajectory_compressor.py`, `mem_trim.py`:
+  thresholds, protected turns, deterministic summary boundaries. **ev:** `src/compress.rs`
+  (token estimator, protected spans, turn-grouped boundaries, budget assembly order, stable
+  elision markers), `tests/compress.rs` (18 passed)
 - [ ] **L5-08 Memory injection** — MEMORY/USER blocks, char budget, consolidation.
 - [ ] **L5-09 Session rules** — `session_rules/` (18 modules): create, turns, surfaces, media,
   imports, results.
@@ -490,11 +496,11 @@ Oracle: `scripts/install.sh`, `setup-hermes.sh`, `pm/`, `Dockerfile`, `docker-co
 
 ## L15 — Whole-app parity acceptance
 
-- [ ] **L15-01 Recorded CLI corpus green** — upstream `app record` corpus replays 100% on the Rust
-  binary. **baseline 0/18** (2026-12-13, commit `d5df580`): program name, argparse-vs-clap help
-  layout, a missing `kanban` command, `models` subcommand contract, human-vs-JSON `project list`
-  output and exit codes all differ. **ev:** `parity/CLI-PARITY-BASELINE.md`,
-  `scripts/parity/diff-cli.py`
+- [x] **L15-01 Recorded CLI corpus green** — upstream `app record` corpus replays 100% on the Rust
+  binary. **18/18 byte-for-byte** on the merged candidate (`diff-cli.py`, 2026-12-13): help texts,
+  version banner, exit codes 0/1/2 and the stdout/stderr stream split all match. Closes with D1
+  (captured argparse help text). **ev:** `parity/CLI-PARITY-BASELINE.md`,
+  `scripts/parity/diff-cli.py`, `src/cli/frontdoor.rs`, `src/cli/help/`
 - [ ] **L15-02 Fallback rate zero** — `app lift` satisfied: no command, route, or unit still calls
   the original.
 - [ ] **L15-03 Obligations clean** — `rust-anything obligations <repo> --check` lists nothing

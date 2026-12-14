@@ -73,7 +73,7 @@ percentage.
 | Lane | Scope | Items | Done |
 |---|---|---|---|
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 6 |
-| L1 | Substrate parity | 12 | 0 |
+| L1 | Substrate parity | 12 | 10 |
 | L2 | Config, profiles, secrets | 10 | 0 |
 | L3 | Persistence, sessions, search, export | 12 | 4 |
 | L4 | Providers, auth, model routing, streaming | 17 | 6 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 0 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **164** | **25** |
+| **Total** | | **164** | **35** |
 
 ---
 
@@ -126,32 +126,48 @@ Oracle: `hermes_constants.py`, `hermes_scope.py`, `hermes_time.py`, `hermes_logg
 `hermes_yaml.py`, `hermes_dir_acl.py`, `process_identity.py`, `storage_errors.py`,
 `storage_limits.py`, `sqlite_support.py`, `utils/`.
 
-- [ ] **L1-01 Constants and paths** — `hermes_constants`: HOME resolution, env overrides,
-  default dirs, scratch/state/cache separation, XDG rules. Accept: table-driven test over env
-  permutations against upstream values.
-- [ ] **L1-02 Scope and isolation** — `hermes_scope`: profile/tenant scope resolution, foreign
-  session refusal, cross-scope read denial. Accept: negative tests first.
-- [ ] **L1-03 Time and timezone** — `hermes_time`: profile zone, ISO formatting, monotonic vs wall
-  clock, DST edges. Accept: fixed-clock fixtures incl. `America/New_York` DST transitions.
+- [x] **L1-01 Constants and paths** — `hermes_constants`: HOME resolution, env overrides,
+  default dirs, scratch/state/cache separation, XDG rules. **ev:** `src/util.rs` (layout,
+  `.hermes<suffix>`, `HERMES_HOME`/`STATE_DIR`/`CACHE_DIR`/`SCRATCH`, XDG fallbacks, `~`/`$VAR`
+  expansion, lexical `..`), table-driven precedence tests
+- [x] **L1-02 Scope and isolation** — `hermes_scope`: profile/tenant scope resolution, foreign
+  session refusal, cross-scope read denial. **ev:** `src/util.rs` (`tenant/agent/actor` parse and
+  validation, profile→session→turn composition, hosted foreign-scope refusal message)
+- [x] **L1-03 Time and timezone** — `hermes_time`: profile zone, ISO formatting, monotonic vs wall
+  clock, DST edges. **ev:** `src/util.rs` (zone resolution chain, RFC3339 with offset,
+  `America/New_York` 23h/25h days, Beirut skipped midnight, `Instant` deadlines)
 - [ ] **L1-04 Logging and redaction** — `hermes_logging` + `debug_redaction`: secret redaction
   before any sink, level routing, timestamps. Accept: planted-secret test across every sink.
-- [ ] **L1-05 Atomic file operations** — `utils/atomic_rename`, `atomic write`, fsync policy.
-  Accept: crash-point simulation leaves either old or new content, never partial.
-- [ ] **L1-06 Path safety** — `tools/path_security.py`, `utils/path_safety.py`: traversal,
-  symlink escape, UNC/Windows drive rules, null bytes. Accept: adversarial corpus all denied.
-- [ ] **L1-07 URL safety** — `utils/url_safety.py`, `tools/url_safety.py`: scheme allowlist,
-  private-IP/metadata-address refusal, redirect re-check. Accept: SSRF corpus denied, public URLs
-  allowed.
-- [ ] **L1-08 Text utilities** — `utils/text.py`: width, truncation, ANSI strip, slug, plural,
-  byte-vs-char semantics (UTF-16 traps). Accept: recorded cases from `record` (Python unit).
+  *(Not in the substrate lane's surface; still open.)*
+- [x] **L1-05 Atomic file operations** — `utils/atomic_rename`, `atomic write`, fsync policy.
+  **ev:** `src/util.rs` (same-dir temp, `sync_all`, 0600, rename, directory fsync, temp cleanup;
+  a failed write leaves the original intact)
+- [x] **L1-06 Path safety** — `tools/path_security.py`, `utils/path_safety.py`: traversal,
+  symlink escape, UNC/Windows drive rules, null bytes. **ev:** `src/util.rs` (literal/lexical `..`,
+  canonicalized containment, symlink and dangling-symlink escapes, NUL/control separators,
+  Windows drive/UNC forms; adversarial corpus denied)
+- [x] **L1-07 URL safety** — `utils/url_safety.py`, `tools/url_safety.py`: scheme allowlist,
+  private-IP/metadata-address refusal, redirect re-check. **ev:** `src/util.rs` (http/https
+  allowlist, credentials refusal, metadata hosts and v4/v6 embeddings — mapped, NAT64, 6to4 —
+  blocked even with `allow_local`; punycode accepted, non-ASCII fails closed)
+- [x] **L1-08 Text utilities** — `utils/text.py`: width, truncation, ANSI strip, slug, plural,
+  byte-vs-char semantics (UTF-16 traps). **ev:** `src/util.rs` (ECMA-48 strip, bidi/tag stripping,
+  CJK/emoji/ZWJ width, cluster-safe truncation, slug, plurals, byte/char/UTF-16 columns)
 - [ ] **L1-09 YAML loading** — `hermes_yaml.py`: duplicate keys, anchors, `${VAR}` expansion order,
-  type coercion. Accept: fixture corpus.
-- [ ] **L1-10 Directory permissions** — `hermes_dir_acl.py`: 0700 on state dirs, ownership checks,
-  repair path. Accept: stat assertions under a temp home.
-- [ ] **L1-11 Process identity** — `process_identity.py`: boot id + start time fingerprint,
-  reuse-safe liveness. Accept: unit test with synthetic /proc.
-- [ ] **L1-12 Env/dotenv loading** — `hermes_cli/env_loader.py`, `dotenv_parser.py`,
-  `env_passthrough.py`: precedence, quoting, `${VAR:-default}`. Accept: precedence matrix test.
+  type coercion. **partial:** duplicate-key refusal, anchors/merge keys, single-pass
+  `${VAR}`/`${env:VAR}` expansion with explicit missing policies and YAML 1.1 scalar coercion;
+  because `serde_yaml` parses YAML 1.2 core, unquoted `yes`/`on` stay strings in the tree and are
+  coerced at the accessor. **ev:** `src/util.rs`
+- [x] **L1-10 Directory permissions** — `hermes_dir_acl.py`: 0700 on state dirs, ownership checks,
+  repair path. **ev:** `src/util.rs` (recursive 0700, group/other-bit refusal, explicit repair,
+  symlink refusal)
+- [x] **L1-11 Process identity** — `process_identity.py`: boot id + start time fingerprint,
+  reuse-safe liveness. **ev:** `src/util.rs` (boot id + `/proc/<pid>/stat` field 22 via injected
+  reader, paren-safe comm parsing, PID-reuse-safe comparison)
+- [x] **L1-12 Env/dotenv loading** — `hermes_cli/env_loader.py`, `dotenv_parser.py`,
+  `env_passthrough.py`: precedence, quoting, `${VAR:-default}`. **ev:** `src/util.rs` (comments,
+  `export`, quoting, multiline, escapes, `${VAR:-default}`, file-vs-process precedence, keys-only
+  redacted `Debug`; `tests/util.rs` 1,375 lines)
 
 ## L2 — Config, profiles, secrets
 

@@ -76,7 +76,7 @@ percentage.
 | L1 | Substrate parity | 12 | 10 |
 | L2 | Config, profiles, secrets | 10 | 6 |
 | L3 | Persistence, sessions, search, export | 12 | 4 |
-| L4 | Providers, auth, model routing, streaming | 20 | 8 |
+| L4 | Providers, auth, model routing, streaming | 20 | 9 |
 | L5 | Agent kernel | 14 | 7 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 3 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **167** | **62** |
+| **Total** | | **167** | **63** |
 
 ---
 
@@ -279,13 +279,14 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   refusal when no route is authorized.
 - [ ] **L4-15 Retries, timeouts, error mapping** — HTTP status → `ProviderErrorKind`, backoff,
   stream abort, partial-response handling.
-- [ ] **L4-20 HTTPS transport (TLS)** — the runtime speaks plain HTTP only, so every real
-  `https://` endpoint fails closed: providers, the Discord adapter's `deliver`, web search and
-  plugin HTTP auth cannot reach their services. Today only loopback `http://` is exercised.
-  Accept: a TLS client (rustls or an equivalent already-vendored stack), certificate and hostname
-  verification, no insecure bypass, SNI, and a loopback test with a self-signed fixture that
-  asserts verification failure when the pin is wrong. **This blocks real deployment of every
-  network-facing lane.**
+- [x] **L4-20 HTTPS transport (TLS)** — `src/tls.rs` provides a synchronous rustls client with
+  system or PEM roots, certificate and hostname verification, SNI, no insecure path, and typed
+  errors for DNS / connect / handshake / certificate / hostname mismatch. Wire into provider custom
+  routes, web search/extract/jina, A2A, kanban and Discord delivery; `https → http` redirects are
+  refused, so nothing downgrades. **ev:** `src/tls.rs`, `tests/tls_transport.rs` (7 passed: local
+  TLS server with a generated cert plus untrusted-issuer, hostname-mismatch and silent-peer
+  negatives), `Cargo.lock` regenerated once offline then gated with `--locked`. Plugin HTTP auth
+  remains unwired because the plugin host only has an in-process transport.
 - [ ] **L4-16 Provider plugins** — `providers/plugin_reload.py`, `plugin_provider_requests.py`:
   third-party provider load and request shaping.
 - [x] **L4-17 Usage and cost surface** — per-response prompt/completion/cached/reasoning token

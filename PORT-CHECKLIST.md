@@ -76,19 +76,19 @@ percentage.
 | L1 | Substrate parity | 12 | 10 |
 | L2 | Config, profiles, secrets | 10 | 6 |
 | L3 | Persistence, sessions, search, export | 12 | 4 |
-| L4 | Providers, auth, model routing, streaming | 19 | 8 |
+| L4 | Providers, auth, model routing, streaming | 20 | 8 |
 | L5 | Agent kernel | 14 | 7 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 3 |
 | L8 | Cron and scheduler | 9 | 7 |
-| L9 | Gateway wire, platforms, TUI, ACP | 12 | 0 |
+| L9 | Gateway wire, platforms, TUI, ACP | 12 | 1 |
 | L10 | Plugins, skills hub, memory providers | 8 | 0 |
 | L11 | CLI front door and command surface | 10 | 0 |
 | L12 | Web server, dashboard, desktop app | 7 | 2 |
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 1 |
-| **Total** | | **166** | **60** |
+| **Total** | | **167** | **61** |
 
 ---
 
@@ -279,6 +279,13 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   refusal when no route is authorized.
 - [ ] **L4-15 Retries, timeouts, error mapping** — HTTP status → `ProviderErrorKind`, backoff,
   stream abort, partial-response handling.
+- [ ] **L4-20 HTTPS transport (TLS)** — the runtime speaks plain HTTP only, so every real
+  `https://` endpoint fails closed: providers, the Discord adapter's `deliver`, web search and
+  plugin HTTP auth cannot reach their services. Today only loopback `http://` is exercised.
+  Accept: a TLS client (rustls or an equivalent already-vendored stack), certificate and hostname
+  verification, no insecure bypass, SNI, and a loopback test with a self-signed fixture that
+  asserts verification failure when the pin is wrong. **This blocks real deployment of every
+  network-facing lane.**
 - [ ] **L4-16 Provider plugins** — `providers/plugin_reload.py`, `plugin_provider_requests.py`:
   third-party provider load and request shaping.
 - [x] **L4-17 Usage and cost surface** — per-response prompt/completion/cached/reasoning token
@@ -471,7 +478,13 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
   (list/add/remove), workspace-scoped files (list/read) and session reads (history/search) are
   served; profiles control and MCP execution RPCs remain. **ev:** `src/gateway.rs`,
   `tests/gateway_surfaces.rs`
-- [ ] **L9-06 Discord adapter** — intents, mention policy, threads, embeds, attachments, slash.
+- [x] **L9-06 Discord adapter** — intents, mention policy, threads, embeds, attachments, slash.
+  **ev:** `src/platforms/discord.rs` (intent constants and config, mention/DM/prefix policy with
+  deny-by-default guild and channel allowlists, thread parent-channel routing, inbound attachments,
+  tool-output embeds, markdown-safe 2000-char chunking, 429/5xx retry policy with no retry on
+  401/403, bounded-LRU dedupe, slash-command `TurnRequest` and unknown-command refusal; token in a
+  redacting wrapper), `tests/discord_adapter.rs` (28 passed). **Deployment caveat:** `deliver` fails
+  closed on `https://` because the runtime has no TLS — see L4-20.
 - [ ] **L9-07 Other platforms** — Slack, Telegram, WhatsApp, Signal, Matrix, email/webhook: adapter
   contract + delivery + retries.
 - [ ] **L9-08 Relay and voice realtime** — relay socket, voice session media path.

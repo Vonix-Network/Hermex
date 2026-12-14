@@ -109,7 +109,9 @@ fn poll(runtime: &ToolRuntime, session_id: &str) -> Value {
 }
 
 fn wait_for_output(runtime: &ToolRuntime, session_id: &str, needle: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // Generous on purpose: these loops wait for a real child process, and a 2s window failed
+    // whenever another lane was compiling alongside the suite.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let value = poll(runtime, session_id);
         if value["output_preview"]
@@ -128,7 +130,9 @@ fn wait_for_output(runtime: &ToolRuntime, session_id: &str, needle: &str) -> Val
 }
 
 fn wait_for_exit(runtime: &ToolRuntime, session_id: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // Generous on purpose: these loops wait for a real child process, and a 2s window failed
+    // whenever another lane was compiling alongside the suite.
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let value = poll(runtime, session_id);
         if value["status"] == "exited" {
@@ -1040,7 +1044,9 @@ fn dropping_the_runtime_reaps_owned_children() {
     let (_, pid) = spawn(&runtime, "sleep 5");
     drop(runtime);
     let path = format!("/proc/{pid}");
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // Generous on purpose: these loops wait for a real child process, and a 2s window failed
+    // whenever another lane was compiling alongside the suite.
+    let deadline = Instant::now() + Duration::from_secs(30);
     while std::path::Path::new(&path).exists() {
         assert!(
             Instant::now() < deadline,

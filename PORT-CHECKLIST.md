@@ -76,7 +76,7 @@ percentage.
 | L1 | Substrate parity | 12 | 10 |
 | L2 | Config, profiles, secrets | 10 | 6 |
 | L3 | Persistence, sessions, search, export | 12 | 4 |
-| L4 | Providers, auth, model routing, streaming | 20 | 9 |
+| L4 | Providers, auth, model routing, streaming | 20 | 12 |
 | L5 | Agent kernel | 14 | 7 |
 | L6 | Tools and toolsets | 18 | 2 |
 | L7 | Terminal backends and process registry | 9 | 3 |
@@ -88,7 +88,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 0 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 2 |
-| **Total** | | **167** | **65** |
+| **Total** | | **167** | **68** |
 
 ---
 
@@ -273,12 +273,19 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   context window, cost accounting per turn. **partial:** static context windows, per-1M pricing and
   capability flags per catalog row; live pricing/reasoning-cap refresh and per-turn cost accounting
   absent. **ev:** `assets/provider_catalog.json`, `src/provider/catalog.rs`
-- [ ] **L4-13 Model aliases and switching** — `model_aliases`, `/model` switch semantics (once,
-  restore, session-scoped), `model_normalize.py`.
-- [ ] **L4-14 Fallback chains** — `fallback_check.py`, `fallback_config.py`: ordered fallback,
-  refusal when no route is authorized.
-- [ ] **L4-15 Retries, timeouts, error mapping** — HTTP status → `ProviderErrorKind`, backoff,
-  stream abort, partial-response handling.
+- [x] **L4-13 Model aliases and switching** — `model_aliases` table with case-insensitive
+  `resolve_alias` applied before route validation, plus `model set <alias>` and `model aliases`.
+  **ev:** `src/provider/resilience.rs`, `src/cli/models.rs`, `tests/provider_resilience.rs`
+- [x] **L4-14 Fallback chains** — ordered chain built from `fallback_providers` + legacy
+  `fallback_model` + route-local `model.fallback`, deduped by provider/model/base_url, each route
+  validated, **credential-gated** through `auth.rs` with a recorded skip reason, the oracle's
+  missing-credential refusal when nothing is authorized, and `served_by` plus an attempt log on the
+  response. **ev:** `src/provider/resilience.rs`
+- [x] **L4-15 Retries, timeouts, error mapping** — retries only on connect/timeout/408/429/5xx,
+  `Retry-After` honoured in both seconds and HTTP-date form (600 s cap), never on 400/401/403/422,
+  jittered exponential backoff, **one deadline for the whole chain**, the existing status →
+  `ProviderErrorKind` mapping preserved, and streaming chains refused so deltas are never replayed.
+  **ev:** `src/provider/resilience.rs`, `tests/provider_resilience.rs` (12 passed)
 - [x] **L4-20 HTTPS transport (TLS)** — `src/tls.rs` provides a synchronous rustls client with
   system or PEM roots, certificate and hostname verification, SNI, no insecure path, and typed
   errors for DNS / connect / handshake / certificate / hostname mismatch. Wire into provider custom

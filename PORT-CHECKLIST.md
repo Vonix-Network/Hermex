@@ -287,9 +287,10 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   `src/persistence.rs`, `src/gateway.rs`, `tests/usage_accounting.rs`
 - [x] **L4-18 Streaming delta channel** — `ProviderDelta { Text, Reasoning, ToolCallStart,
   ToolCallArgs, ToolCallEnd }` + `DeltaSink`, fed per chunk by every API-mode decoder
-  (OpenAI chat/Responses deltas, Anthropic `content_block_delta`, Gemini parts, Ollama NDJSON);
-  the finished `ProviderResponse` is unchanged. **ev:** `src/provider.rs`, `src/provider/*`,
-  `src/agent.rs` (`TurnDeltaSink`)
+  (OpenAI chat/Responses deltas, Anthropic `content_block_delta`, Gemini parts, Ollama NDJSON),
+  with an **incremental HTTP body reader** (Content-Length, chunked, close) so deltas arrive before
+  the response completes; timing witness asserts arrival ordering. **ev:** `src/provider.rs`,
+  `src/provider/*`, `src/agent.rs` (`TurnDeltaSink`)
 - [x] **L4-19 System prompt slot in tool-calling requests** — `system: Option<&str>` on both
   request types, encoded per mode (leading system message for chat, `instructions` for Responses,
   top-level `system` for Anthropic, `systemInstruction` for Gemini), with `None` byte-identical to

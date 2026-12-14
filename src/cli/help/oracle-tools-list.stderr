@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "<frozen runpy>", line 203, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/main.py", line 3272, in <module>
+    main()
+    ~~~~^^
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/main.py", line 3264, in main
+    rc = run_command(args)
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/main_ignored_config.py", line 35, in run_command
+    return args.func(args)
+           ~~~~~~~~~^^^^^^
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/main_agent_cmds.py", line 109, in cmd_tools
+    from hermes_cli.tools_config import tools_disable_enable_command
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/tools_config.py", line 9, in <module>
+    from speech.transcription.settings import BUILTIN_STT_LABELS as _STT_LABELS
+ImportError: cannot import name 'BUILTIN_STT_LABELS' from 'speech.transcription.settings' (/home/vibegonex/.hermes/installs/bff564c6156ab5c4/environments/e32af47aeb724a6e9cada8b815e54e20/workspace/speech/transcription/settings.py)

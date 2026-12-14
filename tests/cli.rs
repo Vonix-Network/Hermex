@@ -138,7 +138,7 @@ fn project_cli_reaches_the_profile_bound_project_tool() {
     assert_eq!(created["success"], true);
     assert_eq!(created["name"], "Rust Port");
 
-    let listed = run_cli(&["hermes", "project", "list"]).unwrap();
+    let listed = run_cli(&["hermes", "project", "list", "--json"]).unwrap();
     let listed: Value = serde_json::from_str(&listed).unwrap();
     assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
 
@@ -380,7 +380,7 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
     let root = temp_home("tools-cli");
     std::env::set_var("HERMES_HOME", &root);
 
-    let listed = run_cli(&["hermes", "tools", "list"]).unwrap();
+    let listed = run_cli(&["hermes", "tools", "list", "--json"]).unwrap();
     let listed: Value = serde_json::from_str(&listed).unwrap();
     assert_eq!(listed["count"], 89);
     assert!(listed["names"]

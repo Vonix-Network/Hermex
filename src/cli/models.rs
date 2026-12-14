@@ -21,6 +21,18 @@ pub struct ModelsArgs {
     /// Output JSON instead of a table
     #[arg(long)]
     pub json: bool,
+    #[command(subcommand)]
+    pub command: Option<ModelsCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModelsCommand {
+    /// List configured provider/model routes
+    List {
+        /// Output JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -51,6 +63,10 @@ pub fn models_command(
     ignore_user_config: bool,
     args: ModelsArgs,
 ) -> Result<String, AppError> {
+    let json = match &args.command {
+        Some(ModelsCommand::List { json }) => *json || args.json,
+        None => args.json,
+    };
     let config_value = config::load(home, ignore_user_config)?;
     let configured = configured(&config_value);
     let registry = provider::default_provider_registry();
@@ -62,7 +78,7 @@ pub fn models_command(
             json!({"provider": name, "default_model": default_model})
         })
         .collect::<Vec<_>>();
-    if args.json {
+    if json {
         return pretty_json(&json!({
             "configured": {
                 "provider": non_empty(&configured.provider),

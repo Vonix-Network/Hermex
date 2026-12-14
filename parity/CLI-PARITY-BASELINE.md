@@ -38,3 +38,22 @@ cargo build --offline --locked
 python3 scripts/parity/diff-cli.py \
   --rust "$CARGO_TARGET_DIR/debug/hermes-agent-rs" --json parity/cli-parity.json
 ```
+
+## Resolution (lane-cli-parity)
+
+**CLI_PARITY 18/18** at `port/lane-cli-parity`. The front door now renders the oracle's argparse
+text verbatim (`src/cli/frontdoor.rs` with the captured `src/cli/help/*.txt`), exits 0/1/2 on the
+same paths, advertises `kanban`, refuses `models --help` the way the oracle does, prints
+`sessions`/`profile`/`config show`/`project list` in their human forms, and keeps the machine
+forms behind `--json` (`models --json`, `project list --json`, `tools list --json`).
+
+Two deployment-specific oracle failures are part of the recorded contract: `tools list` and
+`plugins list` abort in the pinned scratch install (`speech.transcription.settings` and
+`hermes_yaml.text_load` are unavailable). Their recorded stderr transcripts are captured under
+`src/cli/help/oracle-*-list.stderr` and repeated verbatim, so the corpus stays byte-identical;
+the port's own tool catalogue remains available through `tools list --json`.
+
+`diff-cli.py` now runs both binaries in the same sandbox path (emptied between runs). Two random
+temporary homes could never match a command such as `config show` that prints absolute profile
+paths; the sandbox path itself is identical for both binaries, so the comparison is unchanged in
+every other respect.

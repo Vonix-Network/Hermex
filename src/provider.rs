@@ -16,6 +16,12 @@ pub mod catalog;
 pub mod gemini;
 pub mod ollama;
 pub mod openai_responses;
+pub mod resilience;
+
+pub use resilience::{
+    model_aliases, resolve_alias, AuthorizedChain, ChainAuth, ChainResponse, ChainSkipReason,
+    ModelAlias, RetryPolicy, SkippedRoute,
+};
 
 const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -366,6 +372,8 @@ pub enum ProviderErrorKind {
 pub struct ProviderError {
     pub kind: ProviderErrorKind,
     pub status: Option<u16>,
+    /// Server-declared cooldown captured from a `Retry-After` response header.
+    pub retry_after: Option<Duration>,
     pub message: String,
 }
 
@@ -374,6 +382,7 @@ impl ProviderError {
         Self {
             kind,
             status: None,
+            retry_after: None,
             message: message.into(),
         }
     }
@@ -394,13 +403,49 @@ impl ProviderError {
         Self::new(ProviderErrorKind::MalformedResponse, message)
     }
 
-    fn http_status(status: u16) -> Self {
+    fn http_status_with_retry_after(status: u16, retry_after: Option<Duration>) -> Self {
         let mut error = Self::new(
             ProviderErrorKind::HttpStatus,
             format!("local provider returned HTTP status {status}"),
         );
         error.status = Some(status);
+        error.retry_after = retry_after;
         error
+    }
+
+    fn http_status_with_headers(status: u16, headers: &str) -> Self {
+        Self::http_status_with_retry_after(status, parse_retry_after(headers))
+    }
+
+    /// Whether retrying the same route can plausibly succeed: transport failures,
+    /// `408`/`429` and `5xx`. Authentication, validation and malformed-request
+    /// statuses are never retried.
+    pub fn is_retryable(&self) -> bool {
+        match self.kind {
+            ProviderErrorKind::Connection | ProviderErrorKind::Timeout => true,
+            ProviderErrorKind::HttpStatus => {
+                matches!(self.status, Some(408) | Some(429) | Some(500..=599))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the next authorized route may serve the request. Retryable
+    /// failures qualify, as do auth (`401`/`403`/`407`), missing-model (`404`),
+    /// conflict (`409`) and provider-specific malformed responses. Validation
+    /// errors do not: another provider would reject the same request.
+    pub fn is_failover(&self) -> bool {
+        if self.is_retryable() {
+            return true;
+        }
+        match self.kind {
+            ProviderErrorKind::HttpStatus => matches!(
+                self.status,
+                Some(401) | Some(403) | Some(404) | Some(407) | Some(409)
+            ),
+            ProviderErrorKind::MalformedResponse => true,
+            _ => false,
+        }
     }
 
     fn from_io(context: &str, error: std::io::Error) -> Self {
@@ -421,6 +466,94 @@ impl Display for ProviderError {
 }
 
 impl std::error::Error for ProviderError {}
+
+/// Parse a `Retry-After` value: either delay-seconds or an RFC 7231 HTTP-date.
+fn parse_retry_after_value(raw: &str) -> Option<Duration> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(seconds) = raw.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    parse_http_date_seconds_until(raw).map(Duration::from_secs)
+}
+
+/// Extract `Retry-After` from an HTTP header block. Header names are
+/// case-insensitive; the first value wins.
+pub(crate) fn parse_retry_after(headers: &str) -> Option<Duration> {
+    headers.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("retry-after")
+            .then(|| parse_retry_after_value(value))
+            .flatten()
+    })
+}
+
+/// Seconds until an IMF-fixdate instant (`Sun, 06 Nov 1994 08:49:37 GMT`).
+/// Non-GMT zones and malformed values yield `None`; a past instant yields 0.
+fn parse_http_date_seconds_until(raw: &str) -> Option<u64> {
+    let mut parts = raw.split_whitespace();
+    let _weekday = parts.next()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    let month = match parts.next()?.to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts.next()?.parse().ok()?;
+    let time = parts.next()?;
+    let zone = parts.next()?;
+    if parts.next().is_some()
+        || !zone.eq_ignore_ascii_case("GMT") && !zone.eq_ignore_ascii_case("UTC")
+    {
+        return None;
+    }
+    let mut clock = time.split(':');
+    let hour: i64 = clock.next()?.parse().ok()?;
+    let minute: i64 = clock.next()?.parse().ok()?;
+    let second: i64 = clock.next()?.parse().ok()?;
+    if clock.next().is_some()
+        || !(1..=31).contains(&day)
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let stamp = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3_600 + minute * 60 + second)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    Some(stamp.saturating_sub(now).max(0) as u64)
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
+/// `days_from_civil`); no calendar crate needed for one header field.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - if month <= 2 { 1 } else { 0 };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = (month + 9) % 12;
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
 
 impl From<ProviderError> for AppError {
     fn from(error: ProviderError) -> Self {
@@ -1040,11 +1173,14 @@ impl LocalOpenAiProvider {
         if mode == CompletionMode::Streaming {
             if let Some(sink) = sink {
                 let mut reader = BufReader::new(stream);
-                let (status, framing) = read_http_stream_head(&mut reader)?;
-                if !(200..300).contains(&status) {
-                    return Err(ProviderError::http_status(status));
+                let head = read_http_stream_head(&mut reader)?;
+                if !(200..300).contains(&head.status) {
+                    return Err(ProviderError::http_status_with_retry_after(
+                        head.status,
+                        head.retry_after,
+                    ));
                 }
-                let mut body = HttpBodyReader::new(&mut reader, framing);
+                let mut body = HttpBodyReader::new(&mut reader, head.framing);
                 return parse_streaming_sse_reader(&mut body, sink);
             }
         }
@@ -1203,23 +1339,40 @@ pub fn resolve_route_with_base_url(
         ),
         _ => (String::new(), String::new(), String::new()),
     };
-    let provider = provider_override
+    let mut provider = provider_override
         .unwrap_or(&configured_provider)
         .trim()
         .to_lowercase();
-    let model = model_override
+    let mut model = model_override
         .unwrap_or(&configured_model)
         .trim()
         .to_owned();
+    let mut base_url = base_url_override
+        .unwrap_or(&configured_base_url)
+        .trim()
+        .to_owned();
+    // A configured or requested alias resolves to its own provider/model/endpoint
+    // before route validation. An explicit --provider/--base-url still wins.
+    if let Some(alias) = resolve_alias(config_value, &model) {
+        if provider_override.is_none() {
+            provider = alias.provider.trim().to_ascii_lowercase();
+        }
+        model = alias.model.trim().to_owned();
+        if base_url_override.is_none() {
+            base_url = match alias.base_url {
+                Some(alias_url) => alias_url,
+                None if provider == configured_provider.trim().to_ascii_lowercase() => {
+                    configured_base_url.clone()
+                }
+                None => String::new(),
+            };
+        }
+    }
     if provider.is_empty() {
         return Err(AppError::Provider(
             "no provider is configured; pass --provider mock for a local deterministic run".into(),
         ));
     }
-    let base_url = base_url_override
-        .unwrap_or(&configured_base_url)
-        .trim()
-        .to_owned();
     let default_model = registry.default_model(&provider)?;
     let route = ProviderRoute {
         provider,
@@ -1431,7 +1584,7 @@ fn parse_provider_response_with_sink(
         ResponseFraming::UntilClose => None,
     };
     if !(200..300).contains(&status) {
-        return Err(ProviderError::http_status(status));
+        return Err(ProviderError::http_status_with_headers(status, headers));
     }
     let body = decoded_body.as_deref().unwrap_or(raw_body);
     match mode {
@@ -1457,11 +1610,18 @@ const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_CHUNK_LINE_BYTES: usize = 1024;
 const MAX_CHUNK_TRAILER_BYTES: usize = 64 * 1024;
 
+/// Parsed HTTP response head, including the server's declared cooldown.
+pub(crate) struct HttpResponseHead {
+    pub status: u16,
+    pub framing: ResponseFraming,
+    pub retry_after: Option<Duration>,
+}
+
 /// Read and validate an HTTP response head from a buffered transport, leaving
 /// the body unread. Used by the incremental streaming path.
 pub(crate) fn read_http_stream_head(
     reader: &mut impl BufRead,
-) -> Result<(u16, ResponseFraming), ProviderError> {
+) -> Result<HttpResponseHead, ProviderError> {
     let mut head = Vec::new();
     loop {
         let mut line = Vec::new();
@@ -1502,7 +1662,11 @@ pub(crate) fn read_http_stream_head(
             "provider returned an invalid HTTP protocol",
         ));
     }
-    Ok((status, response_framing(headers)?))
+    Ok(HttpResponseHead {
+        status,
+        framing: response_framing(headers)?,
+        retry_after: parse_retry_after(headers),
+    })
 }
 
 /// Incrementally decode an HTTP response body over a buffered transport.

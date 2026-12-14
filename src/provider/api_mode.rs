@@ -458,11 +458,14 @@ impl ApiModeProvider {
         if mode == CompletionMode::Streaming {
             if let Some(sink) = sink {
                 let mut reader = BufReader::new(stream);
-                let (status, framing) = super::read_http_stream_head(&mut reader)?;
-                if !(200..300).contains(&status) {
-                    return Err(ProviderError::http_status(status));
+                let head = super::read_http_stream_head(&mut reader)?;
+                if !(200..300).contains(&head.status) {
+                    return Err(ProviderError::http_status_with_retry_after(
+                        head.status,
+                        head.retry_after,
+                    ));
                 }
-                let mut body = super::HttpBodyReader::new(&mut reader, framing);
+                let mut body = super::HttpBodyReader::new(&mut reader, head.framing);
                 let mut response = self.mode.decode_stream_reader(&mut body, sink)?;
                 if response.usage.cost_usd.is_none() {
                     response.usage.cost_usd = super::catalog::usage_cost_usd(
@@ -484,9 +487,12 @@ impl ApiModeProvider {
                 "provider response exceeds the bounded response size",
             ));
         }
-        let (status, body) = parse_http_envelope(&response)?;
+        let (status, body, retry_after) = parse_http_envelope(&response)?;
         if !(200..300).contains(&status) {
-            return Err(ProviderError::http_status(status));
+            return Err(ProviderError::http_status_with_retry_after(
+                status,
+                retry_after,
+            ));
         }
         let mut response = self.mode.decode_response(&body, mode)?;
         if response.usage.cost_usd.is_none() {
@@ -684,7 +690,9 @@ impl ModeEndpoint {
     }
 }
 
-fn parse_http_envelope(response: &[u8]) -> Result<(u16, Cow<'_, [u8]>), ProviderError> {
+fn parse_http_envelope(
+    response: &[u8],
+) -> Result<(u16, Cow<'_, [u8]>, Option<Duration>), ProviderError> {
     if response.len() > MAX_HTTP_RESPONSE_BYTES {
         return Err(ProviderError::malformed_response(
             "provider response exceeds the bounded response size",
@@ -731,7 +739,7 @@ fn parse_http_envelope(response: &[u8]) -> Result<(u16, Cow<'_, [u8]>), Provider
         ResponseFraming::Chunked => Cow::Owned(decode_chunked_body(raw_body)?),
         ResponseFraming::UntilClose => Cow::Borrowed(raw_body),
     };
-    Ok((status, body))
+    Ok((status, body, super::parse_retry_after(headers)))
 }
 
 fn validate_model(model: &str) -> Result<(), ProviderError> {

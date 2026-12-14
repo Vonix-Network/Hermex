@@ -4,12 +4,13 @@
 //! Contract: [`crate::platforms`]. This is a bounded adapter, not a Gateway
 //! websocket client. Inbound payloads are the JSON object a Gateway
 //! `MESSAGE_CREATE` event carries; delivery speaks Discord's REST message
-//! endpoint over a plain `TcpStream`.
+//! endpoint over a verified rustls session (`https://`) or a plain
+//! `TcpStream` (`http://`).
 //!
-//! Transport boundary: this runtime has no TLS stack. `deliver` refuses an
-//! `https://` API base before opening a socket (the bot token must never cross
-//! a plaintext link), and accepts `http://` only for `localhost`,
-//! `127.0.0.1`, or `[::1]`. Loopback HTTP is what the test suite drives.
+//! Transport boundary: `deliver` sends `https://` through the rustls client so
+//! the bot token never crosses a plaintext link, and accepts `http://` only
+//! for `localhost`, `127.0.0.1`, or `[::1]`. Loopback HTTP is what the test
+//! suite drives.
 //!
 //! Policy is fail-closed. Empty allowlists deny; they never mean "allow all".
 //! A DM needs both the explicit `allow_direct_messages` opt-in and a channel
@@ -20,6 +21,7 @@ use super::{
     AdapterConfig, DeliveryAck, DeliveryError, InboundAttachment, InboundMessage, OutboundMessage,
     PlatformAdapter, TurnRequest,
 };
+use crate::tls::HttpStream;
 use rand::Rng;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -406,7 +408,7 @@ impl DiscordAdapter {
                 Err(error) => last_error = Some(error),
             }
         }
-        let mut stream = stream.ok_or_else(|| {
+        let tcp = stream.ok_or_else(|| {
             DeliveryError::Transport(format!(
                 "connect API base: {}",
                 last_error
@@ -414,6 +416,14 @@ impl DiscordAdapter {
                     .unwrap_or_else(|| "no address".into())
             ))
         })?;
+        let mut stream = HttpStream::establish(
+            endpoint.secure,
+            tcp,
+            &endpoint.host,
+            self.config.http_timeout,
+            None,
+        )
+        .map_err(|error| DeliveryError::Transport(self.redact(&error.to_string())))?;
         stream
             .set_read_timeout(Some(self.config.http_timeout))
             .map_err(|error| DeliveryError::Transport(format!("read timeout setup: {error}")))?;
@@ -985,6 +995,7 @@ fn truncate_chars(text: &str, limit: usize) -> String {
 // ---------------------------------------------------------------------------
 
 struct Endpoint {
+    secure: bool,
     host: String,
     port: u16,
     path_prefix: String,
@@ -992,13 +1003,14 @@ struct Endpoint {
 
 impl Endpoint {
     fn parse(api_base: &str) -> Result<Self, DeliveryError> {
-        let Some(rest) = api_base.strip_prefix("http://") else {
-            let message = if api_base.starts_with("https://") {
-                "this runtime has no TLS transport; the Discord adapter refuses an https:// API base so the bot token never crosses a plaintext link"
-            } else {
-                "API base must be an explicit http:// loopback URL (or https://, which needs a TLS transport this runtime does not have)"
-            };
-            return Err(DeliveryError::UnsupportedTransport(message.into()));
+        let (secure, rest) = if let Some(rest) = api_base.strip_prefix("https://") {
+            (true, rest)
+        } else if let Some(rest) = api_base.strip_prefix("http://") {
+            (false, rest)
+        } else {
+            return Err(DeliveryError::UnsupportedTransport(
+                "API base must start with http:// or https://".into(),
+            ));
         };
         if rest.contains('@')
             || rest.contains('?')
@@ -1012,21 +1024,11 @@ impl Endpoint {
             ));
         }
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let (host, port) = authority.rsplit_once(':').ok_or_else(|| {
-            DeliveryError::InvalidMessage("API base must include an explicit port".into())
-        })?;
-        if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        let (host, port) = parse_authority(authority, secure)?;
+        if !secure && !matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
             return Err(DeliveryError::UnsupportedTransport(format!(
                 "plain HTTP is restricted to loopback; {host} would send the bot token in clear text"
             )));
-        }
-        let port = port
-            .parse::<u16>()
-            .map_err(|_| DeliveryError::InvalidMessage("API base has an invalid port".into()))?;
-        if port == 0 {
-            return Err(DeliveryError::InvalidMessage(
-                "API base cannot use port 0".into(),
-            ));
         }
         let path = path.trim_end_matches('/');
         let path_prefix = if path.is_empty() {
@@ -1035,7 +1037,8 @@ impl Endpoint {
             format!("/{path}")
         };
         Ok(Self {
-            host: host.to_string(),
+            secure,
+            host,
             port,
             path_prefix,
         })
@@ -1044,6 +1047,63 @@ impl Endpoint {
     fn host_header(&self) -> String {
         format!("{}:{}", self.host, self.port)
     }
+}
+
+/// Split `host[:port]` (or `[v6][:port]`). `https` defaults to port 443;
+/// plain `http` keeps the explicit-port requirement.
+fn parse_authority(authority: &str, secure: bool) -> Result<(String, u16), DeliveryError> {
+    if let Some(stripped) = authority.strip_prefix('[') {
+        let Some(close) = stripped.find(']') else {
+            return Err(DeliveryError::InvalidMessage(
+                "API base has an unterminated IPv6 host".into(),
+            ));
+        };
+        let host = format!("[{}]", &stripped[..close]);
+        let port = match &stripped[close + 1..] {
+            "" if secure => 443,
+            "" => {
+                return Err(DeliveryError::InvalidMessage(
+                    "API base must include an explicit port".into(),
+                ))
+            }
+            suffix => {
+                let suffix = suffix.strip_prefix(':').ok_or_else(|| {
+                    DeliveryError::InvalidMessage("API base has an invalid authority".into())
+                })?;
+                parse_port(suffix)?
+            }
+        };
+        return Ok((host, port));
+    }
+    if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.contains(':') || host.is_empty() {
+            return Err(DeliveryError::InvalidMessage(
+                "API base has an invalid host".into(),
+            ));
+        }
+        return Ok((host.to_string(), parse_port(port)?));
+    }
+    if secure {
+        if authority.is_empty() {
+            return Err(DeliveryError::InvalidMessage("API base has no host".into()));
+        }
+        return Ok((authority.to_string(), 443));
+    }
+    Err(DeliveryError::InvalidMessage(
+        "API base must include an explicit port".into(),
+    ))
+}
+
+fn parse_port(raw: &str) -> Result<u16, DeliveryError> {
+    let port = raw
+        .parse::<u16>()
+        .map_err(|_| DeliveryError::InvalidMessage("API base has an invalid port".into()))?;
+    if port == 0 {
+        return Err(DeliveryError::InvalidMessage(
+            "API base cannot use port 0".into(),
+        ));
+    }
+    Ok(port)
 }
 
 struct HttpReply {
@@ -1061,7 +1121,7 @@ impl HttpReply {
     }
 }
 
-fn read_response(reader: &mut BufReader<TcpStream>) -> Result<HttpReply, String> {
+fn read_response(reader: &mut impl BufRead) -> Result<HttpReply, String> {
     let mut head = Vec::new();
     loop {
         let mut line = Vec::new();
@@ -1127,7 +1187,7 @@ fn read_response(reader: &mut BufReader<TcpStream>) -> Result<HttpReply, String>
     })
 }
 
-fn read_chunked(reader: &mut BufReader<TcpStream>, body: &mut Vec<u8>) -> Result<(), String> {
+fn read_chunked(reader: &mut impl BufRead, body: &mut Vec<u8>) -> Result<(), String> {
     loop {
         let mut line = String::new();
         let read = reader

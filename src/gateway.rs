@@ -1999,8 +1999,8 @@ impl GatewayProviderConfig {
         }
     }
 
-    /// Reject a non-loopback endpoint, a credential-bearing URL, or an out-of-bounds
-    /// deadline before any listener or provider connection exists.
+    /// Reject a plaintext non-loopback endpoint, a credential-bearing URL, or an
+    /// out-of-bounds deadline before any listener or provider connection exists.
     pub fn validate(&self) -> Result<(), GatewayError> {
         if self.model.trim().is_empty()
             || self.model.len() > MAX_GATEWAY_PROVIDER_MODEL_BYTES

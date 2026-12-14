@@ -5,11 +5,10 @@
 //! The contract is deliberately transport-free: the gateway never learns a
 //! Discord payload shape and the adapter never reaches into gateway state.
 //!
-//! Honest host boundary, matching the `discord` tool lane: this runtime has no
-//! TLS stack, so [`discord::DiscordAdapter::deliver`] refuses an `https://`
-//! API base before a socket is opened and only speaks plain HTTP to loopback.
-//! That is enough to exercise the adapter against a scripted local server; it
-//! is not a live Discord client.
+//! Honest host boundary: [`discord::DiscordAdapter::deliver`] sends `https://`
+//! through the crate's rustls client so the bot token never crosses a
+//! plaintext link, and speaks plain HTTP only to loopback for scripted local
+//! servers. The adapter is still not a Gateway websocket client.
 
 pub mod discord;
 

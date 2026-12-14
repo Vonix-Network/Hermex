@@ -1,5 +1,6 @@
 use crate::config;
 use crate::error::AppError;
+use crate::tls::HttpStream;
 use serde_json::{json, Map};
 use serde_yaml::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -658,7 +659,7 @@ fn validate_any_route(_route: &ProviderRoute) -> Result<(), AppError> {
 }
 
 fn validate_custom_route(route: &ProviderRoute) -> Result<(), AppError> {
-    LoopbackEndpoint::parse(route.base_url.as_deref().unwrap_or_default())
+    Endpoint::parse(route.base_url.as_deref().unwrap_or_default())
         .map(|_| ())
         .map_err(AppError::from)
 }
@@ -669,9 +670,10 @@ fn build_mock_provider(_route: &ProviderRoute) -> Result<Box<dyn Provider>, AppE
 
 fn build_custom_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
     Ok(Box::new(LocalOpenAiProvider::new(
-        route.base_url.clone().ok_or_else(|| {
-            AppError::Provider("custom provider requires a loopback base URL".into())
-        })?,
+        route
+            .base_url
+            .clone()
+            .ok_or_else(|| AppError::Provider("custom provider requires a base URL".into()))?,
         route.model.clone(),
     )))
 }
@@ -973,22 +975,23 @@ impl LocalOpenAiProvider {
                 "local provider request exceeds the bounded request size",
             ));
         }
-        let endpoint = LoopbackEndpoint::parse(&self.base_url)?;
+        let endpoint = Endpoint::parse(&self.base_url)?;
         let socket_address = endpoint.socket_address();
         let addresses = socket_address
             .to_socket_addrs()
             .map_err(|error| {
-                ProviderError::connection(format!("local provider address failed: {error}"))
+                ProviderError::connection(format!("provider address failed: {error}"))
             })?
             .collect::<Vec<_>>();
         if addresses.is_empty() {
-            return Err(ProviderError::connection(
-                "local provider resolved no loopback address",
-            ));
+            return Err(ProviderError::connection("provider resolved no address"));
         }
-        if addresses.iter().any(|address| !address.ip().is_loopback()) {
+        // Plain HTTP stays loopback-only so API keys never cross the wire in
+        // clear text; HTTPS may use any address because the certificate
+        // verifies the peer.
+        if !endpoint.secure && addresses.iter().any(|address| !address.ip().is_loopback()) {
             return Err(ProviderError::invalid_request(
-                "local provider URL resolved outside loopback",
+                "plain http provider URL resolved outside loopback",
             ));
         }
         let mut stream = None;
@@ -1002,17 +1005,17 @@ impl LocalOpenAiProvider {
                 Err(error) => last_error = Some(error),
             }
         }
-        let mut stream = stream.ok_or_else(|| {
+        let tcp = stream.ok_or_else(|| {
             ProviderError::from_io(
                 "connection",
                 last_error.unwrap_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::AddrNotAvailable,
-                        "no loopback address resolved",
-                    )
+                    std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no address resolved")
                 }),
             )
         })?;
+        let mut stream =
+            HttpStream::establish(endpoint.secure, tcp, &endpoint.host, self.timeout, None)
+                .map_err(provider_tls_error)?;
         stream
             .set_read_timeout(Some(self.timeout))
             .map_err(|error| ProviderError::from_io("read timeout setup", error))?;
@@ -1057,6 +1060,19 @@ impl LocalOpenAiProvider {
         }
         parse_provider_response_with_sink(&response, mode, sink)
     }
+}
+
+/// Map a transport failure onto the provider error surface. Certificate and
+/// hostname failures arrive here as connection errors whose message names the
+/// failure class; they are never retried over plaintext.
+fn provider_tls_error(error: crate::tls::TlsError) -> ProviderError {
+    let kind = match &error {
+        crate::tls::TlsError::Handshake(message) if message.contains("timed out") => {
+            ProviderErrorKind::Timeout
+        }
+        _ => ProviderErrorKind::Connection,
+    };
+    ProviderError::new(kind, error.to_string())
 }
 
 fn encode_error(error: serde_json::Error) -> ProviderError {
@@ -1222,20 +1238,28 @@ pub fn provider_for(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError
     default_provider_registry().resolve(route)
 }
 
-struct LoopbackEndpoint {
+#[derive(Debug)]
+struct Endpoint {
+    secure: bool,
     host: String,
     port: u16,
     path: String,
 }
 
-impl LoopbackEndpoint {
+impl Endpoint {
     fn parse(raw: &str) -> Result<Self, ProviderError> {
-        let rest = raw.strip_prefix("http://").ok_or_else(|| {
-            ProviderError::invalid_request("local custom provider requires an http:// loopback URL")
-        })?;
+        let (secure, rest) = if let Some(rest) = raw.strip_prefix("https://") {
+            (true, rest)
+        } else if let Some(rest) = raw.strip_prefix("http://") {
+            (false, rest)
+        } else {
+            return Err(ProviderError::invalid_request(
+                "custom provider base URL must start with http:// or https://",
+            ));
+        };
         if rest.contains('@') || rest.contains('?') || rest.contains('#') {
             return Err(ProviderError::invalid_request(
-                "local provider URL contains unsupported components",
+                "provider URL contains unsupported components",
             ));
         }
         if rest
@@ -1243,24 +1267,14 @@ impl LoopbackEndpoint {
             .any(|character| character.is_control() || character.is_whitespace())
         {
             return Err(ProviderError::invalid_request(
-                "local provider URL contains whitespace or control characters",
+                "provider URL contains whitespace or control characters",
             ));
         }
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let (host, port) = authority.rsplit_once(':').ok_or_else(|| {
-            ProviderError::invalid_request("local provider URL must include an explicit port")
-        })?;
-        if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        let (host, port) = parse_authority(authority, secure)?;
+        if !secure && !matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
             return Err(ProviderError::invalid_request(
-                "custom provider is restricted to localhost/loopback",
-            ));
-        }
-        let port = port.parse::<u16>().map_err(|_| {
-            ProviderError::invalid_request("local provider URL has an invalid port")
-        })?;
-        if port == 0 {
-            return Err(ProviderError::invalid_request(
-                "local provider URL cannot use port 0",
+                "plain http provider URLs are restricted to localhost/loopback; use https:// for a remote provider",
             ));
         }
         let path = if path.is_empty() {
@@ -1271,15 +1285,16 @@ impl LoopbackEndpoint {
             format!("/{}/chat/completions", path.trim_end_matches('/'))
         };
         Ok(Self {
-            host: host.into(),
+            secure,
+            host,
             port,
             path,
         })
     }
 
     fn socket_address(&self) -> String {
-        if self.host == "[::1]" {
-            format!("[::1]:{}", self.port)
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host.trim_matches(['[', ']']), self.port)
         } else {
             format!("{}:{}", self.host, self.port)
         }
@@ -1292,6 +1307,63 @@ impl LoopbackEndpoint {
     fn request_path(&self) -> &str {
         &self.path
     }
+}
+
+/// Split `host[:port]` (or `[v6][:port]`). `https` defaults to port 443;
+/// plain `http` keeps the previous explicit-port requirement.
+fn parse_authority(authority: &str, secure: bool) -> Result<(String, u16), ProviderError> {
+    if let Some(stripped) = authority.strip_prefix('[') {
+        let Some(close) = stripped.find(']') else {
+            return Err(ProviderError::invalid_request(
+                "provider URL has an unterminated IPv6 host",
+            ));
+        };
+        let host = format!("[{}]", &stripped[..close]);
+        let port = match &stripped[close + 1..] {
+            "" if secure => 443,
+            "" => {
+                return Err(ProviderError::invalid_request(
+                    "provider URL must include an explicit port",
+                ))
+            }
+            suffix => {
+                let suffix = suffix.strip_prefix(':').ok_or_else(|| {
+                    ProviderError::invalid_request("provider URL has an invalid authority")
+                })?;
+                parse_port(suffix)?
+            }
+        };
+        return Ok((host, port));
+    }
+    if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.contains(':') || host.is_empty() {
+            return Err(ProviderError::invalid_request(
+                "provider URL has an invalid host",
+            ));
+        }
+        return Ok((host.to_owned(), parse_port(port)?));
+    }
+    if !secure {
+        return Err(ProviderError::invalid_request(
+            "provider URL must include an explicit port",
+        ));
+    }
+    if authority.is_empty() {
+        return Err(ProviderError::invalid_request("provider URL has no host"));
+    }
+    Ok((authority.to_owned(), 443))
+}
+
+fn parse_port(raw: &str) -> Result<u16, ProviderError> {
+    let port = raw
+        .parse::<u16>()
+        .map_err(|_| ProviderError::invalid_request("provider URL has an invalid port"))?;
+    if port == 0 {
+        return Err(ProviderError::invalid_request(
+            "provider URL cannot use port 0",
+        ));
+    }
+    Ok(port)
 }
 
 #[cfg(test)]
@@ -2406,7 +2478,7 @@ fn append_stream_content(
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_local_response, CompletionMode, LocalOpenAiProvider, LoopbackEndpoint, MockProvider,
+        parse_local_response, CompletionMode, Endpoint, LocalOpenAiProvider, MockProvider,
         Provider, ProviderErrorKind, ProviderRequest,
     };
     use serde_json::Value;
@@ -2470,10 +2542,25 @@ mod tests {
     }
 
     #[test]
-    fn loopback_endpoint_adds_chat_completion_path() {
-        let endpoint = LoopbackEndpoint::parse("http://127.0.0.1:8080/v1").unwrap();
+    fn endpoint_adds_chat_completion_path() {
+        let endpoint = Endpoint::parse("http://127.0.0.1:8080/v1").unwrap();
         assert_eq!(endpoint.socket_address(), "127.0.0.1:8080");
         assert_eq!(endpoint.request_path(), "/v1/chat/completions");
+    }
+
+    #[test]
+    fn endpoint_accepts_https_and_defaults_to_port_443() {
+        let endpoint = Endpoint::parse("https://api.example.test/v1").unwrap();
+        assert!(endpoint.secure);
+        assert_eq!(endpoint.socket_address(), "api.example.test:443");
+        assert_eq!(endpoint.request_path(), "/v1/chat/completions");
+    }
+
+    #[test]
+    fn plain_http_endpoint_stays_loopback_only() {
+        let error = Endpoint::parse("http://api.example.test:8080/v1").unwrap_err();
+        assert_eq!(error.kind, ProviderErrorKind::InvalidRequest);
+        assert!(error.message.contains("localhost/loopback"));
     }
 
     #[test]

@@ -15,6 +15,7 @@
 #![allow(clippy::result_large_err)]
 
 use crate::agent::{tool_loop_cancelled, Agent, AgentToolOptions, ToolRoundCommitFence};
+use crate::config;
 use crate::controls::{
     ApprovalPrompt, CancelReason, ClarifyPrompt, ControlError, ControlPlane, ControlView,
     SecretKind, SecretPrompt, SessionHandle,
@@ -40,6 +41,7 @@ use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::{Display, Formatter};
+use std::fs;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -903,6 +905,395 @@ pub struct CanonicalListResult {
     pub next_cursor: Option<String>,
 }
 
+/// `Usage` from the oracle's `tui_gateway/contracts/common.py`: token/cost counters for a
+/// session's status bar and `/usage`. Counters this candidate cannot meter stay zero; optional
+/// fields that the oracle omits when unknown stay `None`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CanonicalUsage {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub reasoning: u64,
+    #[serde(default)]
+    pub prompt: u64,
+    #[serde(default)]
+    pub completion: u64,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub calls: u64,
+    #[serde(default)]
+    pub compressions: Option<u64>,
+    #[serde(default)]
+    pub context_used: Option<u64>,
+    #[serde(default)]
+    pub context_max: Option<u64>,
+    #[serde(default)]
+    pub context_percent: Option<u64>,
+    #[serde(default)]
+    pub context_source: Option<String>,
+    #[serde(default)]
+    pub context_estimated: Option<bool>,
+    #[serde(default)]
+    pub cache_hit_pct: Option<u64>,
+    #[serde(default)]
+    pub cache_read: Option<u64>,
+    #[serde(default)]
+    pub cache_write: Option<u64>,
+    #[serde(default)]
+    pub avg_latency_s: Option<f64>,
+    #[serde(default)]
+    pub avg_tps: Option<f64>,
+    #[serde(default)]
+    pub active_subagents: Option<u64>,
+    #[serde(default)]
+    pub dev_credits_spent_micros: Option<i64>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub cost_status: Option<String>,
+    #[serde(default)]
+    pub plan_gauge: Option<Value>,
+    #[serde(default)]
+    pub cache_warm_until: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionInfoParams {
+    /// The canonical dispatcher strips a matching `profile` before contract validation, so a
+    /// routed client may send it; this gateway validates it like every other session verb.
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+}
+
+/// `CanonicalSessionInfo` from `tui_gateway/contracts/canonical.py` plus the live counters the
+/// TUI reads from the same reply (`message_count`, execution generation, running).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CanonicalSessionInfoResult {
+    pub source: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub lazy: bool,
+    pub profile_id: String,
+    pub desktop_protocol: String,
+    pub profile_name: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub archived: Option<bool>,
+    #[serde(default)]
+    pub started_at: Option<f64>,
+    #[serde(default)]
+    pub last_active_at: Option<f64>,
+    #[serde(default)]
+    pub yolo: Option<bool>,
+    #[serde(default)]
+    pub approval_mode: Option<String>,
+    #[serde(default)]
+    pub tool_count: Option<u64>,
+    pub message_count: u64,
+    pub live_message_count: u64,
+    pub running: bool,
+    #[serde(default)]
+    pub turn_started_at: Option<f64>,
+    pub stored_session_id: String,
+    pub session_key: String,
+    pub execution_generation: u64,
+    pub revision: u64,
+    pub replay_epoch: String,
+    pub usage: CanonicalUsage,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionActiveListParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub current_session_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionActiveItem {
+    pub current: bool,
+    pub id: String,
+    pub last_active: f64,
+    pub message_count: u64,
+    pub model: String,
+    pub preview: String,
+    pub session_key: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub started_at: f64,
+    pub status: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionActiveListResult {
+    pub sessions: Vec<SessionActiveItem>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionUsageParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Absent: aggregate every live session this caller owns.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionUsageResult {
+    #[serde(flatten)]
+    pub usage: CanonicalUsage,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub sessions: Option<u64>,
+    #[serde(default)]
+    pub message_count: Option<u64>,
+    #[serde(default)]
+    pub user_messages: Option<u64>,
+    #[serde(default)]
+    pub assistant_messages: Option<u64>,
+    #[serde(default)]
+    pub credits_lines: Option<Vec<String>>,
+    #[serde(default)]
+    pub credits_usage_window: Option<bool>,
+    #[serde(default)]
+    pub nous_route: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionTitleParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionTitleResult {
+    pub title: String,
+    /// Read replies carry the key; set replies carry `pending` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionInterruptParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    /// Canonical Desktop sends the generation it is stopping; omit it for the TUI's
+    /// generation-free Stop.
+    #[serde(default)]
+    pub execution_generation: Option<u64>,
+    #[serde(default)]
+    pub hold_queue: Option<bool>,
+    #[serde(default)]
+    pub resume: Option<bool>,
+    #[serde(default)]
+    pub expected_hosted_task_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionInterruptResult {
+    pub status: String,
+    #[serde(default)]
+    pub interrupted: Option<bool>,
+    #[serde(default)]
+    pub turn_isolation: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCompressParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    #[serde(default)]
+    pub focus_topic: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupsListParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub include_disbanded: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<u64>,
+    #[serde(default)]
+    pub offset: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroupsListResult {
+    pub rooms: Vec<Value>,
+    #[serde(default)]
+    pub next_offset: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupsCapabilitiesParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoomLinkStatus {
+    pub enabled: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroupsCapabilitiesResult {
+    pub protocol_version: u64,
+    pub driver: bool,
+    pub persistent_process: bool,
+    pub authority_gateway_id: String,
+    pub room_link: RoomLinkStatus,
+    pub features: Vec<String>,
+    pub methods: Vec<String>,
+    pub max_log_limit: u64,
+    #[serde(default)]
+    pub seatable_profiles: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalModeParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Absent: read. Present: persist the new mode (`manual`, `smart`, or `off`).
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalModeResult {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsChangedParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// The revision the caller last observed; the reply reports whether it moved.
+    #[serde(default)]
+    pub known_revision: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkillsChangedResult {
+    pub revision: u64,
+    pub changed: bool,
+    pub signature: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReloadMcpParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub confirm: bool,
+    #[serde(default)]
+    pub always: bool,
+    #[serde(default)]
+    pub rev: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewVaultOperation {
+    pub operation: String,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub expression: Option<String>,
+}
+
+/// Server-request shape (`tui_gateway/contracts/server_requests.py`); exposed here as a client
+/// call only so an absent desktop bridge is refused explicitly instead of looking unknown.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewActParams {
+    pub session_id: String,
+    pub action: String,
+    #[serde(default, rename = "ref")]
+    pub reference: Option<String>,
+    #[serde(default)]
+    pub selector: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub submit: Option<bool>,
+    #[serde(default)]
+    pub full: Option<bool>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub amount: Option<i64>,
+    #[serde(default)]
+    pub max: Option<i64>,
+    #[serde(default)]
+    pub allow_shortcut: Option<bool>,
+    #[serde(default)]
+    pub vault: Option<PreviewVaultOperation>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationShowParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub level: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionEventsSinceParams {
@@ -1556,6 +1947,9 @@ struct SessionRecord {
     hidden: bool,
     owner_subject: String,
     started_at: f64,
+    last_active_at: f64,
+    /// Provider API calls this session's turns have made (one per response read).
+    api_calls: u64,
     model: Option<String>,
     replay_epoch: String,
     messages: Vec<TranscriptMessage>,
@@ -1577,6 +1971,7 @@ struct SessionRecord {
 struct ActiveTurn {
     admission_id: String,
     execution_generation: u64,
+    started_at: f64,
     cancel: CancelToken,
     /// Clarify controls opened by this admission that have not reached a terminal state.
     /// `prompt.cancel` invalidates every entry under the gateway lock before returning.
@@ -1634,7 +2029,7 @@ impl ToolRoundCommitFence for GatewayToolRoundFence {
                 "gateway tool-round commit targeted a different durable session".to_owned(),
             ));
         }
-        let state = self
+        let mut state = self
             .state
             .lock()
             .map_err(|_| AppError::Gateway("gateway state unavailable".to_owned()))?;
@@ -1655,6 +2050,12 @@ impl ToolRoundCommitFence for GatewayToolRoundFence {
         // The same state lock still guards this append, so `prompt.cancel` cannot claim
         // the admission between the check above and the durable rows.
         store.append_messages(&self.durable_session_id, batch)?;
+        if let Some(session) = state.sessions.get_mut(&self.session_id) {
+            // Each committed batch is one provider response (the round's tool-call reply).
+            session.api_calls = session.api_calls.saturating_add(1);
+            session.last_active_at = unix_timestamp();
+        }
+        state.emit_tool_round_events(&self.session_id, batch);
         Ok(())
     }
 }
@@ -1697,6 +2098,9 @@ struct GatewayState {
     next_admission: u64,
     authority_epoch: u64,
     replay_epoch: String,
+    /// Monotonic skill-tree revision, moved when the profile's `skills/` signature changes.
+    skills_revision: u64,
+    skills_signature: Option<String>,
     total_text_bytes: usize,
     total_event_bytes: usize,
     controls: ControlPlane,
@@ -2103,6 +2507,8 @@ impl GatewayServer {
             next_admission: 1,
             authority_epoch: random_nonzero_u64(),
             replay_epoch: random_epoch(),
+            skills_revision: 1,
+            skills_signature: None,
             total_text_bytes: 0,
             total_event_bytes: 0,
             controls: ControlPlane::new(),
@@ -3572,6 +3978,46 @@ fn quota_response(id: JsonRpcId, detail: &str) -> JsonRpcResponse {
     )
 }
 
+/// A method this build recognizes but cannot serve because the owning subsystem is absent.
+/// The JSON-RPC code stays `-32601` (method unavailable) and the data names the capability, so
+/// clients get a precise refusal instead of a generic "unknown method".
+fn method_not_available_response(id: JsonRpcId, method: &str, capability: &str) -> JsonRpcResponse {
+    error_response(
+        id,
+        -32601,
+        &format!("method_not_available: {capability}"),
+        Some(json!({
+            "reason": "method_not_available",
+            "method": method,
+            "capability": capability
+        })),
+    )
+}
+
+/// A desktop-host operation with no connected host. Mirrors the tool layer's `unsupported_host`
+/// reason and never performs a partial local action.
+fn unsupported_host_response(id: JsonRpcId, method: &str, host: &str) -> JsonRpcResponse {
+    error_response(
+        id,
+        -32601,
+        "unsupported_host",
+        Some(json!({
+            "reason": "unsupported_host",
+            "method": method,
+            "host": host
+        })),
+    )
+}
+
+fn invalid_params_field(id: JsonRpcId, field: &str, detail: &str) -> JsonRpcResponse {
+    error_response(
+        id,
+        INVALID_PARAMS_CODE,
+        "invalid_params",
+        Some(json!({"reason": "invalid_params", "field": field, "details": detail})),
+    )
+}
+
 fn unix_timestamp() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -3579,9 +4025,179 @@ fn unix_timestamp() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Mirror `SessionStore`'s title normalisation without writing a second persistence path:
+/// strip controls, collapse whitespace runs, trim, and refuse empty or over-100-character
+/// titles before the value reaches the store.
+fn normalize_session_title(raw: &str) -> Result<String, String> {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for character in raw.chars() {
+        if matches!(
+            character as u32,
+            0x00..=0x08
+                | 0x0b
+                | 0x0c
+                | 0x0e..=0x1f
+                | 0x7f
+                | 0x200b..=0x200f
+                | 0x2028..=0x202e
+                | 0x2060..=0x2069
+                | 0xfeff
+                | 0xfffc
+                | 0xfff9..=0xfffb
+        ) {
+            continue;
+        }
+        if character.is_whitespace() {
+            pending_space = !cleaned.is_empty();
+            continue;
+        }
+        if pending_space {
+            cleaned.push(' ');
+            pending_space = false;
+        }
+        cleaned.push(character);
+    }
+    if cleaned.is_empty() {
+        return Err("title must not be empty".to_owned());
+    }
+    let length = cleaned.chars().count();
+    if length > 100 {
+        return Err(format!(
+            "title must be at most 100 characters ({length} given)"
+        ));
+    }
+    Ok(cleaned)
+}
+
+/// Keep one tool event payload bounded; the replay ring refuses a hit that would exhaust the
+/// per-session budget, and a truncated marker is better than dropping the event entirely.
+fn bounded_tool_event_text(value: &str) -> String {
+    const LIMIT: usize = 4096;
+    if value.len() <= LIMIT {
+        return value.to_owned();
+    }
+    let mut end = LIMIT;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}… [truncated {} bytes]",
+        &value[..end],
+        value.len().saturating_sub(end)
+    )
+}
+
+/// Bounded stat signature of the profile's `skills/` tree. The change watcher's oracle uses a
+/// scope signature; this candidate has no watcher loop, so the same idea is computed on query.
+fn skills_tree_signature(profile_home: &Path) -> String {
+    let mut hasher = Sha256::new();
+    let mut entries = 0usize;
+    skills_tree_walk(
+        &profile_home.join("skills"),
+        Path::new(""),
+        &mut hasher,
+        &mut entries,
+        0,
+    );
+    URL_SAFE_NO_PAD.encode(hasher.finalize())
+}
+
+fn skills_tree_walk(
+    directory: &Path,
+    relative: &Path,
+    hasher: &mut Sha256,
+    entries: &mut usize,
+    depth: usize,
+) {
+    if depth > 8 || *entries > 4096 {
+        return;
+    }
+    let Ok(read) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut children = read.filter_map(Result::ok).collect::<Vec<_>>();
+    children.sort_by_key(|entry| entry.file_name());
+    for child in children {
+        if *entries > 4096 {
+            return;
+        }
+        *entries += 1;
+        let path = child.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let child_relative = relative.join(child.file_name());
+        hasher.update(child_relative.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        if metadata.is_dir() {
+            hasher.update(b"d");
+            skills_tree_walk(&path, &child_relative, hasher, entries, depth + 1);
+        } else {
+            hasher.update(b"f");
+            hasher.update(metadata.len().to_le_bytes());
+            if let Ok(modified) = metadata.modified() {
+                if let Ok(duration) = modified.duration_since(UNIX_EPOCH) {
+                    hasher.update(duration.as_nanos().to_le_bytes());
+                }
+            }
+        }
+        hasher.update([0xff]);
+    }
+}
+
 fn process_start_time() -> f64 {
     static START_TIME: OnceLock<f64> = OnceLock::new();
     *START_TIME.get_or_init(unix_timestamp)
+}
+
+/// New-surface parameter validation: a malformed or unknown field is the JSON-RPC
+/// invalid-params error (-32602), with the offending field named when serde exposes it.
+/// The pre-existing methods keep [`typed_params`] and their 4001 contract.
+fn typed_params_strict<T: DeserializeOwned>(
+    id: &JsonRpcId,
+    params: Option<Value>,
+) -> Result<T, JsonRpcResponse> {
+    let value = match params {
+        None | Some(Value::Null) => Value::Object(Map::new()),
+        Some(value) => value,
+    };
+    if !value.is_object() {
+        return Err(error_response(
+            id.clone(),
+            -32602,
+            "invalid params: expected an object",
+            None,
+        ));
+    }
+    serde_json::from_value(value).map_err(|error| {
+        let details = error.to_string();
+        error_response(
+            id.clone(),
+            -32602,
+            "invalid params",
+            Some(json!({
+                "reason": "invalid_params",
+                "field": serde_field_hint(&details),
+                "details": details
+            })),
+        )
+    })
+}
+
+fn serde_field_hint(message: &str) -> String {
+    for prefix in ["missing field `", "unknown field `"] {
+        if let Some(start) = message.find(prefix) {
+            let rest = &message[start + prefix.len()..];
+            if let Some(end) = rest.find('`') {
+                return rest[..end].to_owned();
+            }
+        }
+    }
+    "params".to_owned()
 }
 
 fn typed_params<T: DeserializeOwned>(
@@ -3709,6 +4325,68 @@ fn dispatch_request(
             Ok(params) => state.session_list(id, params, connection),
             Err(error) => Err(error),
         },
+        "session.info" => match typed_params_strict::<SessionInfoParams>(&id, request.params) {
+            Ok(params) => state.session_info(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "session.active_list" => {
+            match typed_params_strict::<SessionActiveListParams>(&id, request.params) {
+                Ok(params) => state.session_active_list(id, params, connection),
+                Err(error) => Err(error),
+            }
+        }
+        "session.usage" => match typed_params_strict::<SessionUsageParams>(&id, request.params) {
+            Ok(params) => state.session_usage(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "session.title" => match typed_params_strict::<SessionTitleParams>(&id, request.params) {
+            Ok(params) => state.session_title(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "session.interrupt" => {
+            match typed_params_strict::<SessionInterruptParams>(&id, request.params) {
+                Ok(params) => state.session_interrupt(id, params, connection),
+                Err(error) => Err(error),
+            }
+        }
+        "session.compress" => {
+            match typed_params_strict::<SessionCompressParams>(&id, request.params) {
+                Ok(params) => state.session_compress(id, params, connection),
+                Err(error) => Err(error),
+            }
+        }
+        "groups.list" => match typed_params_strict::<GroupsListParams>(&id, request.params) {
+            Ok(params) => state.groups_list(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "groups.capabilities" => {
+            match typed_params_strict::<GroupsCapabilitiesParams>(&id, request.params) {
+                Ok(params) => state.groups_capabilities(id, params, connection),
+                Err(error) => Err(error),
+            }
+        }
+        "approvals.mode" => match typed_params_strict::<ApprovalModeParams>(&id, request.params) {
+            Ok(params) => state.approvals_mode(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "skills.changed" => match typed_params_strict::<SkillsChangedParams>(&id, request.params) {
+            Ok(params) => state.skills_changed(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "reload.mcp" => match typed_params_strict::<ReloadMcpParams>(&id, request.params) {
+            Ok(params) => state.reload_mcp(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "preview.act" => match typed_params_strict::<PreviewActParams>(&id, request.params) {
+            Ok(params) => state.preview_act(id, params, connection),
+            Err(error) => Err(error),
+        },
+        "notification.show" => {
+            match typed_params_strict::<NotificationShowParams>(&id, request.params) {
+                Ok(params) => state.notification_show(id, params, connection),
+                Err(error) => Err(error),
+            }
+        }
         "session.events.since" => {
             match typed_params::<SessionEventsSinceParams>(&id, request.params) {
                 Ok(params) => state.session_events_since(id, params, event_watermark, connection),
@@ -4527,6 +5205,8 @@ impl GatewayState {
                 hidden: params.hidden,
                 owner_subject: owner_subject.to_owned(),
                 started_at: unix_timestamp(),
+                last_active_at: unix_timestamp(),
+                api_calls: 0,
                 model,
                 replay_epoch: random_epoch(),
                 messages: Vec::new(),
@@ -4750,15 +5430,27 @@ impl GatewayState {
         if existing.status == "terminal" {
             return Ok((success_response(id, existing), Vec::new()));
         }
-        let session = self
-            .sessions
-            .get_mut(&params.session_id)
+        let receipt = self
+            .cancel_admission_locked(&params.session_id, &params.admission_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        Ok((success_response(id, receipt), Vec::new()))
+    }
+
+    /// First-terminal-claim cancellation shared by `prompt.cancel` and `session.interrupt`.
+    /// The caller already authorized and checked ownership; both call sites run under the
+    /// gateway lock, so exactly one of this, `finish_gateway_turn`, or the tool-round fence
+    /// wins. Returns `None` when no admission receipt matches.
+    fn cancel_admission_locked(
+        &mut self,
+        session_id: &str,
+        admission_id: &str,
+    ) -> Option<AdmissionStatus> {
+        let session = self.sessions.get_mut(session_id)?;
         let owner_subject = session.owner_subject.clone();
         let mut pending_controls = Vec::new();
         let mut execution_generation = None;
         if let Some(turn) = session.active_turn.as_mut() {
-            if turn.admission_id == params.admission_id {
+            if turn.admission_id == admission_id {
                 // Cooperative fast path for the worker; the authoritative fence is the
                 // terminal receipt below, checked by the tool-round commit fence under this
                 // same gateway-state lock.
@@ -4769,7 +5461,7 @@ impl GatewayState {
         }
         let mut cancelled_receipt = None;
         for submission in session.submissions.values_mut() {
-            if submission.receipt.admission_id == params.admission_id {
+            if submission.receipt.admission_id == admission_id {
                 // This write is the first terminal claim. `finish_gateway_turn` and the
                 // tool-round commit fence run under the same lock, observe it, and never
                 // append a completed turn or a tool round after this point. Every alias of
@@ -4782,19 +5474,18 @@ impl GatewayState {
                 }
             }
         }
-        let receipt = cancelled_receipt
-            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        let receipt = cancelled_receipt?;
         // Invalidate the admission's pending controls and parked turns before returning the
         // cancel receipt. A later response frame then fails the control's terminal state and
         // the explicit terminal-admission dispatch check; it cannot settle an answer.
         if !pending_controls.is_empty() {
-            let handle = self.control_bindings.get(&params.session_id).cloned();
+            let handle = self.control_bindings.get(session_id).cloned();
             let binding = execution_generation.and_then(|generation| {
                 let handle = handle.as_ref()?;
                 self.turns.current_binding(
                     &self.config.profile_id,
                     &owner_subject,
-                    &params.session_id,
+                    session_id,
                     handle.generation(),
                     generation,
                 )
@@ -4817,7 +5508,7 @@ impl GatewayState {
                 }
             }
         }
-        Ok((success_response(id, receipt), Vec::new()))
+        Some(receipt)
     }
 
     /// Shared authorization for one session-owned control call. The caller must
@@ -5103,6 +5794,752 @@ impl GatewayState {
         ))
     }
 
+    fn profile_home(&self) -> ProfileHome {
+        ProfileHome {
+            root: self.config.profile_home.clone(),
+            home: self.config.profile_home.clone(),
+            name: self.config.profile_id.clone(),
+        }
+    }
+
+    fn approval_mode_value(&self) -> String {
+        config::load(&self.profile_home(), false)
+            .ok()
+            .and_then(|config| {
+                config::get(&config, "approvals.mode")
+                    .and_then(serde_yaml::Value::as_str)
+                    .map(|mode| mode.trim().to_ascii_lowercase())
+            })
+            .filter(|mode| matches!(mode.as_str(), "manual" | "smart" | "off"))
+            .unwrap_or_else(|| "manual".to_owned())
+    }
+
+    fn canonical_usage_for(&self, session: &SessionRecord) -> CanonicalUsage {
+        CanonicalUsage {
+            model: session
+                .model
+                .clone()
+                .or_else(|| {
+                    self.config
+                        .provider
+                        .as_ref()
+                        .map(|provider| provider.model.clone())
+                })
+                .unwrap_or_default(),
+            calls: session.api_calls,
+            // Token metering is not exposed by the provider response seam this candidate reads.
+            // Zero counters plus an explicit unknown cost status are honest, not fabricated.
+            cost_status: Some("unknown".to_owned()),
+            ..CanonicalUsage::default()
+        }
+    }
+
+    fn session_info_result(&self, session: &SessionRecord) -> CanonicalSessionInfoResult {
+        let running = session.active_turn.is_some();
+        CanonicalSessionInfoResult {
+            source: session.source.clone(),
+            model: session.model.clone(),
+            lazy: false,
+            profile_id: self.config.profile_id.clone(),
+            desktop_protocol: GATEWAY_WS_PROTOCOL.to_owned(),
+            profile_name: self.config.profile_id.clone(),
+            cwd: session.cwd.clone(),
+            title: (!session.title.is_empty()).then(|| session.title.clone()),
+            archived: Some(false),
+            started_at: Some(session.started_at),
+            last_active_at: Some(session.last_active_at),
+            yolo: Some(false),
+            approval_mode: Some(self.approval_mode_value()),
+            tool_count: None,
+            message_count: session.messages.len() as u64,
+            live_message_count: session.messages.len() as u64,
+            running,
+            turn_started_at: session.active_turn.as_ref().map(|turn| turn.started_at),
+            stored_session_id: session.id.clone(),
+            session_key: session.id.clone(),
+            execution_generation: session.execution_generation,
+            revision: session.revision,
+            replay_epoch: session.replay_epoch.clone(),
+            usage: self.canonical_usage_for(session),
+            extra: BTreeMap::new(),
+        }
+    }
+
+    fn live_session_status(session: &SessionRecord) -> &'static str {
+        match &session.active_turn {
+            None => "idle",
+            Some(turn) if turn.pending_controls.is_empty() => "working",
+            Some(_) => "waiting",
+        }
+    }
+
+    fn session_info(
+        &self,
+        id: JsonRpcId,
+        params: SessionInfoParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        Ok((
+            success_response(id, self.session_info_result(session)),
+            Vec::new(),
+        ))
+    }
+
+    fn session_active_list(
+        &self,
+        id: JsonRpcId,
+        params: SessionActiveListParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let current = params.current_session_id.as_deref().unwrap_or_default();
+        let mut matching = self
+            .sessions
+            .values()
+            .filter(|session| session.owner_subject == connection.grant.subject)
+            .collect::<Vec<_>>();
+        matching.sort_by_key(|session| session.creation_sequence);
+        let sessions = matching
+            .into_iter()
+            .map(|session| SessionActiveItem {
+                current: session.id == current,
+                id: session.id.clone(),
+                last_active: session.last_active_at,
+                message_count: session.messages.len() as u64,
+                model: session
+                    .model
+                    .clone()
+                    .or_else(|| {
+                        self.config
+                            .provider
+                            .as_ref()
+                            .map(|provider| provider.model.clone())
+                    })
+                    .unwrap_or_default(),
+                preview: String::new(),
+                session_key: session.id.clone(),
+                source: Some(session.source.clone()),
+                started_at: session.started_at,
+                status: Self::live_session_status(session).to_owned(),
+                title: session.title.clone(),
+            })
+            .collect();
+        Ok((
+            success_response(id, SessionActiveListResult { sessions }),
+            Vec::new(),
+        ))
+    }
+
+    fn session_usage(
+        &self,
+        id: JsonRpcId,
+        params: SessionUsageParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        if let Some(session_id) = params.session_id.as_deref() {
+            let session = self.sessions.get(session_id).ok_or_else(|| {
+                error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+            })?;
+            self.check_session_access(connection, session, &id)?;
+            let mut usage = self.canonical_usage_for(session);
+            usage.calls = session.api_calls;
+            return Ok((
+                success_response(
+                    id,
+                    SessionUsageResult {
+                        usage,
+                        session_id: Some(session_id.to_owned()),
+                        sessions: Some(1),
+                        message_count: Some(session.messages.len() as u64),
+                        user_messages: Some(
+                            session
+                                .messages
+                                .iter()
+                                .filter(|message| message.role == "user")
+                                .count() as u64,
+                        ),
+                        assistant_messages: Some(
+                            session
+                                .messages
+                                .iter()
+                                .filter(|message| message.role == "assistant")
+                                .count() as u64,
+                        ),
+                        credits_lines: None,
+                        credits_usage_window: None,
+                        nous_route: None,
+                    },
+                ),
+                Vec::new(),
+            ));
+        }
+        let owned = self
+            .sessions
+            .values()
+            .filter(|session| session.owner_subject == connection.grant.subject)
+            .collect::<Vec<_>>();
+        let usage = CanonicalUsage {
+            model: self
+                .config
+                .provider
+                .as_ref()
+                .map(|provider| provider.model.clone())
+                .or_else(|| owned.first().and_then(|session| session.model.clone()))
+                .unwrap_or_default(),
+            calls: owned.iter().map(|session| session.api_calls).sum(),
+            cost_status: Some("unknown".to_owned()),
+            ..CanonicalUsage::default()
+        };
+        let message_count = owned
+            .iter()
+            .map(|session| session.messages.len() as u64)
+            .sum();
+        let user_messages = owned
+            .iter()
+            .flat_map(|session| session.messages.iter())
+            .filter(|message| message.role == "user")
+            .count() as u64;
+        let assistant_messages = owned
+            .iter()
+            .flat_map(|session| session.messages.iter())
+            .filter(|message| message.role == "assistant")
+            .count() as u64;
+        Ok((
+            success_response(
+                id,
+                SessionUsageResult {
+                    usage,
+                    session_id: None,
+                    sessions: Some(owned.len() as u64),
+                    message_count: Some(message_count),
+                    user_messages: Some(user_messages),
+                    assistant_messages: Some(assistant_messages),
+                    credits_lines: None,
+                    credits_usage_window: None,
+                    nous_route: None,
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn session_title(
+        &mut self,
+        id: JsonRpcId,
+        params: SessionTitleParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        let setting = params.title.is_some();
+        self.authorize(
+            connection,
+            &id,
+            if setting {
+                "session:control"
+            } else {
+                "session:read"
+            },
+        )?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        let Some(raw_title) = params.title.as_deref() else {
+            return Ok((
+                success_response(
+                    id,
+                    SessionTitleResult {
+                        title: session.title.clone(),
+                        session_key: Some(session.id.clone()),
+                        pending: None,
+                    },
+                ),
+                Vec::new(),
+            ));
+        };
+        let title = normalize_session_title(raw_title)
+            .map_err(|detail| invalid_params_field(id.clone(), "title", &detail))?;
+        let durable_session_id = session.durable_session_id.clone();
+        let profile = self.config.profile_id.clone();
+        let model = session
+            .model
+            .clone()
+            .or_else(|| {
+                self.config
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.clone())
+            })
+            .unwrap_or_default();
+        let started_at = session.started_at as i64;
+        let store = SessionStore::open(&self.profile_home())
+            .map_err(|_| storage_unavailable(id.clone()))?;
+        let existing = store
+            .get(&durable_session_id)
+            .map_err(|_| storage_unavailable(id.clone()))?;
+        let pending = match existing {
+            None => {
+                store
+                    .create_session_with_id(
+                        &durable_session_id,
+                        &profile,
+                        &model,
+                        Some(title.as_str()),
+                        started_at,
+                    )
+                    .map_err(|error| match error {
+                        AppError::InvalidInput(detail) => {
+                            invalid_params_field(id.clone(), "title", &detail)
+                        }
+                        _ => storage_unavailable(id.clone()),
+                    })?;
+                false
+            }
+            Some(row) if row.title.as_deref() == Some(title.as_str()) => false,
+            Some(_) => {
+                // `SessionStore` has no public title-update seam in this lane; keep the live value
+                // and report it pending instead of silently claiming the row was rewritten.
+                true
+            }
+        };
+        let session = self
+            .sessions
+            .get_mut(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        session.title = title.clone();
+        session.last_active_at = unix_timestamp();
+        session.revision += 1;
+        let info = self
+            .sessions
+            .get(&params.session_id)
+            .map(|session| self.session_info_result(session))
+            .and_then(|info| serde_json::to_value(info).ok());
+        if let Some(info) = info {
+            self.emit_session_event(&params.session_id, "session.info", info, None);
+        }
+        Ok((
+            success_response(
+                id,
+                SessionTitleResult {
+                    title,
+                    session_key: Some(params.session_id),
+                    pending: Some(pending),
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn session_interrupt(
+        &mut self,
+        id: JsonRpcId,
+        params: SessionInterruptParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:control")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        if params.resume == Some(true) {
+            return Err(method_not_available_response(
+                id,
+                "session.interrupt",
+                "paused_turn_resume",
+            ));
+        }
+        if params
+            .expected_hosted_task_id
+            .as_deref()
+            .is_some_and(|task| !task.is_empty())
+        {
+            return Err(method_not_available_response(
+                id,
+                "session.interrupt",
+                "hosted_task_interrupt",
+            ));
+        }
+        let active = session
+            .active_turn
+            .as_ref()
+            .map(|turn| (turn.admission_id.clone(), turn.execution_generation));
+        let Some((admission_id, execution_generation)) = active else {
+            return Ok((
+                success_response(
+                    id,
+                    SessionInterruptResult {
+                        status: "not_interrupted".to_owned(),
+                        interrupted: Some(false),
+                        turn_isolation: None,
+                    },
+                ),
+                Vec::new(),
+            ));
+        };
+        if params
+            .execution_generation
+            .is_some_and(|generation| generation != execution_generation)
+        {
+            return Err(stale_generation(id));
+        }
+        let already_terminal = self
+            .sessions
+            .get(&params.session_id)
+            .is_some_and(|session| {
+                session.submissions.values().any(|submission| {
+                    submission.receipt.admission_id == admission_id
+                        && submission.receipt.status == "terminal"
+                })
+            });
+        if already_terminal {
+            return Ok((
+                success_response(
+                    id,
+                    SessionInterruptResult {
+                        status: "not_interrupted".to_owned(),
+                        interrupted: Some(false),
+                        turn_isolation: None,
+                    },
+                ),
+                Vec::new(),
+            ));
+        }
+        let interrupted = self
+            .cancel_admission_locked(&params.session_id, &admission_id)
+            .is_some();
+        if interrupted {
+            if let Some(session) = self.sessions.get_mut(&params.session_id) {
+                session.last_active_at = unix_timestamp();
+            }
+        }
+        Ok((
+            success_response(
+                id,
+                SessionInterruptResult {
+                    status: if interrupted {
+                        "interrupted".to_owned()
+                    } else {
+                        "not_interrupted".to_owned()
+                    },
+                    interrupted: Some(interrupted),
+                    turn_isolation: None,
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn session_compress(
+        &self,
+        id: JsonRpcId,
+        params: SessionCompressParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:control")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        if params
+            .focus_topic
+            .as_deref()
+            .is_some_and(|topic| topic.chars().count() > 512)
+        {
+            return Err(invalid_params_field(
+                id,
+                "focus_topic",
+                "focus_topic must be at most 512 characters",
+            ));
+        }
+        Err(method_not_available_response(
+            id,
+            "session.compress",
+            "transcript_compressor",
+        ))
+    }
+
+    fn groups_list(
+        &self,
+        id: JsonRpcId,
+        params: GroupsListParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let limit = params.limit.unwrap_or(100);
+        if !(1..=200).contains(&limit) {
+            return Err(invalid_params_field(
+                id,
+                "limit",
+                "limit must be between 1 and 200",
+            ));
+        }
+        Ok((
+            success_response(
+                id,
+                GroupsListResult {
+                    rooms: Vec::new(),
+                    next_offset: None,
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn groups_capabilities(
+        &self,
+        id: JsonRpcId,
+        params: GroupsCapabilitiesParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        Ok((
+            success_response(
+                id,
+                GroupsCapabilitiesResult {
+                    protocol_version: 1,
+                    driver: false,
+                    persistent_process: false,
+                    authority_gateway_id: self.config.instance_id.clone(),
+                    room_link: RoomLinkStatus {
+                        enabled: false,
+                        reason: Some("unsupported_host".to_owned()),
+                        extra: BTreeMap::new(),
+                    },
+                    features: Vec::new(),
+                    methods: vec!["groups.capabilities".to_owned(), "groups.list".to_owned()],
+                    max_log_limit: 200,
+                    seatable_profiles: None,
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn approvals_mode(
+        &mut self,
+        id: JsonRpcId,
+        params: ApprovalModeParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        let setting = params.mode.is_some();
+        self.authorize(
+            connection,
+            &id,
+            if setting {
+                "session:control"
+            } else {
+                "session:read"
+            },
+        )?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let Some(raw_mode) = params.mode.as_deref() else {
+            return Ok((
+                success_response(
+                    id,
+                    ApprovalModeResult {
+                        key: "approvals.mode".to_owned(),
+                        value: self.approval_mode_value(),
+                    },
+                ),
+                Vec::new(),
+            ));
+        };
+        let mode = raw_mode.trim().to_ascii_lowercase();
+        if !matches!(mode.as_str(), "manual" | "smart" | "off") {
+            return Err(invalid_params_field(
+                id,
+                "mode",
+                "unknown approval mode; pick one of manual|smart|off",
+            ));
+        }
+        config::set(
+            &self.profile_home(),
+            "approvals.mode",
+            &format!("\"{mode}\""),
+        )
+        .map_err(|error| match error {
+            AppError::InvalidInput(detail) => invalid_params_field(id.clone(), "mode", &detail),
+            _ => storage_unavailable(id.clone()),
+        })?;
+        let session_ids = self
+            .sessions
+            .values()
+            .filter(|session| session.owner_subject == connection.grant.subject)
+            .map(|session| session.id.clone())
+            .collect::<Vec<_>>();
+        for session_id in session_ids {
+            let info = self
+                .sessions
+                .get(&session_id)
+                .map(|session| self.session_info_result(session))
+                .and_then(|info| serde_json::to_value(info).ok());
+            if let Some(info) = info {
+                self.emit_session_event(&session_id, "session.info", info, None);
+            }
+        }
+        Ok((
+            success_response(
+                id,
+                ApprovalModeResult {
+                    key: "approvals.mode".to_owned(),
+                    value: mode,
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn skills_changed(
+        &mut self,
+        id: JsonRpcId,
+        params: SkillsChangedParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let signature = skills_tree_signature(&self.config.profile_home);
+        match self.skills_signature.as_deref() {
+            None => self.skills_signature = Some(signature.clone()),
+            Some(previous) if previous != signature => {
+                self.skills_revision = self.skills_revision.saturating_add(1);
+                self.skills_signature = Some(signature.clone());
+            }
+            Some(_) => {}
+        }
+        let revision = self.skills_revision;
+        let changed = params
+            .known_revision
+            .is_some_and(|known_revision| known_revision != revision);
+        Ok((
+            success_response(
+                id,
+                SkillsChangedResult {
+                    revision,
+                    changed,
+                    signature,
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn reload_mcp(
+        &self,
+        id: JsonRpcId,
+        params: ReloadMcpParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:control")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        if let Some(session_id) = params.session_id.as_deref() {
+            let session = self.sessions.get(session_id).ok_or_else(|| {
+                error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+            })?;
+            self.check_session_access(connection, session, &id)?;
+        }
+        Err(method_not_available_response(id, "reload.mcp", "mcp_host"))
+    }
+
+    fn preview_act(
+        &self,
+        id: JsonRpcId,
+        params: PreviewActParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:control")?;
+        if params.session_id.trim().is_empty() {
+            return Err(invalid_params_field(
+                id,
+                "session_id",
+                "session_id is required",
+            ));
+        }
+        if params.action.trim().is_empty() {
+            return Err(invalid_params_field(id, "action", "action is required"));
+        }
+        if let Some(vault) = &params.vault {
+            if !matches!(vault.operation.as_str(), "open" | "evaluate" | "close") {
+                return Err(invalid_params_field(
+                    id,
+                    "vault.operation",
+                    "operation must be open, evaluate, or close",
+                ));
+            }
+        }
+        Err(unsupported_host_response(
+            id,
+            "preview.act",
+            "desktop_preview",
+        ))
+    }
+
+    fn notification_show(
+        &self,
+        id: JsonRpcId,
+        params: NotificationShowParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:control")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        if params.text.is_empty() || params.text.chars().count() > 4096 {
+            return Err(invalid_params_field(
+                id,
+                "text",
+                "text must contain 1-4096 characters",
+            ));
+        }
+        if params
+            .level
+            .as_deref()
+            .is_some_and(|level| !matches!(level, "info" | "warn" | "error" | "success"))
+        {
+            return Err(invalid_params_field(
+                id,
+                "level",
+                "level must be info, warn, error, or success",
+            ));
+        }
+        if params
+            .kind
+            .as_deref()
+            .is_some_and(|kind| !matches!(kind, "sticky" | "ttl" | "agent"))
+        {
+            return Err(invalid_params_field(
+                id,
+                "kind",
+                "kind must be sticky, ttl, or agent",
+            ));
+        }
+        if let Some(session_id) = params.session_id.as_deref() {
+            let session = self.sessions.get(session_id).ok_or_else(|| {
+                error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+            })?;
+            self.check_session_access(connection, session, &id)?;
+        }
+        Err(unsupported_host_response(
+            id,
+            "notification.show",
+            "desktop_notification",
+        ))
+    }
+
     fn session_events_since(
         &mut self,
         id: JsonRpcId,
@@ -5369,6 +6806,7 @@ impl GatewayState {
                 ..TranscriptMessage::default()
             });
             session.revision += 1;
+            session.last_active_at = unix_timestamp();
             AdmissionStatus {
                 admission_id: admission_id.clone(),
                 reference: CanonicalSessionRef {
@@ -5513,10 +6951,15 @@ impl GatewayState {
                 ..TranscriptMessage::default()
             });
             session.revision += 1;
+            session.last_active_at = unix_timestamp();
+            // One provider response is read for this turn; each committed tool round adds one
+            // more in the fence below. Token counters stay zero (the provider seam exposes none).
+            session.api_calls = session.api_calls.saturating_add(1);
             session.execution_generation = execution_generation;
             session.active_turn = Some(ActiveTurn {
                 admission_id: admission_id.clone(),
                 execution_generation,
+                started_at: unix_timestamp(),
                 cancel,
                 pending_controls: BTreeSet::new(),
             });
@@ -5759,6 +7202,93 @@ impl GatewayState {
         }
     }
 
+    /// Emit the tool-turn lifecycle from the committed round: one `tool.start`, one
+    /// `tool.output`, and one `tool.complete` per result row. The batch is the durable record
+    /// of what the tool loop actually dispatched, so no event is invented per RPC call.
+    fn emit_tool_round_events(&mut self, session_id: &str, batch: &[MessageInput]) {
+        let mut calls: BTreeMap<String, (String, Option<String>, Value)> = BTreeMap::new();
+        for message in batch {
+            if message.role != "assistant" {
+                continue;
+            }
+            let Some(Value::Array(rows)) = message.tool_calls.as_ref() else {
+                continue;
+            };
+            for row in rows {
+                let Some(call_id) = row.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let function = row.get("function");
+                let name = function
+                    .and_then(|function| function.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let args_text = function
+                    .and_then(|function| function.get("arguments"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let args = args_text
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                calls.insert(call_id.to_owned(), (name, args_text, args));
+            }
+        }
+        if calls.is_empty() {
+            return;
+        }
+        let admission_id = self
+            .sessions
+            .get(session_id)
+            .and_then(|session| session.active_turn.as_ref())
+            .map(|turn| turn.admission_id.clone());
+        let mut events = Vec::new();
+        for message in batch {
+            if message.role != "tool" {
+                continue;
+            }
+            let Some(call_id) = message.tool_call_id.as_deref() else {
+                continue;
+            };
+            let Some((name, args_text, args)) = calls.get(call_id) else {
+                continue;
+            };
+            let output = bounded_tool_event_text(&message.content);
+            let summary = output.lines().next().unwrap_or_default().to_owned();
+            events.push((
+                "tool.start",
+                json!({
+                    "tool_id": call_id,
+                    "name": name,
+                    "args": args,
+                    "args_text": args_text.as_deref().map(bounded_tool_event_text),
+                }),
+            ));
+            events.push((
+                "tool.output",
+                json!({
+                    "tool_id": call_id,
+                    "name": name,
+                    "output": output,
+                }),
+            ));
+            events.push((
+                "tool.complete",
+                json!({
+                    "tool_id": call_id,
+                    "name": name,
+                    "result": bounded_tool_event_text(&message.content),
+                    "summary": summary,
+                }),
+            ));
+        }
+        for (event_type, payload) in events {
+            self.emit_session_event(session_id, event_type, payload, admission_id.clone());
+        }
+    }
+
     /// Append a gateway lifecycle event and best-effort deliver it to every attached
     /// authenticated viewer for the session. The replay ring is authoritative; a full
     /// connection queue never fails the turn and a reconnect can replay the same event.
@@ -5898,6 +7428,7 @@ impl GatewayState {
                 });
                 session.revision += 1;
             }
+            session.last_active_at = unix_timestamp();
             if !claimed_terminal {
                 let outcome = match &finish {
                     GatewayTurnFinish::Completed(_) => "complete",
@@ -6259,6 +7790,8 @@ mod tests {
             next_admission: 1,
             authority_epoch: 1,
             replay_epoch: "unit-epoch".to_owned(),
+            skills_revision: 1,
+            skills_signature: None,
             total_text_bytes: 0,
             total_event_bytes: 0,
             controls: ControlPlane::new(),

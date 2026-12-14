@@ -1,8 +1,9 @@
 //! Terminal backend contracts ported from Hermes Agent v1.0.3 `terminal_backends/`.
 //!
-//! Only the local backend is implemented. Docker, SSH and Modal are represented by
-//! [`UnavailableBackend`], which fails closed with a typed [`TerminalError::BackendUnavailable`]:
-//! asking for a remote backend never falls back to executing on the host.
+//! The local, Docker and SSH backends are implemented. Docker and SSH are selected by
+//! environment configuration in [`BackendKind::backend`]; without it they fail closed through
+//! [`UnavailableBackend`]. Modal is represented by [`UnavailableBackend`] only. Asking for an
+//! unconfigured remote backend never falls back to executing on the host.
 //!
 //! Security rules enforced here:
 //! - child environments start empty and inherit only names listed on the spec (plus `PATH`),
@@ -15,12 +16,16 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub mod docker;
 pub mod local;
 pub mod registry;
+pub mod ssh;
 pub mod streams;
 
+pub use docker::{DockerBackend, DockerConfig, DockerMount};
 pub use local::LocalBackend;
 pub use registry::{global_registry, ProcessRegistry, ProcessSnapshot, WaitOutcome};
+pub use ssh::{SshAuth, SshBackend, SshConfig};
 pub use streams::{BoundedCapture, StreamStats, DEFAULT_OUTPUT_LIMIT_BYTES};
 
 /// Default foreground deadline when a spec does not choose one.
@@ -77,10 +82,10 @@ impl BackendKind {
         match self {
             Self::Local => None,
             Self::Docker => Some(
-                "docker terminal backend is not ported in this build; no container runtime is contacted",
+                "docker terminal backend is not configured (set HERMES_DOCKER_IMAGE and HERMES_DOCKER_WORKSPACE); it is not ported as a host fallback and no container runtime is contacted",
             ),
             Self::Ssh => Some(
-                "ssh terminal backend is not ported in this build; no remote connection is attempted",
+                "ssh terminal backend is not configured (set HERMES_SSH_HOST, HERMES_SSH_USER and HERMES_SSH_WORKSPACE); it is not ported as a local fallback and no remote connection is attempted",
             ),
             Self::Modal => Some(
                 "modal terminal backend is not ported in this build; no sandbox is created",
@@ -90,12 +95,22 @@ impl BackendKind {
 
     /// Build a backend for this kind.
     ///
-    /// The remote kinds return an [`UnavailableBackend`] whose `run` always fails with
-    /// [`TerminalError::BackendUnavailable`]; they never execute the command locally.
+    /// Docker and SSH read their connection settings from the environment
+    /// ([`DockerConfig::from_env`], [`SshConfig::from_env`]). A kind that is not configured returns
+    /// an [`UnavailableBackend`] whose `run` fails with [`TerminalError::BackendUnavailable`]; it
+    /// never executes the command locally.
     pub fn backend(self) -> Box<dyn TerminalBackend> {
         match self {
             Self::Local => Box::new(LocalBackend::new()),
-            other => Box::new(UnavailableBackend::new(other)),
+            Self::Docker => match DockerBackend::from_env() {
+                Ok(backend) => Box::new(backend),
+                Err(_) => Box::new(UnavailableBackend::new(Self::Docker)),
+            },
+            Self::Ssh => match SshBackend::from_env() {
+                Ok(backend) => Box::new(backend),
+                Err(_) => Box::new(UnavailableBackend::new(Self::Ssh)),
+            },
+            Self::Modal => Box::new(UnavailableBackend::new(Self::Modal)),
         }
     }
 }

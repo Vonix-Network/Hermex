@@ -85,11 +85,17 @@ def main() -> int:
     for toml_path in tomls[: args.limit or None]:
         name = toml_path.stem
         argv = parse_case(toml_path)
-        with tempfile.TemporaryDirectory(prefix="cli-diff-") as left_dir, \
-                tempfile.TemporaryDirectory(prefix="cli-diff-") as right_dir:
+        with tempfile.TemporaryDirectory(prefix="cli-diff-") as sandbox:
+            # Both binaries must see the same HOME path: `config show` prints
+            # absolute profile paths, so two random sandboxes can never match.
+            # The directory is emptied between runs so neither sees the other's
+            # writes.
+            home = Path(sandbox)
             try:
-                o_rc, o_out, o_err = run(oracle, argv, Path(left_dir))
-                r_rc, r_out, r_err = run(rust, argv, Path(right_dir))
+                o_rc, o_out, o_err = run(oracle, argv, home)
+                shutil.rmtree(home)
+                home.mkdir(mode=0o700)
+                r_rc, r_out, r_err = run(rust, argv, home)
             except subprocess.TimeoutExpired:
                 results.append({"case": name, "args": argv, "ok": False, "reason": "timeout"})
                 continue

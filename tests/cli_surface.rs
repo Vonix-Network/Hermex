@@ -94,17 +94,22 @@ fn success(output: &Output) -> String {
 fn every_new_command_has_help() {
     let _guard = serial();
     let home = TempHome::new("help");
-    for command in ["cron", "memory", "skills", "models", "model", "logs"] {
+    for command in ["cron", "memory", "skills", "model", "logs"] {
         let output = home.run(&[command, "--help"]);
         let output = success(&output);
         assert!(
-            output.contains("Usage:"),
-            "{command} --help did not print usage: {output}"
+            output.contains("usage: hermes "),
+            "{command} --help did not print oracle usage: {output}"
         );
     }
+    // `models` is not an oracle command; its help request is the oracle
+    // refusal, not a usage block.
+    let refusal = home.run(&["models", "--help"]);
+    assert!(!refusal.status.success());
+    assert!(stderr(&refusal).contains("'models' is not a `hermes` command."));
     let top = home.run(&["--help"]);
     let top = success(&top);
-    for command in ["cron", "memory", "skills", "models", "model", "logs"] {
+    for command in ["cron", "memory", "skills", "model", "logs"] {
         assert!(top.contains(command), "top-level help omits {command}");
     }
 }

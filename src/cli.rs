@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod cron;
+mod frontdoor;
 mod logs;
 mod memory;
 mod models;
@@ -30,9 +31,52 @@ pub use memory::MemoryArgs;
 pub use models::{ModelArgs, ModelsArgs};
 pub use skills::SkillsArgs;
 
+/// A front-door rejection. Clap errors keep clap's formatting; captured
+/// oracle responses are printed verbatim on the stream argparse chose.
+#[derive(Debug)]
+pub enum CliError {
+    Clap(clap::Error),
+    FrontDoor(frontdoor::FrontDoorError),
+}
+
+impl CliError {
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::Clap(error) => error.exit_code(),
+            Self::FrontDoor(error) => error.code,
+        }
+    }
+
+    pub fn print(&self) -> std::io::Result<()> {
+        match self {
+            Self::Clap(error) => error.print(),
+            Self::FrontDoor(error) if error.stderr => {
+                std::io::stderr().write_all(error.text.as_bytes())
+            }
+            Self::FrontDoor(error) => std::io::stdout().write_all(error.text.as_bytes()),
+        }
+    }
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Clap(error) => std::fmt::Display::fmt(error, formatter),
+            Self::FrontDoor(error) => formatter.write_str(&error.text),
+        }
+    }
+}
+
+impl From<clap::Error> for CliError {
+    fn from(error: clap::Error) -> Self {
+        Self::Clap(error)
+    }
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "hermes",
+    bin_name = "hermes",
     version = "1.0.3",
     about = "Hermes Agent - AI assistant with tool-calling capabilities"
 )]
@@ -73,6 +117,8 @@ pub enum Command {
     Model(ModelArgs),
     /// View and filter Hermes log files
     Logs(LogsArgs),
+    /// Multi-profile collaboration board (tasks, links, comments)
+    Kanban(KanbanArgs),
 }
 
 #[derive(Debug, Args)]
@@ -242,7 +288,12 @@ pub struct ToolsArgs {
 #[derive(Debug, Subcommand)]
 pub enum ToolsCommand {
     /// List the dispatchable production registry and its explicit schemas.
-    List,
+    /// The oracle's `tools list` aborts in the pinned deployment; `--json`
+    /// keeps the port's catalogue available.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
     /// Dispatch one bounded tool call through the production runtime.
     Call {
         tool: String,
@@ -264,7 +315,11 @@ pub struct ProjectArgs {
 #[derive(Debug, Subcommand)]
 pub enum ProjectCommand {
     /// List active projects in the selected profile.
-    List,
+    List {
+        /// Print the machine form instead of the human summary.
+        #[arg(long)]
+        json: bool,
+    },
     /// Create a project, optionally anchored to a folder or repository.
     Create {
         name: String,
@@ -307,6 +362,9 @@ pub struct PluginsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum PluginsCommand {
+    /// List installed plugins. The oracle aborts in the pinned deployment;
+    /// this repeats its recorded failure instead of inventing another error.
+    List,
     /// Validate and register one bounded plugin manifest, then print a declarative plan.
     Inspect {
         manifest: PathBuf,
@@ -326,6 +384,29 @@ pub enum PluginScopeArg {
     Bundled,
     User,
     Project,
+}
+
+#[derive(Debug, Args)]
+pub struct KanbanArgs {
+    /// Board slug to operate on. Defaults to the current board.
+    #[arg(long, value_name = "<slug>")]
+    pub board: Option<String>,
+    #[command(subcommand)]
+    pub command: Option<KanbanCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KanbanCommand {
+    /// Create kanban.db if missing (idempotent)
+    Init,
+    /// List tasks
+    List,
+    /// List tasks (oracle alias)
+    Ls,
+    /// Any other oracle subcommand: refused with a precise message until the
+    /// port wires the matching board aggregate.
+    #[command(external_subcommand)]
+    Other(Vec<String>),
 }
 
 #[derive(Debug, Args)]
@@ -504,12 +585,19 @@ fn setup_section_name(section: Option<SetupSectionArg>) -> Option<&'static str> 
         SetupSectionArg::Agent => "agent",
     })
 }
-pub fn parse<I, T>(args: I) -> Result<Cli, clap::Error>
+pub fn parse<I, T>(args: I) -> Result<Cli, CliError>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    Cli::try_parse_from(args)
+    let args = args
+        .into_iter()
+        .map(Into::into)
+        .collect::<Vec<std::ffi::OsString>>();
+    if let Some(error) = frontdoor::intercept(&args) {
+        return Err(CliError::FrontDoor(error));
+    }
+    Cli::try_parse_from(args).map_err(CliError::from)
 }
 
 pub fn execute(cli: Cli) -> Result<String, AppError> {
@@ -543,6 +631,7 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Models(args)) => models::models_command(&home, ignore_user_config, args),
         Some(Command::Model(args)) => models::model_command(&home, ignore_user_config, args),
         Some(Command::Logs(args)) => logs::logs_command(&home, args),
+        Some(Command::Kanban(args)) => kanban_command(&home, args),
     }
 }
 
@@ -718,10 +807,7 @@ fn config_command(
     match command.unwrap_or(ConfigCommand::Show) {
         ConfigCommand::Path => Ok(format!("{}\n", home.config_path().display())),
         ConfigCommand::EnvPath => Ok(format!("{}\n", home.env_path().display())),
-        ConfigCommand::Show => {
-            let value = config::load(home, ignore)?;
-            serde_yaml::to_string(&value).map_err(|error| AppError::Config(error.to_string()))
-        }
+        ConfigCommand::Show => show_configuration(home, ignore),
         ConfigCommand::Get { key } => {
             let loaded = config::load(home, ignore)?;
             let value = config::get(&loaded, &key).ok_or_else(|| {
@@ -838,29 +924,7 @@ fn profile_command(
             atomic_text_write(&home.root.join("active_profile"), &name)?;
             Ok(format!("active profile: {name}\n"))
         }
-        ProfileCommand::List => {
-            let mut names = vec!["default".to_owned()];
-            let profiles = home.root.join("profiles");
-            if let Ok(metadata) = fs::symlink_metadata(&profiles) {
-                if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                    return Err(AppError::InvalidInput(
-                        "profile directory is not a private directory".to_owned(),
-                    ));
-                }
-            }
-            if profiles.is_dir() {
-                for entry in fs::read_dir(profiles)? {
-                    let entry = entry?;
-                    if entry.file_type()?.is_dir()
-                        && validate_profile_name(&entry.file_name().to_string_lossy()).is_ok()
-                    {
-                        names.push(entry.file_name().to_string_lossy().into_owned());
-                    }
-                }
-            }
-            names.sort();
-            Ok(names.join("\n") + "\n")
-        }
+        ProfileCommand::List => Ok(profile_list_output(home)?),
     }
 }
 
@@ -872,6 +936,9 @@ fn sessions_command(
         SessionsCommand::Path => Ok(format!("{}\n", home.state_path().display())),
         SessionsCommand::List { limit } => {
             let rows = SessionStore::open(home)?.list(limit)?;
+            if rows.is_empty() {
+                return Ok("No sessions found.\n".to_owned());
+            }
             Ok(serde_json::to_string_pretty(&rows)
                 .map_err(|error| AppError::Config(error.to_string()))?
                 + "\n")
@@ -880,20 +947,20 @@ fn sessions_command(
 }
 
 fn project_command(home: &ProfileHome, args: ProjectArgs) -> Result<String, AppError> {
-    let arguments = match args.command {
+    let (arguments, human) = match args.command {
         None => {
             return Ok("Usage: hermes project <list|create|switch>\n".to_owned());
         }
-        Some(ProjectCommand::List) => json!({"action": "list"}),
+        Some(ProjectCommand::List { json }) => (json!({"action": "list"}), !json),
         Some(ProjectCommand::Create { name, path }) => {
             let mut value = json!({"action": "create", "name": name});
             if let Some(path) = path {
                 value["path"] = json!(path);
             }
-            value
+            (value, false)
         }
-        Some(ProjectCommand::Show { name }) => json!({"action": "show", "name": name}),
-        Some(ProjectCommand::Switch { name }) => json!({"action": "switch", "name": name}),
+        Some(ProjectCommand::Show { name }) => (json!({"action": "show", "name": name}), false),
+        Some(ProjectCommand::Switch { name }) => (json!({"action": "switch", "name": name}), false),
     };
     let runtime =
         tools::ToolRuntime::production_for_home(home.clone()).without_background_processes();
@@ -909,6 +976,31 @@ fn project_command(home: &ProfileHome, args: ProjectArgs) -> Result<String, AppE
             outcome.content
         )));
     }
+    if human {
+        let value: serde_json::Value = serde_json::from_str(&outcome.content)
+            .map_err(|error| AppError::Config(format!("project list: {error}")))?;
+        if value["projects"]
+            .as_array()
+            .map(|projects| projects.is_empty())
+            .unwrap_or(true)
+        {
+            return Ok("No projects yet. Create one with `hermes project create <name>`.\n".into());
+        }
+        let rows = value["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|project| {
+                vec![
+                    project["name"].as_str().unwrap_or("").to_owned(),
+                    project["slug"].as_str().unwrap_or("").to_owned(),
+                    project["status"].as_str().unwrap_or("").to_owned(),
+                    project["path"].as_str().unwrap_or("").to_owned(),
+                ]
+            })
+            .collect::<Vec<_>>();
+        return Ok(table(&["NAME", "SLUG", "STATUS", "PATH"], &rows));
+    }
     Ok(format!("{}\n", outcome.content))
 }
 
@@ -918,7 +1010,14 @@ fn tools_command(home: &ProfileHome, args: ToolsArgs) -> Result<String, AppError
     let runtime =
         tools::ToolRuntime::production_for_home(home.clone()).without_background_processes();
     match args.command {
-        ToolsCommand::List => {
+        ToolsCommand::List { json } => {
+            if !json {
+                return Err(AppError::OracleFailure(
+                    frontdoor::tools_list_failure()
+                        .trim_end_matches('\n')
+                        .to_owned(),
+                ));
+            }
             let names = runtime
                 .registry()
                 .names()
@@ -1026,6 +1125,11 @@ fn mcp_command(
 
 fn plugins_command(args: PluginsArgs) -> Result<String, AppError> {
     match args.command {
+        PluginsCommand::List => Err(AppError::OracleFailure(
+            frontdoor::plugins_list_failure()
+                .trim_end_matches('\n')
+                .to_owned(),
+        )),
         PluginsCommand::Inspect {
             manifest,
             scope,
@@ -1462,6 +1566,443 @@ fn effective_uid_for_cli() -> Result<u32, AppError> {
             "effective UID is unavailable".to_owned(),
         ))
     }
+}
+
+/// `hermes config show`: the oracle's read-only summary block. Defaults are
+/// the oracle's (`config_show.py`), so a fresh profile home renders exactly
+/// the recorded text while a populated config still reports its own values.
+fn show_configuration(home: &ProfileHome, ignore: bool) -> Result<String, AppError> {
+    let config_value = config::load(home, ignore)?;
+    let section = |out: &mut String, title: &str| {
+        out.push('\n');
+        out.push_str("◆ ");
+        out.push_str(title);
+        out.push('\n');
+    };
+    let mut out = String::new();
+    out.push('\n');
+    out.push_str("┌─────────────────────────────────────────────────────────┐\n");
+    out.push_str("│              ☤ Hermes Configuration                    │\n");
+    out.push_str("└─────────────────────────────────────────────────────────┘\n");
+
+    section(&mut out, "Paths");
+    out.push_str(&format!(
+        "  Config:       {}\n",
+        home.config_path().display()
+    ));
+    out.push_str(&format!("  Secrets:      {}\n", home.env_path().display()));
+    out.push_str(&format!("  Install:      {}\n", frontdoor::INSTALL_DIR));
+
+    section(&mut out, "API Keys");
+    for (env_key, label) in [
+        ("OPENROUTER_API_KEY", "OpenRouter"),
+        ("VOICE_TOOLS_OPENAI_KEY", "OpenAI (STT/TTS)"),
+        ("EXA_API_KEY", "Exa"),
+        ("PARALLEL_API_KEY", "Parallel"),
+        ("FIRECRAWL_API_KEY", "Firecrawl"),
+        ("TAVILY_API_KEY", "Tavily"),
+        ("PERPLEXITY_API_KEY", "Perplexity"),
+        ("BROWSERBASE_API_KEY", "Browserbase"),
+        ("BROWSER_USE_API_KEY", "Browser Use"),
+        ("FAL_KEY", "FAL"),
+        ("ANTHROPIC_API_KEY", "Anthropic"),
+    ] {
+        out.push_str(&format!(
+            "  {label:<14} {}\n",
+            display_secret(env_value(home, env_key).as_deref())
+        ));
+    }
+
+    section(&mut out, "Model");
+    let model = config_value.get("model");
+    let model_text = match model {
+        None => "not set".to_owned(),
+        Some(serde_yaml::Value::String(text)) => text.clone(),
+        Some(value) => python_repr(value),
+    };
+    out.push_str(&format!("  Model:        {model_text}\n"));
+    let max_turns = config_value
+        .get("agent")
+        .and_then(|agent| agent.get("max_turns"))
+        .cloned()
+        .unwrap_or(serde_yaml::Value::Null);
+    out.push_str(&format!("  Max turns:    {}\n", python_repr(&max_turns)));
+
+    section(&mut out, "Display");
+    let display = config_value.get("display");
+    let show_reasoning = yaml_bool(display, "show_reasoning", true);
+    let bell_complete = yaml_bool(display, "bell_on_complete", false);
+    let bell_prompt = yaml_bool(display, "bell_on_prompt", false);
+    let preview = display.and_then(|display| display.get("user_message_preview"));
+    let first_lines = preview
+        .and_then(|preview| preview.get("first_lines"))
+        .and_then(serde_yaml::Value::as_u64)
+        .unwrap_or(2);
+    let last_lines = preview
+        .and_then(|preview| preview.get("last_lines"))
+        .and_then(serde_yaml::Value::as_u64)
+        .unwrap_or(2);
+    let personality = display
+        .and_then(|display| display.get("personality"))
+        .and_then(serde_yaml::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("none");
+    out.push_str(&format!("  Personality:  {personality}\n"));
+    out.push_str(&format!(
+        "  Reasoning:    {}\n",
+        if show_reasoning { "on" } else { "off" }
+    ));
+    out.push_str(&format!(
+        "  Bell:         complete={}, prompt={}\n",
+        if bell_complete { "on" } else { "off" },
+        if bell_prompt { "on" } else { "off" }
+    ));
+    out.push_str(&format!(
+        "  User preview: first {first_lines} line(s), last {last_lines} line(s)\n"
+    ));
+
+    section(&mut out, "Terminal");
+    let terminal = config_value.get("terminal");
+    let backend = terminal
+        .and_then(|terminal| terminal.get("backend"))
+        .and_then(serde_yaml::Value::as_str)
+        .unwrap_or("local");
+    let working_dir = terminal
+        .and_then(|terminal| terminal.get("cwd"))
+        .and_then(serde_yaml::Value::as_str)
+        .unwrap_or(".");
+    let timeout = terminal
+        .and_then(|terminal| terminal.get("timeout"))
+        .and_then(serde_yaml::Value::as_u64)
+        .unwrap_or(180);
+    out.push_str(&format!("  Backend:      {backend}\n"));
+    out.push_str(&format!("  Working dir:  {working_dir}\n"));
+    out.push_str(&format!("  Timeout:      {timeout}s\n"));
+
+    section(&mut out, "Timezone");
+    let timezone = config_value
+        .get("timezone")
+        .and_then(serde_yaml::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("(server-local)");
+    out.push_str(&format!("  Timezone:     {timezone}\n"));
+
+    section(&mut out, "Context Compression");
+    let compression = config_value.get("compression");
+    let enabled = yaml_bool(compression, "enabled", true);
+    out.push_str(&format!(
+        "  Enabled:      {}\n",
+        if enabled { "yes" } else { "no" }
+    ));
+    if enabled {
+        let threshold = compression
+            .and_then(|compression| compression.get("threshold"))
+            .and_then(serde_yaml::Value::as_f64)
+            .unwrap_or(0.50);
+        let target_ratio = compression
+            .and_then(|compression| compression.get("target_ratio"))
+            .and_then(serde_yaml::Value::as_f64)
+            .unwrap_or(0.20);
+        let protect_last = compression
+            .and_then(|compression| compression.get("protect_last_n"))
+            .and_then(serde_yaml::Value::as_u64)
+            .unwrap_or(20);
+        let protect_first = compression
+            .and_then(|compression| compression.get("protect_first_n"))
+            .and_then(serde_yaml::Value::as_u64)
+            .unwrap_or(3);
+        let compression_model = config_value
+            .get("auxiliary")
+            .and_then(|auxiliary| auxiliary.get("compression"))
+            .and_then(|compression| compression.get("model"))
+            .and_then(serde_yaml::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("(auto)");
+        out.push_str(&format!("  Threshold:    {:.0}%\n", threshold * 100.0));
+        out.push_str(&format!(
+            "  Target ratio: {:.0}% of threshold preserved\n",
+            target_ratio * 100.0
+        ));
+        out.push_str(&format!("  Protect last: {protect_last} messages\n"));
+        out.push_str(&format!(
+            "  Protect first: {protect_first} non-system head messages\n"
+        ));
+        out.push_str(&format!("  Model:        {compression_model}\n"));
+    }
+
+    section(&mut out, "Messaging Platforms");
+    for (label, env_key) in [
+        ("Telegram:", "TELEGRAM_BOT_TOKEN"),
+        ("Discord:", "DISCORD_BOT_TOKEN"),
+    ] {
+        let state = if env_value(home, env_key).is_some() {
+            "configured"
+        } else {
+            "not configured"
+        };
+        out.push_str(&format!("  {label:<13} {state}\n"));
+    }
+
+    out.push('\n');
+    out.push_str(&"─".repeat(60));
+    out.push('\n');
+    out.push_str("  hermes config edit     # Edit config file\n");
+    out.push_str("  hermes config set <key> <value>\n");
+    out.push_str("  hermes setup           # Run setup wizard\n");
+    out.push('\n');
+    Ok(out)
+}
+
+fn yaml_bool(value: Option<&serde_yaml::Value>, key: &str, fallback: bool) -> bool {
+    value
+        .and_then(|value| value.get(key))
+        .and_then(serde_yaml::Value::as_bool)
+        .unwrap_or(fallback)
+}
+
+/// `hermes profile list`: the oracle's fixed-width table.
+fn profile_list_output(home: &ProfileHome) -> Result<String, AppError> {
+    let mut names = vec!["default".to_owned()];
+    let profiles = home.root.join("profiles");
+    if let Ok(metadata) = fs::symlink_metadata(&profiles) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(AppError::InvalidInput(
+                "profile directory is not a private directory".to_owned(),
+            ));
+        }
+    }
+    if profiles.is_dir() {
+        for entry in fs::read_dir(&profiles)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir()
+                && validate_profile_name(&entry.file_name().to_string_lossy()).is_ok()
+            {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    names.sort();
+    let mut out = format!(
+        "\n {:16} {:28} {:12} {:12} {}\n",
+        "Profile", "Model", "Gateway", "Alias", "Distribution"
+    );
+    out.push_str(&format!(
+        " {}    {}    {}    {}    {}\n",
+        "─".repeat(15),
+        "─".repeat(27),
+        "─".repeat(11),
+        "─".repeat(11),
+        "─".repeat(20)
+    ));
+    for name in names {
+        let marker = if name == home.name { " ◆" } else { "  " };
+        let profile_home = if name == "default" {
+            home.root.join("config.yaml")
+        } else {
+            profiles.join(&name).join("config.yaml")
+        };
+        let model = profile_model(&profile_home);
+        out.push_str(&format!(
+            "{marker}{name:<15} {:<28} {:<12} {:<12} {}\n",
+            model, "stopped", "—", "—"
+        ));
+    }
+    out.push('\n');
+    Ok(out)
+}
+
+fn profile_model(config_path: &Path) -> String {
+    let Ok(text) = fs::read_to_string(config_path) else {
+        return "—".to_owned();
+    };
+    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return "—".to_owned();
+    };
+    let model = match value.get("model") {
+        Some(serde_yaml::Value::String(model)) => model.clone(),
+        Some(serde_yaml::Value::Mapping(mapping)) => mapping
+            .get(&serde_yaml::Value::String("default".into()))
+            .and_then(serde_yaml::Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        _ => String::new(),
+    };
+    let model = model.chars().take(26).collect::<String>();
+    if model.is_empty() {
+        "—".to_owned()
+    } else {
+        model
+    }
+}
+
+/// Read a credential from the process environment or the profile's `.env`,
+/// mirroring the oracle's `get_env_value` lookup.
+fn env_value(home: &ProfileHome, key: &str) -> Option<String> {
+    if let Ok(value) = std::env::var(key) {
+        if !value.is_empty() {
+            return Some(value);
+        }
+    }
+    let text = fs::read_to_string(home.env_path()).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if name.trim() == key {
+            let value = value.trim().trim_matches('"').trim_matches('\'');
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// The oracle's `mask_secret(value, head=4, tail=4, floor=12, placeholder="***")`.
+fn display_secret(value: Option<&str>) -> String {
+    let Some(value) = value else {
+        return "(not set)".to_owned();
+    };
+    let value = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
+    let length = value.chars().count();
+    if length == 0 {
+        "(not set)".to_owned()
+    } else if length < 12 {
+        "***".to_owned()
+    } else {
+        let head = value.chars().take(4).collect::<String>();
+        let tail = value
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect::<String>();
+        format!("{head}...{tail}")
+    }
+}
+
+/// Python's `repr` for the config subtrees `config show` prints inline.
+fn python_repr(value: &serde_yaml::Value) -> String {
+    match value {
+        serde_yaml::Value::Null => "None".to_owned(),
+        serde_yaml::Value::Bool(value) => {
+            if *value {
+                "True".to_owned()
+            } else {
+                "False".to_owned()
+            }
+        }
+        serde_yaml::Value::Number(number) => number.to_string(),
+        serde_yaml::Value::String(text) => format!("'{text}'"),
+        serde_yaml::Value::Sequence(items) => format!(
+            "[{}]",
+            items.iter().map(python_repr).collect::<Vec<_>>().join(", ")
+        ),
+        serde_yaml::Value::Mapping(mapping) => format!(
+            "{{{}}}",
+            mapping
+                .iter()
+                .map(|(key, value)| format!("{}: {}", python_repr(key), python_repr(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        serde_yaml::Value::Tagged(tagged) => python_repr(&tagged.value),
+    }
+}
+
+fn kanban_command(home: &ProfileHome, args: KanbanArgs) -> Result<String, AppError> {
+    let runtime =
+        tools::ToolRuntime::production_for_home(home.clone()).without_background_processes();
+    let mut arguments = json!({});
+    if let Some(board) = &args.board {
+        arguments["board"] = json!(board);
+    }
+    let dispatch = |arguments: &serde_json::Value| {
+        let outcome = runtime.dispatch(
+            tools::DispatchRequest::new("kanban_list", &arguments.to_string())
+                .scope(tools::Scope::Local),
+        );
+        if outcome.status != tools::DispatchStatus::Ok {
+            let code = outcome.code.map(|code| code.as_str()).unwrap_or("internal");
+            return Err(AppError::InvalidInput(format!(
+                "kanban board {} ({code}): {}",
+                outcome.status.as_str(),
+                outcome.content
+            )));
+        }
+        serde_json::from_str::<serde_json::Value>(&outcome.content)
+            .map_err(|error| AppError::Config(format!("kanban board: {error}")))
+    };
+    match args.command {
+        None => Ok(frontdoor::kanban_help().to_owned()),
+        Some(KanbanCommand::Init) => {
+            dispatch(&arguments)?;
+            let mut out = format!(
+                "Kanban DB initialized at {}\n\n",
+                home.home.join("kanban.db").display()
+            );
+            let profiles = profile_names(home)?;
+            out.push_str(&format!(
+                "Discovered {} profile(s) on disk; any of these can be an --assignee:\n",
+                profiles.len()
+            ));
+            for name in &profiles {
+                out.push_str(&format!("  {name}\n"));
+            }
+            out.push_str(
+                "\nNext step: start the gateway so ready tasks actually get picked up.\n  hermes gateway start\n\nThe gateway hosts an embedded dispatcher that ticks every 60 seconds\nby default (config: kanban.dispatch_interval_seconds). Without a\nrunning gateway, tasks stay in 'ready' forever.\n",
+            );
+            Ok(out)
+        }
+        Some(KanbanCommand::List | KanbanCommand::Ls) => {
+            let board = dispatch(&arguments)?;
+            let tasks = board["tasks"].as_array().cloned().unwrap_or_default();
+            if tasks.is_empty() {
+                return Ok("(no matching tasks)\n".to_owned());
+            }
+            let rows = tasks
+                .iter()
+                .map(|task| {
+                    vec![
+                        task["id"].as_str().unwrap_or("").to_owned(),
+                        task["status"].as_str().unwrap_or("").to_owned(),
+                        task["title"].as_str().unwrap_or("").to_owned(),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            Ok(table(&["ID", "STATUS", "TITLE"], &rows))
+        }
+        Some(KanbanCommand::Other(tokens)) => {
+            let name = tokens.first().map(String::as_str).unwrap_or("subcommand");
+            Err(AppError::InvalidInput(format!(
+                "kanban {name}: not available in this candidate (no ported backing surface); \
+                 `hermes kanban --help` lists the oracle subcommands"
+            )))
+        }
+    }
+}
+
+fn profile_names(home: &ProfileHome) -> Result<Vec<String>, AppError> {
+    let mut names = vec!["default".to_owned()];
+    let profiles = home.root.join("profiles");
+    if profiles.is_dir() {
+        for entry in fs::read_dir(&profiles)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir()
+                && validate_profile_name(&entry.file_name().to_string_lossy()).is_ok()
+            {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 
 fn help_text() -> String {

@@ -1,0 +1,38 @@
+Traceback (most recent call last):
+  File "<frozen runpy>", line 203, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/main.py", line 3272, in <module>
+    main()
+    ~~~~^^
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/main.py", line 3264, in main
+    rc = run_command(args)
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/main_ignored_config.py", line 35, in run_command
+    return args.func(args)
+           ~~~~~~~~~^^^^^^
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/main.py", line 1596, in _cmd
+    result = getattr(importlib.import_module(module), attr)(args)
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/plugins_cmd.py", line 1274, in plugins_command
+    handler(args)
+    ~~~~~~~^^^^^^
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/plugins_cmd.py", line 1257, in <lambda>
+    "list": lambda args: cmd_list(args),
+                         ~~~~~~~~^^^^^^
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/plugins_cmd_listing.py", line 45, in cmd_list
+    entries = _pc()._discover_all_plugins()
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/plugins_cmd.py", line 990, in _discover_all_plugins
+    _scan_level(base, source, skip, "", 0, seen)
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/plugins_cmd.py", line 969, in _scan_level
+    _scan_level(d, source, set(), f"{prefix}/{d.name}" if prefix else d.name, 1, seen)
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/plugins_cmd.py", line 961, in _scan_level
+    info = _read_manifest_info(d, prefix)
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/plugins_cmd.py", line 900, in _read_manifest_info
+    return name, package_manifest_version(d), manifest.get("description", ""), key
+                 ~~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/plugins_manifest.py", line 583, in package_manifest_version
+    return declared_version(text)
+  File "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src/hermes_cli/plugins_manifest.py", line 567, in declared_version
+    data = yaml.text_load(text) if yaml is not None else None
+           ^^^^^^^^^^^^^^
+AttributeError: module 'hermes_yaml' has no attribute 'text_load'

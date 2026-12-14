@@ -16,12 +16,14 @@ set -uo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 TARGET=${HERMES_PORT_TARGET_DIR:-$HOME/.hermes/profiles/murphy/cache/scratch/hermes-port-gate/target}
 LABEL=gate
+WAIT=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) REPO=$2; shift 2 ;;
     --target) TARGET=$2; shift 2 ;;
     --label) LABEL=$2; shift 2 ;;
+    --wait) WAIT=$2; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -30,9 +32,10 @@ LOCK=${TARGET%/target}/gate.lock
 mkdir -p "$(dirname "$LOCK")" "$TARGET"
 
 exec 9>"$LOCK"
-if ! flock -n 9; then
-  echo "GATE_BUSY: another gate holds $LOCK" >&2
-  exit 75
+if [ "$WAIT" -gt 0 ]; then
+  flock -w "$WAIT" 9 || { echo "GATE_BUSY: waited ${WAIT}s for $LOCK" >&2; exit 75; }
+else
+  flock -n 9 || { echo "GATE_BUSY: another gate holds $LOCK" >&2; exit 75; }
 fi
 
 LOG="$(dirname "$LOCK")/$LABEL.log"

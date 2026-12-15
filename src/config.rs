@@ -8,8 +8,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-/// Pinned `_config_version` of the v1.0.3 oracle (`hermes_cli/config_defaults.py`).
-pub const CONFIG_VERSION: u64 = 58;
+/// Pinned `_config_version` of the v1.0.4 oracle (`hermes_cli/config_defaults.py`).
+pub const CONFIG_VERSION: u64 = 59;
 pub const CONFIG_VERSION_KEY: &str = "_config_version";
 
 const DEFAULT_CONFIG_YAML: &str = include_str!("config_defaults.yaml");
@@ -1049,6 +1049,7 @@ pub fn diagnostics(config: &Value) -> Vec<ConfigIssue> {
     check_misplaced_roots(root, &mut issues);
     check_env_references(config, "", &mut issues);
     check_quoted_containers(config, &mut issues);
+    issues.extend(crate::config_schema::validate_registered_sections(config));
 
     issues.sort_by(|left, right| {
         left.path
@@ -1590,11 +1591,17 @@ fn apply_migration(version: u64, config: &mut Value) -> bool {
         56 => migrate_moa_codex_model(config),
         57 => remove_matching_value(config, "delegation", "max_iterations", &number(250)),
         58 => migrate_voice_mode(config),
-        // 15, 18-20, 22, 24, 26-28, 30, 34, 41, 45, 52, 54, 55 either only
-        // added schema defaults or require file provenance this candidate
+        59 => migrate_gpt_live_model(config),
+        // 13, 15, 18-20, 22, 24, 26-28, 30, 34, 41, 45, 52, 54, 55 either only
+        // touch files/schema defaults or require file provenance this candidate
         // not own; the version stamp still advances.
         _ => false,
     }
+}
+
+/// Run one migration step on a private document; kept for the migration planner.
+pub(crate) fn apply_migration_step(version: u64, config: &mut Value) -> bool {
+    apply_migration(version, config)
 }
 
 fn number(value: u64) -> Value {
@@ -2143,6 +2150,427 @@ fn migrate_voice_mode(config: &mut Value) -> bool {
     true
 }
 
+fn migrate_gpt_live_model(config: &mut Value) -> bool {
+    let Some(live) = config
+        .as_mapping_mut()
+        .and_then(|root| map_get_mut(root, "voice"))
+        .and_then(Value::as_mapping_mut)
+        .and_then(|voice| map_get_mut(voice, "gpt_live"))
+        .and_then(Value::as_mapping_mut)
+    else {
+        return false;
+    };
+    if map_get(live, "model") != Some(&Value::String("gpt-live-1".into())) {
+        return false;
+    }
+    live.remove(key("model")).is_some()
+}
+
+// ---- v1.0.4 configuration deltas ---------------------------------------
+
+/// Sentinel for an unlimited turn budget (Python `sys.maxsize` on 64-bit).
+pub const TURN_LIMIT_UNLIMITED: i64 = i64::MAX;
+
+const UNLIMITED_SPELLINGS: &[&str] = &[
+    "none", "null", "unlimited", "infinite", "infinity", "inf", "∞", "-1", "0",
+];
+
+/// Normalize a raw `agent.max_turns` value into an int iteration cap (always >= 1).
+pub fn resolve_turn_limit(raw: &Value, default: i64) -> i64 {
+    let parsed = match raw {
+        Value::Null | Value::Bool(_) | Value::Tagged(_) => return default,
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                int
+            } else if let Some(uint) = number.as_u64() {
+                i64::try_from(uint).unwrap_or(i64::MAX)
+            } else if let Some(float) = number.as_f64() {
+                if float.is_finite() {
+                    float.trunc() as i64
+                } else {
+                    return default;
+                }
+            } else {
+                return default;
+            }
+        }
+        Value::String(text) => {
+            let cleaned = text.trim().to_lowercase();
+            if cleaned.is_empty() {
+                return default;
+            }
+            if UNLIMITED_SPELLINGS.contains(&cleaned.as_str()) {
+                return TURN_LIMIT_UNLIMITED;
+            }
+            if let Ok(int) = cleaned.parse::<i64>() {
+                int
+            } else if let Ok(float) = cleaned.parse::<f64>() {
+                if float.is_finite() {
+                    float.trunc() as i64
+                } else {
+                    return default;
+                }
+            } else {
+                return default;
+            }
+        }
+        Value::Sequence(_) | Value::Mapping(_) => return default,
+    };
+    if parsed <= 0 {
+        TURN_LIMIT_UNLIMITED
+    } else {
+        parsed
+    }
+}
+
+/// Traverse nested mapping keys safely; present `null` values are returned as-is.
+pub fn cfg_get<'a>(
+    cfg: Option<&'a Value>,
+    keys: &[&str],
+    default: Option<&'a Value>,
+) -> Option<&'a Value> {
+    let Some(root) = cfg else {
+        return default;
+    };
+    if !root.is_mapping() {
+        return default;
+    }
+    if keys.is_empty() {
+        return Some(root);
+    }
+    let mut node = root;
+    for name in keys {
+        let Some(map) = node.as_mapping() else {
+            return default;
+        };
+        let Some(next) = map_get(map, name) else {
+            return default;
+        };
+        node = next;
+    }
+    Some(node)
+}
+
+fn python_str_scalar(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(flag) => {
+            if *flag {
+                "True".into()
+            } else {
+                "False".into()
+            }
+        }
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                int.to_string()
+            } else if let Some(uint) = number.as_u64() {
+                uint.to_string()
+            } else if let Some(float) = number.as_f64() {
+                let mut text = float.to_string();
+                if !text.contains('.') && !text.contains('e') && !text.contains('E') {
+                    text.push_str(".0");
+                }
+                text
+            } else {
+                String::new()
+            }
+        }
+        Value::String(text) => text.clone(),
+        Value::Sequence(_) | Value::Mapping(_) => String::new(),
+        Value::Tagged(tagged) => python_str_scalar(&tagged.value),
+    }
+}
+
+fn py_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|float| float != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Sequence(items) => !items.is_empty(),
+        Value::Mapping(map) => !map.is_empty(),
+        Value::Tagged(tagged) => py_truthy(&tagged.value),
+    }
+}
+
+fn py_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(flag) => {
+            if *flag {
+                "True".into()
+            } else {
+                "False".into()
+            }
+        }
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                int.to_string()
+            } else if let Some(uint) = number.as_u64() {
+                uint.to_string()
+            } else if let Some(float) = number.as_f64() {
+                python_str_scalar(&Value::Number(serde_yaml::Number::from(float)))
+            } else {
+                String::new()
+            }
+        }
+        Value::String(text) => format!("'{text}'"),
+        Value::Sequence(_) | Value::Mapping(_) => python_str_scalar(value),
+        Value::Tagged(tagged) => py_repr(&tagged.value),
+    }
+}
+
+/// Canonicalize `model.default`/`model.model` into `(model, provider)`.
+pub fn split_model_config_default(raw_default: &Value) -> (String, String) {
+    if let Some(map) = raw_default.as_mapping() {
+        let provider = map_get(map, "provider")
+            .filter(|value| py_truthy(value))
+            .map(python_str_scalar)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let chosen = map_get(map, "model")
+            .filter(|value| py_truthy(value))
+            .or_else(|| map_get(map, "default").filter(|value| py_truthy(value)));
+        let model = chosen
+            .map(python_str_scalar)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        return (model, provider);
+    }
+    let model = if py_truthy(raw_default) {
+        python_str_scalar(raw_default).trim().to_owned()
+    } else {
+        String::new()
+    };
+    (model, String::new())
+}
+
+/// Move legacy root-level `max_turns` under `agent`.
+pub fn normalize_max_turns_config(config: &Value) -> Value {
+    let mut out = config.clone();
+    let Some(root) = out.as_mapping_mut() else {
+        return out;
+    };
+    let mut agent = match map_get(root, "agent") {
+        Some(Value::Mapping(map)) => map.clone(),
+        _ => Mapping::new(),
+    };
+    let had_agent = map_get(root, "agent").is_some();
+    if let Some(max_turns) = map_get(root, "max_turns").cloned() {
+        if !agent.contains_key(key("max_turns")) {
+            agent.insert(key("max_turns"), max_turns);
+        }
+    }
+    if !agent.is_empty() || had_agent {
+        root.insert(key("agent"), Value::Mapping(agent));
+    }
+    root.remove(key("max_turns"));
+    out
+}
+
+fn coerce_provider_id(value: &Value) -> Value {
+    Value::String(python_str_scalar(value).trim().to_owned())
+}
+
+/// Canonicalize root/model-section keys at the load/save chokepoint.
+pub fn normalize_root_model_keys(config: &Value) -> Value {
+    let Some(root_map) = config.as_mapping() else {
+        return config.clone();
+    };
+    let model_in = map_get(root_map, "model");
+    let model_provider = model_in
+        .and_then(Value::as_mapping)
+        .and_then(|map| map_get(map, "provider"));
+    let needs_model_work = model_provider.is_some_and(|provider| !provider.is_string())
+        || model_in.and_then(Value::as_mapping).is_some_and(|map| {
+            ["api_base", "model", "name"]
+                .iter()
+                .any(|name| map_get(map, name).is_some_and(py_truthy))
+                || ["default", "model", "name"]
+                    .iter()
+                    .any(|name| map_get(map, name).is_some_and(Value::is_mapping))
+        });
+    let has_root = ["provider", "base_url", "context_length", "api_base"]
+        .iter()
+        .any(|name| map_get(root_map, name).is_some_and(py_truthy));
+    if !has_root && !needs_model_work {
+        return config.clone();
+    }
+
+    let mut out = config.clone();
+    let root = out.as_mapping_mut().expect("mapping checked above");
+    let mut model = match map_get(root, "model") {
+        Some(Value::Mapping(map)) => map.clone(),
+        Some(other) if py_truthy(other) => {
+            let mut map = Mapping::new();
+            map.insert(key("default"), other.clone());
+            map
+        }
+        _ => Mapping::new(),
+    };
+
+    for name in ["default", "model", "name"] {
+        let nested = match map_get(&model, name) {
+            Some(Value::Mapping(map)) => map.clone(),
+            _ => continue,
+        };
+        let nested_model = map_get(&nested, "model")
+            .filter(|value| py_truthy(value))
+            .or_else(|| map_get(&nested, "default").filter(|value| py_truthy(value)))
+            .map(python_str_scalar)
+            .unwrap_or_default();
+        model.insert(key(name), Value::String(nested_model.trim().to_owned()));
+        let nested_provider = map_get(&nested, "provider")
+            .filter(|value| py_truthy(value))
+            .map(python_str_scalar)
+            .unwrap_or_default();
+        let nested_provider = nested_provider.trim();
+        if !nested_provider.is_empty() {
+            let outer = map_get(&model, "provider")
+                .filter(|value| py_truthy(value))
+                .map(python_str_scalar)
+                .unwrap_or_default();
+            let outer = outer.trim();
+            if outer.is_empty() || outer == "auto" {
+                model.insert(
+                    key("provider"),
+                    Value::String(nested_provider.to_owned()),
+                );
+            }
+        }
+    }
+
+    for name in ["provider", "base_url", "context_length"] {
+        let root_val = root.get(key(name)).cloned();
+        if let Some(value) = root_val {
+            if py_truthy(&value) && !map_get(&model, name).is_some_and(py_truthy) {
+                model.insert(key(name), value);
+            }
+        }
+        root.remove(key(name));
+    }
+
+    if let Some(provider) = map_get(&model, "provider").cloned() {
+        if !matches!(provider, Value::Null) {
+            model.insert(key("provider"), coerce_provider_id(&provider));
+        }
+    }
+
+    let root_api_base = root.get(key("api_base")).cloned();
+    let model_api_base = model.get(key("api_base")).cloned();
+    for alias in [root_api_base, model_api_base].into_iter().flatten() {
+        if py_truthy(&alias) && !map_get(&model, "base_url").is_some_and(py_truthy) {
+            model.insert(key("base_url"), alias);
+        }
+    }
+    root.remove(key("api_base"));
+    model.remove(key("api_base"));
+
+    let alias = map_get(&model, "model")
+        .filter(|value| py_truthy(value))
+        .or_else(|| map_get(&model, "name").filter(|value| py_truthy(value)))
+        .cloned();
+    if !map_get(&model, "default").is_some_and(py_truthy) {
+        if let Some(alias) = alias {
+            model.insert(key("default"), alias);
+        }
+    }
+    if map_get(&model, "default").is_some_and(py_truthy) {
+        model.remove(key("model"));
+        model.remove(key("name"));
+    }
+
+    root.insert(key("model"), Value::Mapping(model));
+    out
+}
+
+/// Load/save normalization pipeline: max_turns relocation, then model-section canon.
+pub fn canonicalize_config(config: &Value) -> Value {
+    normalize_root_model_keys(&normalize_max_turns_config(config))
+}
+
+/// Leaf paths explicitly present in a raw config (never normalization-injected).
+pub fn explicit_config_paths(config: &Value) -> BTreeSet<Vec<String>> {
+    fn walk(value: &Value, path: &mut Vec<String>, paths: &mut BTreeSet<Vec<String>>) {
+        if let Some(map) = value.as_mapping() {
+            for (name, child) in map {
+                let Some(name) = name.as_str() else {
+                    continue;
+                };
+                path.push(name.to_owned());
+                walk(child, path, paths);
+                path.pop();
+            }
+        } else if !path.is_empty() {
+            let key_refs: Vec<&str> = path.iter().map(String::as_str).collect();
+            let defaults = default_config();
+            let default = cfg_get(Some(&defaults), &key_refs, None);
+            if !default.is_some_and(Value::is_mapping) {
+                paths.insert(path.clone());
+            }
+        }
+    }
+    let mut paths = BTreeSet::new();
+    let mut path = Vec::new();
+    walk(config, &mut path, &mut paths);
+    paths
+}
+
+/// Return `config` without values that match `defaults`; explicit paths are preserved.
+pub fn strip_default_values(
+    config: &Value,
+    defaults: &Value,
+    preserve_keys: Option<&BTreeSet<Vec<String>>>,
+) -> Value {
+    fn strip(
+        value: &Value,
+        default: Option<&Value>,
+        path: &mut Vec<String>,
+        preserve: &BTreeSet<Vec<String>>,
+    ) -> Option<Value> {
+        if preserve.contains(path) {
+            return Some(value.clone());
+        }
+        if let Some(map) = value.as_mapping() {
+            if !map.is_empty() {
+                let default_map = default.and_then(Value::as_mapping);
+                let mut out = Mapping::new();
+                for (name, child) in map {
+                    let Some(name_str) = name.as_str() else {
+                        continue;
+                    };
+                    let default_child = default_map.and_then(|map| map_get(map, name_str));
+                    path.push(name_str.to_owned());
+                    if let Some(kept) = strip(child, default_child, path, preserve) {
+                        out.insert(name.clone(), kept);
+                    }
+                    path.pop();
+                }
+                return if out.is_empty() {
+                    None
+                } else {
+                    Some(Value::Mapping(out))
+                };
+            }
+        }
+        if Some(value) == default {
+            None
+        } else {
+            Some(value.clone())
+        }
+    }
+
+    let mut preserve = preserve_keys.cloned().unwrap_or_default();
+    preserve.insert(vec![CONFIG_VERSION_KEY.to_owned()]);
+    let mut path = Vec::new();
+    strip(config, Some(defaults), &mut path, &preserve).unwrap_or_else(|| {
+        Value::Mapping(Mapping::new())
+    })
+}
+
 // ---- Version and file helpers ------------------------------------------
 
 pub fn config_version(config: &Value) -> Option<u64> {
@@ -2180,7 +2608,7 @@ fn coerce_config_version(value: &Value) -> u64 {
     }
 }
 
-fn parse_config_mapping(path: &Path) -> Result<Value, AppError> {
+pub(crate) fn parse_config_mapping(path: &Path) -> Result<Value, AppError> {
     let value = parse_mapping_file(path, "config")?;
     Ok(value)
 }
@@ -2198,12 +2626,12 @@ fn parse_mapping_file(path: &Path, label: &str) -> Result<Value, AppError> {
     Ok(value)
 }
 
-fn split_key(key: &str) -> Option<Vec<&str>> {
+pub(crate) fn split_key(key: &str) -> Option<Vec<&str>> {
     let parts: Vec<_> = key.split('.').filter(|part| !part.is_empty()).collect();
     (!parts.is_empty()).then_some(parts)
 }
 
-fn set_value(root: &mut Value, key: &str, value: Value) -> Result<(), AppError> {
+pub(crate) fn set_value(root: &mut Value, key: &str, value: Value) -> Result<(), AppError> {
     let parts = split_key(key)
         .ok_or_else(|| AppError::InvalidInput("configuration key is empty".into()))?;
     let mut current = root
@@ -2224,7 +2652,7 @@ fn set_value(root: &mut Value, key: &str, value: Value) -> Result<(), AppError> 
     Ok(())
 }
 
-fn remove_value(root: &mut Value, key: &str) -> Result<bool, AppError> {
+pub(crate) fn remove_value(root: &mut Value, key: &str) -> Result<bool, AppError> {
     let parts = split_key(key)
         .ok_or_else(|| AppError::InvalidInput("configuration key is empty".into()))?;
     let mut current = root

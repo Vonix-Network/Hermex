@@ -331,3 +331,498 @@ pub fn set_active_profile(root: &Path, name: &str) -> Result<String, AppError> {
     result?;
     Ok(name)
 }
+
+// ---- HomeLayout (#151791 Step 10) ---------------------------------------
+
+pub const REQUIRED_SUBDIRS: &[&str] = &[
+    "cron",
+    "sessions",
+    "logs",
+    "logs/curator",
+    "memories",
+    "pairing",
+    "hooks",
+    "image_cache",
+    "audio_cache",
+    "skills",
+];
+
+pub const MANAGED_REQUIRED_SUBDIRS: &[&str] = &["cron", "sessions", "logs", "memories"];
+
+pub const CACHE_DIR_PAIRS: &[(&str, &str, &str)] = &[
+    ("images", "cache/images", "image_cache"),
+    ("audio", "cache/audio", "audio_cache"),
+    ("videos", "cache/videos", "video_cache"),
+    ("documents", "cache/documents", "document_cache"),
+    ("screenshots", "cache/screenshots", "browser_screenshots"),
+    ("web", "cache/web", "web_cache"),
+    ("exec", "cache/exec", "exec_spill"),
+    ("delegation", "cache/delegation", "delegation_cache"),
+    ("piper_voices", "cache/piper-voices", "piper_voices_cache"),
+];
+
+pub const PLATFORM_STORE_PAIRS: &[(&str, &str, &str)] = &[
+    ("pairing", "platforms/pairing", "pairing"),
+    ("whatsapp_session", "platforms/whatsapp/session", "whatsapp/session"),
+    (
+        "whatsapp_cloud_media",
+        "platforms/whatsapp_cloud/media",
+        "whatsapp_cloud/media",
+    ),
+    ("matrix_store", "platforms/matrix/store", "matrix/store"),
+];
+
+pub const MEDIA_CACHE_KEYS: &[&str] = &["images", "audio", "videos", "documents", "screenshots"];
+
+const LEGACY_DIR_PAIRS: &[(&str, &str, &str)] = &[
+    ("images", "cache/images", "image_cache"),
+    ("audio", "cache/audio", "audio_cache"),
+    ("videos", "cache/videos", "video_cache"),
+    ("documents", "cache/documents", "document_cache"),
+    ("screenshots", "cache/screenshots", "browser_screenshots"),
+    ("web", "cache/web", "web_cache"),
+    ("exec", "cache/exec", "exec_spill"),
+    ("delegation", "cache/delegation", "delegation_cache"),
+    ("piper_voices", "cache/piper-voices", "piper_voices_cache"),
+    ("pairing", "platforms/pairing", "pairing"),
+    ("whatsapp_session", "platforms/whatsapp/session", "whatsapp/session"),
+    (
+        "whatsapp_cloud_media",
+        "platforms/whatsapp_cloud/media",
+        "whatsapp_cloud/media",
+    ),
+    ("matrix_store", "platforms/matrix/store", "matrix/store"),
+];
+
+/// Pure, immutable store-path layout for one Hermes home. Construction performs no I/O.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeLayout {
+    pub home: PathBuf,
+    explicit_root: Option<PathBuf>,
+}
+
+fn lexical_clean(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn home_key_of(path: &Path) -> String {
+    let expanded = if let Ok(rest) = path.strip_prefix("~") {
+        env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| home.join(rest))
+            .unwrap_or_else(|| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    let resolved = std::fs::canonicalize(&expanded).unwrap_or_else(|_| {
+        if expanded.is_absolute() {
+            lexical_clean(&expanded)
+        } else {
+            env::current_dir()
+                .map(|cwd| lexical_clean(&cwd.join(&expanded)))
+                .unwrap_or_else(|_| lexical_clean(&expanded))
+        }
+    });
+    resolved.to_string_lossy().into_owned()
+}
+
+fn legacy_path_has_content(path: &Path) -> bool {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    let target = if metadata.file_type().is_symlink() {
+        match std::fs::metadata(path) {
+            Ok(target) => target,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        }
+    } else {
+        metadata
+    };
+    if !target.is_dir() {
+        return true;
+    }
+    match std::fs::read_dir(path) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(_) => true,
+    }
+}
+
+impl HomeLayout {
+    /// Layout for the active Hermes home (respects `HERMES_HOME` and the sticky profile).
+    pub fn active() -> Result<Self, AppError> {
+        let profile = ProfileHome::resolve(None)?;
+        Ok(Self {
+            home: profile.home,
+            explicit_root: None,
+        })
+    }
+
+    /// Layout for the root Hermes home.
+    pub fn root() -> Result<Self, AppError> {
+        let profile = ProfileHome::resolve(None)?;
+        Ok(Self {
+            home: profile.root.clone(),
+            explicit_root: Some(profile.root),
+        })
+    }
+
+    /// Layout for the root home derived from an explicit installation home.
+    pub fn root_for(home: &Path) -> Self {
+        let root = if home.parent().is_some_and(|parent| parent.ends_with("profiles")) {
+            home.parent()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| home.to_path_buf())
+        } else {
+            home.to_path_buf()
+        };
+        Self {
+            home: root.clone(),
+            explicit_root: Some(root),
+        }
+    }
+
+    /// Layout for an explicit home directory (preserves logical symlink spelling).
+    pub fn for_home(home: impl Into<PathBuf>) -> Self {
+        Self {
+            home: home.into(),
+            explicit_root: None,
+        }
+    }
+
+    /// Layout for profile `name` under `root` (or the active installation root).
+    pub fn for_profile(name: &str, root: Option<&Path>) -> Result<Self, AppError> {
+        let normalized = normalize_profile_name(name)?;
+        validate_profile_name(&normalized)?;
+        match root {
+            Some(root_path) => {
+                let target = if normalized == "default" {
+                    root_path.to_path_buf()
+                } else {
+                    root_path.join("profiles").join(&normalized)
+                };
+                Ok(Self {
+                    home: target,
+                    explicit_root: Some(root_path.to_path_buf()),
+                })
+            }
+            None => {
+                let profile = ProfileHome::resolve(Some(&normalized))?;
+                Ok(Self {
+                    home: profile.home,
+                    explicit_root: None,
+                })
+            }
+        }
+    }
+
+    pub fn home_key(&self) -> String {
+        home_key_of(&self.home)
+    }
+
+    pub fn root_home(&self) -> PathBuf {
+        if let Some(explicit) = &self.explicit_root {
+            return explicit.clone();
+        }
+        if self.home.parent().is_some_and(|parent| parent.ends_with("profiles")) {
+            if let Some(grandparent) = self.home.parent().and_then(Path::parent) {
+                return grandparent.to_path_buf();
+            }
+        }
+        self.home.clone()
+    }
+
+    pub fn profile_name(&self) -> Option<String> {
+        if let Some(explicit) = &self.explicit_root {
+            if home_key_of(&self.home) == home_key_of(explicit) {
+                return Some("default".to_owned());
+            }
+        }
+        let parent = self.home.parent()?;
+        if parent.file_name().and_then(|name| name.to_str()) == Some("profiles") {
+            let name = self.home.file_name()?.to_str()?;
+            if !name.starts_with('.') && !name.is_empty() {
+                return Some(name.to_owned());
+            }
+        }
+        None
+    }
+
+    pub fn is_named_profile(&self) -> bool {
+        self.profile_name()
+            .is_some_and(|name| name != "default")
+    }
+
+    pub fn tombstone_file(&self) -> PathBuf {
+        match (self.home.parent(), self.home.file_name()) {
+            (Some(parent), Some(name)) => parent.join(".deleted").join(name),
+            _ => self.home.join(".deleted"),
+        }
+    }
+
+    pub fn config_file(&self) -> PathBuf {
+        self.home.join("config.yaml")
+    }
+
+    pub fn env_file(&self) -> PathBuf {
+        self.home.join(".env")
+    }
+
+    pub fn op_env_file(&self) -> PathBuf {
+        self.home.join(".op.env")
+    }
+
+    pub fn auth_file(&self) -> PathBuf {
+        self.home.join("auth.json")
+    }
+
+    pub fn soul_file(&self) -> PathBuf {
+        self.home.join("SOUL.md")
+    }
+
+    pub fn proxy_token_file(&self) -> PathBuf {
+        self.home.join("proxy_token")
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.home.join("backups")
+    }
+
+    pub fn config_backups_dir(&self) -> PathBuf {
+        self.backups_dir().join("config")
+    }
+
+    pub fn vault_dir(&self) -> PathBuf {
+        self.home.join("vault")
+    }
+
+    pub fn mcp_tokens_dir(&self) -> PathBuf {
+        self.home.join("mcp-tokens")
+    }
+
+    pub fn pairing_dir(&self) -> PathBuf {
+        self.dir_for_resolved("pairing")
+    }
+
+    pub fn whatsapp_session_dir(&self) -> PathBuf {
+        self.dir_for_resolved("whatsapp_session")
+    }
+
+    pub fn matrix_store_dir(&self) -> PathBuf {
+        self.dir_for_resolved("matrix_store")
+    }
+
+    pub fn state_db(&self) -> PathBuf {
+        self.home.join("state.db")
+    }
+
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.home.join("sessions")
+    }
+
+    pub fn memories_dir(&self) -> PathBuf {
+        self.home.join("memories")
+    }
+
+    pub fn skills_dir(&self) -> PathBuf {
+        self.home.join("skills")
+    }
+
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.home.join("plugins")
+    }
+
+    pub fn skins_dir(&self) -> PathBuf {
+        self.home.join("skins")
+    }
+
+    pub fn hooks_dir(&self) -> PathBuf {
+        self.home.join("hooks")
+    }
+
+    pub fn cron_dir(&self) -> PathBuf {
+        self.home.join("cron")
+    }
+
+    pub fn webapp_dir(&self) -> PathBuf {
+        self.home.join("webapp")
+    }
+
+    pub fn browser_profile_dir(&self) -> PathBuf {
+        self.home.join("browser-profile")
+    }
+
+    pub fn sticker_cache_file(&self) -> PathBuf {
+        self.home.join("sticker_cache.json")
+    }
+
+    pub fn cache_dir(&self) -> PathBuf {
+        self.home.join("cache")
+    }
+
+    pub fn scratch_dir(&self) -> PathBuf {
+        self.cache_dir().join("scratch")
+    }
+
+    pub fn scratch_dir_pruned(&self) -> PathBuf {
+        let scratch = self.scratch_dir();
+        let _ = std::fs::create_dir_all(&scratch);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o700));
+        }
+        scratch
+    }
+
+    fn dir_for_resolved(&self, key: &str) -> PathBuf {
+        let Some((_, new_subpath, old_name)) = LEGACY_DIR_PAIRS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == key)
+        else {
+            return self.home.join(key);
+        };
+        let old_path = self.home.join(old_name);
+        if legacy_path_has_content(&old_path) {
+            old_path
+        } else {
+            self.home.join(new_subpath)
+        }
+    }
+
+    pub fn dir_for(&self, key: &str) -> Result<PathBuf, AppError> {
+        LEGACY_DIR_PAIRS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == key)
+            .map(|(_, new_subpath, old_name)| {
+                let old_path = self.home.join(old_name);
+                if legacy_path_has_content(&old_path) {
+                    old_path
+                } else {
+                    self.home.join(new_subpath)
+                }
+            })
+            .ok_or_else(|| AppError::InvalidInput(format!("unknown home layout key: {key}")))
+    }
+
+    pub fn media_cache_dirs(&self) -> Vec<PathBuf> {
+        MEDIA_CACHE_KEYS
+            .iter()
+            .map(|key| self.dir_for_resolved(key))
+            .collect()
+    }
+
+    pub fn image_cache_dir(&self) -> PathBuf {
+        self.dir_for_resolved("images")
+    }
+
+    pub fn audio_cache_dir(&self) -> PathBuf {
+        self.dir_for_resolved("audio")
+    }
+
+    pub fn video_cache_dir(&self) -> PathBuf {
+        self.dir_for_resolved("videos")
+    }
+
+    pub fn document_cache_dir(&self) -> PathBuf {
+        self.dir_for_resolved("documents")
+    }
+
+    pub fn screenshot_cache_dir(&self) -> PathBuf {
+        self.dir_for_resolved("screenshots")
+    }
+
+    pub fn web_cache_dir(&self) -> PathBuf {
+        self.dir_for_resolved("web")
+    }
+
+    pub fn exec_cache_dir(&self) -> PathBuf {
+        self.dir_for_resolved("exec")
+    }
+
+    pub fn delegation_cache_dir(&self) -> PathBuf {
+        self.dir_for_resolved("delegation")
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.home.join("logs")
+    }
+
+    pub fn curator_logs_dir(&self) -> PathBuf {
+        self.home.join("logs").join("curator")
+    }
+
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.home.join("runtime")
+    }
+
+    pub fn connector_downloads_dir(&self) -> PathBuf {
+        self.home.join("downloads").join("connectors")
+    }
+
+    pub fn profiles_dir(&self) -> PathBuf {
+        self.root_home().join("profiles")
+    }
+
+    /// Create and secure the directory skeleton for this home.
+    pub fn initialize(
+        &self,
+        mut ensured: Option<&mut std::collections::HashSet<String>>,
+    ) -> Result<(), AppError> {
+        if self.is_named_profile()
+            && (self.tombstone_file().exists() || !self.home.exists())
+        {
+            return Err(AppError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "Named profile home does not exist: {}. Create the profile explicitly before using it.",
+                    self.home.display()
+                ),
+            )));
+        }
+        let key = self.home.to_string_lossy().into_owned();
+        if let Some(ensured) = ensured.as_deref_mut() {
+            if ensured.contains(&key) && self.home.is_dir() {
+                return Ok(());
+            }
+        }
+        let create_private = |path: &Path| -> Result<(), AppError> {
+            std::fs::create_dir_all(path)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        };
+        create_private(&self.home)?;
+        let mut subdirs: Vec<&str> = REQUIRED_SUBDIRS.to_vec();
+        for name in MANAGED_REQUIRED_SUBDIRS {
+            if !subdirs.contains(name) {
+                subdirs.push(name);
+            }
+        }
+        for subdir in subdirs {
+            let path = self.home.join(subdir);
+            create_private(&path)?;
+        }
+        if let Some(ensured) = ensured.as_deref_mut() {
+            ensured.insert(key);
+        }
+        Ok(())
+    }
+}

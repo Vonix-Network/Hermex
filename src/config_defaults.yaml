@@ -13,6 +13,7 @@ database:
 runtime:
   nofile_soft_limit: 4096
   malloc_arena_max: 4
+  disk_reserve_mb: 16
 max_concurrent_sessions: null
 max_live_sessions: 16
 session:
@@ -72,6 +73,8 @@ agent:
   local_stream_stale_timeout: 900
   stream_max_lifetime: 0
   image_input_mode: auto
+  audio_input_mode: auto
+  video_input_mode: auto
   disabled_toolsets: []
   reasoning_overrides: {}
   reasoning_echo: false
@@ -143,6 +146,7 @@ browser:
   dialog_policy: must_respond
   dialog_timeout_s: 300
   camofox: {}
+worktree_min_free_gb: 2
 worktrees:
   archive_dirty: true
   archive_max_file_mb: 50
@@ -611,7 +615,7 @@ voice:
   greeting: true
   gpt_live:
     auth: auto
-    model: gpt-live-1
+    model: gpt-live-1.1
     voice: cedar
     instructions: ''
   grok_live:
@@ -730,7 +734,7 @@ delegation:
   auto_resume_deadline_minutes: 360
 prefill_messages_file: ''
 goals:
-  max_turns: 20
+  max_turns: 250
 loops:
   min_interval_seconds: 30
   max_ticks: 100
@@ -877,7 +881,7 @@ plugins:
   hook_callback_timeout: 30
   load_timeout_seconds: 10
   auto_update_check_hours: 24
-  auto_apply: false
+  auto_apply: true
   isolation: in_process
   host:
     launcher: []
@@ -905,6 +909,7 @@ security:
     shared_files: []
   acked_advisories: []
   allow_lazy_installs: true
+  require_https_downloads: false
 cron:
   catch_up_missed: true
   allow_agent_scheduling: false
@@ -1215,4 +1220,4 @@ local_runtime:
   models_max: 4
   port: 0
   detect_ports: []
-_config_version: 58
+_config_version: 59

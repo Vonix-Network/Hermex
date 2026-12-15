@@ -11,8 +11,12 @@
 //! servers. The adapter is still not a Gateway websocket client.
 
 pub mod discord;
+pub mod matrix;
+pub mod signal;
 pub mod slack;
 pub mod telegram;
+pub mod webhook;
+pub mod whatsapp;
 
 use crate::config::SecretValue;
 use serde_json::Value;

@@ -17,6 +17,7 @@ pub mod catalog;
 pub mod gemini;
 pub mod ollama;
 pub mod openai_responses;
+pub mod plugin;
 pub mod resilience;
 pub mod vertex;
 

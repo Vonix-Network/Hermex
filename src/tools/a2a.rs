@@ -1,16 +1,21 @@
 //! A2A client tools (`a2a` toolset, five tools).
 //!
 //! Ported from the pinned oracle's `plugins/platforms/a2a/{tools,protocol,
-//! security}.py` at commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`.
-//! Peers are read from the bound profile's `config.yaml` `a2a_agents`
-//! mapping; a direct `http(s)://` agent argument is treated as a peer URL,
-//! exactly as upstream. Conversation logs and the audit trail live under the
-//! profile home (`a2a_conversations/`, `a2a_audit.jsonl`), and outbound text
-//! is secret/e-mail redacted before it leaves the process.
+//! security}.py`. Peers are read from the bound profile's `config.yaml`
+//! `a2a_agents` mapping; a direct `http(s)://` agent argument is treated as a
+//! peer URL, exactly as upstream. Conversation logs and the audit trail live
+//! under the profile home (`a2a_conversations/`, `a2a_audit.jsonl`), and
+//! outbound text is secret/e-mail redacted before it leaves the process.
 //!
-//! Deliberate transport limits in this build:
-//! - The std-only HTTP transport is plain `http://`; an `https://` peer fails
-//!   closed with an explicit message instead of fabricating success.
+//! Transport:
+//! - `http://` and `https://` peers both work. `https` verifies against the
+//!   system roots, or against the PEM bundle named by `A2A_CA_BUNDLE` when an
+//!   operator pins a private CA. There is no insecure-verification switch.
+//! - Peer `timeout` (seconds, default 120) caps each request; the tool
+//!   deadline still caps it further.
+//! - Failures are typed: invalid URL, blocked target, DNS, connect, TLS
+//!   (certificate / hostname mismatch / handshake), redirect, protocol, HTTP
+//!   status, and deadline each have their own message shape.
 //! - Redirects are not followed (the credential-bearing request is never
 //!   replayed to another origin); the peer's status is reported.
 //! - Agent-Card signature verification needs a JWS/JWK stack this build does
@@ -28,6 +33,7 @@ use super::web;
 use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolRegistry, ToolSchema,
 };
+use crate::tls::TlsClient;
 use rand::Rng;
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
@@ -35,7 +41,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const ORCHESTRATE_MAX_WORKERS: usize = 6;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -61,6 +67,7 @@ struct Peer {
     bearer: Option<String>,
     capabilities: Vec<String>,
     tenant: String,
+    timeout: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +111,15 @@ fn yaml_mapping<'a>(value: &'a serde_yaml::Value, key: &str) -> Option<&'a serde
         .as_mapping()
 }
 
+fn parse_peer_timeout(value: Option<&serde_yaml::Value>) -> Duration {
+    let seconds = yaml_string(value)
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .unwrap_or(120.0)
+        .clamp(1.0, 3600.0);
+    Duration::from_secs_f64(seconds)
+}
+
 fn parse_peer(entry: &serde_yaml::Value) -> Option<Peer> {
     let mapping = entry.as_mapping()?;
     let url = yaml_string(mapping.get(serde_yaml::Value::String("url".to_owned())))
@@ -122,6 +138,7 @@ fn parse_peer(entry: &serde_yaml::Value) -> Option<Peer> {
         .unwrap_or_default();
     let tenant = yaml_string(mapping.get(serde_yaml::Value::String("tenant".to_owned())))
         .unwrap_or_default();
+    let timeout = parse_peer_timeout(mapping.get(serde_yaml::Value::String("timeout".to_owned())));
     let auth = mapping
         .get(serde_yaml::Value::String("auth".to_owned()))
         .and_then(serde_yaml::Value::as_mapping);
@@ -143,6 +160,7 @@ fn parse_peer(entry: &serde_yaml::Value) -> Option<Peer> {
         bearer,
         capabilities,
         tenant,
+        timeout,
     })
 }
 
@@ -173,6 +191,7 @@ fn direct_peer(agent: &str) -> Option<Peer> {
         bearer: None,
         capabilities: Vec::new(),
         tenant: String::new(),
+        timeout: Duration::from_secs(120),
     })
 }
 
@@ -409,40 +428,99 @@ fn auth_headers(peer: &Peer) -> Vec<(String, String)> {
     }
 }
 
+/// One peer's TLS trust + request budget. `A2A_CA_BUNDLE` is an operator
+/// seam for a private CA (PEM path); unset means the system roots.
+#[derive(Clone)]
+struct A2aTransport {
+    tls: Option<TlsClient>,
+    timeout: Duration,
+}
+
+const MAX_CA_BUNDLE_BYTES: u64 = 1024 * 1024;
+
+fn a2a_transport(timeout: Duration) -> Result<A2aTransport, String> {
+    let tls = match std::env::var("A2A_CA_BUNDLE") {
+        Ok(path) if !path.trim().is_empty() => {
+            let path = path.trim();
+            let metadata = std::fs::metadata(path)
+                .map_err(|error| format!("A2A_CA_BUNDLE {path}: {error}"))?;
+            if metadata.len() > MAX_CA_BUNDLE_BYTES {
+                return Err(format!(
+                    "A2A_CA_BUNDLE {path}: bundle exceeds the {MAX_CA_BUNDLE_BYTES} byte limit"
+                ));
+            }
+            let pem =
+                std::fs::read(path).map_err(|error| format!("A2A_CA_BUNDLE {path}: {error}"))?;
+            Some(
+                TlsClient::from_pem_roots(&pem)
+                    .map_err(|error| format!("A2A_CA_BUNDLE {path}: {error}"))?,
+            )
+        }
+        _ => None,
+    };
+    Ok(A2aTransport { tls, timeout })
+}
+
 enum FetchError {
     Status(u16),
-    Other(String),
+    Transport(web::A2aFailure),
+}
+
+impl FetchError {
+    fn message(&self) -> String {
+        match self {
+            Self::Status(code) => format!("HTTP {code}"),
+            Self::Transport(failure) => failure.to_string(),
+        }
+    }
 }
 
 fn fetch_json(
     context: &ToolContext,
     url: &str,
     headers: &[(String, String)],
+    transport: &A2aTransport,
 ) -> Result<Value, FetchError> {
-    let (status, body, _) =
-        web::a2a_http_request(context, url, "GET", None, headers, MAX_BODY_BYTES)
-            .map_err(FetchError::Other)?;
+    let (status, body, _) = web::a2a_http_request(
+        context,
+        url,
+        "GET",
+        None,
+        headers,
+        MAX_BODY_BYTES,
+        Some(transport.timeout),
+        transport.tls.as_ref(),
+    )
+    .map_err(FetchError::Transport)?;
     if status != 200 {
         return Err(FetchError::Status(status));
     }
-    serde_json::from_slice(&body)
-        .map_err(|error| FetchError::Other(format!("response was not valid JSON: {error}")))
+    serde_json::from_slice(&body).map_err(|error| {
+        FetchError::Transport(web::A2aFailure::Protocol(format!(
+            "response was not valid JSON: {error}"
+        )))
+    })
 }
 
 fn fetch_card(
     context: &ToolContext,
     base_url: &str,
     headers: &[(String, String)],
+    transport: &A2aTransport,
 ) -> Result<Value, FetchError> {
     let base = base_url.trim_end_matches('/');
     match fetch_json(
         context,
         &format!("{base}/.well-known/agent-card.json"),
         headers,
+        transport,
     ) {
-        Err(FetchError::Status(404)) => {
-            fetch_json(context, &format!("{base}/.well-known/agent.json"), headers)
-        }
+        Err(FetchError::Status(404)) => fetch_json(
+            context,
+            &format!("{base}/.well-known/agent.json"),
+            headers,
+            transport,
+        ),
         other => other,
     }
 }
@@ -651,7 +729,8 @@ fn send_task(
     context_id: &str,
 ) -> Result<(String, String, String), SendFailure> {
     let headers = auth_headers(peer);
-    let card = fetch_card(context, &peer.url, &headers).ok();
+    let transport = a2a_transport(peer.timeout).map_err(SendFailure::Transport)?;
+    let card = fetch_card(context, &peer.url, &headers, &transport).ok();
     if let Err(reason) = verify_peer_card(
         card.as_ref()
             .ok_or("the Agent Card could not be fetched, so no signature can be verified"),
@@ -707,8 +786,10 @@ fn send_task(
         Some(&encoded),
         &request_headers,
         MAX_BODY_BYTES,
+        Some(transport.timeout),
+        transport.tls.as_ref(),
     )
-    .map_err(SendFailure::Transport)?;
+    .map_err(|failure| SendFailure::Transport(failure.to_string()))?;
     if !(200..300).contains(&status) {
         return Err(SendFailure::Http(status));
     }
@@ -784,15 +865,27 @@ fn handle_discover(context: &ToolContext, arguments: &Value) -> Result<Value, To
             "Error: 'url' is required (e.g. http://localhost:9999)."
         ));
     }
-    let card = match fetch_card(context, &url, &[]) {
+    let transport = match a2a_transport(Duration::from_secs(120)) {
+        Ok(transport) => transport,
+        Err(reason) => return Ok(json!(format!("Error: could not reach {url} — {reason}."))),
+    };
+    let card = match fetch_card(context, &url, &[], &transport) {
         Ok(card) => card,
         Err(FetchError::Status(code)) => {
             return Ok(json!(format!(
                 "Error: discovery failed — HTTP {code} from {url}."
             )))
         }
-        Err(FetchError::Other(reason)) => {
-            return Ok(json!(format!("Error: could not reach {url} — {reason}.")))
+        Err(FetchError::Transport(web::A2aFailure::Redirect(code))) => {
+            return Ok(json!(format!(
+                "Error: discovery failed — the peer at {url} redirected with HTTP {code}; redirects are not followed."
+            )))
+        }
+        Err(error) => {
+            return Ok(json!(format!(
+                "Error: could not reach {url} — {}.",
+                error.message()
+            )))
         }
     };
     if !card.is_object() {

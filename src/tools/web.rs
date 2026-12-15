@@ -1,19 +1,39 @@
 //! `web_search`, `web_extract`, and `jina_extract` — provider-seamed web lane.
 //!
 //! Ported from the pinned oracle (`tools/web_tools.py`, `tools/web_tools_extract.py`,
+//! `tools/web_result_cache.py`, `tools/web_tools_truncate.py`,
 //! `plugins/web/searxng/provider.py`, `utils/url_safety.py`, and the Jina Reader
-//! route in `skills/web/blocked-page-recovery/scripts/recover_page.py`) at oracle
-//! commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`.
+//! route in `skills/web/blocked-page-recovery/scripts/recover_page.py`).
 //!
 //! Provider seams are explicit and operator-configured, never invented:
 //! - Search requires `SEARXNG_URL` (the oracle's self-hosted SearXNG provider:
 //!   `GET {base}/search?q=…&format=json&pageno=1`, results sorted by `score`).
+//!   A call with no provider configured is refused before any cache lookup.
 //! - The Jina reader requires `JINA_READER_URL`; `JINA_API_KEY` is sent as a
 //!   bearer token when set. No public reader is contacted by default.
 //! - `web_extract` fetches targets directly with the bounded std-only HTTP
 //!   transport below (the oracle delegates this to vendor extract backends;
 //!   those vendor APIs need credentials this build does not have, so direct
 //!   fetch is the seam and its limits are stated on every error).
+//!
+//! Caching matches the oracle's two tiers: an in-memory, single-flighted
+//! search memo keyed on (provider, normalized query, limit bucket of
+//! 10/20/50/100), and a disk-backed extract cache keyed on
+//! sha256(url, format, provider). Both honor `web.cache_enabled` and
+//! `web.cache_ttl_minutes` (default 20, clamped 1–1440). Only successful
+//! responses cache; extract hits re-run the truncation pipeline.
+//!
+//! Pages over the char budget become a 75% head / 25% tail window snapped to
+//! line boundaries, plus a footer naming the stored full text under
+//! `cache/web` and the `read_file` call that pages the omitted middle. Inline
+//! base64 images become `[IMAGE: alt]` placeholders and unambiguous binary
+//! payloads are refused with their type.
+//!
+//! Blocked pages (403/429/451, or a WAF interstitial) try the oracle skill's
+//! recovery ladder when configured: Wayback, archive.today rotation, then the
+//! configured Jina reader. Every route validates byte floors and rejects
+//! interstitials/redirect stubs; a win is marked `recovered` with its
+//! provenance so an archived copy is never passed off as live.
 //!
 //! The transport speaks `http://` and `https://`; `https` goes through the
 //! rustls client in [`crate::tls`], verified against the system roots (or a
@@ -28,14 +48,19 @@
 //! mode.
 
 use super::{
-    PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolRegistry, ToolSchema,
+    PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
+    ToolSchema,
 };
-use crate::tls::{HttpStream, TlsClient};
+use crate::tls::{HttpStream, TlsClient, TlsError};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Maximum request/response body bytes accepted from any one web fetch.
 pub const MAX_WEB_BODY_BYTES: usize = 1024 * 1024;
@@ -49,9 +74,49 @@ pub const MAX_EXTRACT_CHAR_LIMIT: usize = 500_000;
 pub const MAX_SEARCH_RESULTS: usize = 100;
 /// Maximum accepted search query length, in characters.
 pub const MAX_SEARCH_QUERY_CHARS: usize = 1024;
+/// Ceiling on the full-text copy written under `cache/web` for one page.
+pub const MAX_STORED_TEXT_CHARS: usize = 2_000_000;
 const MAX_REDIRECTS: usize = 5;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const SIXTEEN_KIB: usize = 16 * 1024;
+const RECOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_TTL_MINUTES: f64 = 20.0;
+/// Requested result counts round UP to a bucket so near-identical calls share
+/// one cache entry (oracle `_LIMIT_BUCKETS`).
+const LIMIT_BUCKETS: [usize; 4] = [10, 20, 50, 100];
+const EXTRACT_INDEX_FILENAME: &str = "extract-index.json";
+const EXTRACT_INDEX_MAX_ENTRIES: usize = 500;
+/// Cache-key provider label for the direct-fetch extract seam.
+const DIRECT_EXTRACT_PROVIDER: &str = "direct";
+const DIRECT_EXTRACT_FORMAT: &str = "markdown";
+
+const INTERSTITIAL_TITLES: &[&str] = &[
+    "just a moment",
+    "redirecting",
+    "google search",
+    "attention required",
+    "access denied",
+    "are you a robot",
+    "one more step",
+];
+/// Titles strong enough to trigger automatic recovery on a 200/503 page.
+/// The broader interstitial list also rejects these pages as recovered
+/// bodies, but a live page titled "Access denied" is not evidence of a WAF.
+const CHALLENGE_TITLES: &[&str] = &[
+    "just a moment",
+    "attention required",
+    "are you a robot",
+    "one more step",
+    "enable javascript and cookies to continue",
+];
+const ARCHIVE_TODAY_DEFAULT_BASES: &[&str] = &[
+    "https://archive.ph",
+    "https://archive.md",
+    "https://archive.li",
+    "https://archive.is",
+];
+const RECOVERY_MIN_BODY_BYTES: usize = 3072;
+const RECOVERY_MIN_READER_BYTES: usize = 512;
 
 const SEARCH_DESCRIPTION: &str = "Search the web: returns titles, URLs and snippets. Read pages with web_extract. The query is passed through to the configured backend, so operators such as site:domain, filetype:pdf, intitle:word, -term, and \"exact phrase\" may work when the backend supports them.";
 const EXTRACT_DESCRIPTION: &str = "Extract content from web page URLs. Returns clean page content in markdown/text (no LLM summarization — fast). Also works with PDF URLs (arxiv papers, documents) — pass the PDF link directly. Pages within the char budget (default 15000) return whole; larger pages return a head+tail window with a footer telling you the full text's saved file path and the read_file call to page through the omitted middle. Inline images appear as [IMAGE: alt] placeholders; real image URLs are kept as links. If a URL fails, times out, or needs JS, login or clicks, use a browser tool instead.";
@@ -66,23 +131,39 @@ const JINA_DESCRIPTION: &str = "Extract content from one web page URL through an
 /// targets are refused unless constructed through [`Self::for_fixtures`];
 /// provider endpoints themselves may be loopback/private in every mode,
 /// subject to the cloud-metadata floor.
+///
+/// Blocked-page recovery mirrors the oracle skill ladder: the Wayback
+/// availability API (and its `/web/2/` redirect form), the archive.today
+/// domain rotation, then the configured Jina reader. `from_env` enables the
+/// public archive routes; `for_fixtures` leaves them unset unless a test
+/// pins them, so an offline test never reaches a third-party host.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebProviderConfig {
     search_endpoint: Option<String>,
     reader_endpoint: Option<String>,
     reader_api_key: Option<String>,
+    wayback_base: Option<String>,
+    archive_today_bases: Vec<String>,
+    cache_dir: Option<PathBuf>,
     allow_loopback_targets: bool,
     tls_roots_pem: Option<String>,
 }
 
 impl WebProviderConfig {
     /// Read the oracle env seams: `SEARXNG_URL`, `JINA_READER_URL`,
-    /// `JINA_API_KEY`. Empty values count as unset. Production mode.
+    /// `JINA_API_KEY`. Empty values count as unset. Production mode, with
+    /// the public archive routes enabled for blocked-page recovery.
     pub fn from_env() -> Self {
         Self {
             search_endpoint: env_trimmed("SEARXNG_URL"),
             reader_endpoint: env_trimmed("JINA_READER_URL"),
             reader_api_key: env_trimmed("JINA_API_KEY"),
+            wayback_base: Some("https://archive.org".to_owned()),
+            archive_today_bases: ARCHIVE_TODAY_DEFAULT_BASES
+                .iter()
+                .map(|base| (*base).to_owned())
+                .collect(),
+            cache_dir: None,
             allow_loopback_targets: false,
             tls_roots_pem: None,
         }
@@ -91,6 +172,8 @@ impl WebProviderConfig {
     /// Deterministic loopback-fixture configuration for tests: model-supplied
     /// targets may resolve to loopback/private addresses (still never to the
     /// cloud-metadata floor), and the given endpoints are used as-is.
+    /// Archive recovery is off unless a test pins a route, so fixtures never
+    /// contact a third-party host.
     /// Test-only: production construction goes through [`Self::from_env`]
     /// or [`Self::default`].
     pub fn for_fixtures(
@@ -101,6 +184,9 @@ impl WebProviderConfig {
             search_endpoint: Some(search_endpoint.into()),
             reader_endpoint: Some(reader_endpoint.into()),
             reader_api_key: None,
+            wayback_base: None,
+            archive_today_bases: Vec::new(),
+            cache_dir: None,
             allow_loopback_targets: true,
             tls_roots_pem: None,
         }
@@ -126,6 +212,31 @@ impl WebProviderConfig {
         self
     }
 
+    /// Pin the Wayback base URL for blocked-page recovery (tests; production
+    /// uses `https://archive.org`).
+    pub fn with_wayback_base(mut self, base: impl Into<String>) -> Self {
+        self.wayback_base = Some(base.into());
+        self
+    }
+
+    /// Pin the archive.today rotation for blocked-page recovery (tests;
+    /// production uses the public archive.ph/md/li/is hosts).
+    pub fn with_archive_today_bases<I, S>(mut self, bases: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.archive_today_bases = bases.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Pin the extract-cache directory (tests). Production resolves it under
+    /// the bound profile root; an unbound runtime has no extract cache.
+    pub fn with_cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.cache_dir = Some(dir.into());
+        self
+    }
+
     /// Whether a search provider endpoint is configured.
     pub fn has_search_provider(&self) -> bool {
         self.search_endpoint
@@ -138,6 +249,13 @@ impl WebProviderConfig {
         self.reader_endpoint
             .as_deref()
             .is_some_and(|v| !v.trim().is_empty())
+    }
+
+    /// Whether any blocked-page recovery route is configured.
+    fn recovery_enabled(&self) -> bool {
+        self.has_reader_provider()
+            || self.wayback_base.is_some()
+            || !self.archive_today_bases.is_empty()
     }
 
     fn ssrf_mode(&self) -> SsrfMode {
@@ -709,6 +827,7 @@ pub(super) fn fetch_with_cap(
         "*/*",
         SsrfMode::Production,
         max_body_bytes,
+        None,
     )?;
     if response.status != 200 {
         return Err(format!("HTTP {}", response.status));
@@ -729,6 +848,57 @@ fn io_error(context: &str, error: &std::io::Error) -> String {
     format!("{context} ({})", error.kind())
 }
 
+/// Typed failure from one request attempt. The web lane renders it as text;
+/// the A2A lane maps each class to its own user-facing failure.
+#[derive(Clone, Debug)]
+pub(super) enum RequestFailure {
+    Deadline,
+    Cancelled,
+    Connect(String),
+    Tls(TlsError),
+    Io(String),
+    Protocol(String),
+}
+
+impl std::fmt::Display for RequestFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Deadline => formatter.write_str("tool execution deadline expired"),
+            Self::Cancelled => formatter.write_str("tool execution was cancelled"),
+            Self::Connect(message) | Self::Io(message) | Self::Protocol(message) => {
+                formatter.write_str(message)
+            }
+            Self::Tls(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+fn check_context(context: &ToolContext) -> Result<(), RequestFailure> {
+    context.check().map_err(|error| match error.code {
+        ToolErrorCode::Timeout => RequestFailure::Deadline,
+        ToolErrorCode::Cancelled => RequestFailure::Cancelled,
+        _ => RequestFailure::Protocol(error.message),
+    })
+}
+
+/// The budget for one request: the tool deadline, capped by a caller or peer
+/// timeout when one is configured.
+fn effective_timeout(
+    context: &ToolContext,
+    cap: Option<Duration>,
+) -> Result<Duration, RequestFailure> {
+    check_context(context)?;
+    let remaining = context.remaining();
+    if remaining.is_zero() {
+        return Err(RequestFailure::Deadline);
+    }
+    Ok(match cap {
+        Some(cap) if !cap.is_zero() && cap < remaining => cap,
+        _ => remaining,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn http_get(
     context: &ToolContext,
     config: Option<&WebProviderConfig>,
@@ -737,11 +907,12 @@ fn http_get(
     accept: &str,
     mode: SsrfMode,
     max_body_bytes: usize,
+    cap: Option<Duration>,
 ) -> Result<HttpResponse, String> {
     let mut current = target.clone();
     let mut visited: Vec<String> = Vec::new();
     for _ in 0..=MAX_REDIRECTS {
-        context.check().map_err(|error| error.message.clone())?;
+        check_context(context).map_err(|error| error.to_string())?;
         let current_string = current.to_url_string();
         if visited.contains(&current_string) {
             return Err("redirect loop detected".to_owned());
@@ -768,7 +939,9 @@ fn http_get(
             accept,
             max_body_bytes,
             tls.as_ref(),
-        )?;
+            cap,
+        )
+        .map_err(|error| error.to_string())?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let Some(location) = response.location else {
                 return Ok(HttpResponse {
@@ -809,9 +982,9 @@ struct RawResponse {
 /// Peers are operator-configured (or an explicit model-passed URL), so the
 /// operator SSRF policy applies: private/loopback peers are legitimate,
 /// the cloud-metadata floor stays blocked. `https` peers verify against the
-/// system roots. Redirects are not followed here; a peer that redirects is
-/// reported by status instead of having its credential-bearing request
-/// replayed to another origin.
+/// system roots or the PEM bundle named by `A2A_CA_BUNDLE`. Redirects are not
+/// followed here; a peer that redirects is reported by status instead of
+/// having its credential-bearing request replayed to another origin.
 pub(super) fn a2a_http_request(
     context: &ToolContext,
     raw_url: &str,
@@ -819,12 +992,25 @@ pub(super) fn a2a_http_request(
     body: Option<&[u8]>,
     extra_headers: &[(String, String)],
     max_body_bytes: usize,
-) -> Result<(u16, Vec<u8>, Option<String>), String> {
-    let parsed = parse_url(raw_url)?;
+    timeout: Option<Duration>,
+    tls: Option<&TlsClient>,
+) -> Result<(u16, Vec<u8>, Option<String>), A2aFailure> {
+    let parsed = parse_url(raw_url).map_err(A2aFailure::InvalidUrl)?;
     if parsed.scheme != "http" && parsed.scheme != "https" {
-        return Err(format!("unsupported URL scheme '{}'", parsed.scheme));
+        return Err(A2aFailure::InvalidUrl(format!(
+            "unsupported URL scheme '{}'",
+            parsed.scheme
+        )));
     }
-    let addresses = resolve_checked(&parsed, SsrfMode::Operator)?;
+    let addresses = resolve_checked(&parsed, SsrfMode::Operator).map_err(|message| {
+        if message.starts_with("Blocked:") {
+            A2aFailure::Blocked(message)
+        } else if message.starts_with("could not resolve") {
+            A2aFailure::Dns(message)
+        } else {
+            A2aFailure::InvalidUrl(message)
+        }
+    })?;
     let response = http_get_once(
         context,
         &parsed,
@@ -834,15 +1020,63 @@ pub(super) fn a2a_http_request(
         extra_headers,
         "application/json",
         max_body_bytes,
-        None,
-    )?;
+        tls,
+        timeout,
+    )
+    .map_err(A2aFailure::from)?;
     if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
-        return Err(format!(
-            "peer redirected with HTTP {}; redirects are not followed",
-            response.status
-        ));
+        return Err(A2aFailure::Redirect(response.status));
     }
     Ok((response.status, response.body, response.content_type))
+}
+
+/// Typed A2A request failure. Every class has a distinct user-facing shape;
+/// none carries a credential.
+#[derive(Clone, Debug)]
+pub(super) enum A2aFailure {
+    InvalidUrl(String),
+    Blocked(String),
+    Dns(String),
+    Connect(String),
+    Tls(TlsError),
+    Redirect(u16),
+    Io(String),
+    Protocol(String),
+    Deadline,
+    Cancelled,
+}
+
+impl From<RequestFailure> for A2aFailure {
+    fn from(failure: RequestFailure) -> Self {
+        match failure {
+            RequestFailure::Deadline => Self::Deadline,
+            RequestFailure::Cancelled => Self::Cancelled,
+            RequestFailure::Connect(message) => Self::Connect(message),
+            RequestFailure::Tls(error) => Self::Tls(error),
+            RequestFailure::Io(message) => Self::Io(message),
+            RequestFailure::Protocol(message) => Self::Protocol(message),
+        }
+    }
+}
+
+impl std::fmt::Display for A2aFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidUrl(message)
+            | Self::Blocked(message)
+            | Self::Dns(message)
+            | Self::Connect(message)
+            | Self::Io(message)
+            | Self::Protocol(message) => formatter.write_str(message),
+            Self::Tls(error) => write!(formatter, "{error}"),
+            Self::Redirect(code) => write!(
+                formatter,
+                "peer redirected with HTTP {code}; redirects are not followed"
+            ),
+            Self::Deadline => formatter.write_str("tool execution deadline expired"),
+            Self::Cancelled => formatter.write_str("request was cancelled"),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -856,16 +1090,14 @@ fn http_get_once(
     accept: &str,
     max_body_bytes: usize,
     tls: Option<&TlsClient>,
-) -> Result<RawResponse, String> {
+    cap: Option<Duration>,
+) -> Result<RawResponse, RequestFailure> {
     let mut last_error: Option<String> = None;
     let mut stream: Option<TcpStream> = None;
     for address in addresses {
-        context.check().map_err(|error| error.message.clone())?;
-        let remaining = context.remaining();
-        if remaining.is_zero() {
-            return Err("tool execution deadline expired".to_owned());
-        }
-        match TcpStream::connect_timeout(address, remaining) {
+        check_context(context)?;
+        let budget = effective_timeout(context, cap)?;
+        match TcpStream::connect_timeout(address, budget) {
             Ok(connected) => {
                 stream = Some(connected);
                 break;
@@ -873,20 +1105,19 @@ fn http_get_once(
             Err(error) => last_error = Some(io_error("connect failed", &error)),
         }
     }
-    let tcp = stream.ok_or_else(|| last_error.unwrap_or_else(|| "connect failed".to_owned()))?;
-    let remaining = context.remaining();
-    if remaining.is_zero() {
-        return Err("tool execution deadline expired".to_owned());
-    }
+    let tcp = stream.ok_or_else(|| {
+        RequestFailure::Connect(last_error.unwrap_or_else(|| "connect failed".to_owned()))
+    })?;
+    let budget = effective_timeout(context, cap)?;
     let mut stream =
-        HttpStream::establish(url.scheme == "https", tcp, &url.tls_name(), remaining, tls)
-            .map_err(|error| error.to_string())?;
+        HttpStream::establish(url.scheme == "https", tcp, &url.tls_name(), budget, tls)
+            .map_err(RequestFailure::Tls)?;
     stream
-        .set_read_timeout(Some(remaining))
-        .map_err(|error| io_error("could not set read timeout", &error))?;
+        .set_read_timeout(Some(budget))
+        .map_err(|error| RequestFailure::Io(io_error("could not set read timeout", &error)))?;
     stream
-        .set_write_timeout(Some(remaining))
-        .map_err(|error| io_error("could not set write timeout", &error))?;
+        .set_write_timeout(Some(budget))
+        .map_err(|error| RequestFailure::Io(io_error("could not set write timeout", &error)))?;
     let mut request = format!(
         "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs-web/1.0\r\nAccept: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
         url.request_target(),
@@ -903,15 +1134,17 @@ fn http_get_once(
     request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
-        .map_err(|error| io_error("request write failed", &error))?;
+        .map_err(|error| RequestFailure::Io(io_error("request write failed", &error)))?;
     if let Some(body) = body {
         stream
             .write_all(body)
-            .map_err(|error| io_error("request write failed", &error))?;
+            .map_err(|error| RequestFailure::Io(io_error("request write failed", &error)))?;
     }
     let mut reader = BufReader::with_capacity(SIXTEEN_KIB, stream);
-    let (status, headers) = read_status_and_headers(context, &mut reader)?;
-    let body = read_body(context, &mut reader, &headers, max_body_bytes)?;
+    let (status, headers) =
+        read_status_and_headers(context, &mut reader).map_err(RequestFailure::Protocol)?;
+    let body = read_body(context, &mut reader, &headers, max_body_bytes)
+        .map_err(RequestFailure::Protocol)?;
     Ok(RawResponse {
         status,
         content_type: headers.get("content-type").cloned(),
@@ -1157,21 +1390,750 @@ fn safe_content_type_label(content_type: Option<&str>) -> String {
     }
 }
 
-fn truncate_head_tail(content: &str, char_limit: usize) -> String {
+// ── Result cache ────────────────────────────────────────────────────────────
+
+/// Cache policy read from the bound profile's `web:` section. Defaults match
+/// the oracle: cache on, 20-minute TTL, 15k extract budget, no exempt hosts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WebSettings {
+    cache_enabled: bool,
+    ttl: Duration,
+    exempt_hosts: Vec<String>,
+    extract_char_limit: usize,
+}
+
+impl Default for WebSettings {
+    fn default() -> Self {
+        Self {
+            cache_enabled: true,
+            ttl: Duration::from_secs((DEFAULT_TTL_MINUTES * 60.0) as u64),
+            exempt_hosts: Vec::new(),
+            extract_char_limit: DEFAULT_EXTRACT_CHAR_LIMIT,
+        }
+    }
+}
+
+fn web_config_section(context: &ToolContext) -> Option<Value> {
+    let home = context.profile_home()?;
+    let config = crate::config::load(home.as_ref(), false).ok()?;
+    let value = serde_json::to_value(config).ok()?;
+    value.get("web").cloned()
+}
+
+fn boolish(value: Option<&Value>, default: bool) -> bool {
+    match value {
+        None | Some(Value::Null) => default,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
+        Some(Value::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => true,
+            "false" | "0" | "no" | "off" => false,
+            _ => default,
+        },
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+    }
+}
+
+/// Oracle `ttl_seconds`: `web.cache_ttl_minutes`, default 20, clamped 1–1440.
+fn ttl_from_web_section(section: Option<&Value>) -> Duration {
+    let raw = section
+        .and_then(|section| section.get("cache_ttl_minutes"))
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) => text.trim().parse::<f64>().ok(),
+            _ => None,
+        })
+        .filter(|minutes| minutes.is_finite())
+        .unwrap_or(DEFAULT_TTL_MINUTES);
+    let minutes = raw.clamp(1.0, 1440.0);
+    Duration::from_secs_f64(minutes * 60.0)
+}
+
+fn extract_limit_from_web_section(section: Option<&Value>) -> usize {
+    section
+        .and_then(|section| section.get("extract_char_limit"))
+        .and_then(Value::as_u64)
+        .map(|value| (value as usize).clamp(MIN_EXTRACT_CHAR_LIMIT, MAX_EXTRACT_CHAR_LIMIT))
+        .unwrap_or(DEFAULT_EXTRACT_CHAR_LIMIT)
+}
+
+fn web_settings(context: &ToolContext) -> WebSettings {
+    let Some(section) = web_config_section(context) else {
+        return WebSettings::default();
+    };
+    let exempt_hosts = section
+        .get("cache_exempt_hosts")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|pattern| !pattern.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    WebSettings {
+        cache_enabled: boolish(section.get("cache_enabled"), true),
+        ttl: ttl_from_web_section(Some(&section)),
+        exempt_hosts,
+        extract_char_limit: extract_limit_from_web_section(Some(&section)),
+    }
+}
+
+fn normalize_query(query: &str) -> String {
+    query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Round a requested result count up to the nearest cache bucket.
+fn bucket_limit(limit: usize) -> usize {
+    LIMIT_BUCKETS
+        .iter()
+        .copied()
+        .find(|bucket| limit <= *bucket)
+        .unwrap_or(*LIMIT_BUCKETS.last().expect("bucket table is non-empty"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SearchKey {
+    provider: &'static str,
+    query: String,
+    bucket: usize,
+}
+
+#[derive(Default)]
+struct SearchMemo {
+    entries: HashMap<SearchKey, (Instant, Value)>,
+    locks: HashMap<SearchKey, Arc<Mutex<()>>>,
+}
+
+static SEARCH_MEMO: LazyLock<Mutex<SearchMemo>> =
+    LazyLock::new(|| Mutex::new(SearchMemo::default()));
+
+fn search_memo() -> &'static Mutex<SearchMemo> {
+    &SEARCH_MEMO
+}
+
+fn memo_lookup(key: &SearchKey, settings: &WebSettings) -> Option<Value> {
+    if !settings.cache_enabled {
+        return None;
+    }
+    let now = Instant::now();
+    let mut memo = search_memo()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let hit = memo.entries.get(key)?;
+    if now >= hit.0 {
+        memo.entries.remove(key);
+        return None;
+    }
+    Some(hit.1.clone())
+}
+
+/// Cache one successful response. The caller passes the un-sliced bucketed
+/// response; only `success: true` responses are accepted.
+fn memo_store(key: SearchKey, response: &Value, settings: &WebSettings) {
+    if !settings.cache_enabled || !response.get("success").is_some_and(boolish_value) {
+        return;
+    }
+    let now = Instant::now();
+    let mut memo = search_memo()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Opportunistic expiry sweep bounds the table.
+    memo.entries.retain(|_, (expires, _)| now < *expires);
+    memo.entries
+        .insert(key, (now + settings.ttl, response.clone()));
+}
+
+fn boolish_value(value: &Value) -> bool {
+    match value {
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        Value::Null => false,
+    }
+}
+
+fn memo_flight_lock(key: &SearchKey) -> Arc<Mutex<()>> {
+    let mut memo = search_memo()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(lock) = memo.locks.get(key) {
+        return Arc::clone(lock);
+    }
+    // Bound the lock table, but never drop a lock waiters hold (that would
+    // mint a second lock for the same key and issue a duplicate paid call).
+    if memo.locks.len() > 256 {
+        memo.locks
+            .retain(|_, lock| Arc::strong_count(lock) > 2 || lock.try_lock().is_err());
+    }
+    let lock = Arc::new(Mutex::new(()));
+    memo.locks.insert(key.clone(), Arc::clone(&lock));
+    lock
+}
+
+/// Trim a bucketed response down to the caller's requested count.
+fn slice_search_response(mut response: Value, limit: usize) -> Value {
+    if let Some(web) = response
+        .get_mut("data")
+        .and_then(|data| data.get_mut("web"))
+        .and_then(Value::as_array_mut)
+    {
+        web.truncate(limit);
+    }
+    response
+}
+
+fn now_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn hex_digest(bytes: &[u8], take: usize) -> String {
+    let digest = Sha256::digest(bytes);
+    digest
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .take(take)
+        .map(|nibble| char::from_digit(u32::from(nibble), 16).unwrap_or('0'))
+        .collect()
+}
+
+/// Oracle `_url_digest`: format and provider are part of the key (markdown
+/// is not HTML, and one backend's rendering is not another's).
+fn url_digest(url: &str, format: &str, provider: &str) -> String {
+    hex_digest(format!("{url}\n{format}\n{provider}").as_bytes(), 16)
+}
+
+fn normalized_content(content: &str) -> String {
+    content
+        .strip_prefix('\u{feff}')
+        .unwrap_or(content)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+
+fn content_sha256(content: &str) -> String {
+    let digest = Sha256::digest(normalized_content(content).as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn cache_dir(config: &WebProviderConfig, context: &ToolContext) -> Option<PathBuf> {
+    config.cache_dir.clone().or_else(|| {
+        context
+            .profile_home()
+            .map(|home| home.root.join("cache").join("web"))
+    })
+}
+
+fn host_slug(url: &str) -> String {
+    let host = parse_url(url)
+        .map(|parsed| parsed.host.as_str())
+        .unwrap_or_else(|_| "page".to_owned())
+        .replace(':', "_");
+    let mut slug = String::new();
+    for character in host.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
+            slug.push(character);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+        if slug.len() >= 60 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-').to_owned();
+    if slug.is_empty() {
+        "page".to_owned()
+    } else {
+        slug
+    }
+}
+
+fn host_matches_pattern(host: &str, pattern: &str) -> bool {
+    let host = host.to_lowercase();
+    let host = host.trim_matches('.');
+    let pattern = pattern.to_lowercase();
+    let pattern = pattern.trim().trim_matches('.').trim_start_matches("*.");
+    !pattern.is_empty() && (host == pattern || host.ends_with(&format!(".{pattern}")))
+}
+
+fn ip_is_local_dev(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || v4_in(ip, (0, 0, 0, 0), 8)
+                || v4_in(ip, (240, 0, 0, 0), 4)
+        }
+        IpAddr::V6(ip) => {
+            let seg = ip.segments();
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || seg[0] & 0xfe00 == 0xfc00
+                || seg[0] & 0xffc0 == 0xfe80
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+        }
+    }
+}
+
+fn is_local_dev_host(host: &Host) -> bool {
+    match host {
+        Host::Name(name) => {
+            name == "localhost"
+                || name.ends_with(".localhost")
+                || name.ends_with(".local")
+                || (!name.contains('.') && !name.contains(':'))
+        }
+        Host::V4(ip) => ip_is_local_dev(IpAddr::V4(*ip)),
+        Host::V6(ip) => ip_is_local_dev(IpAddr::V6(*ip)),
+    }
+}
+
+/// Oracle `_cacheable`: enabled, not a local-dev host, not user-exempted.
+fn cacheable(
+    config: &WebProviderConfig,
+    context: &ToolContext,
+    settings: &WebSettings,
+    url: &str,
+) -> bool {
+    if !settings.cache_enabled || cache_dir(config, context).is_none() {
+        return false;
+    }
+    let Ok(parsed) = parse_url(url) else {
+        return false;
+    };
+    // Local-dev hosts are never cached in production. A pinned cache
+    // directory is the fixture seam and also opts loopback fixtures in, so
+    // cache mechanics can be exercised offline without touching a real cache.
+    if is_local_dev_host(&parsed.host) && config.cache_dir.is_none() {
+        return false;
+    }
+    let host = parsed.host.as_str().to_lowercase();
+    !settings
+        .exempt_hosts
+        .iter()
+        .any(|pattern| host_matches_pattern(&host, pattern))
+}
+
+fn load_extract_index(dir: &Path) -> serde_json::Map<String, Value> {
+    let Ok(bytes) = std::fs::read(dir.join(EXTRACT_INDEX_FILENAME)) else {
+        return serde_json::Map::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    file.write_all(bytes)
+}
+
+fn save_extract_index(dir: &Path, index: &serde_json::Map<String, Value>) {
+    let mut entries: Vec<(&String, &Value)> = index.iter().collect();
+    if entries.len() > EXTRACT_INDEX_MAX_ENTRIES {
+        entries.sort_by(|left, right| {
+            let left = left
+                .1
+                .get("fetched_at")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let right = right
+                .1
+                .get("fetched_at")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            right
+                .partial_cmp(&left)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        entries.truncate(EXTRACT_INDEX_MAX_ENTRIES);
+    }
+    let kept: serde_json::Map<String, Value> = entries
+        .into_iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let Ok(serialized) = serde_json::to_vec(&Value::Object(kept)) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(dir);
+    let temp = dir.join(format!(
+        ".{EXTRACT_INDEX_FILENAME}.tmp-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    if write_private_file(&temp, &serialized).is_ok()
+        && std::fs::rename(&temp, dir.join(EXTRACT_INDEX_FILENAME)).is_err()
+    {
+        let _ = std::fs::remove_file(&temp);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedPage {
+    title: String,
+    content: String,
+    final_url: String,
+}
+
+fn extract_cache_get(
+    config: &WebProviderConfig,
+    context: &ToolContext,
+    settings: &WebSettings,
+    url: &str,
+) -> Option<CachedPage> {
+    if !cacheable(config, context, settings, url) {
+        return None;
+    }
+    let dir = cache_dir(config, context)?;
+    let digest = url_digest(url, DIRECT_EXTRACT_FORMAT, DIRECT_EXTRACT_PROVIDER);
+    let entry = load_extract_index(&dir).get(&digest)?.clone();
+    let fetched_at = entry.get("fetched_at").and_then(Value::as_f64)?;
+    if now_seconds() - fetched_at >= settings.ttl.as_secs_f64() {
+        return None;
+    }
+    let file = entry.get("file").and_then(Value::as_str)?;
+    let file_path = PathBuf::from(file);
+    // The index is plain JSON on disk; never let a tampered entry read
+    // outside this cache directory.
+    let root = std::fs::canonicalize(&dir).ok()?;
+    let canonical = std::fs::canonicalize(&file_path).ok()?;
+    if !canonical.starts_with(&root) {
+        return None;
+    }
+    let bytes = std::fs::read(&canonical).ok()?;
+    let content = String::from_utf8_lossy(&bytes).into_owned();
+    let content = content
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&content)
+        .to_owned();
+    if entry.get("content_sha256").is_some()
+        && entry.get("content_sha256").and_then(Value::as_str)
+            != Some(content_sha256(&content).as_str())
+    {
+        return None;
+    }
+    Some(CachedPage {
+        title: entry
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        content,
+        final_url: entry
+            .get("final_url")
+            .and_then(Value::as_str)
+            .unwrap_or(url)
+            .to_owned(),
+    })
+}
+
+/// Store one successful extraction's full clean text for TTL reuse. Pages
+/// over the stored-text ceiling are not cached (serving a capped copy back as
+/// if whole would silently lose the tail). Returns true only when this call
+/// wrote the entry.
+fn extract_cache_put(
+    config: &WebProviderConfig,
+    context: &ToolContext,
+    settings: &WebSettings,
+    url: &str,
+    title: &str,
+    content: &str,
+    final_url: &str,
+) -> bool {
+    if content.is_empty() || !cacheable(config, context, settings, url) {
+        return false;
+    }
+    if content.chars().count() > MAX_STORED_TEXT_CHARS {
+        return false;
+    }
+    let Some(dir) = cache_dir(config, context) else {
+        return false;
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let digest = url_digest(url, DIRECT_EXTRACT_FORMAT, DIRECT_EXTRACT_PROVIDER);
+    let file_path = dir.join(format!("{}-{digest}.cache.md", host_slug(url)));
+    if write_private_file(&file_path, content.as_bytes()).is_err() {
+        return false;
+    }
+    let mut index = load_extract_index(&dir);
+    let mut entry = serde_json::Map::new();
+    entry.insert("url".to_owned(), Value::String(url.to_owned()));
+    entry.insert(
+        "file".to_owned(),
+        Value::String(file_path.to_string_lossy().into_owned()),
+    );
+    entry.insert("title".to_owned(), Value::String(title.to_owned()));
+    entry.insert("fetched_at".to_owned(), json!(now_seconds()));
+    entry.insert(
+        "content_sha256".to_owned(),
+        Value::String(content_sha256(content)),
+    );
+    if final_url != url {
+        entry.insert("final_url".to_owned(), Value::String(final_url.to_owned()));
+    }
+    index.insert(digest, Value::Object(entry));
+    save_extract_index(&dir, &index);
+    true
+}
+
+// ── Extraction pipeline ─────────────────────────────────────────────────────
+
+fn format_thousands(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, character) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// Replace inline base64 image blobs (token bombs) with `[IMAGE: alt]`
+/// placeholders. Markdown images keep their alt text; parenthesized and bare
+/// `data:image/...;base64,` payloads become `[IMAGE]`. Real http(s) markdown
+/// image links are untouched.
+fn convert_base64_images_to_links(text: &str) -> String {
+    if !text.contains("data:image/") {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while let Some(relative) = text[cursor..].find("data:image/") {
+        let start = cursor + relative;
+        let Some(semicolon) = text[start..].find(';') else {
+            out.push_str(&text[cursor..start + "data:image/".len()]);
+            cursor = start + "data:image/".len();
+            continue;
+        };
+        let semicolon = start + semicolon;
+        if !text[semicolon..].starts_with(";base64,") {
+            out.push_str(&text[cursor..semicolon + 1]);
+            cursor = semicolon + 1;
+            continue;
+        }
+        let payload_start = semicolon + ";base64,".len();
+        let mut end = payload_start;
+        for character in text[payload_start..].chars() {
+            let allowed = character.is_ascii_alphanumeric()
+                || matches!(character, '+' | '/' | '=')
+                || character.is_ascii_whitespace();
+            if !allowed {
+                break;
+            }
+            end += character.len_utf8();
+        }
+        let before = &text[..start];
+        let trimmed = before.trim_end_matches(|character: char| character.is_ascii_whitespace());
+        // Python's markdown form requires `](` immediately before the blob;
+        // the parenthesised form allows whitespace after `(`.
+        let markdown = (trimmed.len() == before.len())
+            .then(|| before.strip_suffix("]("))
+            .flatten();
+        let (span_start, replacement) = if let Some(prefix) = markdown {
+            if let Some(alt_open) = prefix.rfind("![") {
+                let alt = &prefix[alt_open + 2..];
+                if !alt.contains('[') && !alt.contains(']') && !alt.contains('\n') {
+                    let alt = alt.trim();
+                    (
+                        alt_open,
+                        if alt.is_empty() {
+                            "[IMAGE]".to_owned()
+                        } else {
+                            format!("[IMAGE: {alt}]")
+                        },
+                    )
+                } else {
+                    (start, "[IMAGE]".to_owned())
+                }
+            } else if trimmed.ends_with('(') {
+                (trimmed.len() - 1, "[IMAGE]".to_owned())
+            } else {
+                (start, "[IMAGE]".to_owned())
+            }
+        } else if trimmed.ends_with('(') {
+            (trimmed.len() - 1, "[IMAGE]".to_owned())
+        } else {
+            (start, "[IMAGE]".to_owned())
+        };
+        let span_start = span_start.max(cursor);
+        out.push_str(&text[cursor..span_start]);
+        out.push_str(&replacement);
+        let mut end = end.max(payload_start);
+        // Markdown and parenthesised forms include the closing paren in the
+        // matched span; leave it behind and the wrapper is broken.
+        if span_start < start && text[end..].starts_with(')') {
+            end += 1;
+        }
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// Magic-byte type name for a raw binary body, or `""`. Only the file
+/// tools' unambiguous signatures are considered, NUL-stripped on both sides
+/// because text transports drop NUL bytes.
+fn binary_payload_kind(text: &str) -> &'static str {
+    const SIGNATURES: &[(&[u8], &str)] = &[
+        (b"\x89PNG\r\n\x1a\n", "PNG image data"),
+        (b"\xff\xd8\xff", "JPEG image data"),
+        (b"GIF87a", "GIF image data"),
+        (b"GIF89a", "GIF image data"),
+        (b"PK\x03\x04", "ZIP archive (also docx/xlsx/jar/apk)"),
+        (b"PK\x05\x06", "ZIP archive (empty)"),
+        (b"\x1f\x8b", "gzip compressed data"),
+        (b"BZh", "bzip2 compressed data"),
+        (b"\xfd7zXZ\x00", "xz compressed data"),
+        (b"7z\xbc\xaf\x27\x1c", "7-Zip archive"),
+        (b"\x7fELF", "ELF executable"),
+        (b"\xcf\xfa\xed\xfe", "Mach-O executable (64-bit)"),
+        (b"SQLite format 3\x00", "SQLite database"),
+        (b"OggS", "Ogg container"),
+        (b"fLaC", "FLAC audio"),
+        (b"II*\x00", "TIFF image data (little-endian)"),
+        (b"MM\x00*", "TIFF image data (big-endian)"),
+    ];
+    let mut head: Vec<u8> = Vec::with_capacity(32);
+    for character in text.chars().take(32) {
+        let code = u32::from(character);
+        if code <= 0xff {
+            let byte = code as u8;
+            if byte != 0 {
+                head.push(byte);
+            }
+        }
+    }
+    for (prefix, name) in SIGNATURES {
+        let needle: Vec<u8> = prefix.iter().copied().filter(|byte| *byte != 0).collect();
+        if !needle.is_empty() && head.starts_with(&needle) {
+            return name;
+        }
+    }
+    ""
+}
+
+/// Write the full page under `cache/web`; absolute path or None (best
+/// effort: the truncated content is still returned).
+fn store_full_text(
+    config: &WebProviderConfig,
+    context: &ToolContext,
+    url: &str,
+    content: &str,
+) -> Option<String> {
+    let dir = cache_dir(config, context)?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!(
+        "{}-{}.md",
+        host_slug(url),
+        hex_digest(url.as_bytes(), 10)
+    ));
+    let mut stored = content.to_owned();
+    if stored.chars().count() > MAX_STORED_TEXT_CHARS {
+        let total = stored.chars().count();
+        stored = stored.chars().take(MAX_STORED_TEXT_CHARS).collect();
+        stored.push_str(&format!(
+            "\n\n[... stored copy truncated at {} chars of {}; re-extract a more specific URL for the rest ...]",
+            format_thousands(MAX_STORED_TEXT_CHARS),
+            format_thousands(total)
+        ));
+    }
+    write_private_file(&path, stored.as_bytes()).ok()?;
+    Some(path.to_string_lossy().into_owned())
+}
+
+/// Oracle `_truncate_with_footer`: pages over the budget become a ~75% head /
+/// ~25% tail window cut on line boundaries, plus a footer naming the stored
+/// full text and the `read_file` call that pages the omitted middle.
+fn truncate_with_footer(
+    config: &WebProviderConfig,
+    context: &ToolContext,
+    content: &str,
+    url: &str,
+    char_limit: usize,
+) -> String {
     let total = content.chars().count();
     if total <= char_limit {
         return content.to_owned();
     }
-    let head_chars = char_limit * 3 / 4;
-    let tail_chars = char_limit - head_chars;
-    let mut out = String::with_capacity(content.len());
-    out.extend(content.chars().take(head_chars));
-    out.push_str(&format!(
-        "\n... [TRUNCATED: page exceeds {char_limit} characters; showing head and tail] ...\n"
-    ));
-    let skip = total - tail_chars;
-    out.extend(content.chars().skip(skip));
-    out
+    let head_budget = char_limit * 3 / 4;
+    let tail_budget = char_limit - head_budget;
+    let mut head: String = content.chars().take(head_budget).collect();
+    let mut tail: String = content.chars().skip(total - tail_budget).collect();
+    if let Some(index) = head.rfind('\n') {
+        if head[..index].chars().count() > head_budget / 2 {
+            head.truncate(index);
+        }
+    }
+    if let Some(index) = tail.find('\n') {
+        if tail[..index].chars().count() < tail_budget / 2 {
+            tail = tail[index + 1..].to_owned();
+        }
+    }
+    let head_len = head.chars().count();
+    let tail_len = tail.chars().count();
+    let stored_path = store_full_text(config, context, url, content);
+    let mut footer = vec![
+        String::new(),
+        format!("{} [TRUNCATED] {}", "─".repeat(8), "─".repeat(8)),
+        format!(
+            "Showing {} chars (head) + {} chars (tail) of {} total clean characters.",
+            format_thousands(head_len),
+            format_thousands(tail_len),
+            format_thousands(total)
+        ),
+    ];
+    if let Some(stored_path) = stored_path {
+        let middle_start_line = head.matches('\n').count() + 2;
+        footer.push(format!("Full text saved to: {stored_path}"));
+        footer.push(format!(
+            "To read the omitted middle: read_file path=\"{stored_path}\" offset={middle_start_line} limit=200  (the file is the complete page; raise/lower offset to page through it)."
+        ));
+    } else {
+        footer.push(
+            "Full text could not be stored; re-run web_extract on a more specific URL or open it in the browser for the complete page."
+                .to_owned(),
+        );
+    }
+    footer.push("─".repeat(29));
+    format!(
+        "{head}\n\n[... middle omitted — see footer ...]\n\n{tail}\n{}",
+        footer.join("\n")
+    )
 }
 
 fn find_ascii_ci(haystack: &str, needle: &str, from: usize) -> Option<usize> {
@@ -1385,26 +2347,34 @@ fn cap_chars(input: &str, max_chars: usize) -> String {
     input.chars().take(max_chars).collect()
 }
 
-fn error_entry(url: &str, message: &str) -> Value {
-    json!({"url": url, "title": "", "content": "", "error": message})
-}
-
-fn document_entry(url: &str, final_url: &str, title: &str, content: &str) -> Value {
-    json!({
+fn document_entry(
+    url: &str,
+    title: &str,
+    content: &str,
+    error: Option<&str>,
+    recovered: Option<Value>,
+) -> Value {
+    let mut entry = json!({
         "url": url,
         "title": title,
         "content": content,
-        "metadata": {"sourceURL": final_url, "title": title},
-    })
+    });
+    if let Some(error) = error {
+        entry["error"] = json!(error);
+    }
+    if let Some(recovered) = recovered {
+        entry["recovered"] = recovered;
+    }
+    entry
 }
 
-fn effective_char_limit(arguments: &Value) -> usize {
+fn effective_char_limit(arguments: &Value, context: &ToolContext) -> usize {
+    let settings = web_settings(context);
     arguments
         .get("char_limit")
         .and_then(Value::as_u64)
-        .map_or(DEFAULT_EXTRACT_CHAR_LIMIT, |value| {
-            (value as usize).clamp(MIN_EXTRACT_CHAR_LIMIT, MAX_EXTRACT_CHAR_LIMIT)
-        })
+        .map(|value| (value as usize).clamp(MIN_EXTRACT_CHAR_LIMIT, MAX_EXTRACT_CHAR_LIMIT))
+        .unwrap_or(settings.extract_char_limit)
 }
 
 // ── Provider endpoint helpers ───────────────────────────────────────────────
@@ -1433,34 +2403,21 @@ fn provider_url_with_path(endpoint: &ParsedUrl, suffix: &str) -> ParsedUrl {
 const SECRET_URL_REFUSAL: &str =
     "Blocked: URL contains what appears to be an API key or token. Secrets must not be sent in URLs.";
 
-fn web_search_handler(
+/// One SearXNG call for up to `fetch_limit` results (the bucket, not the
+/// caller's count). Results are score-sorted and positioned 1..N.
+fn searxng_search(
     config: &WebProviderConfig,
     context: &ToolContext,
-    arguments: &Value,
+    query: &str,
+    fetch_limit: usize,
 ) -> Result<Value, ToolError> {
-    context.check()?;
-    let query = arguments
-        .get("query")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-    if query.is_empty() {
-        return Err(ToolError::handler(
-            "web_search needs a non-empty 'query' string.",
-        ));
-    }
-    let limit = arguments
-        .get("limit")
-        .and_then(Value::as_u64)
-        .map_or(5, |value| (value as usize).clamp(1, MAX_SEARCH_RESULTS));
     let Some(endpoint_raw) = config
         .search_endpoint
         .as_deref()
         .filter(|v| !v.trim().is_empty())
     else {
         return Err(ToolError::handler(
-            "No web search provider configured. Set SEARXNG_URL to a SearXNG instance URL (for example http://localhost:8080).",
+            "No web search provider configured. Set SEARXNG_URL to a SearXNG instance URL (for example http://localhost:8080) or run `hermes tools` to set one up.",
         ));
     };
     let endpoint = parse_provider_endpoint(endpoint_raw).map_err(|e| {
@@ -1469,7 +2426,7 @@ fn web_search_handler(
         ))
     })?;
     let mut request_url = provider_url_with_path(&endpoint, "search");
-    request_url.query = Some(format!("q={}&format=json&pageno=1", percent_encode(&query)));
+    request_url.query = Some(format!("q={}&format=json&pageno=1", percent_encode(query)));
     let response = http_get(
         context,
         Some(config),
@@ -1478,6 +2435,7 @@ fn web_search_handler(
         "application/json",
         SsrfMode::Operator,
         MAX_WEB_BODY_BYTES,
+        None,
     )
     .map_err(|e| ToolError::handler(format!("Error searching web: {e}")))?;
     if response.status != 200 {
@@ -1533,29 +2491,407 @@ fn web_search_handler(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let mut web: Vec<Value> = Vec::new();
-    for (index, (_, mut row)) in rows.into_iter().take(limit).enumerate() {
+    for (index, (_, mut row)) in rows.into_iter().take(fetch_limit).enumerate() {
         if let Some(position) = row.get_mut("position") {
             *position = json!(index + 1);
         }
         web.push(row);
     }
-    context.check()?;
     Ok(json!({"success": true, "data": {"web": web}}))
+}
+
+fn web_search_handler(
+    config: &WebProviderConfig,
+    context: &ToolContext,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    context.check()?;
+    let query = arguments
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if query.is_empty() {
+        return Err(ToolError::handler(
+            "web_search needs a non-empty 'query' string.",
+        ));
+    }
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(5, |value| (value as usize).clamp(1, MAX_SEARCH_RESULTS));
+    // The provider-key refusal precedes any cache lookup: a cached result
+    // must never paper over a missing provider configuration.
+    if !config.has_search_provider() {
+        return Err(ToolError::handler(
+            "No web search provider configured. Set SEARXNG_URL to a SearXNG instance URL (for example http://localhost:8080) or run `hermes tools` to set one up.",
+        ));
+    }
+    let settings = web_settings(context);
+    let key = SearchKey {
+        provider: "searxng",
+        query: normalize_query(&query),
+        bucket: bucket_limit(limit),
+    };
+    if let Some(hit) = memo_lookup(&key, &settings) {
+        context.check()?;
+        return Ok(slice_search_response(hit, limit));
+    }
+    let flight = memo_flight_lock(&key);
+    let _guard = flight
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(hit) = memo_lookup(&key, &settings) {
+        context.check()?;
+        return Ok(slice_search_response(hit, limit));
+    }
+    let response = searxng_search(config, context, &query, key.bucket)?;
+    memo_store(key.clone(), &response, &settings);
+    context.check()?;
+    Ok(slice_search_response(response, limit))
+}
+
+#[derive(Clone, Debug)]
+struct ExtractedPage {
+    url: String,
+    title: String,
+    raw_content: String,
+    error: Option<String>,
+    recovered: Option<Value>,
+}
+
+impl ExtractedPage {
+    fn failed(url: &str, message: impl Into<String>) -> Self {
+        Self {
+            url: url.to_owned(),
+            title: String::new(),
+            raw_content: String::new(),
+            error: Some(message.into()),
+            recovered: None,
+        }
+    }
+}
+
+fn page_text(body: &[u8], content_type: Option<&str>) -> (String, String) {
+    let text = String::from_utf8_lossy(body).into_owned();
+    let main_type = content_type
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if main_type == "text/html" || main_type == "application/xhtml+xml" {
+        (extract_title(&text), html_to_text(&text))
+    } else {
+        (String::new(), text.trim().to_owned())
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RecoveredPage {
+    route: String,
+    provenance: String,
+    snapshot_timestamp: Option<String>,
+    source_url: String,
+    body: Vec<u8>,
+    content_type: Option<String>,
+}
+
+fn looks_like_challenge(body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body);
+    let title = extract_title(&text).to_lowercase();
+    if CHALLENGE_TITLES.iter().any(|marker| title.contains(marker)) {
+        return true;
+    }
+    [
+        "cf-browser-verification",
+        "cf-challenge",
+        "just a moment...",
+    ]
+    .iter()
+    .any(|marker| find_ascii_ci(&text, marker, 0).is_some())
+}
+
+fn should_recover(status: u16, body: &[u8]) -> bool {
+    matches!(status, 403 | 429 | 451) || (matches!(status, 200 | 503) && looks_like_challenge(body))
+}
+
+/// Validate a recovered body before declaring it a win: byte floor,
+/// interstitial-title rejection, and the redirect-stub check that catches an
+/// AMP cache bouncing back to the original blocked host.
+fn recovery_rejection(body: &[u8], floor: usize, target_url: &str) -> Option<String> {
+    if body.len() < floor {
+        return Some(format!("body_too_small:{}<{floor}", body.len()));
+    }
+    let text = String::from_utf8_lossy(&body[..body.len().min(65_536)]);
+    let title = extract_title(&text).to_lowercase();
+    for marker in INTERSTITIAL_TITLES {
+        if title.contains(marker) {
+            return Some(format!("interstitial_title:{marker}"));
+        }
+    }
+    if body.len() < 8192
+        && [
+            "http-equiv=\"refresh",
+            "http-equiv='refresh",
+            "window.location",
+            "location.replace",
+        ]
+        .iter()
+        .any(|marker| find_ascii_ci(&text, marker, 0).is_some())
+    {
+        if let Ok(target) = parse_url(target_url) {
+            if text.contains(&target.host.as_str()) {
+                return Some("redirect_stub_to_origin".to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn recovery_marker(
+    route: &str,
+    provenance: &str,
+    snapshot_timestamp: Option<String>,
+    source_url: &str,
+) -> Value {
+    json!({
+        "route": route,
+        "provenance": provenance,
+        "snapshot_timestamp": snapshot_timestamp,
+        "source_url": source_url,
+    })
+}
+
+fn try_wayback(
+    config: &WebProviderConfig,
+    context: &ToolContext,
+    target_url: &str,
+) -> Option<RecoveredPage> {
+    let base_raw = config.wayback_base.as_deref()?;
+    let base = parse_url(base_raw).ok()?;
+    let mut discovery = provider_url_with_path(&base, "wayback/available");
+    discovery.query = Some(format!("url={}", percent_encode(target_url)));
+    let mut snapshot_url = None;
+    let mut snapshot_timestamp = None;
+    if let Ok(response) = http_get(
+        context,
+        Some(config),
+        &discovery,
+        &[],
+        "application/json",
+        SsrfMode::Operator,
+        MAX_WEB_BODY_BYTES,
+        Some(RECOVERY_TIMEOUT),
+    ) {
+        if response.status == 200 {
+            if let Ok(data) = serde_json::from_slice::<Value>(&response.body) {
+                let closest = data
+                    .get("archived_snapshots")
+                    .and_then(|value| value.get("closest"));
+                let available = closest
+                    .and_then(|value| value.get("available"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let (true, Some(url)) = (
+                    available,
+                    closest
+                        .and_then(|value| value.get("url"))
+                        .and_then(Value::as_str),
+                ) {
+                    snapshot_url =
+                        Some(url.replace("http://web.archive.org", "https://web.archive.org"));
+                    snapshot_timestamp = closest
+                        .and_then(|value| value.get("timestamp"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                }
+            }
+        }
+    }
+    if snapshot_url.is_none() {
+        // Discovery is rate-limited far more aggressively than snapshot
+        // serving; the redirect form bounces to the newest snapshot.
+        let base = base_raw.trim_end_matches('/');
+        snapshot_url = Some(format!("{base}/web/2/{target_url}"));
+    }
+    let response = http_get(
+        context,
+        Some(config),
+        &parse_url(snapshot_url.as_deref()?).ok()?,
+        &[],
+        "text/html,*/*;q=0.8",
+        SsrfMode::Operator,
+        MAX_WEB_BODY_BYTES,
+        Some(RECOVERY_TIMEOUT),
+    )
+    .ok()?;
+    if response.status != 200
+        || recovery_rejection(&response.body, RECOVERY_MIN_BODY_BYTES, target_url).is_some()
+    {
+        return None;
+    }
+    if snapshot_timestamp.is_none() {
+        snapshot_timestamp = extract_wayback_timestamp(&response.final_url.to_url_string());
+    }
+    Some(RecoveredPage {
+        route: "wayback".to_owned(),
+        provenance: "snapshot".to_owned(),
+        snapshot_timestamp,
+        source_url: response.final_url.to_url_string(),
+        body: response.body,
+        content_type: response.content_type,
+    })
+}
+
+fn extract_wayback_timestamp(url: &str) -> Option<String> {
+    let index = url.find("/web/")?;
+    let digits: String = url[index + 5..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    (digits.len() == 14).then_some(digits)
+}
+
+fn try_archive_today(
+    config: &WebProviderConfig,
+    context: &ToolContext,
+    target_url: &str,
+) -> Option<RecoveredPage> {
+    for base in &config.archive_today_bases {
+        let fetch_url = format!("{}/newest/{target_url}", base.trim_end_matches('/'));
+        let Ok(parsed) = parse_url(&fetch_url) else {
+            continue;
+        };
+        let Ok(response) = http_get(
+            context,
+            Some(config),
+            &parsed,
+            &[],
+            "text/html,*/*;q=0.8",
+            SsrfMode::Operator,
+            MAX_WEB_BODY_BYTES,
+            Some(RECOVERY_TIMEOUT),
+        ) else {
+            continue;
+        };
+        if response.status != 200
+            || recovery_rejection(&response.body, RECOVERY_MIN_BODY_BYTES, target_url).is_some()
+        {
+            continue;
+        }
+        return Some(RecoveredPage {
+            route: format!("archive_today:{}", host_of(base)),
+            provenance: "snapshot".to_owned(),
+            snapshot_timestamp: None,
+            source_url: fetch_url,
+            body: response.body,
+            content_type: response.content_type,
+        });
+    }
+    None
+}
+
+fn host_of(url: &str) -> String {
+    parse_url(url)
+        .map(|parsed| parsed.host.as_str())
+        .unwrap_or_else(|_| url.to_owned())
+}
+
+fn try_reader(
+    config: &WebProviderConfig,
+    context: &ToolContext,
+    target_url: &str,
+) -> Option<RecoveredPage> {
+    let reader_raw = config
+        .reader_endpoint
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())?;
+    let reader = parse_provider_endpoint(reader_raw).ok()?;
+    let mut request_url = reader.clone();
+    let base = reader.path.trim_end_matches('/');
+    request_url.path = format!("{base}/{target_url}");
+    request_url.query = None;
+    let mut headers: Vec<(String, String)> = Vec::new();
+    if let Some(key) = config
+        .reader_api_key
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        headers.push(("Authorization".to_owned(), format!("Bearer {key}")));
+    }
+    let response = http_get(
+        context,
+        Some(config),
+        &request_url,
+        &headers,
+        "text/plain",
+        SsrfMode::Operator,
+        MAX_WEB_BODY_BYTES,
+        Some(RECOVERY_TIMEOUT),
+    )
+    .ok()?;
+    if response.status != 200
+        || recovery_rejection(&response.body, RECOVERY_MIN_READER_BYTES, target_url).is_some()
+    {
+        return None;
+    }
+    Some(RecoveredPage {
+        route: "jina_reader".to_owned(),
+        provenance: "live".to_owned(),
+        snapshot_timestamp: None,
+        source_url: request_url.to_url_string(),
+        body: response.body,
+        content_type: response.content_type,
+    })
+}
+
+/// Oracle skill ladder: Wayback, then archive.today rotation, then the
+/// configured Jina reader. Every route validates the body before winning.
+fn recover_page(
+    config: &WebProviderConfig,
+    context: &ToolContext,
+    target_url: &str,
+) -> Option<RecoveredPage> {
+    if !config.recovery_enabled() {
+        return None;
+    }
+    try_wayback(config, context, target_url)
+        .or_else(|| try_archive_today(config, context, target_url))
+        .or_else(|| try_reader(config, context, target_url))
 }
 
 fn extract_one(
     config: &WebProviderConfig,
     context: &ToolContext,
+    settings: &WebSettings,
     raw_url: &str,
-    char_limit: usize,
-) -> Value {
+) -> ExtractedPage {
     let parsed = match parse_url(raw_url) {
         Ok(parsed) => parsed,
-        Err(message) => return error_entry(raw_url, &message),
+        Err(message) => return ExtractedPage::failed(raw_url, message),
     };
-    match check_target_allowed(&parsed, config.ssrf_mode()) {
-        Ok(()) => {}
-        Err(message) => return error_entry(raw_url, &message),
+    if let Err(message) = check_target_allowed(&parsed, config.ssrf_mode()) {
+        return ExtractedPage::failed(raw_url, message);
+    }
+    if let Some(hit) = extract_cache_get(config, context, settings, raw_url) {
+        // A cached page's post-redirect URL is re-judged: a blocklist or an
+        // address change after caching must still bite.
+        let final_allowed = match parse_url(&hit.final_url) {
+            Ok(final_url) => check_target_allowed(&final_url, config.ssrf_mode()).is_ok(),
+            Err(_) => true,
+        };
+        if final_allowed {
+            return ExtractedPage {
+                url: raw_url.to_owned(),
+                title: hit.title,
+                raw_content: hit.content,
+                error: None,
+                recovered: None,
+            };
+        }
     }
     let response = match http_get(
         context,
@@ -1565,12 +2901,44 @@ fn extract_one(
         "text/html,application/xhtml+xml,text/plain;q=0.8,*/*;q=0.5",
         config.ssrf_mode(),
         MAX_WEB_BODY_BYTES,
+        None,
     ) {
         Ok(response) => response,
-        Err(message) => return error_entry(raw_url, &message),
+        Err(message) => return ExtractedPage::failed(raw_url, message),
     };
-    if response.status != 200 {
-        return error_entry(raw_url, &format!("HTTP {}", response.status));
+    let final_url = response.final_url.to_url_string();
+    if response.status != 200 || should_recover(response.status, &response.body) {
+        if config.recovery_enabled() && should_recover(response.status, &response.body) {
+            if let Some(recovered) = recover_page(config, context, raw_url) {
+                let (title, content) =
+                    page_text(&recovered.body, recovered.content_type.as_deref());
+                return ExtractedPage {
+                    url: raw_url.to_owned(),
+                    title,
+                    raw_content: content,
+                    error: None,
+                    recovered: Some(recovery_marker(
+                        &recovered.route,
+                        &recovered.provenance,
+                        recovered.snapshot_timestamp,
+                        &recovered.source_url,
+                    )),
+                };
+            }
+        }
+        let keep_body = extractable_content_type(response.content_type.as_deref());
+        let (_, content) = if keep_body {
+            page_text(&response.body, response.content_type.as_deref())
+        } else {
+            (String::new(), String::new())
+        };
+        return ExtractedPage {
+            url: raw_url.to_owned(),
+            title: String::new(),
+            raw_content: content,
+            error: Some(format!("HTTP {}", response.status)),
+            recovered: None,
+        };
     }
     if !extractable_content_type(response.content_type.as_deref()) {
         let label = safe_content_type_label(response.content_type.as_deref());
@@ -1579,30 +2947,37 @@ fn extract_one(
         } else {
             format!("unsupported content type '{label}'")
         };
-        return error_entry(raw_url, &message);
+        return ExtractedPage {
+            url: raw_url.to_owned(),
+            title: String::new(),
+            raw_content: String::new(),
+            error: Some(message),
+            recovered: None,
+        };
     }
-    let body_text = String::from_utf8_lossy(&response.body).into_owned();
-    let main_type = response
-        .content_type
-        .as_deref()
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let (title, content) = if main_type == "text/html" || main_type == "application/xhtml+xml" {
-        (extract_title(&body_text), html_to_text(&body_text))
-    } else {
-        (String::new(), body_text.trim().to_owned())
-    };
-    let truncated = truncate_head_tail(&content, char_limit);
-    document_entry(
-        raw_url,
-        &response.final_url.to_url_string(),
-        &title,
-        &truncated,
-    )
+    let (title, content) = page_text(&response.body, response.content_type.as_deref());
+    let binary_kind = binary_payload_kind(&content);
+    if !binary_kind.is_empty() {
+        return ExtractedPage {
+            url: raw_url.to_owned(),
+            title,
+            raw_content: String::new(),
+            error: Some(format!(
+                "URL returned binary content ({binary_kind}), not a page. Download it with the terminal (curl -L -o) and use read_file (SQLite/Office/PDF auto-extract) or terminal utilities on the file."
+            )),
+            recovered: None,
+        };
+    }
+    extract_cache_put(
+        config, context, settings, raw_url, &title, &content, &final_url,
+    );
+    ExtractedPage {
+        url: raw_url.to_owned(),
+        title,
+        raw_content: content,
+        error: None,
+        recovered: None,
+    }
 }
 
 fn web_extract_handler(
@@ -1631,11 +3006,27 @@ fn web_extract_handler(
             return Err(ToolError::handler(SECRET_URL_REFUSAL));
         }
     }
-    let char_limit = effective_char_limit(arguments);
+    let settings = web_settings(context);
+    let char_limit = effective_char_limit(arguments, context);
     let mut results: Vec<Value> = Vec::with_capacity(urls.len());
     for url in &urls {
         context.check()?;
-        results.push(extract_one(config, context, url, char_limit));
+        let page = extract_one(config, context, &settings, url);
+        let error = page.error.clone();
+        let content = if page.raw_content.is_empty() {
+            // An origin error page keeps its body but stays in the budget.
+            String::new()
+        } else {
+            let cleaned = convert_base64_images_to_links(&page.raw_content);
+            truncate_with_footer(config, context, &cleaned, url, char_limit)
+        };
+        results.push(document_entry(
+            &page.url,
+            &page.title,
+            &content,
+            error.as_deref(),
+            page.recovered,
+        ));
     }
     Ok(json!({"results": results}))
 }
@@ -1657,9 +3048,8 @@ fn jina_extract_handler(
     }
     let target =
         parse_url(&raw_url).map_err(|e| ToolError::handler(format!("Invalid URL: {e}")))?;
-    // The reader dials the target, so gate the target itself in production
-    // mode before asking any reader to fetch it.
-    check_target_allowed(&target, config.ssrf_mode()).map_err(ToolError::handler)?;
+    // The provider seam is checked before any resolution or dial: a missing
+    // reader is a configuration refusal, not a network failure.
     let Some(reader_raw) = config
         .reader_endpoint
         .as_deref()
@@ -1669,6 +3059,9 @@ fn jina_extract_handler(
             "Jina reader endpoint is not configured. Set JINA_READER_URL to a reader endpoint and optionally JINA_API_KEY.",
         ));
     };
+    // The reader dials the target, so gate the target itself in production
+    // mode before asking any reader to fetch it.
+    check_target_allowed(&target, config.ssrf_mode()).map_err(ToolError::handler)?;
     let reader = parse_provider_endpoint(reader_raw)
         .map_err(|e| ToolError::handler(format!("Invalid configured Jina reader endpoint: {e}")))?;
     let target_for_request = raw_url.split('#').next().unwrap_or("").trim();
@@ -1692,6 +3085,7 @@ fn jina_extract_handler(
         "text/plain",
         SsrfMode::Operator,
         MAX_WEB_BODY_BYTES,
+        None,
     )
     .map_err(|e| ToolError::handler(format!("Error extracting content via Jina reader: {e}")))?;
     if response.status != 200 {
@@ -1707,8 +3101,15 @@ fn jina_extract_handler(
         )));
     }
     let body_text = String::from_utf8_lossy(&response.body).into_owned();
-    let content = truncate_head_tail(body_text.trim(), effective_char_limit(arguments));
-    Ok(json!({"results": [document_entry(&raw_url, &raw_url, "", &content)]}))
+    let cleaned = convert_base64_images_to_links(body_text.trim());
+    let content = truncate_with_footer(
+        config,
+        context,
+        &cleaned,
+        &raw_url,
+        effective_char_limit(arguments, context),
+    );
+    Ok(json!({"results": [document_entry(&raw_url, "", &content, None, None)]}))
 }
 
 // ── Schemas and registration ────────────────────────────────────────────────
@@ -1801,4 +3202,160 @@ pub(super) fn register_web_tools(
         move |context, arguments| jina_extract_handler(&config, context, arguments),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limit_buckets_round_up() {
+        assert_eq!(bucket_limit(1), 10);
+        assert_eq!(bucket_limit(10), 10);
+        assert_eq!(bucket_limit(11), 20);
+        assert_eq!(bucket_limit(50), 50);
+        assert_eq!(bucket_limit(51), 100);
+        assert_eq!(bucket_limit(100), 100);
+    }
+
+    #[test]
+    fn queries_normalize_case_and_whitespace() {
+        assert_eq!(normalize_query("  Rust\t Web  "), "rust web");
+    }
+
+    #[test]
+    fn ttl_defaults_and_clamps() {
+        assert_eq!(ttl_from_web_section(None), Duration::from_secs(1200));
+        assert_eq!(
+            ttl_from_web_section(Some(&json!({"cache_ttl_minutes": 0}))),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            ttl_from_web_section(Some(&json!({"cache_ttl_minutes": 5000}))),
+            Duration::from_secs(1440 * 60)
+        );
+        assert_eq!(
+            ttl_from_web_section(Some(&json!({"cache_ttl_minutes": "7.5"}))),
+            Duration::from_secs(450)
+        );
+        assert_eq!(
+            ttl_from_web_section(Some(&json!({"cache_ttl_minutes": "nonsense"}))),
+            Duration::from_secs(1200)
+        );
+    }
+
+    #[test]
+    fn extract_cache_key_carries_format_and_provider() {
+        let base = url_digest("https://example.test/a", "markdown", "direct");
+        assert_eq!(base.len(), 16);
+        assert_ne!(base, url_digest("https://example.test/a", "html", "direct"));
+        assert_ne!(
+            base,
+            url_digest("https://example.test/a", "markdown", "other")
+        );
+    }
+
+    #[test]
+    fn base64_images_become_placeholders() {
+        let markdown =
+            "before ![chart](data:image/png;base64,AAAA) middle (data:image/jpeg;base64,BBBB) after";
+        assert_eq!(
+            convert_base64_images_to_links(markdown),
+            "before [IMAGE: chart] middle [IMAGE] after"
+        );
+        assert_eq!(
+            convert_base64_images_to_links("![x](data:image/webp;base64,CCCC)"),
+            "[IMAGE: x]"
+        );
+        assert_eq!(
+            convert_base64_images_to_links("data:image/gif;base64,R0lGODlh"),
+            "[IMAGE]"
+        );
+        assert_eq!(
+            convert_base64_images_to_links("shot ( data:image/png;base64,AAAA ) end"),
+            "shot [IMAGE] end"
+        );
+        // Real image links are untouched.
+        let real = "![pic](https://example.test/pic.png)";
+        assert_eq!(convert_base64_images_to_links(real), real);
+    }
+
+    #[test]
+    fn binary_payloads_are_named() {
+        assert_eq!(
+            binary_payload_kind("SQLite format 3\u{0}rest"),
+            "SQLite database"
+        );
+        assert_eq!(
+            binary_payload_kind("PK\u{3}\u{4}rest"),
+            "ZIP archive (also docx/xlsx/jar/apk)"
+        );
+        assert_eq!(
+            binary_payload_kind("\u{89}PNG\r\n\u{1a}\nrest"),
+            "PNG image data"
+        );
+        assert_eq!(binary_payload_kind("plain text"), "");
+    }
+
+    #[test]
+    fn thousands_separators_match_the_oracle_footer() {
+        assert_eq!(format_thousands(0), "0");
+        assert_eq!(format_thousands(999), "999");
+        assert_eq!(format_thousands(1000), "1,000");
+        assert_eq!(format_thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn wayback_timestamps_are_extracted_from_the_final_url() {
+        assert_eq!(
+            extract_wayback_timestamp("https://web.archive.org/web/20240102030405/https://x/y"),
+            Some("20240102030405".to_owned())
+        );
+        assert_eq!(
+            extract_wayback_timestamp("https://web.archive.org/web/2/https://x/y"),
+            None
+        );
+    }
+
+    #[test]
+    fn automatic_recovery_requires_a_block_status_or_a_strong_challenge_marker() {
+        assert!(should_recover(403, b"blocked"));
+        assert!(should_recover(429, b"slow down"));
+        assert!(should_recover(451, b"unavailable for legal reasons"));
+        assert!(should_recover(
+            200,
+            b"<html><head><title>Just a moment...</title></head></html>"
+        ));
+        assert!(should_recover(503, b"cf-challenge"));
+        // A live page titled "Access denied" is not a WAF interstitial.
+        assert!(!should_recover(
+            200,
+            b"<html><head><title>Access denied</title></head><body>article</body></html>"
+        ));
+        assert!(!should_recover(404, b"not found"));
+    }
+
+    #[test]
+    fn cache_exempt_hosts_match_exact_wildcard_and_bare_suffixes() {
+        assert!(host_matches_pattern("mysite.dev", "mysite.dev"));
+        assert!(host_matches_pattern("preview.mysite.dev", "mysite.dev"));
+        assert!(host_matches_pattern("preview.mysite.dev", "*.mysite.dev"));
+        assert!(host_matches_pattern("PREVIEW.MYSITE.DEV", "mysite.dev"));
+        assert!(!host_matches_pattern("notmysite.dev", "mysite.dev"));
+        assert!(!host_matches_pattern("mysite.dev", ""));
+    }
+
+    #[test]
+    fn local_dev_hosts_are_recognized() {
+        for host in ["localhost", "api.localhost", "printer.local", "intranet"] {
+            assert!(
+                is_local_dev_host(&Host::Name(host.to_owned())),
+                "{host} must be treated as local"
+            );
+        }
+        assert!(!is_local_dev_host(&Host::Name("example.test".to_owned())));
+        assert!(is_local_dev_host(&Host::V4(Ipv4Addr::new(127, 0, 0, 1))));
+        assert!(is_local_dev_host(&Host::V4(Ipv4Addr::new(10, 1, 2, 3))));
+        assert!(!is_local_dev_host(&Host::V4(Ipv4Addr::new(8, 8, 8, 8))));
+    }
 }

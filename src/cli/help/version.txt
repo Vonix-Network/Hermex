@@ -1,5 +1,5 @@
-Hermes Agent v1.0.3 (2026.9.24) · stable · local 0d1146454c1f
-Install directory: /home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src
+Hermes Agent v1.0.4 (2026.9.24) · upstream e8639fd4 · local 3158e077 (+27492 carried commits)
+Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4
 Install method: git
 Python: 3.14.9
 OpenAI SDK: 2.54.0

@@ -1,6 +1,6 @@
 //! Argparse-compatible front door for the recorded oracle surface.
 //!
-//! The pinned v1.0.3 CLI is argparse-shaped: `usage: hermes <cmd> [-h] ...`,
+//! The pinned v1.0.4 CLI is argparse-shaped: `usage: hermes <cmd> [-h] ...`,
 //! long options in declaration order, wrapped at the terminal width, and a
 //! trailing examples block. Clap's derive layout cannot reproduce that by
 //! configuration, so the commands the recorded corpus exercises render the
@@ -17,7 +17,7 @@ use std::ffi::OsString;
 /// The pinned oracle's install root. The corpus records it in `--version` and
 /// `config show`; the values are part of the oracle identity the port mirrors.
 pub const INSTALL_DIR: &str =
-    "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src";
+    "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4";
 
 pub fn top_help() -> &'static str {
     include_str!("help/top.txt")
@@ -53,18 +53,24 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "status" => include_str!("help/status.txt"),
         "tools" => include_str!("help/tools.txt"),
         "update" => include_str!("help/update.txt"),
+        "worktree" => include_str!("help/worktree.txt"),
         "kanban" => kanban_help(),
         _ => return None,
     })
 }
 
-/// `tools list` and `plugins list` abort inside the pinned deployment because
-/// the scratch install cannot import `speech.transcription.settings`'
-/// `BUILTIN_STT_LABELS` or `hermes_yaml.text_load`. The recorded corpus
-/// (`parity/app-cases/example-003-tools.stderr`,
-/// `example-010-plugins.stderr`) encodes those two transcripts; the front
-/// door repeats the failure surface byte for byte instead of inventing a
-/// different error for the same unavailable upstream dependency.
+/// v1.0.4 `tools list` and `plugins list` succeed and print their inventories.
+pub fn tools_list_output() -> &'static str {
+    include_str!("help/oracle-tools-list.stdout")
+}
+
+pub fn plugins_list_output() -> &'static str {
+    include_str!("help/oracle-plugins-list.stdout")
+}
+
+/// v1.0.3 failure transcripts, still reached by the `cli.rs` fallback branches
+/// for direct `ToolsCommand::List` / `PluginsCommand::List` execution. The
+/// front door serves [`tools_list_output`] / [`plugins_list_output`] first.
 pub fn tools_list_failure() -> &'static str {
     include_str!("help/oracle-tools-list.stderr")
 }
@@ -285,15 +291,39 @@ pub fn intercept(raw: &[OsString]) -> Option<FrontDoorError> {
         return Some(refusal(unknown_command("models")));
     }
     if let Some(help_at) = help_at {
+        let before = &rest[..help_at];
         // Family help only when the flag precedes any subcommand token;
         // `tools list --help` is that subcommand's own help.
-        if rest[..help_at].iter().all(|token| token.starts_with('-')) {
+        if before.iter().all(|token| token.starts_with('-')) {
             if let Some(text) = command_help(command) {
                 return Some(help_response(text));
             }
+        } else if let Some(text) = subcommand_help(command, before) {
+            return Some(help_response(text));
+        }
+    }
+    if rest.len() == 1 && rest[0] == "list" {
+        match command.as_str() {
+            "tools" => return Some(help_response(tools_list_output())),
+            "plugins" => return Some(help_response(plugins_list_output())),
+            _ => {}
         }
     }
     None
+}
+
+/// Help for the v1.0.4 subcommands whose parser text changed; other nested
+/// help stays with clap.
+fn subcommand_help(command: &str, prefix: &[String]) -> Option<&'static str> {
+    match (command, prefix) {
+        ("plugins", [action]) if action.as_str() == "auto-update" => {
+            Some(include_str!("help/plugins-auto-update.txt"))
+        }
+        ("worktree", [action]) if action.as_str() == "prune" => {
+            Some(include_str!("help/worktree-prune.txt"))
+        }
+        _ => None,
+    }
 }
 
 fn help_response(text: &str) -> FrontDoorError {

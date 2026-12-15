@@ -3310,3 +3310,410 @@ fn local_request_id() -> String {
         .unwrap_or_default();
     format!("local-{nanos:x}-{:08x}", rand::random::<u32>())
 }
+
+// ===========================================================================
+// v1.0.4 media delta: video artifact storage (L13-04) and vision preparation,
+// region crops/history budget (L13-05). Oracle: `agent/provider_media.py`,
+// `agent/video_gen_provider.py`, `tools/vision_tools_image_prep.py`,
+// `tools/vision_tools_history_budget.py`, `tools/vision_tools.py`.
+// ===========================================================================
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// One persisted generated video on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredArtifact {
+    pub path: PathBuf,
+    pub mime: String,
+    pub bytes: usize,
+    pub provenance: Provenance,
+}
+
+/// Persist a generated video under `dir` as `<prefix>_<YYYYMMDD_HHMMSS>_<uuid8>.<ext>`.
+/// The prefix is sanitized so a provider/model-supplied value cannot escape `dir`.
+pub fn store_video_artifact(
+    dir: &Path,
+    video: &GeneratedVideo,
+    prefix: &str,
+) -> Result<StoredArtifact, MediaError> {
+    if video.bytes.is_empty() {
+        return Err(MediaError::InvalidRequest(
+            "refusing to store an empty video artifact".to_owned(),
+        ));
+    }
+    let extension = match video.mime.as_str() {
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        other => {
+            return Err(MediaError::UnsupportedMime {
+                mime: other.to_owned(),
+                allowed: VIDEO_MIMES.iter().map(|m| (*m).to_owned()).collect(),
+            })
+        }
+    };
+    let safe_prefix: String = prefix
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_prefix = safe_prefix.trim_matches('_').to_owned();
+    let prefix = if safe_prefix.is_empty() {
+        "video".to_owned()
+    } else {
+        safe_prefix
+    };
+    std::fs::create_dir_all(dir)
+        .map_err(|error| MediaError::InvalidRequest(format!("artifact dir: {error}")))?;
+    let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+    let short = format!("{:08x}", rand::random::<u32>());
+    let path = dir.join(format!("{prefix}_{timestamp}_{short}.{extension}"));
+    std::fs::write(&path, &video.bytes)
+        .map_err(|error| MediaError::InvalidRequest(format!("artifact write: {error}")))?;
+    Ok(StoredArtifact {
+        path,
+        mime: video.mime.clone(),
+        bytes: video.bytes.len(),
+        provenance: video.provenance.clone(),
+    })
+}
+
+/// `image/<subtype>` of an inline data URL that providers reject (SVG/BMP/...);
+/// `None` for accepted rasters and non-data URLs.
+pub fn vision_unsupported_inline_media_type(url: &str) -> Option<String> {
+    let header = url
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let rest = header.strip_prefix("data:image/")?;
+    let subtype = rest.split(';').next().unwrap_or("").trim();
+    let subtype = if subtype.is_empty() { "unknown" } else { subtype };
+    let media_type = if subtype == "jpg" {
+        "image/jpeg".to_owned()
+    } else {
+        format!("image/{subtype}")
+    };
+    match media_type.as_str() {
+        "image/jpeg" | "image/png" | "image/gif" | "image/webp" => None,
+        _ => Some(media_type),
+    }
+}
+
+/// MIME type from a file extension (defaults to image/jpeg, like the oracle).
+pub fn vision_mime_from_extension(path: &str) -> String {
+    let lower = path.to_ascii_lowercase();
+    let ext = lower.rsplit('.').next().filter(|_| lower.contains('.'));
+    match ext.unwrap_or("") {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => "image/jpeg",
+    }
+    .to_owned()
+}
+
+/// Magic-byte MIME sniff; no extension trust, `None` for unknown headers (including SVG).
+pub fn vision_detect_mime_from_bytes(data: &[u8]) -> Option<&'static str> {
+    let header = &data[..data.len().min(64)];
+    if header.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if header.starts_with(b"\xff\xd8\xff") {
+        return Some("image/jpeg");
+    }
+    if header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if header.starts_with(b"BM") {
+        return Some("image/bmp");
+    }
+    if header.len() >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if header.len() >= 12 && &header[4..8] == b"ftyp" {
+        let major = &header[8..12];
+        let box_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        // A declared size below 16 is malformed: fail closed by scanning only the major brand.
+        let limit = if box_size < 16 {
+            16
+        } else {
+            box_size.min(header.len())
+        };
+        let mut brands: Vec<&[u8]> = vec![major];
+        let mut index = 16usize;
+        while index + 4 <= limit {
+            brands.push(&header[index..index + 4]);
+            index += 4;
+        }
+        if brands
+            .iter()
+            .any(|brand| matches!(*brand, b"avif" | b"avis" | b"av01"))
+        {
+            return Some("image/avif");
+        }
+        if brands.iter().any(|brand| {
+            matches!(
+                *brand,
+                b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+            )
+        }) {
+            return Some("image/heic");
+        }
+    }
+    None
+}
+
+/// Clamped crop bounds in original-image pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CropBounds {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Clamp `[x1, y1, x2, y2]` to the image bounds; reject malformed, inverted or zero-area crops
+/// with an error naming the real dimensions.
+pub fn vision_crop_bounds(region: &[i64], width: u32, height: u32) -> Result<CropBounds, String> {
+    if region.len() != 4 {
+        return Err(
+            "Invalid region: expected [x1, y1, x2, y2] as four numbers (pixel coordinates in the original image)."
+                .to_owned(),
+        );
+    }
+    let (x1, y1, x2, y2) = (region[0], region[1], region[2], region[3]);
+    let clamp = |value: i64, bound: u32| value.clamp(0, i64::from(bound)) as u32;
+    let cx1 = clamp(x1, width);
+    let cy1 = clamp(y1, height);
+    let cx2 = clamp(x2, width);
+    let cy2 = clamp(y2, height);
+    if cx2 <= cx1 || cy2 <= cy1 {
+        return Err(format!(
+            "Invalid region [{x1}, {y1}, {x2}, {y2}]: crops to zero area after clamping to the image bounds. The image is {width}x{height} px — pick x1<x2 and y1<y2 inside [0, 0, {width}, {height}]."
+        ));
+    }
+    Ok(CropBounds {
+        x: cx1,
+        y: cy1,
+        width: cx2 - cx1,
+        height: cy2 - cy1,
+    })
+}
+
+/// Coordinate-mapping disclosure for downscale and/or region crop. `scale` is
+/// `(orig_w, orig_h, new_w, new_h)`; `crop` is `(x, y, width, height)`.
+pub fn vision_scale_note(
+    scale: Option<(u32, u32, u32, u32)>,
+    crop: Option<(u32, u32, u32, u32)>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some((ow, oh, nw, nh)) = scale {
+        if nw > 0 && nh > 0 {
+            let fx = ow as f64 / nw as f64;
+            let fy = oh as f64 / nh as f64;
+            let fx_s = format!("{fx:.2}");
+            let fy_s = format!("{fy:.2}");
+            let axes = if fx_s == fy_s {
+                format!("any coordinates you report by {fx_s}")
+            } else {
+                format!(
+                    "any x coordinates you report by {fx_s} and any y coordinates by {fy_s}"
+                )
+            };
+            parts.push(format!(
+                "Image downscaled from {ow}x{oh} to {nw}x{nh} for vision; multiply {axes} to map back to the original image."
+            ));
+        }
+    }
+    if let Some((x, y, _, _)) = crop {
+        parts.push(format!(
+            "Analysis was performed on a cropped region of the original image starting at offset ({x}, {y}); coordinates are relative to that crop origin — add the offset to map back to the full image."
+        ));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+/// Default native-embed byte budget.
+pub const DEFAULT_EMBED_TARGET_BYTES: usize = 256 * 1024;
+pub const MIN_EMBED_TARGET_BYTES: usize = 64 * 1024;
+pub const MAX_EMBED_TARGET_BYTES: usize = 4 * 1024 * 1024;
+/// Default per-image embed cap for delegated subagents.
+pub const SUBAGENT_REPEAT_CAP: usize = 3;
+const REPEAT_COUNTS_MAX_KEYS: usize = 4096;
+/// Long-edge cap for history-reuse embeds (1568px).
+pub const VISION_EMBED_MAX_DIMENSION: u32 = 1568;
+
+/// `vision.embed_target_bytes` clamped to 64 KiB..4 MiB; 256 KiB on a bad value.
+pub fn resolve_embed_target_bytes(raw: Option<&Value>) -> usize {
+    let Some(raw) = raw else {
+        return DEFAULT_EMBED_TARGET_BYTES;
+    };
+    if raw.is_boolean() {
+        return DEFAULT_EMBED_TARGET_BYTES;
+    }
+    let parsed: Option<i64> = match raw {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    };
+    let Some(value) = parsed else {
+        return DEFAULT_EMBED_TARGET_BYTES;
+    };
+    if value < MIN_EMBED_TARGET_BYTES as i64 {
+        MIN_EMBED_TARGET_BYTES
+    } else if value > MAX_EMBED_TARGET_BYTES as i64 {
+        MAX_EMBED_TARGET_BYTES
+    } else {
+        value as usize
+    }
+}
+
+/// `vision.max_calls_per_image`; unset/unparseable is 3 inside a delegated subagent and 0
+/// (unlimited) for the main agent. An explicit value applies everywhere.
+pub fn resolve_repeat_cap(raw: Option<&Value>, delegated_subagent: bool) -> usize {
+    if let Some(raw) = raw {
+        if !raw.is_null() && !raw.is_boolean() {
+            let parsed = match raw {
+                Value::Number(number) => number.as_i64(),
+                Value::String(text) if !text.trim().is_empty() => text.trim().parse::<i64>().ok(),
+                _ => None,
+            };
+            if let Some(value) = parsed {
+                return value.max(0) as usize;
+            }
+        }
+    }
+    if delegated_subagent {
+        SUBAGENT_REPEAT_CAP
+    } else {
+        0
+    }
+}
+
+/// Stable identity for an image source: URLs drop fragments, data URLs hash, local
+/// paths resolve. Region crops are not part of the key.
+pub fn vision_image_key(image_url: &str) -> String {
+    if image_url.starts_with("data:") {
+        use sha2::Digest as _;
+        let digest = sha2::Sha256::digest(image_url.as_bytes());
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        return format!("data:{}", &hex[..32]);
+    }
+    let stripped = image_url
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .strip_prefix("file://")
+        .unwrap_or_else(|| image_url.split('#').next().unwrap_or(""));
+    if stripped.contains("://") {
+        return format!("url:{stripped}");
+    }
+    let expanded = if let Some(rest) = stripped.strip_prefix("~/") {
+        match std::env::var("HOME") {
+            Ok(home) => format!("{home}/{rest}"),
+            Err(_) => stripped.to_owned(),
+        }
+    } else if stripped == "~" {
+        std::env::var("HOME").unwrap_or_else(|_| stripped.to_owned())
+    } else {
+        stripped.to_owned()
+    };
+    let path = PathBuf::from(&expanded);
+    let resolved = if path.exists() {
+        std::fs::canonicalize(&path).unwrap_or(path)
+    } else {
+        path
+    };
+    format!("file:{}", resolved.to_string_lossy())
+}
+
+/// Per-session native-embed counters. `repeat_refusal` checks and counts in one lock section so
+/// a parallel tool batch on one image cannot overshoot the cap.
+#[derive(Debug, Default)]
+pub struct VisionHistoryBudget {
+    counts: Mutex<BTreeMap<(String, String), usize>>,
+}
+
+impl VisionHistoryBudget {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn record_locked(counts: &mut BTreeMap<(String, String), usize>, key: (String, String)) {
+        let entry = counts.entry(key.clone()).or_insert(0);
+        *entry += 1;
+        while counts.len() > REPEAT_COUNTS_MAX_KEYS {
+            if let Some(first) = counts.keys().next().cloned() {
+                if first == key && counts.len() == 1 {
+                    break;
+                }
+                counts.remove(&first);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Reserve one embed of `image_url` for `session`; returns tool-error JSON when the cap is
+    /// spent, else `None`. `cap == 0` means unlimited and reserves nothing.
+    pub fn repeat_refusal(&self, session: &str, image_url: &str, cap: usize) -> Option<String> {
+        if cap == 0 {
+            return None;
+        }
+        let key = (session.to_owned(), vision_image_key(image_url));
+        let mut counts = self.counts.lock().expect("vision budget lock");
+        let count = counts.get(&key).copied().unwrap_or(0);
+        if count < cap {
+            Self::record_locked(&mut counts, key);
+            return None;
+        }
+        Some(
+            serde_json::json!({
+                "success": false,
+                "error": format!(
+                    "vision_analyze refused: this image has already been loaded into context {count} time(s) in this session (region crops of the same file count too), and every native load re-sends the full image on each later API call. Answer from what you can already see, or ask the user. (vision.max_calls_per_image = {cap}; 0 = unlimited)"
+                ),
+            })
+            .to_string(),
+        )
+    }
+
+    /// Count one successful native embed (uncapped sessions).
+    pub fn record_embed(&self, session: &str, image_url: &str) {
+        let key = (session.to_owned(), vision_image_key(image_url));
+        let mut counts = self.counts.lock().expect("vision budget lock");
+        Self::record_locked(&mut counts, key);
+    }
+
+    /// Give back a slot reserved by `repeat_refusal` when the embed did not happen.
+    pub fn release_embed(&self, session: &str, image_url: &str) {
+        let key = (session.to_owned(), vision_image_key(image_url));
+        let mut counts = self.counts.lock().expect("vision budget lock");
+        if let Some(count) = counts.get(&key).copied() {
+            if count > 1 {
+                counts.insert(key, count - 1);
+            } else {
+                counts.remove(&key);
+            }
+        }
+    }
+
+    pub fn count(&self, session: &str, image_url: &str) -> usize {
+        let key = (session.to_owned(), vision_image_key(image_url));
+        let counts = self.counts.lock().expect("vision budget lock");
+        counts.get(&key).copied().unwrap_or(0)
+    }
+}

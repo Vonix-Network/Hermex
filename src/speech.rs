@@ -1670,3 +1670,874 @@ fn flush_max(buffer: &mut String, max_len: usize, out: &mut Vec<String>) -> bool
         false
     }
 }
+
+// ===========================================================================
+// v1.0.4 speech delta: live auth (`speech/voice/live_auth.py`), voice-mode
+// transcript guards (`speech/voice_mode_transcript.py`), and transcription
+// preview/chunking (`speech/transcription/preview.py`, `chunking.py`).
+// ===========================================================================
+
+/// Live auth preferences from `speech/voice/live_auth.py`.
+pub const AUTH_AUTO: &str = "auto";
+pub const AUTH_SUBSCRIPTION: &str = "subscription";
+pub const AUTH_API_KEY: &str = "api_key";
+pub const AUTH_NOUS: &str = "nous";
+pub const AUTH_MODES: &[&str] = &[AUTH_AUTO, AUTH_SUBSCRIPTION, AUTH_API_KEY];
+pub const AUTH_MODES_WITH_NOUS: &[&str] = &[AUTH_AUTO, AUTH_SUBSCRIPTION, AUTH_API_KEY, AUTH_NOUS];
+pub const KIND_SUBSCRIPTION: &str = "subscription";
+pub const KIND_API_KEY: &str = "api_key";
+pub const KIND_NOUS: &str = "nous";
+pub const NOUS_NO_CREDITS: u16 = 402;
+pub const NOUS_NOT_ENTITLED: u16 = 403;
+pub const NOUS_TOO_MANY: u16 = 429;
+pub const NOUS_LOGIN_REFUSED: u16 = 401;
+/// One budget for every attempt of one session start, fallbacks included.
+pub const STARTUP_BUDGET_S: Duration = Duration::from_secs(40);
+/// Less time than this left is not worth another attempt.
+pub const MIN_ATTEMPT_S: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveAuthMode {
+    Auto,
+    Subscription,
+    ApiKey,
+    Nous,
+}
+
+impl LiveAuthMode {
+    /// Parse `voice.<engine>.auth`: unknown/unset means `auto`; `nous` only on engines
+    /// with a managed route.
+    pub fn parse(raw: &str, allow_nous: bool) -> Self {
+        let word = raw.trim().to_ascii_lowercase().replace('-', "_");
+        match word.as_str() {
+            AUTH_SUBSCRIPTION => Self::Subscription,
+            AUTH_API_KEY => Self::ApiKey,
+            AUTH_NOUS if allow_nous => Self::Nous,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => AUTH_AUTO,
+            Self::Subscription => AUTH_SUBSCRIPTION,
+            Self::ApiKey => AUTH_API_KEY,
+            Self::Nous => AUTH_NOUS,
+        }
+    }
+
+    fn kinds(self) -> &'static [&'static str] {
+        match self {
+            Self::Auto => &[KIND_SUBSCRIPTION, KIND_API_KEY, KIND_NOUS],
+            Self::Subscription => &[KIND_SUBSCRIPTION],
+            Self::ApiKey => &[KIND_API_KEY],
+            Self::Nous => &[KIND_NOUS],
+        }
+    }
+}
+
+/// One resolved live credential. `Debug` never prints the bearer.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LiveCredential {
+    pub bearer: String,
+    pub base_url: String,
+    pub kind: String,
+    pub source: String,
+    pub key_name: String,
+}
+
+impl LiveCredential {
+    pub fn new(
+        bearer: impl Into<String>,
+        base_url: impl Into<String>,
+        kind: impl Into<String>,
+        source: impl Into<String>,
+        key_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            bearer: bearer.into(),
+            base_url: base_url.into(),
+            kind: kind.into(),
+            source: source.into(),
+            key_name: key_name.into(),
+        }
+    }
+}
+
+impl Debug for LiveCredential {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LiveCredential")
+            .field("bearer", &"[redacted]")
+            .field("base_url", &self.base_url)
+            .field("kind", &self.kind)
+            .field("source", &self.source)
+            .field("key_name", &self.key_name)
+            .finish()
+    }
+}
+
+/// How an engine's credentials are named to the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineAccess {
+    pub engine: &'static str,
+    pub account: &'static str,
+    pub vendor: &'static str,
+    pub config_key: &'static str,
+    pub sign_in: &'static str,
+    pub nous: bool,
+}
+
+impl EngineAccess {
+    pub fn new(
+        engine: &'static str,
+        account: &'static str,
+        vendor: &'static str,
+        config_key: &'static str,
+        sign_in: &'static str,
+        nous: bool,
+    ) -> Self {
+        Self {
+            engine,
+            account,
+            vendor,
+            config_key,
+            sign_in,
+            nous,
+        }
+    }
+}
+
+/// The credentials to try, in preference order, skipping empty bearers.
+pub fn ordered_live_credentials<'a>(
+    mode: LiveAuthMode,
+    subscription: Option<&'a LiveCredential>,
+    api_key: Option<&'a LiveCredential>,
+    nous: Option<&'a LiveCredential>,
+) -> Vec<&'a LiveCredential> {
+    let pick = |kind: &str| match kind {
+        KIND_SUBSCRIPTION => subscription,
+        KIND_API_KEY => api_key,
+        KIND_NOUS => nous,
+        _ => None,
+    };
+    mode.kinds()
+        .iter()
+        .filter_map(|kind| pick(kind))
+        .filter(|cred| !cred.bearer.is_empty())
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LiveAccessStatus {
+    pub available: bool,
+    pub reason: Option<String>,
+    pub source: Option<String>,
+    pub auth: String,
+    pub credentials: BTreeMap<String, bool>,
+}
+
+pub fn live_access_status(
+    access: &EngineAccess,
+    preference: LiveAuthMode,
+    subscription: Option<&LiveCredential>,
+    api_key: Option<&LiveCredential>,
+    missing_reason: &str,
+    nous: Option<&LiveCredential>,
+) -> LiveAccessStatus {
+    let candidates = ordered_live_credentials(preference, subscription, api_key, nous);
+    let has_sub = subscription.map(|c| !c.bearer.is_empty()).unwrap_or(false);
+    let has_key = api_key.map(|c| !c.bearer.is_empty()).unwrap_or(false);
+    let mut credentials = BTreeMap::new();
+    credentials.insert(KIND_SUBSCRIPTION.to_owned(), has_sub);
+    credentials.insert(KIND_API_KEY.to_owned(), has_key);
+    if access.nous {
+        credentials.insert(
+            KIND_NOUS.to_owned(),
+            nous.map(|c| !c.bearer.is_empty()).unwrap_or(false),
+        );
+    }
+    let reason = if !candidates.is_empty() {
+        None
+    } else if preference == LiveAuthMode::Nous {
+        Some(format!(
+            "{} is set to use your Nous credits: sign in to a Nous account with paid access (hermes auth add nous), or set {} to auto",
+            access.engine, access.config_key
+        ))
+    } else if preference == LiveAuthMode::Subscription {
+        Some(format!(
+            "{} is set to use your {} sign-in: sign in ({}){}",
+            access.engine,
+            access.account,
+            access.sign_in,
+            if has_key {
+                format!(
+                    ", or set {} to api_key to use your {} API key",
+                    access.config_key, access.vendor
+                )
+            } else {
+                String::new()
+            }
+        ))
+    } else if preference == LiveAuthMode::ApiKey {
+        Some(format!(
+            "{} is set to use an {} API key: add one{}",
+            access.engine,
+            access.vendor,
+            if has_sub {
+                format!(
+                    ", or set {} to auto to use your {} sign-in",
+                    access.config_key, access.account
+                )
+            } else {
+                String::new()
+            }
+        ))
+    } else {
+        Some(missing_reason.to_owned())
+    };
+    LiveAccessStatus {
+        available: !candidates.is_empty(),
+        reason,
+        source: candidates.first().map(|cred| cred.source.clone()),
+        auth: preference.as_str().to_owned(),
+        credentials,
+    }
+}
+
+/// The vendor's own sentence in an error body.
+pub fn vendor_reason(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return body.trim().to_owned();
+    };
+    if let Value::Object(map) = &value {
+        for key in ["detail", "error"] {
+            if let Some(node) = map.get(key) {
+                if let Some(text) = node.as_str() {
+                    if !text.trim().is_empty() {
+                        return text.trim().to_owned();
+                    }
+                } else if let Some(text) = node.get("message").and_then(Value::as_str) {
+                    if !text.trim().is_empty() {
+                        return text.trim().to_owned();
+                    }
+                }
+            }
+        }
+    }
+    body.trim().to_owned()
+}
+
+fn mentions_key_or_scope(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("api key")
+        || lower.contains("api_key")
+        || lower.contains("api-key")
+        || lower.contains("permission")
+        || lower.contains("scope")
+}
+
+fn mentions_key(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("api key")
+        || lower.contains("api_key")
+        || lower.contains("api-key")
+        || lower.contains("apikey")
+}
+
+/// A vendor's answer to a bad, revoked or under-scoped key.
+pub fn rejects_key(status: u16, body: &str) -> bool {
+    let reason = vendor_reason(body);
+    if status == 401 {
+        return true;
+    }
+    if status == 400 {
+        return mentions_key(&reason);
+    }
+    if status == 403 && mentions_key_or_scope(&reason) {
+        // Billing, region and WAF refusals share the status and are not fixed by a new key.
+        let lower = reason.to_ascii_lowercase();
+        return !(lower.contains("billing")
+            || lower.contains("region")
+            || lower.contains("quota")
+            || lower.contains("spending"));
+    }
+    false
+}
+
+/// The vendor answered (or failed to answer) a session request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VendorRefusal {
+    /// HTTP status; `0` means the vendor was unreachable.
+    pub status: u16,
+    pub detail: String,
+}
+
+impl VendorRefusal {
+    pub fn new(status: u16, detail: impl Into<String>) -> Self {
+        Self {
+            status,
+            detail: detail.into(),
+        }
+    }
+
+    pub fn unreachable(detail: impl Into<String>) -> Self {
+        Self::new(0, detail)
+    }
+
+    fn is_unreachable(&self) -> bool {
+        self.status == 0
+    }
+}
+
+impl Display for VendorRefusal {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.status, self.detail)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LiveFallback {
+    pub reason: &'static str,
+    pub status: Option<u16>,
+    pub detail: String,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveOpenError {
+    KeyRejected { key: String, message: String },
+    Failed(String),
+}
+
+impl LiveOpenError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::KeyRejected { message, .. } | Self::Failed(message) => message,
+        }
+    }
+}
+
+impl Display for LiveOpenError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for LiveOpenError {}
+
+pub fn nous_refusal_message(access: &EngineAccess, exc: &VendorRefusal) -> String {
+    let said = vendor_reason(&exc.detail);
+    let (what, way_out) = match exc.status {
+        NOUS_NO_CREDITS => (
+            "you are out of Nous credits",
+            format!(
+                "Top up your Nous account, or add an {} API key",
+                access.vendor
+            ),
+        ),
+        NOUS_NOT_ENTITLED => (
+            "live voice on Nous credits needs a paid Nous subscription or purchased credits",
+            format!("Upgrade your Nous plan, or add an {} API key", access.vendor),
+        ),
+        NOUS_TOO_MANY => (
+            "your Nous account has too many live calls open",
+            "Hang up another live call and try again".to_owned(),
+        ),
+        NOUS_LOGIN_REFUSED => (
+            "Nous refused your login",
+            "Sign in again (hermes auth add nous)".to_owned(),
+        ),
+        _ => (
+            "the Nous tool gateway refused the call",
+            "Try again in a moment".to_owned(),
+        ),
+    };
+    format!("{}: {} ({}: {}). {}.", access.engine, what, exc.status, said, way_out)
+}
+
+pub fn refusal_message(
+    access: &EngineAccess,
+    preference: LiveAuthMode,
+    cred: &LiveCredential,
+    exc: &VendorRefusal,
+    has_key: bool,
+) -> String {
+    if cred.kind == KIND_NOUS {
+        return nous_refusal_message(access, exc);
+    }
+    if cred.kind != KIND_SUBSCRIPTION {
+        return format!(
+            "{} session creation failed ({}): {}",
+            access.engine,
+            exc.status,
+            vendor_reason(&exc.detail)
+        );
+    }
+    let what = if exc.status == NOUS_TOO_MANY {
+        format!("your {} plan's voice allowance is used up", access.account)
+    } else {
+        format!(
+            "{} refused your {} sign-in for voice",
+            access.vendor, access.account
+        )
+    };
+    let way_out = if has_key && preference == LiveAuthMode::Subscription {
+        format!(
+            "Set {} to use your {} API key in Settings → Voice ({}: api_key)",
+            access.engine, access.vendor, access.config_key
+        )
+    } else {
+        format!(
+            "Add an {} API key to keep talking (billed per minute by {})",
+            access.vendor, access.vendor
+        )
+    };
+    format!(
+        "{}: {} ({}: {}). {}.",
+        access.engine, what, exc.status, exc.detail, way_out
+    )
+}
+
+fn key_rejected_message(
+    access: &EngineAccess,
+    vendor: &str,
+    status: u16,
+    reason: &str,
+    key: &str,
+) -> String {
+    let said = reason
+        .trim()
+        .split_once(". ")
+        .map(|(first, _)| first.to_owned())
+        .unwrap_or_else(|| reason.trim().to_owned());
+    let said = said.trim_end_matches('.').to_owned();
+    let where_ = if key.starts_with("voice.") {
+        format!("{key} in config.yaml")
+    } else {
+        format!("your {vendor} API key ({key}) in Settings → Providers → API keys")
+    };
+    format!(
+        "{}: {} rejected the API key ({}: {}). Replace {}.",
+        access.engine, vendor, status, said, where_
+    )
+}
+
+fn refused_error(
+    access: &EngineAccess,
+    preference: LiveAuthMode,
+    cred: &LiveCredential,
+    exc: &VendorRefusal,
+    api_key_exists: bool,
+) -> LiveOpenError {
+    if exc.is_unreachable() {
+        let where_ = match cred.kind.as_str() {
+            KIND_NOUS => "the Nous tool gateway",
+            KIND_SUBSCRIPTION => access.account,
+            _ => access.vendor,
+        };
+        return LiveOpenError::Failed(format!(
+            "{}: could not reach {} ({}). Check your connection and try again.",
+            access.engine, where_, exc.detail
+        ));
+    }
+    if cred.kind == KIND_API_KEY && rejects_key(exc.status, &exc.detail) {
+        let reason = vendor_reason(&exc.detail);
+        return LiveOpenError::KeyRejected {
+            key: cred.key_name.clone(),
+            message: key_rejected_message(access, access.vendor, exc.status, &reason, &cred.key_name),
+        };
+    }
+    LiveOpenError::Failed(refusal_message(
+        access,
+        preference,
+        cred,
+        exc,
+        api_key_exists,
+    ))
+}
+
+/// Run `attempt` with each credential in turn under one startup budget. Under `auto`
+/// any failure moves on while at least `MIN_ATTEMPT_S` remains; explicit picks and the
+/// last credential's failure raise. Returns the result and a fallback notice when moved.
+#[allow(clippy::too_many_arguments)]
+pub fn open_with_fallback<T, F>(
+    access: &EngineAccess,
+    preference: LiveAuthMode,
+    candidates: &[&LiveCredential],
+    api_key_exists: bool,
+    attempt_cap: Duration,
+    startup_budget: Duration,
+    mut attempt: F,
+) -> Result<(T, Option<LiveFallback>), LiveOpenError>
+where
+    F: FnMut(&LiveCredential, Duration) -> Result<T, VendorRefusal>,
+{
+    let Some((last, earlier)) = candidates.split_last() else {
+        return Err(LiveOpenError::Failed(format!(
+            "{}: no live credential is configured",
+            access.engine
+        )));
+    };
+    let deadline = Instant::now() + startup_budget;
+    let timeout = |cap: Duration| {
+        cap.min(
+            deadline
+                .saturating_duration_since(Instant::now()),
+        )
+    };
+    let mut fallback: Option<LiveFallback> = None;
+    for (cred, following) in earlier
+        .iter()
+        .map(|cred| *cred)
+        .zip(candidates.iter().skip(1).copied())
+    {
+        match attempt(cred, timeout(attempt_cap)) {
+            Ok(result) => return Ok((result, fallback)),
+            Err(exc) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if preference != LiveAuthMode::Auto || remaining < MIN_ATTEMPT_S {
+                    return Err(refused_error(access, preference, cred, &exc, api_key_exists));
+                }
+                let quota = if cred.kind == KIND_NOUS {
+                    exc.status == NOUS_NO_CREDITS
+                } else {
+                    exc.status == 429
+                };
+                let detail = if cred.kind == KIND_SUBSCRIPTION {
+                    exc.detail.clone()
+                } else {
+                    vendor_reason(&exc.detail)
+                };
+                fallback = Some(LiveFallback {
+                    reason: if quota { "quota" } else { "refused" },
+                    status: if exc.status == 0 { None } else { Some(exc.status) },
+                    detail,
+                    from: cred.kind.clone(),
+                    to: following.kind.clone(),
+                });
+            }
+        }
+    }
+    match attempt(last, timeout(attempt_cap)) {
+        Ok(result) => Ok((result, fallback)),
+        Err(exc) => Err(refused_error(access, preference, last, &exc, api_key_exists)),
+    }
+}
+
+// --- voice-mode transcript guards (`speech/voice_mode_transcript.py`) ---
+
+const WHISPER_HALLUCINATIONS: &[&str] = &[
+    "thank you",
+    "thanks for watching",
+    "subscribe to my channel",
+    "like and subscribe",
+    "please subscribe",
+    "thank you for watching",
+    "bye",
+    "you",
+    "the end",
+    "продолжение следует",
+    "sous-titres",
+    "sous-titres réalisés par la communauté d'amara.org",
+    "sottotitoli creati dalla comunità amara.org",
+    "untertitel von stephanie geiges",
+    "amara.org",
+    "www.mooji.org",
+    "ご視聴ありがとうございました",
+];
+
+const DEFAULT_VOICE_STOP_PHRASES: &[&str] = &["stop"];
+const TTS_ECHO_SIMILARITY_THRESHOLD: f64 = 0.6;
+const MIN_FRAGMENT_LENGTH_FOR_ECHO: usize = 10;
+
+/// Check if a transcript is a known Whisper hallucination on silence.
+pub fn is_whisper_hallucination(transcript: &str) -> bool {
+    let cleaned = transcript.trim().to_lowercase();
+    if cleaned.is_empty() {
+        return true;
+    }
+    let bare = cleaned.trim_end_matches(['.', '!']);
+    if WHISPER_HALLUCINATIONS.contains(&bare) {
+        return true;
+    }
+    if cleaned.chars().all(|c| c.is_ascii_punctuation() || c.is_whitespace() || matches!(c, '.' | ',' | '!')) {
+        // Mirrors the repeated-hallucination regex for punctuation-only outputs.
+        return !cleaned.chars().any(|c| c.is_alphanumeric());
+    }
+    let words: Vec<&str> = cleaned
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() {
+        return true;
+    }
+    let allowed = ["thank", "you", "thanks", "bye", "ok", "okay", "the", "end"];
+    let mut index = 0;
+    while index < words.len() {
+        if words[index] == "the" && words.get(index + 1) == Some(&"end") {
+            index += 2;
+        } else if words[index] != "the" && allowed.contains(&words[index]) {
+            index += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when the cleaned transcript exactly equals a configured stop phrase.
+pub fn is_voice_stop_phrase(transcript: &str, stop_phrases: &[&str]) -> bool {
+    let cleaned = transcript
+        .trim()
+        .to_lowercase()
+        .trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ' ' | '\t' | '\n' | '"' | '\''))
+        .to_owned();
+    if cleaned.is_empty() {
+        return false;
+    }
+    stop_phrases
+        .iter()
+        .any(|phrase| phrase.trim().to_lowercase() == cleaned)
+}
+
+/// One-line voice-chat stop hint using the first configured phrase.
+pub fn voice_stop_hint(stop_phrases: &[&str]) -> String {
+    match stop_phrases.first() {
+        Some(phrase) => format!("Say \"{phrase}\" to end the voice chat."),
+        None => String::new(),
+    }
+}
+
+fn echo_normalize(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn sequence_ratio(a: &[char], b: &[char]) -> f64 {
+    fn longest_match(
+        a: &[char],
+        b: &[char],
+        alo: usize,
+        ahi: usize,
+        blo: usize,
+        bhi: usize,
+    ) -> Option<(usize, usize, usize)> {
+        let (mut best_i, mut best_j, mut best_size) = (alo, blo, 0usize);
+        for i in alo..ahi {
+            for j in blo..bhi {
+                let mut size = 0usize;
+                while i + size < ahi && j + size < bhi && a[i + size] == b[j + size] {
+                    size += 1;
+                }
+                if size > best_size {
+                    best_i = i;
+                    best_j = j;
+                    best_size = size;
+                }
+            }
+        }
+        (best_size > 0).then_some((best_i, best_j, best_size))
+    }
+    fn recurse(
+        a: &[char],
+        b: &[char],
+        alo: usize,
+        ahi: usize,
+        blo: usize,
+        bhi: usize,
+        total: &mut usize,
+    ) {
+        if alo >= ahi || blo >= bhi {
+            return;
+        }
+        let Some((i, j, size)) = longest_match(a, b, alo, ahi, blo, bhi) else {
+            return;
+        };
+        *total += size;
+        if alo < i && blo < j {
+            recurse(a, b, alo, i, blo, j, total);
+        }
+        if i + size < ahi && j + size < bhi {
+            recurse(a, b, i + size, ahi, j + size, bhi, total);
+        }
+    }
+    let mut total = 0usize;
+    recurse(a, b, 0, a.len(), 0, b.len(), &mut total);
+    let denom = a.len() + b.len();
+    if denom == 0 {
+        0.0
+    } else {
+        (2 * total) as f64 / denom as f64
+    }
+}
+
+/// True when a playback-phase transcript looks like a self-capture of Hermes' own TTS.
+/// Long replies are matched by sliding a transcript-sized window across the spoken text.
+pub fn is_tts_echo(transcript: &str, spoken_text: &str, threshold: f64) -> bool {
+    let a_norm = echo_normalize(transcript);
+    let b_norm = echo_normalize(spoken_text);
+    if a_norm.is_empty() || b_norm.is_empty() {
+        return false;
+    }
+    let a: Vec<char> = a_norm.chars().collect();
+    let b: Vec<char> = b_norm.chars().collect();
+    let similar = |x: &[char], y: &[char]| sequence_ratio(x, y, ) >= threshold;
+    if similar(&a, &b) {
+        return true;
+    }
+    if a.len() < MIN_FRAGMENT_LENGTH_FOR_ECHO || a.len() >= b.len() {
+        return false;
+    }
+    (0..=b.len() - a.len()).any(|start| similar(&a, &b[start..start + a.len()]))
+}
+
+// --- transcription preview and chunking (`speech/transcription/{preview,chunking}.py`) ---
+
+pub const STT_INPUT_RATE: u32 = 16_000;
+pub const PREVIEW_INTERVAL_S: f64 = 0.7;
+pub const PREVIEW_MIN_AUDIO_S: f64 = 0.6;
+pub const PREVIEW_MAX_AUDIO_S: f64 = 30.0;
+pub const PREVIEW_ONLY: &str = "live preview only: transcribe the recorded clip";
+pub const SPEECH_RMS: f64 = 500.0;
+const STT_MB: usize = 1024 * 1024;
+const STT_DEFAULT_MAX_FILE_SIZE: usize = 20 * STT_MB;
+const STT_SEGMENT_HEADROOM: f64 = 0.9;
+const STT_MAX_SILENCE_LOOKBACK_SECONDS: f64 = 60.0;
+
+fn stt_bytes_per_second() -> usize {
+    STT_INPUT_RATE as usize * 2
+}
+
+/// Whether any 100 ms window of s16le PCM is louder than a quiet room.
+pub fn has_speech(pcm: &[u8]) -> bool {
+    let window_bytes = stt_bytes_per_second() / 10;
+    if window_bytes == 0 || pcm.len() < window_bytes {
+        return false;
+    }
+    let threshold = (SPEECH_RMS * SPEECH_RMS) as u64;
+    let mut start = 0usize;
+    while start + window_bytes <= pcm.len() {
+        let window = &pcm[start..start + window_bytes];
+        let samples = window_bytes / 2;
+        let mut sum: u64 = 0;
+        for chunk in window.chunks_exact(2) {
+            let sample = i16::from_le_bytes([chunk[0], chunk[1]]) as i64;
+            sum += (sample * sample) as u64;
+        }
+        if sum as f64 / samples as f64 >= threshold as f64 {
+            return true;
+        }
+        start += window_bytes;
+    }
+    false
+}
+
+fn is_echo_noise_char(c: char) -> bool {
+    !c.is_alphanumeric() && c != '_' && !c.is_whitespace()
+}
+
+/// A partial as shown: a cut-off clip's trailing punctuation-only tokens dropped.
+pub fn shown_text(transcript: &str) -> String {
+    let mut text = transcript.trim().to_owned();
+    loop {
+        let trimmed_len = text.trim_end().len();
+        let trimmed = &text[..trimmed_len];
+        let Some(ws) = trimmed.rfind(char::is_whitespace) else {
+            break;
+        };
+        let tail = &trimmed[ws..];
+        let token = tail.trim();
+        if token.is_empty() || !token.chars().all(is_echo_noise_char) {
+            break;
+        }
+        text = trimmed[..ws].trim_end().to_owned();
+    }
+    text
+}
+
+/// Would a re-transcribe live preview open for this STT configuration?
+#[allow(clippy::too_many_arguments)]
+pub fn stt_preview_available(
+    stt_enabled: bool,
+    provider: &str,
+    streaming_available: bool,
+    voice_streaming_stt: Option<&str>,
+    purpose: &str,
+    stt_streaming: bool,
+) -> bool {
+    if !stt_enabled || streaming_available || provider == "none" {
+        return false;
+    }
+    let mode = voice_streaming_stt
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if provider == "local" || provider == "local_command" {
+        return mode != "off";
+    }
+    mode == "on" || (purpose == "dictation" && stt_streaming)
+}
+
+/// `(max_bytes, max_seconds or None)` for one cloud STT request.
+pub fn stt_upload_limit(provider: &str, model: Option<&str>) -> (usize, Option<f64>) {
+    let max_bytes = match provider {
+        "openai" => 25 * STT_MB,
+        "groq" => 25 * STT_MB,
+        "mistral" => 500 * STT_MB,
+        "xai" => 500 * STT_MB,
+        "elevenlabs" => 5 * 1024 * STT_MB - 1,
+        "gemini" => 70 * STT_MB,
+        _ => STT_DEFAULT_MAX_FILE_SIZE,
+    };
+    let max_seconds = match provider {
+        "mistral" => Some(3600.0),
+        "openai" => match model.unwrap_or("") {
+            "gpt-4o-transcribe" | "gpt-4o-mini-transcribe" => Some(450.0),
+            "whisper-1" => Some(600.0),
+            _ => None,
+        },
+        _ => None,
+    };
+    (max_bytes, max_seconds)
+}
+
+/// Cut times giving segments no longer than `target`, each at the latest pause before the ideal cut.
+pub fn stt_cut_points(duration: f64, target: f64, silences: &[f64]) -> Vec<f64> {
+    if target <= 0.0 || !duration.is_finite() || !target.is_finite() {
+        return Vec::new();
+    }
+    let mut cuts = Vec::new();
+    let mut position = 0.0;
+    let lookback = STT_MAX_SILENCE_LOOKBACK_SECONDS.min(target / 4.0);
+    while duration - position > target {
+        let ideal = position + target;
+        let nearby = silences
+            .iter()
+            .copied()
+            .filter(|s| *s >= ideal - lookback && *s <= ideal && *s > position)
+            .fold(None::<f64>, |best, s| Some(best.map_or(s, |b| b.max(s))));
+        position = nearby.unwrap_or(ideal);
+        cuts.push(position);
+    }
+    cuts
+}
+
+/// Fraction of a request cap usable per split segment.
+pub fn stt_segment_target(
+    max_bytes: usize,
+    compact_bytes: usize,
+    duration: f64,
+    max_seconds: Option<f64>,
+) -> f64 {
+    if compact_bytes == 0 {
+        return 0.0;
+    }
+    let mut target = max_bytes as f64 * STT_SEGMENT_HEADROOM * duration / compact_bytes as f64;
+    if let Some(seconds) = max_seconds {
+        target = target.min(seconds * STT_SEGMENT_HEADROOM);
+    }
+    target
+}

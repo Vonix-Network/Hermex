@@ -17,14 +17,24 @@
 
 use std::env;
 use std::fmt;
-use std::io;
-use std::path::PathBuf;
-use std::process::Command;
-use std::time::Duration;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use base64::Engine as _;
+use sha2::{Digest, Sha256};
 
 use super::docker::{
-    allowlisted_environment, client_path, run_command, validate_common_spec, MAX_TIMEOUT,
+    allowlisted_environment, client_path, run_command, validate_common_spec, MAX_POLL, MAX_TIMEOUT,
+    MIN_POLL,
 };
+use super::local::{drain_readers, map_status, terminate_group};
+use super::streams::{lock_mutex, spawn_reader, BoundedCapture, StreamStats};
+use super::sync::{FileSync, Mapping, RemoteFile, SyncError, SyncReport, SyncTransport};
 use super::{BackendKind, TerminalBackend, TerminalError, TerminalOutcome, TerminalSpec};
 
 /// How the SSH client authenticates.
@@ -104,31 +114,34 @@ impl SshConfig {
 
     /// Configuration from the gateway environment.
     ///
-    /// Required: `HERMES_SSH_HOST`, `HERMES_SSH_USER`, `HERMES_SSH_WORKSPACE`.
-    /// Optional: `HERMES_SSH_EXECUTABLE`, `HERMES_SSH_PORT`, `HERMES_SSH_IDENTITY`,
-    /// `HERMES_SSH_PASSWORD` (accepted here but refused by `run`), `HERMES_SSH_CONNECT_TIMEOUT`.
+    /// The terminal tool's `TERMINAL_SSH_*` host configuration takes precedence over the older
+    /// `HERMES_SSH_*` names. Required: host, user, workspace. Optional: executable, port, key
+    /// (`TERMINAL_SSH_KEY` / `HERMES_SSH_IDENTITY`), workspace, connect timeout, and the legacy
+    /// `HERMES_SSH_PASSWORD` (accepted here but refused by `run`).
     pub fn from_env() -> Result<Self, String> {
-        let host = required_env("HERMES_SSH_HOST")?;
-        let user = required_env("HERMES_SSH_USER")?;
-        let workspace = required_env("HERMES_SSH_WORKSPACE")?;
+        let host = required_env_any(&["TERMINAL_SSH_HOST", "HERMES_SSH_HOST"])?;
+        let user = required_env_any(&["TERMINAL_SSH_USER", "HERMES_SSH_USER"])?;
+        let workspace = required_env_any(&["TERMINAL_SSH_WORKSPACE", "HERMES_SSH_WORKSPACE"])?;
         let mut config = Self::new(host, user, workspace);
         if let Some(value) = nonempty_env("HERMES_SSH_EXECUTABLE") {
             config.executable = PathBuf::from(value);
         }
-        if let Some(value) = nonempty_env("HERMES_SSH_PORT") {
+        if let Some(value) = nonempty_env_any(&["TERMINAL_SSH_PORT", "HERMES_SSH_PORT"]) {
             config.port = value
                 .parse()
-                .map_err(|_| format!("HERMES_SSH_PORT {value:?} is not a port number"))?;
+                .map_err(|_| format!("TERMINAL_SSH_PORT {value:?} is not a port number"))?;
         }
-        if let Some(value) = nonempty_env("HERMES_SSH_IDENTITY") {
+        if let Some(value) = nonempty_env_any(&["TERMINAL_SSH_KEY", "HERMES_SSH_IDENTITY"]) {
             config.auth = SshAuth::Key(PathBuf::from(value));
         }
         if let Some(value) = nonempty_env("HERMES_SSH_PASSWORD") {
             config.auth = SshAuth::Password(value);
         }
-        if let Some(value) = nonempty_env("HERMES_SSH_CONNECT_TIMEOUT") {
+        if let Some(value) =
+            nonempty_env_any(&["TERMINAL_SSH_CONNECT_TIMEOUT", "HERMES_SSH_CONNECT_TIMEOUT"])
+        {
             let seconds = value.parse::<u64>().map_err(|_| {
-                format!("HERMES_SSH_CONNECT_TIMEOUT {value:?} is not a number of seconds")
+                format!("TERMINAL_SSH_CONNECT_TIMEOUT {value:?} is not a number of seconds")
             })?;
             config.connect_timeout = Duration::from_secs(seconds);
         }
@@ -136,36 +149,123 @@ impl SshConfig {
     }
 }
 
-/// SSH terminal backend. Stateless; every `run` is an independent client process.
+/// A private ControlMaster socket directory for one SSH configuration.
+///
+/// Shared by every command for the same destination so TCP and authentication setup happen once;
+/// `ssh -O check` / `ssh -O exit` manage the master without touching the remote host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshControlMaster {
+    control_dir: PathBuf,
+    control_socket: PathBuf,
+}
+
+impl SshControlMaster {
+    pub fn control_dir(&self) -> &Path {
+        &self.control_dir
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.control_socket
+    }
+}
+
+/// SSH terminal backend. Every `run` is an independent client process; with a control master
+/// configured, commands share one persistent connection and can inspect or close it explicitly.
 #[derive(Debug, Clone)]
 pub struct SshBackend {
     config: SshConfig,
+    multiplex: Option<SshControlMaster>,
 }
 
 impl SshBackend {
     pub fn new(config: SshConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            multiplex: None,
+        }
     }
 
     pub fn from_env() -> Result<Self, String> {
-        SshConfig::from_env().map(Self::new)
+        let config = SshConfig::from_env()?;
+        let mut backend = Self::new(config);
+        #[cfg(unix)]
+        if ssh_persistent_enabled() {
+            if let Ok(control_dir) = prepare_control_dir(&default_control_dir()) {
+                let control_socket =
+                    control_dir.join(format!("{}.sock", control_socket_id(&backend.config)));
+                backend.multiplex = Some(SshControlMaster {
+                    control_dir,
+                    control_socket,
+                });
+            }
+        }
+        Ok(backend)
     }
 
     pub fn config(&self) -> &SshConfig {
         &self.config
     }
 
+    /// Enable a private ControlMaster under `control_dir` (created 0700 when absent).
+    pub fn with_control_master(mut self, control_dir: impl AsRef<Path>) -> Result<Self, TerminalError> {
+        let control_dir = prepare_control_dir(control_dir.as_ref())?;
+        let control_socket = control_dir.join(format!(
+            "{}.sock",
+            control_socket_id(&self.config)
+        ));
+        self.multiplex = Some(SshControlMaster {
+            control_dir,
+            control_socket,
+        });
+        Ok(self)
+    }
+
+    pub fn control_socket(&self) -> Option<&Path> {
+        self.multiplex
+            .as_ref()
+            .map(|master| master.control_socket.as_path())
+    }
+
+    pub fn control_master(&self) -> Option<&SshControlMaster> {
+        self.multiplex.as_ref()
+    }
+
     /// `ssh` argv for one command (the program itself is not included).
     pub fn argv(&self, spec: &TerminalSpec) -> Result<Vec<String>, TerminalError> {
-        let mut argv = vec![
-            "-o".to_owned(),
-            "BatchMode=yes".to_owned(),
-            "-o".to_owned(),
-            format!(
-                "ConnectTimeout={}",
-                self.config.connect_timeout.as_secs().max(1)
-            ),
-        ];
+        self.ssh_argv_for_remote(self.remote_command(spec))
+    }
+
+    /// `ssh` argv carrying a raw remote command, without the workspace `cd` or env prefix.
+    fn ssh_argv_for_remote(
+        &self,
+        remote_command: String,
+    ) -> Result<Vec<String>, TerminalError> {
+        let mut argv = Vec::new();
+        if let Some(master) = &self.multiplex {
+            argv.push("-o".to_owned());
+            argv.push(format!("ControlPath={}", master.control_socket.display()));
+            argv.push("-o".to_owned());
+            argv.push("ControlMaster=auto".to_owned());
+            argv.push("-o".to_owned());
+            argv.push("ControlPersist=300".to_owned());
+        }
+        argv.push("-o".to_owned());
+        argv.push("BatchMode=yes".to_owned());
+        if self.multiplex.is_some() {
+            argv.push("-o".to_owned());
+            argv.push("StrictHostKeyChecking=accept-new".to_owned());
+        }
+        argv.push("-o".to_owned());
+        argv.push(format!(
+            "ConnectTimeout={}",
+            self.config.connect_timeout.as_secs().max(1)
+        ));
+        if self.multiplex.is_some() {
+            argv.push("-o".to_owned());
+            argv.push("ServerAliveInterval=15".to_owned());
+            argv.push("-o".to_owned());
+            argv.push("ServerAliveCountMax=3".to_owned());
+        }
         if self.config.port != 22 {
             argv.push("-p".to_owned());
             argv.push(self.config.port.to_string());
@@ -184,7 +284,7 @@ impl SshBackend {
         // mistaken for an ssh option.
         argv.push("--".to_owned());
         argv.push(format!("{}@{}", self.config.user, self.config.host));
-        argv.push(self.remote_command(spec));
+        argv.push(remote_command);
         Ok(argv)
     }
 
@@ -210,7 +310,7 @@ impl SshBackend {
         )
     }
 
-    fn validate_config(&self, spec: &TerminalSpec) -> Result<(), TerminalError> {
+    fn validate_endpoint(&self) -> Result<(), TerminalError> {
         validate_peer(&self.config.host, "host")?;
         validate_peer(&self.config.user, "user")?;
         if self.config.user.contains('@') || self.config.user.contains(':') {
@@ -245,9 +345,16 @@ impl SshBackend {
                         "ssh identity path must not be empty".to_owned(),
                     ));
                 }
-                if path.to_string_lossy().chars().any(char::is_control) {
+                let text = path.to_string_lossy();
+                if text.chars().any(char::is_control) {
                     return Err(TerminalError::InvalidSpec(
                         "ssh identity path contains control characters".to_owned(),
+                    ));
+                }
+                if text.starts_with('-') {
+                    return Err(TerminalError::InvalidSpec(
+                        "ssh identity path must not start with '-' (it would be parsed as an ssh option)"
+                            .to_owned(),
                     ));
                 }
             }
@@ -260,6 +367,11 @@ impl SshBackend {
                 })
             }
         }
+        Ok(())
+    }
+
+    fn validate_config(&self, spec: &TerminalSpec) -> Result<(), TerminalError> {
+        self.validate_endpoint()?;
         for name in &spec.env_allowlist {
             if !valid_env_name(name) {
                 return Err(TerminalError::InvalidSpec(format!(
@@ -268,6 +380,168 @@ impl SshBackend {
             }
         }
         Ok(())
+    }
+
+    fn client_command(&self, spec: &TerminalSpec) -> Command {
+        let mut command = Command::new(&self.config.executable);
+        command.env_clear().env("PATH", client_path());
+        // The client, not the remote command, needs HOME for known_hosts/config and the agent
+        // socket for agent auth. Neither is forwarded into the remote environment.
+        if let Some(home) = env::var_os("HOME") {
+            command.env("HOME", home);
+        }
+        if matches!(self.config.auth, SshAuth::Agent) {
+            if let Some(socket) = env::var_os("SSH_AUTH_SOCK") {
+                command.env("SSH_AUTH_SOCK", socket);
+            }
+        }
+        for (name, value) in allowlisted_environment(spec) {
+            command.env(name, value);
+        }
+        command
+    }
+
+    fn control_argv(&self, operation: &str) -> Result<Vec<String>, TerminalError> {
+        self.validate_endpoint()?;
+        let master = self.multiplex.as_ref().ok_or_else(|| {
+            TerminalError::InvalidSpec(
+                "ssh control commands require a control master; call with_control_master first"
+                    .to_owned(),
+            )
+        })?;
+        Ok(vec![
+            "-O".to_owned(),
+            operation.to_owned(),
+            "-o".to_owned(),
+            format!("ControlPath={}", master.control_socket.display()),
+            "--".to_owned(),
+            format!("{}@{}", self.config.user, self.config.host),
+        ])
+    }
+
+    fn run_control(
+        &self,
+        operation: &str,
+        timeout: Duration,
+    ) -> Result<TerminalOutcome, TerminalError> {
+        let argv = self.control_argv(operation)?;
+        let spec = TerminalSpec::new(format!("ssh-control-{operation}")).with_timeout(timeout);
+        let mut command = self.client_command(&spec);
+        command.args(&argv);
+        run_command(command, &spec, BackendKind::Ssh, &self.config.executable)
+    }
+
+    /// Ask the control master whether the multiplexed connection is live.
+    pub fn is_connected(&self) -> Result<bool, TerminalError> {
+        let outcome = self.run_control("check", Duration::from_secs(5))?;
+        Ok(!outcome.timed_out && outcome.exit_code == 0)
+    }
+
+    /// Close the control master (if its socket exists) and remove the socket file.
+    pub fn disconnect(&self) -> Result<(), TerminalError> {
+        let Some(master) = &self.multiplex else {
+            return Ok(());
+        };
+        if master.control_socket.exists() {
+            let _ = self.run_control("exit", Duration::from_secs(5));
+        }
+        match fs::remove_file(&master.control_socket) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(TerminalError::Io(error)),
+        }
+        Ok(())
+    }
+
+    /// Drop any stale control master, then probe the destination with `echo`.
+    ///
+    /// Returns the probe outcome so callers can confirm a fresh connection; any ssh transport
+    /// failure is returned as the usual typed error.
+    pub fn reconnect(&self) -> Result<TerminalOutcome, TerminalError> {
+        self.disconnect()?;
+        let probe = TerminalSpec::new("echo 'SSH connection established'")
+            .with_env_allowlist(Vec::<String>::new())
+            .with_timeout(Duration::from_secs(15));
+        self.run(&probe)
+    }
+
+    /// A sync transport rooted at an absolute remote POSIX directory.
+    pub fn sync_transport(
+        &self,
+        remote_root: impl Into<String>,
+    ) -> Result<SshSyncTransport, SyncError> {
+        SshSyncTransport::new(self.clone(), remote_root)
+    }
+
+    /// Run one remote shell command without the workspace `cd` or env prefix; sync commands carry
+    /// their own absolute paths. `stdin_data` is fed to the ssh client's stdin.
+    fn run_raw(
+        &self,
+        remote_command: String,
+        stdin_data: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<TerminalOutcome, TerminalError> {
+        self.validate_endpoint()?;
+        let spec = TerminalSpec::new("ssh-sync")
+            .with_env_allowlist(Vec::<String>::new())
+            .with_timeout(timeout);
+        let argv = self.ssh_argv_for_remote(remote_command)?;
+        let mut command = self.client_command(&spec);
+        command.args(&argv);
+        match stdin_data {
+            None => run_command(command, &spec, BackendKind::Ssh, &self.config.executable),
+            Some(bytes) => {
+                run_command_with_stdin(command, &spec, BackendKind::Ssh, &self.config.executable, bytes)
+            }
+        }
+    }
+
+    fn classify_transport_failure(&self, outcome: &TerminalOutcome) -> TerminalError {
+        let detail = if !outcome.stderr.trim().is_empty() {
+            outcome.stderr.trim()
+        } else {
+            outcome.stdout.trim()
+        };
+        let detail = truncate(detail, 2000);
+        let lower = detail.to_ascii_lowercase();
+        let (kind, advice) = if lower.contains("permission denied")
+            || lower.contains("publickey")
+            || lower.contains("authentication")
+            || lower.contains("too many authentication failures")
+        {
+            (
+                io::ErrorKind::PermissionDenied,
+                "verify the identity file or ssh-agent has a key the host accepts",
+            )
+        } else if lower.contains("host key verification failed")
+            || lower.contains("remote host identification has changed")
+            || lower.contains("host key")
+        {
+            (
+                io::ErrorKind::InvalidData,
+                "the host key changed or is not trusted; review known_hosts before retrying",
+            )
+        } else {
+            (
+                io::ErrorKind::ConnectionRefused,
+                "verify the host is reachable, sshd is running on that port, and key or agent authentication is configured",
+            )
+        };
+        let message = if kind == io::ErrorKind::PermissionDenied {
+            format!(
+                "ssh authentication to {}@{}:{} failed (exit 255): {detail}; {advice}",
+                self.config.user, self.config.host, self.config.port
+            )
+        } else {
+            format!(
+                "ssh connection to {}@{}:{} failed (exit 255): {detail}; {advice}",
+                self.config.user, self.config.host, self.config.port
+            )
+        };
+        TerminalError::Spawn {
+            shell: self.config.executable.clone(),
+            source: io::Error::new(kind, message),
+        }
     }
 }
 
@@ -289,43 +563,555 @@ impl TerminalBackend for SshBackend {
         self.validate_config(spec)?;
         let argv = self.argv(spec)?;
 
-        let mut command = Command::new(&self.config.executable);
-        command.args(&argv).env_clear().env("PATH", client_path());
-        // The client, not the remote command, needs HOME for known_hosts/config and the agent
-        // socket for agent auth. Neither is forwarded into the remote environment.
-        if let Some(home) = env::var_os("HOME") {
-            command.env("HOME", home);
-        }
-        if matches!(self.config.auth, SshAuth::Agent) {
-            if let Some(socket) = env::var_os("SSH_AUTH_SOCK") {
-                command.env("SSH_AUTH_SOCK", socket);
-            }
-        }
-        for (name, value) in allowlisted_environment(spec) {
-            command.env(name, value);
-        }
+        let mut command = self.client_command(spec);
+        command.args(&argv);
 
         let outcome = run_command(command, spec, BackendKind::Ssh, &self.config.executable)?;
         if !outcome.timed_out && outcome.exit_code == 255 {
+            return Err(self.classify_transport_failure(&outcome));
+        }
+        Ok(outcome)
+    }
+}
+
+fn run_command_with_stdin(
+    mut command: Command,
+    spec: &TerminalSpec,
+    backend: BackendKind,
+    executable: &Path,
+    stdin_data: &[u8],
+) -> Result<TerminalOutcome, TerminalError> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+
+    let started = Instant::now();
+    let deadline = started + spec.timeout;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Err(TerminalError::BackendUnavailable {
+                backend,
+                reason: format!(
+                    "{backend} executable {} was not found; install it and make it available on PATH",
+                    executable.display()
+                ),
+            })
+        }
+        Err(source) => {
+            return Err(TerminalError::Spawn {
+                shell: executable.to_path_buf(),
+                source,
+            })
+        }
+    };
+    let pid = child.id();
+    let limit = spec.output_limit_bytes.max(1);
+    let stdout = Arc::new(Mutex::new(BoundedCapture::new(limit)));
+    let stderr = Arc::new(Mutex::new(BoundedCapture::new(limit)));
+
+    let mut input = child.stdin.take();
+    let bytes = stdin_data.to_vec();
+    let writer = thread::spawn(move || {
+        if let Some(mut stream) = input.take() {
+            let _ = stream.write_all(&bytes);
+        }
+    });
+
+    let mut readers = Vec::with_capacity(2);
+    let reader_result = (|| -> io::Result<()> {
+        if let Some(stream) = child.stdout.take() {
+            readers.push(spawn_reader(
+                stream,
+                Arc::clone(&stdout),
+                format!("hermes-terminal-{backend}-out-{pid}"),
+            )?);
+        }
+        if let Some(stream) = child.stderr.take() {
+            readers.push(spawn_reader(
+                stream,
+                Arc::clone(&stderr),
+                format!("hermes-terminal-{backend}-err-{pid}"),
+            )?);
+        }
+        Ok(())
+    })();
+    if let Err(error) = reader_result {
+        terminate_group(pid);
+        #[cfg(not(unix))]
+        let _ = child.kill();
+        let _ = child.wait();
+        drain_readers(readers);
+        let _ = writer.join();
+        return Err(TerminalError::Io(error));
+    }
+
+    let mut pause = MIN_POLL;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                terminate_group(pid);
+                #[cfg(not(unix))]
+                let _ = child.kill();
+                let _ = child.wait();
+                drain_readers(readers);
+                let _ = writer.join();
+                return Err(TerminalError::Io(error));
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            timed_out = true;
+            terminate_group(pid);
+            #[cfg(not(unix))]
+            let _ = child.kill();
+            let status = child.wait().map_err(TerminalError::Io)?;
+            break status;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        thread::sleep(pause.min(remaining));
+        pause = (pause * 2).min(MAX_POLL);
+    };
+
+    let _ = writer.join();
+    drain_readers(readers);
+    let (exit_code, signal) = map_status(&status);
+    let (stdout, stdout_stats) = capture_stream(&stdout);
+    let (stderr, stderr_stats) = capture_stream(&stderr);
+
+    Ok(TerminalOutcome {
+        stdout,
+        stderr,
+        exit_code: if timed_out { 124 } else { exit_code },
+        signal,
+        timed_out,
+        stdout_truncated: stdout_stats.truncated,
+        stderr_truncated: stderr_stats.truncated,
+        stdout_bytes: stdout_stats.total_bytes,
+        stderr_bytes: stderr_stats.total_bytes,
+        duration: started.elapsed(),
+    })
+}
+
+fn capture_stream(capture: &Arc<Mutex<BoundedCapture>>) -> (String, StreamStats) {
+    let capture = lock_mutex(capture);
+    (capture.render(), capture.stats())
+}
+
+fn control_socket_id(config: &SshConfig) -> String {
+    let destination = format!("{}@{}:{}", config.user, config.host, config.port);
+    let digest: [u8; 32] = Sha256::digest(destination.as_bytes()).into();
+    let mut id = String::with_capacity(16);
+    for byte in &digest[..8] {
+        id.push_str(&format!("{byte:02x}"));
+    }
+    id
+}
+
+#[cfg(unix)]
+fn default_control_dir() -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let uid = rustix::process::getuid().as_raw();
+    if let Some(runtime) = env::var_os("XDG_RUNTIME_DIR") {
+        let path = PathBuf::from(runtime);
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.is_dir() && meta.uid() == uid {
+                return path.join("hermes-ssh");
+            }
+        }
+    }
+    env::temp_dir().join(format!("hermes-ssh-{uid}"))
+}
+
+fn prepare_control_dir(dir: &Path) -> Result<PathBuf, TerminalError> {
+    if dir.as_os_str().is_empty() {
+        return Err(TerminalError::InvalidSpec(
+            "ssh control directory must not be empty".to_owned(),
+        ));
+    }
+    fs::create_dir_all(dir).map_err(TerminalError::Io)?;
+    let meta = fs::symlink_metadata(dir).map_err(TerminalError::Io)?;
+    if !meta.is_dir() {
+        return Err(TerminalError::InvalidSpec(format!(
+            "ssh control directory {} is not a directory",
+            dir.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let uid = rustix::process::getuid().as_raw();
+        if meta.uid() != uid {
+            return Err(TerminalError::InvalidSpec(format!(
+                "ssh control directory {} is owned by uid {} (expected {uid})",
+                dir.display(),
+                meta.uid()
+            )));
+        }
+        let mode = meta.permissions().mode() & 0o777;
+        if mode != 0o700 {
+            let mut permissions = meta.permissions();
+            permissions.set_mode(0o700);
+            fs::set_permissions(dir, permissions).map_err(TerminalError::Io)?;
+        }
+    }
+    Ok(dir.to_path_buf())
+}
+
+/// File-sync transport that runs every operation over the ssh backend's remote shell.
+#[derive(Debug, Clone)]
+pub struct SshSyncTransport {
+    backend: SshBackend,
+    remote_root: String,
+}
+
+impl SshSyncTransport {
+    pub fn new(backend: SshBackend, remote_root: impl Into<String>) -> Result<Self, SyncError> {
+        let raw = remote_root.into();
+        if raw.is_empty() || !raw.starts_with('/') {
+            return Err(SyncError::InvalidMapping {
+                mapping: raw,
+                reason: "the remote sync root must be an absolute POSIX path".to_owned(),
+            });
+        }
+        if raw.chars().any(char::is_control)
+            || raw
+                .split('/')
+                .any(|component| component == ".." || component == ".")
+        {
+            return Err(SyncError::InvalidMapping {
+                mapping: raw,
+                reason: "the remote sync root contains an unsafe path component".to_owned(),
+            });
+        }
+        let mut root = raw;
+        while root.len() > 1 && root.ends_with('/') {
+            root.pop();
+        }
+        Ok(Self {
+            backend,
+            remote_root: root,
+        })
+    }
+
+    pub fn remote_root(&self) -> &str {
+        &self.remote_root
+    }
+
+    pub fn backend(&self) -> &SshBackend {
+        &self.backend
+    }
+
+    /// Validate and normalize one absolute remote path under the sync root.
+    fn checked_remote(&self, remote: &str) -> io::Result<String> {
+        if remote.is_empty() || !remote.starts_with('/') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "remote paths are POSIX and absolute",
+            ));
+        }
+        if remote.chars().any(char::is_control) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "remote path contains a control character",
+            ));
+        }
+        let mut parts = Vec::new();
+        for component in remote.split('/') {
+            match component {
+                "" | "." => continue,
+                ".." => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "remote path contains a traversal component",
+                    ))
+                }
+                other => parts.push(other),
+            }
+        }
+        if parts.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "remote path must name a file under the sync root",
+            ));
+        }
+        let normalized = format!("/{}", parts.join("/"));
+        if self.remote_root != "/"
+            && !normalized.starts_with(&format!("{}/", self.remote_root))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "remote path {normalized} is outside the sync root {}",
+                    self.remote_root
+                ),
+            ));
+        }
+        Ok(normalized)
+    }
+
+    fn join_remote(&self, relative: &str) -> String {
+        if self.remote_root == "/" {
+            format!("/{relative}")
+        } else {
+            format!("{}/{relative}", self.remote_root)
+        }
+    }
+
+    fn run_sync(
+        &self,
+        command: String,
+        stdin_data: Option<&[u8]>,
+        timeout: Duration,
+    ) -> io::Result<TerminalOutcome> {
+        let outcome = self
+            .backend
+            .run_raw(command, stdin_data, timeout)
+            .map_err(terminal_error_to_io)?;
+        if outcome.timed_out || outcome.exit_code != 0 {
             let detail = if !outcome.stderr.trim().is_empty() {
                 outcome.stderr.trim()
             } else {
                 outcome.stdout.trim()
             };
-            let detail = truncate(detail, 2000);
-            return Err(TerminalError::Spawn {
-                shell: self.config.executable.clone(),
-                source: io::Error::new(
-                    io::ErrorKind::ConnectionRefused,
-                    format!(
-                        "ssh connection to {}@{}:{} failed (exit 255): {detail}; verify the host is reachable, sshd is running on that port, and key or agent authentication is configured",
-                        self.config.user, self.config.host, self.config.port
-                    ),
+            let detail = truncate(detail, 1000);
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                format!(
+                    "ssh sync command failed (exit {}): {detail}",
+                    if outcome.timed_out {
+                        124
+                    } else {
+                        outcome.exit_code
+                    }
                 ),
-            });
+            ));
         }
         Ok(outcome)
     }
+}
+
+fn terminal_error_to_io(error: TerminalError) -> io::Error {
+    match error {
+        TerminalError::InvalidSpec(message) => io::Error::new(io::ErrorKind::InvalidInput, message),
+        TerminalError::Spawn { source, .. } => source,
+        TerminalError::Io(error) => error,
+        other => io::Error::new(io::ErrorKind::Other, other.to_string()),
+    }
+}
+
+impl SyncTransport for SshSyncTransport {
+    fn list(&self) -> io::Result<Vec<RemoteFile>> {
+        let root = shell_quote(&self.remote_root);
+        let script = "for f; do p=${f#./}; s=$(wc -c < \"$f\" | tr -d \" \"); m=$(stat -c %Y \"$f\" 2>/dev/null) || m=$(stat -f %m \"$f\" 2>/dev/null) || m=0; d=$(sha256sum \"$f\" 2>/dev/null | cut -d\" \" -f1); [ -n \"$d\" ] || d=$(shasum -a 256 \"$f\" 2>/dev/null | cut -d\" \" -f1); printf '%s\\t%s\\t%s\\t%s\\n' \"$s\" \"$m\" \"$d\" \"$p\"; done";
+        let command = format!(
+            "if [ -d {root} ]; then cd {root} && find . -type f -exec sh -c {script} sh {{}} +; fi",
+            script = shell_quote(script),
+        );
+        let outcome = self.run_sync(command, None, Duration::from_secs(60))?;
+        let mut files = Vec::new();
+        for line in outcome.stdout.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let mut fields = line.splitn(4, '\t');
+            let size = fields.next().unwrap_or_default();
+            let modified = fields.next().unwrap_or_default();
+            let digest = fields.next().unwrap_or_default();
+            let relative = fields.next().unwrap_or_default();
+            if relative.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ssh sync list returned a malformed entry",
+                ));
+            }
+            let size = size.parse::<u64>().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("ssh sync list returned an invalid size {size:?}"),
+                )
+            })?;
+            let modified = modified
+                .parse::<i64>()
+                .ok()
+                .filter(|seconds| *seconds >= 0)
+                .and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds as u64)));
+            let digest = if digest.len() == 64
+                && digest.chars().all(|ch| ch.is_ascii_hexdigit())
+            {
+                Some(digest.to_ascii_lowercase())
+            } else {
+                None
+            };
+            files.push(RemoteFile {
+                path: self.join_remote(relative),
+                size,
+                modified,
+                digest,
+            });
+        }
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(files)
+    }
+
+    fn read(&self, remote: &str) -> io::Result<Vec<u8>> {
+        let remote = self.checked_remote(remote)?;
+        let outcome = self.run_sync(
+            format!("base64 < {}", shell_quote(&remote)),
+            None,
+            Duration::from_secs(60),
+        )?;
+        let encoded: String = outcome
+            .stdout
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded.as_bytes())
+            .map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("ssh sync read returned invalid base64: {error}"),
+                )
+            })
+    }
+
+    fn write(&mut self, remote: &str, bytes: &[u8]) -> io::Result<()> {
+        let remote = self.checked_remote(remote)?;
+        let parent = match remote.rfind('/') {
+            Some(0) => "/",
+            Some(index) => &remote[..index],
+            None => "/",
+        };
+        let temporary = format!("{remote}.hermes-sync.tmp");
+        let command = format!(
+            "mkdir -p {parent} && base64 -d > {tmp} && mv -f {tmp} {target}",
+            parent = shell_quote(parent),
+            tmp = shell_quote(&temporary),
+            target = shell_quote(&remote),
+        );
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        self.run_sync(command, Some(encoded.as_bytes()), Duration::from_secs(60))?;
+        Ok(())
+    }
+
+    fn remove(&mut self, remote: &str) -> io::Result<()> {
+        let remote = self.checked_remote(remote)?;
+        self.run_sync(
+            format!("rm -f {}", shell_quote(&remote)),
+            None,
+            Duration::from_secs(60),
+        )?;
+        Ok(())
+    }
+}
+
+/// Keep a local directory tree mirrored under an absolute remote root.
+///
+/// Mappings are the regular files present in `local_root` at construction (sorted, symlinks
+/// skipped); `FileSync` then decides pushes, pulls and deletions.
+#[derive(Debug, Clone)]
+pub struct SshWorkspaceSync {
+    transport: SshSyncTransport,
+    engine: FileSync,
+}
+
+impl SshWorkspaceSync {
+    pub fn new(
+        backend: SshBackend,
+        local_root: impl AsRef<Path>,
+        remote_root: impl Into<String>,
+    ) -> Result<Self, SyncError> {
+        let transport = SshSyncTransport::new(backend, remote_root)?;
+        let local_root = local_root.as_ref();
+        let mut files = Vec::new();
+        collect_local_files(local_root, &mut files)?;
+        files.sort();
+        let mut mappings = Vec::with_capacity(files.len());
+        for path in files {
+            let relative = path.strip_prefix(local_root).map_err(|_| {
+                SyncError::Transport(format!(
+                    "local path {} is outside {}",
+                    path.display(),
+                    local_root.display()
+                ))
+            })?;
+            let mut components = Vec::new();
+            for component in relative.components() {
+                let text = component.as_os_str().to_str().ok_or_else(|| {
+                    SyncError::Transport(format!(
+                        "local path {} is not valid UTF-8",
+                        path.display()
+                    ))
+                })?;
+                components.push(text);
+            }
+            let remote = if transport.remote_root() == "/" {
+                format!("/{}", components.join("/"))
+            } else {
+                format!("{}/{}", transport.remote_root(), components.join("/"))
+            };
+            mappings.push(Mapping::new(&path, remote)?);
+        }
+        let engine = FileSync::new(mappings)?;
+        Ok(Self { transport, engine })
+    }
+
+    pub fn sync(&mut self, dry_run: bool) -> Result<SyncReport, SyncError> {
+        self.engine.sync(&mut self.transport, dry_run)
+    }
+
+    pub fn transport(&self) -> &SshSyncTransport {
+        &self.transport
+    }
+
+    pub fn mappings(&self) -> &[Mapping] {
+        self.engine.mappings()
+    }
+}
+
+fn collect_local_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), SyncError> {
+    let entries = fs::read_dir(directory).map_err(SyncError::Io)?;
+    for entry in entries {
+        let entry = entry.map_err(SyncError::Io)?;
+        let file_type = entry.file_type().map_err(SyncError::Io)?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_local_files(&path, files)?;
+        } else if file_type.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn required_env_any(names: &[&'static str]) -> Result<String, String> {
+    nonempty_env_any(names).ok_or_else(|| {
+        format!(
+            "{} is not set",
+            names
+                .iter()
+                .map(|name| *name)
+                .collect::<Vec<_>>()
+                .join(" or ")
+        )
+    })
+}
+
+fn nonempty_env_any(names: &[&'static str]) -> Option<String> {
+    names.iter().find_map(|name| nonempty_env(name))
 }
 
 fn validate_peer(value: &str, what: &str) -> Result<(), TerminalError> {
@@ -375,8 +1161,15 @@ fn truncate(value: &str, limit: usize) -> String {
     format!("{}…", &value[..end])
 }
 
-fn required_env(name: &'static str) -> Result<String, String> {
-    nonempty_env(name).ok_or_else(|| format!("{name} is not set"))
+#[cfg(unix)]
+fn ssh_persistent_enabled() -> bool {
+    match nonempty_env_any(&["TERMINAL_SSH_PERSISTENT", "HERMES_SSH_PERSISTENT"]) {
+        Some(value) => !matches!(
+            value.to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        None => true,
+    }
 }
 
 fn nonempty_env(name: &str) -> Option<String> {

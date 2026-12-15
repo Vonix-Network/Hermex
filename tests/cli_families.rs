@@ -134,6 +134,22 @@ fn every_family_is_wired_or_refused() {
                 );
             }
             FamilyStatus::Refused { capability, .. } => {
+                if hermes_agent_rs::cli::frontdoor::has_command_help(family.command) {
+                    assert_eq!(
+                        output.status.code(),
+                        Some(0),
+                        "{} --help did not print captured oracle help: {}",
+                        family.command,
+                        stderr(&output)
+                    );
+                    let text = stdout(&output);
+                    assert!(
+                        text.contains(&format!("usage: hermes {}", family.command)),
+                        "{} --help has no oracle usage block: {text}",
+                        family.command
+                    );
+                    continue;
+                }
                 assert_eq!(
                     output.status.code(),
                     Some(2),

@@ -1,6 +1,6 @@
 {
  "family": "flag",
- "total": 2418,
+ "total": 2454,
  "items": [
   {
    "id": "flag:acp_adapter/entry.py#--check",
@@ -832,6 +832,190 @@
    "name": "--repo",
    "site": "evals/desktop_mcp_oauth/backend_http_fixture.py:301",
    "unit": "evals/desktop_mcp_oauth/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_history/resume.py#<home>",
+   "family": "flag",
+   "name": "<home>",
+   "site": "evals/evo_history/resume.py:127",
+   "unit": "evals/evo_history/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:evals/evo_history/resume.py#replay/--limit",
+   "family": "flag",
+   "name": "--limit",
+   "site": "evals/evo_history/resume.py:132",
+   "unit": "evals/evo_history/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_history/resume.py#replay/--repeats",
+   "family": "flag",
+   "name": "--repeats",
+   "site": "evals/evo_history/resume.py:133",
+   "unit": "evals/evo_history/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_history/resume.py#replay/<base>",
+   "family": "flag",
+   "name": "<base>",
+   "site": "evals/evo_history/resume.py:129",
+   "unit": "evals/evo_history/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:evals/evo_history/resume.py#replay/<db>",
+   "family": "flag",
+   "name": "<db>",
+   "site": "evals/evo_history/resume.py:131",
+   "unit": "evals/evo_history/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:evals/evo_history/resume.py#replay/<head_tree>",
+   "family": "flag",
+   "name": "<head_tree>",
+   "site": "evals/evo_history/resume.py:130",
+   "unit": "evals/evo_history/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:evals/evo_redact/bench.py#<base>",
+   "family": "flag",
+   "name": "<base>",
+   "site": "evals/evo_redact/bench.py:41",
+   "unit": "evals/evo_redact/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#ab/--base",
+   "family": "flag",
+   "name": "--base",
+   "site": "evals/evo_skills/bench_skill_view.py:165",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#ab/--cand",
+   "family": "flag",
+   "name": "--cand",
+   "site": "evals/evo_skills/bench_skill_view.py:166",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#ab/--core",
+   "family": "flag",
+   "name": "--core",
+   "site": "evals/evo_skills/bench_skill_view.py:170",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#ab/--home",
+   "family": "flag",
+   "name": "--home",
+   "site": "evals/evo_skills/bench_skill_view.py:167",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#ab/--names",
+   "family": "flag",
+   "name": "--names",
+   "site": "evals/evo_skills/bench_skill_view.py:168",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#ab/--out",
+   "family": "flag",
+   "name": "--out",
+   "site": "evals/evo_skills/bench_skill_view.py:169",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#ab/--repeat",
+   "family": "flag",
+   "name": "--repeat",
+   "site": "evals/evo_skills/bench_skill_view.py:172",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#ab/--reps",
+   "family": "flag",
+   "name": "--reps",
+   "site": "evals/evo_skills/bench_skill_view.py:171",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#ab/--seed",
+   "family": "flag",
+   "name": "--seed",
+   "site": "evals/evo_skills/bench_skill_view.py:173",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#build/--repo",
+   "family": "flag",
+   "name": "--repo",
+   "site": "evals/evo_skills/bench_skill_view.py:157",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#build/--stress",
+   "family": "flag",
+   "name": "--stress",
+   "site": "evals/evo_skills/bench_skill_view.py:158",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#build/<out>",
+   "family": "flag",
+   "name": "<out>",
+   "site": "evals/evo_skills/bench_skill_view.py:156",
+   "unit": "evals/evo_skills/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#worker/--home",
+   "family": "flag",
+   "name": "--home",
+   "site": "evals/evo_skills/bench_skill_view.py:160",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#worker/--name",
+   "family": "flag",
+   "name": "--name",
+   "site": "evals/evo_skills/bench_skill_view.py:162",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#worker/--op",
+   "family": "flag",
+   "name": "--op",
+   "site": "evals/evo_skills/bench_skill_view.py:161",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "flag:evals/evo_skills/bench_skill_view.py#worker/--reps",
+   "family": "flag",
+   "name": "--reps",
+   "site": "evals/evo_skills/bench_skill_view.py:163",
+   "unit": "evals/evo_skills/",
    "detail": null
   },
   {
@@ -2030,7 +2214,7 @@
    "id": "flag:hermes_cli/default_plugins_ensure.py#_child/--home",
    "family": "flag",
    "name": "--home",
-   "site": "hermes_cli/default_plugins_ensure.py:561",
+   "site": "hermes_cli/default_plugins_ensure.py:674",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2038,7 +2222,7 @@
    "id": "flag:hermes_cli/default_plugins_ensure.py#_child/--run-id",
    "family": "flag",
    "name": "--run-id",
-   "site": "hermes_cli/default_plugins_ensure.py:560",
+   "site": "hermes_cli/default_plugins_ensure.py:673",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2046,7 +2230,7 @@
    "id": "flag:hermes_cli/default_plugins_ensure.py#ensure/--json",
    "family": "flag",
    "name": "--json",
-   "site": "hermes_cli/default_plugins_ensure.py:554",
+   "site": "hermes_cli/default_plugins_ensure.py:667",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2054,7 +2238,7 @@
    "id": "flag:hermes_cli/default_plugins_ensure.py#ensure/--timeout",
    "family": "flag",
    "name": "--timeout",
-   "site": "hermes_cli/default_plugins_ensure.py:548",
+   "site": "hermes_cli/default_plugins_ensure.py:661",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2318,7 +2502,7 @@
    "id": "flag:hermes_cli/source_build.py#--desktop",
    "family": "flag",
    "name": "--desktop",
-   "site": "hermes_cli/source_build.py:379",
+   "site": "hermes_cli/source_build.py:380",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2326,7 +2510,7 @@
    "id": "flag:hermes_cli/source_build.py#--source",
    "family": "flag",
    "name": "--source",
-   "site": "hermes_cli/source_build.py:378",
+   "site": "hermes_cli/source_build.py:379",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -6923,6 +7107,14 @@
    "detail": null
   },
   {
+   "id": "flag:hermes_cli/subcommands/worktree.py#worktree prune/--emergency",
+   "family": "flag",
+   "name": "--emergency",
+   "site": "hermes_cli/subcommands/worktree.py:44",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
    "id": "flag:hermes_cli/subcommands/worktree.py#worktree prune/--json",
    "family": "flag",
    "name": "--json",
@@ -6958,7 +7150,7 @@
    "id": "flag:hermes_cli/subcommands/worktree.py#worktree restore/--path",
    "family": "flag",
    "name": "--path",
-   "site": "hermes_cli/subcommands/worktree.py:48",
+   "site": "hermes_cli/subcommands/worktree.py:52",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -6966,7 +7158,7 @@
    "id": "flag:hermes_cli/subcommands/worktree.py#worktree restore/--repo",
    "family": "flag",
    "name": "--repo",
-   "site": "hermes_cli/subcommands/worktree.py:49",
+   "site": "hermes_cli/subcommands/worktree.py:53",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -6974,7 +7166,7 @@
    "id": "flag:hermes_cli/subcommands/worktree.py#worktree restore/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "hermes_cli/subcommands/worktree.py:47",
+   "site": "hermes_cli/subcommands/worktree.py:51",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -13702,7 +13894,7 @@
    "id": "flag:scripts/ci/check_backend_imports.py#--root",
    "family": "flag",
    "name": "--root",
-   "site": "scripts/ci/check_backend_imports.py:235",
+   "site": "scripts/ci/check_backend_imports.py:234",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14702,7 +14894,7 @@
    "id": "flag:scripts/code_health/guard_runner.py#--only",
    "family": "flag",
    "name": "--only",
-   "site": "scripts/code_health/guard_runner.py:505",
+   "site": "scripts/code_health/guard_runner.py:504",
    "unit": "scripts/code_health/",
    "detail": null
   },
@@ -14710,7 +14902,7 @@
    "id": "flag:scripts/code_health/guard_runner.py#--root",
    "family": "flag",
    "name": "--root",
-   "site": "scripts/code_health/guard_runner.py:504",
+   "site": "scripts/code_health/guard_runner.py:503",
    "unit": "scripts/code_health/",
    "detail": null
   },
@@ -14718,7 +14910,7 @@
    "id": "flag:scripts/code_health/guard_runner.py#[files...]",
    "family": "flag",
    "name": "[files...]",
-   "site": "scripts/code_health/guard_runner.py:506",
+   "site": "scripts/code_health/guard_runner.py:505",
    "unit": "scripts/code_health/",
    "detail": "positional"
   },
@@ -14792,6 +14984,102 @@
    "name": "--until",
    "site": "scripts/contributor_audit.py:352",
    "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#--run",
+   "family": "flag",
+   "name": "--run",
+   "site": "scripts/desktop_rig/__main__.py:79",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#gc/--days",
+   "family": "flag",
+   "name": "--days",
+   "site": "scripts/desktop_rig/__main__.py:77",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#publish/--gist",
+   "family": "flag",
+   "name": "--gist",
+   "site": "scripts/desktop_rig/__main__.py:70",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#publish/--legs",
+   "family": "flag",
+   "name": "--legs",
+   "site": "scripts/desktop_rig/__main__.py:71",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#publish/--pr",
+   "family": "flag",
+   "name": "--pr",
+   "site": "scripts/desktop_rig/__main__.py:72",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#shoot/--expect",
+   "family": "flag",
+   "name": "--expect",
+   "site": "scripts/desktop_rig/__main__.py:67",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#shoot/--only",
+   "family": "flag",
+   "name": "--only",
+   "site": "scripts/desktop_rig/__main__.py:66",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#shoot/<scenario>",
+   "family": "flag",
+   "name": "<scenario>",
+   "site": "scripts/desktop_rig/__main__.py:65",
+   "unit": "scripts/desktop_rig/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#status/--all",
+   "family": "flag",
+   "name": "--all",
+   "site": "scripts/desktop_rig/__main__.py:75",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#up/--leg",
+   "family": "flag",
+   "name": "--leg",
+   "site": "scripts/desktop_rig/__main__.py:59",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#up/--machine",
+   "family": "flag",
+   "name": "--machine",
+   "site": "scripts/desktop_rig/__main__.py:61",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "flag:scripts/desktop_rig/__main__.py#up/--machine-python",
+   "family": "flag",
+   "name": "--machine-python",
+   "site": "scripts/desktop_rig/__main__.py:63",
+   "unit": "scripts/desktop_rig/",
    "detail": null
   },
   {
@@ -15150,7 +15438,7 @@
    "id": "flag:scripts/move/generate_shims.py#--check",
    "family": "flag",
    "name": "--check",
-   "site": "scripts/move/generate_shims.py:228",
+   "site": "scripts/move/generate_shims.py:332",
    "unit": "scripts/move/",
    "detail": null
   },

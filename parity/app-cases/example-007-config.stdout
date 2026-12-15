@@ -4,9 +4,9 @@
 └─────────────────────────────────────────────────────────┘
 
 ◆ Paths
-  Config:       /home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/home/.hermes/config.yaml
-  Secrets:      /home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/home/.hermes/.env
-  Install:      /home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/src
+  Config:       /home/vibegonex/.hermes/profiles/murphy/cache/scratch/cli-record-73gf6hwz/.hermes/config.yaml
+  Secrets:      /home/vibegonex/.hermes/profiles/murphy/cache/scratch/cli-record-73gf6hwz/.hermes/.env
+  Install:      /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4
 
 ◆ API Keys
   OpenRouter     (not set)
@@ -22,7 +22,7 @@
   Anthropic      (not set)
 
 ◆ Model
-  Model:        {'default': 'INSTALLED_MODEL_NAME', 'provider': 'actual'}
+  Model:        
   Max turns:    None
 
 ◆ Display

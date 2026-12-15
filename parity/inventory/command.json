@@ -1,6 +1,6 @@
 {
  "family": "command",
- "total": 540,
+ "total": 550,
  "items": [
   {
    "id": "command:agent/lsp/cli.py#lsp",
@@ -8,6 +8,38 @@
    "name": "lsp",
    "site": "agent/lsp/cli.py:35",
    "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:evals/evo_history/resume.py#replay",
+   "family": "command",
+   "name": "replay",
+   "site": "evals/evo_history/resume.py:128",
+   "unit": "evals/evo_history/",
+   "detail": null
+  },
+  {
+   "id": "command:evals/evo_skills/bench_skill_view.py#ab",
+   "family": "command",
+   "name": "ab",
+   "site": "evals/evo_skills/bench_skill_view.py:164",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "command:evals/evo_skills/bench_skill_view.py#build",
+   "family": "command",
+   "name": "build",
+   "site": "evals/evo_skills/bench_skill_view.py:155",
+   "unit": "evals/evo_skills/",
+   "detail": null
+  },
+  {
+   "id": "command:evals/evo_skills/bench_skill_view.py#worker",
+   "family": "command",
+   "name": "worker",
+   "site": "evals/evo_skills/bench_skill_view.py:159",
+   "unit": "evals/evo_skills/",
    "detail": null
   },
   {
@@ -126,7 +158,7 @@
    "id": "command:hermes_cli/default_plugins_ensure.py#_child",
    "family": "command",
    "name": "_child",
-   "site": "hermes_cli/default_plugins_ensure.py:559",
+   "site": "hermes_cli/default_plugins_ensure.py:672",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -134,7 +166,7 @@
    "id": "command:hermes_cli/default_plugins_ensure.py#ensure",
    "family": "command",
    "name": "ensure",
-   "site": "hermes_cli/default_plugins_ensure.py:547",
+   "site": "hermes_cli/default_plugins_ensure.py:660",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2558,7 +2590,7 @@
    "id": "command:hermes_cli/subcommands/worktree.py#worktree restore",
    "family": "command",
    "name": "worktree restore",
-   "site": "hermes_cli/subcommands/worktree.py:45",
+   "site": "hermes_cli/subcommands/worktree.py:49",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3968,6 +4000,54 @@
    "name": "merge",
    "site": "scripts/ci/review_status.py:125",
    "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/desktop_rig/__main__.py#down",
+   "family": "command",
+   "name": "down",
+   "site": "scripts/desktop_rig/__main__.py:73",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/desktop_rig/__main__.py#gc",
+   "family": "command",
+   "name": "gc",
+   "site": "scripts/desktop_rig/__main__.py:76",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/desktop_rig/__main__.py#publish",
+   "family": "command",
+   "name": "publish",
+   "site": "scripts/desktop_rig/__main__.py:69",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/desktop_rig/__main__.py#shoot",
+   "family": "command",
+   "name": "shoot",
+   "site": "scripts/desktop_rig/__main__.py:64",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/desktop_rig/__main__.py#status",
+   "family": "command",
+   "name": "status",
+   "site": "scripts/desktop_rig/__main__.py:74",
+   "unit": "scripts/desktop_rig/",
+   "detail": null
+  },
+  {
+   "id": "command:scripts/desktop_rig/__main__.py#up",
+   "family": "command",
+   "name": "up",
+   "site": "scripts/desktop_rig/__main__.py:58",
+   "unit": "scripts/desktop_rig/",
    "detail": null
   },
   {

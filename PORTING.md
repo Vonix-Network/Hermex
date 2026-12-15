@@ -1,16 +1,16 @@
 # Hermes Agent Rust Port — Candidate Contract
 
-This repository is a clean-room Rust port candidate for the exact Hermes Agent **v1.0.3** release.
+This repository is a clean-room Rust port candidate for the exact Hermes Agent **v1.0.4** release.
 The pinned Python/TypeScript release remains the behavioral oracle; no functionality is considered
 complete from source presence or compilation alone.
 
 ## Pinned references
 
-- Hermes Agent release tag: `v1.0.3`
-- Hermes Agent tag object: `be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`
-- Hermes Agent target commit: `0d1146454c1f98757ec420f14ab480c29dc8367e`
-- Hermes Agent target tree: `e457870982bb1b3092ad159e3d94a2a58d070a46`
-- Local Hermes snapshot: `hermes-agent-upstream-v1.0.3/`
+- Hermes Agent release tag: `v1.0.4`
+- Hermes Agent tag object: `1afa1d5329a971289fd52f00210d4b4b98e85da6`
+- Hermes Agent target commit: `3158e0779add50282a6fa69e16e4eb2a26a9a623`
+- Hermes Agent target tree: `9be305f0643ef9214db3e557708f9a2334b68019`
+- Local Hermes snapshot: `hermes-agent-upstream-v1.0.4/`
 - Full-port scope pin: `candidate-pins/hermes-rust-full-v1.0.3-scope-20261212.json`
 - Full-port scope pin digest: `sha256:c39fab8a32d273dab1ff821c529b8ff8eaf5889b747344d40ce1b8f4c13ff94c`
 - Historical v1.0.0 and v1.0.2 snapshots remain read-only references only.

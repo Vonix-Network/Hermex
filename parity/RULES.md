@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **7** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`
+Decisions: **8** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`
 
 ## Index
 
@@ -25,6 +25,7 @@ Decisions: **7** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`
 | `D5` | `tools list` and `plugins list` **abort inside the pinned deployment** — the scratch install cannot import `speech.transcription.settings.B… | accepted | L15-01, D1 |
 | `D6` | The rust-anything acceptance pair (`app lift` fallback rate 0, `obligations --check` clean) assumes a proxy front door and a parseable orig… | accepted | L15-02, L15-03 |
 | `D7` | `rust-anything map`, `rules` and `app drift` operate on a `rust/` proxy-unit scaffold; the candidate is one standalone crate (D4, D6). The… | accepted | L0-07, L0-08, L0-09, L15-03, L15-04, L15-05, L15-06 |
+| `D8` |  | accepted (L16, all lanes) | — |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -171,3 +172,19 @@ family-to-file knowledge lives in the ordered table in `scripts/parity/port-map.
 **Revisit when**
 
 a `rust/` proxy layout is reintroduced, or rust-anything gains a standalone-crate mode for map/rules/drift.
+
+## D8 — Pin moved from v1.0.3 to v1.0.4 (successor target, owner-directed)
+
+**Status:** accepted (L16, all lanes)
+
+**Rule**
+
+(no behavior statement recorded — add one)
+
+**Why**
+
+upstream tagged v1.0.4 (`3158e0779add50282a6fa69e16e4eb2a26a9a623`, tree
+`9be305f0643ef9214db3e557708f9a2334b68019`, tag object `1afa1d5329a971289fd52f00210d4b4b98e85da6`)
+while the v1.0.3 port was in progress; the owner directed the port to catch up rather than finish
+against a stale oracle. Delta: 481 commits, 1,353 files, +59,788/−14,989 (323 non-test Python files,
++14,023/−3,963, 44 new modules; desktop TS/TSX 615 files).

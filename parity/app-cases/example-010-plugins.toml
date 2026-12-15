@@ -1,4 +1,4 @@
 bin.name = "hermes"
 args = ["plugins", "list"]
-status.code = 1
+status.code = 0
 fs.sandbox = true

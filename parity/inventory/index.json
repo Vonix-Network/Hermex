@@ -1,9 +1,9 @@
 {
- "result_id": "788dfc72f726864661fe92ea9cc4dbddeca966745be0cb939f025634fed71d69",
+ "result_id": "v1.0.4-inline-obligations",
  "families": {
   "command": {
-   "total": 540,
-   "exported": 540,
+   "total": 550,
+   "exported": 550,
    "file": "parity/inventory/command.json",
    "completeness": "partial",
    "detectors": [
@@ -12,8 +12,8 @@
    ]
   },
   "flag": {
-   "total": 2418,
-   "exported": 2418,
+   "total": 2454,
+   "exported": 2454,
    "file": "parity/inventory/flag.json",
    "completeness": "partial",
    "detectors": [
@@ -22,8 +22,8 @@
    ]
   },
   "route": {
-   "total": 461,
-   "exported": 461,
+   "total": 464,
+   "exported": 464,
    "file": "parity/inventory/route.json",
    "completeness": "partial",
    "detectors": [
@@ -34,8 +34,8 @@
    ]
   },
   "env": {
-   "total": 562,
-   "exported": 562,
+   "total": 568,
+   "exported": 568,
    "file": "parity/inventory/env.json",
    "completeness": "partial",
    "detectors": [
@@ -48,12 +48,12 @@
    ]
   },
   "export": {
-   "total": 46463,
+   "total": 47088,
    "completeness": "partial",
    "detectors": [
     "tree-sitter-exports"
    ],
-   "note": "not exported, too large; re-read with `rust-anything result`"
+   "note": "not exported; summary only"
   }
  },
  "generated_by": "scripts/parity/fetch-obligations.py"

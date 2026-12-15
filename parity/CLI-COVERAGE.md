@@ -2,8 +2,8 @@
 # CLI coverage: upstream command families vs Rust front door
 
 - Upstream modules: `hermes_cli/subcommands/*.py` → **64** command families
-- Rust `Command` variants: **21** (`chat`, `config`, `cron`, `doctor`, `gateway`, `kanban`, `logs`, `mcp`, `memory`, `model`, `models`, `plugins`, `pm`, `profile`, `project`, `sessions`, `setup`, `skills`, `status`, `tools`, `update`)
-- Covered families: **16/64**
+- Rust `Command` variants: **28** (`chat`, `checkpoints`, `completion`, `config`, `cron`, `doctor`, `dump`, `gateway`, `hooks`, `kanban`, `logs`, `mcp`, `memory`, `model`, `models`, `plugins`, `pm`, `profile`, `project`, `prompt-size`, `secrets`, `sessions`, `setup`, `skills`, `status`, `tools`, `update`, `verify`)
+- Covered families: **22/64**
 
 A `yes` means the Rust front door has a command of that name; it does not mean the
 commands and flags inside it match. Per-command flag parity is the `flag` inventory in
@@ -17,11 +17,11 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | backup | `backup.py` | no |  |
 | browser | `browser.py` | no |  |
 | bundles | `bundles.py` | no |  |
-| checkpoints | `checkpoints.py` | no |  |
+| checkpoints | `checkpoints.py` | yes |  |
 | clipboard | `clipboard.py` | no |  |
 | cloud | `cloud.py` | no |  |
 | codex_runtime | `codex_runtime.py` | no |  |
-| completion | `completion.py` | no |  |
+| completion | `completion.py` | yes |  |
 | computer_use | `computer_use.py` | no |  |
 | computer-use | `computer_use_screen.py` | no |  |
 | config | `config.py` | yes | show, get, set, unset, path, env-path, check, edit… |
@@ -32,12 +32,12 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | dashboard | `dashboard.py` | no |  |
 | debug | `debug.py` | no |  |
 | doctor | `doctor.py` | yes |  |
-| dump | `dump.py` | no |  |
+| dump | `dump.py` | yes |  |
 | egress | `egress.py` | no |  |
 | fallback | `fallback.py` | no |  |
 | gateway | `gateway.py` | yes |  |
 | gui | `gui.py` | no |  |
-| hooks | `hooks.py` | no |  |
+| hooks | `hooks.py` | yes |  |
 | import | `import_cmd.py` | no |  |
 | insights | `insights.py` | no |  |
 | journey | `journey.py` | no |  |
@@ -57,9 +57,9 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | plugins | `plugins.py` | yes | list, inspect |
 | profile | `profile.py` | yes | list, use, create, show |
 | prompt_size | `prompt_size.py` | no |  |
-| secrets | `secrets.py` | no |  |
+| secrets | `secrets.py` | yes |  |
 | security | `security.py` | no |  |
-| sessions | `sessions.py` | yes | list, path |
+| sessions | `sessions.py` | yes | list, path, browse, export, repair |
 | setup | `setup.py` | yes |  |
 | skills | `skills.py` | yes |  |
 | skin | `skin.py` | no |  |
@@ -70,10 +70,10 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | update | `update.py` | yes |  |
 | usage | `usage.py` | no |  |
 | vault | `vault.py` | no |  |
-| verify | `verify.py` | no |  |
+| verify | `verify.py` | yes |  |
 | webapp | `webapp.py` | no |  |
 | webhook | `webhook.py` | no |  |
 | whatsapp | `whatsapp.py` | no |  |
 | worktree | `worktree.py` | no |  |
 
-Rust-only front-door commands: `chat`, `kanban`, `models`, `pm`, `project`
+Rust-only front-door commands: `chat`, `kanban`, `models`, `pm`, `project`, `prompt-size`

@@ -23,10 +23,11 @@ REPO = Path(__file__).resolve().parents[2]
 DEFAULT_UPSTREAM = Path(
     os.environ.get(
         "HERMES_UPSTREAM",
-        "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3",
+        "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4",
     )
 )
 PIN_PATH = REPO / "parity" / "UPSTREAM-PIN.json"
+UPSTREAM_TAG = "v1.0.4"
 
 LANE_RE = re.compile(r"^## (L\d+) [—\-]+ (.*)$")
 ITEM_RE = re.compile(
@@ -195,7 +196,7 @@ def gather_upstream_pin(upstream: Path, checklist_path: Path) -> dict:
     """Measured commit/tree/cleanliness of the local snapshot; no network fetch."""
     commit = git_rev(upstream, "HEAD")
     tree = git_rev(upstream, "HEAD^{tree}")
-    tag_commit = git_rev(upstream, "v1.0.3^{commit}")
+    tag_commit = git_rev(upstream, f"{UPSTREAM_TAG}^{{commit}}")
     status = git_status(upstream)
     result = subprocess.run(
         ["git", "-C", str(upstream), "ls-files", "*.py"],
@@ -206,7 +207,7 @@ def gather_upstream_pin(upstream: Path, checklist_path: Path) -> dict:
     )
     python_files = sum(1 for line in result.stdout.splitlines() if line.strip()) if result.returncode == 0 else 0
     return {
-        "tag": "v1.0.3",
+        "tag": UPSTREAM_TAG,
         "commit": commit,
         "tree": tree,
         "tag_commit": tag_commit,
@@ -220,7 +221,7 @@ def gather_upstream_pin(upstream: Path, checklist_path: Path) -> dict:
 def pin_problems(measured: dict, pin: dict) -> list[str]:
     out = []
     if measured["tag_commit"] != measured["commit"]:
-        out.append(f"HEAD {measured['commit']} is not tag v1.0.3 ({measured['tag_commit']})")
+        out.append(f"HEAD {measured['commit']} is not tag {UPSTREAM_TAG} ({measured['tag_commit']})")
     if not measured["clean"]:
         out.append(f"snapshot is dirty ({len(measured['dirty_entries'])} entries)")
     if pin.get("commit") != measured["commit"]:

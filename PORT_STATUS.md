@@ -1,6 +1,6 @@
 # Hermes Agent Rust Port Status
 
-The active target is the **entire Hermes Agent v1.0.3 release**. This document is a live
+The active target is the **entire Hermes Agent v1.0.4 release** (successor to v1.0.3; see PORT-DECISIONS.md D8). This document is a live
 candidate ledger, not a parity claim. The earlier six-item Rust slice remains a historical
 candidate and is not accepted as the product.
 
@@ -19,11 +19,11 @@ record; this ledger states where the candidate currently stands.
 - Candidate base label: interrupted-worker handoff checkpoint; not accepted (see the
   `hermes-rust-full-v1.0.3-muse-ember-build-review-20261213` pin)
 - Inherited implementation candidate: prior candidate history (not accepted)
-- Upstream tag: `v1.0.3`
-- Upstream tag object: `be3ead9c1f29aa2236dfcc5f46f33122f15cb95a`
-- Upstream commit: `0d1146454c1f98757ec420f14ab480c29dc8367e`
-- Upstream tree: `e457870982bb1b3092ad159e3d94a2a58d070a46`
-- Read-only upstream snapshot: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3/`
+- Upstream tag: `v1.0.4`
+- Upstream tag object: `1afa1d5329a971289fd52f00210d4b4b98e85da6`
+- Upstream commit: `3158e0779add50282a6fa69e16e4eb2a26a9a623`
+- Upstream tree: `9be305f0643ef9214db3e557708f9a2334b68019`
+- Read-only upstream snapshot: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4/`
 - Wave pin: `candidate-pins/hermes-rust-full-v1.0.3-wave2-cli-20261212/PIN.json`
 - Wave pin digest: not recorded in the supplied pin
 

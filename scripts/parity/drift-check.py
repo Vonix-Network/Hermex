@@ -30,7 +30,7 @@ def measure(measured: dict, pin: dict) -> list[str]:
     out = []
     if measured["tag_commit"] != measured["commit"]:
         out.append(
-            f"HEAD {measured['commit']} is not tag v1.0.3 ({measured['tag_commit']})"
+            f"HEAD {measured['commit']} is not tag {measured['tag']} ({measured['tag_commit']})"
         )
     if not measured["clean"]:
         out.append(f"snapshot is dirty ({len(measured['dirty_entries'])} entries)")

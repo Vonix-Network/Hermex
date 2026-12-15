@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 
 DEFAULT_ORACLE = os.path.expanduser(
-    "~/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v103/bin/hermes-oracle"
+    "~/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v104/bin/hermes-oracle"
 )
 
 

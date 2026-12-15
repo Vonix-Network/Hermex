@@ -1,5 +1,5 @@
 
  Profile          Model                        Gateway      Alias        Distribution
  ───────────────    ───────────────────────────    ───────────    ───────────    ────────────────────
- ◆default         INSTALLED_MODEL_NAME         stopped      —            —
+ ◆default         —                            stopped      —            —
 

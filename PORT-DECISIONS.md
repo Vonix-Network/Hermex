@@ -112,3 +112,22 @@ a proxy front door and a parseable original. The candidate is the app, so the pa
 **Cost:** family-to-file knowledge lives in the ordered table in `scripts/parity/port-map.py`; a new upstream family or Rust home must be added there or it shows as absent.
 
 **Revisit when:** a `rust/` proxy layout is reintroduced, or rust-anything gains a standalone-crate mode for map/rules/drift.
+
+## D8 — Pin moved from v1.0.3 to v1.0.4 (successor target, owner-directed)
+
+**Status:** accepted (L16, all lanes)
+
+**Why:** upstream tagged v1.0.4 (`3158e0779add50282a6fa69e16e4eb2a26a9a623`, tree
+`9be305f0643ef9214db3e557708f9a2334b68019`, tag object `1afa1d5329a971289fd52f00210d4b4b98e85da6`)
+while the v1.0.3 port was in progress; the owner directed the port to catch up rather than finish
+against a stale oracle. Delta: 481 commits, 1,353 files, +59,788/−14,989 (323 non-test Python files,
++14,023/−3,963, 44 new modules; desktop TS/TSX 615 files).
+
+**What changed:** the oracle snapshot is now `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4`;
+the recorded CLI corpus (`parity/app-cases/`) was re-recorded from that oracle; obligations,
+coverage, port map and `UPSTREAM-PIN.json` were regenerated against it. L16 carries the delta work;
+L0–L15 items closed earlier keep their v1.0.3 evidence and are re-verified by the merged-tree gate.
+
+**Cost / revisit:** captured CLI help assets under `src/cli/help/` (D1) must be re-captured
+wherever v1.0.4 changed the rendered text; revisit on the next upstream tag by re-running the
+pin steps.

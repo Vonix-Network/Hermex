@@ -1,16 +1,16 @@
 {
  "schema": "hermes-port/upstream-pin@1",
- "tag": "v1.0.3",
- "commit": "0d1146454c1f98757ec420f14ab480c29dc8367e",
- "tree": "e457870982bb1b3092ad159e3d94a2a58d070a46",
- "source": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3",
- "recorded_at": "2026-12-14T08:33:46+00:00",
+ "tag": "v1.0.4",
+ "commit": "3158e0779add50282a6fa69e16e4eb2a26a9a623",
+ "tree": "9be305f0643ef9214db3e557708f9a2334b68019",
+ "source": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4",
+ "recorded_at": "2026-12-15T09:48:17+00:00",
  "offline": true,
  "method": "git rev-parse HEAD / HEAD^{tree} and tracked worktree status on the local snapshot; no fetch",
  "untracked_checked": false,
- "tracked_python_files": 13835,
+ "tracked_python_files": 13936,
  "checklist": {
-  "commit": "0d1146454c1f98757ec420f14ab480c29dc8367e",
-  "tree": "e457870982bb1b3092ad159e3d94a2a58d070a46"
+  "commit": "3158e0779add50282a6fa69e16e4eb2a26a9a623",
+  "tree": "9be305f0643ef9214db3e557708f9a2334b68019"
  }
 }

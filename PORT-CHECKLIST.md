@@ -1,13 +1,13 @@
-# Hermes Agent v1.0.3 → Rust: Remaining-Work Checklist
+# Hermes Agent v1.0.4 → Rust: Remaining-Work Checklist
 
-This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.3 (upstream Python)
-to a standalone Rust implementation. It is the plan of record: work is claimed here, crossed off
+This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.4 (upstream Python)
+to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta. It is the plan of record: work is claimed here, crossed off
 here, and each line names the evidence that closes it. `PORT_STATUS.md` stays the candidate
 ledger; this file is the ordered work.
 
-- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3`
-  (tag `v1.0.3` → commit `0d1146454c1f98757ec420f14ab480c29dc8367e`, tree
-  `e457870982bb1b3092ad159e3d94a2a58d070a46`)
+- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4`
+  (tag `v1.0.4` → commit `3158e0779add50282a6fa69e16e4eb2a26a9a623`, tree
+  `9be305f0643ef9214db3e557708f9a2334b68019`)
 - **Candidate:** `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
   (branch `port/full-v1.0.3-completion`)
 - **Parity oracle tool:** `rust-anything` 5.3.0 (`npm i -g rust-anything`), workflow skill at
@@ -72,6 +72,7 @@ percentage.
 
 | Lane | Scope | Items | Done |
 |---|---|---|---|
+| L16 | v1.0.4 catch-up | 13 | 0 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 8 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
@@ -88,7 +89,38 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 1 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 5 |
-| **Total** | | **167** | **121** |
+| **Total** | | **180** | **121** |
+
+---
+
+## L16 — v1.0.4 catch-up
+
+Oracle: the v1.0.4 checkout at `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4`
+(commit `3158e0779add50282a6fa69e16e4eb2a26a9a623`). Every item below closes only on a passing
+merged-tree gate per the "How a line is closed" rules.
+
+- [ ] **L16-01 Config store, schema, migrations and home layout** — `hermes_cli/config_store.py`,
+  `config_schema.py`, `config_migrations.py`, `home_layout.py`, `config.py` delta.
+- [ ] **L16-02 Agent media input and video read/prep** — `agent/media_input.py`,
+  `agent/transports/video_read.py`, `tools/vision_tools_video_prep.py`.
+- [ ] **L16-03 Native manual compaction** — `agent/native_manual_compaction.py` and agent wiring.
+- [ ] **L16-04 Speech and voice delta** — `speech/voice/**`, `speech/transcription/**`, live auth.
+- [ ] **L16-05 Audio eviction policy** — `agent/audio_eviction_policy.py`.
+- [ ] **L16-06 Persistence delta** — `persistence/**` (sqlite, 15 files), `storage_space.py`,
+  `sqlite_support.py`, `storage_user_copy.py`.
+- [ ] **L16-07 Gateway and TUI-gateway delta** — `gateway/**` (routing state, inbound native media,
+  pool_claim, prompt history, platform delta) and `tui_gateway/**`.
+- [ ] **L16-08 CLI delta and help re-capture** — `hermes_cli/main.py`, `subcommands/{plugins,worktree}.py`,
+  `worktree_space.py`, `web_routers/oauth_cli_login.py`, captured `src/cli/help/*.txt` (D1/D8).
+- [ ] **L16-09 Provider, model catalog and plugin cadence delta** — `hermes_cli/model_catalog.py`,
+  `providers/**`, `agent/codex_responses_adapter.py`, `plugins_cadence.py`, `default_plugins_ensure.py`.
+- [ ] **L16-10 Cron lifecycle delta** — `cron/lifecycle_guard.py` and cron scheduler changes.
+- [ ] **L16-11 Session-rules, approval and plugin delta** — `session_rules/**`, `approval/**`,
+  `plugins/**` non-cadence changes.
+- [ ] **L16-12 Desktop/web delta** — `apps/desktop` delta scope decision, `hermes_cli/web_routers/**`
+  (incl. `oauth_cli_login.py`), dashboard, `scripts/desktop_rig` decision record.
+- [ ] **L16-13 Pin and corpus moved to v1.0.4** — oracle checkout, re-recorded corpus,
+  regenerated obligations/port-map, ADR D8, drift-check green.
 
 ---
 

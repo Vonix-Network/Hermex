@@ -18,8 +18,8 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 pub const AUDIO_EXTENSIONS: &[&str] = &[
-    ".wav", ".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".flac", ".weba", ".aiff",
-    ".aif", ".amr",
+    ".wav", ".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".flac", ".weba", ".aiff", ".aif",
+    ".amr",
 ];
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     ".mp4", ".mov", ".m4v", ".mkv", ".avi", ".mpeg", ".mpg", ".3gp", ".wmv", ".flv", ".webm",
@@ -151,7 +151,8 @@ impl TempDir {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("{prefix}{}_{}_{}", std::process::id(), nanos, n));
+        let path =
+            std::env::temp_dir().join(format!("{prefix}{}_{}_{}", std::process::id(), nanos, n));
         fs::create_dir_all(&path)?;
         Ok(Self { path })
     }
@@ -348,7 +349,10 @@ fn normalize_model_for_provider(model_name: &str, target_provider: &str) -> Stri
     let target = canonical_provider(target_provider);
     let mut out = name.to_string();
     if target == "custom" {
-        if let Some(rest) = out.strip_prefix("custom/").or_else(|| out.strip_prefix("custom:")) {
+        if let Some(rest) = out
+            .strip_prefix("custom/")
+            .or_else(|| out.strip_prefix("custom:"))
+        {
             out = rest.trim().to_string();
         }
     }
@@ -422,9 +426,7 @@ fn model_capability_from_models(
     keys: (&str, &str),
 ) -> Option<bool> {
     let per_model = models_cfg?.as_object()?.get(model)?.as_object()?;
-    let raw = per_model
-        .get(keys.0)
-        .or_else(|| per_model.get(keys.1));
+    let raw = per_model.get(keys.0).or_else(|| per_model.get(keys.1));
     coerce_capability_bool(raw)
 }
 
@@ -561,8 +563,7 @@ pub fn lookup_supports_vision(
     if canonical.is_empty() || model.trim().is_empty() {
         return None;
     }
-    crate::provider::catalog::find(&canonical)
-        .and_then(|entry| entry.capabilities.vision)
+    crate::provider::catalog::find(&canonical).and_then(|entry| entry.capabilities.vision)
 }
 
 /// `"native"` or `"text"` for an `audio` or `video` attachment this turn.
@@ -581,7 +582,11 @@ pub fn decide_media_input_mode(
         return "text";
     }
     if configured != "auto" {
-        return if configured == "native" { "native" } else { "text" };
+        return if configured == "native" {
+            "native"
+        } else {
+            "text"
+        };
     }
     match kind {
         "video" => {
@@ -730,11 +735,16 @@ pub fn media_duration_label(path: &Path) -> String {
 }
 
 fn require_ffmpeg() -> Result<String, MediaUnavailable> {
-    resolve_tool("ffmpeg")
-        .ok_or_else(|| MediaUnavailable("ffmpeg is not installed, so the clip could not be prepared".into()))
+    resolve_tool("ffmpeg").ok_or_else(|| {
+        MediaUnavailable("ffmpeg is not installed, so the clip could not be prepared".into())
+    })
 }
 
-fn encode_audio(ffmpeg: &str, src: &Path, out_dir: &Path) -> Result<(Vec<u8>, &'static str), MediaUnavailable> {
+fn encode_audio(
+    ffmpeg: &str,
+    src: &Path,
+    out_dir: &Path,
+) -> Result<(Vec<u8>, &'static str), MediaUnavailable> {
     let head: Vec<String> = vec![
         ffmpeg.to_string(),
         "-v".into(),
@@ -750,7 +760,12 @@ fn encode_audio(ffmpeg: &str, src: &Path, out_dir: &Path) -> Result<(Vec<u8>, &'
         (
             "mp3",
             vec![
-                "-ar".into(), "24000".into(), "-b:a".into(), "64k".into(), "-f".into(), "mp3".into(),
+                "-ar".into(),
+                "24000".into(),
+                "-b:a".into(),
+                "64k".into(),
+                "-f".into(),
+                "mp3".into(),
             ],
         ),
         (
@@ -785,7 +800,9 @@ fn encode_audio(ffmpeg: &str, src: &Path, out_dir: &Path) -> Result<(Vec<u8>, &'
 
 pub fn audio_part(raw: &[u8], fmt: &str, seconds: Option<f64>) -> Result<Value, MediaUnavailable> {
     if raw.len() > MAX_INLINE_AUDIO_BYTES {
-        return Err(MediaUnavailable("the audio is over the 50 MiB inline limit".into()));
+        return Err(MediaUnavailable(
+            "the audio is over the 50 MiB inline limit".into(),
+        ));
     }
     let data = base64::engine::general_purpose::STANDARD.encode(raw);
     let part = json!({"type": "input_audio", "input_audio": {"data": data, "format": fmt}});
@@ -859,8 +876,13 @@ pub fn prepare_audio(path: &Path) -> Result<PreparedMedia, MediaUnavailable> {
         _ => None,
     };
     let part = match fmt {
-        Some(fmt) if fs::metadata(path).map(|m| m.len() as usize <= MAX_INLINE_AUDIO_BYTES).unwrap_or(false) => {
-            let raw = fs::read(path).map_err(|_| MediaUnavailable("the file could not be read".into()))?;
+        Some(fmt)
+            if fs::metadata(path)
+                .map(|m| m.len() as usize <= MAX_INLINE_AUDIO_BYTES)
+                .unwrap_or(false) =>
+        {
+            let raw = fs::read(path)
+                .map_err(|_| MediaUnavailable("the file could not be read".into()))?;
             audio_part(&raw, fmt, Some(duration))?
         }
         _ => {
@@ -871,7 +893,10 @@ pub fn prepare_audio(path: &Path) -> Result<PreparedMedia, MediaUnavailable> {
             audio_part(&raw, fmt, Some(duration))?
         }
     };
-    let hint = format!("[Audio attached at: {path_str} | {}]", fmt_duration(Some(duration)));
+    let hint = format!(
+        "[Audio attached at: {path_str} | {}]",
+        fmt_duration(Some(duration))
+    );
     Ok(PreparedMedia {
         kind: "audio",
         path: path_str,
@@ -895,7 +920,10 @@ pub fn frame_sampling_runs(
         _ => max_fps,
     };
     let src = src.to_string_lossy().into_owned();
-    let out = out_dir.join("frame_%04d.jpg").to_string_lossy().into_owned();
+    let out = out_dir
+        .join("frame_%04d.jpg")
+        .to_string_lossy()
+        .into_owned();
     let head = |vf: &str| -> Vec<String> {
         vec![
             ffmpeg.to_string(),
@@ -984,14 +1012,17 @@ fn extract_frames(
         if !frames.is_empty() {
             let mut parts = Vec::new();
             for f in frames {
-                let raw = fs::read(&f).map_err(|_| MediaUnavailable("the file could not be read".into()))?;
+                let raw = fs::read(&f)
+                    .map_err(|_| MediaUnavailable("the file could not be read".into()))?;
                 let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
                 parts.push(json!({"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{b64}")}}));
             }
             return Ok((parts, fps));
         }
     }
-    Err(MediaUnavailable("ffmpeg could not decode any video frames".into()))
+    Err(MediaUnavailable(
+        "ffmpeg could not decode any video frames".into(),
+    ))
 }
 
 /// Uniformly sampled JPEG frames plus, when requested and present, the soundtrack as one audio part.
@@ -1012,7 +1043,9 @@ pub fn prepare_video(path: &Path, include_audio: bool) -> Result<PreparedMedia, 
     } else if p.has_audio && p.duration.unwrap_or(0.0) > MAX_AUDIO_SECONDS {
         sound = "soundtrack not sent (over the model's 20-minute audio limit)".into();
     } else if p.has_audio {
-        match encode_audio(&ffmpeg, path, td.path()).and_then(|(raw, fmt)| audio_part(&raw, fmt, p.duration)) {
+        match encode_audio(&ffmpeg, path, td.path())
+            .and_then(|(raw, fmt)| audio_part(&raw, fmt, p.duration))
+        {
             Ok(part) => {
                 parts.push(part);
                 sound = "soundtrack attached as audio".into();
@@ -1035,7 +1068,10 @@ pub fn prepare_video(path: &Path, include_audio: bool) -> Result<PreparedMedia, 
     })];
     all_parts.extend(frames);
     all_parts.extend(parts);
-    let hint = format!("[Video attached at: {path_str} | {}]", fmt_duration(p.duration));
+    let hint = format!(
+        "[Video attached at: {path_str} | {}]",
+        fmt_duration(p.duration)
+    );
     Ok(PreparedMedia {
         kind: "video",
         path: path_str,
@@ -1152,7 +1188,11 @@ pub fn build_native_content_parts(
             skipped,
         );
     }
-    let caption = if text.is_empty() { DEFAULT_IMAGE_CAPTION } else { text };
+    let caption = if text.is_empty() {
+        DEFAULT_IMAGE_CAPTION
+    } else {
+        text
+    };
     let hints: Vec<String> = attached.iter().map(|(_, h)| h.clone()).collect();
     let combined = format!("{caption}\n\n{}", hints.join("\n"));
     let mut parts = vec![json!({"type": "text", "text": combined})];
@@ -1408,13 +1448,28 @@ pub fn audio_payload(part: &Value) -> (String, String) {
     };
     if let Some(payload) = obj.get("input_audio").and_then(Value::as_object) {
         return (
-            payload.get("data").and_then(Value::as_str).unwrap_or("").to_string(),
-            payload.get("format").and_then(Value::as_str).unwrap_or("").to_string(),
+            payload
+                .get("data")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            payload
+                .get("format")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         );
     }
     if let Some(url) = obj.get("audio_url").and_then(Value::as_str) {
-        let (_, data) = url.split_once(',').map(|(a, b)| (a, b)).unwrap_or(("", url));
-        let fmt = if url.starts_with("data:audio/wav") { "wav" } else { "mp3" };
+        let (_, data) = url
+            .split_once(',')
+            .map(|(a, b)| (a, b))
+            .unwrap_or(("", url));
+        let fmt = if url.starts_with("data:audio/wav") {
+            "wav"
+        } else {
+            "mp3"
+        };
         return (data.to_string(), fmt.to_string());
     }
     (String::new(), String::new())
@@ -1476,14 +1531,27 @@ pub fn known_audio_part_seconds(part: &Value) -> Option<f64> {
         return None;
     }
     let cache = KNOWN_DURATIONS.lock().unwrap_or_else(|e| e.into_inner());
-    cache.iter().rev().find(|(k, _)| *k == digest).map(|(_, s)| *s)
+    cache
+        .iter()
+        .rev()
+        .find(|(k, _)| *k == digest)
+        .map(|(_, s)| *s)
 }
 
-const MP3_BITRATES_MPEG1: [u32; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
-const MP3_BITRATES_MPEG1_L2: [u32; 15] = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
-const MP3_BITRATES_MPEG1_L1: [u32; 15] = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448];
-const MP3_BITRATES_MPEG2_L2: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
-const MP3_BITRATES_MPEG2_L1: [u32; 15] = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256];
+const MP3_BITRATES_MPEG1: [u32; 15] = [
+    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+];
+const MP3_BITRATES_MPEG1_L2: [u32; 15] = [
+    0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384,
+];
+const MP3_BITRATES_MPEG1_L1: [u32; 15] = [
+    0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448,
+];
+const MP3_BITRATES_MPEG2_L2: [u32; 15] =
+    [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+const MP3_BITRATES_MPEG2_L1: [u32; 15] = [
+    0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256,
+];
 
 fn estimated_bytes_per_second(data: &str, fmt: &str) -> u32 {
     let fallback = if fmt == "wav" { 32_000 } else { 8_000 };

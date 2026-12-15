@@ -58,58 +58,135 @@ fn media_coercion_and_support_lookup() {
             "supports_vision": "yes"
         }
     });
-    assert_eq!(lookup_supports_audio("custom", "my-model", Some(&cfg), "custom"), Some(true));
-    assert_eq!(lookup_supports_vision("custom", "my-model", Some(&cfg), "custom"), Some(true));
+    assert_eq!(
+        lookup_supports_audio("custom", "my-model", Some(&cfg), "custom"),
+        Some(true)
+    );
+    assert_eq!(
+        lookup_supports_vision("custom", "my-model", Some(&cfg), "custom"),
+        Some(true)
+    );
     // A route that is not the configured main model loses the capability overrides.
-    assert_eq!(lookup_supports_audio("custom", "other-model", Some(&cfg), "custom"), None);
+    assert_eq!(
+        lookup_supports_audio("custom", "other-model", Some(&cfg), "custom"),
+        None
+    );
     let scoped = main_scoped_cfg(Some(&cfg), "custom", "other-model", "custom").unwrap();
     assert!(scoped["model"].get("supports_audio").is_none());
     assert!(scoped["model"].get("supports_vision").is_some());
-    assert!(main_scoped_cfg(Some(&cfg), "custom", "my-model", "custom").unwrap()["model"]
-        .get("supports_audio")
-        .is_some());
+    assert!(
+        main_scoped_cfg(Some(&cfg), "custom", "my-model", "custom").unwrap()["model"]
+            .get("supports_audio")
+            .is_some()
+    );
 
     let cfg2 = json!({"providers": {"custom": {"models": {"m2": {"supports_audio": "1"}}}}});
-    assert_eq!(lookup_supports_audio("custom", "m2", Some(&cfg2), "custom"), Some(true));
+    assert_eq!(
+        lookup_supports_audio("custom", "m2", Some(&cfg2), "custom"),
+        Some(true)
+    );
 
     // decide_media_input_mode
     let native_cfg = json!({"agent": {"audio_input_mode": "native", "video_input_mode": "native"}});
     assert_eq!(
-        decide_media_input_mode("audio", "custom", "m", Some(&native_cfg), "custom", "codex_app_server"),
+        decide_media_input_mode(
+            "audio",
+            "custom",
+            "m",
+            Some(&native_cfg),
+            "custom",
+            "codex_app_server"
+        ),
         "text"
     );
     assert_eq!(
-        decide_media_input_mode("audio", "custom", "m", Some(&native_cfg), "custom", "chat_completions"),
+        decide_media_input_mode(
+            "audio",
+            "custom",
+            "m",
+            Some(&native_cfg),
+            "custom",
+            "chat_completions"
+        ),
         "native"
     );
     assert_eq!(
-        decide_media_input_mode("audio", "custom", "m", Some(&native_cfg), "custom", "codex_responses"),
+        decide_media_input_mode(
+            "audio",
+            "custom",
+            "m",
+            Some(&native_cfg),
+            "custom",
+            "codex_responses"
+        ),
         "native"
     );
     assert_eq!(
-        decide_media_input_mode("audio", "custom", "m", Some(&native_cfg), "custom", "responses"),
+        decide_media_input_mode(
+            "audio",
+            "custom",
+            "m",
+            Some(&native_cfg),
+            "custom",
+            "responses"
+        ),
         "text"
     );
     let auto_cfg = json!({"agent": {"audio_input_mode": "auto"}});
     assert_eq!(
-        decide_media_input_mode("audio", "custom", "unknown", Some(&auto_cfg), "custom", "chat_completions"),
+        decide_media_input_mode(
+            "audio",
+            "custom",
+            "unknown",
+            Some(&auto_cfg),
+            "custom",
+            "chat_completions"
+        ),
         "text"
     );
     let text_cfg = json!({"agent": {"audio_input_mode": "text", "video_input_mode": "text"}});
     assert_eq!(
-        decide_media_input_mode("audio", "custom", "my-model", Some(&cfg), "custom", "chat_completions"),
+        decide_media_input_mode(
+            "audio",
+            "custom",
+            "my-model",
+            Some(&cfg),
+            "custom",
+            "chat_completions"
+        ),
         "native"
     );
     assert_eq!(
-        decide_media_input_mode("audio", "custom", "m", Some(&text_cfg), "custom", "chat_completions"),
+        decide_media_input_mode(
+            "audio",
+            "custom",
+            "m",
+            Some(&text_cfg),
+            "custom",
+            "chat_completions"
+        ),
         "text"
     );
     assert_eq!(
-        decide_media_input_mode("video", "custom", "my-model", Some(&cfg), "custom", "chat_completions"),
+        decide_media_input_mode(
+            "video",
+            "custom",
+            "my-model",
+            Some(&cfg),
+            "custom",
+            "chat_completions"
+        ),
         "native"
     );
     assert_eq!(
-        decide_media_input_mode("image", "custom", "m", Some(&native_cfg), "custom", "chat_completions"),
+        decide_media_input_mode(
+            "image",
+            "custom",
+            "m",
+            Some(&native_cfg),
+            "custom",
+            "chat_completions"
+        ),
         "text"
     );
 }
@@ -130,7 +207,10 @@ fn media_classification_hints_and_durations() {
 
     let group = json!({"type": "text", "text": "[Video frames from /tmp/v.mp4 | 4 frames; no audio track]"});
     assert_eq!(video_group_path(&group).as_deref(), Some("/tmp/v.mp4"));
-    assert_eq!(video_group_path(&json!({"type": "text", "text": "plain"})), None);
+    assert_eq!(
+        video_group_path(&json!({"type": "text", "text": "plain"})),
+        None
+    );
 
     let msg = audio_msg(vec![
         json!({"type": "text", "text": "[Audio attached at: /tmp/a.mp3 | 8m00s]\n[Audio attached at: /tmp/b.ogg | 12.5s]"}),
@@ -140,7 +220,10 @@ fn media_classification_hints_and_durations() {
     let msg_parts = sets(&msg);
     assert_eq!(
         audio_part_paths(msg_parts),
-        vec![Some("/tmp/a.mp3".to_string()), Some("/tmp/b.ogg".to_string())]
+        vec![
+            Some("/tmp/a.mp3".to_string()),
+            Some("/tmp/b.ogg".to_string())
+        ]
     );
     let seconds = audio_parts_seconds(msg_parts);
     assert_eq!(seconds.len(), 2);
@@ -184,8 +267,14 @@ fn media_audio_parts_payload_and_digest() {
     assert_eq!(remember_duration(&part, Some(9.0)), ());
     assert_eq!(known_audio_part_seconds(&part), Some(9.0));
     assert!((audio_part_seconds_estimate(&part) - 9.0).abs() < 1e-9);
-    assert_eq!(audio_payload(&json!({"type": "text", "text": "x"})), (String::new(), String::new()));
-    assert_eq!(audio_payload_digest(&json!({"type": "text", "text": "x"})), "");
+    assert_eq!(
+        audio_payload(&json!({"type": "text", "text": "x"})),
+        (String::new(), String::new())
+    );
+    assert_eq!(
+        audio_payload_digest(&json!({"type": "text", "text": "x"})),
+        ""
+    );
 
     let file_id_part = json!({"type": "input_audio", "file_id": "f1"});
     let d = audio_payload_digest(&file_id_part);
@@ -229,8 +318,7 @@ fn media_native_turn_assembly_and_frame_sampling() {
         missing.to_string_lossy().into_owned(),
     ];
     let image_urls = vec!["https://example.com/x.png".to_string()];
-    let (parts, skipped) =
-        build_native_content_parts("look", &image_paths, Some(&image_urls));
+    let (parts, skipped) = build_native_content_parts("look", &image_paths, Some(&image_urls));
     assert_eq!(skipped.len(), 1);
     assert_eq!(parts[0]["type"], "text");
     let text = parts[0]["text"].as_str().unwrap();
@@ -265,7 +353,8 @@ fn media_native_turn_assembly_and_frame_sampling() {
     assert_eq!(runs.len(), 2);
     let argv = runs[0].join(" ");
     assert!(argv.contains("-vf"));
-    assert!(argv.contains("fps=2,scale='min(768,iw)':'min(768,ih)':force_original_aspect_ratio=decrease"));
+    assert!(argv
+        .contains("fps=2,scale='min(768,iw)':'min(768,ih)':force_original_aspect_ratio=decrease"));
     assert!(argv.contains("-q:v 4"));
     assert!(argv.contains("-frames:v 32"));
     assert!(argv.contains("frame_%04d.jpg"));
@@ -278,7 +367,9 @@ fn media_native_turn_assembly_and_frame_sampling() {
 
 #[test]
 fn media_probe_and_prepare_video_fixture() {
-    let Some(src) = fixture() else { return; };
+    let Some(src) = fixture() else {
+        return;
+    };
     let p = probe(&src);
     assert!(p.has_video && p.has_audio);
     let dur = p.duration.unwrap();
@@ -289,7 +380,10 @@ fn media_probe_and_prepare_video_fixture() {
     assert_eq!(without.kind, "video");
     assert!(without.hint.starts_with("[Video attached at: "));
     assert!(without.hint.contains("length") || without.hint.contains('s'));
-    assert!(without.parts[0]["text"].as_str().unwrap().starts_with("[Video frames from "));
+    assert!(without.parts[0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("[Video frames from "));
     assert!(without.parts[1]["type"] == "image_url");
     assert!(without.parts.iter().all(|x| x["type"] != "input_audio"));
 
@@ -323,12 +417,19 @@ fn video_model_video_id_and_frames_only_guard() {
 
 #[test]
 fn video_group_replacement_and_call_items() {
-    let Some(src) = fixture() else { return; };
+    let Some(src) = fixture() else {
+        return;
+    };
     let src_str = src.to_string_lossy().to_string();
     let group = json!({"type": "text", "text": format!("[Video frames from {src_str} | 2 frames; no audio track]")});
     let image = json!({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}});
     let audio = json!({"type": "input_audio", "input_audio": {"data": "YQ==", "format": "wav"}});
-    let content = vec![group.clone(), image.clone(), audio.clone(), json!({"type": "text", "text": "hi"})];
+    let content = vec![
+        group.clone(),
+        image.clone(),
+        audio.clone(),
+        json!({"type": "text", "text": "hi"}),
+    ];
     let (replaced, count) = replace_video_groups(&content);
     assert_eq!(count, 1);
     assert_eq!(replaced[0]["type"], "text");
@@ -341,7 +442,10 @@ fn video_group_replacement_and_call_items() {
     assert_eq!(replaced[2]["text"], "hi");
 
     // missing file leaves the group untouched
-    let missing = vec![json!({"type": "text", "text": "[Video frames from /no/such/file.mp4 | 1 frame]"}), image.clone()];
+    let missing = vec![
+        json!({"type": "text", "text": "[Video frames from /no/such/file.mp4 | 1 frame]"}),
+        image.clone(),
+    ];
     let (same, n) = replace_video_groups(&missing);
     assert_eq!(n, 0);
     assert_eq!(same.len(), 2);
@@ -352,11 +456,16 @@ fn video_group_replacement_and_call_items() {
         json!({"role": "assistant", "content": content.clone()}),
     ];
     let vids = conversation_videos(&msgs);
-    assert_eq!(vids.get(&video_id_for(&src_str)).map(String::as_str), Some(src_str.as_str()));
+    assert_eq!(
+        vids.get(&video_id_for(&src_str)).map(String::as_str),
+        Some(src_str.as_str())
+    );
     assert_eq!(vids.len(), 1);
 
     let args = json!({"type": "video_read_call", "video_id": "v-1", "start_seconds": 0});
-    let (cid, serialized) = tool_call_from_item(&json!({"type": "video_read_call", "call_id": "c1", "video_id": "v-1"}));
+    let (cid, serialized) = tool_call_from_item(
+        &json!({"type": "video_read_call", "call_id": "c1", "video_id": "v-1"}),
+    );
     assert_eq!(cid, "c1");
     assert!(!serialized.contains("c1"));
     let call = call_item(&args, "wire-7").unwrap();
@@ -373,7 +482,8 @@ fn video_group_replacement_and_call_items() {
     assert_eq!(out["output"]["duration_seconds"], 1.0);
     assert_eq!(out["execution"], "client");
 
-    let read_body = "video_read result {\"video_id\":\"v-1\",\"timestamps\":[0.5],\"audio_start\":0.0}";
+    let read_body =
+        "video_read result {\"video_id\":\"v-1\",\"timestamps\":[0.5],\"audio_start\":0.0}";
     let read_content = json!([
         {"type": "text", "text": format!("[summary]\n{read_body}")},
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}},
@@ -382,18 +492,30 @@ fn video_group_replacement_and_call_items() {
     let rout = output_item("video_read_call", "wire-9", &read_content);
     assert_eq!(rout["status"], "completed");
     assert_eq!(rout["output"]["frames"][0]["timestamp_seconds"], 0.5);
-    assert_eq!(rout["output"]["frames"][0]["image_url"], "data:image/jpeg;base64,AA==");
+    assert_eq!(
+        rout["output"]["frames"][0]["image_url"],
+        "data:image/jpeg;base64,AA=="
+    );
     assert_eq!(rout["output"]["audio"]["start_seconds"], 0.0);
-    assert_eq!(rout["output"]["audio"]["audio_url"], "data:audio/wav;base64,YQ==");
+    assert_eq!(
+        rout["output"]["audio"]["audio_url"],
+        "data:audio/wav;base64,YQ=="
+    );
 
     let missing_out = output_item("video_read_call", "wire-10", &json!([]));
-    assert!(missing_out["output"].as_str().unwrap().contains("no longer available"));
+    assert!(missing_out["output"]
+        .as_str()
+        .unwrap()
+        .contains("no longer available"));
 }
 
 #[test]
 fn video_serve_and_responses_sampling() {
     assert_eq!(
-        serve(&json!({"type": "video_metadata_call", "video_id": "nope"}), &[]),
+        serve(
+            &json!({"type": "video_metadata_call", "video_id": "nope"}),
+            &[]
+        ),
         json!("Unknown video_id.")
     );
     assert_eq!(
@@ -401,13 +523,21 @@ fn video_serve_and_responses_sampling() {
         json!("Unknown video_id.")
     );
 
-    let Some(src) = fixture() else { return; };
+    let Some(src) = fixture() else {
+        return;
+    };
     let src_str = src.to_string_lossy().to_string();
     let vid = video_id_for(&src_str);
-    let group = json!({"type": "text", "text": format!("[Video frames from {src_str} | 2 frames]")});
-    let msgs = vec![json!({"role": "user", "content": [group, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]})];
+    let group =
+        json!({"type": "text", "text": format!("[Video frames from {src_str} | 2 frames]")});
+    let msgs = vec![
+        json!({"role": "user", "content": [group, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]}),
+    ];
 
-    let meta = serve(&json!({"type": "video_metadata_call", "video_id": vid}), &msgs);
+    let meta = serve(
+        &json!({"type": "video_metadata_call", "video_id": vid}),
+        &msgs,
+    );
     let meta_val: Value = serde_json::from_str(meta.as_str().unwrap()).unwrap();
     assert!((meta_val["duration_seconds"].as_f64().unwrap() - 1.0).abs() < 0.25);
     assert_eq!(meta_val["width"], 64);
@@ -426,20 +556,29 @@ fn video_serve_and_responses_sampling() {
     let content = read["content"].as_array().unwrap();
     assert!(content.iter().any(|p| p["type"] == "image_url"));
     assert!(content.iter().any(|p| p["type"] == "input_audio"));
-    assert!(read["text_summary"].as_str().unwrap().starts_with("[video_read v-"));
+    assert!(read["text_summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("[video_read v-"));
 
     let prepared = prepare_video_for_responses_default(&src).unwrap();
     assert!(prepared.frame_count > 0);
     assert!(prepared.parts.iter().any(|p| p["type"] == "input_audio"));
     assert!(!prepared.format_note(None).is_empty());
-    assert!(prepared.format_note(Some("omitted_by_model")).contains("audio omitted (model does not support audio)"));
+    assert!(prepared
+        .format_note(Some("omitted_by_model"))
+        .contains("audio omitted (model does not support audio)"));
 
     let with_audio = build_sampled_video_messages("what happens?", &prepared.parts, "note", true);
     assert_eq!(with_audio.len(), 1);
     let wa = with_audio[0]["content"].as_array().unwrap();
-    assert!(wa[0]["text"].as_str().unwrap().starts_with("[note]\n\nwhat happens?"));
+    assert!(wa[0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("[note]\n\nwhat happens?"));
     assert!(wa.iter().any(|p| p["type"] == "input_audio"));
-    let without_audio = build_sampled_video_messages("what happens?", &prepared.parts, "note", false);
+    let without_audio =
+        build_sampled_video_messages("what happens?", &prepared.parts, "note", false);
     let woa = without_audio[0]["content"].as_array().unwrap();
     assert!(woa.iter().all(|p| p["type"] != "input_audio"));
 
@@ -465,7 +604,9 @@ fn video_serve_and_responses_sampling() {
     assert_eq!(calls, 2);
     assert!(saw_audio_second);
     assert_eq!(result.0, "analysis");
-    assert!(result.1.contains("audio omitted (model does not support audio)"));
+    assert!(result
+        .1
+        .contains("audio omitted (model does not support audio)"));
 
     // Non-audio error does not retry.
     let mut attempts = 0;
@@ -486,10 +627,14 @@ fn video_serve_and_responses_sampling() {
 
 #[test]
 fn video_error_predicates_and_note_statuses() {
-    assert!(is_codex_video_unsupported_error("Codex Responses does not support video"));
+    assert!(is_codex_video_unsupported_error(
+        "Codex Responses does not support video"
+    ));
     assert!(!is_codex_video_unsupported_error("other"));
     assert!(is_audio_unsupported_error("audio input is not supported"));
-    assert!(is_audio_unsupported_error("Unsupported content type: input_audio"));
+    assert!(is_audio_unsupported_error(
+        "Unsupported content type: input_audio"
+    ));
     assert!(is_audio_unsupported_error("Invalid value: 'input_audio'"));
     assert!(!is_audio_unsupported_error("audio too large"));
 
@@ -504,10 +649,16 @@ fn video_error_predicates_and_note_statuses() {
         base.format_note(None),
         "Video sampled for Responses API: 12 frames across 33.3s; audio included"
     );
-    assert!(base.format_note(Some("truncated")).contains("audio included (first 24s)"));
+    assert!(base
+        .format_note(Some("truncated"))
+        .contains("audio included (first 24s)"));
     assert!(base.format_note(Some("none")).contains("no audio track"));
-    assert!(base.format_note(Some("oversized")).contains("audio omitted (exceeded 10 MiB limit)"));
-    assert!(base.format_note(Some("failed")).contains("audio extraction failed"));
+    assert!(base
+        .format_note(Some("oversized"))
+        .contains("audio omitted (exceeded 10 MiB limit)"));
+    assert!(base
+        .format_note(Some("failed"))
+        .contains("audio extraction failed"));
     assert!(base.format_note(Some("weird")).contains("weird"));
     let no_dur = PreparedVideoMedia {
         duration: None,
@@ -566,15 +717,23 @@ fn audio_eviction_core_shapes_and_markers() {
     assert!(n > 0);
     assert!(!retired.is_empty());
     let parts = over[0]["content"].as_array().unwrap();
-    assert!(serde_json::to_string(&over).unwrap().contains("an earlier clip was removed"));
-    assert!(parts.iter().any(|p| p["type"] == "text" && p["text"].as_str().unwrap().contains("[audio omitted:")));
+    assert!(serde_json::to_string(&over)
+        .unwrap()
+        .contains("an earlier clip was removed"));
+    assert!(parts
+        .iter()
+        .any(|p| p["type"] == "text" && p["text"].as_str().unwrap().contains("[audio omitted:")));
     // already-retired clips stay retired even if now under budget
     let (again, _) = retire_outbound_audio(&over, Some(&mut retired), 1000.0);
-    assert!(serde_json::to_string(&again).unwrap().contains("[audio omitted:"));
+    assert!(serde_json::to_string(&again)
+        .unwrap()
+        .contains("[audio omitted:"));
 
     let (stripped, sn) = strip_audio_parts(&[msg.clone()], UNSUPPORTED);
     assert_eq!(sn, 3);
-    assert!(serde_json::to_string(&stripped).unwrap().contains("this model does not take audio input"));
+    assert!(serde_json::to_string(&stripped)
+        .unwrap()
+        .contains("this model does not take audio input"));
     let (collapsed, cn) = collapse_video_groups(
         &[json!({"role": "user", "content": [
             {"type": "text", "text": "[Video frames from /tmp/v.mp4 | 2 frames]"},
@@ -588,7 +747,10 @@ fn audio_eviction_core_shapes_and_markers() {
     assert_eq!(cn, 1);
     let cparts = collapsed[0]["content"].as_array().unwrap();
     assert_eq!(cparts.len(), 2);
-    assert_eq!(cparts[0]["text"], "[video omitted: no video; file at /tmp/v.mp4]");
+    assert_eq!(
+        cparts[0]["text"],
+        "[video omitted: no video; file at /tmp/v.mp4]"
+    );
     assert_eq!(cparts[1]["text"], "keep");
 
     // only restricts group indices
@@ -605,11 +767,18 @@ fn audio_eviction_core_shapes_and_markers() {
     let (only_one, count) = collapse_video_groups(&multi, "r", Some(&[0]));
     assert_eq!(count, 1);
     let oparts = only_one[0]["content"].as_array().unwrap();
-    assert!(oparts[0]["text"].as_str().unwrap().contains("file at /tmp/a.mp4"));
-    assert!(serde_json::to_string(&only_one[1]).unwrap().contains("/tmp/b.mp4"));
+    assert!(oparts[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("file at /tmp/a.mp4"));
+    assert!(serde_json::to_string(&only_one[1])
+        .unwrap()
+        .contains("/tmp/b.mp4"));
 
     assert!(has_audio_or_video(&[msg.clone()]));
-    assert!(!has_audio_or_video(&[json!({"role": "user", "content": "hi"})]));
+    assert!(!has_audio_or_video(&[
+        json!({"role": "user", "content": "hi"})
+    ]));
 }
 
 #[test]
@@ -625,7 +794,9 @@ fn audio_route_prepare_recovery_and_stale_strip() {
     st.provider = "custom".into();
     st.model = "m".into();
     let out = prepare_audio_for_route(&mut st, None, vec![msg.clone()]);
-    assert!(serde_json::to_string(&out).unwrap().contains("this model does not take audio input"));
+    assert!(serde_json::to_string(&out)
+        .unwrap()
+        .contains("this model does not take audio input"));
 
     // route override supports audio -> preserved
     let cfg = json!({"model": {"provider": "custom", "default": "m", "supports_audio": true}});
@@ -635,7 +806,9 @@ fn audio_route_prepare_recovery_and_stale_strip() {
     st2.model = "m".into();
     st2.requested_provider = "custom".into();
     let out2 = prepare_audio_for_route(&mut st2, Some(&cfg), vec![msg.clone()]);
-    assert!(serde_json::to_string(&out2).unwrap().contains("\"type\":\"input_audio\""));
+    assert!(serde_json::to_string(&out2)
+        .unwrap()
+        .contains("\"type\":\"input_audio\""));
 
     // video group collapsed when vision unsupported
     let vmsg = json!({"role": "user", "content": [
@@ -645,20 +818,31 @@ fn audio_route_prepare_recovery_and_stale_strip() {
     let mut st3 = AudioEvictionState::new(None);
     st3.api_mode = "chat_completions".into();
     let out3 = prepare_audio_for_route(&mut st3, None, vec![vmsg]);
-    assert!(serde_json::to_string(&out3).unwrap().contains("this model does not take video input"));
+    assert!(serde_json::to_string(&out3)
+        .unwrap()
+        .contains("this model does not take video input"));
 
     assert!(is_audio_too_large_error_text("AUDIO_TOO_LARGE"));
     assert!(is_audio_too_large_error_text("audio input is too large"));
     assert!(is_audio_too_large_error(&json!("audio_too_large")));
-    assert!(is_audio_too_large_error(&json!({"error": {"code": "audio_too_large"}})));
-    assert!(is_audio_too_large_error(&json!({"error": {"message": "audio input is too large"}})));
+    assert!(is_audio_too_large_error(
+        &json!({"error": {"code": "audio_too_large"}})
+    ));
+    assert!(is_audio_too_large_error(
+        &json!({"error": {"message": "audio input is too large"}})
+    ));
     assert!(!is_audio_too_large_error(&json!({"error": "rate limit"})));
 
     let mut state = AudioEvictionState::new(Some("s".into()));
     let mut api = vec![msg.clone()];
     let retry = RetryState::default();
     let mut mock = retry.clone();
-    assert!(!recover_audio_too_large(&mut state, &json!("other"), &mut api, Some(&mut mock)));
+    assert!(!recover_audio_too_large(
+        &mut state,
+        &json!("other"),
+        &mut api,
+        Some(&mut mock)
+    ));
     assert!(!mock.audio_too_large_retry_attempted);
     assert!(recover_audio_too_large(
         &mut state,
@@ -668,7 +852,9 @@ fn audio_route_prepare_recovery_and_stale_strip() {
     ));
     assert!(mock.audio_too_large_retry_attempted);
     assert_eq!(state.budget_seconds(), 5.0);
-    assert!(serde_json::to_string(&api).unwrap().contains("[audio omitted:"));
+    assert!(serde_json::to_string(&api)
+        .unwrap()
+        .contains("[audio omitted:"));
     // second recovery attempt latches false
     assert!(!recover_audio_too_large(
         &mut state,
@@ -701,7 +887,9 @@ fn audio_route_prepare_recovery_and_stale_strip() {
         anchor.clone(),
     ];
     let kept = strip_stale_audio_and_video(&stale, 0..0);
-    assert!(kept[0].to_string().contains("removed at context compaction"));
+    assert!(kept[0]
+        .to_string()
+        .contains("removed at context compaction"));
     assert!(kept[2].to_string().contains("\"type\":\"input_audio\""));
     let spared = strip_stale_audio_and_video(&stale, 0..1);
     assert!(spared[0].to_string().contains("\"type\":\"input_audio\""));
@@ -710,7 +898,10 @@ fn audio_route_prepare_recovery_and_stale_strip() {
 #[test]
 fn compress_thresholds_and_routes() {
     assert_eq!(resolve_compact_threshold(None, None), 200_000);
-    assert_eq!(resolve_compact_threshold(None, Some(&json!(300_000))), 291_808);
+    assert_eq!(
+        resolve_compact_threshold(None, Some(&json!(300_000))),
+        291_808
+    );
     assert_eq!(resolve_compact_threshold(None, Some(&json!(10_000))), 1_808);
     assert_eq!(resolve_compact_threshold(None, Some(&json!(1_000))), 1_024);
     assert_eq!(
@@ -721,19 +912,36 @@ fn compress_thresholds_and_routes() {
         resolve_compact_threshold(Some(&json!(500_000)), Some(&json!(300_000))),
         291_808
     );
-    assert_eq!(resolve_compact_threshold(Some(&json!(50_000)), None), 50_000);
+    assert_eq!(
+        resolve_compact_threshold(Some(&json!(50_000)), None),
+        50_000
+    );
     assert_eq!(resolve_compact_threshold(Some(&json!(true)), None), 200_000);
     assert_eq!(resolve_compact_threshold(Some(&json!(12.5)), None), 200_000);
     assert_eq!(resolve_compact_threshold(Some(&json!(0)), None), 200_000);
     assert_eq!(resolve_compact_threshold(Some(&json!(-3)), None), 200_000);
 
-    assert!(is_official_codex_base_url("https://chatgpt.com/backend-api/codex"));
-    assert!(is_official_codex_base_url("https://chatgpt.com/backend-api/codex/"));
-    assert!(is_official_codex_base_url("https://chatgpt.com/backend-api/codex/v1"));
-    assert!(!is_official_codex_base_url("https://chatgpt.com/backend-api/codexevil"));
-    assert!(!is_official_codex_base_url("http://chatgpt.com/backend-api/codex"));
-    assert!(!is_official_codex_base_url("https://chatgpt.com:8443/backend-api/codex"));
-    assert!(!is_official_codex_base_url("https://proxy.example/backend-api/codex"));
+    assert!(is_official_codex_base_url(
+        "https://chatgpt.com/backend-api/codex"
+    ));
+    assert!(is_official_codex_base_url(
+        "https://chatgpt.com/backend-api/codex/"
+    ));
+    assert!(is_official_codex_base_url(
+        "https://chatgpt.com/backend-api/codex/v1"
+    ));
+    assert!(!is_official_codex_base_url(
+        "https://chatgpt.com/backend-api/codexevil"
+    ));
+    assert!(!is_official_codex_base_url(
+        "http://chatgpt.com/backend-api/codex"
+    ));
+    assert!(!is_official_codex_base_url(
+        "https://chatgpt.com:8443/backend-api/codex"
+    ));
+    assert!(!is_official_codex_base_url(
+        "https://proxy.example/backend-api/codex"
+    ));
 
     assert_eq!(
         normalize_route_base_url("HTTPS://API.OpenAI.COM:443/v1/?a=1"),
@@ -743,18 +951,42 @@ fn compress_thresholds_and_routes() {
         normalize_route_base_url("https://Example.COM:443/Responses/"),
         "https://example.com/Responses"
     );
-    assert_eq!(normalize_route_base_url("https://x.test/p?"), "https://x.test/p?");
-    assert_eq!(wire_model_identity(Some("gpt-6.3-astra-900k")).as_deref(), Some("gpt-6.3-astra"));
-    assert_eq!(strip_codex_context_variant_suffix(Some("gpt-6.3-astra-900k")), "gpt-6.3-astra");
+    assert_eq!(
+        normalize_route_base_url("https://x.test/p?"),
+        "https://x.test/p?"
+    );
+    assert_eq!(
+        wire_model_identity(Some("gpt-6.3-astra-900k")).as_deref(),
+        Some("gpt-6.3-astra")
+    );
+    assert_eq!(
+        strip_codex_context_variant_suffix(Some("gpt-6.3-astra-900k")),
+        "gpt-6.3-astra"
+    );
     assert_eq!(strip_codex_context_variant_suffix(None), "");
     assert_eq!(wire_model_identity(Some("   ")), None);
     assert_is_truthy();
 
-    let f = classify_responses_route(Some("openai-codex"), Some("https://chatgpt.com/backend-api/codex"), None, None);
+    let f = classify_responses_route(
+        Some("openai-codex"),
+        Some("https://chatgpt.com/backend-api/codex"),
+        None,
+        None,
+    );
     assert!(f.is_codex_backend && !f.is_xai_responses);
-    let f2 = classify_responses_route(Some("custom"), Some("https://chatgpt.com/backend-api/codex/x"), None, None);
+    let f2 = classify_responses_route(
+        Some("custom"),
+        Some("https://chatgpt.com/backend-api/codex/x"),
+        None,
+        None,
+    );
     assert!(f2.is_codex_backend);
-    let f3 = classify_responses_route(Some("custom"), Some("https://chatgpt.com/backend-api/other"), None, None);
+    let f3 = classify_responses_route(
+        Some("custom"),
+        Some("https://chatgpt.com/backend-api/other"),
+        None,
+        None,
+    );
     assert!(!f3.is_codex_backend);
     let f4 = classify_responses_route(Some("xai"), Some("https://api.x.ai/v1"), None, None);
     assert!(f4.is_xai_responses);
@@ -765,8 +997,14 @@ fn compress_thresholds_and_routes() {
     );
     let mut ep = EndpointQuirks::default();
     ep.issuer_kind = "endpoint-x".into();
-    assert_eq!(classify_responses_issuer(false, true, None, Some(&ep)), "endpoint-x");
-    assert_eq!(classify_responses_issuer(false, true, None, None), "codex_backend");
+    assert_eq!(
+        classify_responses_issuer(false, true, None, Some(&ep)),
+        "endpoint-x"
+    );
+    assert_eq!(
+        classify_responses_issuer(false, true, None, None),
+        "codex_backend"
+    );
     assert_eq!(
         classify_responses_issuer(false, false, Some("https://API.OpenAI.COM/v1/"), None),
         "other:https://api.openai.com/v1"
@@ -836,8 +1074,16 @@ fn compress_settings_capabilities_and_context_management() {
         Some("openai-codex"),
         Some("https://chatgpt.com/backend-api/codex")
     ));
-    assert!(is_native_compaction_model(Some("gpt-5.6-sol"), Some("custom"), None));
-    assert!(!is_native_compaction_model(Some("gpt-5"), Some("custom"), None));
+    assert!(is_native_compaction_model(
+        Some("gpt-5.6-sol"),
+        Some("custom"),
+        None
+    ));
+    assert!(!is_native_compaction_model(
+        Some("gpt-5"),
+        Some("custom"),
+        None
+    ));
     assert!(is_direct_openai_route("", true));
     assert!(is_direct_openai_route("https://api.openai.com/v1", false));
     assert!(!is_direct_openai_route("https://proxy.example/v1", false));
@@ -845,7 +1091,10 @@ fn compress_settings_capabilities_and_context_management() {
     let mut a = agent();
     a.context_compressor.as_mut().unwrap().threshold_tokens = Some(100_000);
     let cm = native_compaction_context_management(&a, true, false, None).unwrap();
-    assert_eq!(cm, vec![json!({"type": "compaction", "compact_threshold": 91_808})]);
+    assert_eq!(
+        cm,
+        vec![json!({"type": "compaction", "compact_threshold": 91_808})]
+    );
 
     // runtime capability gates
     let mut caps = HashMap::new();
@@ -880,7 +1129,9 @@ fn compress_settings_capabilities_and_context_management() {
     proxy.provider = Some("custom".into());
     proxy.model = Some("gpt-5.6-sol".into());
     assert!(native_compaction_context_management(&proxy, false, false, None).is_none());
-    proxy.capabilities.insert("openai_native_compaction".to_string(), true);
+    proxy
+        .capabilities
+        .insert("openai_native_compaction".to_string(), true);
     assert!(native_compaction_context_management(&proxy, false, false, None).is_some());
 
     assert_eq!(
@@ -894,14 +1145,28 @@ fn compress_settings_capabilities_and_context_management() {
         Some(&true)
     );
     assert_eq!(
-        resolve_native_compaction_capabilities(Some("gpt-5"), Some("https://proxy/v1"), Some("custom"), false)
-            .get("native_compaction"),
+        resolve_native_compaction_capabilities(
+            Some("gpt-5"),
+            Some("https://proxy/v1"),
+            Some("custom"),
+            false
+        )
+        .get("native_compaction"),
         Some(&false)
     );
 
-    assert!(is_native_compaction_rejection("Unknown field: context_management", Some(400)));
-    assert!(!is_native_compaction_rejection("Unknown field: context_management", Some(500)));
-    assert!(!is_native_compaction_rejection("invalid context_management value", Some(422)));
+    assert!(is_native_compaction_rejection(
+        "Unknown field: context_management",
+        Some(400)
+    ));
+    assert!(!is_native_compaction_rejection(
+        "Unknown field: context_management",
+        Some(500)
+    ));
+    assert!(!is_native_compaction_rejection(
+        "invalid context_management value",
+        Some(422)
+    ));
     assert!(!is_native_compaction_rejection("rate limited", Some(400)));
 }
 
@@ -911,12 +1176,19 @@ fn compress_checkpoints_and_compacted_messages() {
     assert!(!has_compaction_checkpoint(&[item.clone()]));
     let cp = json!({"type": "compaction", "encrypted_content": "c1"});
     assert!(has_compaction_checkpoint(&[item.clone(), cp.clone()]));
-    assert!(!has_compaction_checkpoint(&[json!({"type": "compaction", "encrypted_content": "  "})]));
+    assert!(!has_compaction_checkpoint(&[
+        json!({"type": "compaction", "encrypted_content": "  "})
+    ]));
 
-    let prior = vec![json!({"type": "compaction", "encrypted_content": "old"}), item.clone()];
+    let prior = vec![
+        json!({"type": "compaction", "encrypted_content": "old"}),
+        item.clone(),
+    ];
     let new = vec![item.clone()];
     let merged = merge_interim_reasoning_items(&prior, &new);
-    assert!(merged.iter().any(|v| v.get("encrypted_content") == Some(&json!("old"))));
+    assert!(merged
+        .iter()
+        .any(|v| v.get("encrypted_content") == Some(&json!("old"))));
     assert!(merged.iter().any(|v| v["encrypted_content"] == "e1"));
     let new_cp = vec![cp.clone()];
     let merged2 = merge_interim_reasoning_items(&prior, &new_cp);
@@ -932,7 +1204,10 @@ fn compress_checkpoints_and_compacted_messages() {
             {"type": "reasoning", "encrypted_content": "r2"}
         ]}),
     ];
-    assert_eq!(newest_checkpoint_carrier(&messages, "codex_reasoning_items"), Some(1));
+    assert_eq!(
+        newest_checkpoint_carrier(&messages, "codex_reasoning_items"),
+        Some(1)
+    );
     let payloads = checkpoint_payloads(&messages);
     assert!(payloads.contains("older"));
     assert!(!payloads.contains("r1"));
@@ -943,7 +1218,10 @@ fn compress_checkpoints_and_compacted_messages() {
     })];
     let built = build_compacted_messages(&messages, &incoming);
     assert!(built[0].get("_db_persisted").is_none());
-    let last = built.iter().rposition(|m| m["role"] == "assistant").unwrap();
+    let last = built
+        .iter()
+        .rposition(|m| m["role"] == "assistant")
+        .unwrap();
     let items = built[last]["codex_reasoning_items"].as_array().unwrap();
     assert!(items.iter().any(|i| i["encrypted_content"] == "newcp"));
     // older shadowed checkpoint was dropped before the newest carrier
@@ -1050,10 +1328,16 @@ fn compress_extract_route_and_manual_flow() {
     let req = sent.unwrap();
     assert_eq!(req["stream"], true);
     assert!(req.get("context_management").is_none());
-    assert_eq!(req["input"].as_array().unwrap().last().unwrap(), &json!({"type": "compaction_trigger"}));
+    assert_eq!(
+        req["input"].as_array().unwrap().last().unwrap(),
+        &json!({"type": "compaction_trigger"})
+    );
     assert_eq!(req["input"][0]["role"], "system");
     assert_eq!(req["input"][0]["content"], "system prompt");
-    assert_eq!(req["reasoning_config"], json!({"enabled": true, "effort": "low"}));
+    assert_eq!(
+        req["reasoning_config"],
+        json!({"enabled": true, "effort": "low"})
+    );
     let st = a.context_compressor.as_ref().unwrap();
     assert!(st.awaiting_real_usage_after_compression);
     assert_eq!(st.last_compression_rough_tokens, 0);
@@ -1071,15 +1355,10 @@ fn compress_extract_route_and_manual_flow() {
 
     // failure outcomes return None and leave flags untouched
     let mut fail_agent = agent();
-    let fail = try_native_manual_compaction(
-        &mut fail_agent,
-        &messages,
-        None,
-        true,
-        None,
-        None,
-        |_| Err("network".into()),
-    );
+    let fail =
+        try_native_manual_compaction(&mut fail_agent, &messages, None, true, None, None, |_| {
+            Err("network".into())
+        });
     assert!(fail.is_none());
     let st = fail_agent.context_compressor.as_ref().unwrap();
     assert!(!st.awaiting_real_usage_after_compression);
@@ -1093,21 +1372,21 @@ fn compress_extract_route_and_manual_flow() {
         true,
         None,
         None,
-        |_| Ok(json!({"status": "incomplete", "output": [{"type": "compaction", "encrypted_content": "x"}]})),
+        |_| {
+            Ok(
+                json!({"status": "incomplete", "output": [{"type": "compaction", "encrypted_content": "x"}]}),
+            )
+        },
     );
     assert!(fail2.is_none());
     let empty_agent = agent();
     let mut empty_a = empty_agent;
-    assert!(try_native_manual_compaction(
-        &mut empty_a,
-        &[],
-        None,
-        true,
-        None,
-        None,
-        |_| Ok(json!({"status": "completed", "output": []}))
-    )
-    .is_none());
+    assert!(
+        try_native_manual_compaction(&mut empty_a, &[], None, true, None, None, |_| Ok(
+            json!({"status": "completed", "output": []})
+        ))
+        .is_none()
+    );
 
     // wrapper: native only for force with empty focus; falls back on native None
     let wrapper_agent = agent();
@@ -1130,7 +1409,9 @@ fn compress_extract_route_and_manual_flow() {
             |_msgs| Some(vec![]),
             |_req| {
                 native_called += 1;
-                Ok(json!({"status": "completed", "output": [{"type": "compaction", "encrypted_content": "c"}]}))
+                Ok(
+                    json!({"status": "completed", "output": [{"type": "compaction", "encrypted_content": "c"}]}),
+                )
             },
         );
         let mut wa2 = wrapper_agent.clone();

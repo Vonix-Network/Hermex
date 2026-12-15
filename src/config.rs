@@ -2172,7 +2172,15 @@ fn migrate_gpt_live_model(config: &mut Value) -> bool {
 pub const TURN_LIMIT_UNLIMITED: i64 = i64::MAX;
 
 const UNLIMITED_SPELLINGS: &[&str] = &[
-    "none", "null", "unlimited", "infinite", "infinity", "inf", "∞", "-1", "0",
+    "none",
+    "null",
+    "unlimited",
+    "infinite",
+    "infinity",
+    "inf",
+    "∞",
+    "-1",
+    "0",
 ];
 
 /// Normalize a raw `agent.max_turns` value into an int iteration cap (always >= 1).
@@ -2435,10 +2443,7 @@ pub fn normalize_root_model_keys(config: &Value) -> Value {
                 .unwrap_or_default();
             let outer = outer.trim();
             if outer.is_empty() || outer == "auto" {
-                model.insert(
-                    key("provider"),
-                    Value::String(nested_provider.to_owned()),
-                );
+                model.insert(key("provider"), Value::String(nested_provider.to_owned()));
             }
         }
     }
@@ -2566,9 +2571,8 @@ pub fn strip_default_values(
     let mut preserve = preserve_keys.cloned().unwrap_or_default();
     preserve.insert(vec![CONFIG_VERSION_KEY.to_owned()]);
     let mut path = Vec::new();
-    strip(config, Some(defaults), &mut path, &preserve).unwrap_or_else(|| {
-        Value::Mapping(Mapping::new())
-    })
+    strip(config, Some(defaults), &mut path, &preserve)
+        .unwrap_or_else(|| Value::Mapping(Mapping::new()))
 }
 
 // ---- Version and file helpers ------------------------------------------

@@ -221,7 +221,9 @@ fn clear_ssh_env() {
 
 #[test]
 fn ssh_config_from_env_reads_terminal_host_config_and_key_auth() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     clear_ssh_env();
     std::env::set_var("TERMINAL_SSH_HOST", "env.example");
     std::env::set_var("TERMINAL_SSH_USER", "bob");
@@ -243,7 +245,9 @@ fn ssh_config_from_env_reads_terminal_host_config_and_key_auth() {
 
 #[test]
 fn ssh_config_from_env_keeps_hermes_fallbacks_and_defaults_to_agent() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     clear_ssh_env();
     std::env::set_var("HERMES_SSH_HOST", "legacy.example");
     std::env::set_var("HERMES_SSH_USER", "carol");
@@ -284,9 +288,10 @@ fn ssh_workspace_sync_pushes_pulls_and_removes_files_over_ssh() {
     let remote_root_text = remote_root.to_string_lossy().into_owned();
     let remote_file = format!("{remote_root_text}/a.txt");
 
-    let mut sync =
-        FileSync::new(vec![Mapping::new(&local, remote_file.clone()).expect("mapping")])
-            .expect("engine");
+    let mut sync = FileSync::new(vec![
+        Mapping::new(&local, remote_file.clone()).expect("mapping")
+    ])
+    .expect("engine");
     let mut transport =
         SshSyncTransport::new(SshBackend::new(ssh_config(executable)), &remote_root_text)
             .expect("transport");
@@ -340,9 +345,12 @@ fn ssh_workspace_sync_maps_local_tree_under_remote_root() {
     let remote_root = fixture.dir("remote");
     let remote_root_text = remote_root.to_string_lossy().into_owned();
 
-    let mut sync =
-        SshWorkspaceSync::new(SshBackend::new(ssh_config(executable)), &local_root, &remote_root_text)
-            .expect("workspace sync");
+    let mut sync = SshWorkspaceSync::new(
+        SshBackend::new(ssh_config(executable)),
+        &local_root,
+        &remote_root_text,
+    )
+    .expect("workspace sync");
     let report = sync.sync(false).expect("sync workspace");
     assert_eq!(report.push_count(), 2, "{}", report.summary());
     assert_eq!(
@@ -372,12 +380,19 @@ fn ssh_multiplex_argv_is_stable_and_control_lifecycle_works() {
         Some("sock")
     );
     assert_eq!(
-        socket.file_stem().and_then(|stem| stem.to_str()).map(str::len),
+        socket
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::len),
         Some(16)
     );
     #[cfg(unix)]
     {
-        let mode = fs::metadata(&control_dir).expect("control dir").permissions().mode() & 0o777;
+        let mode = fs::metadata(&control_dir)
+            .expect("control dir")
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o700);
     }
     let same = SshBackend::new(ssh_config(PathBuf::from("/other/ssh")))
@@ -391,14 +406,26 @@ fn ssh_multiplex_argv_is_stable_and_control_lifecycle_works() {
     let run_args = calls(&log).remove(0).args;
     let expected_socket_option = format!("ControlPath={}", socket.display());
     assert!(run_args.contains(&expected_socket_option), "{run_args:?}");
-    assert!(run_args.contains(&"ControlMaster=auto".to_owned()), "{run_args:?}");
-    assert!(run_args.contains(&"ControlPersist=300".to_owned()), "{run_args:?}");
+    assert!(
+        run_args.contains(&"ControlMaster=auto".to_owned()),
+        "{run_args:?}"
+    );
+    assert!(
+        run_args.contains(&"ControlPersist=300".to_owned()),
+        "{run_args:?}"
+    );
     assert!(
         run_args.contains(&"StrictHostKeyChecking=accept-new".to_owned()),
         "{run_args:?}"
     );
-    assert!(run_args.contains(&"ServerAliveInterval=15".to_owned()), "{run_args:?}");
-    assert!(run_args.contains(&"ServerAliveCountMax=3".to_owned()), "{run_args:?}");
+    assert!(
+        run_args.contains(&"ServerAliveInterval=15".to_owned()),
+        "{run_args:?}"
+    );
+    assert!(
+        run_args.contains(&"ServerAliveCountMax=3".to_owned()),
+        "{run_args:?}"
+    );
 
     assert!(backend.is_connected().expect("check status"));
     fs::write(&socket, "stale").expect("stale socket marker");
@@ -408,16 +435,28 @@ fn ssh_multiplex_argv_is_stable_and_control_lifecycle_works() {
     let recorded = calls(&log);
     let check = recorded
         .iter()
-        .find(|call| call.args.get(0).map(String::as_str) == Some("-O")
-            && call.args.get(1).map(String::as_str) == Some("check"))
+        .find(|call| {
+            call.args.get(0).map(String::as_str) == Some("-O")
+                && call.args.get(1).map(String::as_str) == Some("check")
+        })
         .expect("-O check call");
-    assert!(check.args.contains(&expected_socket_option), "{:?}", check.args);
+    assert!(
+        check.args.contains(&expected_socket_option),
+        "{:?}",
+        check.args
+    );
     let exit = recorded
         .iter()
-        .find(|call| call.args.get(0).map(String::as_str) == Some("-O")
-            && call.args.get(1).map(String::as_str) == Some("exit"))
+        .find(|call| {
+            call.args.get(0).map(String::as_str) == Some("-O")
+                && call.args.get(1).map(String::as_str) == Some("exit")
+        })
         .expect("-O exit call");
-    assert!(exit.args.contains(&expected_socket_option), "{:?}", exit.args);
+    assert!(
+        exit.args.contains(&expected_socket_option),
+        "{:?}",
+        exit.args
+    );
     let target = format!("{}@{}", "alice", "example.test");
     assert!(check.args.contains(&target), "{:?}", check.args);
     assert!(exit.args.contains(&target), "{:?}", exit.args);
@@ -449,22 +488,22 @@ fn ssh_reconnect_closes_stale_master_and_probes_the_host() {
     fs::write(&socket, "stale").expect("stale socket marker");
     let outcome = backend.reconnect().expect("reconnect succeeds");
     assert_eq!(outcome.exit_code, 0);
-    assert!(outcome.stdout.contains("SSH connection established"), "{outcome:?}");
+    assert!(
+        outcome.stdout.contains("SSH connection established"),
+        "{outcome:?}"
+    );
     assert!(!socket.exists());
 
     let recorded = calls(&log);
     assert_eq!(recorded.len(), 3, "{recorded:?}");
-    assert_eq!(
-        recorded[1].args.get(0).map(String::as_str),
-        Some("-O")
-    );
-    assert_eq!(
-        recorded[1].args.get(1).map(String::as_str),
-        Some("exit")
-    );
+    assert_eq!(recorded[1].args.get(0).map(String::as_str), Some("-O"));
+    assert_eq!(recorded[1].args.get(1).map(String::as_str), Some("exit"));
     let last = recorded[2].args.last().expect("remote command");
     assert!(last.contains("SSH connection established"), "{last}");
-    assert_eq!(recorded[2].args[recorded[2].args.len() - 2], "alice@example.test");
+    assert_eq!(
+        recorded[2].args[recorded[2].args.len() - 2],
+        "alice@example.test"
+    );
 }
 
 #[test]

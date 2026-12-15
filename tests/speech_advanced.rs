@@ -3,12 +3,11 @@
 //! guards (L13-02).
 
 use hermes_agent_rs::speech::{
-    has_speech, is_tts_echo, is_voice_stop_phrase, is_whisper_hallucination,
-    live_access_status, open_with_fallback, ordered_live_credentials, rejects_key,
-    shown_text, stt_cut_points, stt_preview_available, stt_upload_limit, vendor_reason,
-    voice_stop_hint, EngineAccess, LiveAuthMode, LiveCredential, LiveOpenError, VendorRefusal,
-    AUTH_AUTO, AUTH_NOUS, AUTH_SUBSCRIPTION, KIND_API_KEY, KIND_NOUS, KIND_SUBSCRIPTION,
-    MIN_ATTEMPT_S, STARTUP_BUDGET_S,
+    has_speech, is_tts_echo, is_voice_stop_phrase, is_whisper_hallucination, live_access_status,
+    open_with_fallback, ordered_live_credentials, rejects_key, shown_text, stt_cut_points,
+    stt_preview_available, stt_upload_limit, vendor_reason, voice_stop_hint, EngineAccess,
+    LiveAuthMode, LiveCredential, LiveOpenError, VendorRefusal, AUTH_AUTO, AUTH_NOUS,
+    AUTH_SUBSCRIPTION, KIND_API_KEY, KIND_NOUS, KIND_SUBSCRIPTION, MIN_ATTEMPT_S, STARTUP_BUDGET_S,
 };
 use std::cell::RefCell;
 use std::time::Duration;
@@ -102,34 +101,45 @@ fn live_access_status_reports_available_credentials_and_reasons() {
 
 #[test]
 fn vendor_reason_extracts_documented_error_shapes() {
-    assert_eq!(
-        vendor_reason(r#"{"detail":"bad key"}"#),
-        "bad key"
-    );
+    assert_eq!(vendor_reason(r#"{"detail":"bad key"}"#), "bad key");
     assert_eq!(
         vendor_reason(r#"{"error":{"message":"quota spent"}}"#),
         "quota spent"
     );
-    assert_eq!(
-        vendor_reason(r#"{"error":"plain"}"#),
-        "plain"
-    );
+    assert_eq!(vendor_reason(r#"{"error":"plain"}"#), "plain");
     assert_eq!(vendor_reason("  plain body  "), "plain body");
 }
 
 #[test]
 fn rejects_key_only_treats_auth_failures_as_bad_keys() {
     assert!(rejects_key(401, r#"{"error":{"message":"invalid"}}"#));
-    assert!(rejects_key(400, r#"{"error":{"message":"invalid api_key"}}"#));
-    assert!(rejects_key(403, r#"{"error":{"message":"API key lacks permission"}}"#));
-    assert!(!rejects_key(403, r#"{"error":{"message":"region not supported"}}"#));
-    assert!(!rejects_key(403, r#"{"error":{"message":"billing limit reached"}}"#));
+    assert!(rejects_key(
+        400,
+        r#"{"error":{"message":"invalid api_key"}}"#
+    ));
+    assert!(rejects_key(
+        403,
+        r#"{"error":{"message":"API key lacks permission"}}"#
+    ));
+    assert!(!rejects_key(
+        403,
+        r#"{"error":{"message":"region not supported"}}"#
+    ));
+    assert!(!rejects_key(
+        403,
+        r#"{"error":{"message":"billing limit reached"}}"#
+    ));
     assert!(!rejects_key(429, r#"{"detail":"quota"}"#));
 }
 
 #[test]
 fn debug_output_never_leaks_live_bearer() {
-    let c = cred(KIND_API_KEY, "sk-super-secret", "OpenAI API key", "OPENAI_API_KEY");
+    let c = cred(
+        KIND_API_KEY,
+        "sk-super-secret",
+        "OpenAI API key",
+        "OPENAI_API_KEY",
+    );
     let printed = format!("{c:?}");
     assert!(!printed.contains("sk-super-secret"), "{printed}");
     assert!(printed.contains("OpenAI API key"), "{printed}");
@@ -152,7 +162,10 @@ fn auto_falls_back_after_refusal_and_reports_the_move() {
         |credential, timeout| {
             seen.borrow_mut().push((credential.kind.clone(), timeout));
             if credential.kind == KIND_SUBSCRIPTION {
-                Err(VendorRefusal::new(429, r#"{"error":{"message":"allowance used"}}"#))
+                Err(VendorRefusal::new(
+                    429,
+                    r#"{"error":{"message":"allowance used"}}"#,
+                ))
             } else {
                 Ok("session-opened")
             }
@@ -225,7 +238,10 @@ fn rejected_key_is_reported_with_the_replacement_location() {
     .expect_err("rejected key");
 
     match error {
-        LiveOpenError::KeyRejected { key: reported, message } => {
+        LiveOpenError::KeyRejected {
+            key: reported,
+            message,
+        } => {
             assert_eq!(reported, "OPENAI_API_KEY");
             assert!(message.contains("rejected the API key"), "{message}");
             assert!(message.contains("OPENAI_API_KEY"), "{message}");
@@ -282,15 +298,26 @@ fn voice_stop_phrase_is_exact_and_hint_uses_first_phrase() {
     assert!(is_voice_stop_phrase("  \"stop!\" ", &["stop"]));
     assert!(!is_voice_stop_phrase("stop doing that", &["stop"]));
     assert!(!is_voice_stop_phrase("stop", &[]));
-    assert_eq!(voice_stop_hint(&["stop", "halt"]), "Say \"stop\" to end the voice chat.");
+    assert_eq!(
+        voice_stop_hint(&["stop", "halt"]),
+        "Say \"stop\" to end the voice chat."
+    );
     assert_eq!(voice_stop_hint(&[]), "");
 }
 
 #[test]
 fn tts_echo_guard_catches_whole_and_fragment_captures() {
     let spoken = "The lighthouse stands at the edge of the harbor and shines every night.";
-    assert!(is_tts_echo("the lighthouse stands at the edge of the harbor", spoken, 0.6));
-    assert!(is_tts_echo("the lighthouse stands at the edge of the harbor and shines every night", spoken, 0.6));
+    assert!(is_tts_echo(
+        "the lighthouse stands at the edge of the harbor",
+        spoken,
+        0.6
+    ));
+    assert!(is_tts_echo(
+        "the lighthouse stands at the edge of the harbor and shines every night",
+        spoken,
+        0.6
+    ));
     assert!(!is_tts_echo("wait a moment", spoken, 0.6));
     assert!(!is_tts_echo("", spoken, 0.6));
     // Short interjections skip the fragment fallback.
@@ -313,7 +340,10 @@ fn has_speech_detects_loud_windows_and_ignores_room_tone() {
 
 #[test]
 fn shown_text_drops_trailing_punctuation_only_noise() {
-    assert_eq!(shown_text("Hey there, the weather // // //"), "Hey there, the weather");
+    assert_eq!(
+        shown_text("Hey there, the weather // // //"),
+        "Hey there, the weather"
+    );
     assert_eq!(shown_text("  Hello world ...  "), "Hello world");
     assert_eq!(shown_text("Hello world"), "Hello world");
     assert_eq!(shown_text("!!!!"), "!!!!");
@@ -322,27 +352,90 @@ fn shown_text_drops_trailing_punctuation_only_noise() {
 #[test]
 fn preview_availability_follows_provider_cost_rules() {
     // Local provider preview is on unless voice.streaming_stt is off.
-    assert!(stt_preview_available(true, "local", false, None, "voice", false));
-    assert!(!stt_preview_available(true, "local", false, Some("off"), "voice", false));
-    assert!(stt_preview_available(true, "local_command", false, Some("on"), "voice", false));
+    assert!(stt_preview_available(
+        true, "local", false, None, "voice", false
+    ));
+    assert!(!stt_preview_available(
+        true,
+        "local",
+        false,
+        Some("off"),
+        "voice",
+        false
+    ));
+    assert!(stt_preview_available(
+        true,
+        "local_command",
+        false,
+        Some("on"),
+        "voice",
+        false
+    ));
 
     // Cloud provider only when opted in; dictation honours stt.streaming.
-    assert!(!stt_preview_available(true, "openai", false, None, "voice", false));
-    assert!(stt_preview_available(true, "openai", false, Some("on"), "voice", false));
-    assert!(stt_preview_available(true, "openai", false, None, "dictation", true));
+    assert!(!stt_preview_available(
+        true, "openai", false, None, "voice", false
+    ));
+    assert!(stt_preview_available(
+        true,
+        "openai",
+        false,
+        Some("on"),
+        "voice",
+        false
+    ));
+    assert!(stt_preview_available(
+        true,
+        "openai",
+        false,
+        None,
+        "dictation",
+        true
+    ));
     // voice.streaming_stt governs conversation only; dictation still honours stt.streaming.
-    assert!(stt_preview_available(true, "openai", false, Some("off"), "dictation", true));
+    assert!(stt_preview_available(
+        true,
+        "openai",
+        false,
+        Some("off"),
+        "dictation",
+        true
+    ));
 
     // Never when disabled, streaming wire exists, or provider is none.
-    assert!(!stt_preview_available(false, "local", false, None, "dictation", true));
-    assert!(!stt_preview_available(true, "local", true, None, "dictation", true));
-    assert!(!stt_preview_available(true, "none", false, None, "dictation", true));
+    assert!(!stt_preview_available(
+        false,
+        "local",
+        false,
+        None,
+        "dictation",
+        true
+    ));
+    assert!(!stt_preview_available(
+        true,
+        "local",
+        true,
+        None,
+        "dictation",
+        true
+    ));
+    assert!(!stt_preview_available(
+        true,
+        "none",
+        false,
+        None,
+        "dictation",
+        true
+    ));
 }
 
 #[test]
 fn stt_upload_limits_match_vendor_caps() {
     let mb = 1024 * 1024;
-    assert_eq!(stt_upload_limit("openai", Some("whisper-1")), (25 * mb, Some(600.0)));
+    assert_eq!(
+        stt_upload_limit("openai", Some("whisper-1")),
+        (25 * mb, Some(600.0))
+    );
     assert_eq!(
         stt_upload_limit("openai", Some("gpt-4o-transcribe")),
         (25 * mb, Some(450.0))

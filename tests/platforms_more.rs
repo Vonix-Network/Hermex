@@ -2,8 +2,8 @@
 
 use hermes_agent_rs::platforms::matrix::{
     apply_relation_metadata, build_text_message_content, content_bytes, extract_reply_fallback,
-    is_bot_mentioned, markdown_to_html, mxc_to_http, normalize_bang_command,
-    split_reply_fallback, strip_mention, strip_reply_fallback, MatrixAdapter,
+    is_bot_mentioned, markdown_to_html, mxc_to_http, normalize_bang_command, split_reply_fallback,
+    strip_mention, strip_reply_fallback, MatrixAdapter,
 };
 use hermes_agent_rs::platforms::signal::{
     markdown_to_signal, render_mentions, split_signal_formatted_message, SignalAdapter,
@@ -127,7 +127,9 @@ struct ScriptedServer {
 impl ScriptedServer {
     fn start(script: Vec<ScriptedResponse>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback server");
-        listener.set_nonblocking(true).expect("nonblocking listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
         let port = listener.local_addr().expect("server address").port();
         let state = Arc::new(ServerState {
             script: Mutex::new(VecDeque::from(script)),
@@ -303,10 +305,7 @@ fn webhook_signature_families_and_rejections() {
         verify_webhook_signature(&gitlab, body, SECRET, Some("gitlab")),
         Some("gitlab".to_string())
     );
-    let linear = vec![(
-        "linear-signature".to_string(),
-        hex_hmac(SECRET, body),
-    )];
+    let linear = vec![("linear-signature".to_string(), hex_hmac(SECRET, body))];
     assert_eq!(
         verify_webhook_signature(&linear, body, SECRET, Some("linear")),
         Some("linear".to_string())
@@ -361,7 +360,10 @@ fn webhook_request_auth_route_response_and_dedupe() {
     assert_eq!(response.status, 202);
     let turn = response.turn.expect("turn");
     assert_eq!(turn.text, "Event unknown: ok");
-    assert_eq!(route_from_chat_id(&turn.channel_id).as_deref(), Some("build"));
+    assert_eq!(
+        route_from_chat_id(&turn.channel_id).as_deref(),
+        Some("build")
+    );
     // duplicate delivery id is ignored
     let dup = adapter.handle_request("build", &headers, &body);
     assert_eq!(dup.status, 200);
@@ -405,9 +407,23 @@ fn webhook_request_auth_route_response_and_dedupe() {
 
     // deliver_only log / failure and cron_job
     let mut special = WebhookAdapter::new(AdapterConfig::new("")).with_host("127.0.0.1");
-    special.add_route(WebhookRoute::new("logonly", "x").with_secret("INSECURE_NO_AUTH").with_deliver("log").with_deliver_only(true));
-    special.add_route(WebhookRoute::new("failonly", "x").with_secret("INSECURE_NO_AUTH").with_deliver("http").with_deliver_only(true));
-    special.add_route(WebhookRoute::new("cron", "x").with_secret("INSECURE_NO_AUTH").with_cron_job("nightly"));
+    special.add_route(
+        WebhookRoute::new("logonly", "x")
+            .with_secret("INSECURE_NO_AUTH")
+            .with_deliver("log")
+            .with_deliver_only(true),
+    );
+    special.add_route(
+        WebhookRoute::new("failonly", "x")
+            .with_secret("INSECURE_NO_AUTH")
+            .with_deliver("http")
+            .with_deliver_only(true),
+    );
+    special.add_route(
+        WebhookRoute::new("cron", "x")
+            .with_secret("INSECURE_NO_AUTH")
+            .with_cron_job("nightly"),
+    );
     assert_eq!(special.handle_request("logonly", &[], b"{}").status, 200);
     assert_eq!(special.handle_request("failonly", &[], b"{}").status, 502);
     let cron = special.handle_request("cron", &[], b"{}");
@@ -422,7 +438,10 @@ fn webhook_request_auth_route_response_and_dedupe() {
     // session/chat id roundtrip
     let chat = webhook_session_chat_id("prof", "build", "d1");
     assert_eq!(route_from_chat_id(&chat).as_deref(), Some("build"));
-    assert_eq!(route_from_chat_id("webhook:legacy:rest").as_deref(), Some("legacy"));
+    assert_eq!(
+        route_from_chat_id("webhook:legacy:rest").as_deref(),
+        Some("legacy")
+    );
     // log delivery via adapter trait
     let mut log_delivery = WebhookAdapter::new(AdapterConfig::new(""));
     log_delivery.add_route(WebhookRoute::new("log", "x").with_deliver("log"));
@@ -431,7 +450,9 @@ fn webhook_request_auth_route_response_and_dedupe() {
         .unwrap_err();
     assert!(matches!(ack, DeliveryError::Permanent { .. }));
     let log_chat = webhook_session_chat_id("default", "log", "d2");
-    let ack = log_delivery.deliver(&outbound(&log_chat, "hi")).expect("log delivery");
+    let ack = log_delivery
+        .deliver(&outbound(&log_chat, "hi"))
+        .expect("log delivery");
     assert_eq!(ack.chunks, 1);
 }
 
@@ -477,7 +498,9 @@ fn webhook_filters_templates_parse_and_inbound() {
     let mut adapter = WebhookAdapter::new(AdapterConfig::new(""));
     adapter.add_route(WebhookRoute::new("x", "x").with_deliver("log"));
     let turn = adapter
-        .handle_inbound(&json!({"route": "x", "payload": {"a": 1}, "event_type": "e", "delivery_id": "9"}))
+        .handle_inbound(
+            &json!({"route": "x", "payload": {"a": 1}, "event_type": "e", "delivery_id": "9"}),
+        )
         .expect("turn");
     assert!(turn.text.contains("x"));
     assert!(turn.raw_id == "9");
@@ -492,11 +515,23 @@ fn email_extraction_html_and_sender_checks() {
     assert_eq!(normalize_security("starttls", "plain"), "starttls");
     assert_eq!(normalize_security(" SSL ", "plain"), "tls");
     assert_eq!(normalize_security("bogus", "plain"), "plain");
-    assert_eq!(extract_email_address("Alice <alice@example.com>"), "alice@example.com");
-    assert_eq!(extract_email_address("\"alice@evil.com\" <alice@example.com>"), "");
-    assert_eq!(extract_email_address("alice@example.com, bob@example.com"), "");
+    assert_eq!(
+        extract_email_address("Alice <alice@example.com>"),
+        "alice@example.com"
+    );
+    assert_eq!(
+        extract_email_address("\"alice@evil.com\" <alice@example.com>"),
+        ""
+    );
+    assert_eq!(
+        extract_email_address("alice@example.com, bob@example.com"),
+        ""
+    );
     assert_eq!(extract_email_address("not an address"), "");
-    assert_eq!(strip_html("<p>Hello &amp; <b>world</b></p>"), "Hello & world");
+    assert_eq!(
+        strip_html("<p>Hello &amp; <b>world</b></p>"),
+        "Hello & world"
+    );
     assert!(is_automated_sender("noreply@example.com", &[]));
     assert!(is_automated_sender(
         "alice@example.com",
@@ -510,8 +545,7 @@ fn email_extraction_html_and_sender_checks() {
     )];
     let (ok, _) = verify_sender_authentication(&headers, "alice@example.com", "mx.example.com");
     assert!(ok);
-    let (bad, reason) =
-        verify_sender_authentication(&[], "alice@example.com", "mx.example.com");
+    let (bad, reason) = verify_sender_authentication(&[], "alice@example.com", "mx.example.com");
     assert!(!bad);
     assert!(!reason.is_empty());
     let spoof = vec![(
@@ -565,7 +599,8 @@ fn email_adapter_allowlist_and_transport_limits() {
 
 #[test]
 fn whatsapp_formatting_and_jids() {
-    let formatted = format_message("**bold** *italic* ~~strike~~\n# Title\n[link](https://x.test) `code`");
+    let formatted =
+        format_message("**bold** *italic* ~~strike~~\n# Title\n[link](https://x.test) `code`");
     assert!(formatted.contains("*bold*"));
     assert!(formatted.contains("_italic_"));
     assert!(formatted.contains("~strike~"));
@@ -573,11 +608,20 @@ fn whatsapp_formatting_and_jids() {
     assert!(formatted.contains("https://x.test"));
     assert!(formatted.contains("```code```") || formatted.contains("`code`"));
     assert_eq!(sanitize_outbound_text("a\u{200b}b\u{00a0}c"), "ab c");
-    assert_eq!(normalize_whatsapp_id("15550109999:12@s.whatsapp.net"), "15550109999@s.whatsapp.net");
+    assert_eq!(
+        normalize_whatsapp_id("15550109999:12@s.whatsapp.net"),
+        "15550109999@s.whatsapp.net"
+    );
     assert_eq!(to_whatsapp_jid("15550109999"), "15550109999@s.whatsapp.net");
     assert_eq!(to_whatsapp_jid("123-456@g.us"), "123-456@g.us");
-    assert_eq!(classify_bridge_message(&json!({"mediaType": "image", "hasMedia": true})), "PHOTO");
-    assert_eq!(classify_bridge_message(&json!({"type": "text", "text": "hi"})), "TEXT");
+    assert_eq!(
+        classify_bridge_message(&json!({"mediaType": "image", "hasMedia": true})),
+        "PHOTO"
+    );
+    assert_eq!(
+        classify_bridge_message(&json!({"type": "text", "text": "hi"})),
+        "TEXT"
+    );
 }
 
 #[test]
@@ -635,8 +679,18 @@ fn signal_markdown_mentions_and_splitting() {
     assert!(styles.iter().any(|s| s.ends_with(":STRIKETHROUGH")));
     assert!(styles.iter().any(|s| s.ends_with(":MONOSPACE")));
     let mentions = vec![
-        SignalMention { start: 3, length: 1, number: Some("+100".into()), uuid: Some("u1".into()) },
-        SignalMention { start: 9, length: 1, number: Some("+200".into()), uuid: Some("u2".into()) },
+        SignalMention {
+            start: 3,
+            length: 1,
+            number: Some("+100".into()),
+            uuid: Some("u1".into()),
+        },
+        SignalMention {
+            start: 9,
+            length: 1,
+            number: Some("+200".into()),
+            uuid: Some("u2".into()),
+        },
     ];
     let rendered = render_mentions("hi \u{fffc} and \u{fffc}", &mentions);
     assert!(rendered.contains("@+100"));
@@ -655,8 +709,14 @@ fn signal_markdown_mentions_and_splitting() {
 #[test]
 fn signal_adapter_inbound_and_jsonrpc_delivery() {
     let server = ScriptedServer::start(vec![
-        ScriptedResponse::json(200, json!({"jsonrpc": "2.0", "id": 1, "result": {"timestamp": 1, "results": [{"type": "SUCCESS", "success": true}]}})),
-        ScriptedResponse::json(200, json!({"jsonrpc": "2.0", "id": 2, "result": {"timestamp": 2}})),
+        ScriptedResponse::json(
+            200,
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"timestamp": 1, "results": [{"type": "SUCCESS", "success": true}]}}),
+        ),
+        ScriptedResponse::json(
+            200,
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"timestamp": 2}}),
+        ),
     ]);
     let config = base_config(&server)
         .with_bot_user("+12345")
@@ -706,7 +766,9 @@ fn signal_adapter_inbound_and_jsonrpc_delivery() {
     let turn = adapter.handle_inbound(&dm_env).expect("dm turn");
     assert_eq!(turn.text, "direct");
 
-    let ack = adapter.deliver(&outbound("+1999", "reply")).expect("delivery");
+    let ack = adapter
+        .deliver(&outbound("+1999", "reply"))
+        .expect("delivery");
     assert_eq!(ack.chunks, 1);
     assert!(!ack.message_ids.is_empty());
     let requests = server.requests();
@@ -725,11 +787,17 @@ fn signal_adapter_inbound_and_jsonrpc_delivery() {
 fn matrix_text_content_mentions_and_markdown() {
     let content = build_text_message_content("Hello @alice:example.org and @room **bold**");
     assert_eq!(content["msgtype"], "m.text");
-    assert_eq!(content["body"], "Hello @alice:example.org and @room **bold**");
+    assert_eq!(
+        content["body"],
+        "Hello @alice:example.org and @room **bold**"
+    );
     assert_eq!(content["m.mentions"]["user_ids"][0], "@alice:example.org");
     assert_eq!(content["m.mentions"]["room"], true);
     assert!(content["format"].as_str().is_some());
-    assert!(content["formatted_body"].as_str().unwrap().contains("<strong>"));
+    assert!(content["formatted_body"]
+        .as_str()
+        .unwrap()
+        .contains("<strong>"));
     let html = markdown_to_html("# Title\n\n`code` and [x](https://e.test)\n<script>");
     assert!(html.contains("<h1>Title</h1>"));
     assert!(html.contains("<code>code</code>"));
@@ -748,11 +816,17 @@ fn matrix_text_content_mentions_and_markdown() {
         normalize_bang_command("!unknown arg", &["known".to_string()]),
         "!unknown arg"
     );
-    assert_eq!(mxc_to_http("https://mx.test", "mxc://mx.test/abc"), "https://mx.test/_matrix/client/v1/media/download/mx.test/abc");
+    assert_eq!(
+        mxc_to_http("https://mx.test", "mxc://mx.test/abc"),
+        "https://mx.test/_matrix/client/v1/media/download/mx.test/abc"
+    );
     let mut content = json!({"msgtype": "m.text", "body": "x"});
     apply_relation_metadata(&mut content, Some("$reply"), Some("$thread"));
     assert_eq!(content["m.relates_to"]["rel_type"], "m.thread");
-    assert_eq!(content["m.relates_to"]["m.in_reply_to"]["event_id"], "$reply");
+    assert_eq!(
+        content["m.relates_to"]["m.in_reply_to"]["event_id"],
+        "$reply"
+    );
 }
 
 #[test]
@@ -791,7 +865,10 @@ fn matrix_reply_fallback_and_adapter_flow() {
     let turn = adapter.handle_inbound(&mention_msg).expect("mention turn");
     assert_eq!(turn.text, "hello");
     assert_eq!(turn.channel_id, "!room:example.org");
-    assert!(adapter.handle_inbound(&mention_msg).is_none(), "duplicate skipped");
+    assert!(
+        adapter.handle_inbound(&mention_msg).is_none(),
+        "duplicate skipped"
+    );
     let self_msg = json!({
         "sender": BOT,
         "room_id": "!room:example.org",
@@ -814,14 +891,23 @@ fn matrix_reply_fallback_and_adapter_flow() {
     let turn = adapter.handle_inbound(&media_msg).expect("media turn");
     assert_eq!(turn.attachments.len(), 1);
     assert_eq!(turn.attachments[0].mime.as_deref(), Some("image/png"));
-    assert!(turn.attachments[0].url.contains("/_matrix/client/v1/media/download/example.org/media1"));
+    assert!(turn.attachments[0]
+        .url
+        .contains("/_matrix/client/v1/media/download/example.org/media1"));
 
-    let ack = adapter.deliver(&outbound("!room:example.org", "reply")).expect("delivery");
+    let ack = adapter
+        .deliver(&outbound("!room:example.org", "reply"))
+        .expect("delivery");
     assert_eq!(ack.chunks, 1);
     assert_eq!(ack.message_ids, vec!["$ev1".to_string()]);
     let req = &server.requests()[0];
     assert_eq!(req.method, "PUT");
-    assert!(req.path.contains("/_matrix/client/v3/rooms/%21room%3Aexample.org/send/m.room.message/"));
-    assert_eq!(req.header("authorization"), Some("Bearer test-token-secret"));
+    assert!(req
+        .path
+        .contains("/_matrix/client/v3/rooms/%21room%3Aexample.org/send/m.room.message/"));
+    assert_eq!(
+        req.header("authorization"),
+        Some("Bearer test-token-secret")
+    );
     assert_eq!(req.json()["body"], "reply");
 }

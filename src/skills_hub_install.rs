@@ -1,0 +1,433 @@
+//! Skills Hub install/uninstall operations ported from the v1.0.4 oracle's
+//! `tools/skills_hub_install.py`: quarantine staging, target safety, lock-file-backed uninstall
+//! and audit logging. Filesystem-facing but caller supplies the profile skills directory.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value as JsonValue;
+
+use crate::skills_hub::{
+    check_install_target, hub_lock_path, resolve_lock_install_path, validate_skill_name, HubError,
+    Provenance, SkillLock, Source,
+};
+use crate::skills_sync::normalize_relative_path;
+
+pub const HUB_DIR_NAME: &str = ".hub";
+pub const QUARANTINE_DIR_NAME: &str = "quarantine";
+pub const AUDIT_LOG_NAME: &str = "audit.log";
+pub const TAPS_FILE_NAME: &str = "taps.json";
+pub const INDEX_CACHE_DIR_NAME: &str = "index-cache";
+pub const INSTALL_LOCK_NAME: &str = "install.lock";
+pub const SKILL_FILE: &str = "SKILL.md";
+
+/// An in-memory skill bundle awaiting quarantine + scan + install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillBundle {
+    pub name: String,
+    pub source: Source,
+    pub identifier: String,
+    pub trust_level: String,
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub metadata: JsonValue,
+}
+
+pub fn hub_dir(skills_dir: &Path) -> PathBuf {
+    skills_dir.join(HUB_DIR_NAME)
+}
+
+pub fn quarantine_dir(skills_dir: &Path) -> PathBuf {
+    hub_dir(skills_dir).join(QUARANTINE_DIR_NAME)
+}
+
+pub fn audit_log_path(skills_dir: &Path) -> PathBuf {
+    hub_dir(skills_dir).join(AUDIT_LOG_NAME)
+}
+
+pub fn index_cache_dir(skills_dir: &Path) -> PathBuf {
+    hub_dir(skills_dir).join(INDEX_CACHE_DIR_NAME)
+}
+
+pub fn taps_file_path(skills_dir: &Path) -> PathBuf {
+    hub_dir(skills_dir).join(TAPS_FILE_NAME)
+}
+
+pub fn install_lock_path(skills_dir: &Path) -> PathBuf {
+    hub_dir(skills_dir).join(INSTALL_LOCK_NAME)
+}
+
+fn path_is_redirect(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn now_epoch() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Create the hub's directory layout and seed its files, mirroring `ensure_hub_dirs`.
+pub fn ensure_hub_dirs(skills_dir: &Path) -> Result<(), HubError> {
+    fs::create_dir_all(hub_dir(skills_dir))
+        .map_err(|e| HubError::Io(format!("{}: {e}", hub_dir(skills_dir).display())))?;
+    fs::create_dir_all(quarantine_dir(skills_dir))
+        .map_err(|e| HubError::Io(format!("{}: {e}", quarantine_dir(skills_dir).display())))?;
+    fs::create_dir_all(index_cache_dir(skills_dir))
+        .map_err(|e| HubError::Io(format!("{}: {e}", index_cache_dir(skills_dir).display())))?;
+    let lock = hub_lock_path(skills_dir);
+    if !lock.exists() {
+        fs::write(&lock, "{\"version\": 1, \"installed\": {}}\n")
+            .map_err(|e| HubError::Io(format!("{}: {e}", lock.display())))?;
+    }
+    let audit = audit_log_path(skills_dir);
+    if !audit.exists() {
+        fs::write(&audit, "").map_err(|e| HubError::Io(format!("{}: {e}", audit.display())))?;
+    }
+    let taps = taps_file_path(skills_dir);
+    if !taps.exists() {
+        fs::write(&taps, "{\"taps\": []}\n")
+            .map_err(|e| HubError::Io(format!("{}: {e}", taps.display())))?;
+    }
+    Ok(())
+}
+
+/// Normalize and validate a bundle-controlled relative path, refusing traversal, absolute
+/// paths, drive letters and NTFS alternate-data-stream colons.
+pub fn validate_bundle_rel_path(raw: &str, field_name: &str) -> Result<String, HubError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(':') {
+        return Err(HubError::Io(format!("Unsafe {field_name}: {raw}")));
+    }
+    let normalized = normalize_relative_path(trimmed)
+        .map_err(|_| HubError::Io(format!("Unsafe {field_name}: {raw}")))?;
+    let normalized = normalized.to_string_lossy().replace('\\', "/");
+    if normalized.is_empty() || normalized == "." {
+        return Err(HubError::Io(format!("Unsafe {field_name}: {raw}")));
+    }
+    Ok(normalized)
+}
+
+/// Validate an install parent/category path (may be nested, unlike a skill name).
+pub fn validate_install_parent_path(category: &str) -> Result<String, HubError> {
+    if category.trim().is_empty() {
+        return Ok(String::new());
+    }
+    validate_bundle_rel_path(category, "install parent path")
+}
+
+fn unique_staging_dir(root: &Path, skill_name: &str) -> Result<PathBuf, HubError> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    for attempt in 0..1000u32 {
+        let candidate = root.join(format!("{skill_name}-{pid}-{nanos}-{attempt}"));
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(HubError::Io(format!("{}: {error}", candidate.display()))),
+        }
+    }
+    Err(HubError::Io(
+        "could not create a unique quarantine staging directory".to_string(),
+    ))
+}
+
+/// Write a skill bundle to the quarantine directory for scanning; returns `<staging>/<name>`.
+pub fn quarantine_bundle(skills_dir: &Path, bundle: &SkillBundle) -> Result<PathBuf, HubError> {
+    ensure_hub_dirs(skills_dir)?;
+    let skill_name = validate_skill_name(&bundle.name)?;
+    let mut validated: Vec<(String, &[u8])> = Vec::with_capacity(bundle.files.len());
+    for (rel_path, content) in &bundle.files {
+        validated.push((
+            validate_bundle_rel_path(rel_path, "bundle file path")?,
+            content.as_slice(),
+        ));
+    }
+    let root = quarantine_dir(skills_dir);
+    if path_is_redirect(&root) {
+        return Err(HubError::Io(format!(
+            "Unsafe quarantine directory: {}",
+            root.display()
+        )));
+    }
+    let staging = unique_staging_dir(&root, &skill_name)?;
+    let dest = staging.join(&skill_name);
+    let result = (|| -> Result<(), HubError> {
+        fs::create_dir(&dest).map_err(|e| HubError::Io(format!("{}: {e}", dest.display())))?;
+        for (rel_path, content) in validated {
+            let file_dest = dest.join(&rel_path);
+            if let Some(parent) = file_dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| HubError::Io(format!("{}: {e}", parent.display())))?;
+            }
+            fs::write(&file_dest, content)
+                .map_err(|e| HubError::Io(format!("{}: {e}", file_dest.display())))?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(dest),
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging);
+            Err(error)
+        }
+    }
+}
+
+/// Remove a quarantined bundle together with its per-request staging directory.
+pub fn discard_quarantine(skills_dir: &Path, q_path: &Path) {
+    let root =
+        fs::canonicalize(quarantine_dir(skills_dir)).unwrap_or_else(|_| quarantine_dir(skills_dir));
+    let staging = q_path
+        .parent()
+        .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+    let target = match staging {
+        Some(staging) if staging != root && staging.starts_with(&root) => staging,
+        _ => q_path.to_path_buf(),
+    };
+    let _ = fs::remove_dir_all(target);
+}
+
+fn contains_symlink(root: &Path) -> Option<PathBuf> {
+    let Ok(read) = fs::read_dir(root) else {
+        return None;
+    };
+    for entry in read.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            return Some(path);
+        }
+        if meta.is_dir() {
+            if let Some(found) = contains_symlink(&path) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Append one space-separated line to `<skills>/.hub/audit.log` (best effort).
+pub fn append_audit_log(
+    skills_dir: &Path,
+    action: &str,
+    skill_name: &str,
+    source: &str,
+    trust_level: &str,
+    verdict: &str,
+    extra: &str,
+) {
+    let path = audit_log_path(skills_dir);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let timestamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let mut parts = vec![
+        timestamp,
+        action.to_string(),
+        skill_name.to_string(),
+        format!("{source}:{trust_level}"),
+        verdict.to_string(),
+    ];
+    if !extra.is_empty() {
+        parts.push(extra.to_string());
+    }
+    use std::io::Write as _;
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "{}", parts.join(" "));
+    }
+}
+
+/// Move a scanned skill from quarantine into the skills directory and record lock provenance.
+#[allow(clippy::too_many_arguments)]
+pub fn install_from_quarantine(
+    skills_dir: &Path,
+    quarantine_path: &Path,
+    skill_name: &str,
+    category: &str,
+    bundle: &SkillBundle,
+    scan_verdict: &str,
+    scan_provenance: Option<JsonValue>,
+) -> Result<PathBuf, HubError> {
+    let safe_skill_name = validate_skill_name(skill_name)?;
+    let safe_category = if category.is_empty() {
+        String::new()
+    } else {
+        validate_install_parent_path(category)?
+    };
+    let quarantine_root = fs::canonicalize(quarantine_dir(skills_dir))
+        .map_err(|e| HubError::Io(format!("{}: {e}", quarantine_dir(skills_dir).display())))?;
+    let quarantine_resolved = fs::canonicalize(quarantine_path)
+        .map_err(|e| HubError::Io(format!("{}: {e}", quarantine_path.display())))?;
+    if !quarantine_resolved.starts_with(&quarantine_root) {
+        return Err(HubError::Io(format!(
+            "Unsafe quarantine path: {}",
+            quarantine_path.display()
+        )));
+    }
+    let install_rel_path = if safe_category.is_empty() {
+        safe_skill_name.clone()
+    } else {
+        format!("{safe_category}/{safe_skill_name}")
+    };
+    let install_dir = resolve_lock_install_path(skills_dir, &install_rel_path, &safe_skill_name)?;
+    check_install_target(skills_dir, &install_dir)?;
+    if install_dir.exists() {
+        fs::remove_dir_all(&install_dir)
+            .map_err(|e| HubError::Io(format!("{}: {e}", install_dir.display())))?;
+    }
+    if let Some(link) = contains_symlink(&quarantine_resolved) {
+        return Err(HubError::Io(format!(
+            "Installed skill contains symlinks, which is not allowed: {}",
+            link.display()
+        )));
+    }
+    if let Some(parent) = install_dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| HubError::Io(format!("{}: {e}", parent.display())))?;
+    }
+    if let Err(rename_error) = fs::rename(&quarantine_resolved, &install_dir) {
+        // Cross-device fallback: copy then remove quarantine. Still validate the copy for links.
+        fs::create_dir_all(&install_dir)
+            .map_err(|e| HubError::Io(format!("{}: {e}", install_dir.display())))?;
+        copy_tree(&quarantine_resolved, &install_dir).map_err(|e| {
+            let _ = fs::remove_dir_all(&install_dir);
+            HubError::Io(format!("{}: {e}", install_dir.display()))
+        })?;
+        let _ = fs::remove_dir_all(&quarantine_resolved);
+        let _ = rename_error;
+    }
+    if let Some(staging) = quarantine_resolved.parent() {
+        if staging != quarantine_root {
+            let _ = fs::remove_dir(staging);
+        }
+    }
+    let installed_hash = crate::skills_guard::content_hash(&install_dir)?;
+    let mut lock = SkillLock::load(&hub_lock_path(skills_dir))?;
+    let files: Vec<String> = bundle.files.keys().cloned().collect();
+    let provenance = Provenance {
+        source: bundle.source.clone(),
+        resolved_ref: bundle.source.resolved_ref(),
+        sha256: installed_hash.clone(),
+        installed_at: now_epoch(),
+        upstream: bundle.source.upstream(),
+        identifier: Some(bundle.identifier.clone()),
+        trust_level: Some(bundle.trust_level.clone()),
+        scan_verdict: Some(scan_verdict.to_string()),
+        content_hash: Some(installed_hash.clone()),
+        install_path: Some(install_rel_path.clone()),
+        files: Some(files),
+        updated_at: None,
+        metadata: Some(bundle.metadata.clone()),
+        scan_provenance,
+    };
+    lock.insert(safe_skill_name.clone(), provenance);
+    lock.save(&hub_lock_path(skills_dir))?;
+    append_audit_log(
+        skills_dir,
+        "INSTALL",
+        &safe_skill_name,
+        &bundle.source.identity(),
+        &bundle.trust_level,
+        scan_verdict,
+        "",
+    );
+    Ok(install_dir)
+}
+
+fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        let meta = fs::symlink_metadata(&from)?;
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("symlink in bundle: {}", from.display()),
+            ));
+        }
+        if meta.is_dir() {
+            fs::create_dir_all(&to)?;
+            copy_tree(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Remove a hub-installed skill. Refuses to remove builtins or unlock-recorded directories.
+pub fn uninstall_skill(skills_dir: &Path, skill_name: &str) -> (bool, String) {
+    let lock_path = hub_lock_path(skills_dir);
+    let mut lock = match SkillLock::load(&lock_path) {
+        Ok(lock) => lock,
+        Err(error) => {
+            return (
+                false,
+                format!("Could not read the lock file to uninstall '{skill_name}': {error}"),
+            )
+        }
+    };
+    let Some(entry) = lock.get(skill_name).cloned() else {
+        return (
+            false,
+            format!("'{skill_name}' is not a hub-installed skill (may be a builtin)"),
+        );
+    };
+    let recorded_path = entry.install_path.clone().unwrap_or_default();
+    let install_path = match resolve_lock_install_path(skills_dir, &recorded_path, skill_name) {
+        Ok(path) => path,
+        Err(error) => {
+            return (
+                false,
+                format!("Refusing to uninstall '{skill_name}': {error}"),
+            )
+        }
+    };
+    if install_path.exists() {
+        if let Err(error) = fs::remove_dir_all(&install_path) {
+            return (
+                false,
+                format!(
+                    "Could not uninstall '{skill_name}' from {}: {error}",
+                    install_path.display()
+                ),
+            );
+        }
+    }
+    lock.remove(skill_name);
+    if let Err(error) = lock.save(&lock_path) {
+        return (
+            false,
+            format!("Could not update the lock file after uninstalling '{skill_name}': {error}"),
+        );
+    }
+    let displayed_path = if recorded_path.is_empty() {
+        skill_name.to_string()
+    } else {
+        recorded_path
+    };
+    append_audit_log(
+        skills_dir,
+        "UNINSTALL",
+        skill_name,
+        &entry.source.identity(),
+        entry.trust_level.as_deref().unwrap_or("unknown"),
+        "n/a",
+        "user_request",
+    );
+    (
+        true,
+        format!("Uninstalled '{skill_name}' from {displayed_path}"),
+    )
+}

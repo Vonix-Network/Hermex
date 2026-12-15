@@ -20,7 +20,7 @@ use std::time::Duration;
 mod cron;
 mod doctor;
 pub mod families;
-mod frontdoor;
+pub mod frontdoor;
 mod logs;
 mod memory;
 mod models;
@@ -831,7 +831,9 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Memory(args)) => memory::memory_command(&home, args),
         Some(Command::Skills(args)) => skills::skills_command(&home, args),
         Some(Command::Models(args)) => models::models_command(&home, ignore_user_config, args),
-        Some(Command::Providers(args)) => models::providers_command(&home, ignore_user_config, args),
+        Some(Command::Providers(args)) => {
+            models::providers_command(&home, ignore_user_config, args)
+        }
         Some(Command::Model(args)) => models::model_command(&home, ignore_user_config, args),
         Some(Command::Logs(args)) => logs::logs_command(&home, args),
         Some(Command::Kanban(args)) => kanban_command(&home, args),
@@ -1472,9 +1474,7 @@ fn push_table_row(output: &mut String, cells: &[String], widths: &[usize]) {
 
 fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppError> {
     if args.worktree {
-        return Err(operations::unsupported_effect(
-            "worktree chat sessions",
-        ));
+        return Err(operations::unsupported_effect("worktree chat sessions"));
     }
     let wants_repl = args.query.is_none()
         && args.query_file.is_none()
@@ -1632,12 +1632,9 @@ pub(super) fn ensure_private_dir(home: &ProfileHome, path: &Path) -> Result<(), 
 }
 
 /// Atomically write a pretty JSON document into a private directory.
-pub(super) fn atomic_json_write(
-    path: &Path,
-    value: &serde_json::Value,
-) -> Result<(), AppError> {
-    let text = serde_json::to_string_pretty(value)
-        .map_err(|error| AppError::Config(error.to_string()))?;
+pub(super) fn atomic_json_write(path: &Path, value: &serde_json::Value) -> Result<(), AppError> {
+    let text =
+        serde_json::to_string_pretty(value).map_err(|error| AppError::Config(error.to_string()))?;
     atomic_text_write(path, &(text + "\n"))
 }
 

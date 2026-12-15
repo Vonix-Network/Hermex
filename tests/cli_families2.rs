@@ -126,7 +126,10 @@ fn repl_runs_scripted_session_and_persists_history() {
     let text = success(&output);
     assert!(text.contains("hermes> "), "missing prompt:\n{text}");
     assert!(text.contains("Slash commands:"), "missing help:\n{text}");
-    assert!(text.contains("mock: hello world"), "missing response:\n{text}");
+    assert!(
+        text.contains("mock: hello world"),
+        "missing response:\n{text}"
+    );
     assert!(text.contains("Current model:"), "missing /model:\n{text}");
     assert!(text.contains("hello world"), "missing /history:\n{text}");
     let history = home.profile_home().join(".hermes_history");
@@ -248,13 +251,20 @@ fn doctor_fix_and_acknowledge_advisory() {
     assert!(home.profile_home().join("sessions").is_dir());
 
     let acked = success(&home.run(&["doctor", "--ack", "shai-hulud-2026-05"]));
-    assert!(acked.contains("Acknowledged advisory shai-hulud-2026-05"), "{acked}");
+    assert!(
+        acked.contains("Acknowledged advisory shai-hulud-2026-05"),
+        "{acked}"
+    );
     let config_text = fs::read_to_string(home.profile_home().join("config.yaml")).unwrap();
     assert!(config_text.contains("shai-hulud-2026-05"), "{config_text}");
 
     let unknown = home.run(&["doctor", "--ack", "nope"]);
     assert!(!unknown.status.success());
-    assert!(stderr(&unknown).contains("Unknown advisory ID"), "{}", stderr(&unknown));
+    assert!(
+        stderr(&unknown).contains("Unknown advisory ID"),
+        "{}",
+        stderr(&unknown)
+    );
 }
 
 #[test]
@@ -267,7 +277,10 @@ fn update_channel_metadata_receipt_and_rollback() {
     assert!(id.chars().all(|character| character.is_ascii_hexdigit()));
 
     let set = success(&home.run(&["update", "--set-channel", "canary"]));
-    assert!(set.contains(&format!("Update channel for {id}: canary")), "{set}");
+    assert!(
+        set.contains(&format!("Update channel for {id}: canary")),
+        "{set}"
+    );
     assert!(set.contains("Canary builds can write forward-incompatible state"));
     let root_config = fs::read_to_string(home.root.join("config.yaml")).unwrap();
     assert!(root_config.contains("update:"), "{root_config}");
@@ -282,10 +295,12 @@ fn update_channel_metadata_receipt_and_rollback() {
     let apply = success(&home.run(&["update", "--yes", "--no-gateway-restart"]));
     assert!(apply.contains("up to date"), "{apply}");
     assert!(apply.contains("Gateway restart skipped"), "{apply}");
-    let latest = home
-        .root
-        .join("logs/update_receipts/latest-update.json");
-    assert!(latest.is_file(), "update receipt missing: {}", latest.display());
+    let latest = home.root.join("logs/update_receipts/latest-update.json");
+    assert!(
+        latest.is_file(),
+        "update receipt missing: {}",
+        latest.display()
+    );
     let receipt: Value = serde_json::from_str(&fs::read_to_string(&latest).unwrap()).unwrap();
     assert_eq!(receipt["kind"], "update");
     assert_eq!(receipt["previous"]["channel"], "canary");
@@ -304,7 +319,10 @@ fn pm_local_lifecycle_and_bundle_refusal() {
     let home = TempHome::new("pm");
     let lock = success(&home.run(&["pm", "lock"]));
     assert!(lock.contains("Checking uv.lock"), "{lock}");
-    assert!(lock.contains("uv.lock updated from pyproject.toml"), "{lock}");
+    assert!(
+        lock.contains("uv.lock updated from pyproject.toml"),
+        "{lock}"
+    );
     let lock_again = success(&home.run(&["pm", "lock"]));
     assert!(lock_again.contains("already current"), "{lock_again}");
 
@@ -354,12 +372,7 @@ fn pm_local_lifecycle_and_bundle_refusal() {
     assert!(check.contains("pnpm deps: would run"), "{check}");
 
     let bundle_out = home.root.join("bundle-out.tar");
-    let bundle = home.run(&[
-        "pm",
-        "bundle",
-        "--out",
-        bundle_out.to_str().unwrap(),
-    ]);
+    let bundle = home.run(&["pm", "bundle", "--out", bundle_out.to_str().unwrap()]);
     assert!(!bundle.status.success());
     assert!(stderr(&bundle).contains("unsupported effect: package bundle staging"));
     assert!(!bundle_out.exists(), "bundle output must not be created");
@@ -379,18 +392,29 @@ fn skin_and_desktop_commands_are_wired() {
     let home = TempHome::new("skin-desktop");
     let list = success(&home.run(&["skin", "list"]));
     assert!(list.contains("default"), "{list}");
-    assert!(list.contains("builtin") || list.contains("built-in"), "{list}");
-    let used = success(&home.run(&["skin", "use", "ember"]));
-    assert!(used.contains("ember"), "{used}");
+    assert!(
+        list.contains("builtin") || list.contains("built-in"),
+        "{list}"
+    );
+    let used = success(&home.run(&["skin", "use", "ares"]));
+    assert!(used.contains("ares"), "{used}");
     let list_after = success(&home.run(&["skin", "list"]));
-    assert!(list_after.lines().any(|line| line.starts_with('*') && line.contains("ember")), "{list_after}");
+    assert!(
+        list_after
+            .lines()
+            .any(|line| line.starts_with('*') && line.contains("ares")),
+        "{list_after}"
+    );
     let set = success(&home.run(&["skin", "set", "background", "#101010"]));
     assert!(set.contains("#101010"), "{set}");
     // Desktop launcher refuses cleanly when the Electron source tree is absent.
     let desktop = home.run(&["desktop", "--skip-build"]);
     assert!(!desktop.status.success());
     let message = stderr(&desktop);
-    assert!(message.contains("Desktop GUI source not found") || message.contains("desktop"), "{message}");
+    assert!(
+        message.contains("Desktop GUI source not found") || message.contains("desktop"),
+        "{message}"
+    );
     // `gui` is an alias of `desktop`.
     let gui = home.run(&["gui", "--skip-build"]);
     assert_eq!(gui.status.code(), desktop.status.code());

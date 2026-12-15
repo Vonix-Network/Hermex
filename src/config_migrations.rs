@@ -154,17 +154,7 @@ pub fn migration_due_for_doc(raw: &Value, current_ver: u64, latest_ver: u64) -> 
     else {
         return false;
     };
-    plan_migrations(
-        raw,
-        latest,
-        Some(latest),
-        false,
-        true,
-        false,
-        true,
-        None,
-    )
-    .doc_changed
+    plan_migrations(raw, latest, Some(latest), false, true, false, true, None).doc_changed
 }
 
 fn default_quiet() -> bool {
@@ -273,8 +263,7 @@ pub fn plan_migrations_with_read_error(
     }
 
     let doc_changed = config != *doc;
-    let needs_write =
-        doc_changed || (stamp_to.is_some_and(|stamp| current_ver < stamp));
+    let needs_write = doc_changed || (stamp_to.is_some_and(|stamp| current_ver < stamp));
     ConfigMigrationPlan {
         document: config,
         doc_changed,
@@ -513,9 +502,8 @@ fn record_step_metadata(
             );
         }
         58 if changed => {
-            added = Some(
-                "voice.voice_chat_mode=chained (kept; new configs default to auto)".into(),
-            );
+            added =
+                Some("voice.voice_chat_mode=chained (kept; new configs default to auto)".into());
             message = Some(
                 "  ✓ Kept chained voice chat (voice.voice_chat_mode: chained). New installs pick a live voice engine automatically; set voice.voice_chat_mode: auto to opt in.",
             );
@@ -575,9 +563,9 @@ pub fn apply_migration_effect(
                             *line = format!("{name}=");
                             changed = true;
                             if !quiet {
-                                results.notices.push(
-                                    notice_template.replace("{name}", name),
-                                );
+                                results
+                                    .notices
+                                    .push(notice_template.replace("{name}", name));
                             }
                         }
                     }
@@ -741,16 +729,7 @@ pub fn migrate_config_document(
     config_path: &Path,
     unversioned: bool,
 ) -> Result<(ConfigMigrationPlan, bool), AppError> {
-    let plan = plan_migrations(
-        doc,
-        current_ver,
-        None,
-        unversioned,
-        false,
-        true,
-        true,
-        None,
-    );
+    let plan = plan_migrations(doc, current_ver, None, unversioned, false, true, true, None);
     let mut document = plan.document.clone();
     let refused = plan.refused_reason.is_some();
     let wrote = commit_migration(

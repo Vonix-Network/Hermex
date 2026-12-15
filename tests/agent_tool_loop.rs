@@ -752,26 +752,30 @@ fn todo_list_executes_and_keeps_state_across_turns() {
 
     let requests = server.finish();
     assert_eq!(requests.len(), 4);
-    let definition = requests[0]["tools"]
+    let names: Vec<&str> = requests[0]["tools"]
         .as_array()
         .expect("tool definitions")
         .iter()
-        .find(|definition| definition["function"]["name"] == "todo_list")
-        .expect("todo_list is served to the provider")
-        .clone();
-    assert_eq!(definition["type"], "function");
-    assert_eq!(
-        definition["function"]["parameters"]["properties"]["todos"]["type"],
-        "array"
+        .filter_map(|definition| definition["function"]["name"].as_str())
+        .collect();
+    assert!(names.contains(&"tool_search"), "{names:?}");
+    assert!(names.contains(&"tool_describe"), "{names:?}");
+    assert!(names.contains(&"tool_call"), "{names:?}");
+    assert!(
+        !names.contains(&"todo_list"),
+        "todo_list is deferred: {names:?}"
     );
-    assert_eq!(
-        definition["function"]["parameters"]["properties"]["merge"]["default"],
-        false
-    );
-    assert_eq!(
-        definition["function"]["parameters"]["additionalProperties"],
-        false
-    );
+    let runtime_defs = ToolRuntime::production().definitions();
+    let described: Value = serde_json::from_str(&hermes_agent_rs::tools::dispatch_tool_describe(
+        &json!({"names": ["todo_list"]}),
+        &runtime_defs,
+        &hermes_agent_rs::tools::ToolSearchConfig::from_raw(None),
+    ))
+    .expect("tool_describe JSON");
+    let parameters = &described["tools"]["todo_list"]["parameters"];
+    assert_eq!(parameters["properties"]["todos"]["type"], "array");
+    assert_eq!(parameters["properties"]["merge"]["default"], false);
+    assert_eq!(parameters["additionalProperties"], false);
 
     let written = request_tool_content(&requests, 1);
     assert_eq!(written["revision"], 1);

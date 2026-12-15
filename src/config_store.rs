@@ -99,10 +99,7 @@ fn split_segments(key: &str) -> Vec<&str> {
     }
 }
 
-fn validate_patch_keys(
-    sets: &BTreeMap<String, Value>,
-    unsets: &[String],
-) -> Result<(), AppError> {
+fn validate_patch_keys(sets: &BTreeMap<String, Value>, unsets: &[String]) -> Result<(), AppError> {
     for key in sets.keys().chain(unsets.iter()) {
         if let Some(reason) = invalid_config_key_reason(key) {
             return Err(AppError::InvalidInput(reason));
@@ -599,10 +596,7 @@ fn read_config_mapping(path: &Path, strict: bool) -> Result<Option<Value>, AppEr
         }
     };
     if metadata.is_dir() {
-        let error = std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "path is a directory",
-        );
+        let error = std::io::Error::new(std::io::ErrorKind::InvalidInput, "path is a directory");
         return Err(if strict {
             refuse_access(path, &error)
         } else {

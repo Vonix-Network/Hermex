@@ -26,7 +26,9 @@ pub use resilience::{
     ModelAlias, RetryPolicy, SkippedRoute,
 };
 
-const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
+/// Wire body cap. Sized to carry one 50 MiB inline audio clip (base64 + envelope) per
+/// the v1.0.4 Codex Responses multimodal limit.
+const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
 const MAX_SSE_EVENTS: usize = 16_384;
@@ -123,11 +125,44 @@ impl ProviderMessageRole {
     }
 }
 
+/// One typed content part of a multimodal [`ProviderMessage`].
+///
+/// Mirrors the v1.0.4 Codex Responses multimodal seam (`agent/codex_responses_adapter.py`):
+/// audio clips are inline base64 or provider file ids, images are URLs, and raw video input
+/// fails closed while a client-side video reference is forwarded on user messages only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderContentPart {
+    Text(String),
+    ImageUrl {
+        url: String,
+        detail: Option<String>,
+    },
+    /// Chat-Completions `input_audio` source: inline base64 data plus optional format
+    /// (`wav`/`mp3`/`m4a`/`mp4`/`webm`/`ogg`, or an accepted alias).
+    InputAudio {
+        data: String,
+        format: Option<String>,
+    },
+    /// Responses `audio_url` source, normally a `data:audio/...;base64,...` URL.
+    AudioUrl(String),
+    AudioFileId(String),
+    VideoReference {
+        video_id: String,
+    },
+    /// Any raw video part (`video`/`video_url`/`input_video`); the Codex Responses adapter
+    /// refuses these instead of silently degrading the request to text.
+    Video {
+        media_type: String,
+    },
+}
+
 /// One bounded conversation message sent back to a tool-calling provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderMessage {
     pub role: ProviderMessageRole,
     pub content: String,
+    /// Multimodal content parts; empty for ordinary text-only messages (which use `content`).
+    pub parts: Vec<ProviderContentPart>,
     pub tool_calls: Vec<ProviderToolCall>,
     pub tool_call_id: Option<String>,
     pub name: Option<String>,
@@ -138,6 +173,7 @@ impl ProviderMessage {
         Self {
             role: ProviderMessageRole::User,
             content: content.into(),
+            parts: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
@@ -151,6 +187,7 @@ impl ProviderMessage {
         Self {
             role: ProviderMessageRole::Assistant,
             content: content.into(),
+            parts: Vec::new(),
             tool_calls,
             tool_call_id: None,
             name: None,
@@ -165,16 +202,32 @@ impl ProviderMessage {
         Self {
             role: ProviderMessageRole::Tool,
             content: content.into(),
+            parts: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             name: Some(name.into()),
         }
     }
 
+    /// Attach multimodal parts (text, images, audio, video references).
+    pub fn with_parts(mut self, parts: Vec<ProviderContentPart>) -> Self {
+        self.parts = parts;
+        self
+    }
+
+    pub fn has_parts(&self) -> bool {
+        !self.parts.is_empty()
+    }
+
     fn to_wire(&self) -> Result<serde_json::Value, ProviderError> {
         if self.content.len() > MAX_TOOL_CONVERSATION_CONTENT_BYTES {
             return Err(ProviderError::invalid_request(
                 "tool-calling message content exceeds the bounded message size",
+            ));
+        }
+        if !self.parts.is_empty() {
+            return Err(ProviderError::invalid_request(
+                "multimodal message parts are only supported by the Responses provider route",
             ));
         }
         match self.role {

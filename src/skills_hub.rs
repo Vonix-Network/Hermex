@@ -20,6 +20,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use crate::skill_linter as linter;
+pub use crate::skills_ast_audit as ast_audit;
+pub use crate::skills_dedup as dedup;
+pub use crate::skills_guard as guard;
+pub use crate::skills_sync as sync;
+
 /// The canonical file that makes a directory an installed skill.
 pub const SKILL_FILE: &str = "SKILL.md";
 /// Provenance sidecar written inside an install target. `plan_install` reads it to tell a
@@ -181,6 +187,25 @@ pub struct Provenance {
     /// Unix epoch seconds.
     pub installed_at: i64,
     pub upstream: Option<String>,
+    /// Upstream `.hub/lock.json` additions. Optional so v1 sidecars and locks decode unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_provenance: Option<serde_json::Value>,
 }
 
 /// Typed hub failures. Every refusal carries enough context to print a useful message.
@@ -302,6 +327,10 @@ pub struct InstallPlan {
     pub target: PathBuf,
     /// Bundle-relative files to write, root first.
     pub files: Vec<String>,
+    /// In-memory bundle bytes keyed by bundle-relative path (empty for a metadata-only plan).
+    pub bundle: BTreeMap<String, Vec<u8>>,
+    /// Sum of `bundle` byte lengths.
+    pub total_bytes: usize,
     pub provenance: Provenance,
     pub policy: VerificationPolicy,
 }
@@ -442,6 +471,122 @@ fn validate_url(raw: &str) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
+/// The lock file lives at `<skills_dir>/.hub/lock.json`.
+pub fn hub_lock_path(skills_dir: &Path) -> PathBuf {
+    skills_dir.join(".hub").join("lock.json")
+}
+
+fn path_is_redirect(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// Resolve a lock-file `install_path` under `skills_dir` refusing traversal, symlink redirects,
+/// escapes and the skills root itself.
+pub fn resolve_lock_install_path(
+    skills_dir: &Path,
+    install_path: &str,
+    skill_name: &str,
+) -> Result<PathBuf, HubError> {
+    let raw = if install_path.trim().is_empty() {
+        skill_name
+    } else {
+        install_path
+    };
+    let normalized = crate::skills_sync::normalize_relative_path(raw)
+        .map_err(|reason| HubError::Io(format!("Unsafe install path: {install_path}: {reason}")))?;
+    let normalized = normalized.to_string_lossy().replace('\\', "/");
+    if normalized.is_empty() || normalized == "." {
+        return Err(HubError::Io(format!("Unsafe install path: {install_path}")));
+    }
+    let safe_name = validate_skill_name(skill_name)?;
+    if normalized.split('/').next_back() != Some(safe_name.as_str()) {
+        return Err(HubError::Io(format!("Unsafe install path: {install_path}")));
+    }
+    let root = std::fs::canonicalize(skills_dir)
+        .map_err(|error| HubError::Io(format!("{}: {error}", skills_dir.display())))?;
+    let mut target = skills_dir.to_path_buf();
+    for part in normalized.split('/') {
+        target.push(part);
+        if path_is_redirect(&target) {
+            return Err(HubError::Io(format!("Unsafe install path: {install_path}")));
+        }
+    }
+    if let Ok(resolved) = std::fs::canonicalize(&target) {
+        if resolved == root || !resolved.starts_with(&root) {
+            return Err(HubError::Io(format!("Unsafe install path: {install_path}")));
+        }
+    }
+    Ok(target)
+}
+
+fn category_skill_dirs(directory: &Path) -> Vec<String> {
+    let Ok(read) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for entry in read.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let has_skill = !crate::skills_sync::discover_bundled_skills(&path).is_empty()
+            || path.join(SKILL_FILE).is_file();
+        if has_skill {
+            names.push(name);
+        }
+    }
+    names.sort();
+    names
+}
+
+/// Refuse installs that would overwrite a category bucket or nest inside another skill.
+pub fn check_install_target(skills_dir: &Path, install_dir: &Path) -> Result<(), HubError> {
+    let root = std::fs::canonicalize(skills_dir).unwrap_or_else(|_| skills_dir.to_path_buf());
+    let mut ancestor = install_dir.parent();
+    while let Some(dir) = ancestor {
+        if dir == skills_dir || dir == root {
+            break;
+        }
+        if dir.join(SKILL_FILE).is_file() {
+            return Err(HubError::Io(format!(
+                "Refusing to install into '{}': it is an existing skill directory, not a category.",
+                dir.file_name().and_then(|n| n.to_str()).unwrap_or("")
+            )));
+        }
+        ancestor = dir.parent();
+    }
+    if !install_dir.exists() {
+        return Ok(());
+    }
+    if !install_dir.is_dir() {
+        return Err(HubError::Io(format!(
+            "Refusing to install: '{}' already exists and is not a directory.",
+            install_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+        )));
+    }
+    if !install_dir.join(SKILL_FILE).exists() {
+        let nested = category_skill_dirs(install_dir);
+        if !nested.is_empty() {
+            return Err(HubError::Io(format!(
+                "Refusing to overwrite category directory '{}' which contains {} skill(s): {}.",
+                install_dir.display(),
+                nested.len(),
+                nested.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Allowed component characters once path separators are split off. Keeps `..` impossible
 /// even before the explicit component checks.
 fn is_safe_segment(segment: &str) -> bool {
@@ -451,7 +596,7 @@ fn is_safe_segment(segment: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '@' | '+'))
 }
 
-fn validate_skill_name(name: &str) -> Result<String, HubError> {
+pub fn validate_skill_name(name: &str) -> Result<String, HubError> {
     let name = name.trim();
     let mut chars = name.chars();
     let first_ok = matches!(chars.next(), Some(ch) if ch.is_ascii_lowercase());
@@ -484,6 +629,15 @@ pub fn plan_install(entry: &HubEntry, dest: &Path) -> Result<InstallPlan, HubErr
         sha256: plan_digest(entry, &files),
         installed_at: now_epoch(),
         upstream: entry.source.upstream(),
+        identifier: None,
+        trust_level: None,
+        scan_verdict: None,
+        content_hash: None,
+        install_path: None,
+        files: None,
+        updated_at: None,
+        metadata: None,
+        scan_provenance: None,
     };
 
     if target.exists() {
@@ -503,9 +657,45 @@ pub fn plan_install(entry: &HubEntry, dest: &Path) -> Result<InstallPlan, HubErr
         base_dir: dest.to_path_buf(),
         target,
         files,
+        bundle: BTreeMap::new(),
+        total_bytes: 0,
         provenance,
         policy: VerificationPolicy::RequireVerified,
     })
+}
+
+/// Plan an install with the fetched bundle bytes attached. File names are validated and sorted;
+/// the plan digest is the canonical content hash over the bundle so a tampered file list or byte
+/// change is caught by [`verify_install`].
+pub fn plan_install_bundle(
+    entry: &HubEntry,
+    dest: &Path,
+    bundle: &BTreeMap<String, Vec<u8>>,
+) -> Result<InstallPlan, HubError> {
+    validate_skill_name(&entry.name)?;
+    let mut normalized: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for (path, bytes) in bundle {
+        let rel = crate::skills_sync::normalize_relative_path(path)
+            .map_err(|reason| malformed("bundle", format!("{path}: {reason}")))?;
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        normalized.insert(rel, bytes.clone());
+    }
+    if !normalized.contains_key(SKILL_FILE) {
+        return Err(malformed(
+            "bundle",
+            format!("bundle has no {SKILL_FILE} at its root"),
+        ));
+    }
+    let mut plan = plan_install(entry, dest)?;
+    let files: Vec<String> = normalized.keys().cloned().collect();
+    let content_hash = crate::skills_guard::bundle_content_hash(&normalized);
+    plan.files = files.clone();
+    plan.total_bytes = normalized.values().map(Vec::len).sum();
+    plan.provenance.sha256 = content_hash.clone();
+    plan.provenance.content_hash = Some(content_hash);
+    plan.provenance.files = Some(files);
+    plan.bundle = normalized;
+    Ok(plan)
 }
 
 fn read_sidecar_identity(target: &Path) -> Option<String> {
@@ -577,7 +767,11 @@ pub fn verify_install_with_policy(
         });
     }
 
-    let expected = plan_digest(&plan.entry, &plan.files);
+    let expected = if plan.bundle.is_empty() {
+        plan_digest(&plan.entry, &plan.files)
+    } else {
+        crate::skills_guard::bundle_content_hash(&plan.bundle)
+    };
     if plan.provenance.sha256 != expected {
         return Err(HubError::PlanTampered { name: name.clone() });
     }
@@ -831,6 +1025,98 @@ fn clawhub_version(
         "clawhub",
         format!("item {index} has a latestVersion that is neither a string nor a version object"),
     ))
+}
+
+/// Shape a skills.sh search payload into hub entries. Accepts `{"skills": [...]}`; items need an
+/// `id` (or `source` + `skillId`) with at least `owner/repo/skill` segments.
+pub fn entries_from_skillssh(payload: &str) -> Result<Vec<HubEntry>, HubError> {
+    let root = parse_payload(payload, "skills.sh")?;
+    let items = root
+        .get("skills")
+        .ok_or_else(|| malformed("skills.sh", "missing 'skills' array"))?;
+    let items = items
+        .as_array()
+        .ok_or_else(|| malformed("skills.sh", "'skills' is not an array"))?;
+    let mut entries = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let object = item
+            .as_object()
+            .ok_or_else(|| malformed("skills.sh", format!("item {index} is not an object")))?;
+        let canonical = match object.get("id").and_then(|v| v.as_str()) {
+            Some(id) if id.matches('/').count() >= 2 => id.trim().to_string(),
+            _ => {
+                let repo = object
+                    .get("source")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        malformed(
+                            "skills.sh",
+                            format!("item {index} has no string 'id' or 'source'"),
+                        )
+                    })?;
+                let skill_id = object
+                    .get("skillId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        malformed("skills.sh", format!("item {index} has no string 'skillId'"))
+                    })?;
+                format!("{}/{}", repo.trim_matches('/'), skill_id.trim_matches('/'))
+            }
+        };
+        let parts: Vec<&str> = canonical.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() < 3 {
+            return Err(malformed(
+                "skills.sh",
+                format!("item {index}: canonical id '{canonical}' needs owner/repo/skill"),
+            ));
+        }
+        let repo = format!("{}/{}", parts[0], parts[1]);
+        let default_name = parts[parts.len() - 1];
+        let name = object
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_name)
+            .to_string();
+        let description = match object.get("description").and_then(|v| v.as_str()) {
+            Some(desc) if !desc.trim().is_empty() => desc.trim().to_string(),
+            _ => {
+                let installs = object
+                    .get("installs")
+                    .and_then(|v| v.as_i64())
+                    .map(|n| format!(" · {} installs", format_thousands(n)))
+                    .unwrap_or_default();
+                format!("Indexed by skills.sh from {repo}{installs}")
+            }
+        };
+        let mut entry = HubEntry::new(
+            name,
+            Source::SkillsSh {
+                slug: canonical.clone(),
+            },
+            description,
+        );
+        entry.trust = entry.source.default_trust();
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+fn format_thousands(value: i64) -> String {
+    let negative = value < 0;
+    let digits = value.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if negative {
+        format!("-{out}")
+    } else {
+        out
+    }
 }
 
 fn parse_payload(payload: &str, kind: &'static str) -> Result<serde_json::Value, HubError> {

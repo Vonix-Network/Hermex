@@ -17,7 +17,12 @@ fn fail(id: &JsonRpcId, code: i32, message: impl Into<String>) -> JsonRpcRespons
     error_response(id.clone(), code, &message.into(), None)
 }
 
-fn fail_data(id: &JsonRpcId, code: i32, message: impl Into<String>, reason: &str) -> JsonRpcResponse {
+fn fail_data(
+    id: &JsonRpcId,
+    code: i32,
+    message: impl Into<String>,
+    reason: &str,
+) -> JsonRpcResponse {
     error_response(
         id.clone(),
         code,
@@ -92,11 +97,7 @@ fn revisions_from_yaml(value: &Value) -> BTreeMap<String, i64> {
         .and_then(Value::as_object)
         .map(|map| {
             map.iter()
-                .filter_map(|(key, v)| {
-                    v.as_i64()
-                        .filter(|n| *n >= 0)
-                        .map(|n| (key.clone(), n))
-                })
+                .filter_map(|(key, v)| v.as_i64().filter(|n| *n >= 0).map(|n| (key.clone(), n)))
                 .collect()
         })
         .unwrap_or_default()
@@ -225,7 +226,10 @@ pub(crate) fn profile_rows(
     rows
 }
 
-fn obj_params<'a>(id: &JsonRpcId, params: &'a Value) -> Result<&'a Map<String, Value>, JsonRpcResponse> {
+fn obj_params<'a>(
+    id: &JsonRpcId,
+    params: &'a Value,
+) -> Result<&'a Map<String, Value>, JsonRpcResponse> {
     match params {
         Value::Null => Ok(empty_object()),
         Value::Object(map) => Ok(map),
@@ -234,8 +238,7 @@ fn obj_params<'a>(id: &JsonRpcId, params: &'a Value) -> Result<&'a Map<String, V
 }
 
 fn empty_object() -> &'static Map<String, Value> {
-    static EMPTY: std::sync::LazyLock<Map<String, Value>> =
-        std::sync::LazyLock::new(Map::new);
+    static EMPTY: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
     &EMPTY
 }
 
@@ -322,11 +325,19 @@ pub(crate) fn dispatch(
                 prompt_history_add(config, id, params)
             }
         }
-        "bot_relay.roster.sync" | "bot_relay.outbox.drain" | "bot_relay.deliver" | "bot_relay.reply" => {
+        "bot_relay.roster.sync"
+        | "bot_relay.outbox.drain"
+        | "bot_relay.deliver"
+        | "bot_relay.reply" => {
             super::super::authorize_grant(config, connection, &id, "session:control")?;
             bot_relay(method, config, id, params)
         }
-        _ => Err(error_response(id, -32601, &format!("unknown method: {method}"), None)),
+        _ => Err(error_response(
+            id,
+            -32601,
+            &format!("unknown method: {method}"),
+            None,
+        )),
     }
 }
 
@@ -344,8 +355,8 @@ fn profiles_create(
     if name.is_empty() {
         return Err(fail(&id, 4061, "name required"));
     }
-    let home = crate::profile_lifecycle::create_profile(gateway_root(config), name, None)
-        .map_err(|error| {
+    let home = crate::profile_lifecycle::create_profile(gateway_root(config), name, None).map_err(
+        |error| {
             let message = error.to_string();
             let code = if message.to_lowercase().contains("already exists") {
                 4062
@@ -353,20 +364,33 @@ fn profiles_create(
                 4062
             };
             error_response(id.clone(), code, &message, None)
-        })?;
+        },
+    )?;
     let mut yaml = json!({"name": home.name.clone()});
     if let Some(description) = map.get("description").and_then(Value::as_str) {
         yaml["description"] = json!(description);
     }
-    let model = map.get("model").and_then(Value::as_str).unwrap_or("").trim();
-    let provider = map.get("provider").and_then(Value::as_str).unwrap_or("").trim();
+    let model = map
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let provider = map
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     if !model.is_empty() {
         yaml["model"] = json!(model);
     }
     if !provider.is_empty() {
         yaml["provider"] = json!(provider);
     }
-    if let Some(soul) = map.get("soul").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(soul) = map
+        .get("soul")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         write_private(&home.home.join("SOUL.md"), soul.as_bytes())
             .map_err(|error| fail(&id, 5062, error.to_string()))?;
     }
@@ -413,11 +437,7 @@ fn profiles_describe(
         .get("skills")
         .and_then(|skills| skills.get("disabled"))
         .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-        })
+        .map(|rows| rows.iter().filter_map(Value::as_str).collect::<Vec<_>>())
         .unwrap_or_default();
     let mut skills = Vec::new();
     if let Ok(entries) = fs::read_dir(home.home.join("skills")) {
@@ -498,11 +518,19 @@ fn profiles_configure(
 
     if let Some(raw_ui_meta) = map.get("ui_meta") {
         let Some(incoming) = raw_ui_meta.as_object() else {
-            return Err(invalid_params_field(id.clone(), "ui_meta", "ui_meta must be an object"));
+            return Err(invalid_params_field(
+                id.clone(),
+                "ui_meta",
+                "ui_meta must be an object",
+            ));
         };
         let serialized = serde_json::to_vec(raw_ui_meta).unwrap_or_default();
         if serialized.len() > 64 * 1024 {
-            return Err(invalid_params_field(id.clone(), "ui_meta", "ui_meta exceeds 64KB"));
+            return Err(invalid_params_field(
+                id.clone(),
+                "ui_meta",
+                "ui_meta exceeds 64KB",
+            ));
         }
         let expected = int_revisions(map.get("ui_meta_expected_revisions"));
         let mut revisions = revisions_from_yaml(&yaml);
@@ -522,7 +550,10 @@ fn profiles_configure(
             }
             applied.insert("ui_meta".to_owned(), json!(false));
             applied.insert("ui_meta_conflicts".to_owned(), Value::Object(conflicts));
-            applied.insert("ui_meta_revisions".to_owned(), Value::Object(revisions_json));
+            applied.insert(
+                "ui_meta_revisions".to_owned(),
+                Value::Object(revisions_json),
+            );
         } else {
             let mut current = yaml
                 .get("ui_meta")
@@ -569,13 +600,25 @@ fn profiles_configure(
         }
     }
     if map.contains_key("model") || map.contains_key("provider") {
-        let model = map.get("model").and_then(Value::as_str).unwrap_or("").trim();
-        let provider = map.get("provider").and_then(Value::as_str).unwrap_or("").trim();
+        let model = map
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let provider = map
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         let expensive = ["gpt-5", "o3", "opus", "ultra"];
-        if expensive.iter().any(|m| model.to_ascii_lowercase().contains(m))
+        if expensive
+            .iter()
+            .any(|m| model.to_ascii_lowercase().contains(m))
             && map.get("confirm_expensive_model").and_then(Value::as_bool) != Some(true)
         {
-            confirm_message = Some(format!("Model {model} is expensive; pass confirm_expensive_model to apply."));
+            confirm_message = Some(format!(
+                "Model {model} is expensive; pass confirm_expensive_model to apply."
+            ));
             applied.insert("model".to_owned(), json!(false));
         } else {
             if !model.is_empty() {
@@ -635,9 +678,17 @@ fn profiles_set_asset(
     params: Value,
 ) -> Result<JsonRpcResponse, JsonRpcResponse> {
     let map = obj_params(&id, &params)?;
-    let asset = map.get("asset").and_then(Value::as_str).unwrap_or("avatar").trim();
+    let asset = map
+        .get("asset")
+        .and_then(Value::as_str)
+        .unwrap_or("avatar")
+        .trim();
     if asset != "avatar" {
-        return Err(fail(&id, 4066, format!("unknown asset '{asset}' (supported: avatar)")));
+        return Err(fail(
+            &id,
+            4066,
+            format!("unknown asset '{asset}' (supported: avatar)"),
+        ));
     }
     let home = resolve_profile(config, profile_name_param(map), &id)?;
     let assets_dir = home.home.join("assets");
@@ -649,7 +700,10 @@ fn profiles_set_asset(
                 removed += 1;
             }
         }
-        return ok(id, json!({"ok": true, "asset": asset, "size": 0, "removed": removed}));
+        return ok(
+            id,
+            json!({"ok": true, "asset": asset, "size": 0, "removed": removed}),
+        );
     }
     let raw = map
         .get("data")
@@ -664,7 +718,11 @@ fn profiles_set_asset(
             .ok_or_else(|| fail(&id, 4068, "data is not valid base64"))?;
         let mime = meta.split(';').next().unwrap_or("");
         if media_mime(mime).is_none() || !meta.contains(";base64") {
-            return Err(fail(&id, 4070, "unsupported image format (PNG/JPEG/WebP only)"));
+            return Err(fail(
+                &id,
+                4070,
+                "unsupported image format (PNG/JPEG/WebP only)",
+            ));
         }
         data
     } else {
@@ -710,9 +768,17 @@ fn profiles_get_asset(
     params: Value,
 ) -> Result<JsonRpcResponse, JsonRpcResponse> {
     let map = obj_params(&id, &params)?;
-    let asset = map.get("asset").and_then(Value::as_str).unwrap_or("avatar").trim();
+    let asset = map
+        .get("asset")
+        .and_then(Value::as_str)
+        .unwrap_or("avatar")
+        .trim();
     if asset != "avatar" {
-        return Err(fail(&id, 4066, format!("unknown asset '{asset}' (supported: avatar)")));
+        return Err(fail(
+            &id,
+            4066,
+            format!("unknown asset '{asset}' (supported: avatar)"),
+        ));
     }
     let home = resolve_profile(config, profile_name_param(map), &id)?;
     for ext in ASSET_EXTS {
@@ -737,8 +803,16 @@ fn profiles_get_asset(
     ok(id, json!({"found": false}))
 }
 
-fn config_home(config: &GatewayConfig, map: &Map<String, Value>, id: &JsonRpcId) -> Result<ProfileHome, JsonRpcResponse> {
-    match map.get("profile").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+fn config_home(
+    config: &GatewayConfig,
+    map: &Map<String, Value>,
+    id: &JsonRpcId,
+) -> Result<ProfileHome, JsonRpcResponse> {
+    match map
+        .get("profile")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
         Some(name) => resolve_profile(config, Some(name), id),
         None => Ok(ProfileHome {
             root: config.profile_home.clone(),
@@ -757,13 +831,9 @@ fn load_explicit_config(home: &ProfileHome) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-fn save_config(
-    id: &JsonRpcId,
-    home: &ProfileHome,
-    value: &Value,
-) -> Result<(), JsonRpcResponse> {
-    let yaml: serde_yaml::Value = serde_json::from_value(value.clone())
-        .map_err(|error| fail(id, 5063, error.to_string()))?;
+fn save_config(id: &JsonRpcId, home: &ProfileHome, value: &Value) -> Result<(), JsonRpcResponse> {
+    let yaml: serde_yaml::Value =
+        serde_json::from_value(value.clone()).map_err(|error| fail(id, 5063, error.to_string()))?;
     crate::config::atomic_write(&home.config_path(), &yaml)
         .map_err(|error| fail(id, 5063, error.to_string()))
 }
@@ -807,13 +877,11 @@ fn mcp_rows(home: &ProfileHome) -> Vec<Value> {
             }
             let headers = entry.get("headers").and_then(Value::as_object);
             if let Some(headers) = headers {
-                let bearer = headers
-                    .iter()
-                    .any(|(k, v)| {
-                        k.eq_ignore_ascii_case("authorization")
-                            && v.as_str()
-                                .is_some_and(|s| s.to_ascii_lowercase().starts_with("bearer"))
-                    });
+                let bearer = headers.iter().any(|(k, v)| {
+                    k.eq_ignore_ascii_case("authorization")
+                        && v.as_str()
+                            .is_some_and(|s| s.to_ascii_lowercase().starts_with("bearer"))
+                });
                 if bearer {
                     row["auth"] = json!("bearer");
                 } else if !headers.is_empty() {
@@ -906,7 +974,10 @@ fn mcp_servers_add(
             return Err(fail(&id, 4063, "config required (url or command)"));
         }
     };
-    let is_http = entry.get("url").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    let is_http = entry
+        .get("url")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
     let has_command = entry
         .get("command")
         .and_then(Value::as_str)
@@ -915,7 +986,11 @@ fn mcp_servers_add(
         return Err(fail(&id, 4063, "url or command required"));
     }
     let mut entry = Value::Object(entry);
-    if let Some(token) = map.get("bearer_token").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+    if let Some(token) = map
+        .get("bearer_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
         let env_var = default_mcp_key(name);
         crate::memory_providers::save_env_value(&home.home, &env_var, token)
             .map_err(|error| fail(&id, 5063, error.to_string()))?;
@@ -943,7 +1018,13 @@ fn mcp_servers_add(
 fn default_mcp_key(name: &str) -> String {
     let upper = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
         .collect::<String>();
     format!("MCP_{upper}_API_KEY")
 }
@@ -960,7 +1041,11 @@ fn mcp_servers_set_key(
         return Err(invalid_params_field(id.clone(), "name", "name is required"));
     }
     if value.is_empty() {
-        return Err(invalid_params_field(id.clone(), "value", "value is required"));
+        return Err(invalid_params_field(
+            id.clone(),
+            "value",
+            "value is required",
+        ));
     }
     let home = config_home(config, map, &id)?;
     let env_var = map
@@ -1006,7 +1091,10 @@ fn mcp_servers_set_key(
         .into_iter()
         .find(|row| row.get("name").and_then(Value::as_str) == Some(name))
         .unwrap_or_else(|| json!({"name": name}));
-    ok(id, json!({"ok": true, "name": name, "env_var": env_var, "server": row}))
+    ok(
+        id,
+        json!({"ok": true, "name": name, "env_var": env_var, "server": row}),
+    )
 }
 
 fn mcp_servers_test(
@@ -1089,12 +1177,19 @@ fn mcp_oauth(
                 .and_then(Value::as_str)
                 .map_or(true, |s| s.trim().is_empty())
             {
-                return Err(invalid_params_field(id.clone(), "session_id", "session_id is required"));
+                return Err(invalid_params_field(
+                    id.clone(),
+                    "session_id",
+                    "session_id is required",
+                ));
             }
             if method == "mcp.servers.oauth.cancel" {
                 ok(id, json!({"ok": true, "cancelled": true}))
             } else {
-                ok(id, json!({"ok": false, "status": "pending", "error": "oauth flow not active"}))
+                ok(
+                    id,
+                    json!({"ok": false, "status": "pending", "error": "oauth flow not active"}),
+                )
             }
         }
         _ => unreachable!(),
@@ -1112,8 +1207,14 @@ fn run_process_tool(config: &GatewayConfig, arguments: Value) -> Result<Value, J
             Some(json!({"reason": "tool_failed", "details": outcome.content})),
         ));
     }
-    serde_json::from_str(&outcome.content)
-        .map_err(|_| error_response(JsonRpcId::Null, INTERNAL_ERROR_CODE, "invalid tool result", None))
+    serde_json::from_str(&outcome.content).map_err(|_| {
+        error_response(
+            JsonRpcId::Null,
+            INTERNAL_ERROR_CODE,
+            "invalid tool result",
+            None,
+        )
+    })
 }
 
 fn process_list(
@@ -1122,9 +1223,17 @@ fn process_list(
     params: Value,
 ) -> Result<JsonRpcResponse, JsonRpcResponse> {
     let map = obj_params(&id, &params)?;
-    let session_id = map.get("session_id").and_then(Value::as_str).unwrap_or("").trim();
+    let session_id = map
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     if session_id.is_empty() {
-        return Err(invalid_params_field(id.clone(), "session_id", "session_id is required"));
+        return Err(invalid_params_field(
+            id.clone(),
+            "session_id",
+            "session_id is required",
+        ));
     }
     let result = run_process_tool(config, json!({"action": "list"}))
         .map_err(|error| carry_error(&id, error))?;
@@ -1198,7 +1307,11 @@ fn process_stop(
     let map = obj_params(&id, &params)?;
     let session_id = map.get("session_id").and_then(Value::as_str).unwrap_or("");
     if session_id.trim().is_empty() {
-        return Err(invalid_params_field(id.clone(), "session_id", "session_id is required"));
+        return Err(invalid_params_field(
+            id.clone(),
+            "session_id",
+            "session_id is required",
+        ));
     }
     let mut killed = 0_u64;
     if let Ok(result) = run_process_tool(config, json!({"action": "list"})) {
@@ -1239,9 +1352,9 @@ fn system_battery() -> Value {
                     .map(|value| value.clamp(0, 100));
             }
             if plugged.is_none() {
-                plugged = fs::read_to_string(dir.join("status")).ok().map(|raw| {
-                    matches!(raw.trim(), "Charging" | "Full")
-                });
+                plugged = fs::read_to_string(dir.join("status"))
+                    .ok()
+                    .map(|raw| matches!(raw.trim(), "Charging" | "Full"));
             }
         }
     }
@@ -1338,7 +1451,12 @@ fn prompt_history_add(
         .trim()
         .to_owned();
     let home = config_home(config, map, &id).map_err(|_| {
-        error_response(id.clone(), INVALID_PARAMS_CODE, "permission_denied", Some(json!({"reason": "permission_denied"})))
+        error_response(
+            id.clone(),
+            INVALID_PARAMS_CODE,
+            "permission_denied",
+            Some(json!({"reason": "permission_denied"})),
+        )
     })?;
     if text.is_empty() {
         return ok(id, json!({"ok": true}));
@@ -1360,8 +1478,7 @@ fn prompt_history_add(
 }
 
 fn valid_profile_target(target: &str) -> bool {
-    !target.trim().is_empty()
-        && crate::home::validate_profile_name(target.trim()).is_ok()
+    !target.trim().is_empty() && crate::home::validate_profile_name(target.trim()).is_ok()
 }
 
 fn bot_relay(
@@ -1432,25 +1549,23 @@ fn bot_relay(
         }
         "bot_relay.deliver" => {
             let envelope_id = map.get("id").and_then(Value::as_str).unwrap_or("").trim();
-            let profile = map.get("profile").and_then(Value::as_str).unwrap_or("").trim();
+            let profile = map
+                .get("profile")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             let message = map.get("message").and_then(Value::as_str).unwrap_or("");
             if envelope_id.is_empty() || !valid_profile_target(profile) {
-                return Err(fail_data(
-                    &id,
-                    4090,
-                    "invalid_params",
-                    "invalid_params",
-                ));
+                return Err(fail_data(&id, 4090, "invalid_params", "invalid_params"));
             }
-            let target_home = resolve_profile(config, Some(profile), &id)
-                .map_err(|_| {
-                    fail_data(
-                        &id,
-                        4092,
-                        format!("no profile '{profile}' on this gateway"),
-                        "unknown_profile",
-                    )
-                })?;
+            let target_home = resolve_profile(config, Some(profile), &id).map_err(|_| {
+                fail_data(
+                    &id,
+                    4092,
+                    format!("no profile '{profile}' on this gateway"),
+                    "unknown_profile",
+                )
+            })?;
             let from_profile = map
                 .get("from_profile")
                 .and_then(Value::as_str)
@@ -1475,9 +1590,7 @@ fn bot_relay(
                 &outbox.join(format!("{envelope_id}.json")),
                 envelope.to_string().as_bytes(),
             )
-            .map_err(|_| {
-                fail_data(&id, 5094, "runtime_unavailable", "runtime_unavailable")
-            })?;
+            .map_err(|_| fail_data(&id, 5094, "runtime_unavailable", "runtime_unavailable"))?;
             ok(
                 id,
                 json!({
@@ -1505,7 +1618,11 @@ fn bot_relay(
                     .join(format!("{envelope_id}.json"))
                     .is_file();
             if !known {
-                return Err(fail(&id, 4094, format!("unknown relay envelope: {envelope_id}")));
+                return Err(fail(
+                    &id,
+                    4094,
+                    format!("unknown relay envelope: {envelope_id}"),
+                ));
             }
             let reply = map.get("reply").and_then(Value::as_str).unwrap_or("");
             let error_text = map.get("error").and_then(Value::as_str);

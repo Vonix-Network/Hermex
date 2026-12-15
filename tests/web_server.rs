@@ -1167,3 +1167,191 @@ async fn shutdown_token_stops_the_listener() {
     assert!(TcpStream::connect(addr).await.is_err());
     let _ = fs::remove_dir_all(root);
 }
+
+fn json_request(method: &str, path: &str, token: &str, value: &Value) -> Vec<u8> {
+    let body = serde_json::to_vec(value).expect("JSON body");
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    request.extend_from_slice(&body);
+    request
+}
+
+#[tokio::test]
+async fn l12_skin_theme_fs_git_and_preferences_routes() {
+    let (home, root) = temp_home("l12-surface");
+    let harness = Harness::start(base_config(&home)).await;
+    let token = harness.token.clone();
+
+    // Dashboard themes and fonts.
+    let themes = request_raw(harness.addr, &get("/api/dashboard/themes", &token)).await;
+    assert_eq!(themes.status, 200);
+    let themes_body = themes.json();
+    assert_eq!(themes_body["themes"].as_array().map(Vec::len), Some(8));
+    assert_eq!(themes_body["active"].as_str(), Some("default"));
+    let put_theme = request_raw(
+        harness.addr,
+        &json_request(
+            "PUT",
+            "/api/dashboard/theme",
+            &token,
+            &json!({"name": "ember"}),
+        ),
+    )
+    .await;
+    assert_eq!(put_theme.status, 200);
+    let fonts = request_raw(harness.addr, &get("/api/dashboard/font", &token)).await;
+    assert_eq!(fonts.status, 200);
+    assert_eq!(fonts.json()["font"].as_str(), Some("theme"));
+
+    // UI preferences: seed + key validation + deploy key.
+    let prefs = request_raw(harness.addr, &get("/api/ui-preferences", &token)).await;
+    assert_eq!(prefs.status, 200);
+    let refused_patch = request_raw(
+        harness.addr,
+        &json_request(
+            "PATCH",
+            "/api/ui-preferences",
+            &token,
+            &json!({"values": {"bad.key": "x"}, "seed": true}),
+        ),
+    )
+    .await;
+    assert_eq!(refused_patch.status, 400);
+    let patch = request_raw(
+        harness.addr,
+        &json_request(
+            "PATCH",
+            "/api/ui-preferences",
+            &token,
+            &json!({"values": {"hermes.desktop.theme": "dark"}, "seed": true}),
+        ),
+    )
+    .await;
+    assert_eq!(patch.status, 200);
+    assert_eq!(
+        patch.json()["values"]["hermes.desktop.theme"].as_str(),
+        Some("dark")
+    );
+
+    // FS listing/read/write under the profile root.
+    let note = root.join("note.txt");
+    let list = request_raw(
+        harness.addr,
+        &get(
+            &format!("/api/fs/list?path={}", root.to_string_lossy()),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(list.status, 200);
+    let write = request_raw(
+        harness.addr,
+        &json_request(
+            "POST",
+            "/api/fs/write-text",
+            &token,
+            &json!({"path": note.to_string_lossy(), "content": "hermes\n"}),
+        ),
+    )
+    .await;
+    assert_eq!(write.status, 200);
+    let read = request_raw(
+        harness.addr,
+        &get(
+            &format!("/api/fs/read-text?path={}", note.to_string_lossy()),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(read.status, 200);
+    assert_eq!(read.json()["text"].as_str(), Some("hermes\n"));
+
+    // A tiny git repository exercises status, rev-parse, review list and a diff.
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("tracked.txt"), "one\n").unwrap();
+    git(&["add", "tracked.txt"]);
+    git(&["commit", "-q", "-m", "initial"]);
+    fs::write(repo.join("tracked.txt"), "one\ntwo\n").unwrap();
+    let repo_q = repo.to_string_lossy();
+    let status = request_raw(
+        harness.addr,
+        &get(&format!("/api/git/status?path={repo_q}"), &token),
+    )
+    .await;
+    assert_eq!(status.status, 200);
+    assert_eq!(status.json()["branch"].as_str(), Some("main"));
+    assert_eq!(status.json()["changed"].as_i64(), Some(1));
+    let rev = request_raw(
+        harness.addr,
+        &get(
+            &format!("/api/git/review/rev-parse?path={repo_q}&ref=HEAD"),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(rev.status, 200);
+    assert!(rev.json()["sha"]
+        .as_str()
+        .map(|s| s.len() == 40)
+        .unwrap_or(false));
+    let review = request_raw(
+        harness.addr,
+        &get(&format!("/api/git/review/list?path={repo_q}"), &token),
+    )
+    .await;
+    assert_eq!(review.status, 200);
+    assert_eq!(
+        review.json()["files"][0]["path"].as_str(),
+        Some("tracked.txt")
+    );
+    let diff = request_raw(
+        harness.addr,
+        &get(
+            &format!("/api/git/review/diff?path={repo_q}&file=tracked.txt"),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(diff.status, 200);
+    assert!(diff.json()["diff"].as_str().unwrap_or("").contains("+two"));
+    // Sensitive path is refused by the diff guard.
+    fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
+    let refused = request_raw(
+        harness.addr,
+        &get(
+            &format!("/api/git/file-diff?path={repo_q}&file=.env"),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(refused.status, 403);
+    assert_eq!(
+        refused.json()["detail"].as_str(),
+        Some("Access to sensitive files is not allowed")
+    );
+
+    harness.stop().await;
+}

@@ -110,7 +110,10 @@ fn normalize_bullets(chars: &mut Vec<char>, styles: &mut Vec<CharStyle>) {
         }
         let bytes = line.as_bytes();
         let mut leading = 0usize;
-        while leading < bytes.len() && leading < 3 && (bytes[leading] == b' ' || bytes[leading] == b'\t') {
+        while leading < bytes.len()
+            && leading < 3
+            && (bytes[leading] == b' ' || bytes[leading] == b'\t')
+        {
             leading += 1;
         }
         let rest = &line[leading..];
@@ -188,9 +191,9 @@ fn is_table_divider(line: &str) -> bool {
         && cells.iter().all(|cell| {
             let trimmed = cell.trim();
             let core = trimmed.trim_matches(':');
-            trimmed.starts_with(':') || trimmed.ends_with(':') || true
-                && core.len() >= 3
-                && core.chars().all(|ch| ch == '-')
+            trimmed.starts_with(':')
+                || trimmed.ends_with(':')
+                || true && core.len() >= 3 && core.chars().all(|ch| ch == '-')
         })
 }
 
@@ -199,36 +202,30 @@ fn disp_width(text: &str) -> usize {
 }
 
 fn render_vertical(rows: &[Vec<String>], width: usize) -> String {
-    let headers: Vec<String> = if rows.first().is_some_and(|first| {
-        first.len() > 1
-            && !first
-                .iter()
-                .all(|cell| is_table_divider(cell))
-    }) {
+    let headers: Vec<String> = if rows
+        .first()
+        .is_some_and(|first| first.len() > 1 && !first.iter().all(|cell| is_table_divider(cell)))
+    {
         rows[0].clone()
     } else {
         (0..rows.iter().map(Vec::len).max().unwrap_or(0))
             .map(|index| format!("Column {}", index + 1))
             .collect()
     };
-    let labels: Vec<String> = if rows.first().is_some_and(|first| {
-        first.len() > 1
-            && !first
-                .iter()
-                .all(|cell| is_table_divider(cell))
-    }) {
+    let labels: Vec<String> = if rows
+        .first()
+        .is_some_and(|first| first.len() > 1 && !first.iter().all(|cell| is_table_divider(cell)))
+    {
         headers.clone()
     } else {
         (0..rows.first().map(Vec::len).unwrap_or(0))
             .map(|index| format!("Column {}", index + 1))
             .collect()
     };
-    let body_rows: &[Vec<String>] = if rows.first().is_some_and(|first| {
-        first.len() > 1
-            && !first
-                .iter()
-                .all(|cell| is_table_divider(cell))
-    }) {
+    let body_rows: &[Vec<String>] = if rows
+        .first()
+        .is_some_and(|first| first.len() > 1 && !first.iter().all(|cell| is_table_divider(cell)))
+    {
         &rows[1..]
     } else {
         rows
@@ -342,7 +339,10 @@ fn fence_tables(text: &str) -> String {
             && is_table_divider(lines[index + 1])
         {
             let start = index;
-            while index < lines.len() && !lines[index].trim().is_empty() && lines[index].contains('|') {
+            while index < lines.len()
+                && !lines[index].trim().is_empty()
+                && lines[index].contains('|')
+            {
                 index += 1;
             }
             let block = lines[start..index].join("\n");
@@ -500,7 +500,12 @@ fn find_inline_matches(
                         }
                         j += 1;
                     }
-                    if j > i + 2 && j + 1 < n && chars[j] == '*' && chars[j + 1] == '*' && !in_ranges(ranges, j) {
+                    if j > i + 2
+                        && j + 1 < n
+                        && chars[j] == '*'
+                        && chars[j + 1] == '*'
+                        && !in_ranges(ranges, j)
+                    {
                         Some((i, j + 2, i + 2, j, STYLE_BOLD))
                     } else {
                         None
@@ -529,7 +534,12 @@ fn find_inline_matches(
                         }
                         j += 1;
                     }
-                    if j > i + 2 && j + 1 < n && chars[j] == '_' && chars[j + 1] == '_' && !in_ranges(ranges, j) {
+                    if j > i + 2
+                        && j + 1 < n
+                        && chars[j] == '_'
+                        && chars[j + 1] == '_'
+                        && !in_ranges(ranges, j)
+                    {
                         Some((i, j + 2, i + 2, j, STYLE_BOLD))
                     } else {
                         None
@@ -558,7 +568,12 @@ fn find_inline_matches(
                         }
                         j += 1;
                     }
-                    if j > i + 2 && j + 1 < n && chars[j] == '~' && chars[j + 1] == '~' && !in_ranges(ranges, j) {
+                    if j > i + 2
+                        && j + 1 < n
+                        && chars[j] == '~'
+                        && chars[j + 1] == '~'
+                        && !in_ranges(ranges, j)
+                    {
                         Some((i, j + 2, i + 2, j, STYLE_STRIKETHROUGH))
                     } else {
                         None
@@ -578,7 +593,11 @@ fn find_inline_matches(
                         if in_ranges(ranges, j) {
                             break;
                         }
-                        if chars[j] == '*' && chars[j - 1] != '*' && chars.get(j + 1) != Some(&'*') && j > i + 1 {
+                        if chars[j] == '*'
+                            && chars[j - 1] != '*'
+                            && chars.get(j + 1) != Some(&'*')
+                            && j > i + 1
+                        {
                             found = Some(j);
                             break;
                         }
@@ -601,7 +620,11 @@ fn find_inline_matches(
                         if in_ranges(ranges, j) {
                             break;
                         }
-                        if chars[j] == '_' && chars[j - 1] != '_' && chars.get(j + 1).is_none_or(|ch| !is_word(*ch)) && j > i + 1 {
+                        if chars[j] == '_'
+                            && chars[j - 1] != '_'
+                            && chars.get(j + 1).is_none_or(|ch| !is_word(*ch))
+                            && j > i + 1
+                        {
                             found = Some(j);
                             break;
                         }
@@ -650,10 +673,7 @@ pub fn markdown_to_signal(text: &str) -> (String, Vec<String>) {
             line_end += 1;
         }
         let mut hashes = 0usize;
-        while line_start + hashes < line_end
-            && chars[line_start + hashes] == '#'
-            && hashes < 6
-        {
+        while line_start + hashes < line_end && chars[line_start + hashes] == '#' && hashes < 6 {
             hashes += 1;
         }
         if hashes >= 1
@@ -782,7 +802,10 @@ pub fn render_mentions(text: &str, mentions: &[SignalMention]) -> String {
             .or_else(|| mention.uuid.clone())
             .unwrap_or_else(|| "user".into());
         let replacement = format!("@{replacement}");
-        let end = mention.start.saturating_add(mention.length).min(chars.len());
+        let end = mention
+            .start
+            .saturating_add(mention.length)
+            .min(chars.len());
         if mention.start > end || mention.start > chars.len() {
             continue;
         }
@@ -842,8 +865,10 @@ pub fn split_signal_formatted_message(
         cursor = end;
     }
     let total = chunk_ranges.len();
-    let parsed: Vec<(usize, usize, String)> =
-        styles.iter().filter_map(|style| parse_style(style)).collect();
+    let parsed: Vec<(usize, usize, String)> = styles
+        .iter()
+        .filter_map(|style| parse_style(style))
+        .collect();
     chunk_ranges
         .iter()
         .enumerate()
@@ -948,11 +973,18 @@ impl SignalAdapter {
         match response.status {
             200..=299 => {
                 let value: Value = serde_json::from_str(&response.body).map_err(|_| {
-                    SendRpcError::Permanent(format!("invalid JSON-RPC response: {}", summarize_body(&response.body)))
+                    SendRpcError::Permanent(format!(
+                        "invalid JSON-RPC response: {}",
+                        summarize_body(&response.body)
+                    ))
                 })?;
                 if let Some(error) = value.get("error") {
                     let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
-                    let message = error.get("message").and_then(Value::as_str).unwrap_or("").to_string();
+                    let message = error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                     let lower = message.to_ascii_lowercase();
                     let rate_limited = code == -5
                         || lower.contains("[429]")
@@ -967,10 +999,14 @@ impl SignalAdapter {
                                 results
                                     .iter()
                                     .filter_map(|item| {
-                                        item.get("retryAfterSeconds")
-                                            .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                                        item.get("retryAfterSeconds").and_then(|v| {
+                                            v.as_f64()
+                                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                                        })
                                     })
-                                    .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                                    .max_by(|a, b| {
+                                        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+                                    })
                             })
                             .or_else(|| parse_retry_after_seconds(&message));
                         return Err(SendRpcError::RateLimited {
@@ -978,21 +1014,25 @@ impl SignalAdapter {
                             retry_after: retry.map(Duration::from_secs_f64),
                         });
                     }
-                    return Err(SendRpcError::Permanent(format!("signal error {code}: {message}")));
+                    return Err(SendRpcError::Permanent(format!(
+                        "signal error {code}: {message}"
+                    )));
                 }
                 if let Some(results) = value.pointer("/result/results").and_then(Value::as_array) {
                     for entry in results {
                         if let Some(kind) = entry.get("type").and_then(Value::as_str) {
                             if !kind.eq_ignore_ascii_case("SUCCESS") {
-                                let message = entry
-                                    .get("failure")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or(kind);
+                                let message =
+                                    entry.get("failure").and_then(Value::as_str).unwrap_or(kind);
                                 let lower = message.to_ascii_lowercase();
-                                if lower.contains("ratelimit") || lower.contains("retry after") || lower.contains("[429]") {
+                                if lower.contains("ratelimit")
+                                    || lower.contains("retry after")
+                                    || lower.contains("[429]")
+                                {
                                     return Err(SendRpcError::RateLimited {
                                         body: message.to_string(),
-                                        retry_after: parse_retry_after_seconds(message).map(Duration::from_secs_f64),
+                                        retry_after: parse_retry_after_seconds(message)
+                                            .map(Duration::from_secs_f64),
                                     });
                                 }
                                 return Err(SendRpcError::Permanent(message.to_string()));
@@ -1027,7 +1067,10 @@ impl SignalAdapter {
                     retry_after: delay,
                 })
             }
-            500..=599 => Err(SendRpcError::Server(response.status, summarize_body(&response.body))),
+            500..=599 => Err(SendRpcError::Server(
+                response.status,
+                summarize_body(&response.body),
+            )),
             status => Err(SendRpcError::Permanent(format!(
                 "HTTP {status}: {}",
                 summarize_body(&response.body)
@@ -1063,14 +1106,18 @@ impl PlatformAdapter for SignalAdapter {
     }
 
     fn handle_inbound(&mut self, message: &Value) -> Option<TurnRequest> {
-        let envelope = message.get("envelope").filter(|value| value.is_object()).unwrap_or(message);
+        let envelope = message
+            .get("envelope")
+            .filter(|value| value.is_object())
+            .unwrap_or(message);
         let account = self.account();
         let is_note_to_self = envelope.get("syncMessage").is_some();
         let mut data = envelope.clone();
         if let Some(sync) = envelope.get("syncMessage") {
-            let sent = sync
-                .get("sentMessage")
-                .or_else(|| sync.pointer("/sentMessage/dataMessage").and_then(|_| sync.get("sentMessage")))?;
+            let sent = sync.get("sentMessage").or_else(|| {
+                sync.pointer("/sentMessage/dataMessage")
+                    .and_then(|_| sync.get("sentMessage"))
+            })?;
             if sent.is_null() {
                 return None;
             }
@@ -1093,12 +1140,23 @@ impl PlatformAdapter for SignalAdapter {
                     merged.insert(key.clone(), value.clone());
                 }
             }
-            for key in ["dataMessage", "groupInfo", "sourceNumber", "sourceUuid", "sourceName", "source", "timestamp"] {
+            for key in [
+                "dataMessage",
+                "groupInfo",
+                "sourceNumber",
+                "sourceUuid",
+                "sourceName",
+                "source",
+                "timestamp",
+            ] {
                 if let Some(value) = sent.get(key) {
                     merged.insert(key.to_string(), value.clone());
                 }
             }
-            if !data.get("dataMessage").is_some_and(|value| value.is_object()) {
+            if !data
+                .get("dataMessage")
+                .is_some_and(|value| value.is_object())
+            {
                 if let Some(sent_data) = sent.get("dataMessage") {
                     merged.insert("dataMessage".to_string(), sent_data.clone());
                 }
@@ -1109,7 +1167,10 @@ impl PlatformAdapter for SignalAdapter {
             return None;
         }
         let sender = {
-            let number = data.get("sourceNumber").and_then(Value::as_str).unwrap_or("");
+            let number = data
+                .get("sourceNumber")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if !number.is_empty() {
                 number.to_string()
             } else {
@@ -1117,7 +1178,10 @@ impl PlatformAdapter for SignalAdapter {
                 if !uuid.is_empty() {
                     uuid.to_string()
                 } else {
-                    data.get("source").and_then(Value::as_str).unwrap_or("").to_string()
+                    data.get("source")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
                 }
             }
         };
@@ -1130,7 +1194,10 @@ impl PlatformAdapter for SignalAdapter {
         let data_message = data
             .get("dataMessage")
             .filter(|value| value.is_object())
-            .or_else(|| data.pointer("/editMessage/dataMessage").filter(|value| value.is_object()));
+            .or_else(|| {
+                data.pointer("/editMessage/dataMessage")
+                    .filter(|value| value.is_object())
+            });
         let Some(data_message) = data_message else {
             return None;
         };
@@ -1181,11 +1248,7 @@ impl PlatformAdapter for SignalAdapter {
                 if let Some(uuid) = data.get("sourceUuid").and_then(Value::as_str) {
                     let _ = uuid;
                 }
-                let bot_uuid = self
-                    .config
-                    .bot_user_id
-                    .trim()
-                    .to_string();
+                let bot_uuid = self.config.bot_user_id.trim().to_string();
                 if !bot_uuid.is_empty() && bot_uuid != account {
                     text = text.replace(&format!("@{bot_uuid}"), "");
                 }
@@ -1205,7 +1268,10 @@ impl PlatformAdapter for SignalAdapter {
                 if size > SIGNAL_ATTACHMENT_MAX_BYTES {
                     return None;
                 }
-                let is_voice = item.get("isVoiceNote").and_then(Value::as_bool).unwrap_or(false);
+                let is_voice = item
+                    .get("isVoiceNote")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let mime = item
                     .get("contentType")
                     .and_then(Value::as_str)
@@ -1342,7 +1408,10 @@ impl PlatformAdapter for SignalAdapter {
                     }
                     Err(SendRpcError::RateLimited { body, retry_after }) => {
                         if attempt >= max_attempts {
-                            return Err(DeliveryError::RateLimited { attempts: attempt, body });
+                            return Err(DeliveryError::RateLimited {
+                                attempts: attempt,
+                                body,
+                            });
                         }
                         let delay = retry_after
                             .unwrap_or_else(|| backoff(&self.config, attempt))
@@ -1367,7 +1436,10 @@ impl PlatformAdapter for SignalAdapter {
                     }
                     Err(SendRpcError::Transport(other)) => return Err(other),
                     Err(SendRpcError::Permanent(message)) => {
-                        return Err(DeliveryError::Permanent { status: 200, body: message });
+                        return Err(DeliveryError::Permanent {
+                            status: 200,
+                            body: message,
+                        });
                     }
                 }
             }

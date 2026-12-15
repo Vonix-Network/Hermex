@@ -1,0 +1,70 @@
+//! Live `/v1/models` metadata (L4-12): per-model pricing, context window and capabilities.
+
+use hermes_agent_rs::provider::catalog;
+use hermes_agent_rs::provider::Usage;
+use serde_json::json;
+
+#[test]
+fn live_catalog_pricing_context_and_capabilities_override_static_fallback() {
+    catalog::clear_live_catalog();
+    let payload = json!({
+        "data": [{
+            "id": "vendor/model-a",
+            "context_length": 128000,
+            "pricing": {
+                "prompt": "0.000001",
+                "completion": "0.000002",
+                "input_cache_read": "0.0000005",
+                "input_cache_write": "0.000003"
+            },
+            "supported_parameters": ["reasoning", "tools"],
+            "reasoning": {"supported_efforts": ["low", "high", "high"], "mandatory": true},
+            "architecture": {"input_modalities": ["text", "image", "audio"]}
+        }]
+    });
+    let count = catalog::register_live_catalog("openrouter", &payload).expect("register live");
+    assert_eq!(count, 1);
+
+    assert_eq!(
+        catalog::model_context_length("openrouter", "vendor/model-a"),
+        Some(128000)
+    );
+    let caps = catalog::model_capabilities("openrouter", "vendor/model-a").expect("capabilities");
+    assert_eq!(caps.supports_reasoning, Some(true));
+    assert_eq!(caps.supports_tools, Some(true));
+    assert_eq!(caps.supports_vision, Some(true));
+    assert_eq!(caps.supports_audio, Some(true));
+    assert!(caps.mandatory);
+    assert_eq!(
+        caps.supported_efforts,
+        Some(vec!["low".to_owned(), "high".to_owned()])
+    );
+
+    let usage = Usage {
+        prompt_tokens: Some(1_000),
+        completion_tokens: Some(500),
+        cached_tokens: Some(200),
+        cache_creation_tokens: Some(100),
+        reasoning_tokens: None,
+        cost_usd: None,
+    };
+    let cost = catalog::usage_cost_usd("openrouter", "vendor/model-a", &usage)
+        .expect("live per-model price");
+    // 700 uncached input * 1e-6 + 200 cached * 0.5e-6 + 100 creation * 3e-6 + 500 output * 2e-6
+    let expected = (700.0 * 1e-6) + (200.0 * 0.5e-6) + (100.0 * 3e-6) + (500.0 * 2e-6);
+    assert!((cost - expected).abs() < 1e-12, "{cost} != {expected}");
+
+    let empty = catalog::register_live_catalog("openrouter", &json!({"data": []}));
+    assert!(empty.is_err());
+    catalog::clear_live_catalog();
+}
+
+#[test]
+fn fetch_failure_backoff_suppresses_until_window_elapses() {
+    catalog::clear_live_catalog();
+    assert!(!catalog::live_fetch_suppressed("openrouter"));
+    catalog::cache_live_fetch_failure("openrouter", std::time::Duration::from_secs(60));
+    assert!(catalog::live_fetch_suppressed("openrouter"));
+    catalog::clear_live_catalog();
+    assert!(!catalog::live_fetch_suppressed("openrouter"));
+}

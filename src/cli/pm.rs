@@ -71,9 +71,9 @@ fn now() -> String {
 
 fn read_json(path: &Path) -> Result<Option<Value>, AppError> {
     match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|error| AppError::Config(format!("invalid JSON in {}: {error}", path.display()))),
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|error| {
+            AppError::Config(format!("invalid JSON in {}: {error}", path.display()))
+        }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -86,7 +86,10 @@ fn write_receipt(home: &ProfileHome, receipt: &Value) -> Result<PathBuf, AppErro
     let name = format!(
         "{}-{}.json",
         Utc::now().format("%Y%m%dT%H%M%S"),
-        receipt.get("id").and_then(Value::as_str).unwrap_or("receipt")
+        receipt
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("receipt")
     );
     let entry = receipts.join(name);
     atomic_json_write(&entry, receipt)?;
@@ -149,7 +152,11 @@ fn lock(home: &ProfileHome, args: PmLockArgs) -> Result<String, AppError> {
                 "pm lock --bump requires a package name".to_owned(),
             ));
         }
-        let version = args.version.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        let version = args
+            .version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
         let Some(version) = version else {
             return Err(AppError::InvalidInput(format!(
                 "pm lock --bump {name} requires a version"
@@ -325,10 +332,7 @@ fn environment(home: &ProfileHome, args: PmEnvironmentArgs) -> Result<String, Ap
         "created_at": now(),
     });
     atomic_json_write(&env_dir.join("environment.json"), &record)?;
-    Ok(format!(
-        "{}\n",
-        bin_dir.join("python").display()
-    ))
+    Ok(format!("{}\n", bin_dir.join("python").display()))
 }
 
 fn doctor(home: &ProfileHome) -> Result<String, AppError> {

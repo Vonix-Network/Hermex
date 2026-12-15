@@ -99,7 +99,10 @@ fn payload_without_audio_or_images_is_left_unchanged() {
     });
     assert!(!carries_audio(&payload));
     assert_eq!(compacted_api_payload(&payload, "responses:scope:key"), None);
-    assert_eq!(history_without_audio(&payload["api_turn_v1"]["history"]), payload["api_turn_v1"]["history"]);
+    assert_eq!(
+        history_without_audio(&payload["api_turn_v1"]["history"]),
+        payload["api_turn_v1"]["history"]
+    );
 }
 
 #[test]
@@ -214,7 +217,10 @@ fn power_commands_are_hardline_blocked() {
         ("poweroff", "system shutdown/reboot"),
         ("halt", "system shutdown/reboot"),
         ("nice reboot", "system shutdown/reboot"),
-        ("sudo -n /usr/bin/systemctl reboot", "systemctl poweroff/reboot"),
+        (
+            "sudo -n /usr/bin/systemctl reboot",
+            "systemctl poweroff/reboot",
+        ),
         ("sudo -k /sbin/poweroff", "system shutdown/reboot"),
         ("init 0", "init 0/6 (shutdown/reboot)"),
         ("init 6", "init 0/6 (shutdown/reboot)"),
@@ -230,8 +236,14 @@ fn power_commands_are_hardline_blocked() {
         ("sudo -k su -c reboot", "system shutdown/reboot"),
         // `-l` is the prompt value, and `-ul` means user `l` — both run the command.
         ("sudo -p -l reboot", "system shutdown/reboot"),
-        ("sudo -n -- /usr/bin/systemctl reboot", "systemctl poweroff/reboot"),
-        ("sudo -ul /usr/bin/systemctl reboot", "systemctl poweroff/reboot"),
+        (
+            "sudo -n -- /usr/bin/systemctl reboot",
+            "systemctl poweroff/reboot",
+        ),
+        (
+            "sudo -ul /usr/bin/systemctl reboot",
+            "systemctl poweroff/reboot",
+        ),
         ("sudo -ul su -c reboot", "system shutdown/reboot"),
         (
             "sudo -l /usr/bin/systemctl reboot; sudo -n /usr/bin/systemctl poweroff",
@@ -244,15 +256,27 @@ fn power_commands_are_hardline_blocked() {
             "system shutdown/reboot",
         ),
         // Heredoc text a shell remains in the scan; literal cat/tee bodies are data.
-        ("bash <<'EOF'\ntrue; \"reboot\"\nEOF", "system shutdown/reboot"),
-        ("cat <<'EOF' | sh\ntrue; \"reboot\"\nEOF", "system shutdown/reboot"),
-        ("ssh host <<'EOF'\ntrue; \"reboot\"\nEOF", "system shutdown/reboot"),
+        (
+            "bash <<'EOF'\ntrue; \"reboot\"\nEOF",
+            "system shutdown/reboot",
+        ),
+        (
+            "cat <<'EOF' | sh\ntrue; \"reboot\"\nEOF",
+            "system shutdown/reboot",
+        ),
+        (
+            "ssh host <<'EOF'\ntrue; \"reboot\"\nEOF",
+            "system shutdown/reboot",
+        ),
         (
             "cat <<'EOF'\nx\nEOF\ntrue; \"reboot\"",
             "system shutdown/reboot",
         ),
         ("cat <<EOF\ntrue; \"reboot\"\nEOF", "system shutdown/reboot"),
-        ("cat <<'EOF' | sh\nnice reboot\nEOF", "system shutdown/reboot"),
+        (
+            "cat <<'EOF' | sh\nnice reboot\nEOF",
+            "system shutdown/reboot",
+        ),
         ("bash <<'EOF'\nsu -c reboot\nEOF", "system shutdown/reboot"),
         (
             "cat <<'EOF' \\\n| sh\nnice reboot\nEOF",

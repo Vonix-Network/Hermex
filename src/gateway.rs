@@ -7270,13 +7270,17 @@ impl GatewayState {
             return Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None));
         }
         let store = SessionStore::open(&home).map_err(|_| storage_unavailable(id.clone()))?;
-        match store.get(&params.session_id) {
-            Ok(Some(_)) => Err(method_not_available_response(
-                id,
-                "session.delete",
-                "durable_session_delete",
+        match store.delete_session(&params.session_id) {
+            Ok(true) => Ok((
+                success_response(
+                    id,
+                    SessionDeleteResult {
+                        deleted: params.session_id,
+                    },
+                ),
+                Vec::new(),
             )),
-            Ok(None) => Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None)),
+            Ok(false) => Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None)),
             Err(_) => Err(storage_unavailable(id)),
         }
     }
@@ -7337,13 +7341,18 @@ impl GatewayState {
             return Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None));
         }
         let store = SessionStore::open(&home).map_err(|_| storage_unavailable(id.clone()))?;
-        match store.get(&target) {
-            Ok(Some(_)) => Err(method_not_available_response(
-                id,
-                "session.archive",
-                "durable_session_archive",
+        match store.set_archived(&target, archived) {
+            Ok(true) => Ok((
+                success_response(
+                    id,
+                    SessionArchiveResult {
+                        archived,
+                        session_key: target,
+                    },
+                ),
+                Vec::new(),
             )),
-            Ok(None) => Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None)),
+            Ok(false) => Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None)),
             Err(_) => Err(storage_unavailable(id)),
         }
     }
@@ -9183,25 +9192,25 @@ const MAX_KANBAN_LIMIT: u64 = 200;
 fn is_surface_method(method: &str) -> bool {
     delta::is_delta_method(method)
         || matches!(
-        method,
-        "cron.list"
-            | "cron.show"
-            | "cron.pause"
-            | "cron.resume"
-            | "cron.remove"
-            | "cron.run"
-            | "kanban.boards"
-            | "kanban.list"
-            | "kanban.show"
-            | "memory.list"
-            | "memory.add"
-            | "memory.remove"
-            | "files.list"
-            | "files.read"
-            | "session.history"
-            | "session.search"
-            | "session.prune"
-    )
+            method,
+            "cron.list"
+                | "cron.show"
+                | "cron.pause"
+                | "cron.resume"
+                | "cron.remove"
+                | "cron.run"
+                | "kanban.boards"
+                | "kanban.list"
+                | "kanban.show"
+                | "memory.list"
+                | "memory.add"
+                | "memory.remove"
+                | "files.list"
+                | "files.read"
+                | "session.history"
+                | "session.search"
+                | "session.prune"
+        )
 }
 
 fn dispatch_surface_request(
@@ -10195,10 +10204,10 @@ fn surface_session_search(
     ))
 }
 
-/// `session.prune`: the owner runs the store's retention pass. This candidate's store models
-/// age and total-size caps only, so the supported filter is a last-activity cutoff
-/// (`older_than_days` or the epoch `last_active_before`); named-id, empty-sweep and
-/// never-active passes are refused explicitly instead of deleting the wrong rows.
+/// `session.prune`: the owner runs the store's retention pass. Supports the oracle's four
+/// modes: filters (bounded to `older_than_days` and `last_active_before` on this store's
+/// columns), never-active sweep, named-id batch delete and empty-session sweep. Unsupported
+/// filter keys are refused explicitly instead of deleting the wrong rows.
 fn surface_session_prune(
     config: &GatewayConfig,
     connection: &ConnectionContext,
@@ -10225,25 +10234,100 @@ fn surface_session_prune(
             "exactly one of filters, never_active_days, ids, or empty is required",
         ));
     }
-    if params.never_active_days.is_some() {
-        return Err(method_not_available_response(
+    let now = now_seconds();
+    if let Some(days) = params.never_active_days {
+        if !days.is_finite() || days < 0.0 {
+            return Err(invalid_params_field(
+                id,
+                "never_active_days",
+                "never_active_days must be a non-negative number",
+            ));
+        }
+        let home = profile_home_from_config(config);
+        if !state_db_exists(&home) {
+            return Ok(success_response(
+                id,
+                SessionPruneResult {
+                    deleted: 0,
+                    routing_deleted: Some(0),
+                    skipped: Some(0),
+                    skipped_ids: None,
+                },
+            ));
+        }
+        let store = SessionStore::open(&home).map_err(|_| storage_unavailable(id.clone()))?;
+        let deleted = store
+            .prune_never_active(days, now)
+            .map_err(|_| storage_unavailable(id.clone()))?;
+        return Ok(success_response(
             id,
-            "session.prune",
-            "prune_never_active",
+            SessionPruneResult {
+                deleted: deleted as u64,
+                routing_deleted: Some(0),
+                skipped: Some(0),
+                skipped_ids: None,
+            },
         ));
     }
-    if params.ids.is_some() {
-        return Err(method_not_available_response(
+    if let Some(ids) = params.ids {
+        if ids.len() > 500 || ids.iter().any(String::is_empty) {
+            return Err(invalid_params_field(
+                id,
+                "ids",
+                "ids must be at most 500 non-empty session ids",
+            ));
+        }
+        let home = profile_home_from_config(config);
+        if !state_db_exists(&home) {
+            return Ok(success_response(
+                id,
+                SessionPruneResult {
+                    deleted: 0,
+                    routing_deleted: None,
+                    skipped: None,
+                    skipped_ids: Some(ids),
+                },
+            ));
+        }
+        let store = SessionStore::open(&home).map_err(|_| storage_unavailable(id.clone()))?;
+        let outcome = store
+            .delete_sessions(&ids)
+            .map_err(|_| storage_unavailable(id.clone()))?;
+        return Ok(success_response(
             id,
-            "session.prune",
-            "prune_named_ids",
+            SessionPruneResult {
+                deleted: outcome.deleted as u64,
+                routing_deleted: None,
+                skipped: None,
+                skipped_ids: Some(outcome.skipped_ids),
+            },
         ));
     }
     if params.empty == Some(true) {
-        return Err(method_not_available_response(
+        let home = profile_home_from_config(config);
+        if !state_db_exists(&home) {
+            return Ok(success_response(
+                id,
+                SessionPruneResult {
+                    deleted: 0,
+                    routing_deleted: None,
+                    skipped: None,
+                    skipped_ids: None,
+                },
+            ));
+        }
+        let store = SessionStore::open(&home).map_err(|_| storage_unavailable(id.clone()))?;
+        let removed = store
+            .delete_empty()
+            .map_err(|_| storage_unavailable(id.clone()))?;
+        return Ok(success_response(
             id,
-            "session.prune",
-            "prune_empty",
+            SessionPruneResult {
+                deleted: removed.len() as u64,
+                routing_deleted: None,
+                skipped: None,
+                skipped_ids: None,
+            },
         ));
     }
     let Some(filters) = params.filters else {
@@ -10255,7 +10339,11 @@ fn surface_session_prune(
             "filters must select at least one criterion",
         ));
     }
-    let now = now_seconds();
+    if filters.values().any(|value| {
+        !(value.is_null() || value.is_boolean() || value.is_number() || value.is_string())
+    }) {
+        return Err(invalid_params(id, "filters values must be scalar"));
+    }
     let mut max_age_seconds: Option<i64> = None;
     for (key, value) in &filters {
         match key.as_str() {

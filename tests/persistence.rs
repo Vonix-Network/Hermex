@@ -697,7 +697,7 @@ fn oracle_v1_schema_migrates_forward_without_losing_rows() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (5, 5));
+    assert_eq!((version, user_version), (6, 6));
     drop(connection);
 
     let reopened = SessionStore::open(&home).unwrap();
@@ -846,7 +846,7 @@ fn v2_schema_migrates_to_tool_rows_without_losing_history() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (5, 5));
+    assert_eq!((version, user_version), (6, 6));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1149,7 +1149,7 @@ fn v3_schema_migrates_to_fts5_and_backfills_history() {
     let user_version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, user_version), (5, 5));
+    assert_eq!((version, user_version), (6, 6));
     let fts_sql: String = connection
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'message_fts'",
@@ -1483,5 +1483,83 @@ fn export_is_deterministic_and_matches_golden_files() {
         .unwrap_err();
     assert!(error.to_string().contains("session not found: missing"));
 
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn archive_delete_and_empty_sweep_are_durable() {
+    let (root, home) = test_home("archive-delete-sweep");
+    let store = SessionStore::open(&home).unwrap();
+    for id in ["kept", "empty-plain", "empty-active", "empty-archived"] {
+        store
+            .create_session_with_id(id, "default", "model", None, 10)
+            .unwrap();
+    }
+    store
+        .append_message_at("kept", "user", "searchable archive payload", 11)
+        .unwrap();
+    for id in ["empty-plain", "empty-archived"] {
+        store.end_session_at(id, "agent_close", 12).unwrap();
+    }
+    assert!(!store.set_archived("missing", true).unwrap());
+    assert!(store.archive_session("kept", true).unwrap());
+    assert!(store.archive_session("empty-archived", true).unwrap());
+    let summaries = store.list(10).unwrap();
+    let kept = summaries.iter().find(|row| row.id == "kept").unwrap();
+    assert!(kept.archived);
+    let active = summaries
+        .iter()
+        .find(|row| row.id == "empty-active")
+        .unwrap();
+    assert!(!active.archived);
+
+    // An archived or still-open empty session is never swept; an ended unarchived one is.
+    assert!(!store.delete_if_empty("empty-archived").unwrap());
+    assert!(!store.delete_if_empty("empty-active").unwrap());
+    assert!(store.delete_if_empty("empty-plain").unwrap());
+    store
+        .create_session_with_id("empty-two", "default", "model", None, 20)
+        .unwrap();
+    store
+        .end_session_at("empty-two", "agent_close", 21)
+        .unwrap();
+    assert_eq!(store.delete_empty().unwrap(), vec!["empty-two".to_owned()]);
+    assert!(store.get("empty-archived").unwrap().is_some());
+
+    // Named delete is idempotent per id, reports missing ids and removes FTS rows.
+    let outcome = store
+        .delete_sessions(&["kept".to_owned(), "kept".to_owned(), "missing".to_owned()])
+        .unwrap();
+    assert_eq!(outcome.deleted, 1);
+    assert_eq!(outcome.removed_ids, vec!["kept".to_owned()]);
+    assert_eq!(outcome.skipped_ids, vec!["missing".to_owned()]);
+    assert!(store.get("kept").unwrap().is_none());
+    assert!(store
+        .search_messages("searchable", 10, None)
+        .unwrap()
+        .is_empty());
+    assert!(!store.delete_session("kept").unwrap());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn storage_space_probes_and_reserve_round_trip() {
+    use hermes_agent_rs::persistence::storage_space;
+    let (root, home) = test_home("storage-space");
+    let state_path = home.state_path();
+    assert!(!storage_space::no_space_at(&home.root));
+    assert_eq!(
+        storage_space::reserve_path_for_state(&state_path),
+        home.root.join(storage_space::DISK_RESERVE_NAME)
+    );
+    storage_space::ensure_reserve_at(&state_path, 0).unwrap();
+    assert!(!storage_space::reserve_path_for_state(&state_path).exists());
+    storage_space::ensure_reserve_at(&state_path, 1).unwrap();
+    let reserve = storage_space::reserve_path_for_state(&state_path);
+    if reserve.exists() {
+        assert_eq!(fs::metadata(&reserve).unwrap().len(), 1 << 20);
+        assert!(storage_space::release_reserve_at(&state_path));
+        assert!(!storage_space::release_reserve_at(&state_path));
+    }
     fs::remove_dir_all(root).unwrap();
 }

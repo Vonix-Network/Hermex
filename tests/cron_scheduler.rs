@@ -630,11 +630,11 @@ fn prompt_job_without_route_fails_closed_without_claim() {
     );
     assert_eq!(scheduler.executions().unwrap().len(), 1);
 
-    // The tool lane keeps its historical not_implemented answer for this exact
+    // The tool lane fails closed with provider_unavailable for this exact
     // fail-closed case, and still does not touch jobs.json.
     let (status, body) = call(&runtime, json!({"action": "run", "job_id": job_id}));
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
-    assert_eq!(body["code"], "not_implemented");
+    assert_eq!(body["code"], "provider_unavailable");
     assert!(body["error"]
         .as_str()
         .unwrap()

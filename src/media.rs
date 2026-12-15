@@ -3386,14 +3386,14 @@ pub fn store_video_artifact(
 /// `image/<subtype>` of an inline data URL that providers reject (SVG/BMP/...);
 /// `None` for accepted rasters and non-data URLs.
 pub fn vision_unsupported_inline_media_type(url: &str) -> Option<String> {
-    let header = url
-        .split(',')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let header = url.split(',').next().unwrap_or("").to_ascii_lowercase();
     let rest = header.strip_prefix("data:image/")?;
     let subtype = rest.split(';').next().unwrap_or("").trim();
-    let subtype = if subtype.is_empty() { "unknown" } else { subtype };
+    let subtype = if subtype.is_empty() {
+        "unknown"
+    } else {
+        subtype
+    };
     let media_type = if subtype == "jpg" {
         "image/jpeg".to_owned()
     } else {
@@ -3525,9 +3525,7 @@ pub fn vision_scale_note(
             let axes = if fx_s == fy_s {
                 format!("any coordinates you report by {fx_s}")
             } else {
-                format!(
-                    "any x coordinates you report by {fx_s} and any y coordinates by {fy_s}"
-                )
+                format!("any x coordinates you report by {fx_s} and any y coordinates by {fy_s}")
             };
             parts.push(format!(
                 "Image downscaled from {ow}x{oh} to {nw}x{nh} for vision; multiply {axes} to map back to the original image."

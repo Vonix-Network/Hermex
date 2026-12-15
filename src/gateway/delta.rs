@@ -68,7 +68,10 @@ pub mod supervision {
     pub const LAUNCHD_LABEL_ENV: &str = "HERMES_LAUNCHD_LABEL";
 
     fn truthy(value: &str) -> bool {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
     }
 
     pub fn launchd_job_label(env: &BTreeMap<String, String>) -> Option<String> {
@@ -83,7 +86,9 @@ pub mod supervision {
 
     pub fn is_gateway_supervisor_process(env: &BTreeMap<String, String>) -> bool {
         env.get("INVOCATION_ID").is_some_and(|v| !v.is_empty())
-            || env.get("HERMES_S6_SUPERVISED_CHILD").is_some_and(|v| !v.is_empty())
+            || env
+                .get("HERMES_S6_SUPERVISED_CHILD")
+                .is_some_and(|v| !v.is_empty())
             || env
                 .get("XPC_SERVICE_NAME")
                 .is_some_and(|v| !v.is_empty() && v != "0")
@@ -127,8 +132,14 @@ pub mod supervision {
         let after_exit = &lower[exit_pos..];
         let timeout_pos = after_exit.find("timeout")?;
         let after_key = after_exit[timeout_pos + "timeout".len()..].trim_start();
-        let after_key = after_key.strip_prefix('=').unwrap_or(after_key).trim_start();
-        if let Some(tail) = after_key.strip_prefix("<real>").or_else(|| after_key.strip_prefix("<integer>")) {
+        let after_key = after_key
+            .strip_prefix('=')
+            .unwrap_or(after_key)
+            .trim_start();
+        if let Some(tail) = after_key
+            .strip_prefix("<real>")
+            .or_else(|| after_key.strip_prefix("<integer>"))
+        {
             let end = tail.find('<')?;
             return tail[..end].trim().parse::<f64>().ok();
         }
@@ -190,9 +201,11 @@ pub mod restart_loop {
             let excess = boots.len() - MAX_STORED_BOOTS;
             boots.drain(0..excess);
         }
-        let _ = write_private(&state_path(root), json!({"boots": boots}).to_string().as_bytes());
-        max_restarts > 0
-            && chain_len(&boots, now, max_gap_seconds.max(1.0)) >= max_restarts
+        let _ = write_private(
+            &state_path(root),
+            json!({"boots": boots}).to_string().as_bytes(),
+        );
+        max_restarts > 0 && chain_len(&boots, now, max_gap_seconds.max(1.0)) >= max_restarts
     }
 
     pub fn clear(root: &Path) {
@@ -465,7 +478,10 @@ pub mod relay {
             bool_field!("supports_threads", supports_threads);
             bool_field!("pii_safe", pii_safe);
             bool_field!("supports_context", supports_context);
-            bool_field!("supports_inchannel_continuable", supports_inchannel_continuable);
+            bool_field!(
+                "supports_inchannel_continuable",
+                supports_inchannel_continuable
+            );
             bool_field!("supports_block_formatting", supports_block_formatting);
             if let Some(raw) = object.get("max_message_length") {
                 let parsed = raw
@@ -543,7 +559,10 @@ pub mod voice {
                 continue;
             }
             let label = parts.join(" ");
-            if !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&label)) {
+            if !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&label))
+            {
                 out.push(label);
             }
         }
@@ -684,7 +703,12 @@ pub mod media {
                     .or(detail_fallback);
                 (url, detail)
             }
-            _ => return Err(err("invalid_image_url", "image_url must be a string or object")),
+            _ => {
+                return Err(err(
+                    "invalid_image_url",
+                    "image_url must be a string or object",
+                ))
+            }
         };
         if url.is_empty() {
             return Err(err("invalid_image_url", "image_url must not be empty"));
@@ -694,7 +718,10 @@ pub mod media {
                 return Err(err("unsupported_content_type", "data URL must be an image"));
             }
         } else if !url.starts_with("https://") && !url.starts_with("http://") {
-            return Err(err("invalid_image_url", "image_url must be http(s) or a data URL"));
+            return Err(err(
+                "invalid_image_url",
+                "image_url must be http(s) or a data URL",
+            ));
         }
         let mut image_url = json!({"url": url});
         if let Some(detail) = detail {
@@ -721,7 +748,10 @@ pub mod media {
                 .as_object()
                 .ok_or_else(|| err("invalid_content_part", "input_audio must be an object"))?;
             if object.contains_key("file_id") {
-                return Err(err("invalid_content_part", "file_id audio parts are not supported"));
+                return Err(err(
+                    "invalid_content_part",
+                    "file_id audio parts are not supported",
+                ));
             }
             let data = object
                 .get("data")
@@ -733,31 +763,53 @@ pub mod media {
                 .map(str::to_ascii_lowercase)
                 .ok_or_else(|| err("invalid_content_part", "input_audio.format is required"))?;
             if !matches!(format.as_str(), "wav" | "mp3") {
-                return Err(err("unsupported_content_type", "only wav and mp3 audio are supported"));
+                return Err(err(
+                    "unsupported_content_type",
+                    "only wav and mp3 audio are supported",
+                ));
             }
             if !valid_base64(data) {
-                return Err(err("invalid_content_part", "input_audio.data is not valid base64"));
+                return Err(err(
+                    "invalid_content_part",
+                    "input_audio.data is not valid base64",
+                ));
             }
-            return Ok(json!({"type": "input_audio", "input_audio": {"data": data, "format": format}}));
+            return Ok(
+                json!({"type": "input_audio", "input_audio": {"data": data, "format": format}}),
+            );
         }
         let url = part
             .get("audio_url")
             .and_then(Value::as_str)
             .map(str::trim)
-            .ok_or_else(|| err("invalid_content_part", "audio part requires input_audio or audio_url"))?;
+            .ok_or_else(|| {
+                err(
+                    "invalid_content_part",
+                    "audio part requires input_audio or audio_url",
+                )
+            })?;
         let rest = url
             .strip_prefix("data:")
             .ok_or_else(|| err("invalid_image_url", "audio_url must be a data URL"))?;
-        let (meta, data) = rest
-            .split_once(',')
-            .ok_or_else(|| err("invalid_content_part", "audio_url is missing base64 payload"))?;
-        let (mime, _) = meta
-            .split_once(";base64")
-            .ok_or_else(|| err("unsupported_content_type", "audio_url must be ;base64 encoded"))?;
+        let (meta, data) = rest.split_once(',').ok_or_else(|| {
+            err(
+                "invalid_content_part",
+                "audio_url is missing base64 payload",
+            )
+        })?;
+        let (mime, _) = meta.split_once(";base64").ok_or_else(|| {
+            err(
+                "unsupported_content_type",
+                "audio_url must be ;base64 encoded",
+            )
+        })?;
         let format = audio_format_for(mime)
             .ok_or_else(|| err("unsupported_content_type", "unsupported audio content type"))?;
         if !valid_base64(data) {
-            return Err(err("invalid_content_part", "audio_url payload is not valid base64"));
+            return Err(err(
+                "invalid_content_part",
+                "audio_url payload is not valid base64",
+            ));
         }
         Ok(json!({"type": "input_audio", "input_audio": {"data": data, "format": format}}))
     }
@@ -934,7 +986,8 @@ pub mod pool_claim {
             };
         };
         let expected = format!("Bearer {secret}");
-        if !authorization.is_some_and(|value| constant_time_eq(value.as_bytes(), expected.as_bytes()))
+        if !authorization
+            .is_some_and(|value| constant_time_eq(value.as_bytes(), expected.as_bytes()))
         {
             return ClaimResponse {
                 status: 401,
@@ -1031,8 +1084,7 @@ pub mod pool_claim {
             };
             let existing = crate::config::load_explicit(&home, false)
                 .unwrap_or_else(|_| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
-            let mut current: Value =
-                serde_json::to_value(existing).unwrap_or_else(|_| json!({}));
+            let mut current: Value = serde_json::to_value(existing).unwrap_or_else(|_| json!({}));
             if !current.is_object() {
                 current = json!({});
             }

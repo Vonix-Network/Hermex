@@ -207,12 +207,12 @@ impl SshBackend {
     }
 
     /// Enable a private ControlMaster under `control_dir` (created 0700 when absent).
-    pub fn with_control_master(mut self, control_dir: impl AsRef<Path>) -> Result<Self, TerminalError> {
+    pub fn with_control_master(
+        mut self,
+        control_dir: impl AsRef<Path>,
+    ) -> Result<Self, TerminalError> {
         let control_dir = prepare_control_dir(control_dir.as_ref())?;
-        let control_socket = control_dir.join(format!(
-            "{}.sock",
-            control_socket_id(&self.config)
-        ));
+        let control_socket = control_dir.join(format!("{}.sock", control_socket_id(&self.config)));
         self.multiplex = Some(SshControlMaster {
             control_dir,
             control_socket,
@@ -236,10 +236,7 @@ impl SshBackend {
     }
 
     /// `ssh` argv carrying a raw remote command, without the workspace `cd` or env prefix.
-    fn ssh_argv_for_remote(
-        &self,
-        remote_command: String,
-    ) -> Result<Vec<String>, TerminalError> {
+    fn ssh_argv_for_remote(&self, remote_command: String) -> Result<Vec<String>, TerminalError> {
         let mut argv = Vec::new();
         if let Some(master) = &self.multiplex {
             argv.push("-o".to_owned());
@@ -490,9 +487,13 @@ impl SshBackend {
         command.args(&argv);
         match stdin_data {
             None => run_command(command, &spec, BackendKind::Ssh, &self.config.executable),
-            Some(bytes) => {
-                run_command_with_stdin(command, &spec, BackendKind::Ssh, &self.config.executable, bytes)
-            }
+            Some(bytes) => run_command_with_stdin(
+                command,
+                &spec,
+                BackendKind::Ssh,
+                &self.config.executable,
+                bytes,
+            ),
         }
     }
 
@@ -845,9 +846,7 @@ impl SshSyncTransport {
             ));
         }
         let normalized = format!("/{}", parts.join("/"));
-        if self.remote_root != "/"
-            && !normalized.starts_with(&format!("{}/", self.remote_root))
-        {
+        if self.remote_root != "/" && !normalized.starts_with(&format!("{}/", self.remote_root)) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
@@ -945,9 +944,7 @@ impl SyncTransport for SshSyncTransport {
                 .ok()
                 .filter(|seconds| *seconds >= 0)
                 .and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds as u64)));
-            let digest = if digest.len() == 64
-                && digest.chars().all(|ch| ch.is_ascii_hexdigit())
-            {
+            let digest = if digest.len() == 64 && digest.chars().all(|ch| ch.is_ascii_hexdigit()) {
                 Some(digest.to_ascii_lowercase())
             } else {
                 None

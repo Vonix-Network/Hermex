@@ -117,9 +117,7 @@ fn apply_section(
     let defaults = config::default_config();
     let default_section = config::get(&defaults, section_name)
         .cloned()
-        .ok_or_else(|| {
-            AppError::InvalidInput(format!("unknown setup section: {section_name}"))
-        })?;
+        .ok_or_else(|| AppError::InvalidInput(format!("unknown setup section: {section_name}")))?;
     let map = existing
         .as_mapping_mut()
         .ok_or_else(|| AppError::Config("configuration root is not a mapping".to_owned()))?;
@@ -153,7 +151,10 @@ fn interactive_wizard(
     let mut configured = Vec::new();
     let candidates: Vec<&'static str> = match only_section {
         Some(section) => vec![section],
-        None => SECTIONS.iter().filter_map(|section| setup_section_name(Some(*section))).collect(),
+        None => SECTIONS
+            .iter()
+            .filter_map(|section| setup_section_name(Some(*section)))
+            .collect(),
     };
     for section in candidates {
         write!(std::io::stdout(), "Configure {section}? [Y/n] ")?;

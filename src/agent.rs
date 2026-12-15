@@ -19,7 +19,7 @@ use crate::provider::{
 use crate::tools::{
     canonical_tool_arguments, deduplicate_tool_calls, BatchCall, BatchOptions, CancelToken,
     DispatchStatus, Scope, ToolCallAuthorizer, ToolError, ToolErrorCode, ToolRuntime,
-    MAX_PARALLEL_TOOL_WORKERS,
+    ToolSearchConfig, MAX_PARALLEL_TOOL_WORKERS,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1155,6 +1155,7 @@ pub struct Agent {
     approval: Option<ToolApproval>,
     approval_grants: Arc<ApprovalGrants>,
     overrides: Mutex<SessionOverrides>,
+    tool_search: Option<ToolSearchConfig>,
 }
 
 impl Agent {
@@ -1182,6 +1183,20 @@ impl Agent {
         tools: ToolRuntime,
     ) -> Result<Self, AppError> {
         let store = SessionStore::open(&home)?;
+        // `tools.tool_search` ships enabled (`auto`) in the built-in defaults, so default
+        // profiles get progressive disclosure; a `false`/`off` setting keeps the static surface.
+        let config = crate::config::load_unexpanded(&home, false)
+            .ok()
+            .and_then(|config| crate::config::get(&config, "tools.tool_search").cloned())
+            .and_then(|raw| serde_json::to_value(&raw).ok())
+            .map(|raw| ToolSearchConfig::from_raw(Some(&raw)))
+            .unwrap_or_default();
+        let tools = if config.enabled == crate::tools::TriState::Off {
+            tools
+        } else {
+            tools.with_tool_search_config(config.clone())
+        };
+        let tool_search = Some(config);
         Ok(Self {
             home,
             route,
@@ -1191,6 +1206,7 @@ impl Agent {
             approval: None,
             approval_grants: Arc::new(ApprovalGrants::new()),
             overrides: Mutex::new(SessionOverrides::default()),
+            tool_search,
         })
     }
 
@@ -1205,6 +1221,17 @@ impl Agent {
     /// Session and process grants accumulated by this agent.
     pub fn approval_grants(&self) -> &ApprovalGrants {
         &self.approval_grants
+    }
+
+    /// Override progressive tool disclosure for this agent (e.g. session-scoped settings).
+    pub fn with_tool_search_config(mut self, config: ToolSearchConfig) -> Self {
+        self.tools = self.tools.clone().with_tool_search_config(config.clone());
+        self.tool_search = Some(config);
+        self
+    }
+
+    pub fn tool_search_config(&self) -> Option<&ToolSearchConfig> {
+        self.tool_search.as_ref()
     }
 
     /// The agent's launch route. Per-session pins are read through [`Self::effective_turn`].
@@ -1755,7 +1782,16 @@ impl Agent {
         attach_system: bool,
         emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
     ) -> Result<(String, UsageRecord), AppError> {
-        let definitions = self.tools.definitions();
+        let definitions = match &self.tool_search {
+            Some(config) => {
+                let context = catalog::model_context_length(&route.provider, &route.model)
+                    .map(|length| length as usize);
+                self.tools
+                    .definitions_with_tool_search(context, config)
+                    .tool_defs
+            }
+            None => self.tools.definitions(),
+        };
         let system_prompt = attach_system.then(|| self.tool_system_prompt());
         let system = system_prompt
             .as_ref()

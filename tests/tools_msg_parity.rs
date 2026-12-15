@@ -7,9 +7,7 @@
 //! credential-detection, and argument-validation surfaces around that edge.
 
 use hermes_agent_rs::home::ProfileHome;
-use hermes_agent_rs::tools::{
-    DispatchRequest, DispatchStatus, ToolErrorCode, ToolRuntime,
-};
+use hermes_agent_rs::tools::{DispatchRequest, DispatchStatus, ToolErrorCode, ToolRuntime};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,10 +15,8 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_home(label: &str) -> ProfileHome {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "rume-tools-msg-{label}-{}-{n}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("rume-tools-msg-{label}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     #[cfg(unix)]
@@ -179,17 +175,28 @@ fn discord_validates_thread_duration_and_allowlist_comma_string() {
 #[test]
 fn text_to_speech_use_gateway_and_provider_normalization_follow_oracle() {
     let cases = [
-        ("use-gateway-yes", "tts:\n  provider: edge\n  use_gateway: \"yes\"\n"),
-        ("use-gateway-true", "tts:\n  provider: xai\n  use_gateway: true\n"),
-        ("nous-trimmed", "tts:\n  provider: \" NOUS \"\n  use_gateway: \"false\"\n"),
-        ("provider-lower", "tts:\n  provider: \" OpenAI \"\n  use_gateway: 0\n"),
+        (
+            "use-gateway-yes",
+            "tts:\n  provider: edge\n  use_gateway: \"yes\"\n",
+        ),
+        (
+            "use-gateway-true",
+            "tts:\n  provider: xai\n  use_gateway: true\n",
+        ),
+        (
+            "nous-trimmed",
+            "tts:\n  provider: \" NOUS \"\n  use_gateway: \"false\"\n",
+        ),
+        (
+            "provider-lower",
+            "tts:\n  provider: \" OpenAI \"\n  use_gateway: 0\n",
+        ),
     ];
     for (label, yaml) in cases {
         let home = temp_home(label);
         write_config(&home, yaml);
         let runtime = runtime_for(home);
-        let (status, code, body) =
-            call(&runtime, "text_to_speech", json!({"text": "hello"}));
+        let (status, code, body) = call(&runtime, "text_to_speech", json!({"text": "hello"}));
         assert_eq!(status, DispatchStatus::Rejected, "{label}: {body}");
         assert_eq!(
             code,
@@ -273,9 +280,7 @@ fn text_to_speech_find_voices_checks_provider_key_then_filters_in_oracle_order()
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
-        error_text(&body).contains(
-            "ELEVENLABS_API_KEY not set. Get one at https://elevenlabs.io/"
-        ),
+        error_text(&body).contains("ELEVENLABS_API_KEY not set. Get one at https://elevenlabs.io/"),
         "{body}"
     );
 
@@ -383,8 +388,11 @@ fn image_generate_detects_fal_key_from_profile_dotenv() {
     let home = temp_home("image-dotenv");
     std::fs::write(home.env_path(), "FAL_KEY=fal-test\n").unwrap();
     let runtime = runtime_for(home);
-    let (status, code, body) =
-        call(&runtime, "image_generate", json!({"prompt": "a lighthouse"}));
+    let (status, code, body) = call(
+        &runtime,
+        "image_generate",
+        json!({"prompt": "a lighthouse"}),
+    );
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
@@ -407,7 +415,11 @@ fn xai_video_tools_detect_profile_credentials_and_keep_extend_zero_rejected() {
             json!({"prompt": "gold", "video_url": "https://cdn.example.com/a.mp4"}),
         );
         assert_eq!(status, DispatchStatus::Rejected, "{tool}: {body}");
-        assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{tool}: {body}");
+        assert_eq!(
+            code,
+            Some(ToolErrorCode::ProviderUnavailable),
+            "{tool}: {body}"
+        );
         assert!(
             error_text(&body).contains("No xAI credentials found"),
             "{tool}: {body}"
@@ -507,8 +519,7 @@ fn x_search_detects_profile_env_and_stored_oauth_credentials() {
     )
     .unwrap();
     let oauth_runtime = runtime_for(oauth_home);
-    let (status, code, body) =
-        call(&oauth_runtime, "x_search", json!({"query": "rust lang"}));
+    let (status, code, body) = call(&oauth_runtime, "x_search", json!({"query": "rust lang"}));
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
@@ -519,8 +530,7 @@ fn x_search_detects_profile_env_and_stored_oauth_credentials() {
     let empty_home = temp_home("xsearch-empty-dotenv");
     std::fs::write(empty_home.env_path(), "XAI_API_KEY=\n").unwrap();
     let empty_runtime = runtime_for(empty_home);
-    let (status, code, body) =
-        call(&empty_runtime, "x_search", json!({"query": "rust lang"}));
+    let (status, code, body) = call(&empty_runtime, "x_search", json!({"query": "rust lang"}));
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(error_text(&body).contains("No xAI credentials"), "{body}");

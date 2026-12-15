@@ -288,8 +288,7 @@ pub fn retire_outbound_audio(
         let mut kept = 0.0f64;
         let mut keep: HashSet<String> = HashSet::new();
         for (n, clip) in live.iter().rev().enumerate() {
-            if kept + clip.seconds > keep_budget
-                && (n > 0 || (clip.known && clip.seconds > budget))
+            if kept + clip.seconds > keep_budget && (n > 0 || (clip.known && clip.seconds > budget))
             {
                 break;
             }
@@ -385,9 +384,9 @@ pub fn has_audio_or_video(messages: &[Value]) -> bool {
 fn has_media(msg: &Value) -> bool {
     parts_of(msg)
         .map(|parts| {
-            parts.iter().any(|p| {
-                is_audio_part(p) || video_group_path(p).is_some() || is_image_part(p)
-            })
+            parts
+                .iter()
+                .any(|p| is_audio_part(p) || video_group_path(p).is_some() || is_image_part(p))
         })
         .unwrap_or(false)
 }
@@ -435,7 +434,11 @@ fn content_error_text(error: &Value) -> String {
         Value::Object(o) => {
             if let Some(Value::String(s)) = o.get("error") {
                 s.clone()
-            } else if let Some(inner) = o.get("error").and_then(|e| e.get("message")).and_then(Value::as_str) {
+            } else if let Some(inner) = o
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+            {
                 inner.to_string()
             } else {
                 serde_json::to_string(error).unwrap_or_default()
@@ -550,14 +553,7 @@ pub fn media_input_mode_for_audio(
     requested_provider: &str,
     api_mode: &str,
 ) -> &'static str {
-    decide_media_input_mode(
-        "audio",
-        provider,
-        model,
-        cfg,
-        requested_provider,
-        api_mode,
-    )
+    decide_media_input_mode("audio", provider, model, cfg, requested_provider, api_mode)
 }
 
 /// Public re-export guard for callers importing `media_input` helpers via this module.

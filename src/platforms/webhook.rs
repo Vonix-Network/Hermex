@@ -24,12 +24,8 @@ const MAX_TEMPLATE_RAW_CHARS: usize = 4000;
 const MAX_TEMPLATE_VALUE_CHARS: usize = 2000;
 const REPLAY_WINDOW_SECS: i64 = 300;
 const IDEMPOTENCY_TTL_SECS: u64 = 3600;
-const DELIVERY_ID_HEADERS: [&str; 4] = [
-    "X-GitHub-Delivery",
-    "svix-id",
-    "webhook-id",
-    "X-Request-ID",
-];
+const DELIVERY_ID_HEADERS: [&str; 4] =
+    ["X-GitHub-Delivery", "svix-id", "webhook-id", "X-Request-ID"];
 
 fn usable_secret(secret: Option<&str>) -> Option<&str> {
     secret.filter(|value| !value.trim().is_empty())
@@ -170,8 +166,7 @@ fn validate_svix_signature(
     signed.extend_from_slice(timestamp.as_bytes());
     signed.push(b'.');
     signed.extend_from_slice(body);
-    let expected =
-        base64::engine::general_purpose::STANDARD.encode(hmac_sha256(&key, &signed));
+    let expected = base64::engine::general_purpose::STANDARD.encode(hmac_sha256(&key, &signed));
     for candidate in signature_header.split_whitespace() {
         let Some((version, signature)) = candidate.split_once(',') else {
             continue;
@@ -192,10 +187,7 @@ fn signature_pin_known(pin: Option<&str>) -> bool {
 
 fn family_allowed(family: &str, pin: Option<&str>) -> bool {
     match pin {
-        None => matches!(
-            family,
-            "v2" | "standard" | "github" | "gitlab" | "linear"
-        ),
+        None => matches!(family, "v2" | "standard" | "github" | "gitlab" | "linear"),
         Some("generic") => matches!(family, "v2" | "standard"),
         Some("github") => family == "github",
         Some("gitlab") => matches!(family, "gitlab" | "standard"),
@@ -224,7 +216,9 @@ pub fn verify_webhook_signature(
     {
         [
             header_get(headers, "webhook-id").unwrap_or("").to_string(),
-            header_get(headers, "webhook-timestamp").unwrap_or("").to_string(),
+            header_get(headers, "webhook-timestamp")
+                .unwrap_or("")
+                .to_string(),
             header_get(headers, "webhook-signature")
                 .unwrap_or("")
                 .to_string(),
@@ -238,10 +232,7 @@ pub fn verify_webhook_signature(
     };
     let present = [
         ("standard", svix.iter().any(|value| !value.is_empty())),
-        (
-            "linear",
-            header_get(headers, "linear-signature").is_some(),
-        ),
+        ("linear", header_get(headers, "linear-signature").is_some()),
         (
             "github",
             header_get(headers, "X-Hub-Signature-256").is_some(),
@@ -391,7 +382,10 @@ enum RegexAtom {
     End,
     Any,
     Literal(char),
-    Class { negated: bool, items: Vec<(char, char)> },
+    Class {
+        negated: bool,
+        items: Vec<(char, char)>,
+    },
     Group(RegexAlt),
 }
 
@@ -531,10 +525,19 @@ impl RegexParser {
                 ch
             };
             if self.peek() == Some('-') {
-                if self.chars.get(self.pos + 1).copied().is_some_and(|c| c != ']') {
+                if self
+                    .chars
+                    .get(self.pos + 1)
+                    .copied()
+                    .is_some_and(|c| c != ']')
+                {
                     self.pos += 1;
                     let end = self.next().ok_or(())?;
-                    let end = if end == '\\' { self.next().ok_or(())? } else { end };
+                    let end = if end == '\\' {
+                        self.next().ok_or(())?
+                    } else {
+                        end
+                    };
                     items.push((ch, end));
                     continue;
                 }
@@ -650,9 +653,7 @@ fn regex_atom_positions(
             }
             RegexAtom::Class { negated, items } => {
                 if let Some(&ch) = chars.get(pos) {
-                    let matched = items
-                        .iter()
-                        .any(|(start, end)| ch >= *start && ch <= *end);
+                    let matched = items.iter().any(|(start, end)| ch >= *start && ch <= *end);
                     if matched != *negated {
                         next.insert(pos + 1);
                     }
@@ -1170,10 +1171,7 @@ impl WebhookAdapter {
                 .or(self.global_secret.as_deref())
                 .filter(|value| !value.trim().is_empty());
             if secret.is_none() {
-                return Err(format!(
-                    "Route '{}' is missing an HMAC secret",
-                    route.name
-                ));
+                return Err(format!("Route '{}' is missing an HMAC secret", route.name));
             }
             if secret == Some(INSECURE_NO_AUTH) && !is_loopback_host(self.host.as_deref()) {
                 return Err(format!(
@@ -1287,12 +1285,9 @@ impl WebhookAdapter {
             }
             None
         } else {
-            let Some(family) = verify_webhook_signature(
-                headers,
-                body,
-                secret,
-                route.signature.as_deref(),
-            ) else {
+            let Some(family) =
+                verify_webhook_signature(headers, body, secret, route.signature.as_deref())
+            else {
                 return WebhookResponse::new(
                     404,
                     json!({"error": format!("Unknown route: {route_name}")}),
@@ -1328,12 +1323,7 @@ impl WebhookAdapter {
         if !route.events.is_empty() && !route.events.iter().any(|event| event == &event_type) {
             return WebhookResponse::new(200, json!({"status": "ignored", "event": event_type}));
         }
-        if !route_filters_match(
-            route.filters.as_ref(),
-            &payload,
-            &event_type,
-            headers,
-        ) {
+        if !route_filters_match(route.filters.as_ref(), &payload, &event_type, headers) {
             return WebhookResponse::new(
                 200,
                 json!({"status": "ignored", "reason": "filter", "route": route_name}),
@@ -1431,7 +1421,11 @@ impl WebhookAdapter {
     fn record_delivery_id(&mut self, profile: &str, route: &str, delivery_id: &str) -> bool {
         let now = Instant::now();
         let ttl = Duration::from_secs(IDEMPOTENCY_TTL_SECS);
-        let key = (profile.to_string(), route.to_string(), delivery_id.to_string());
+        let key = (
+            profile.to_string(),
+            route.to_string(),
+            delivery_id.to_string(),
+        );
         if let Some(seen_at) = self.seen.get(&key).copied() {
             if now.duration_since(seen_at) < ttl {
                 return false;
@@ -1463,9 +1457,15 @@ fn json_compact(value: &Value) -> String {
 }
 
 /// Render a prompt template with dot-notation payload access.
-pub fn render_prompt(template: &str, payload: &Value, event_type: &str, route_name: &str) -> String {
+pub fn render_prompt(
+    template: &str,
+    payload: &Value,
+    event_type: &str,
+    route_name: &str,
+) -> String {
     if template.is_empty() {
-        let pretty = serde_json::to_string_pretty(payload).unwrap_or_else(|_| json_compact(payload));
+        let pretty =
+            serde_json::to_string_pretty(payload).unwrap_or_else(|_| json_compact(payload));
         let truncated: String = pretty.chars().take(MAX_TEMPLATE_RAW_CHARS).collect();
         return format!(
             "Webhook event '{event_type}' on route '{route_name}':\n\n```json\n{truncated}\n```"
@@ -1485,9 +1485,12 @@ pub fn render_prompt(template: &str, payload: &Value, event_type: &str, route_na
             if end < chars.len() && chars[end] == '}' && end > index + 1 {
                 let key: String = chars[index + 1..end].iter().collect();
                 let replacement = if key == "__raw__" {
-                    let pretty =
-                        serde_json::to_string_pretty(payload).unwrap_or_else(|_| json_compact(payload));
-                    pretty.chars().take(MAX_TEMPLATE_RAW_CHARS).collect::<String>()
+                    let pretty = serde_json::to_string_pretty(payload)
+                        .unwrap_or_else(|_| json_compact(payload));
+                    pretty
+                        .chars()
+                        .take(MAX_TEMPLATE_RAW_CHARS)
+                        .collect::<String>()
                 } else if key == "event_type" {
                     event_type.to_string()
                 } else {
@@ -1652,10 +1655,7 @@ const NOREPLY_PATTERNS: [&str; 13] = [
 ];
 
 pub fn normalize_security(value: &str, default: &str) -> String {
-    let raw = value
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['-', '_'], "");
+    let raw = value.trim().to_ascii_lowercase().replace(['-', '_'], "");
     match raw.as_str() {
         "tls" | "ssl" | "implicit" => "tls".into(),
         "starttls" => "starttls".into(),
@@ -1781,7 +1781,10 @@ fn strip_tags(text: &str) -> String {
 
 pub fn is_automated_sender(address: &str, headers: &[(String, String)]) -> bool {
     let lower = address.to_ascii_lowercase();
-    if NOREPLY_PATTERNS.iter().any(|pattern| lower.contains(pattern)) {
+    if NOREPLY_PATTERNS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+    {
         return true;
     }
     if let Some(value) = header_get(headers, "Auto-Submitted") {
@@ -1858,16 +1861,22 @@ fn strip_comments(text: &str) -> String {
 }
 
 fn is_valid_addr_spec(addr: &str) -> bool {
-    if addr.is_empty() || addr.chars().any(|ch| {
-        ch.is_whitespace()
-            || matches!(ch, '"' | ',' | ';' | ':' | '<' | '>' | '(' | ')' | '\\')
-            || ch.is_control()
-    }) {
+    if addr.is_empty()
+        || addr.chars().any(|ch| {
+            ch.is_whitespace()
+                || matches!(ch, '"' | ',' | ';' | ':' | '<' | '>' | '(' | ')' | '\\')
+                || ch.is_control()
+        })
+    {
         return false;
     }
     let mut parts = addr.split('@');
-    let Some(local) = parts.next() else { return false };
-    let Some(domain) = parts.next() else { return false };
+    let Some(local) = parts.next() else {
+        return false;
+    };
+    let Some(domain) = parts.next() else {
+        return false;
+    };
     if parts.next().is_some() || local.is_empty() || domain.is_empty() {
         return false;
     }
@@ -1924,10 +1933,11 @@ pub fn extract_email_address(raw: &str) -> String {
                         !display_clean.contains('"')
                     };
                     let display_ok = display_valid
-                        && !display_clean.chars().any(|ch| matches!(ch, ';' | ':' | '(' | ')'))
+                        && !display_clean
+                            .chars()
+                            .any(|ch| matches!(ch, ';' | ':' | '(' | ')'))
                         && (!display_clean.contains('@')
-                            || ascii_lower(display_clean.trim())
-                                == ascii_lower(bracketed));
+                            || ascii_lower(display_clean.trim()) == ascii_lower(bracketed));
                     if display_ok {
                         addr = bracketed.to_string();
                     }
@@ -1960,13 +1970,21 @@ pub fn extract_email_address(raw: &str) -> String {
 }
 
 fn domain_of(address: &str) -> String {
-    ascii_lower(&address.rsplit_once('@').map(|(_, domain)| domain).unwrap_or(""))
+    ascii_lower(
+        &address
+            .rsplit_once('@')
+            .map(|(_, domain)| domain)
+            .unwrap_or(""),
+    )
 }
 
 /// DMARC/SPF/DKIM properties may carry either a bare domain or an address.
 fn authentication_domain(value: &str) -> String {
     let lowered = ascii_lower(value.trim());
-    let domain = lowered.rsplit_once('@').map(|(_, domain)| domain).unwrap_or(&lowered);
+    let domain = lowered
+        .rsplit_once('@')
+        .map(|(_, domain)| domain)
+        .unwrap_or(&lowered);
     domain.trim_end_matches('.').to_string()
 }
 
@@ -2094,14 +2112,12 @@ fn auth_props(text: &str) -> Vec<(String, String)> {
                 }
                 let lower = name.to_ascii_lowercase();
                 if NAMES.contains(&lower.as_str()) {
-                    let value = if value.len() >= 2
-                        && value.starts_with('"')
-                        && value.ends_with('"')
-                    {
-                        value[1..value.len() - 1].to_string()
-                    } else {
-                        value
-                    };
+                    let value =
+                        if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+                            value[1..value.len() - 1].to_string()
+                        } else {
+                            value
+                        };
                     props.push((lower, value.trim_matches('"').to_string()));
                 }
                 token.clear();
@@ -2205,17 +2221,15 @@ pub fn verify_sender_authentication(
                 .iter()
                 .all(|domain| domains_aligned(domain, &from_domain))
     };
-    if results
-        .get("dmarc")
-        .map(Vec::len)
-        .unwrap_or(0)
-        > 1
-    {
+    if results.get("dmarc").map(Vec::len).unwrap_or(0) > 1 {
         return (false, "ambiguous dmarc result".into());
     }
-    if results.get("dmarc").into_iter().flatten().any(|(verdict, props)| {
-        verdict == "pass" && aligned(props, &["header.from"], false)
-    }) {
+    if results
+        .get("dmarc")
+        .into_iter()
+        .flatten()
+        .any(|(verdict, props)| verdict == "pass" && aligned(props, &["header.from"], false))
+    {
         return (true, "dmarc=pass".into());
     }
     if let Some(spf) = results.get("spf").filter(|entries| entries.len() == 1) {
@@ -2230,14 +2244,19 @@ pub fn verify_sender_authentication(
             return (true, "spf=pass aligned".into());
         }
     }
-    if results.get("dkim").into_iter().flatten().any(|(verdict, props)| {
-        let names = if props.iter().any(|(name, _)| name == "header.d") {
-            vec!["header.d"]
-        } else {
-            vec!["header.from"]
-        };
-        verdict == "pass" && aligned(props, &names, true)
-    }) {
+    if results
+        .get("dkim")
+        .into_iter()
+        .flatten()
+        .any(|(verdict, props)| {
+            let names = if props.iter().any(|(name, _)| name == "header.d") {
+                vec!["header.d"]
+            } else {
+                vec!["header.from"]
+            };
+            verdict == "pass" && aligned(props, &names, true)
+        })
+    {
         return (true, "dkim=pass aligned".into());
     }
     let truncated: String = trusted.chars().take(120).collect();
@@ -2294,15 +2313,15 @@ pub fn compose_email_message(
     headers.push_str(&format!("From: {}\r\n", sanitize_header(from)));
     headers.push_str(&format!("To: {}\r\n", sanitize_header(to)));
     headers.push_str(&format!("Subject: {}\r\n", sanitize_header(subject)));
-    headers.push_str(&format!(
-        "Date: {}\r\n",
-        chrono::Utc::now().to_rfc2822()
-    ));
+    headers.push_str(&format!("Date: {}\r\n", chrono::Utc::now().to_rfc2822()));
     headers.push_str(&format!("Message-ID: {message_id}\r\n"));
     headers.push_str("MIME-Version: 1.0\r\n");
     headers.push_str("Content-Type: text/plain; charset=utf-8\r\n");
     headers.push_str("Content-Transfer-Encoding: 8bit\r\n");
-    if let Some(reply_to) = in_reply_to.map(sanitize_header).filter(|value| !value.is_empty()) {
+    if let Some(reply_to) = in_reply_to
+        .map(sanitize_header)
+        .filter(|value| !value.is_empty())
+    {
         headers.push_str(&format!("In-Reply-To: {reply_to}\r\n"));
         let refs = references
             .map(sanitize_header)
@@ -2421,7 +2440,9 @@ impl EmailAdapter {
 }
 
 fn value_headers(value: Option<&Value>) -> Vec<(String, String)> {
-    let Some(value) = value else { return Vec::new() };
+    let Some(value) = value else {
+        return Vec::new();
+    };
     match value {
         Value::Object(map) => map
             .iter()
@@ -2541,12 +2562,7 @@ impl PlatformAdapter for EmailAdapter {
             .or_else(|| message.get("text"))
             .and_then(Value::as_str)
             .map(str::to_string)
-            .or_else(|| {
-                message
-                    .get("html")
-                    .and_then(Value::as_str)
-                    .map(strip_html)
-            })
+            .or_else(|| message.get("html").and_then(Value::as_str).map(strip_html))
             .unwrap_or_default();
         let message_id = message
             .get("message_id")
@@ -2562,8 +2578,7 @@ impl PlatformAdapter for EmailAdapter {
             .and_then(Value::as_str)
             .map(str::to_string)
             .or_else(|| header_value_ci_join(&headers, "In-Reply-To"));
-        let text = if !subject.trim().is_empty()
-            && !ascii_lower(subject.trim()).starts_with("re:")
+        let text = if !subject.trim().is_empty() && !ascii_lower(subject.trim()).starts_with("re:")
         {
             format!("[Subject: {subject}]\n\n{body}")
         } else {
@@ -2702,9 +2717,7 @@ impl PlatformAdapter for EmailAdapter {
                     self.config.http_timeout,
                 ) {
                     Ok(()) => break,
-                    Err(error @ DeliveryError::ServerError { .. })
-                        if attempt < attempts =>
-                    {
+                    Err(error @ DeliveryError::ServerError { .. }) if attempt < attempts => {
                         std::thread::sleep(self.config.retry_base);
                         let _ = error;
                     }
@@ -2903,7 +2916,11 @@ pub(crate) fn parse_http_endpoint(api_base: &str) -> Result<HttpEndpoint, Delive
     let secure = match scheme.to_ascii_lowercase().as_str() {
         "http" => false,
         "https" => true,
-        _ => return Err(DeliveryError::InvalidMessage(format!("invalid api_base scheme: {scheme}"))),
+        _ => {
+            return Err(DeliveryError::InvalidMessage(format!(
+                "invalid api_base scheme: {scheme}"
+            )))
+        }
     };
     let (authority, path) = match rest.find('/') {
         Some(index) => (&rest[..index], &rest[index..]),
@@ -2933,9 +2950,16 @@ pub(crate) fn parse_http_endpoint(api_base: &str) -> Result<HttpEndpoint, Delive
         (authority.to_string(), if secure { 443 } else { 80 })
     };
     if host.is_empty() {
-        return Err(DeliveryError::InvalidMessage("api_base host is empty".into()));
+        return Err(DeliveryError::InvalidMessage(
+            "api_base host is empty".into(),
+        ));
     }
-    if !secure && !matches!(host.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1") {
+    if !secure
+        && !matches!(
+            host.to_ascii_lowercase().as_str(),
+            "127.0.0.1" | "localhost" | "::1"
+        )
+    {
         return Err(DeliveryError::UnsupportedTransport(
             "plain HTTP is restricted to loopback hosts".into(),
         ));
@@ -3006,14 +3030,9 @@ pub(crate) fn http_request(
                 .unwrap_or_else(|| "no address".into())
         ))
     })?;
-    let mut stream = crate::tls::HttpStream::establish(
-        endpoint.secure,
-        tcp,
-        &endpoint.host,
-        timeout,
-        None,
-    )
-    .map_err(|error| DeliveryError::Transport(error.to_string()))?;
+    let mut stream =
+        crate::tls::HttpStream::establish(endpoint.secure, tcp, &endpoint.host, timeout, None)
+            .map_err(|error| DeliveryError::Transport(error.to_string()))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
     let full_path = format!("{}{}", endpoint.prefix, path);

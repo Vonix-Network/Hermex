@@ -45,15 +45,12 @@ pub fn run(home: &ProfileHome, ignore_user_config: bool) -> Result<String, AppEr
         .filter(|line| !line.is_empty())
         .ok_or_else(|| AppError::InvalidInput("no provider selected".to_owned()))?;
     let provider_name = if let Ok(index) = selection.parse::<usize>() {
-        names
-            .get(index.saturating_sub(1))
-            .cloned()
-            .ok_or_else(|| {
-                AppError::InvalidInput(format!(
-                    "selection {selection:?} is out of range; choose 1..={}",
-                    names.len()
-                ))
-            })?
+        names.get(index.saturating_sub(1)).cloned().ok_or_else(|| {
+            AppError::InvalidInput(format!(
+                "selection {selection:?} is out of range; choose 1..={}",
+                names.len()
+            ))
+        })?
     } else {
         let normalized = selection.trim().to_ascii_lowercase();
         let canonical = catalog::find(&normalized)
@@ -88,7 +85,11 @@ pub fn run(home: &ProfileHome, ignore_user_config: bool) -> Result<String, AppEr
         ));
     }
 
-    let result = models::set_route(home, ignore_user_config, &format!("{provider_name}/{model}"))?;
+    let result = models::set_route(
+        home,
+        ignore_user_config,
+        &format!("{provider_name}/{model}"),
+    )?;
     let cache_path = picker_cache_path(home);
     if let Some(parent) = cache_path.parent() {
         ensure_private_dir(home, parent)?;

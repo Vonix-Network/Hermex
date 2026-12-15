@@ -352,7 +352,10 @@ fn parse_int(raw: &Value, strict_type: bool) -> Option<Value> {
                 Some(Value::Number(Number::from(uint)))
             } else if !strict_type {
                 let float = number.as_f64()?;
-                if float.is_finite() && float.fract() == 0.0 && float.abs() <= 9_007_199_254_740_992.0 {
+                if float.is_finite()
+                    && float.fract() == 0.0
+                    && float.abs() <= 9_007_199_254_740_992.0
+                {
                     let int = float as i64;
                     Some(Value::Number(Number::from(int)))
                 } else {
@@ -579,9 +582,10 @@ fn parse_field_value(
             if number.is_f64() {
                 number.as_f64()
             } else {
-                number.as_i64().map(|int| int as f64).or_else(|| {
-                    number.as_u64().map(|uint| uint as f64)
-                })
+                number
+                    .as_i64()
+                    .map(|int| int as f64)
+                    .or_else(|| number.as_u64().map(|uint| uint as f64))
             }
         }
         _ => None,
@@ -663,13 +667,9 @@ pub fn database_section() -> SectionSchema {
     SectionSchema::new(
         &["database"],
         vec![
-            FieldSpec::new(
-                "journal_mode",
-                Value::String("wal".into()),
-                FieldKind::Str,
-            )
-            .choices(&["wal", "delete"])
-            .hint("Set database.journal_mode to 'wal' or 'delete'."),
+            FieldSpec::new("journal_mode", Value::String("wal".into()), FieldKind::Str)
+                .choices(&["wal", "delete"])
+                .hint("Set database.journal_mode to 'wal' or 'delete'."),
             FieldSpec::new("wal_autocheckpoint", Value::Null, FieldKind::Int)
                 .nullable(true)
                 .hint("Set database.wal_autocheckpoint to an integer or null."),
@@ -711,12 +711,10 @@ pub fn runtime_section() -> SectionSchema {
 pub fn session_section() -> SectionSchema {
     SectionSchema::new(
         &["session"],
-        vec![FieldSpec::new(
-            "terminal_continue",
-            Value::Bool(true),
-            FieldKind::Bool,
-        )
-        .hint("Set session.terminal_continue to true or false.")],
+        vec![
+            FieldSpec::new("terminal_continue", Value::Bool(true), FieldKind::Bool)
+                .hint("Set session.terminal_continue to true or false."),
+        ],
     )
 }
 

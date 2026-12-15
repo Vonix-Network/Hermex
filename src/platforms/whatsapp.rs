@@ -15,7 +15,8 @@ pub const WHATSAPP_MIN_CHUNK_LIMIT: usize = 1024;
 pub const DEFAULT_REPLY_PREFIX: &str = "☤ *Hermes Agent*\n────────────\n";
 
 pub fn outgoing_chunk_limit(reply_prefix: &str) -> usize {
-    WHATSAPP_MIN_CHUNK_LIMIT.max(WHATSAPP_MAX_MESSAGE_LENGTH.saturating_sub(reply_prefix.chars().count()))
+    WHATSAPP_MIN_CHUNK_LIMIT
+        .max(WHATSAPP_MAX_MESSAGE_LENGTH.saturating_sub(reply_prefix.chars().count()))
 }
 
 pub fn sanitize_outbound_text(text: &str) -> String {
@@ -33,7 +34,11 @@ pub fn sanitize_outbound_text(text: &str) -> String {
     out
 }
 
-fn stash_pattern(text: &str, tag: &str, matcher: impl Fn(&str, usize) -> Option<usize>) -> (String, Vec<String>) {
+fn stash_pattern(
+    text: &str,
+    tag: &str,
+    matcher: impl Fn(&str, usize) -> Option<usize>,
+) -> (String, Vec<String>) {
     let mut result = String::with_capacity(text.len());
     let mut saved = Vec::new();
     let mut cursor = 0usize;
@@ -123,7 +128,13 @@ fn replace_italic_stars(text: &str) -> String {
     out
 }
 
-fn replace_pair_once(text: &str, open: &str, close: &str, replacement_open: &str, replacement_close: &str) -> String {
+fn replace_pair_once(
+    text: &str,
+    open: &str,
+    close: &str,
+    replacement_open: &str,
+    replacement_close: &str,
+) -> String {
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
     while cursor < text.len() {
@@ -161,12 +172,13 @@ fn replace_headers(text: &str) -> String {
             let rest = &line[hashes..];
             if rest.starts_with(' ') || rest.starts_with('\t') {
                 let mut inner = rest.trim().to_string();
-                while inner.chars().count() > 1
-                    && inner.starts_with('*')
-                    && inner.ends_with('*')
-                {
+                while inner.chars().count() > 1 && inner.starts_with('*') && inner.ends_with('*') {
                     let chars: Vec<char> = inner.chars().collect();
-                    inner = chars[1..chars.len() - 1].iter().collect::<String>().trim().to_string();
+                    inner = chars[1..chars.len() - 1]
+                        .iter()
+                        .collect::<String>()
+                        .trim()
+                        .to_string();
                 }
                 lines.push(format!("*{inner}*"));
                 continue;
@@ -185,7 +197,8 @@ fn replace_links(text: &str) -> String {
         if chars[i] == '[' {
             if let Some(close) = (i + 1..chars.len()).find(|index| chars[*index] == ']') {
                 if close > i + 1 && chars.get(close + 1) == Some(&'(') {
-                    if let Some(paren) = (close + 2..chars.len()).find(|index| chars[*index] == ')') {
+                    if let Some(paren) = (close + 2..chars.len()).find(|index| chars[*index] == ')')
+                    {
                         let label: String = chars[i + 1..close].iter().collect();
                         let url: String = chars[close + 2..paren].iter().collect();
                         if !url.contains('\n') {
@@ -295,7 +308,11 @@ pub fn classify_bridge_message(data: &Value) -> &'static str {
         "sticker" => return "STICKER",
         _ => {}
     }
-    if !data.get("hasMedia").and_then(Value::as_bool).unwrap_or(false) {
+    if !data
+        .get("hasMedia")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         return "TEXT";
     }
     let lower = media_type.to_ascii_lowercase();
@@ -379,9 +396,8 @@ impl WhatsAppAdapter {
     }
 
     fn chunk_limit(&self) -> usize {
-        WHATSAPP_MIN_CHUNK_LIMIT.max(
-            WHATSAPP_MAX_MESSAGE_LENGTH.saturating_sub(self.reply_prefix_chars),
-        )
+        WHATSAPP_MIN_CHUNK_LIMIT
+            .max(WHATSAPP_MAX_MESSAGE_LENGTH.saturating_sub(self.reply_prefix_chars))
     }
 
     fn allowed(allowlist: &[String], candidates: &[String]) -> bool {
@@ -409,7 +425,11 @@ impl WhatsAppAdapter {
     }
 
     fn message_is_reply_to_bot(&self, data: &Value) -> bool {
-        if !data.get("hasQuotedMessage").and_then(Value::as_bool).unwrap_or(true) {
+        if !data
+            .get("hasQuotedMessage")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        {
             return false;
         }
         let quoted = normalize_whatsapp_id(&value_string(data.get("quotedParticipant")));
@@ -429,7 +449,8 @@ impl WhatsAppAdapter {
         let mentioned = string_list(data.get("mentionedIds"));
         if mentioned.iter().any(|candidate| {
             let normalized = normalize_whatsapp_id(candidate);
-            bots.iter().any(|bot| normalize_whatsapp_id(bot) == normalized)
+            bots.iter()
+                .any(|bot| normalize_whatsapp_id(bot) == normalized)
         }) {
             return true;
         }
@@ -493,7 +514,12 @@ impl WhatsAppAdapter {
         false
     }
 
-    fn post_send(&self, chunk: &str, chat_id: &str, reply_to: Option<&str>) -> Result<String, DeliveryError> {
+    fn post_send(
+        &self,
+        chunk: &str,
+        chat_id: &str,
+        reply_to: Option<&str>,
+    ) -> Result<String, DeliveryError> {
         let mut payload = json!({
             "chatId": chat_id,
             "message": chunk,
@@ -627,7 +653,11 @@ pub(crate) fn retry_after_delay(
             .or_else(|| value.get("retryAfter"))
             .or_else(|| value.get("retry_after_ms"))
             .or_else(|| value.pointer("/error/data/retry_after"))
-            .and_then(|value| value.as_f64().or_else(|| value.as_str().and_then(|s| s.parse().ok())))
+            .and_then(|value| {
+                value
+                    .as_f64()
+                    .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+            })
     });
     let seconds = header.or(body_value)?;
     if !seconds.is_finite() || seconds < 0.0 {
@@ -648,12 +678,18 @@ impl PlatformAdapter for WhatsAppAdapter {
     }
 
     fn handle_inbound(&mut self, message: &Value) -> Option<TurnRequest> {
-        let data = message.get("data").filter(|value| value.is_object()).unwrap_or(message);
+        let data = message
+            .get("data")
+            .filter(|value| value.is_object())
+            .unwrap_or(message);
         let chat_id = value_string(data.get("chatId"));
         if chat_id.is_empty() || is_broadcast_chat(&chat_id) {
             return None;
         }
-        let is_group = data.get("isGroup").and_then(Value::as_bool).unwrap_or(false);
+        let is_group = data
+            .get("isGroup")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let sender = {
             let primary = value_string(data.get("senderId"));
             if primary.is_empty() {
@@ -668,7 +704,10 @@ impl PlatformAdapter for WhatsAppAdapter {
         // Allowlists. DM allowlist lives in `allowed_channels`, group chat allowlist in
         // `allowed_guilds`; empty lists fail closed and `*` is explicit wildcard.
         if !is_group {
-            if !Self::allowed(&self.config.allowed_channels, &[sender.clone(), value_string(data.get("from"))]) {
+            if !Self::allowed(
+                &self.config.allowed_channels,
+                &[sender.clone(), value_string(data.get("from"))],
+            ) {
                 return None;
             }
         } else if !Self::allowed(&self.config.allowed_guilds, &[chat_id.clone()]) {
@@ -681,7 +720,10 @@ impl PlatformAdapter for WhatsAppAdapter {
             let reply = self.message_is_reply_to_bot(data);
             let mentions = self.message_mentions_bot(data);
             let pattern = self.matches_mention_patterns(&body);
-            let spoken = data.get("spokenMention").and_then(Value::as_bool).unwrap_or(false);
+            let spoken = data
+                .get("spokenMention")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if !(free || slash || reply || mentions || pattern || spoken) {
                 return None;
             }
@@ -694,7 +736,10 @@ impl PlatformAdapter for WhatsAppAdapter {
         if is_group {
             body = self.clean_bot_mentions(&body, data);
         }
-        if data.get("fromOwner").and_then(Value::as_bool).unwrap_or(false)
+        if data
+            .get("fromOwner")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
             && !body.starts_with("[owner reply] ")
         {
             body = format!("[owner reply] {body}");
@@ -742,7 +787,10 @@ impl PlatformAdapter for WhatsAppAdapter {
         if body.trim().is_empty() && attachments.is_empty() && kind == "TEXT" {
             return None;
         }
-        let quoted = data.get("hasQuotedMessage").and_then(Value::as_bool).unwrap_or(false);
+        let quoted = data
+            .get("hasQuotedMessage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let reply_to = if quoted {
             let id = value_string(data.get("quotedMessageId"));
             (!id.is_empty()).then_some(id)

@@ -692,12 +692,9 @@ fn plugin_path_and_secret_controls_are_enforced() {
         "requires_env: [FIXTURE_TOKEN]",
         "requires_env:\n  - name: FIXTURE_TOKEN",
     );
-    assert_eq!(
-        plugins::parse_manifest(&mapping_without_value)
-            .unwrap_err()
-            .code,
-        plugins::PluginErrorCode::InvalidValue
-    );
+    let parsed = plugins::parse_manifest(&mapping_without_value)
+        .expect("metadata mapping without inline secret is accepted");
+    assert_eq!(parsed.requires_env, vec!["FIXTURE_TOKEN"]);
 }
 
 #[test]

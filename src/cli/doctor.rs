@@ -149,10 +149,7 @@ fn render_checks(preflight: &str, report: &mut String) -> Result<(), AppError> {
             report.push_str(&format!("  {glyph} {name}: {status}\n"));
         }
     }
-    let status = value
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("ok");
+    let status = value.get("status").and_then(Value::as_str).unwrap_or("ok");
     report.push_str(&format!("◆ Overall status: {status}\n"));
     Ok(())
 }

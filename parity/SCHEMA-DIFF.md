@@ -19,25 +19,25 @@ would differ on so later reconciliation is a deliberate decision rather than dis
 - Method: the DDL text was parsed from the oracle's own source and materialized in an
   in-memory SQLite database to read `PRAGMA table_info`; **no live oracle `state.db` was
   opened**, and the candidate's file was not modified by the dump. Oracle version: `35`.
-  Candidate version: `5`.
+  Candidate version: `6` (v5 plus `sessions.archived`, ported from the v1.0.4 L16-06 delta).
 - Scope of the dump: canonical `SCHEMA_SQL` tables/columns, the explicit
   `SCHEMA_SQL`/`DEFERRED_INDEX_SQL` indexes, FTS tables/views/triggers, and the pragmas the
   candidate actually sets. Legacy FTS shapes and data-only migration states are out of scope.
 
 ## Bottom line
 
-| Dimension | Oracle v1.0.3 | Candidate v5 |
+| Dimension | Oracle v1.0.3 | Candidate v6 |
 |---|---|---|
 | Base tables | 18 | 4 (`schema_version`, `sessions`, `messages`, `usage`) |
 | FTS tables | 2 (`messages_fts`, `messages_fts_trigram`) | 1 (`message_fts`) |
 | Explicit indexes | 34 | 2 |
 | Triggers / views | 17 / 2 | 0 / 0 |
-| `sessions` columns | 67 | 7 |
+| `sessions` columns | 67 | 8 |
 | `messages` columns | 30 | 8 |
 | Version semantics | data-migration stamp; DDL is reconciled declaratively; a newer stamp is not refused | structural gate; every version is validated; newer/unknown stamps are refused |
 
 The candidate can refuse an oracle database at the first check (`database version 35 is newer
-than supported version 5`). The reverse is also unsafe: the oracle's `_reconcile_columns` adds
+than supported version 6`). The reverse is also unsafe: the oracle's `_reconcile_columns` adds
 missing columns but does not remove the candidate's `messages.content NOT NULL` /
 `created_at NOT NULL` shape, so an oracle open of a candidate file would not produce the oracle
 schema. This is a one-way, bounded store, not an interchange format.
@@ -50,16 +50,17 @@ schema. This is a one-way, bounded store, not an interchange format.
 
 Both have one `INTEGER` version column. The oracle column is `NOT NULL` with no `CHECK`; the
 candidate adds `CHECK (version > 0)`. The candidate also mirrors its stamp in
-`PRAGMA user_version = 5`; the oracle does not use SQLite `user_version` (it appears only in
+`PRAGMA user_version = 6`; the oracle does not use SQLite `user_version` (it appears only in
 read-only header diagnostics).
 
-#### `sessions` — 67 oracle columns vs 7 candidate columns
+#### `sessions` — 67 oracle columns vs 8 candidate columns
 
-Shared: `id`, `model`, `title`, `started_at`, `ended_at`, `end_reason`.
+Shared: `id`, `model`, `title`, `started_at`, `ended_at`, `end_reason`, `archived` (added in
+candidate v6; `INTEGER NOT NULL DEFAULT 0` on top of the v5 shape).
 
 Candidate-only: `profile` (the oracle stores `profile_name` and permits NULL).
 
-Oracle-only (61): `runtime_revision`, `runtime_generation`, `source`, `created_source`,
+Oracle-only (60): `runtime_revision`, `runtime_generation`, `source`, `created_source`,
 `user_id`, `session_key`, `chat_id`, `chat_type`, `thread_id`, `display_name`, `origin_json`,
 `expiry_finalized`, `model_config`, `system_prompt`, `system_prompt_hash`, `parent_session_id`,
 `message_count`, `tool_call_count`, `input_tokens`, `output_tokens`, `cache_read_tokens`,
@@ -71,7 +72,7 @@ Oracle-only (61): `runtime_revision`, `runtime_generation`, `source`, `created_s
 `compression_failure_cooldown_until`, `compression_failure_error`,
 `compression_fallback_streak`, `compression_ineffective_count`,
 `compression_recovery_deadline`, `compression_overload_streak`, `profile_name`,
-`transport_profile`, `rewind_count`, `archived`, `auto_archived`, `pinned`, `hidden`,
+`transport_profile`, `rewind_count`, `auto_archived`, `pinned`, `hidden`,
 `last_read_at`, `tool_names`, `transcript_revision`, `prompt_cache_clock`, `project_id`.
 
 Type/nullability divergence beyond the column set:
@@ -216,7 +217,7 @@ must be imported through the transcript exporter/importer, not opened in place.
 
 ## PRAGMA and durability policy
 
-| Setting | Oracle | Candidate v5 |
+| Setting | Oracle | Candidate v6 |
 |---|---|---|
 | `journal_mode` | `wal` by default (`database.journal_mode`), through `apply_wal_with_fallback`: WAL-reset-bug version gate, cross-VM/network-FS refusal, never live-downgrade an existing WAL DB | `wal` when the linked SQLite is not WAL-reset vulnerable (bundled 3.54.1 here); falls back to the existing journal on `locking protocol` / `not authorized` / `disk i/o error`; no config lookup or filesystem-type probe |
 | `journal_size_limit` | 64 MiB (`_WAL_SIZE_LIMIT_BYTES`) | 64 MiB |
@@ -225,7 +226,7 @@ must be imported through the transcript exporter/importer, not opened in place.
 | `synchronous` | configurable; macOS forced `FULL` on WAL activation | not set; SQLite default |
 | `max_page_count` | not the candidate's storage-cap mechanism | set from `storage.max_total_bytes` when configured |
 | `application_id` | minted once per file as a generation stamp | not set |
-| `user_version` | not used (read only by header diagnostics) | mirrors `schema_version` (5) and is validated |
+| `user_version` | not used (read only by header diagnostics) | mirrors `schema_version` (6) and is validated |
 
 The WAL decision needs one explicit note: the oracle's code *defaults* to WAL but its bundled
 SQLite 3.50.4 sits inside the WAL-reset-bug range, so that runtime deliberately keeps new

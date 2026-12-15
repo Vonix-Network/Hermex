@@ -780,7 +780,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 // Responses
 // ---------------------------------------------------------------------------
 
-struct Response {
+pub(crate) struct Response {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
@@ -788,7 +788,7 @@ struct Response {
 }
 
 impl Response {
-    fn new(status: u16) -> Self {
+    pub(crate) fn new(status: u16) -> Self {
         Self {
             status,
             headers: Vec::new(),
@@ -797,7 +797,7 @@ impl Response {
         }
     }
 
-    fn json(status: u16, value: &Value) -> Self {
+    pub(crate) fn json(status: u16, value: &Value) -> Self {
         let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
         let mut response = Self::new(status);
         response.headers.push((
@@ -811,11 +811,11 @@ impl Response {
         response
     }
 
-    fn error(status: u16, message: &str) -> Self {
+    pub(crate) fn error(status: u16, message: &str) -> Self {
         Self::json(status, &json!({ "error": message }))
     }
 
-    fn text(status: u16, message: &str) -> Self {
+    pub(crate) fn text(status: u16, message: &str) -> Self {
         let mut response = Self::new(status);
         response.headers.push((
             "content-type".to_owned(),
@@ -844,7 +844,7 @@ impl Response {
         response
     }
 
-    fn header(mut self, name: &str, value: &str) -> Self {
+    pub(crate) fn header(mut self, name: &str, value: &str) -> Self {
         self.header_mut(name, value);
         self
     }
@@ -981,6 +981,11 @@ async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
                 .config
                 .max_upload_bytes
                 .saturating_add(MAX_MULTIPART_OVERHEAD)
+        } else if parsed.method == "POST" && parsed.path == "/api/fs/write-text" {
+            state
+                .config
+                .max_body_bytes
+                .max(crate::web_fs::FS_TEXT_WRITE_MAX_BYTES + MAX_MULTIPART_OVERHEAD)
         } else {
             state.config.max_body_bytes
         };
@@ -1124,25 +1129,25 @@ fn cookie_value<'a>(headers: &'a [(String, String)], wanted: &str) -> Option<&'a
     None
 }
 
-struct Request {
-    method: String,
-    path: String,
-    query: Vec<(String, String)>,
-    version: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) query: Vec<(String, String)>,
+    pub(crate) version: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
     keep_alive: bool,
 }
 
 impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
     }
 
-    fn query_param(&self, name: &str) -> Option<&str> {
+    pub(crate) fn query_param(&self, name: &str) -> Option<&str> {
         self.query
             .iter()
             .find(|(key, _)| key == name)
@@ -1159,6 +1164,12 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         session_detail(state, request, session_id).await
     } else if request.path == "/api/search" {
         search_sessions(state, request).await
+    } else if request.path == "/api/dashboard/themes" {
+        dashboard_themes_get(state, request)
+    } else if request.path == "/api/dashboard/theme" {
+        dashboard_theme_put(state, request)
+    } else if request.path == "/api/dashboard/font" {
+        dashboard_font_route(state, request)
     } else if let Some(panel_id) = request.path.strip_prefix("/api/dashboard/") {
         dashboard_panel(state, request, panel_id).await
     } else if request.path == "/api/dashboard" {
@@ -1173,6 +1184,14 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         } else {
             method_not_allowed(&request.method, "GET, HEAD")
         }
+    } else if request.path.starts_with("/api/fs/") {
+        crate::web_fs::handle(request, &state.config.profile)
+            .unwrap_or_else(|| Response::error(404, "not found"))
+    } else if request.path.starts_with("/api/git/") {
+        crate::web_git::handle(request, &state.config.profile)
+            .unwrap_or_else(|| Response::error(404, "not found"))
+    } else if request.path == "/api/ui-preferences" {
+        crate::ui_preferences::handle(request, &state.config.profile)
     } else if request.path == "/api/files" {
         upload_file(state, request).await
     } else if request.path == "/api" || request.path.starts_with("/api/") {
@@ -1205,6 +1224,57 @@ fn attach_cookie(
         ),
     );
     response
+}
+
+fn dashboard_themes_get(state: &ServerState, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let profile = &state.config.profile;
+    Response::json(
+        200,
+        &crate::dashboard_themes::themes_response(profile, &profile.root),
+    )
+}
+
+fn dashboard_theme_put(state: &ServerState, request: &Request) -> Response {
+    if request.method != "PUT" {
+        return method_not_allowed(&request.method, "PUT");
+    }
+    let body: Value = match serde_json::from_slice(&request.body) {
+        Ok(body) => body,
+        Err(_) => return Response::error(400, "invalid JSON body"),
+    };
+    let Some(name) = body.get("name").and_then(Value::as_str) else {
+        return Response::error(400, "name is required");
+    };
+    match crate::dashboard_themes::set_theme(&state.config.profile, name) {
+        Ok(value) => Response::json(200, &value),
+        Err(error) => Response::error(400, &error.to_string()),
+    }
+}
+
+fn dashboard_font_route(state: &ServerState, request: &Request) -> Response {
+    match request.method.as_str() {
+        "GET" | "HEAD" => Response::json(
+            200,
+            &crate::dashboard_themes::font_response(&state.config.profile),
+        ),
+        "PUT" => {
+            let body: Value = match serde_json::from_slice(&request.body) {
+                Ok(body) => body,
+                Err(_) => return Response::error(400, "invalid JSON body"),
+            };
+            let Some(font) = body.get("font").and_then(Value::as_str) else {
+                return Response::error(400, "font is required");
+            };
+            match crate::dashboard_themes::set_font(&state.config.profile, font) {
+                Ok(value) => Response::json(200, &value),
+                Err(error) => Response::error(400, &error.to_string()),
+            }
+        }
+        method => method_not_allowed(method, "GET, PUT"),
+    }
 }
 
 fn health_response(state: &ServerState, request: &Request) -> Response {
@@ -1413,7 +1483,7 @@ async fn dashboard_page(state: &Arc<ServerState>, request: &Request) -> Response
     }
 }
 
-fn method_not_allowed(method: &str, allow: &str) -> Response {
+pub(crate) fn method_not_allowed(method: &str, allow: &str) -> Response {
     let _ = method;
     Response::error(405, "method not allowed").header("allow", allow)
 }

@@ -535,7 +535,7 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
         r#"{"command":"true","background":true}"#,
     ])
     .unwrap_err();
-    assert!(error.contains("not_implemented"), "{error}");
+    assert!(error.contains("provider_unavailable"), "{error}");
     assert!(error.contains("persistent agent runtime"), "{error}");
     let error = run_cli(&[
         "hermes",

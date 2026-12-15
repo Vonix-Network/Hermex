@@ -26,8 +26,8 @@ use super::{
 };
 use crate::browser::{
     literal_targets_metadata, normalize_origin, read_profile_login_metadata, redact_cdp_output,
-    redact_cdp_url, resolve_cdp_endpoint, url_literal_blocked, url_literals, CdpClient, CdpEndpoint,
-    BrowserError,
+    redact_cdp_url, resolve_cdp_endpoint, url_literal_blocked, url_literals, BrowserError,
+    CdpClient, CdpEndpoint,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -503,7 +503,10 @@ enum PageProbeResult {
     Unverified,
 }
 
-async fn probe_current_page_private_url(endpoint: &str, target_id: Option<&str>) -> PageProbeResult {
+async fn probe_current_page_private_url(
+    endpoint: &str,
+    target_id: Option<&str>,
+) -> PageProbeResult {
     let cdp_endpoint = CdpEndpoint::new(endpoint);
     let mut client = match CdpClient::connect(&cdp_endpoint, Duration::from_secs(5)).await {
         Ok(client) => client,
@@ -674,12 +677,7 @@ fn run_cdp_call(
     }
 }
 
-fn record_supervisor_events(
-    key: &str,
-    endpoint: &str,
-    target_id: Option<&str>,
-    events: &[Value],
-) {
+fn record_supervisor_events(key: &str, endpoint: &str, target_id: Option<&str>, events: &[Value]) {
     let mut guard = supervisors()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -831,16 +829,21 @@ fn browser_cdp_handler(context: &ToolContext, arguments: &Value) -> Result<Value
         }
     }
     let literals = fetched_param_urls(method, &params);
-    if let Some(metadata) = literals.iter().find(|literal| literal_targets_metadata(literal)) {
+    if let Some(metadata) = literals
+        .iter()
+        .find(|literal| literal_targets_metadata(literal))
+    {
         return Ok(blocked_cdp_payload(
             format!("Blocked: CDP {method} targets a cloud metadata endpoint ({metadata})."),
             method,
         ));
     }
-    if guard_active && !matches!(
-        method,
-        "Page.navigate" | "Target.createTarget" | "Runtime.evaluate"
-    ) {
+    if guard_active
+        && !matches!(
+            method,
+            "Page.navigate" | "Target.createTarget" | "Runtime.evaluate"
+        )
+    {
         if let Some(literal) = literals.iter().find(|literal| {
             let lower = literal.to_ascii_lowercase();
             (lower.starts_with("http://") || lower.starts_with("https://"))
@@ -854,8 +857,7 @@ fn browser_cdp_handler(context: &ToolContext, arguments: &Value) -> Result<Value
             ));
         }
     }
-    let need_page_probe =
-        guard_active && !CDP_PRIVATE_PAGE_ALLOWED_METHODS.contains(&method);
+    let need_page_probe = guard_active && !CDP_PRIVATE_PAGE_ALLOWED_METHODS.contains(&method);
 
     match run_cdp_call(
         endpoint.clone(),
@@ -920,11 +922,18 @@ fn browser_dialog_handler(context: &ToolContext, arguments: &Value) -> Result<Va
             }));
         }
         let selected = if let Some(dialog_id) = dialog_id {
-            match state.pending.iter().position(|dialog| dialog.id == dialog_id) {
+            match state
+                .pending
+                .iter()
+                .position(|dialog| dialog.id == dialog_id)
+            {
                 Some(index) => index,
                 None => {
-                    let mut known: Vec<&str> =
-                        state.pending.iter().map(|dialog| dialog.id.as_str()).collect();
+                    let mut known: Vec<&str> = state
+                        .pending
+                        .iter()
+                        .map(|dialog| dialog.id.as_str())
+                        .collect();
                     known.sort_unstable();
                     return Ok(json!({
                         "success": false,
@@ -1062,7 +1071,10 @@ fn vault_list_items(home: &std::path::Path) -> Vec<(Value, Option<String>)> {
                 continue;
             }
             let display_username = raw_username.trim();
-            let host = origin.split_once("://").map(|(_, rest)| rest).unwrap_or(&origin);
+            let host = origin
+                .split_once("://")
+                .map(|(_, rest)| rest)
+                .unwrap_or(&origin);
             let label = if display_username.is_empty() {
                 host.to_string()
             } else {
@@ -1202,9 +1214,9 @@ fn browser_vault_handler(context: &ToolContext, arguments: &Value) -> Result<Val
     match action {
         "fill" => {
             let items = vault_list_items(&home);
-            let known = items.iter().any(|(item, _)| {
-                item.get("handle").and_then(Value::as_str) == Some(handle)
-            });
+            let known = items
+                .iter()
+                .any(|(item, _)| item.get("handle").and_then(Value::as_str) == Some(handle));
             if !known {
                 return Ok(unknown_handle_refusal(handle));
             }
@@ -1220,9 +1232,9 @@ fn browser_vault_handler(context: &ToolContext, arguments: &Value) -> Result<Val
         "enter_code" => {
             let items = vault_list_items(&home);
             let known = !handle.is_empty()
-                && items.iter().any(|(item, _)| {
-                    item.get("handle").and_then(Value::as_str) == Some(handle)
-                });
+                && items
+                    .iter()
+                    .any(|(item, _)| item.get("handle").and_then(Value::as_str) == Some(handle));
             if known {
                 Ok(json!({
                     "success": false,

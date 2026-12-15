@@ -1119,8 +1119,8 @@ pub fn classify_responses_route(
         .filter(|v| !v.is_empty())
         .map(|v| v.to_ascii_lowercase())
         .unwrap_or_else(|| base_url.to_ascii_lowercase());
-    let is_codex_backend =
-        provider == "openai-codex" || (host_is(&hostname, "chatgpt.com") && lower.contains("/backend-api/codex"));
+    let is_codex_backend = provider == "openai-codex"
+        || (host_is(&hostname, "chatgpt.com") && lower.contains("/backend-api/codex"));
     let is_xai_responses = provider == "xai"
         || provider == "xai-oauth"
         || hostname == "api.x.ai"
@@ -1197,7 +1197,8 @@ fn positive_int_strict(value: Option<&Value>) -> Option<i64> {
             if n.is_f64() {
                 return None;
             }
-            n.as_i64().or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))?
+            n.as_i64()
+                .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))?
         }
         Value::String(s) => s.trim().parse::<i64>().ok()?,
         _ => return None,
@@ -1240,7 +1241,9 @@ pub fn native_compaction_settings(cfg: &Value) -> (NativeCompactionMode, Option<
     let raw_mode = cfg.get("codex_responses_native");
     let mode = match raw_mode {
         None => NativeCompactionMode::Auto,
-        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("auto") => NativeCompactionMode::Auto,
+        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("auto") => {
+            NativeCompactionMode::Auto
+        }
         Some(v @ (Value::String(_) | Value::Bool(_))) if is_truthy_value(Some(v)) => {
             NativeCompactionMode::Enabled
         }
@@ -1299,7 +1302,8 @@ pub fn resolve_native_compaction_capabilities(
     let mut caps = HashMap::new();
     caps.insert(
         "native_compaction".to_string(),
-        model_eligible && (direct_default || is_direct_openai_route(base_url.unwrap_or(""), is_codex_backend)),
+        model_eligible
+            && (direct_default || is_direct_openai_route(base_url.unwrap_or(""), is_codex_backend)),
     );
     caps
 }
@@ -1563,7 +1567,10 @@ pub fn checkpoint_payloads(messages: &[Value]) -> HashSet<String> {
 }
 
 /// `agent/native_manual_compaction.py::has_new_native_compaction_checkpoint`.
-pub fn has_new_native_compaction_checkpoint(original_messages: &[Value], compressed: &[Value]) -> bool {
+pub fn has_new_native_compaction_checkpoint(
+    original_messages: &[Value],
+    compressed: &[Value],
+) -> bool {
     let new_payloads = checkpoint_payloads(compressed);
     if new_payloads.is_empty() {
         return false;
@@ -1725,7 +1732,10 @@ pub fn drop_shadowed_checkpoints(
 
 fn last_assistant_index(messages: &[Value]) -> Option<usize> {
     messages.iter().enumerate().rev().find_map(|(idx, msg)| {
-        let role = msg.as_object().and_then(|obj| obj.get("role")).and_then(Value::as_str);
+        let role = msg
+            .as_object()
+            .and_then(|obj| obj.get("role"))
+            .and_then(Value::as_str);
         (role == Some("assistant")).then_some(idx)
     })
 }
@@ -1867,11 +1877,8 @@ where
     );
 
     let final_response = send_compaction(&resp_kwargs).ok()?;
-    let compaction_items = extract_compaction_items(
-        &final_response,
-        &issuer_kind,
-        issuer_model.as_deref(),
-    );
+    let compaction_items =
+        extract_compaction_items(&final_response, &issuer_kind, issuer_model.as_deref());
     if compaction_items.is_empty() {
         return None;
     }

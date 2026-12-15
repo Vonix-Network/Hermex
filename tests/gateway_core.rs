@@ -1277,7 +1277,7 @@ async fn lifecycle_verbs_map_to_the_stores_or_refuse_explicitly() {
     .await;
     assert_error_reason(&live_delete, 4001, "session_delete_active");
 
-    // A stored row exists but this candidate's store has no targeted delete/archive API.
+    // Stored rows support durable delete/archive and the bare prune modes.
     let home = profile_home(&harness.root);
     let store = SessionStore::open(&home).unwrap();
     let stored_id = store
@@ -1288,37 +1288,73 @@ async fn lifecycle_verbs_map_to_the_stores_or_refuse_explicitly() {
             now_seconds() - 3_600,
         )
         .unwrap();
-    let delete = call_error(
+    let deleted = call_ok(
         &mut socket,
         10,
         "session.delete",
         json!({"session_id": stored_id}),
     )
     .await;
-    assert_error_reason(&delete, -32601, "method_not_available");
-    assert_eq!(delete["data"]["capability"], "durable_session_delete");
-    let archive = call_error(
+    assert_eq!(deleted["deleted"], stored_id);
+    assert!(store.get(&stored_id).unwrap().is_none());
+    let missing_delete = call_error(
         &mut socket,
         11,
-        "session.archive",
+        "session.delete",
         json!({"session_id": stored_id}),
     )
     .await;
-    assert_error_reason(&archive, -32601, "method_not_available");
-    assert_eq!(archive["data"]["capability"], "durable_session_archive");
+    assert_eq!(missing_delete["code"], 4001);
+    assert_eq!(missing_delete["message"], "not_found");
 
-    let named_prune = call_error(
+    let archived_id = store
+        .create_session_at(
+            "default",
+            "fixture-model",
+            Some("stored archive"),
+            now_seconds() - 3_600,
+        )
+        .unwrap();
+    let archived = call_ok(
         &mut socket,
         12,
-        "session.prune",
-        json!({"ids": [stored_id]}),
+        "session.archive",
+        json!({"session_id": archived_id}),
     )
     .await;
-    assert_error_reason(&named_prune, -32601, "method_not_available");
-    assert_eq!(named_prune["data"]["capability"], "prune_named_ids");
-    let unsupported_filter = call_error(
+    assert_eq!(archived["archived"], true);
+    assert_eq!(archived["session_key"], archived_id);
+    assert!(
+        store
+            .list(10)
+            .unwrap()
+            .iter()
+            .find(|row| row.id == archived_id)
+            .unwrap()
+            .archived
+    );
+
+    let named_id = store
+        .create_session_at(
+            "default",
+            "fixture-model",
+            Some("named prune"),
+            now_seconds() - 3_600,
+        )
+        .unwrap();
+    let named_prune = call_ok(
         &mut socket,
         13,
+        "session.prune",
+        json!({"ids": [named_id, "missing-id"]}),
+    )
+    .await;
+    assert_eq!(named_prune["deleted"], 1);
+    assert_eq!(named_prune["skipped_ids"], json!(["missing-id"]));
+    assert!(store.get(&named_id).unwrap().is_none());
+    let unsupported_filter = call_error(
+        &mut socket,
+        14,
         "session.prune",
         json!({"filters": {"source": "tui"}}),
     )
@@ -1329,16 +1365,47 @@ async fn lifecycle_verbs_map_to_the_stores_or_refuse_explicitly() {
         "prune_filter:source"
     );
 
-    store.end_session(&stored_id, "fixture_done").unwrap();
+    let empty_id = store
+        .create_session_at("default", "fixture-model", None, now_seconds() - 3_600)
+        .unwrap();
+    store.end_session(&empty_id, "fixture_done").unwrap();
+    let empty_prune = call_ok(&mut socket, 15, "session.prune", json!({"empty": true})).await;
+    assert_eq!(empty_prune["deleted"], 1);
+    assert!(store.get(&empty_id).unwrap().is_none());
+
+    let never_active = store
+        .create_session_at("default", "fixture-model", None, now_seconds() - 86_400)
+        .unwrap();
+    let never_prune = call_ok(
+        &mut socket,
+        16,
+        "session.prune",
+        json!({"never_active_days": 0}),
+    )
+    .await;
+    assert_eq!(never_prune["deleted"], 1);
+    assert_eq!(never_prune["routing_deleted"], 0);
+    assert_eq!(never_prune["skipped"], 0);
+    assert!(store.get(&never_active).unwrap().is_none());
+
+    let stored_id2 = store
+        .create_session_at(
+            "default",
+            "fixture-model",
+            Some("pruned"),
+            now_seconds() - 3_600,
+        )
+        .unwrap();
+    store.end_session(&stored_id2, "fixture_done").unwrap();
     let pruned = call_ok(
         &mut socket,
-        14,
+        17,
         "session.prune",
         json!({"filters": {"older_than_days": 0}}),
     )
     .await;
     assert_eq!(pruned["deleted"], 1);
-    assert!(store.get(&stored_id).unwrap().is_none());
+    assert!(store.get(&stored_id2).unwrap().is_none());
 
     let hosted = call_error(
         &mut socket,

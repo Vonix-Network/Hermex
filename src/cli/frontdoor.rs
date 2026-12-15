@@ -16,8 +16,7 @@ use std::ffi::OsString;
 
 /// The pinned oracle's install root. The corpus records it in `--version` and
 /// `config show`; the values are part of the oracle identity the port mirrors.
-pub const INSTALL_DIR: &str =
-    "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4";
+pub const INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4";
 
 pub fn top_help() -> &'static str {
     include_str!("help/top.txt")
@@ -119,6 +118,7 @@ const COMMANDS: &[&str] = &[
     "egress",
     "fallback",
     "gateway",
+    "gui",
     "hooks",
     "import",
     "insights",

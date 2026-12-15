@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 const HERMES: &str = env!("CARGO_BIN_EXE_hermes-agent-rs");
-const V104_INSTALL_DIR: &str =
-    "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4";
+const V104_INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4";
 static NEXT_TEMP: AtomicU32 = AtomicU32::new(0);
 static CLI_LOCK: Mutex<()> = Mutex::new(());
 
@@ -75,7 +74,11 @@ fn success(output: &Output) -> String {
         stdout(output),
         stderr(output)
     );
-    assert!(output.stderr.is_empty(), "stderr not empty:\n{}", stderr(output));
+    assert!(
+        output.stderr.is_empty(),
+        "stderr not empty:\n{}",
+        stderr(output)
+    );
     stdout(output)
 }
 
@@ -113,15 +116,42 @@ fn command_help_matches_v104_corpus() {
     let _guard = serial();
     let home = TempHome::new("command-help");
     let cases: &[(&str, &str)] = &[
-        ("tools", include_str!("../parity/app-cases/example-004-tools.stdout")),
-        ("config", include_str!("../parity/app-cases/example-008-config.stdout")),
-        ("mcp", include_str!("../parity/app-cases/example-009-mcp.stdout")),
-        ("doctor", include_str!("../parity/app-cases/example-012-doctor.stdout")),
-        ("gateway", include_str!("../parity/app-cases/example-013-gateway.stdout")),
-        ("cron", include_str!("../parity/app-cases/example-014-cron.stdout")),
-        ("skills", include_str!("../parity/app-cases/example-015-skills.stdout")),
-        ("memory", include_str!("../parity/app-cases/example-016-memory.stdout")),
-        ("kanban", include_str!("../parity/app-cases/example-018-kanban.stdout")),
+        (
+            "tools",
+            include_str!("../parity/app-cases/example-004-tools.stdout"),
+        ),
+        (
+            "config",
+            include_str!("../parity/app-cases/example-008-config.stdout"),
+        ),
+        (
+            "mcp",
+            include_str!("../parity/app-cases/example-009-mcp.stdout"),
+        ),
+        (
+            "doctor",
+            include_str!("../parity/app-cases/example-012-doctor.stdout"),
+        ),
+        (
+            "gateway",
+            include_str!("../parity/app-cases/example-013-gateway.stdout"),
+        ),
+        (
+            "cron",
+            include_str!("../parity/app-cases/example-014-cron.stdout"),
+        ),
+        (
+            "skills",
+            include_str!("../parity/app-cases/example-015-skills.stdout"),
+        ),
+        (
+            "memory",
+            include_str!("../parity/app-cases/example-016-memory.stdout"),
+        ),
+        (
+            "kanban",
+            include_str!("../parity/app-cases/example-018-kanban.stdout"),
+        ),
     ];
     for (command, expected) in cases {
         let output = home.run(&[command, "--help"]);

@@ -162,11 +162,6 @@ const PROCESS_ACTIONS: &[&str] = &[
     "list", "poll", "log", "wait", "kill", "write", "submit", "close", "handoff",
 ];
 
-/// Actions this lane implements for a self-owned process.
-const IMPLEMENTED_ACTIONS: &[&str] = &[
-    "list", "poll", "log", "wait", "kill", "write", "submit", "close",
-];
-
 /// Longest accepted session identifier.
 const MAX_SESSION_ID_BYTES: usize = 256;
 /// Shortest unique-prefix suffix, mirroring the oracle's `_MIN_PREFIX_CHARS`.
@@ -1453,15 +1448,6 @@ fn process_handler(context: &ToolContext, arguments: &Value) -> Result<Value, To
         )));
     }
     validate_session_id(session_id)?;
-    if !IMPLEMENTED_ACTIONS.contains(&action) {
-        return Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
-            format!(
-                "process_manage action '{action}' is not implemented in this runtime lane; supported: {}",
-                IMPLEMENTED_ACTIONS.join(", ")
-            ),
-        ));
-    }
     let Some(process) = resolve_process(context.owner_id(), session_id) else {
         return Ok(not_found(session_id));
     };
@@ -1471,7 +1457,10 @@ fn process_handler(context: &ToolContext, arguments: &Value) -> Result<Value, To
         "log" => log_process(
             &process,
             arguments.get("offset").and_then(Value::as_i64),
-            arguments.get("limit").and_then(Value::as_i64).unwrap_or(200),
+            arguments
+                .get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(200),
         ),
         "wait" => wait_process(
             &process,
@@ -1506,13 +1495,9 @@ fn process_handler(context: &ToolContext, arguments: &Value) -> Result<Value, To
             Ok(submit_stdin(&process, data))
         }
         "close" => Ok(close_stdin(&process)),
-        _ => Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
-            format!(
-                "process_manage action '{action}' is not implemented in this runtime lane; supported: {}",
-                IMPLEMENTED_ACTIONS.join(", ")
-            ),
-        )),
+        _ => Err(ToolError::invalid_argument(format!(
+            "unsupported process_manage action '{action}'"
+        ))),
     }
 }
 
@@ -1588,7 +1573,7 @@ fn terminal_handler(context: &ToolContext, arguments: &Value) -> Result<Value, T
         if requested > FOREGROUND_MAX_TIMEOUT_SECONDS {
             if !context.background_processes_allowed() {
                 return Err(ToolError::new(
-                    ToolErrorCode::NotImplemented,
+                    ToolErrorCode::ProviderUnavailable,
                     format!(
                         "timeout {requested}s exceeds the {FOREGROUND_MAX_TIMEOUT_SECONDS}s foreground maximum, and this one-call CLI runtime cannot own the promoted background process; use a shorter timeout or `hermes chat --tools`"
                     ),
@@ -1613,7 +1598,7 @@ fn terminal_handler(context: &ToolContext, arguments: &Value) -> Result<Value, T
 
     if !context.background_processes_allowed() {
         return Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
+            ToolErrorCode::ProviderUnavailable,
             "terminal background processes require a persistent agent runtime; this one-call CLI runtime is torn down when the call returns. Use `hermes chat --tools` to spawn and manage a background process.",
         ));
     }

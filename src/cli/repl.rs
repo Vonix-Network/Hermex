@@ -387,10 +387,7 @@ fn spawn_interrupt_watcher(cancel_slot: Arc<Mutex<Option<CancelToken>>>, in_turn
                     }
                     let _ = writeln!(std::io::stderr(), "\n^C cancelling turn");
                 } else {
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "\n(Use /exit or Ctrl-D to leave Hermes)"
-                    );
+                    let _ = writeln!(std::io::stderr(), "\n(Use /exit or Ctrl-D to leave Hermes)");
                 }
             }
         });
@@ -437,11 +434,7 @@ fn load_history(path: &PathBuf) -> Vec<String> {
     entries
 }
 
-fn append_history(
-    path: &PathBuf,
-    entries: &mut Vec<String>,
-    input: &str,
-) -> Result<(), AppError> {
+fn append_history(path: &PathBuf, entries: &mut Vec<String>, input: &str) -> Result<(), AppError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(AppError::InvalidInput(format!(

@@ -48,7 +48,10 @@ impl Harness {
         }
         let server = GatewayServer::new(GatewayConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
-            instance_id: format!("gateway-surfaces2-fixture-{}", NEXT_ROOT.load(Ordering::Relaxed)),
+            instance_id: format!(
+                "gateway-surfaces2-fixture-{}",
+                NEXT_ROOT.load(Ordering::Relaxed)
+            ),
             profile_id: "default".to_owned(),
             profile_home: root.clone(),
             control_socket_path: root.join("gateway.sock"),
@@ -128,7 +131,9 @@ impl std::ops::DerefMut for TestSocket {
 }
 
 async fn connect(address: SocketAddr, ticket: &str) -> TestSocket {
-    let mut request = format!("ws://{address}/api/ws").into_client_request().unwrap();
+    let mut request = format!("ws://{address}/api/ws")
+        .into_client_request()
+        .unwrap();
     request.headers_mut().insert(
         "Sec-WebSocket-Protocol",
         HeaderValue::from_str(&format!(
@@ -209,7 +214,8 @@ async fn connect_ready(harness: &Harness) -> TestSocket {
     socket
 }
 
-const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXcAAAAASUVORK5CYII=";
+const PNG_1X1: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXcAAAAASUVORK5CYII=";
 
 #[tokio::test]
 async fn profiles_surface_creates_configures_and_stores_assets() {
@@ -275,7 +281,10 @@ async fn profiles_surface_creates_configures_and_stores_assets() {
     .await;
     assert_eq!(configured["ok"], true);
     assert_eq!(configured["applied"]["ui_meta"], true);
-    assert_eq!(configured["applied"]["ui_meta_revisions"], json!({"theme": 1}));
+    assert_eq!(
+        configured["applied"]["ui_meta_revisions"],
+        json!({"theme": 1})
+    );
     assert_eq!(configured["applied"]["description"], true);
     assert_eq!(configured["applied"]["soul"], true);
 
@@ -303,10 +312,19 @@ async fn profiles_surface_creates_configures_and_stores_assets() {
     assert_eq!(asset["ok"], true);
     assert_eq!(asset["size"], 68);
 
-    let fetched = call_ok(&mut socket, 11, "profiles.get_asset", json!({"name": "work"})).await;
+    let fetched = call_ok(
+        &mut socket,
+        11,
+        "profiles.get_asset",
+        json!({"name": "work"}),
+    )
+    .await;
     assert_eq!(fetched["found"], true);
     assert_eq!(fetched["mime"], "image/png");
-    assert!(fetched["data"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    assert!(fetched["data"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/png;base64,"));
 
     let after_asset = call_ok(&mut socket, 12, "profiles.list", json!({})).await;
     let work_row = after_asset["profiles"]
@@ -326,7 +344,13 @@ async fn profiles_surface_creates_configures_and_stores_assets() {
     )
     .await;
     assert_eq!(cleared["removed"], 1);
-    let gone = call_ok(&mut socket, 14, "profiles.get_asset", json!({"name": "work"})).await;
+    let gone = call_ok(
+        &mut socket,
+        14,
+        "profiles.get_asset",
+        json!({"name": "work"}),
+    )
+    .await;
     assert_eq!(gone, json!({"found": false}));
 
     let bad_asset = call_error(
@@ -389,7 +413,10 @@ async fn mcp_surfaces_manage_servers_and_reload_requires_confirm() {
     assert_eq!(keyed["ok"], true);
     assert_eq!(keyed["env_var"], "MCP_DEMO_API_KEY");
     let env_text = fs::read_to_string(harness.root.join(".env")).unwrap();
-    assert!(env_text.contains("MCP_DEMO_API_KEY=secret-token"), "{env_text}");
+    assert!(
+        env_text.contains("MCP_DEMO_API_KEY=secret-token"),
+        "{env_text}"
+    );
     let config_text = fs::read_to_string(harness.root.join("config.yaml")).unwrap();
     assert!(config_text.contains("${MCP_DEMO_API_KEY}"), "{config_text}");
 
@@ -516,7 +543,10 @@ async fn process_agents_battery_and_prompt_history_surfaces() {
     )
     .await;
     let history = call_ok(&mut socket, 10, "prompt.history.list", json!({})).await;
-    assert_eq!(history, json!({"entries": ["second prompt", "first prompt"]}));
+    assert_eq!(
+        history,
+        json!({"entries": ["second prompt", "first prompt"]})
+    );
     let unknown = call_error(
         &mut socket,
         11,
@@ -552,19 +582,31 @@ async fn supervision_restart_guard_and_lock_reporting() {
     env.insert("INVOCATION_ID".to_owned(), "abc".to_owned());
     assert_eq!(delta::supervision::detect_supervisor(&env), "systemd");
     let mut env = BTreeMap::new();
-    env.insert("HERMES_LAUNCHD_LABEL".to_owned(), "ai.hermes.gateway".to_owned());
+    env.insert(
+        "HERMES_LAUNCHD_LABEL".to_owned(),
+        "ai.hermes.gateway".to_owned(),
+    );
     assert_eq!(delta::supervision::detect_supervisor(&env), "launchd");
     assert_eq!(
         delta::supervision::launchd_job_label(&env).as_deref(),
         Some("ai.hermes.gateway")
     );
-    env.insert("XPC_SERVICE_NAME".to_owned(), "application.com.example".to_owned());
-    assert_eq!(delta::supervision::launchd_job_label(&env).as_deref(), Some("ai.hermes.gateway"));
+    env.insert(
+        "XPC_SERVICE_NAME".to_owned(),
+        "application.com.example".to_owned(),
+    );
+    assert_eq!(
+        delta::supervision::launchd_job_label(&env).as_deref(),
+        Some("ai.hermes.gateway")
+    );
     let mut env = BTreeMap::new();
     env.insert("HERMES_DESKTOP_MANAGED".to_owned(), "1".to_owned());
     assert_eq!(delta::supervision::detect_supervisor(&env), "desktop");
     let mut env = BTreeMap::new();
-    env.insert("HERMES_GATEWAY_EXTERNAL_SUPERVISOR".to_owned(), "true".to_owned());
+    env.insert(
+        "HERMES_GATEWAY_EXTERNAL_SUPERVISOR".to_owned(),
+        "true".to_owned(),
+    );
     assert_eq!(delta::supervision::detect_supervisor(&env), "external");
     assert_eq!(
         delta::supervision::parse_launchd_exit_timeout("  exit timeout = 45\n"),
@@ -577,18 +619,29 @@ async fn supervision_restart_guard_and_lock_reporting() {
         NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&root).unwrap();
-    assert!(!delta::restart_loop::check_and_record(&root, 3, 60, 1000.0, 300));
-    assert!(!delta::restart_loop::check_and_record(&root, 3, 60, 1010.0, 300));
-    assert!(delta::restart_loop::check_and_record(&root, 3, 60, 1020.0, 300));
+    assert!(!delta::restart_loop::check_and_record(
+        &root, 3, 60.0, 1000.0, 300.0
+    ));
+    assert!(!delta::restart_loop::check_and_record(
+        &root, 3, 60.0, 1010.0, 300.0
+    ));
+    assert!(delta::restart_loop::check_and_record(
+        &root, 3, 60.0, 1020.0, 300.0
+    ));
     assert!(root.join("gateway/restart_loop.json").is_file());
-    assert!(!delta::restart_loop::check_and_record(&root, 3, 60, 5000.0, 300));
+    assert!(!delta::restart_loop::check_and_record(
+        &root, 3, 60.0, 5000.0, 300.0
+    ));
     delta::restart_loop::clear(&root);
     assert!(!root.join("gateway/restart_loop.json").exists());
 
     let lock_dir = root.join("gateway-locks");
     delta::lock_dir::reset_unusable_lock_dir_reports();
     assert!(!delta::lock_dir::unusable_lock_dir_reported(&lock_dir));
-    assert!(delta::lock_dir::report_unusable_lock_dir(&lock_dir, "Permission denied").contains("gateway-locks"));
+    assert!(
+        delta::lock_dir::report_unusable_lock_dir(&lock_dir, "Permission denied")
+            .contains("gateway-locks")
+    );
     assert!(delta::lock_dir::unusable_lock_dir_reported(&lock_dir));
     delta::lock_dir::unusable_lock_dir_recovered(&lock_dir);
     assert!(!delta::lock_dir::unusable_lock_dir_reported(&lock_dir));
@@ -603,8 +656,14 @@ async fn relay_voice_media_routing_and_pool_claim_helpers() {
         delta::relay::verify_token(secret, &token, 1_700_000_100).as_deref(),
         Some("gw-1")
     );
-    assert_eq!(delta::relay::verify_token(secret, &token, 1_700_000_400), None);
-    assert_eq!(delta::relay::verify_token("wrong", &token, 1_700_000_100), None);
+    assert_eq!(
+        delta::relay::verify_token(secret, &token, 1_700_000_400),
+        None
+    );
+    assert_eq!(
+        delta::relay::verify_token("wrong", &token, 1_700_000_100),
+        None
+    );
     assert_eq!(
         delta::relay::normalize_dial_url("https://relay.example.com/"),
         "wss://relay.example.com/relay"
@@ -623,7 +682,10 @@ async fn relay_voice_media_routing_and_pool_claim_helpers() {
     assert!(!descriptor.supports_op("post"));
     let frame = delta::relay::encode_gateway_frame(&json!({"type": "hello", "protocol": 1}));
     assert!(frame.ends_with('\n'));
-    assert_eq!(delta::relay::decode_frame(frame.trim()).unwrap()["type"], "hello");
+    assert_eq!(
+        delta::relay::decode_frame(frame.trim()).unwrap()["type"],
+        "hello"
+    );
 
     assert!(delta::voice::wake_gate_active("auto", 2));
     assert!(!delta::voice::wake_gate_active("auto", 1));
@@ -639,13 +701,27 @@ async fn relay_voice_media_routing_and_pool_claim_helpers() {
     let (accepted, _) = delta::voice::apply_wake_gate("just chatting", "auto", 2, &[]);
     assert!(!accepted);
 
-    let image = delta::media::normalize_image_part(&json!({"image_url": "https://example.com/a.png", "detail": " high "})).unwrap();
+    let image = delta::media::normalize_image_part(
+        &json!({"image_url": "https://example.com/a.png", "detail": " high "}),
+    )
+    .unwrap();
     assert_eq!(image["image_url"]["detail"], "high");
-    assert!(delta::media::normalize_image_part(&json!({"image_url": "data:text/plain;base64,AAAA"})).is_err());
-    let audio = delta::media::normalize_audio_part(&json!({"input_audio": {"data": "QUJD", "format": "wav"}})).unwrap();
+    assert!(delta::media::normalize_image_part(
+        &json!({"image_url": "data:text/plain;base64,AAAA"})
+    )
+    .is_err());
+    let audio = delta::media::normalize_audio_part(
+        &json!({"input_audio": {"data": "QUJD", "format": "wav"}}),
+    )
+    .unwrap();
     assert_eq!(audio["type"], "input_audio");
-    assert!(delta::media::normalize_audio_part(&json!({"audio_url": "data:audio/ogg;base64,QUJD"})).is_err());
-    assert!(delta::media::messages_carry_audio(&[json!({"role": "user", "content": [audio]})]));
+    assert!(delta::media::normalize_audio_part(
+        &json!({"audio_url": "data:audio/ogg;base64,QUJD"})
+    )
+    .is_err());
+    assert!(delta::media::messages_carry_audio(&[
+        json!({"role": "user", "content": [audio]})
+    ]));
 
     let root = std::env::temp_dir().join(format!(
         "hermes-rs-routing-pool-{}-{}",
@@ -663,15 +739,24 @@ async fn relay_voice_media_routing_and_pool_claim_helpers() {
     assert_eq!(loaded.routing_generation, state.routing_generation);
     assert_eq!(loaded.key_revisions.get("telegram:1"), Some(&1));
 
-    assert_eq!(delta::pool_claim::claim_response(&root, None, None, b"{}").status, 404);
+    assert_eq!(
+        delta::pool_claim::claim_response(&root, None, None, b"{}").status,
+        404
+    );
     let env_secret = "0123456789abcdef0123456789abcdef";
     assert_eq!(
-        delta::pool_claim::claim_response(&root, Some(env_secret), Some("Bearer wrong"), b"{}").status,
+        delta::pool_claim::claim_response(&root, Some(env_secret), Some("Bearer wrong"), b"{}")
+            .status,
         401
     );
     assert_eq!(
-        delta::pool_claim::claim_response(&root, Some(env_secret), Some(&format!("Bearer {env_secret}")), b"{bad")
-            .status,
+        delta::pool_claim::claim_response(
+            &root,
+            Some(env_secret),
+            Some(&format!("Bearer {env_secret}")),
+            b"{bad"
+        )
+        .status,
         422
     );
     let ok = delta::pool_claim::claim_response(
@@ -684,8 +769,12 @@ async fn relay_voice_media_routing_and_pool_claim_helpers() {
     assert_eq!(ok.body, json!({"ok": true}));
     assert!(root.join(".pool_claim_started").is_file());
     assert!(root.join(".pool_claimed").is_file());
-    assert!(fs::read_to_string(root.join("SOUL.md")).unwrap().contains("Claimed soul."));
-    assert!(fs::read_to_string(root.join(".env")).unwrap().contains("OPENAI_API_KEY=sk-test"));
+    assert!(fs::read_to_string(root.join("SOUL.md"))
+        .unwrap()
+        .contains("Claimed soul."));
+    assert!(fs::read_to_string(root.join(".env"))
+        .unwrap()
+        .contains("OPENAI_API_KEY=sk-test"));
     let again = delta::pool_claim::claim_response(
         &root,
         Some(env_secret),
@@ -749,7 +838,10 @@ async fn bot_relay_surfaces_and_multi_gateway_isolation() {
         ))
         .unwrap(),
     );
-    assert!(connect_async(cross).await.is_err(), "cross-gateway ticket accepted");
+    assert!(
+        connect_async(cross).await.is_err(),
+        "cross-gateway ticket accepted"
+    );
 
     // A profile created on the first gateway is not visible on the second.
     call_ok(

@@ -2039,7 +2039,10 @@ pub fn nous_refusal_message(access: &EngineAccess, exc: &VendorRefusal) -> Strin
         ),
         NOUS_NOT_ENTITLED => (
             "live voice on Nous credits needs a paid Nous subscription or purchased credits",
-            format!("Upgrade your Nous plan, or add an {} API key", access.vendor),
+            format!(
+                "Upgrade your Nous plan, or add an {} API key",
+                access.vendor
+            ),
         ),
         NOUS_TOO_MANY => (
             "your Nous account has too many live calls open",
@@ -2054,7 +2057,10 @@ pub fn nous_refusal_message(access: &EngineAccess, exc: &VendorRefusal) -> Strin
             "Try again in a moment".to_owned(),
         ),
     };
-    format!("{}: {} ({}: {}). {}.", access.engine, what, exc.status, said, way_out)
+    format!(
+        "{}: {} ({}: {}). {}.",
+        access.engine, what, exc.status, said, way_out
+    )
 }
 
 pub fn refusal_message(
@@ -2146,7 +2152,13 @@ fn refused_error(
         let reason = vendor_reason(&exc.detail);
         return LiveOpenError::KeyRejected {
             key: cred.key_name.clone(),
-            message: key_rejected_message(access, access.vendor, exc.status, &reason, &cred.key_name),
+            message: key_rejected_message(
+                access,
+                access.vendor,
+                exc.status,
+                &reason,
+                &cred.key_name,
+            ),
         };
     }
     LiveOpenError::Failed(refusal_message(
@@ -2181,12 +2193,7 @@ where
         )));
     };
     let deadline = Instant::now() + startup_budget;
-    let timeout = |cap: Duration| {
-        cap.min(
-            deadline
-                .saturating_duration_since(Instant::now()),
-        )
-    };
+    let timeout = |cap: Duration| cap.min(deadline.saturating_duration_since(Instant::now()));
     let mut fallback: Option<LiveFallback> = None;
     for (cred, following) in earlier
         .iter()
@@ -2198,7 +2205,13 @@ where
             Err(exc) => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if preference != LiveAuthMode::Auto || remaining < MIN_ATTEMPT_S {
-                    return Err(refused_error(access, preference, cred, &exc, api_key_exists));
+                    return Err(refused_error(
+                        access,
+                        preference,
+                        cred,
+                        &exc,
+                        api_key_exists,
+                    ));
                 }
                 let quota = if cred.kind == KIND_NOUS {
                     exc.status == NOUS_NO_CREDITS
@@ -2212,7 +2225,11 @@ where
                 };
                 fallback = Some(LiveFallback {
                     reason: if quota { "quota" } else { "refused" },
-                    status: if exc.status == 0 { None } else { Some(exc.status) },
+                    status: if exc.status == 0 {
+                        None
+                    } else {
+                        Some(exc.status)
+                    },
                     detail,
                     from: cred.kind.clone(),
                     to: following.kind.clone(),
@@ -2222,7 +2239,13 @@ where
     }
     match attempt(last, timeout(attempt_cap)) {
         Ok(result) => Ok((result, fallback)),
-        Err(exc) => Err(refused_error(access, preference, last, &exc, api_key_exists)),
+        Err(exc) => Err(refused_error(
+            access,
+            preference,
+            last,
+            &exc,
+            api_key_exists,
+        )),
     }
 }
 
@@ -2262,7 +2285,10 @@ pub fn is_whisper_hallucination(transcript: &str) -> bool {
     if WHISPER_HALLUCINATIONS.contains(&bare) {
         return true;
     }
-    if cleaned.chars().all(|c| c.is_ascii_punctuation() || c.is_whitespace() || matches!(c, '.' | ',' | '!')) {
+    if cleaned
+        .chars()
+        .all(|c| c.is_ascii_punctuation() || c.is_whitespace() || matches!(c, '.' | ',' | '!'))
+    {
         // Mirrors the repeated-hallucination regex for punctuation-only outputs.
         return !cleaned.chars().any(|c| c.is_alphanumeric());
     }
@@ -2292,7 +2318,12 @@ pub fn is_voice_stop_phrase(transcript: &str, stop_phrases: &[&str]) -> bool {
     let cleaned = transcript
         .trim()
         .to_lowercase()
-        .trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ' ' | '\t' | '\n' | '"' | '\''))
+        .trim_matches(|c: char| {
+            matches!(
+                c,
+                '.' | ',' | '!' | '?' | ';' | ':' | ' ' | '\t' | '\n' | '"' | '\''
+            )
+        })
         .to_owned();
     if cleaned.is_empty() {
         return false;
@@ -2385,7 +2416,7 @@ pub fn is_tts_echo(transcript: &str, spoken_text: &str, threshold: f64) -> bool 
     }
     let a: Vec<char> = a_norm.chars().collect();
     let b: Vec<char> = b_norm.chars().collect();
-    let similar = |x: &[char], y: &[char]| sequence_ratio(x, y, ) >= threshold;
+    let similar = |x: &[char], y: &[char]| sequence_ratio(x, y) >= threshold;
     if similar(&a, &b) {
         return true;
     }

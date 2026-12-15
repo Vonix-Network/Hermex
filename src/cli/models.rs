@@ -202,10 +202,7 @@ pub fn providers_command(
             ))
         })?;
         if args.json {
-            return pretty_json(&entry_json(
-                entry,
-                configured.provider == entry.slug,
-            ));
+            return pretty_json(&entry_json(entry, configured.provider == entry.slug));
         }
         let mut output = String::new();
         output.push_str(&format!("Provider:        {}\n", entry.slug));
@@ -315,8 +312,8 @@ pub fn model_command(
             "provider OAuth login",
         ));
     }
-    let interactive = args.refresh
-        && (args.pick || (args.command.is_none() && std::io::stdin().is_terminal()));
+    let interactive =
+        args.refresh && (args.pick || (args.command.is_none() && std::io::stdin().is_terminal()));
     if args.refresh {
         clear_picker_cache(home)?;
     }

@@ -41,6 +41,7 @@ mod code_execution;
 mod connectors;
 mod cron;
 mod date;
+mod deferral;
 mod delegate;
 mod desktop_bridge;
 mod discord;
@@ -67,6 +68,18 @@ pub use code_execution::{
     register_code_execution_tool, CodeExecutionConfig, CODE_EXECUTION_TOOLSET,
     EXECUTE_CODE_LOCAL_TOOLS, EXECUTE_CODE_TIMEOUT, MAX_EXECUTE_CODE_SCRIPT_BYTES,
     MAX_EXECUTE_CODE_STDERR_BYTES, MAX_EXECUTE_CODE_STDOUT_BYTES, MAX_EXECUTE_CODE_TOOL_CALLS,
+};
+pub use deferral::{
+    agent_tool_surface, assemble_tool_defs, bridge_tool_schemas, build_catalog,
+    build_catalog_listing_with_form, classify_tools, dispatch_tool_describe, dispatch_tool_search,
+    estimate_tokens_from_schemas, is_bridge_tool, is_deferrable_tool_name, listing_token_budget,
+    normalize_tool_call_entries, out_of_scope_reason, resolve_toolset, resolve_underlying_call,
+    scope_block_reason, scoped_deferrable_names, search_catalog, select_tool_names,
+    session_platform_tool_drops, should_activate, tool_def_name, validate_toolset, AssemblyResult,
+    CatalogEntry, ToolSearchConfig, TriState, BRIDGE_TOOL_NAMES, CHARS_PER_TOKEN,
+    CLIENT_SURFACE_TOOLSETS, CONNECTOR_BATCH_SENTINEL, DEFAULT_DEFERRED_TOOLS, HERMES_CORE_TOOLS,
+    MAX_DESCRIBE_NAMES_PER_CALL, MAX_QUERIES_PER_CALL, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME,
+    TOOL_SEARCH_NAME,
 };
 pub use desktop_bridge::DesktopBridgeConfig;
 pub use filesystem::{
@@ -1575,6 +1588,16 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// OpenAI-format definitions after progressive disclosure (`tools.tool_search`):
+    /// deferrable tools are replaced by the bridge tools unless `tools.tool_search.enabled` is off.
+    pub fn definitions_with_tool_search(
+        &self,
+        context_length: Option<usize>,
+        config: &ToolSearchConfig,
+    ) -> AssemblyResult {
+        assemble_tool_defs(&self.definitions(), context_length, config)
+    }
+
     pub fn len(&self) -> usize {
         self.tools.len()
     }
@@ -2024,6 +2047,13 @@ pub fn deduplicate_tool_calls(calls: &mut Vec<BatchCall>) {
 
 /// Registry plus limits and secret values used by one production runtime.
 #[derive(Clone)]
+struct DeferredRuntimeState {
+    config: ToolSearchConfig,
+    full_defs: Vec<Value>,
+    full_names: BTreeSet<String>,
+}
+
+#[derive(Clone)]
 pub struct ToolRuntime {
     registry: Arc<ToolRegistry>,
     limits: DispatchLimits,
@@ -2032,6 +2062,7 @@ pub struct ToolRuntime {
     owner: Arc<process::ProcessOwner>,
     background_processes: bool,
     interactive: Option<Arc<InteractiveToolHost>>,
+    deferred: Option<Arc<DeferredRuntimeState>>,
 }
 
 impl ToolRuntime {
@@ -2098,7 +2129,34 @@ impl ToolRuntime {
             owner: Arc::new(process::ProcessOwner::generate()),
             background_processes: true,
             interactive: None,
+            deferred: None,
         })
+    }
+
+    /// Enable progressive tool disclosure (`tools.tool_search`) on this runtime: the three
+    /// bridge tools (`tool_search`, `tool_describe`, `tool_call`) become dispatchable over the
+    /// registry's full tool set under `config`.
+    pub fn with_tool_search_config(mut self, config: ToolSearchConfig) -> Self {
+        if config.enabled == TriState::Off {
+            self.deferred = None;
+            return self;
+        }
+        let full_defs = self.registry.definitions();
+        let full_names = full_defs
+            .iter()
+            .filter_map(|def| def.pointer("/function/name").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        self.deferred = Some(Arc::new(DeferredRuntimeState {
+            config,
+            full_defs,
+            full_names,
+        }));
+        self
+    }
+
+    pub fn tool_search_config(&self) -> Option<&ToolSearchConfig> {
+        self.deferred.as_ref().map(|state| &state.config)
     }
 
     /// Attach one authenticated session-bound interactive host. Only a runtime with a host can
@@ -2152,14 +2210,133 @@ impl ToolRuntime {
         self.registry.definitions()
     }
 
+    /// Definitions this turn exposes after progressive tool disclosure.
+    pub fn definitions_with_tool_search(
+        &self,
+        context_length: Option<usize>,
+        config: &ToolSearchConfig,
+    ) -> AssemblyResult {
+        self.registry
+            .definitions_with_tool_search(context_length, config)
+    }
+
     /// Execute one call through schema validation, scope checks, the handler,
     /// and the bounded result pipeline. Interactive tools are refused here: they must use
     /// [`Self::dispatch_interactive`] so the synchronous 5 s deadline can never park a tool
     /// turn that is waiting for a human.
     pub fn dispatch(&self, request: DispatchRequest<'_>) -> DispatchOutcome {
+        if let Some(state) = &self.deferred {
+            if is_bridge_tool(request.tool) {
+                return self.dispatch_bridge(&request, state);
+            }
+        }
         match self.prepare(&request, DispatchMode::Synchronous) {
             Ok(prepared) => self.run_prepared(prepared, Duration::ZERO),
             Err((tool, error)) => self.error_outcome(&tool, error),
+        }
+    }
+
+    fn bridge_arguments(&self, tool: &str, arguments: &str) -> Result<Value, ToolError> {
+        if arguments.len() > self.limits.max_argument_bytes {
+            return Err(ToolError::new(
+                ToolErrorCode::ArgumentLimit,
+                format!(
+                    "tool '{tool}' arguments exceed the {} byte limit",
+                    self.limits.max_argument_bytes
+                ),
+            ));
+        }
+        let parsed = serde_json::from_str::<Value>(arguments).map_err(|_| {
+            ToolError::new(
+                ToolErrorCode::InvalidArguments,
+                format!("tool '{tool}' arguments must be a valid JSON object; the tool was not executed"),
+            )
+        })?;
+        if !parsed.is_object() {
+            return Err(ToolError::new(
+                ToolErrorCode::InvalidArguments,
+                format!("tool '{tool}' arguments must be a valid JSON object; the tool was not executed"),
+            ));
+        }
+        Ok(parsed)
+    }
+
+    fn bridge_json_outcome(&self, tool: &str, encoded: String) -> DispatchOutcome {
+        match serde_json::from_str::<Value>(&encoded) {
+            Ok(value) => {
+                if let Some(message) = value.get("error").and_then(Value::as_str) {
+                    if value.get("code").is_none() {
+                        return self.error_outcome(tool, ToolError::invalid_argument(message));
+                    }
+                }
+                self.success_outcome(tool, &value)
+            }
+            Err(_) => self.success_outcome(tool, &Value::String(encoded)),
+        }
+    }
+
+    fn dispatch_bridge(
+        &self,
+        request: &DispatchRequest<'_>,
+        state: &DeferredRuntimeState,
+    ) -> DispatchOutcome {
+        let args = match self.bridge_arguments(request.tool, request.arguments) {
+            Ok(args) => args,
+            Err(error) => return self.error_outcome(request.tool, error),
+        };
+        match request.tool {
+            TOOL_SEARCH_NAME => {
+                let encoded = dispatch_tool_search(&args, &state.full_defs, &state.config);
+                self.bridge_json_outcome(request.tool, encoded)
+            }
+            TOOL_DESCRIBE_NAME => {
+                let encoded = dispatch_tool_describe(&args, &state.full_defs, &state.config);
+                self.bridge_json_outcome(request.tool, encoded)
+            }
+            TOOL_CALL_NAME => {
+                let session_names: BTreeSet<&str> =
+                    state.full_names.iter().map(String::as_str).collect();
+                match resolve_underlying_call(&args, Some(&session_names), &state.config) {
+                    Ok((name, arguments)) if name != CONNECTOR_BATCH_SENTINEL => {
+                        let serialized = arguments.to_string();
+                        let mut sub = DispatchRequest::new(&name, &serialized).scope(request.scope);
+                        if let Some(cancel) = &request.cancel {
+                            sub = sub.cancel(cancel.clone());
+                        }
+                        if let Some(timeout) = request.timeout {
+                            sub = sub.timeout(timeout);
+                        }
+                        if let Some(session) = &request.session {
+                            sub = sub.session(session.clone());
+                        }
+                        if self.is_interactive_tool(&name) {
+                            self.dispatch_interactive(sub)
+                        } else {
+                            self.dispatch(sub)
+                        }
+                    }
+                    Ok((name, _)) => self.error_outcome(
+                        request.tool,
+                        ToolError::new(
+                            ToolErrorCode::InvalidArguments,
+                            format!(
+                                "tool_call connector batch '{name}' is not available in this runtime"
+                            ),
+                        ),
+                    ),
+                    Err(message) => self.error_outcome(
+                        request.tool,
+                        ToolError::invalid_argument(message),
+                    ),
+                }
+            }
+            other => self.error_outcome(
+                other,
+                ToolError::new(
+                    ToolErrorCode::UnknownTool,
+                    format!("unknown tool '{other}'"),
+                ),
+            ),
         }
     }
 
@@ -2342,6 +2519,18 @@ impl ToolRuntime {
     }
 
     fn preflight(&self, call: &BatchCall, scope: Scope) -> Result<(), ToolError> {
+        if let Some(state) = &self.deferred {
+            if is_bridge_tool(&call.tool) {
+                let args = self.bridge_arguments(&call.tool, &call.arguments)?;
+                if call.tool == TOOL_CALL_NAME {
+                    let session_names: BTreeSet<&str> =
+                        state.full_names.iter().map(String::as_str).collect();
+                    resolve_underlying_call(&args, Some(&session_names), &state.config)
+                        .map_err(ToolError::invalid_argument)?;
+                }
+                return Ok(());
+            }
+        }
         let mode = match self.registry.get(&call.tool) {
             Some(tool) if tool.is_interactive() => DispatchMode::Interactive,
             _ => DispatchMode::Synchronous,

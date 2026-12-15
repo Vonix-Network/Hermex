@@ -6,7 +6,7 @@ use hermes_agent_rs::config_migrations::{
     STAMP_INDEPENDENT_STEPS, SUPPORT_FLOOR_VERSION,
 };
 use hermes_agent_rs::config_schema::{
-    validate_registered_sections, FieldKind, InvalidValue, SectionSchema,
+    validate_registered_sections, FieldKind, FieldSpec, InvalidValue, SectionSchema,
 };
 use hermes_agent_rs::config_store::{ConfigLayer, ConfigStore, OnReadError};
 use hermes_agent_rs::home::HomeLayout;
@@ -285,9 +285,25 @@ fn schema_section_parse_reports_problems_and_preserves_unknowns() {
 fn config_store_layers_and_on_read_error_modes() {
     let root = temp_root("store-layers");
     let store = ConfigStore::for_home(&root);
-    assert_eq!(store.read(ConfigLayer::Raw, OnReadError::Raise, false, false).unwrap(), yaml("{}"));
-    assert_eq!(store.read(ConfigLayer::Effective, OnReadError::Raise, false, false).unwrap(), yaml("{}"));
-    assert!(get(&store.read(ConfigLayer::Merged, OnReadError::Raise, false, false).unwrap(), &["model"]).is_some());
+    assert_eq!(
+        store
+            .read(ConfigLayer::Raw, OnReadError::Raise, false, false)
+            .unwrap(),
+        yaml("{}")
+    );
+    assert_eq!(
+        store
+            .read(ConfigLayer::Effective, OnReadError::Raise, false, false)
+            .unwrap(),
+        yaml("{}")
+    );
+    assert!(get(
+        &store
+            .read(ConfigLayer::Merged, OnReadError::Raise, false, false)
+            .unwrap(),
+        &["model"]
+    )
+    .is_some());
     assert!(store
         .read(ConfigLayer::Effective, OnReadError::Empty, false, false)
         .is_err());
@@ -295,15 +311,18 @@ fn config_store_layers_and_on_read_error_modes() {
         .read(ConfigLayer::Merged, OnReadError::Empty, false, false)
         .is_err());
 
-
     write_file(
         &store.config_path(),
         "custom: 1\nagent:\n  name: ${HERMES_TEST_AGENT_NAME}\n",
     );
-    let raw = store.read(ConfigLayer::Raw, OnReadError::Raise, false, false).unwrap();
+    let raw = store
+        .read(ConfigLayer::Raw, OnReadError::Raise, false, false)
+        .unwrap();
     assert_eq!(get(&raw, &["custom"]).and_then(Value::as_i64), Some(1));
     let effective = with_env(&[("HERMES_TEST_AGENT_NAME", Some("Ada"))], || {
-        store.read(ConfigLayer::Effective, OnReadError::Raise, false, false).unwrap()
+        store
+            .read(ConfigLayer::Effective, OnReadError::Raise, false, false)
+            .unwrap()
     });
     assert_eq!(
         get(&effective, &["agent", "name"]).and_then(Value::as_str),
@@ -312,32 +331,48 @@ fn config_store_layers_and_on_read_error_modes() {
     assert!(get(&effective, &["model"]).is_none());
 
     write_file(&store.config_path(), "agent: [1, 2]\n");
-    let merged = store.read(ConfigLayer::Merged, OnReadError::Raise, false, false).unwrap();
+    let merged = store
+        .read(ConfigLayer::Merged, OnReadError::Raise, false, false)
+        .unwrap();
     assert!(get(&merged, &["agent"]).is_some_and(Value::is_mapping));
 
     write_file(&store.config_path(), "broken: [\n");
-    assert!(store.read(ConfigLayer::Raw, OnReadError::Raise, false, false).is_err());
-    assert!(store.read(ConfigLayer::Effective, OnReadError::Raise, false, false).is_err());
+    assert!(store
+        .read(ConfigLayer::Raw, OnReadError::Raise, false, false)
+        .is_err());
+    assert!(store
+        .read(ConfigLayer::Effective, OnReadError::Raise, false, false)
+        .is_err());
     assert_eq!(
-        store.read(ConfigLayer::Raw, OnReadError::Empty, false, false).unwrap(),
+        store
+            .read(ConfigLayer::Raw, OnReadError::Empty, false, false)
+            .unwrap(),
         yaml("{}")
     );
     assert_eq!(
-        store.read(ConfigLayer::Raw, OnReadError::Recover, false, false).unwrap(),
+        store
+            .read(ConfigLayer::Raw, OnReadError::Recover, false, false)
+            .unwrap(),
         yaml("{}")
     );
-    let merged_recover = store.read(ConfigLayer::Merged, OnReadError::Recover, false, false).unwrap();
+    let merged_recover = store
+        .read(ConfigLayer::Merged, OnReadError::Recover, false, false)
+        .unwrap();
     assert!(merged_recover.is_mapping());
 
     write_file(&store.config_path(), "- just\n- a list\n");
-    assert!(store.read(ConfigLayer::Raw, OnReadError::Raise, false, false).is_err());
+    assert!(store
+        .read(ConfigLayer::Raw, OnReadError::Raise, false, false)
+        .is_err());
     assert!(store
         .read(ConfigLayer::Raw, OnReadError::Raise, false, false)
         .unwrap_err()
         .to_string()
         .contains("must start with settings names"));
     assert_eq!(
-        store.read(ConfigLayer::Raw, OnReadError::Empty, false, false).unwrap(),
+        store
+            .read(ConfigLayer::Raw, OnReadError::Empty, false, false)
+            .unwrap(),
         yaml("{}")
     );
 }
@@ -352,7 +387,10 @@ fn config_store_recover_uses_newest_good_backup() {
     fs::create_dir_all(&backups).unwrap();
     write_file(&backups.join("config.yaml.good.20250101-000000"), "a: 10\n");
     write_file(&backups.join("config.yaml.good.20260101-000000"), "a: 20\n");
-    write_file(&backups.join("config.yaml.good.20270101-000000"), "broken: [\n");
+    write_file(
+        &backups.join("config.yaml.good.20270101-000000"),
+        "broken: [\n",
+    );
     write_file(&config_path, "broken: [\n");
 
     // Recover serves the newest parseable good backup, without walking older copies when
@@ -392,7 +430,9 @@ fn config_store_patch_keys_atomic_and_validates() {
     store
         .patch_keys(Some(&sets), &["nest.old".to_owned()], None)
         .unwrap();
-    let raw = store.read(ConfigLayer::Raw, OnReadError::Raise, false, false).unwrap();
+    let raw = store
+        .read(ConfigLayer::Raw, OnReadError::Raise, false, false)
+        .unwrap();
     assert_eq!(get(&raw, &["nest", "old"]), None);
     assert_eq!(get(&raw, &["nest", "new"]).and_then(Value::as_i64), Some(2));
     assert_eq!(get(&raw, &["top"]).and_then(Value::as_bool), Some(false));
@@ -415,7 +455,9 @@ fn config_store_patch_keys_atomic_and_validates() {
         .is_err());
 
     store.unset_key("top").unwrap();
-    let raw = store.read(ConfigLayer::Raw, OnReadError::Raise, false, false).unwrap();
+    let raw = store
+        .read(ConfigLayer::Raw, OnReadError::Raise, false, false)
+        .unwrap();
     assert_eq!(get(&raw, &["top"]), None);
     store.invalidate();
     ConfigStore::clear_all_caches();
@@ -443,12 +485,18 @@ fn home_layout_paths_profiles_and_initialize() {
     assert_eq!(anonymous.config_file(), root.join("config.yaml"));
     assert_eq!(anonymous.env_file(), root.join(".env"));
     assert_eq!(anonymous.backups_dir(), root.join("backups"));
-    assert_eq!(anonymous.config_backups_dir(), root.join("backups").join("config"));
+    assert_eq!(
+        anonymous.config_backups_dir(),
+        root.join("backups").join("config")
+    );
     assert_eq!(anonymous.vault_dir(), root.join("vault"));
     assert_eq!(anonymous.cache_dir(), root.join("cache"));
     assert_eq!(anonymous.scratch_dir(), root.join("cache").join("scratch"));
     assert_eq!(anonymous.logs_dir(), root.join("logs"));
-    assert_eq!(anonymous.curator_logs_dir(), root.join("logs").join("curator"));
+    assert_eq!(
+        anonymous.curator_logs_dir(),
+        root.join("logs").join("curator")
+    );
     assert_eq!(anonymous.runtime_dir(), root.join("runtime"));
     assert_eq!(
         anonymous.connector_downloads_dir(),
@@ -499,7 +547,12 @@ fn home_layout_paths_profiles_and_initialize() {
     write_file(&named.tombstone_file(), "");
     assert!(named.initialize(None).is_err());
 
-    assert!(HomeLayout::for_profile("default", Some(&root)).unwrap().home == root);
+    assert!(
+        HomeLayout::for_profile("default", Some(&root))
+            .unwrap()
+            .home
+            == root
+    );
 }
 
 #[test]
@@ -536,21 +589,26 @@ fn config_migrations_floor_newer_and_unreadable_refusals() {
     assert!(support_floor_message().contains("predates version 12"));
     assert!(support_floor_message().contains("hermes setup"));
     assert!(newer_stamp_message(60).contains("version 60"));
-    assert_eq!(
-        compute_migration_stamp(5, 59, true, Some(20)),
-        Some(19)
-    );
+    assert_eq!(compute_migration_stamp(5, 59, true, Some(20)), Some(19));
     assert_eq!(compute_migration_stamp(5, 59, false, Some(20)), None);
     assert_eq!(compute_migration_stamp(5, 59, true, None), Some(59));
 
     let doc = yaml("agent:\n  max_turns: 12\n");
     let floor = plan_migrations(&doc, 11, None, false, false, false, true, None);
-    assert!(floor.refused_reason.as_deref().unwrap().contains("predates version 12"));
+    assert!(floor
+        .refused_reason
+        .as_deref()
+        .unwrap()
+        .contains("predates version 12"));
     assert_eq!(floor.stamp_to, None);
     assert!(!floor.doc_changed);
 
     let newer = plan_migrations(&doc, 60, None, false, false, false, true, None);
-    assert!(newer.refused_reason.as_deref().unwrap().contains("newer Hermes"));
+    assert!(newer
+        .refused_reason
+        .as_deref()
+        .unwrap()
+        .contains("newer Hermes"));
     assert!(!newer.needs_write);
     assert_eq!(newer.stamp_to, None);
 
@@ -565,7 +623,11 @@ fn config_migrations_floor_newer_and_unreadable_refusals() {
         None,
         Some("permission denied"),
     );
-    assert!(unreadable.refused_reason.as_deref().unwrap().contains("could not be read"));
+    assert!(unreadable
+        .refused_reason
+        .as_deref()
+        .unwrap()
+        .contains("could not be read"));
     assert_eq!(unreadable.failed_step, Some(31));
 }
 
@@ -606,16 +668,7 @@ fn config_migrations_step_59_rewrites_old_gpt_live_default() {
 #[test]
 fn config_migrations_unversioned_only_legacy_steps_and_due_check() {
     let unversioned_doc = yaml("model_catalog:\n  ttl_hours: 24\n");
-    let unversioned = plan_migrations(
-        &unversioned_doc,
-        0,
-        None,
-        true,
-        true,
-        false,
-        true,
-        None,
-    );
+    let unversioned = plan_migrations(&unversioned_doc, 0, None, true, true, false, true, None);
     assert_eq!(unversioned.refused_reason, None);
     // Step 25 is not in LEGACY_KEY_STEPS: unversioned files keep their TTL choice.
     assert_eq!(
@@ -632,7 +685,11 @@ fn config_migrations_unversioned_only_legacy_steps_and_due_check() {
     let unversioned_35 = yaml("display:\n  background_process_notifications: all\n");
     let plan35 = plan_migrations(&unversioned_35, 0, Some(35), true, true, false, true, None);
     assert_eq!(
-        get(&plan35.document, &["display", "background_process_notifications"]).and_then(Value::as_str),
+        get(
+            &plan35.document,
+            &["display", "background_process_notifications"]
+        )
+        .and_then(Value::as_str),
         Some("all")
     );
 
@@ -644,9 +701,7 @@ fn config_migrations_unversioned_only_legacy_steps_and_due_check() {
 
     assert!(migration_due_for_doc(&Value::Null, 58, 59));
     assert!(!migration_due_for_doc(&Value::Null, 59, 59));
-    let old_model = yaml(
-        "mcp_servers:\n  demo:\n    disabled: true\n",
-    );
+    let old_model = yaml("mcp_servers:\n  demo:\n    disabled: true\n");
     // Step 46 runs even at the latest stamp when due work remains.
     let plan46 = plan_migrations(&old_model, 59, Some(59), false, true, false, true, None);
     assert_eq!(plan46.refused_reason, None);
@@ -669,15 +724,23 @@ fn config_migrations_run_rolls_back_and_records_failure_document() {
         true,
         Some(53),
     );
-    assert_eq!(get(&output, &["agent", "clarify_timeout"]).and_then(Value::as_i64), Some(90));
-    assert!(results.config_added.iter().any(|item| item.contains("clarify_timeout")));
+    assert_eq!(
+        get(&output, &["agent", "clarify_timeout"]).and_then(Value::as_i64),
+        Some(90)
+    );
+    assert!(results
+        .config_added
+        .iter()
+        .any(|item| item.contains("clarify_timeout")));
 
     // Effects are declarative and file effects mark a writable home requirement.
     assert!(effects_need_writable_home(&[MigrationEffect::MakeDir {
         parts: vec!["logs".into(), "curator".into()],
         warning_template: "warn {path} {error}".into(),
     }]));
-    assert!(!effects_need_writable_home(&[MigrationEffect::PrintNotice("hi".into())]));
+    assert!(!effects_need_writable_home(&[
+        MigrationEffect::PrintNotice("hi".into())
+    ]));
 }
 
 #[test]
@@ -701,7 +764,10 @@ fn config_migrations_apply_effects_and_commit_behavior() {
     let env_text = fs::read_to_string(layout.env_file()).unwrap();
     assert!(env_text.contains("LLM_MODEL=\n"));
     assert!(env_text.contains("KEEP=1"));
-    assert!(results.notices.iter().any(|text| text.contains("LLM_MODEL")));
+    assert!(results
+        .notices
+        .iter()
+        .any(|text| text.contains("LLM_MODEL")));
 
     apply_migration_effect(
         &MigrationEffect::RemoveEnvIfEquals {
@@ -744,9 +810,15 @@ fn config_migrations_apply_effects_and_commit_behavior() {
     let config_path = root.join("config.yaml");
     let original = yaml("a: 1\n");
     let mut doc = original.clone();
-    assert!(!commit_migration(&mut doc, &original, Some(59), 58, true, Some(&config_path)).unwrap());
-    assert!(!commit_migration(&mut doc, &original, Some(59), 59, false, Some(&config_path)).unwrap());
-    assert!(commit_migration(&mut doc, &original, Some(59), 58, false, Some(&config_path)).unwrap());
+    assert!(
+        !commit_migration(&mut doc, &original, Some(59), 58, true, Some(&config_path)).unwrap()
+    );
+    assert!(
+        !commit_migration(&mut doc, &original, Some(59), 59, false, Some(&config_path)).unwrap()
+    );
+    assert!(
+        commit_migration(&mut doc, &original, Some(59), 58, false, Some(&config_path)).unwrap()
+    );
     let written = yaml(&fs::read_to_string(&config_path).unwrap());
     assert_eq!(config::config_version(&written), Some(59));
     assert_eq!(get(&written, &["a"]).and_then(Value::as_i64), Some(1));

@@ -51,9 +51,8 @@ fn batch_fail(action: &str, name: &str, error: &str) -> String {
 }
 
 fn create_skill(runtime: &ToolRuntime, name: &str, description: &str) {
-    let content = format!(
-        "---\nname: {name}\ndescription: {description}\n---\n# {name}\nDo the thing.\n"
-    );
+    let content =
+        format!("---\nname: {name}\ndescription: {description}\n---\n# {name}\nDo the thing.\n");
     let out = skill(
         runtime,
         json!({"operations":[{"action":"create","name":name,"content":content}]}),
@@ -88,7 +87,10 @@ fn memory_usage_percent_truncates_and_success_shape() {
 fn memory_missing_target_and_nested_target_errors() {
     let home = temp_home("mem-target");
     let runtime = ToolRuntime::production_for_home(home);
-    let missing = mem(&runtime, json!({"operations":[{"action":"add","content":"x"}]}));
+    let missing = mem(
+        &runtime,
+        json!({"operations":[{"action":"add","content":"x"}]}),
+    );
     assert_eq!(missing["success"], json!(false), "{missing}");
     assert_eq!(
         missing["error"],
@@ -281,8 +283,16 @@ fn memory_patch_and_remove_success_extras() {
         json!({"target":"memory","action":"patch","old_text":"beta","content":"gamma"}),
     );
     assert_eq!(patched["success"], json!(true), "{patched}");
-    assert_eq!(patched["patched_entry_before"], json!("alpha beta"), "{patched}");
-    assert_eq!(patched["patched_entry_after"], json!("alpha gamma"), "{patched}");
+    assert_eq!(
+        patched["patched_entry_before"],
+        json!("alpha beta"),
+        "{patched}"
+    );
+    assert_eq!(
+        patched["patched_entry_after"],
+        json!("alpha gamma"),
+        "{patched}"
+    );
     let removed = mem(
         &runtime,
         json!({"target":"memory","action":"remove","old_text":"alpha gamma"}),
@@ -304,7 +314,11 @@ fn memory_batch_success_extras_and_overflow_messages() {
         ]}),
     );
     assert_eq!(added["success"], json!(true), "{added}");
-    assert_eq!(added["message"], json!("Applied 2 operation(s)."), "{added}");
+    assert_eq!(
+        added["message"],
+        json!("Applied 2 operation(s)."),
+        "{added}"
+    );
     let batch = mem(
         &runtime,
         json!({"target":"memory","operations":[
@@ -313,13 +327,21 @@ fn memory_batch_success_extras_and_overflow_messages() {
         ]}),
     );
     assert_eq!(batch["success"], json!(true), "{batch}");
-    assert_eq!(batch["patched_entries"], json!({"1":"first entry"}), "{batch}");
+    assert_eq!(
+        batch["patched_entries"],
+        json!({"1":"first entry"}),
+        "{batch}"
+    );
     assert_eq!(
         batch["patched_entries_after"],
         json!({"1":"primary entry"}),
         "{batch}"
     );
-    assert_eq!(batch["removed_entries"], json!({"2":"second entry"}), "{batch}");
+    assert_eq!(
+        batch["removed_entries"],
+        json!({"2":"second entry"}),
+        "{batch}"
+    );
 
     let huge = "z".repeat(2201);
     let single = mem(
@@ -462,7 +484,11 @@ fn skills_list_empty_shape_body_fallback_and_category_filter() {
 
     let (_, filtered) = call(&runtime, "skills_list", json!({"category":"catb"}));
     assert_eq!(filtered["count"], json!(1), "{filtered}");
-    assert_eq!(filtered["skills"][0]["name"], json!("body-desc"), "{filtered}");
+    assert_eq!(
+        filtered["skills"][0]["name"],
+        json!("body-desc"),
+        "{filtered}"
+    );
     assert_eq!(filtered["categories"], json!(["catb"]), "{filtered}");
 }
 
@@ -472,7 +498,11 @@ fn skill_view_not_found_lookup_and_readiness() {
     let runtime = ToolRuntime::production_for_home(home.clone());
     let (_, missing) = call(&runtime, "skill_view", json!({"name":"nope"}));
     assert_eq!(missing["success"], json!(false), "{missing}");
-    assert_eq!(missing["error"], json!("Skill 'nope' not found."), "{missing}");
+    assert_eq!(
+        missing["error"],
+        json!("Skill 'nope' not found."),
+        "{missing}"
+    );
     assert_eq!(missing["available_skills"], json!([]), "{missing}");
     assert_eq!(
         missing["hint"],
@@ -522,7 +552,11 @@ fn skill_view_not_found_lookup_and_readiness() {
     );
     assert_eq!(view["required_commands"], json!([]), "{view}");
     assert_eq!(view["required_environment_variables"], json!([]), "{view}");
-    assert_eq!(view["missing_required_environment_variables"], json!([]), "{view}");
+    assert_eq!(
+        view["missing_required_environment_variables"],
+        json!([]),
+        "{view}"
+    );
     assert_eq!(view["missing_credential_files"], json!([]), "{view}");
     assert_eq!(view["missing_required_commands"], json!([]), "{view}");
     assert_eq!(view["setup_needed"], json!(false), "{view}");
@@ -583,16 +617,8 @@ fn skill_view_readiness_and_tags_metadata() {
     );
     assert_eq!(out["success"], json!(true), "{out}");
     let (_, view) = call(&runtime, "skill_view", json!({"name":"ready"}));
-    assert_eq!(
-        view["tags"],
-        json!(["alpha", "beta"]),
-        "{view}"
-    );
-    assert_eq!(
-        view["related_skills"],
-        json!(["gamma", "delta"]),
-        "{view}"
-    );
+    assert_eq!(view["tags"], json!(["alpha", "beta"]), "{view}");
+    assert_eq!(view["related_skills"], json!(["gamma", "delta"]), "{view}");
     assert_eq!(view["setup_needed"], json!(true), "{view}");
     assert_eq!(view["setup_skipped"], json!(false), "{view}");
     assert_eq!(view["readiness_status"], json!("setup_needed"), "{view}");
@@ -631,7 +657,11 @@ fn skill_manage_create_validation_and_success_shape() {
     );
     assert_eq!(
         no_fm["error"],
-        json!(batch_fail("create", "nofm", "SKILL.md must start with YAML frontmatter (---). See existing skills for format.")),
+        json!(batch_fail(
+            "create",
+            "nofm",
+            "SKILL.md must start with YAML frontmatter (---). See existing skills for format."
+        )),
         "{no_fm}"
     );
     let unclosed = skill(
@@ -640,7 +670,11 @@ fn skill_manage_create_validation_and_success_shape() {
     );
     assert_eq!(
         unclosed["error"],
-        json!(batch_fail("create", "unclosed", "SKILL.md frontmatter is not closed. Ensure you have a closing '---' line.")),
+        json!(batch_fail(
+            "create",
+            "unclosed",
+            "SKILL.md frontmatter is not closed. Ensure you have a closing '---' line."
+        )),
         "{unclosed}"
     );
     let bad_yaml = skill(
@@ -648,10 +682,9 @@ fn skill_manage_create_validation_and_success_shape() {
         json!({"operations":[{"action":"create","name":"badyaml","content":"---\nname: [broken\n---\nBody\n"}]}),
     );
     assert!(
-        bad_yaml["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("operations[0] (create on 'badyaml') failed: YAML frontmatter parse error:"),
+        bad_yaml["error"].as_str().unwrap().starts_with(
+            "operations[0] (create on 'badyaml') failed: YAML frontmatter parse error:"
+        ),
         "{bad_yaml}"
     );
     let no_desc = skill(
@@ -660,7 +693,11 @@ fn skill_manage_create_validation_and_success_shape() {
     );
     assert_eq!(
         no_desc["error"],
-        json!(batch_fail("create", "nodesc", "Frontmatter must include 'description' field.")),
+        json!(batch_fail(
+            "create",
+            "nodesc",
+            "Frontmatter must include 'description' field."
+        )),
         "{no_desc}"
     );
     let no_body = skill(
@@ -669,13 +706,16 @@ fn skill_manage_create_validation_and_success_shape() {
     );
     assert_eq!(
         no_body["error"],
-        json!(batch_fail("create", "nobody", "SKILL.md must have content after the frontmatter (instructions, procedures, etc.).")),
+        json!(batch_fail(
+            "create",
+            "nobody",
+            "SKILL.md must have content after the frontmatter (instructions, procedures, etc.)."
+        )),
         "{no_body}"
     );
     let too_long_desc = "d".repeat(61);
-    let long_desc_content = format!(
-        "---\nname: longdesc\ndescription: {too_long_desc}\n---\nBody.\n"
-    );
+    let long_desc_content =
+        format!("---\nname: longdesc\ndescription: {too_long_desc}\n---\nBody.\n");
     let budget = skill(
         &runtime,
         json!({"operations":[{"action":"create","name":"longdesc","content":long_desc_content}]}),
@@ -731,14 +771,22 @@ fn skill_manage_create_validation_and_success_shape() {
         json!({"action":"create","name":"flat-dir","content":"---\nname: flat-dir\ndescription: Flat skill\n---\nBody.\n"}),
     );
     assert_eq!(flat["success"], json!(true), "{flat}");
-    assert_eq!(flat["message"], json!("Skill 'flat-dir' created."), "{flat}");
+    assert_eq!(
+        flat["message"],
+        json!("Skill 'flat-dir' created."),
+        "{flat}"
+    );
     assert_eq!(flat["path"], json!("flat-dir"), "{flat}");
     assert_eq!(
         flat["skill_md"],
         json!(home.home.join("skills/flat-dir/SKILL.md").to_string_lossy()),
         "{flat}"
     );
-    assert_eq!(flat["_change"], json!({"description":"Flat skill"}), "{flat}");
+    assert_eq!(
+        flat["_change"],
+        json!({"description":"Flat skill"}),
+        "{flat}"
+    );
     assert_eq!(
         flat["hint"],
         json!("To add reference files, templates, or scripts, use skill_manage(action='write_file', name='flat-dir', file_path='references/example.md', file_content='...')"),
@@ -803,7 +851,11 @@ fn skill_manage_patch_shapes_and_errors() {
     assert_eq!(no_match["success"], json!(false), "{no_match}");
     assert_eq!(
         no_match["error"],
-        json!(batch_fail("patch", "patchy", "Could not find a match for old_string in the file")),
+        json!(batch_fail(
+            "patch",
+            "patchy",
+            "Could not find a match for old_string in the file"
+        )),
         "{no_match}"
     );
     assert!(no_match["file_preview"]
@@ -860,7 +912,11 @@ fn skill_manage_patch_shapes_and_errors() {
     );
     assert_eq!(
         break_fm["error"],
-        json!(batch_fail("patch", "patchy", "Patch would break SKILL.md structure: Frontmatter must include 'description' field.")),
+        json!(batch_fail(
+            "patch",
+            "patchy",
+            "Patch would break SKILL.md structure: Frontmatter must include 'description' field."
+        )),
         "{break_fm}"
     );
 }
@@ -885,7 +941,11 @@ fn skill_manage_write_file_remove_file_shapes() {
     );
     assert_eq!(
         traversal["error"],
-        json!(batch_fail("write_file", "filey", "Path traversal ('..') is not allowed.")),
+        json!(batch_fail(
+            "write_file",
+            "filey",
+            "Path traversal ('..') is not allowed."
+        )),
         "{traversal}"
     );
     let not_allowed = skill(
@@ -894,7 +954,11 @@ fn skill_manage_write_file_remove_file_shapes() {
     );
     assert_eq!(
         not_allowed["error"],
-        json!(batch_fail("write_file", "filey", "File must be under one of: assets, references, scripts, templates. Got: 'other/a.md'")),
+        json!(batch_fail(
+            "write_file",
+            "filey",
+            "File must be under one of: assets, references, scripts, templates. Got: 'other/a.md'"
+        )),
         "{not_allowed}"
     );
     let no_content = skill(
@@ -929,7 +993,11 @@ fn skill_manage_write_file_remove_file_shapes() {
     assert_eq!(missing_remove["success"], json!(false), "{missing_remove}");
     assert_eq!(
         missing_remove["error"],
-        json!(batch_fail("remove_file", "filey", "File 'references/missing.md' not found in skill 'filey'.")),
+        json!(batch_fail(
+            "remove_file",
+            "filey",
+            "File 'references/missing.md' not found in skill 'filey'."
+        )),
         "{missing_remove}"
     );
     assert_eq!(
@@ -994,7 +1062,9 @@ fn skill_manage_delete_shapes() {
     );
     assert_eq!(
         mixed["error"],
-        json!("delete must be the SOLE op in its call — it doesn't compose with other ops' rollback."),
+        json!(
+            "delete must be the SOLE op in its call — it doesn't compose with other ops' rollback."
+        ),
         "{mixed}"
     );
     let deleted = skill(
@@ -1091,7 +1161,11 @@ fn skill_manage_batch_validation_and_results() {
     assert_eq!(results[0]["file_path"], serde_json::Value::Null, "{batch}");
     assert_eq!(results[0]["success"], json!(true), "{batch}");
     assert_eq!(results[1]["file_path"], serde_json::Value::Null, "{batch}");
-    assert_eq!(results[2]["file_path"], json!("references/guide.md"), "{batch}");
+    assert_eq!(
+        results[2]["file_path"],
+        json!("references/guide.md"),
+        "{batch}"
+    );
 
     let failing = skill(
         &runtime,

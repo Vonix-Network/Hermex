@@ -275,9 +275,9 @@ fn run_action(
             .skipped
             .unwrap_or_else(|| "no provider route is configured".to_owned());
         return Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
+            ToolErrorCode::ProviderUnavailable,
             format!(
-                "cron action '{action}' is not implemented for this profile: {reason}; \
+                "cron action '{action}' cannot run for this profile: {reason}; \
                  no job state was changed"
             ),
         ));

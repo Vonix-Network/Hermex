@@ -1311,12 +1311,11 @@ pub fn compacted_api_payload(payload: &Value, request_id: &str) -> Option<Value>
     let data = payload.get("api_turn_v1")?.as_object()?;
     let media = data.get("media").and_then(Value::as_array);
     let image_compacted = compacted_content(payload.get("text"), media);
-    let audio_source = image_compacted
-        .as_ref()
-        .or_else(|| payload.get("text"));
+    let audio_source = image_compacted.as_ref().or_else(|| payload.get("text"));
     let text = without_audio(audio_source).or(image_compacted);
     let history = data.get("history");
-    let drop_history = history.is_some_and(Value::is_array) && !request_id.starts_with("responses:");
+    let drop_history =
+        history.is_some_and(Value::is_array) && !request_id.starts_with("responses:");
     let kept_history = if drop_history || !history.is_some_and(Value::is_array) {
         None
     } else {
@@ -1420,12 +1419,7 @@ pub fn durable_content(content: &Value) -> Value {
             .map(python_str)
             .unwrap_or_else(|| "None".to_owned());
         match kind.as_str() {
-            "text" => rendered.push(
-                object
-                    .get("text")
-                    .map(python_str)
-                    .unwrap_or_default(),
-            ),
+            "text" => rendered.push(object.get("text").map(python_str).unwrap_or_default()),
             "image" | "image_url" | "input_image" => rendered.push(image_marker(part)),
             "audio" | "input_audio" => rendered.push(SAVED_AUDIO_OMITTED_TEXT.to_owned()),
             _ => {}

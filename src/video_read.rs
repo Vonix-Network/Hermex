@@ -543,7 +543,11 @@ fn num_f64(v: &Value) -> Option<f64> {
 fn num_i64(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
-        Value::String(s) => s.trim().parse::<i64>().ok().or_else(|| s.parse::<f64>().ok().map(|f| f as i64)),
+        Value::String(s) => s
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .or_else(|| s.parse::<f64>().ok().map(|f| f as i64)),
         Value::Bool(b) => Some(if *b { 1 } else { 0 }),
         _ => None,
     }
@@ -579,9 +583,7 @@ fn preflight(
     spec: &Map<String, Value>,
     has_audio: bool,
 ) -> Result<usize, String> {
-    if modalities.iter().any(|m| m == "frames")
-        && (end - start) * frame_rate(spec)? > MAX_FRAMES
-    {
+    if modalities.iter().any(|m| m == "frames") && (end - start) * frame_rate(spec)? > MAX_FRAMES {
         return Err(format!(
             "That read asks for more than {} frames; use a shorter range or a lower fps.",
             MAX_FRAMES as i64
@@ -643,11 +645,7 @@ fn video_frames(
         }
     }
     if w > 0 && h > 0 {
-        filters.push(format!(
-            "scale={}:{}",
-            w.min(MAX_SIDE),
-            h.min(MAX_SIDE)
-        ));
+        filters.push(format!("scale={}:{}", w.min(MAX_SIDE), h.min(MAX_SIDE)));
     } else {
         filters.push(format!(
             "scale='min({MAX_SIDE},iw)':'min({MAX_SIDE},ih)':force_original_aspect_ratio=decrease"
@@ -700,7 +698,8 @@ fn video_frames(
         if stamp >= end {
             continue;
         }
-        let raw = fs::read(frame).map_err(|_| "The video could not be read; try a shorter range.".to_string())?;
+        let raw = fs::read(frame)
+            .map_err(|_| "The video could not be read; try a shorter range.".to_string())?;
         used += (raw.len() + 2) / 3 * 4 + 64;
         if used > budget {
             return Err(TOO_LARGE.to_string());
@@ -763,10 +762,7 @@ fn video_audio(ffmpeg: &str, path: &str, start: f64, mut end: f64, td: &Path) ->
 }
 
 fn resolve_video(args: &Map<String, Value>, messages: &[Value]) -> Result<String, String> {
-    let video_id = args
-        .get("video_id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let video_id = args.get("video_id").and_then(Value::as_str).unwrap_or("");
     let path = conversation_videos(messages).get(video_id).cloned();
     match path {
         Some(path) if Path::new(&path).is_file() => Ok(path),
@@ -893,7 +889,11 @@ fn serve_read(path: &str, args: &Map<String, Value>) -> Result<Value, String> {
     }
     let total_len: usize = parts
         .iter()
-        .map(|p| serde_json::to_string(p).map(|s| s.chars().count()).unwrap_or(0))
+        .map(|p| {
+            serde_json::to_string(p)
+                .map(|s| s.chars().count())
+                .unwrap_or(0)
+        })
         .sum();
     if total_len > MAX_RESULT_B64 {
         return Ok(Value::String(TOO_LARGE.to_string()));
@@ -961,7 +961,9 @@ impl PreparedVideoMedia {
 
 /// True when the adapter rejected a raw video part.
 pub fn is_codex_video_unsupported_error(message: &str) -> bool {
-    message.to_lowercase().contains("codex responses does not support")
+    message
+        .to_lowercase()
+        .contains("codex responses does not support")
 }
 
 /// True when the Responses model rejected `input_audio`.
@@ -1066,7 +1068,9 @@ pub fn prepare_video_for_responses(
 }
 
 /// Default-sample variant (`max_frames=24`, `max_audio_seconds=120`).
-pub fn prepare_video_for_responses_default(video_path: &Path) -> Result<PreparedVideoMedia, String> {
+pub fn prepare_video_for_responses_default(
+    video_path: &Path,
+) -> Result<PreparedVideoMedia, String> {
     prepare_video_for_responses(video_path, DEFAULT_MAX_FRAMES, DEFAULT_MAX_AUDIO_SECONDS)
 }
 
@@ -1084,13 +1088,7 @@ fn prepare_video_for_responses_with(
     let td = TempDir::new("hermes_video_prep_").map_err(|e| e.to_string())?;
     let out_dir = td.path();
     let (_, runs) = media_input::frame_sampling_runs(
-        &ffmpeg,
-        video_path,
-        out_dir,
-        duration,
-        max_frames,
-        1.0,
-        1,
+        &ffmpeg, video_path, out_dir, duration, max_frames, 1.0, 1,
     );
     let mut parts: Vec<Value> = Vec::new();
     for argv in runs {
@@ -1134,7 +1132,11 @@ fn prepare_video_for_responses_with(
             Ok(proc) => proc.status.success(),
             Err(_) => false,
         };
-        let wav_bytes = if rc_ok { fs::read(&wav_path).ok() } else { None };
+        let wav_bytes = if rc_ok {
+            fs::read(&wav_path).ok()
+        } else {
+            None
+        };
         if let Some(wav_bytes) = wav_bytes {
             if wav_bytes.len() > MAX_AUDIO_BYTES {
                 audio_status = "oversized".into();
@@ -1159,7 +1161,10 @@ fn prepare_video_for_responses_with(
     let frame_count = parts
         .iter()
         .filter(|p| {
-            p.as_object().and_then(|o| o.get("type")).and_then(Value::as_str) == Some("image_url")
+            p.as_object()
+                .and_then(|o| o.get("type"))
+                .and_then(Value::as_str)
+                == Some("image_url")
         })
         .count();
     Ok(PreparedVideoMedia {
@@ -1211,7 +1216,10 @@ where
     let prepared = prepare_video_for_responses_default(video_path).map_err(E::from)?;
     let note = prepared.format_note(None);
     let has_audio_part = prepared.parts.iter().any(|p| {
-        p.as_object().and_then(|o| o.get("type")).and_then(Value::as_str) == Some("input_audio")
+        p.as_object()
+            .and_then(|o| o.get("type"))
+            .and_then(Value::as_str)
+            == Some("input_audio")
     });
     let messages = build_sampled_video_messages(prompt, &prepared.parts, &note, true);
     let call_kwargs = build_call_kwargs(&messages, model, 180.0, 180.0);
@@ -1225,8 +1233,7 @@ where
             let retry_messages =
                 build_sampled_video_messages(prompt, &prepared.parts, &frames_only_note, false);
             let retry_kwargs = build_call_kwargs(&retry_messages, model, 180.0, 180.0);
-            let analysis =
-                call_vision_llm(&retry_kwargs, "Empty video response, retrying once")?;
+            let analysis = call_vision_llm(&retry_kwargs, "Empty video response, retrying once")?;
             Ok((analysis, frames_only_note))
         }
     }

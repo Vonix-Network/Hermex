@@ -13,8 +13,8 @@ use super::api_mode::{
     validate_request_messages, validate_system, validate_tool_definitions,
 };
 use super::{
-    CompletionMode, DeltaSink, ProviderDelta, ProviderError, ProviderMessage, ProviderMessageRole,
-    ProviderResponse, ProviderToolCall, Usage as ProviderUsage,
+    CompletionMode, DeltaSink, ProviderContentPart, ProviderDelta, ProviderError, ProviderMessage,
+    ProviderMessageRole, ProviderResponse, ProviderToolCall, Usage as ProviderUsage,
     MAX_PROVIDER_TOOL_CALL_ARGUMENT_BYTES,
 };
 use serde_json::{json, Map, Value};
@@ -25,6 +25,248 @@ pub const RESPONSES_PATH: &str = "/v1/responses";
 
 const DEFAULT_PARAMETERS: &str = r#"{"type":"object","properties":{}}"#;
 const MAX_ERROR_TEXT_BYTES: usize = 256;
+
+/// Chat Completions audio format aliases → Responses inline media type.
+const AUDIO_MEDIA_TYPES: &[(&str, &str)] = &[
+    ("wav", "audio/wav"),
+    ("x-wav", "audio/wav"),
+    ("wave", "audio/wav"),
+    ("vnd.wave", "audio/wav"),
+    ("mp3", "audio/mpeg"),
+    ("mpeg", "audio/mpeg"),
+    ("m4a", "audio/mp4"),
+    ("x-m4a", "audio/mp4"),
+    ("mp4", "audio/mp4"),
+    ("webm", "audio/webm"),
+    ("ogg", "audio/ogg"),
+];
+/// Inline data-URL cap for one audio clip (50 MiB).
+const MAX_INLINE_AUDIO_URL_CHARS: usize = 50 * 1024 * 1024;
+const ASSISTANT_IMAGE_PLACEHOLDER: &str = "[Assistant image omitted during replay]";
+
+fn audio_media_type(format: &str) -> Option<&'static str> {
+    let format = format.trim().to_ascii_lowercase();
+    AUDIO_MEDIA_TYPES
+        .iter()
+        .find_map(|(alias, mime)| (*alias == format).then_some(*mime))
+}
+
+fn is_valid_base64(data: &str) -> bool {
+    if data.is_empty() || data.len() % 4 != 0 {
+        return false;
+    }
+    let mut padding = 0usize;
+    for byte in data.bytes() {
+        if byte == b'=' {
+            padding += 1;
+            if padding > 2 {
+                return false;
+            }
+        } else if padding > 0 {
+            return false;
+        } else if !byte.is_ascii_alphanumeric() && !matches!(byte, b'+' | b'/') {
+            return false;
+        }
+    }
+    true
+}
+
+fn inline_audio_wire_part(mime: Option<&str>, data: &str) -> Result<Value, &'static str> {
+    let Some(mime) = mime else {
+        return Err("unsupported audio format (send wav, mp3, m4a, webm, or ogg)");
+    };
+    if data.len() + mime.len() + "data:;base64,".len() > MAX_INLINE_AUDIO_URL_CHARS {
+        return Err("inline audio is over the 50 MiB limit");
+    }
+    if !is_valid_base64(data) {
+        return Err("inline audio is not valid base64");
+    }
+    Ok(json!({
+        "type": "input_audio",
+        "audio_url": format!("data:{mime};base64,{data}"),
+    }))
+}
+
+fn omitted_audio_text(role: &str, reason: &str) -> Value {
+    let text_type = if role == "assistant" {
+        "output_text"
+    } else {
+        "input_text"
+    };
+    json!({"type": text_type, "text": format!("[audio omitted: {reason}]")})
+}
+
+/// Convert one audio part to Responses `input_audio`; non-user or invalid clips degrade to an
+/// explicit `[audio omitted: ...]` text part instead of being silently dropped or 400ing.
+fn input_audio_part(part: &ProviderContentPart, role: &str) -> Value {
+    if role != "user" {
+        let reason = match role {
+            "assistant" => "only user messages can carry audio",
+            "tool" => "this endpoint takes audio only in user messages",
+            _ => "only user messages can carry audio",
+        };
+        return omitted_audio_text(role, reason);
+    }
+    let wire = match part {
+        ProviderContentPart::InputAudio { data, format } => {
+            if data.trim().is_empty() {
+                return omitted_audio_text(role, "the clip has no data");
+            }
+            let mime = format.as_deref().and_then(audio_media_type);
+            inline_audio_wire_part(mime, data.trim())
+        }
+        ProviderContentPart::AudioFileId(file_id) => {
+            let file_id = file_id.trim();
+            if file_id.is_empty() {
+                return omitted_audio_text(role, "the clip has no data");
+            }
+            return json!({"type": "input_audio", "file_id": file_id});
+        }
+        ProviderContentPart::AudioUrl(url) => {
+            let url = url.trim();
+            let (header, data) = url.split_once(',').unwrap_or((url, ""));
+            let header_lower = header.to_ascii_lowercase();
+            let Some(parameters) = header_lower.strip_prefix("data:") else {
+                return omitted_audio_text(
+                    role,
+                    "remote audio URLs are not supported; send the clip inline",
+                );
+            };
+            let mut segments = parameters.split(';');
+            let media_type = segments.next().unwrap_or("").trim();
+            let is_base64 = segments.any(|segment| segment.trim() == "base64");
+            if !is_base64 {
+                return omitted_audio_text(role, "inline audio must be base64-encoded");
+            }
+            let subtype = media_type.strip_prefix("audio/").unwrap_or("");
+            inline_audio_wire_part(audio_media_type(subtype), data)
+        }
+        _ => return omitted_audio_text(role, "the clip has no data"),
+    };
+    match wire {
+        Ok(value) => value,
+        Err(reason) => omitted_audio_text(role, reason),
+    }
+}
+
+/// Convert one image part. Assistant replays always degrade to a text placeholder (an assistant
+/// `input_image` 400s every replay); a user image with an empty URL is omitted.
+fn input_image_part(part: &ProviderContentPart, role: &str) -> Option<Value> {
+    if role == "assistant" {
+        return Some(json!({"type": "output_text", "text": ASSISTANT_IMAGE_PLACEHOLDER}));
+    }
+    let ProviderContentPart::ImageUrl { url, detail } = part else {
+        return None;
+    };
+    if url.is_empty() {
+        return None;
+    }
+    let mut image = json!({"type": "input_image", "image_url": url});
+    if let Some(detail) = detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|detail| !detail.is_empty())
+    {
+        image["detail"] = json!(detail);
+    }
+    Some(image)
+}
+
+fn reject_raw_video(parts: &[ProviderContentPart]) -> Result<(), ProviderError> {
+    for part in parts {
+        if let ProviderContentPart::Video { media_type } = part {
+            let kind = if media_type.trim().is_empty() {
+                "video"
+            } else {
+                media_type.trim()
+            };
+            return Err(ProviderError::invalid_request(format!(
+                "Codex Responses does not support {kind} input; use a video-capable provider."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Chat-style multimodal parts → Responses input parts for one role.
+fn content_to_responses_parts(
+    role: &str,
+    lead_text: &str,
+    parts: &[ProviderContentPart],
+) -> Result<Vec<Value>, ProviderError> {
+    reject_raw_video(parts)?;
+    let text_type = if role == "assistant" {
+        "output_text"
+    } else {
+        "input_text"
+    };
+    let mut converted = Vec::new();
+    if !lead_text.is_empty() {
+        converted.push(json!({"type": text_type, "text": lead_text}));
+    }
+    for part in parts {
+        match part {
+            ProviderContentPart::Text(text) => {
+                if !text.is_empty() {
+                    converted.push(json!({"type": text_type, "text": text}));
+                }
+            }
+            ProviderContentPart::InputAudio { .. }
+            | ProviderContentPart::AudioUrl(_)
+            | ProviderContentPart::AudioFileId(_) => {
+                converted.push(input_audio_part(part, role));
+            }
+            ProviderContentPart::ImageUrl { .. } => {
+                if let Some(image) = input_image_part(part, role) {
+                    converted.push(image);
+                }
+            }
+            ProviderContentPart::VideoReference { video_id } => {
+                if role == "user" {
+                    converted.push(json!({
+                        "type": "input_video_reference",
+                        "execution": "client",
+                        "video_id": video_id,
+                    }));
+                }
+            }
+            ProviderContentPart::Video { .. } => {}
+        }
+    }
+    Ok(converted)
+}
+
+/// Multimodal `function_call_output` cleaning: keep `input_text` / `input_image` /
+/// `input_audio` parts, drop everything else (4xx otherwise). Audio in tool results follows the
+/// user-message conversion rules upstream.
+fn tool_output_parts(message: &ProviderMessage) -> Result<Vec<Value>, ProviderError> {
+    reject_raw_video(&message.parts)?;
+    let mut cleaned = Vec::new();
+    if !message.content.is_empty() {
+        cleaned.push(json!({"type": "input_text", "text": message.content}));
+    }
+    for part in &message.parts {
+        match part {
+            ProviderContentPart::Text(text) => {
+                if !text.is_empty() {
+                    cleaned.push(json!({"type": "input_text", "text": text}));
+                }
+            }
+            ProviderContentPart::ImageUrl { .. } => {
+                if let Some(image) = input_image_part(part, "user") {
+                    cleaned.push(image);
+                }
+            }
+            ProviderContentPart::InputAudio { .. }
+            | ProviderContentPart::AudioUrl(_)
+            | ProviderContentPart::AudioFileId(_) => {
+                cleaned.push(input_audio_part(part, "user"));
+            }
+            ProviderContentPart::VideoReference { .. } | ProviderContentPart::Video { .. } => {}
+        }
+    }
+    Ok(cleaned)
+}
 
 /// Token usage from a Responses payload, mapped from `usage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,13 +335,34 @@ pub fn encode_request(
 
 fn encode_message(message: &ProviderMessage, input: &mut Vec<Value>) -> Result<(), ProviderError> {
     match message.role {
-        ProviderMessageRole::User => input.push(json!({
-            "type": "message",
-            "role": "user",
-            "content": message.content,
-        })),
+        ProviderMessageRole::User => {
+            let content = if message.has_parts() {
+                Value::Array(content_to_responses_parts(
+                    "user",
+                    &message.content,
+                    &message.parts,
+                )?)
+            } else {
+                Value::String(message.content.clone())
+            };
+            input.push(json!({
+                "type": "message",
+                "role": "user",
+                "content": content,
+            }));
+        }
         ProviderMessageRole::Assistant => {
-            if !message.content.is_empty() {
+            if message.has_parts() {
+                let parts =
+                    content_to_responses_parts("assistant", &message.content, &message.parts)?;
+                if !parts.is_empty() {
+                    input.push(json!({
+                        "type": "message",
+                        "role": "assistant",
+                        "content": Value::Array(parts),
+                    }));
+                }
+            } else if !message.content.is_empty() {
                 input.push(json!({
                     "type": "message",
                     "role": "assistant",
@@ -130,10 +393,20 @@ fn encode_message(message: &ProviderMessage, input: &mut Vec<Value>) -> Result<(
                     "responses tool message has an invalid tool_call_id",
                 ));
             }
+            let output = if message.has_parts() {
+                let cleaned = tool_output_parts(message)?;
+                if cleaned.is_empty() {
+                    Value::String(String::new())
+                } else {
+                    Value::Array(cleaned)
+                }
+            } else {
+                Value::String(message.content.clone())
+            };
             input.push(json!({
                 "type": "function_call_output",
                 "call_id": call_id,
-                "output": message.content,
+                "output": output,
             }));
         }
     }

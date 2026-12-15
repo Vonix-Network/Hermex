@@ -881,7 +881,7 @@ fn terminal_refuses_unsupported_modes_and_ephemeral_backgrounds() {
         &json!({"command": "true", "background": true}),
     );
     assert_eq!(outcome.status, DispatchStatus::Rejected);
-    assert_eq!(outcome.code, Some(ToolErrorCode::NotImplemented));
+    assert_eq!(outcome.code, Some(ToolErrorCode::ProviderUnavailable));
     assert!(outcome.content.contains("persistent agent runtime"));
     assert!(outcome.content.contains("hermes chat --tools"));
 }

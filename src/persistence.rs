@@ -10,12 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 const LEGACY_SCHEMA_VERSION: i64 = 1;
 const PREVIOUS_SCHEMA_VERSION: i64 = 2;
 const TOOL_SCHEMA_VERSION: i64 = 3;
 /// Schema v4: the token/cost ledger (`usage`), one row per session.
 const USAGE_SCHEMA_VERSION: i64 = 4;
+/// Schema v5: the usage ledger shape before the `sessions.archived` flag (v1.0.4).
+const ARCHIVE_SCHEMA_VERSION: i64 = 5;
 /// Oracle `sqlite_support._WAL_SIZE_LIMIT_BYTES`: a checkpointed WAL is reused in place, so
 /// without this the sidecar keeps the high-water mark of the largest transaction ever.
 const WAL_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
@@ -52,6 +54,150 @@ const IMPORT_MARKER_VERSION: u32 = 1;
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 static IMPORT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Disk-space helpers ported from the oracle's `storage_space.py`: whether a directory can
+/// accept a new block, and the emergency reserve under the Hermes root that is released when
+/// the filesystem fills so recovery commands can still write.
+pub mod storage_space {
+    use rand::RngCore;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub const DISK_RESERVE_NAME: &str = ".disk_reserve";
+    const NO_SPACE_ERRNOS: [i32; 2] = [28, 122]; // ENOSPC, EDQUOT (Linux)
+    const ARM_HEADROOM: u64 = 16;
+    static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// True when `directory` refuses a new data block for lack of space. A missing or read-only
+    /// directory answers false: that is a different failure with a different fix.
+    pub fn no_space_at(directory: &Path) -> bool {
+        let path = directory.join(format!(
+            ".space-probe-{}-{}",
+            std::process::id(),
+            PROBE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let result = (|| -> std::io::Result<()> {
+            let mut probe = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            probe.write_all(&[0u8; 4096])
+        })();
+        let _ = std::fs::remove_file(&path);
+        match result {
+            Ok(()) => false,
+            Err(error) => error
+                .raw_os_error()
+                .is_some_and(|code| NO_SPACE_ERRNOS.contains(&code)),
+        }
+    }
+
+    /// The Hermes root owning a profile home (`<root>` or `<root>/profiles/<name>`).
+    pub fn root_for_profile_home(home: &Path) -> PathBuf {
+        if home
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "profiles")
+        {
+            home.parent()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| home.to_path_buf())
+        } else {
+            home.to_path_buf()
+        }
+    }
+
+    pub fn reserve_path_for_state(state_path: &Path) -> PathBuf {
+        let home = state_path.parent().unwrap_or_else(|| Path::new("."));
+        root_for_profile_home(home).join(DISK_RESERVE_NAME)
+    }
+
+    /// Delete the reserve; true when there was one. One per root: profiles share a filesystem.
+    pub fn release_reserve_at(state_path: &Path) -> bool {
+        std::fs::remove_file(reserve_path_for_state(state_path)).is_ok()
+    }
+
+    /// Release the reserve only when the disk under it refuses a new block right now.
+    pub fn release_reserve_if_full_at(state_path: &Path) -> bool {
+        let path = reserve_path_for_state(state_path);
+        path.exists()
+            && path.parent().is_some_and(no_space_at)
+            && std::fs::remove_file(&path).is_ok()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn free_bytes(directory: &Path) -> Option<u64> {
+        let stats = rustix::fs::statvfs(directory).ok()?;
+        Some(
+            stats
+                .f_bavail
+                .saturating_mul(u64::try_from(stats.f_frsize).ok()?),
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn free_bytes(_directory: &Path) -> Option<u64> {
+        None
+    }
+
+    /// Bring the reserve to `megabytes` (0 removes it). The bytes are random so a compressing
+    /// filesystem cannot shrink them to nothing; arming only happens with headroom, and a
+    /// partial file is removed on failure.
+    pub fn ensure_reserve_at(state_path: &Path, megabytes: u64) -> std::io::Result<()> {
+        let path = reserve_path_for_state(state_path);
+        let size = megabytes.saturating_mul(1 << 20);
+        if std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0) == size {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(&path);
+        if size == 0 {
+            return Ok(());
+        }
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        if free_bytes(parent).is_some_and(|free| free < size.saturating_mul(ARM_HEADROOM)) {
+            return Ok(());
+        }
+        let result = (|| -> std::io::Result<()> {
+            let mut reserve = std::fs::File::create(&path)?;
+            let mut chunk = vec![0u8; 1 << 20];
+            let mut remaining = size;
+            while remaining > 0 {
+                rand::thread_rng().fill_bytes(&mut chunk);
+                let write =
+                    usize::try_from(remaining.min(chunk.len() as u64)).unwrap_or(chunk.len());
+                reserve.write_all(&chunk[..write])?;
+                remaining -= write as u64;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        result
+    }
+
+    /// What to say after the reserve was deleted. Asks the disk again: on a snapshotting
+    /// filesystem the delete frees nothing, and saying Hermes can keep working would be false.
+    pub fn reserve_release_notice_at(state_path: &Path) -> String {
+        let root = state_path
+            .parent()
+            .map(root_for_profile_home)
+            .unwrap_or_else(|| PathBuf::from("."));
+        if no_space_at(&root) {
+            format!(
+                "The disk holding {} is full. Hermes deleted its emergency reserve, but the disk is still full: a filesystem snapshot (Time Machine, btrfs, ZFS) may still hold its space. Free some disk space.",
+                root.display()
+            )
+        } else {
+            format!(
+                "The disk holding {} is full. Hermes deleted its emergency reserve so it can keep working for now. Free some disk space.",
+                root.display()
+            )
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionSummary {
     pub id: String,
@@ -61,6 +207,8 @@ pub struct SessionSummary {
     pub started_at: i64,
     pub ended_at: Option<i64>,
     pub end_reason: Option<String>,
+    /// Whether the session is archived (Oracle `sessions.archived`).
+    pub archived: bool,
     pub message_count: i64,
     /// Freshest of the session start and its newest message timestamp, as the oracle's
     /// `_sql_session_last_active` expression ranks a session. Message-write activity only:
@@ -143,6 +291,15 @@ pub struct PruneReport {
     pub removed_messages: i64,
     pub reclaimed_bytes: i64,
     pub vacuumed: bool,
+}
+
+/// Outcome of [`SessionStore::delete_sessions`]. Missing or empty ids are reported in
+/// `skipped_ids` in request order; every other id is deleted once and listed in `removed_ids`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionDeleteOutcome {
+    pub deleted: usize,
+    pub removed_ids: Vec<String>,
+    pub skipped_ids: Vec<String>,
 }
 
 /// Database-growth caps. `storage.max_total_bytes` is enforced by SQLite's page limit, so a
@@ -877,18 +1034,141 @@ impl SessionStore {
         self.read_transaction(|connection| {
             let mut statement = connection.prepare(
                 "SELECT s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
-                        s.end_reason, COUNT(m.id),
+                        s.end_reason, s.archived, COUNT(m.id),
                         MAX(CASE WHEN m.created_at > s.started_at
                                  THEN m.created_at ELSE s.started_at END) AS last_active_at
                  FROM sessions AS s
                  LEFT JOIN messages AS m ON m.session_id = s.id
-                 GROUP BY s.id, s.profile, s.model, s.title, s.started_at, s.ended_at, s.end_reason
+                 GROUP BY s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
+                          s.end_reason, s.archived
                  ORDER BY last_active_at DESC, s.started_at DESC, s.id DESC
                  LIMIT ?1",
             )?;
             let rows = statement.query_map(params![limit], session_summary_from_row)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
         })
+    }
+
+    /// Set or clear the durable `archived` flag. Returns false when the session does not exist.
+    pub fn set_archived(&self, session_id: &str, archived: bool) -> Result<bool, AppError> {
+        self.write_transaction(|connection| {
+            let exists: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                params![session_id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Ok(false);
+            }
+            connection.execute(
+                "UPDATE sessions SET archived = ?1 WHERE id = ?2",
+                params![i64::from(archived), session_id],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// Alias matching the oracle gateway operation name.
+    pub fn archive_session(&self, session_id: &str, archived: bool) -> Result<bool, AppError> {
+        self.set_archived(session_id, archived)
+    }
+
+    /// Permanently delete one session and its messages, usage rows, FTS entries and import
+    /// provenance in one transaction. Returns false when the session did not exist.
+    pub fn delete_session(&self, session_id: &str) -> Result<bool, AppError> {
+        let ids = vec![session_id.to_owned()];
+        let outcome = self.delete_sessions(&ids)?;
+        Ok(outcome.deleted == 1)
+    }
+
+    /// Delete several sessions atomically. Duplicate ids are deleted once; missing ids are
+    /// reported in `skipped_ids` rather than failing the batch.
+    pub fn delete_sessions(
+        &self,
+        session_ids: &[String],
+    ) -> Result<SessionDeleteOutcome, AppError> {
+        let mut ordered = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for id in session_ids {
+            if seen.insert(id.as_str()) {
+                ordered.push(id.as_str());
+            }
+        }
+        let marker_path = self.import_marker_path();
+        let (removed_ids, skipped_ids) = self.write_transaction(|connection| {
+            let mut removed = Vec::new();
+            let mut skipped = Vec::new();
+            for id in ordered {
+                let present: bool = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                    params![id],
+                    |row| row.get(0),
+                )?;
+                if !present {
+                    skipped.push(id.to_owned());
+                    continue;
+                }
+                delete_session_rows(connection, id)?;
+                removed.push(id.to_owned());
+            }
+            if !removed.is_empty() && marker_path.exists() {
+                if let Ok(mut marker) = read_import_marker(&marker_path) {
+                    let before = marker.imports.len();
+                    marker
+                        .imports
+                        .retain(|entry| !removed.iter().any(|id| id == &entry.session_id));
+                    if marker.imports.len() != before {
+                        write_import_marker(&marker_path, &marker)?;
+                    }
+                }
+            }
+            Ok((removed, skipped))
+        })?;
+        Ok(SessionDeleteOutcome {
+            deleted: removed_ids.len(),
+            removed_ids,
+            skipped_ids,
+        })
+    }
+
+    /// Remove a session only when it is ended, unarchived and carries no messages.
+    pub fn delete_if_empty(&self, session_id: &str) -> Result<bool, AppError> {
+        self.write_transaction(|connection| {
+            let eligible: bool = connection.query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM sessions AS s
+                     WHERE s.id = ?1 AND s.ended_at IS NOT NULL AND s.archived = 0
+                       AND NOT EXISTS (SELECT 1 FROM messages AS m WHERE m.session_id = s.id)
+                 )",
+                params![session_id],
+                |row| row.get(0),
+            )?;
+            if !eligible {
+                return Ok(false);
+            }
+            delete_session_rows(connection, session_id)?;
+            Ok(true)
+        })
+    }
+
+    /// Sweep every ended, unarchived session that has no message rows (the oracle's
+    /// `_EMPTY_SESSION_WHERE`). Returns the removed ids in stable id order.
+    pub fn delete_empty(&self) -> Result<Vec<String>, AppError> {
+        self.write_transaction(|connection| delete_empty_in_transaction(connection))
+    }
+
+    /// Delete never-active sessions older than `older_than_days`: still open, untitled,
+    /// unarchived, with no messages and no activity in the usage ledger. The bounded store
+    /// has no `session_key` column, so every stored session is eligible on that axis.
+    pub fn prune_never_active(&self, older_than_days: f64, now: i64) -> Result<usize, AppError> {
+        if !older_than_days.is_finite() || older_than_days < 0.0 {
+            return Err(AppError::InvalidInput(
+                "older_than_days must be a non-negative number".to_owned(),
+            ));
+        }
+        let age = (older_than_days * 86_400.0).min(i64::MAX as f64) as i64;
+        let cutoff = now.saturating_sub(age);
+        self.write_transaction(|connection| prune_never_active_in_transaction(connection, cutoff))
     }
 
     pub fn read_messages(&self, session_id: &str) -> Result<Vec<SessionMessage>, AppError> {
@@ -1491,6 +1771,11 @@ impl SessionStore {
     /// Translate SQLITE_FULL into the configured cap when a cap caused it. With no cap, a full
     /// disk is a real filesystem failure and keeps SQLite's error.
     fn map_write_error(&self, error: rusqlite::Error) -> AppError {
+        if is_disk_full(&error) {
+            // Oracle `_backend.translated`: a real DiskFull frees the emergency reserve so the
+            // process can still log, clean up and answer instead of dying unable to write.
+            release_reserve_on_disk_full(&self.state_path);
+        }
         match (is_disk_full(&error), self.limits.max_total_bytes) {
             (true, Some(limit)) => AppError::InvalidInput(storage_limit_message(
                 limit,
@@ -1924,12 +2209,7 @@ fn prune_in_transaction(
     let mut removed_messages = 0i64;
     let mut reclaimed_bytes = 0i64;
     for session in selected {
-        connection.execute(
-            "DELETE FROM message_fts
-             WHERE rowid IN (SELECT id FROM messages WHERE session_id = ?1)",
-            params![&session.id],
-        )?;
-        connection.execute("DELETE FROM sessions WHERE id = ?1", params![&session.id])?;
+        delete_session_rows(connection, &session.id)?;
         removed_ids.push(session.id.clone());
         removed_messages += session.messages;
         reclaimed_bytes += session.bytes;
@@ -2907,12 +3187,15 @@ fn apply_storage_limits(connection: &Connection, limits: StorageLimits) -> Resul
 
 fn map_open_error(limits: StorageLimits, state_path: &Path, error: AppError) -> AppError {
     match error {
-        AppError::Persistence(error) if is_disk_full(&error) => match limits.max_total_bytes {
-            Some(limit) => {
-                AppError::InvalidInput(storage_limit_message(limit, database_bytes(state_path)))
+        AppError::Persistence(error) if is_disk_full(&error) => {
+            release_reserve_on_disk_full(state_path);
+            match limits.max_total_bytes {
+                Some(limit) => {
+                    AppError::InvalidInput(storage_limit_message(limit, database_bytes(state_path)))
+                }
+                None => error.into(),
             }
-            None => error.into(),
-        },
+        }
         other => other,
     }
 }
@@ -2923,6 +3206,21 @@ fn is_disk_full(error: &rusqlite::Error) -> bool {
         rusqlite::Error::SqliteFailure(failure, _)
             if failure.code == rusqlite::ErrorCode::DiskFull
     )
+}
+
+/// Release the emergency reserve beside the state database when SQLite reports DiskFull.
+fn release_reserve_on_disk_full(state_path: &Path) -> bool {
+    storage_space::release_reserve_at(state_path)
+}
+
+/// Release the reserve only when the surrounding filesystem currently refuses a new block.
+pub fn release_reserve_if_full(state_path: &Path) -> bool {
+    storage_space::release_reserve_if_full_at(state_path)
+}
+
+/// The user-facing notice after the emergency reserve was released.
+pub fn reserve_release_notice(state_path: &Path) -> String {
+    storage_space::reserve_release_notice_at(state_path)
 }
 
 fn storage_limit_message(limit: u64, current: u64) -> String {
@@ -3183,7 +3481,7 @@ fn query_session_summary(
     connection
         .query_row(
             "SELECT s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
-                    s.end_reason,
+                    s.end_reason, s.archived,
                     (SELECT COUNT(*) FROM messages AS m WHERE m.session_id = s.id),
                     MAX(s.started_at, COALESCE(
                         (SELECT MAX(m.created_at) FROM messages AS m WHERE m.session_id = s.id),
@@ -3206,9 +3504,71 @@ fn session_summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session
         started_at: row.get(4)?,
         ended_at: row.get(5)?,
         end_reason: row.get(6)?,
-        message_count: row.get(7)?,
-        last_active_at: row.get(8)?,
+        archived: row.get(7)?,
+        message_count: row.get(8)?,
+        last_active_at: row.get(9)?,
     })
+}
+
+/// Delete one session's rows in dependency order, including its manual FTS entries.
+fn delete_session_rows(connection: &Connection, session_id: &str) -> Result<(), AppError> {
+    connection.execute(
+        "DELETE FROM message_fts
+         WHERE rowid IN (SELECT id FROM messages WHERE session_id = ?1)",
+        params![session_id],
+    )?;
+    connection.execute(
+        "DELETE FROM messages WHERE session_id = ?1",
+        params![session_id],
+    )?;
+    connection.execute(
+        "DELETE FROM usage WHERE session_id = ?1",
+        params![session_id],
+    )?;
+    connection.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+    Ok(())
+}
+
+fn delete_empty_in_transaction(connection: &Connection) -> Result<Vec<String>, AppError> {
+    let mut statement = connection.prepare(
+        "SELECT s.id FROM sessions AS s
+         WHERE s.ended_at IS NOT NULL AND s.archived = 0
+           AND NOT EXISTS (SELECT 1 FROM messages AS m WHERE m.session_id = s.id)
+         ORDER BY s.id",
+    )?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let ids = rows.collect::<Result<Vec<_>, _>>()?;
+    drop(statement);
+    for id in &ids {
+        delete_session_rows(connection, id)?;
+    }
+    Ok(ids)
+}
+
+fn prune_never_active_in_transaction(
+    connection: &Connection,
+    cutoff: i64,
+) -> Result<usize, AppError> {
+    let mut statement = connection.prepare(
+        "SELECT s.id FROM sessions AS s
+         WHERE s.ended_at IS NULL AND s.title IS NULL AND s.archived = 0
+           AND s.started_at < ?1
+           AND NOT EXISTS (SELECT 1 FROM messages AS m WHERE m.session_id = s.id)
+           AND NOT EXISTS (
+               SELECT 1 FROM usage AS u
+               WHERE u.session_id = s.id
+                 AND (u.calls > 0 OR u.prompt_tokens > 0 OR u.completion_tokens > 0
+                      OR u.cost_usd > 0)
+           )
+         ORDER BY s.started_at, s.id",
+    )?;
+    let rows = statement.query_map(params![cutoff], |row| row.get::<_, String>(0))?;
+    let ids = rows.collect::<Result<Vec<_>, _>>()?;
+    drop(statement);
+    for id in &ids {
+        delete_session_rows(connection, id)?;
+    }
+    Ok(ids.len())
 }
 
 fn next_session_id(started_at: i64) -> String {
@@ -3287,7 +3647,7 @@ fn claim_title(
     };
     let mut statement = connection.prepare(
         "SELECT id, ended_at FROM sessions
-         WHERE title = ?1 AND id != ?2
+         WHERE title = ?1 AND id != ?2 AND archived = 0
          ORDER BY started_at, id",
     )?;
     let rows = statement.query_map(params![title, session_id], |row| {
@@ -3568,7 +3928,13 @@ fn initialize_schema_in_transaction(connection: &Connection) -> Result<(), AppEr
             USAGE_SCHEMA_VERSION => {
                 migrate_usage_schema(connection)?;
             }
+            ARCHIVE_SCHEMA_VERSION => {
+                validate_archive_schema(connection)?;
+            }
             _ => {}
+        }
+        if read_schema_version(connection)? < SCHEMA_VERSION {
+            migrate_archive_schema(connection)?;
         }
         validate_current_schema(connection)?;
         return Ok(());
@@ -3577,6 +3943,7 @@ fn initialize_schema_in_transaction(connection: &Connection) -> Result<(), AppEr
     if has_legacy_schema_shape(connection)? {
         validate_legacy_schema(connection)?;
         migrate_unversioned_schema(connection)?;
+        migrate_archive_schema(connection)?;
         validate_current_schema(connection)?;
         return Ok(());
     }
@@ -3591,7 +3958,7 @@ fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
         "CREATE TABLE schema_version (
              version INTEGER NOT NULL CHECK (version > 0)
          );
-         INSERT INTO schema_version (version) VALUES (5);
+         INSERT INTO schema_version (version) VALUES ({SCHEMA_VERSION});
          CREATE TABLE sessions (
              id TEXT PRIMARY KEY,
              profile TEXT NOT NULL,
@@ -3599,7 +3966,8 @@ fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
              title TEXT,
              started_at INTEGER NOT NULL,
              ended_at INTEGER,
-             end_reason TEXT
+             end_reason TEXT,
+             archived INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE messages (
              id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3626,7 +3994,7 @@ fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
              unpriced_calls INTEGER NOT NULL DEFAULT 0,
              cost_usd REAL NOT NULL DEFAULT 0
          );
-         PRAGMA user_version = 5;"
+         PRAGMA user_version = {SCHEMA_VERSION};"
     );
     connection.execute_batch(&schema)?;
     Ok(())
@@ -3646,13 +4014,13 @@ fn migrate_unversioned_schema(connection: &Connection) -> Result<(), AppError> {
     migrate_messages_to_current(connection)?;
     create_search_index(connection)?;
     create_usage_table(connection)?;
-    connection.execute_batch(
+    connection.execute_batch(&format!(
         "CREATE TABLE schema_version (
              version INTEGER NOT NULL CHECK (version > 0)
          );
-         INSERT INTO schema_version (version) VALUES (5);
-         PRAGMA user_version = 5;",
-    )?;
+         INSERT INTO schema_version (version) VALUES ({ARCHIVE_SCHEMA_VERSION});
+         PRAGMA user_version = {ARCHIVE_SCHEMA_VERSION};"
+    ))?;
     Ok(())
 }
 
@@ -3663,9 +4031,9 @@ fn migrate_legacy_schema(connection: &Connection) -> Result<(), AppError> {
     create_usage_table(connection)?;
     connection.execute(
         "UPDATE schema_version SET version = ?1 WHERE version = ?2",
-        params![SCHEMA_VERSION, LEGACY_SCHEMA_VERSION],
+        params![ARCHIVE_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION],
     )?;
-    connection.execute_batch("PRAGMA user_version = 5;")?;
+    connection.execute_batch(&format!("PRAGMA user_version = {ARCHIVE_SCHEMA_VERSION};"))?;
     Ok(())
 }
 
@@ -3675,9 +4043,9 @@ fn migrate_previous_schema(connection: &Connection) -> Result<(), AppError> {
     create_usage_table(connection)?;
     connection.execute(
         "UPDATE schema_version SET version = ?1 WHERE version = ?2",
-        params![SCHEMA_VERSION, PREVIOUS_SCHEMA_VERSION],
+        params![ARCHIVE_SCHEMA_VERSION, PREVIOUS_SCHEMA_VERSION],
     )?;
-    connection.execute_batch("PRAGMA user_version = 5;")?;
+    connection.execute_batch(&format!("PRAGMA user_version = {ARCHIVE_SCHEMA_VERSION};"))?;
     Ok(())
 }
 
@@ -3688,9 +4056,9 @@ fn migrate_tool_schema(connection: &Connection) -> Result<(), AppError> {
     create_search_index(connection)?;
     connection.execute(
         "UPDATE schema_version SET version = ?1 WHERE version = ?2",
-        params![SCHEMA_VERSION, TOOL_SCHEMA_VERSION],
+        params![USAGE_SCHEMA_VERSION, TOOL_SCHEMA_VERSION],
     )?;
-    connection.execute_batch("PRAGMA user_version = 5;")?;
+    connection.execute_batch(&format!("PRAGMA user_version = {USAGE_SCHEMA_VERSION};"))?;
     Ok(())
 }
 
@@ -3740,9 +4108,24 @@ fn migrate_usage_schema(connection: &Connection) -> Result<(), AppError> {
     create_usage_table(connection)?;
     connection.execute(
         "UPDATE schema_version SET version = ?1 WHERE version < ?1",
+        params![ARCHIVE_SCHEMA_VERSION],
+    )?;
+    connection.execute_batch(&format!("PRAGMA user_version = {ARCHIVE_SCHEMA_VERSION};"))?;
+    Ok(())
+}
+
+/// v5 -> v6: add the durable archive flag. The v1-v4 branch migrations all end at v5;
+/// this final step stamps the current schema version.
+fn migrate_archive_schema(connection: &Connection) -> Result<(), AppError> {
+    connection.execute(
+        "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+        [],
+    )?;
+    connection.execute(
+        "UPDATE schema_version SET version = ?1 WHERE version < ?1",
         params![SCHEMA_VERSION],
     )?;
-    connection.execute_batch("PRAGMA user_version = 5;")?;
+    connection.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     Ok(())
 }
 
@@ -3843,6 +4226,20 @@ fn validate_tool_schema(connection: &Connection) -> Result<(), AppError> {
 }
 
 fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
+    validate_usage_schema_shape(connection, SCHEMA_VERSION, true)
+}
+
+/// v5 validation before the archive migration: identical to current except the sessions table
+/// does not yet carry `archived`.
+fn validate_archive_schema(connection: &Connection) -> Result<(), AppError> {
+    validate_usage_schema_shape(connection, ARCHIVE_SCHEMA_VERSION, false)
+}
+
+fn validate_usage_schema_shape(
+    connection: &Connection,
+    expected_stamp: i64,
+    has_archived: bool,
+) -> Result<(), AppError> {
     let tables = user_tables(connection)?;
     if !tables.iter().any(|table| table == SEARCH_INDEX_NAME) {
         return Err(schema_refusal(format!(
@@ -3876,9 +4273,9 @@ fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
             "unexpected table set: {base_tables:?}"
         )));
     }
-    validate_core_schema(connection)?;
+    validate_core_schema_with_archive(connection, has_archived)?;
     validate_usage_table(connection)?;
-    validate_schema_stamp(connection, SCHEMA_VERSION)?;
+    validate_schema_stamp(connection, expected_stamp)?;
     // Integrity first: a foreign-key or page corruption refusal must win over the derived
     // index's row-count check, which a raw insert by a repair tool would also trip.
     validate_integrity(connection)?;
@@ -3886,24 +4283,48 @@ fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
 }
 
 fn validate_core_schema(connection: &Connection) -> Result<(), AppError> {
+    validate_core_schema_with_archive(connection, false)
+}
+
+fn validate_core_schema_with_archive(
+    connection: &Connection,
+    has_archived: bool,
+) -> Result<(), AppError> {
     validate_table_layout(
         connection,
         "schema_version",
         &[("version", "INTEGER", true, false)],
     )?;
-    validate_table_layout(
-        connection,
-        "sessions",
-        &[
-            ("id", "TEXT", false, true),
-            ("profile", "TEXT", true, false),
-            ("model", "TEXT", true, false),
-            ("title", "TEXT", false, false),
-            ("started_at", "INTEGER", true, false),
-            ("ended_at", "INTEGER", false, false),
-            ("end_reason", "TEXT", false, false),
-        ],
-    )?;
+    if has_archived {
+        validate_table_layout(
+            connection,
+            "sessions",
+            &[
+                ("id", "TEXT", false, true),
+                ("profile", "TEXT", true, false),
+                ("model", "TEXT", true, false),
+                ("title", "TEXT", false, false),
+                ("started_at", "INTEGER", true, false),
+                ("ended_at", "INTEGER", false, false),
+                ("end_reason", "TEXT", false, false),
+                ("archived", "INTEGER", true, false),
+            ],
+        )?;
+    } else {
+        validate_table_layout(
+            connection,
+            "sessions",
+            &[
+                ("id", "TEXT", false, true),
+                ("profile", "TEXT", true, false),
+                ("model", "TEXT", true, false),
+                ("title", "TEXT", false, false),
+                ("started_at", "INTEGER", true, false),
+                ("ended_at", "INTEGER", false, false),
+                ("end_reason", "TEXT", false, false),
+            ],
+        )?;
+    }
     validate_message_table(connection)?;
     validate_common_objects(connection)
 }

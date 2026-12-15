@@ -1307,10 +1307,7 @@ fn redact_cdp_url_credentials(text: &str) -> String {
                     let query_start = auth_end + 1;
                     let mut query_end = query_start;
                     while query_end < bytes.len()
-                        && !matches!(
-                            bytes[query_end],
-                            b'#' | b' ' | b'\t' | b'\n' | b'\r'
-                        )
+                        && !matches!(bytes[query_end], b'#' | b' ' | b'\t' | b'\n' | b'\r')
                     {
                         query_end += 1;
                     }
@@ -1376,24 +1373,15 @@ fn mask_cdp_path_tokens(text: &str) -> String {
             while segment_end < bytes.len()
                 && !matches!(
                     bytes[segment_end],
-                    b'/' | b'?'
-                        | b'#'
-                        | b' '
-                        | b'\t'
-                        | b'\n'
-                        | b'\r'
-                        | b'\''
-                        | b'"'
-                        | b'<'
-                        | b'>'
+                    b'/' | b'?' | b'#' | b' ' | b'\t' | b'\n' | b'\r' | b'\'' | b'"' | b'<' | b'>'
                 )
             {
                 segment_end += 1;
             }
             let segment = &text[segment_start..segment_end];
             if segment.len() >= 32 {
-                let keep = is_chrome_devtools_parent(&text[..index])
-                    && is_chrome_devtools_id(segment);
+                let keep =
+                    is_chrome_devtools_parent(&text[..index]) && is_chrome_devtools_id(segment);
                 if !keep {
                     out.push_str(&text[copied..segment_start]);
                     out.push_str("***");
@@ -1429,7 +1417,8 @@ pub fn resolve_cdp_endpoint(raw: &str) -> String {
         let trimmed = raw.trim_end_matches('/');
         let suffix = trimmed.rsplit(':').next().unwrap_or("");
         let authority_has_slash = after_scheme.contains('/');
-        if !(colon_count == 2 && suffix.bytes().all(|b| b.is_ascii_digit()) && !authority_has_slash) {
+        if !(colon_count == 2 && suffix.bytes().all(|b| b.is_ascii_digit()) && !authority_has_slash)
+        {
             return raw.to_string();
         }
         format!(
@@ -1442,10 +1431,7 @@ pub fn resolve_cdp_endpoint(raw: &str) -> String {
     } else {
         return raw.to_string();
     };
-    let version_url = if discovery
-        .to_ascii_lowercase()
-        .ends_with("/json/version")
-    {
+    let version_url = if discovery.to_ascii_lowercase().ends_with("/json/version") {
         discovery
     } else {
         format!("{}/json/version", discovery.trim_end_matches('/'))
@@ -1506,9 +1492,7 @@ fn fetch_discovery_ws_url(version_url: &str) -> Option<String> {
 /// True when `literal` names a private/internal/non-web destination (or metadata).
 pub fn url_literal_blocked(literal: &str) -> bool {
     let candidate = if literal.starts_with('/') || literal.starts_with('\\') {
-        let normalized = literal
-            .trim_start_matches(['/', '\\'])
-            .replace('\\', "/");
+        let normalized = literal.trim_start_matches(['/', '\\']).replace('\\', "/");
         format!("http://{normalized}")
     } else {
         literal.to_string()
@@ -1519,9 +1503,7 @@ pub fn url_literal_blocked(literal: &str) -> bool {
 /// True when `literal` hits the unconditional cloud-metadata floor.
 pub fn literal_targets_metadata(literal: &str) -> bool {
     let candidate = if literal.starts_with('/') || literal.starts_with('\\') {
-        let normalized = literal
-            .trim_start_matches(['/', '\\'])
-            .replace('\\', "/");
+        let normalized = literal.trim_start_matches(['/', '\\']).replace('\\', "/");
         format!("http://{normalized}")
     } else {
         literal.to_string()
@@ -1565,7 +1547,8 @@ pub fn url_literals(text: &str, protocol_relative: bool) -> Vec<String> {
                     || !(bytes[index - 1].is_ascii_alphanumeric()
                         || matches!(bytes[index - 1], b'_' | b':' | b'/' | b'\\'));
                 let next = bytes.get(end).copied();
-                let next_ok = matches!(next, Some(c) if c != b'/' && c != b'\\' && !c.is_ascii_whitespace());
+                let next_ok =
+                    matches!(next, Some(c) if c != b'/' && c != b'\\' && !c.is_ascii_whitespace());
                 if run >= 2 && prev_ok && next_ok {
                     Some(run)
                 } else {
@@ -1635,12 +1618,7 @@ pub fn redact_cdp_output(method: &str, value: &Value) -> Value {
         _ => &[],
     };
 
-    fn walk(
-        value: &Value,
-        depth: usize,
-        always: &[&[&str]],
-        flagged: &[&[&str]],
-    ) -> Value {
+    fn walk(value: &Value, depth: usize, always: &[&[&str]], flagged: &[&[&str]]) -> Value {
         if depth >= 320 {
             return Value::String("[redacted: nesting limit]".to_string());
         }
@@ -1657,7 +1635,9 @@ pub fn redact_cdp_output(method: &str, value: &Value) -> Value {
                 let mut out = Map::new();
                 for (key, item) in map {
                     let exact = |paths: &[&[&str]]| {
-                        paths.iter().any(|path| path.len() == 1 && path[0] == key.as_str())
+                        paths
+                            .iter()
+                            .any(|path| path.len() == 1 && path[0] == key.as_str())
                     };
                     let opaque = exact(always) || (base64_flagged && exact(flagged));
                     let new_key = crate::util::redact::redact_shapes(key);
@@ -1718,8 +1698,8 @@ pub fn normalize_origin(raw: &str) -> Option<String> {
         Some(text) => Some(text.parse::<u16>().ok()?),
         None => None,
     };
-    let default_port = (scheme == "http" && port_num == Some(80))
-        || (scheme == "https" && port_num == Some(443));
+    let default_port =
+        (scheme == "http" && port_num == Some(80)) || (scheme == "https" && port_num == Some(443));
     if port_num.is_none() || default_port {
         Some(format!("{scheme}://{host}"))
     } else {
@@ -1740,8 +1720,8 @@ pub fn read_profile_login_metadata(copy_dir: &Path) -> Vec<(String, String)> {
         if !path.is_file() {
             continue;
         }
-        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let connection = match rusqlite::Connection::open_with_flags(&path, flags) {
             Ok(connection) => connection,
             Err(_) => continue,

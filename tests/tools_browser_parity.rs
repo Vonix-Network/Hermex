@@ -26,8 +26,10 @@ fn temp_home(label: &str) -> ProfileHome {
     };
     #[cfg(not(unix))]
     let base = std::env::temp_dir();
-    let root =
-        base.join(format!("rume-browser-parity-{label}-{}-{n}", std::process::id()));
+    let root = base.join(format!(
+        "rume-browser-parity-{label}-{}-{n}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     #[cfg(unix)]
@@ -137,7 +139,9 @@ async fn browser_cdp_discovers_bridge_attaches_target_and_returns_result() {
             request,
             json!({"result": {"type": "string", "value": "attached-ok"}}),
         )],
-        other => vec![json!({"id": request["id"], "error": {"code": -1, "message": format!("unexpected {other:?}")}})],
+        other => vec![
+            json!({"id": request["id"], "error": {"code": -1, "message": format!("unexpected {other:?}")}}),
+        ],
     });
     let (ws_url, recorded) = spawn_ws_server(1, script).await;
     let http_port = spawn_discovery_http(ws_url);
@@ -250,7 +254,9 @@ fn browser_cdp_guards_private_metadata_and_unlisted_literals() {
     );
     assert_eq!(status, DispatchStatus::Ok, "{raw}");
     assert!(
-        error_text(&out, &raw).contains("targets a cloud metadata endpoint (http://169.254.169.254/latest/meta-data)"),
+        error_text(&out, &raw).contains(
+            "targets a cloud metadata endpoint (http://169.254.169.254/latest/meta-data)"
+        ),
         "{out}"
     );
     assert_eq!(out["cdp_docs"], docs);
@@ -322,7 +328,11 @@ async fn browser_cdp_private_page_probe_blocks_and_marks_unverified() {
         "https://chromedevtools.github.io/devtools-protocol/"
     );
     let requests = recorded.lock().unwrap().clone();
-    assert_eq!(requests.len(), 1, "probe only, target call refused: {requests:?}");
+    assert_eq!(
+        requests.len(),
+        1,
+        "probe only, target call refused: {requests:?}"
+    );
     assert_eq!(requests[0]["method"], "Target.getTargets");
 
     let closed = temp_home("cdp-probe-unverified");
@@ -348,24 +358,27 @@ async fn browser_cdp_private_page_probe_blocks_and_marks_unverified() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn browser_dialog_tracks_supervisor_event_and_accepts_it() {
-    let script: Script = Arc::new(|request, connection| {
-        match (connection, request["method"].as_str()) {
-            (0, Some("Page.enable")) => vec![
-                json!({
-                    "method": "Page.javascriptDialogOpening",
-                    "params": {
-                        "type": "prompt",
-                        "message": "Name?",
-                        "defaultPrompt": "default",
-                        "frameId": "FRAME1"
-                    }
-                }),
-                ok_frame(request, json!({})),
-            ],
-            (1, Some("Page.handleJavaScriptDialog")) => vec![ok_frame(request, json!({}))],
-            _ => vec![json!({"id": request["id"], "error": {"code": -1, "message": "unexpected"}})],
-        }
-    });
+    let script: Script =
+        Arc::new(
+            |request, connection| match (connection, request["method"].as_str()) {
+                (0, Some("Page.enable")) => vec![
+                    json!({
+                        "method": "Page.javascriptDialogOpening",
+                        "params": {
+                            "type": "prompt",
+                            "message": "Name?",
+                            "defaultPrompt": "default",
+                            "frameId": "FRAME1"
+                        }
+                    }),
+                    ok_frame(request, json!({})),
+                ],
+                (1, Some("Page.handleJavaScriptDialog")) => vec![ok_frame(request, json!({}))],
+                _ => vec![
+                    json!({"id": request["id"], "error": {"code": -1, "message": "unexpected"}}),
+                ],
+            },
+        );
     let (ws_url, recorded) = spawn_ws_server(2, script).await;
     let home = temp_home("dialog");
     write_config(
@@ -448,7 +461,10 @@ fn browser_vault_lists_profile_logins_without_reading_password() {
     let runtime = ToolRuntime::production_for_home(home);
     let (status, out, raw) = call(&runtime, "browser_vault", json!({"action": "list"}));
     assert_eq!(status, DispatchStatus::Ok, "{raw}");
-    assert!(!raw.contains("TOPSECRET-PASSWORD"), "password leaked: {raw}");
+    assert!(
+        !raw.contains("TOPSECRET-PASSWORD"),
+        "password leaked: {raw}"
+    );
     assert_eq!(out["success"], json!(true), "{out}");
     let items = out["items"].as_array().expect("items");
     assert_eq!(items.len(), 1, "{out}");
@@ -482,17 +498,12 @@ fn browser_vault_lists_profile_logins_without_reading_password() {
     assert_eq!(status, DispatchStatus::Ok, "{raw}");
     assert_eq!(out["success"], json!(false));
     assert!(
-        error_text(&out, &raw).starts_with(
-            "No vault item with handle 'missing'. Use browser_vault action=list."
-        ),
+        error_text(&out, &raw)
+            .starts_with("No vault item with handle 'missing'. Use browser_vault action=list."),
         "{out}"
     );
 
-    let (status, out, raw) = call(
-        &runtime,
-        "browser_vault",
-        json!({"action": "save_login"}),
-    );
+    let (status, out, raw) = call(&runtime, "browser_vault", json!({"action": "save_login"}));
     assert_eq!(status, DispatchStatus::Ok, "{raw}");
     assert_eq!(out["success"], json!(false));
     assert_eq!(
@@ -500,11 +511,7 @@ fn browser_vault_lists_profile_logins_without_reading_password() {
         "Open the site's login page first; the login is saved for that page's origin."
     );
 
-    let (status, out, raw) = call(
-        &runtime,
-        "browser_vault",
-        json!({"action": "enter_code"}),
-    );
+    let (status, out, raw) = call(&runtime, "browser_vault", json!({"action": "enter_code"}));
     assert_eq!(status, DispatchStatus::Ok, "{raw}");
     assert_eq!(out["success"], json!(false));
     assert_eq!(out["error"], "No page with a code field is open.");
@@ -518,7 +525,8 @@ fn browser_vault_lists_profile_logins_without_reading_password() {
     assert_eq!(out["success"], json!(false));
     assert_eq!(out["error_type"], "preview_unavailable");
     assert!(
-        error_text(&out, &raw).starts_with("The in-app browser page could not complete the secure vault operation."),
+        error_text(&out, &raw)
+            .starts_with("The in-app browser page could not complete the secure vault operation."),
         "{out}"
     );
 
@@ -547,7 +555,10 @@ fn browser_vault_empty_profile_with_consent_reports_hint() {
     assert_eq!(out["items"], json!([]));
     assert!(out.get("error").is_none(), "{out}");
     assert!(
-        out["hint"].as_str().unwrap_or("").starts_with("No saved logins."),
+        out["hint"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("No saved logins."),
         "{out}"
     );
 }
@@ -562,10 +573,7 @@ fn browser_origin_and_cdp_redaction_helpers_preserve_opaque_binary() {
         normalize_origin("http://example.com:80/"),
         Some("http://example.com".to_string())
     );
-    assert_eq!(
-        normalize_origin("ftp://example.com/"),
-        None
-    );
+    assert_eq!(normalize_origin("ftp://example.com/"), None);
     let bearer = "Bearer abcdefghijklmnopqrstuvwxyz012345";
     let redacted = redact_cdp_output(
         "Page.captureScreenshot",
@@ -584,11 +592,7 @@ fn desktop_argument_validation_matches_oracle_wording() {
     let home = temp_home("desktop-validation");
     let runtime = ToolRuntime::production_for_home(home);
 
-    let (status, out, raw) = call(
-        &runtime,
-        "set_theme",
-        json!({"accent": "chartreuse"}),
-    );
+    let (status, out, raw) = call(&runtime, "set_theme", json!({"accent": "chartreuse"}));
     assert_eq!(status, DispatchStatus::Ok, "{raw}");
     assert_eq!(out["success"], json!(false), "{out}");
     assert_eq!(
@@ -604,11 +608,17 @@ fn desktop_argument_validation_matches_oracle_wording() {
         json!({"picker": "accent", "accent": "green"}),
     );
     assert_eq!(status, DispatchStatus::Rejected, "{raw}");
-    assert!(error_text(&out, &raw).contains("pass picker alone, without values."), "{out}");
+    assert!(
+        error_text(&out, &raw).contains("pass picker alone, without values."),
+        "{out}"
+    );
 
     let (status, out, raw) = call(&runtime, "set_theme", json!({}));
     assert_eq!(status, DispatchStatus::Rejected, "{raw}");
-    assert!(error_text(&out, &raw).contains("Pass at least one of accent, mode or layout"), "{out}");
+    assert!(
+        error_text(&out, &raw).contains("Pass at least one of accent, mode or layout"),
+        "{out}"
+    );
 
     let (status, out, raw) = call(
         &runtime,
@@ -639,11 +649,7 @@ fn desktop_argument_validation_matches_oracle_wording() {
         "{out}"
     );
 
-    let (status, out, raw) = call(
-        &runtime,
-        "annotate_preview",
-        json!({"action": "add"}),
-    );
+    let (status, out, raw) = call(&runtime, "annotate_preview", json!({"action": "add"}));
     assert_eq!(status, DispatchStatus::Rejected, "{raw}");
     assert!(
         error_text(&out, &raw).contains(
@@ -698,11 +704,7 @@ fn desktop_argument_validation_matches_oracle_wording() {
         "{out}"
     );
 
-    let (status, out, raw) = call(
-        &runtime,
-        "read_terminal",
-        json!({"start_line": "five"}),
-    );
+    let (status, out, raw) = call(&runtime, "read_terminal", json!({"start_line": "five"}));
     assert_ne!(status, DispatchStatus::Ok, "{raw}");
     let _ = out;
 }
@@ -763,11 +765,7 @@ fn computer_use_rejects_unsafe_inputs_with_oracle_payloads() {
     );
     assert_eq!(out["code"], "bring_to_front_requires_foreground");
 
-    let (status, out, raw) = call(
-        &runtime,
-        "computer_use",
-        json!({"action": "drag"}),
-    );
+    let (status, out, raw) = call(&runtime, "computer_use", json!({"action": "drag"}));
     assert_eq!(status, DispatchStatus::Ok, "{raw}");
     assert_eq!(
         out["error"],

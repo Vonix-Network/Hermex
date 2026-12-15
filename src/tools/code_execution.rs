@@ -5,9 +5,14 @@
 //! `v1.0.2` (`750c82d8c6ea29fe0d431cd71d4baef86692eb64`). This candidate is
 //! deliberately smaller than the oracle:
 //!
-//! - It runs exactly one Python process per call inside a fresh Linux
-//!   bubblewrap sandbox with new user, IPC, PID, network, UTS, and mount
-//!   namespaces. There is no persistent kernel, no remote backend, no MCP or
+//! - By default it runs exactly one Python process per call inside a fresh
+//!   Linux bubblewrap sandbox with new user, IPC, PID, network, UTS, and
+//!   mount namespaces. With `session_kernel` enabled, one detached kernel
+//!   process persists per owner/session inside the same sandbox and serves
+//!   cells over stdin/stdout framing with reset, idle reaping, LRU capacity,
+//!   and per-cell RPC budgets. With a configured terminal backend,
+//!   `execute_code` uses the backend's detached remote kernel and
+//!   authenticated file RPC instead of the local sandbox. There is no MCP or
 //!   plugin loading, no PTY, and no background terminal. Bubblewrap is
 //!   mandatory and is accepted only after both binary identity checks and a
 //!   behavioral sentinel probe: the candidate version must have the expected
@@ -95,32 +100,40 @@
 //!   returning a timeout or cancellation outcome.
 //!
 //! This is an OS-enforced local sandbox, but it is not the oracle's full
-//! approval, identity, secret-sanitizer, container, or remote-backend design.
-//! The explicit session capability remains the authorization boundary; the
-//! sandbox is the confinement boundary. The oracle's whole-script approval
-//! flow, lifecycle identity probe, persistent kernel, remote/container
-//! backends, web tools, and general secret redaction of arbitrary script
-//! output are not implemented in this wave. A conservative textual lifecycle
-//! guard refuses obvious gateway restart/stop and interpreter-kill commands
-//! (including through `os.system`, `subprocess`, `exec`, or `terminal`);
-//! redaction replaces exact key occurrences only, not split or encoded forms.
-//! Same-uid ptrace/memory access to the sandboxed process is not prevented.
+//! approval, identity, secret-sanitizer, or container design. The explicit
+//! session capability remains the authorization boundary; the local sandbox
+//! or configured terminal backend is the confinement boundary. The oracle's
+//! whole-script approval flow, lifecycle identity probe, web tools, and
+//! general secret redaction of arbitrary script output are not implemented
+//! in this wave. Persistent session kernels, lifecycle reset/idle/LRU
+//! semantics, an inert-Python lifecycle guard, and remote kernels over the
+//! configured terminal backend are implemented. A conservative textual
+//! lifecycle guard refuses obvious gateway restart/stop and interpreter-kill
+//! commands (including through `os.system`, `subprocess`, `exec`, or
+//! `terminal`); redaction replaces exact key occurrences only, not split or
+//! encoded forms. Same-uid ptrace/memory access to the sandboxed process is
+//! not prevented.
 
 use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
     ToolSchema, MAX_WRITE_BYTES,
 };
+use base64::Engine as _;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::terminal::{BackendKind, TerminalBackend, TerminalError, TerminalOutcome, TerminalSpec};
 
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
@@ -197,6 +210,12 @@ pub const MAX_EXECUTE_CODE_WRITE_BYTES: u64 = 64 * 1024 * 1024;
 /// workspace RPC (files and parent directories).
 pub const MAX_EXECUTE_CODE_WRITE_FILES: u64 = 2048;
 
+/// Default number of live session kernels kept process-wide (oracle default).
+pub const MAX_EXECUTE_CODE_SESSION_KERNELS: usize = 4;
+
+/// Default idle time before a detached session kernel is reaped (oracle default).
+pub const EXECUTE_CODE_KERNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(1800);
+
 /// Required bubblewrap command-line surface. Presence is checked against
 /// `bwrap --help` and, more importantly, every option is exercised by the
 /// behavioral isolation probe (a shim that merely prints this list still fails
@@ -237,13 +256,19 @@ for limit, value in LIMITS:
     except (OSError, ValueError) as error:
         sys.stderr.write("HERMES_SANDBOX_LIMIT_ERROR: " + str(error) + "\n")
         raise SystemExit(125)
+# argv0 is a pinned /proc/self/fd path; expose the resolvable interpreter path
+# as sys.executable so user code can spawn it (subprocess default close_fds
+# would otherwise drop the pinned descriptor before exec).
+interpreter = os.path.realpath("/proc/self/exe")
+if not os.path.isfile(interpreter):
+    interpreter = sys.executable
 mode = sys.argv[1]
 if mode == "script":
-    os.execv("/proc/self/exe", [sys.executable, "-B", "-u", sys.argv[2]])
+    os.execv("/proc/self/exe", [interpreter, "-B", "-u", sys.argv[2]])
 elif mode == "probe":
-    os.execv("/proc/self/exe", [sys.executable, "-B", "-c", sys.argv[2]])
+    os.execv("/proc/self/exe", [interpreter, "-B", "-c", sys.argv[2]])
 elif mode == "file":
-    os.execv("/proc/self/exe", [sys.executable, "-B", sys.argv[2]])
+    os.execv("/proc/self/exe", [interpreter, "-B", sys.argv[2]])
 elif mode == "shell":
     os.execv("/bin/sh", ["/bin/sh", "-c", sys.argv[2]])
 else:
@@ -252,7 +277,9 @@ else:
 
 const EXECUTE_CODE_DESCRIPTION: &str = concat!(
     "Run one bounded Python 3 script that can call a small set of Hermes tools programmatically. ",
-    "Use it for logic between several read/write/search/terminal calls, not as a persistent kernel.\n\n",
+    "Use it for logic between several read/write/search/terminal calls. By default each call ",
+    "runs in a fresh sandbox; when the session kernel is enabled, one interpreter persists per ",
+    "session with reset and idle/eviction lifecycle management.\n\n",
     "Available inside the script: read_file(path, offset=1, limit=2000), ",
     "write_file(path, content), search_files(pattern, target='content', path='.', ...), ",
     "patch(path, old_string, new_string, replace_all=False), and ",
@@ -274,8 +301,11 @@ const EXECUTE_CODE_DESCRIPTION: &str = concat!(
     "roots are refused. A missing configured directory falls back to the private directory with ",
     "cwd_fallback. The RPC key is per-call and request files carry only HMAC tags, but the ",
     "sandboxed script can recover the key from its own memory and same-uid ptrace is not ",
-    "prevented. There is no persistent state: variables do not survive calls and reset is a ",
-    "no-op.\n\n",
+    "prevented. With HERMES_EXECUTE_CODE_SESSION_KERNEL enabled, variables survive between ",
+    "calls in the session kernel and reset replaces it with a fresh interpreter; otherwise ",
+    "variables do not survive calls and reset reports no state reset. With a configured ",
+    "remote terminal backend (HERMES_EXECUTE_CODE_TERMINAL_BACKEND), scripts run through that ",
+    "backend's detached kernel and file RPC instead of the local bubblewrap sandbox.\n\n",
     "Limits: 300 second ceiling (or the caller's shorter deadline), 50 tool calls, 50 KB stdout ",
     "and 10 KB stderr kept inline with head/tail truncation metadata, kernel-enforced CPU/file/",
     "process/fd limits, and hard write-time workspace byte/entry accounting for write_file ",
@@ -285,7 +315,8 @@ const EXECUTE_CODE_DESCRIPTION: &str = concat!(
     "with a fixed simple-utility allowlist and structural argv/operator checks (no shells, ",
     "interpreters, workspace executables, backgrounding, signalling, persistence, PTY handoff, ",
     "substitution, or host redirection). No web tools, external network, credentials, ",
-    "MCP/plugins, remote backend, or approval prompt are available in this candidate; ",
+    "MCP/plugins, Docker/SSH/Modal/Daytona/Vercel configuration of the remote backend beyond the ",
+    "terminal backend registry, or an approval prompt are available in this candidate; ",
     "unsupported calls fail with not_implemented. Not a Windows backend and no full-parity claim."
 );
 
@@ -296,6 +327,18 @@ const EXECUTE_CODE_DESCRIPTION: &str = concat!(
 /// `HERMES_EXECUTE_CODE_WORKSPACE_ROOT`, `HERMES_EXECUTE_CODE_TMPDIR`,
 /// `HERMES_EXECUTE_CODE_BWRAP`). Deterministic tests construct the config
 /// directly instead of mutating process environment.
+#[derive(Clone)]
+struct TerminalBackendSlot(Arc<dyn TerminalBackend>);
+
+impl std::fmt::Debug for TerminalBackendSlot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("TerminalBackend")
+            .field(&self.0.kind().as_str())
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CodeExecutionConfig {
     python: Option<PathBuf>,
@@ -306,6 +349,10 @@ pub struct CodeExecutionConfig {
     max_tool_calls: usize,
     max_write_bytes: u64,
     max_write_files: u64,
+    session_kernel: bool,
+    max_session_kernels: usize,
+    kernel_idle_timeout: Duration,
+    terminal_backend: Option<TerminalBackendSlot>,
 }
 
 impl CodeExecutionConfig {
@@ -320,6 +367,10 @@ impl CodeExecutionConfig {
             max_tool_calls: MAX_EXECUTE_CODE_TOOL_CALLS,
             max_write_bytes: MAX_EXECUTE_CODE_WRITE_BYTES,
             max_write_files: MAX_EXECUTE_CODE_WRITE_FILES,
+            session_kernel: env_flag("HERMES_EXECUTE_CODE_SESSION_KERNEL"),
+            max_session_kernels: 0,
+            kernel_idle_timeout: Duration::ZERO,
+            terminal_backend: remote_backend_from_env(),
         }
     }
 
@@ -386,6 +437,86 @@ impl CodeExecutionConfig {
         self
     }
 
+    /// Keep a persistent per-session Python kernel inside the verified
+    /// bubblewrap sandbox instead of spawning one process per call. Off by
+    /// default; `HERMES_EXECUTE_CODE_SESSION_KERNEL=1` enables it for
+    /// `from_env()`. `reset=true` discards that kernel's state.
+    pub fn with_session_kernel(mut self, enabled: bool) -> Self {
+        self.session_kernel = enabled;
+        self
+    }
+
+    /// Cap the number of live session kernels process-wide. Zero means the
+    /// oracle default of four; the oldest detached kernel is evicted first.
+    pub fn with_max_session_kernels(mut self, max_kernels: usize) -> Self {
+        self.max_session_kernels = max_kernels;
+        self
+    }
+
+    /// Reap a session kernel after this much detached idle time. Zero means
+    /// the oracle default of 1800 seconds.
+    pub fn with_kernel_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.kernel_idle_timeout = timeout;
+        self
+    }
+
+    /// Route `execute_code` to a configured remote terminal backend. With
+    /// `with_session_kernel(true)` the remote kernel is persistent per owner;
+    /// otherwise each call gets a fresh remote kernel process.
+    pub fn with_terminal_backend(mut self, backend: Arc<dyn TerminalBackend>) -> Self {
+        self.terminal_backend = Some(TerminalBackendSlot(backend));
+        self
+    }
+
+    fn remote_backend(&self) -> Option<&Arc<dyn TerminalBackend>> {
+        self.terminal_backend.as_ref().map(|slot| &slot.0)
+    }
+
+    /// Kill every live session kernel whose owner key is `session` (the
+    /// `DispatchRequest::session` value). Returns the number removed. Kernels
+    /// attached to an in-flight cell are marked for teardown when that cell
+    /// settles.
+    pub fn shutdown_session_kernels_for_session(session: &str) -> usize {
+        shutdown_session_kernels_matching(|owner| owner == session)
+    }
+
+    /// Kill every live session kernel in this process. Returns the number
+    /// removed.
+    pub fn shutdown_session_kernels() -> usize {
+        shutdown_session_kernels_matching(|_| true)
+    }
+
+    /// Number of live session kernel entries currently registered.
+    pub fn live_session_kernel_count() -> usize {
+        let local = session_kernel_registry()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entries
+            .len();
+        let remote = remote_kernel_registry()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entries
+            .len();
+        local + remote
+    }
+
+    fn max_session_kernels_effective(&self) -> usize {
+        if self.max_session_kernels == 0 {
+            MAX_EXECUTE_CODE_SESSION_KERNELS
+        } else {
+            self.max_session_kernels
+        }
+    }
+
+    fn kernel_idle_timeout_effective(&self) -> Duration {
+        if self.kernel_idle_timeout.is_zero() {
+            EXECUTE_CODE_KERNEL_IDLE_TIMEOUT
+        } else {
+            self.kernel_idle_timeout
+        }
+    }
+
     fn tool_call_budget(&self) -> usize {
         if self.max_tool_calls == 0 {
             MAX_EXECUTE_CODE_TOOL_CALLS
@@ -410,10 +541,42 @@ impl CodeExecutionConfig {
     }
 }
 
+fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
 fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+}
+
+fn remote_backend_from_env() -> Option<TerminalBackendSlot> {
+    for name in [
+        "HERMES_EXECUTE_CODE_TERMINAL_BACKEND",
+        "HERMES_TERMINAL_BACKEND",
+    ] {
+        let Ok(value) = std::env::var(name) else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let kind = BackendKind::from_name(value)?;
+        if kind == BackendKind::Local {
+            return None;
+        }
+        return Some(TerminalBackendSlot(Arc::from(kind.backend())));
+    }
+    None
 }
 
 /// Register `execute_code` in an explicit capability registry.
@@ -437,7 +600,7 @@ pub fn register_code_execution_tool(
         .property_default(
             "reset",
             PropertySchema::boolean(),
-            "Accepted for oracle-shape compatibility; this candidate has no persistent state to discard.",
+            "Request a fresh kernel before running this cell. In per-call mode there is no persistent state to discard.",
             json!(false),
         )
         .require("code");
@@ -464,7 +627,9 @@ fn execute_code_handler(
         .get("code")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            ToolError::invalid_argument("execute_code requires a string 'code' parameter")
+            ToolError::invalid_argument(
+                "No code provided. execute_code requires a non-empty 'code' parameter containing Python source. To run shell commands, use terminal(command=...) instead.",
+            )
         })?;
     if code.trim().is_empty() {
         return Err(ToolError::invalid_argument(
@@ -484,6 +649,12 @@ fn execute_code_handler(
         .get("reset")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    if let Some(backend) = config.remote_backend() {
+        return execute_code_remote_kernel(config, context, backend, reset, code);
+    }
+    if config.session_kernel {
+        return execute_code_session_kernel(config, context, reset, code);
+    }
 
     // The backend identity is checked before the private directory exists;
     // namespace/mount/network behavior is proven with in-sandbox sentinels
@@ -505,6 +676,7 @@ fn execute_code_handler(
 
     let tool_root = cwd.clone();
     let (max_write_bytes, max_write_files) = config.write_quota();
+    let mut sequence = RpcSequence::new();
     let mut rpc = RpcService::new(
         context,
         &sandbox,
@@ -516,6 +688,7 @@ fn execute_code_handler(
             max_write_bytes,
             max_write_files,
         },
+        &mut sequence,
     );
 
     let mut command = sandbox.command(&interpreter, &workspace, SandboxMode::Script)?;
@@ -683,7 +856,6 @@ fn execute_code_handler(
         redact_json_value(error, &sandbox.key);
     }
 
-    let (max_write_bytes, max_write_files) = config.write_quota();
     let mut result = json!({
         "status": status,
         "output": output,
@@ -700,6 +872,43 @@ fn execute_code_handler(
         "stderr_bytes_omitted": stderr_rendered.omitted,
         "cwd": cwd.to_string_lossy(),
         "cwd_source": cwd_source,
+        "kernel": {
+            "persistent": false,
+            "reused": false,
+            "mode": "per-call",
+            "state_reset": false,
+            "reset_requested": reset,
+            "note": "session kernels are disabled; every call starts a fresh sandboxed process"
+        }
+    });
+    if let Value::Object(report) =
+        sandbox_report(&sandbox, config, rpc.bytes_written(), rpc.entries_created())
+    {
+        for (key, value) in report {
+            result[key] = value;
+        }
+    }
+    if let Some(message) = error {
+        result["error"] = json!(message);
+    }
+    if let Some(fallback) = cwd_fallback {
+        result["cwd_fallback"] = json!(fallback);
+    }
+    if !errors.is_empty() {
+        result["tool_errors"] = json!(errors);
+    }
+    redact_json_value(&mut result, &sandbox.key);
+    Ok(result)
+}
+
+fn sandbox_report(
+    sandbox: &Sandbox,
+    config: &CodeExecutionConfig,
+    bytes_written: u64,
+    entries_created: u64,
+) -> Value {
+    let (max_write_bytes, max_write_files) = config.write_quota();
+    json!({
         "sandbox": {
             "backend": "bubblewrap",
             "verified": true,
@@ -717,8 +926,8 @@ fn execute_code_handler(
         "workspace_limits": {
             "max_new_bytes": max_write_bytes,
             "max_new_entries": max_write_files,
-            "bytes_written": rpc.bytes_written(),
-            "entries_created": rpc.entries_created(),
+            "bytes_written": bytes_written,
+            "entries_created": entries_created,
             "enforcement": "hard descriptor-relative write-time accounting in the write_file RPC; the host workspace is mounted read-only to the script, and scratch home and /tmp are kernel size-bounded tmpfs mounts",
             "metering": "none (no periodic tree walk)"
         },
@@ -735,31 +944,2943 @@ fn execute_code_handler(
             "patch": "sandbox-local read plus quota-accounted write_file RPC",
             "write_file": "descriptor-relative no-follow parent walk with write-time byte/entry accounting",
             "terminal": "foreground shell in the same sandbox with a fixed simple-utility allowlist"
-        },
-        "kernel": {
-            "persistent": false,
-            "reused": false,
-            "mode": "per-call",
-            "state_reset": false,
-            "reset_requested": reset,
-            "note": "this candidate has no persistent kernel; every call starts a fresh sandboxed process"
         }
-    });
-    if let Some(message) = error {
-        result["error"] = json!(message);
-    }
-    if let Some(fallback) = cwd_fallback {
-        result["cwd_fallback"] = json!(fallback);
-    }
-    if !errors.is_empty() {
-        result["tool_errors"] = json!(errors);
-    }
-    redact_json_value(&mut result, &sandbox.key);
-    Ok(result)
+    })
 }
 
 fn round_seconds(duration: Duration) -> f64 {
     (duration.as_secs_f64() * 100.0).round() / 100.0
+}
+
+fn python_identifier(part: &str) -> bool {
+    let mut chars = part.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first != '_' && !first.is_alphabetic() {
+        return false;
+    }
+    chars.all(|character| character == '_' || character.is_alphanumeric())
+}
+
+const MAX_SPILLED_STDOUT_CHARS: usize = 5_000_000;
+
+fn sanitize_output_text(text: &str) -> String {
+    let stripped = crate::util::text::strip_ansi(text);
+    crate::util::redact::redact_shapes(&stripped)
+}
+
+fn merge_warning(existing: Option<&str>, added: Option<String>) -> Option<String> {
+    match (
+        existing.filter(|value| !value.is_empty()),
+        added.filter(|value| !value.is_empty()),
+    ) {
+        (Some(existing), Some(added)) => Some(format!("{existing} {added}")),
+        (Some(existing), None) => Some(existing.to_owned()),
+        (None, Some(added)) => Some(added),
+        (None, None) => None,
+    }
+}
+
+fn truncate_spill_text(text: &str) -> String {
+    let count = text.chars().count();
+    if count <= MAX_SPILLED_STDOUT_CHARS {
+        return text.to_owned();
+    }
+    let end = text
+        .char_indices()
+        .nth(MAX_SPILLED_STDOUT_CHARS)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    format!(
+        "{}\n\n[... spill capped at {} bytes ...]",
+        &text[..end],
+        format_number(MAX_SPILLED_STDOUT_CHARS as u64)
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn spill_full_stdout(text: &str, secret: &str) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut body = truncate_spill_text(text);
+    redact_in_place(&mut body, secret);
+    let digest = hex_encode(&Sha256::digest(body.as_bytes()));
+    let digest = &digest[..12];
+    let layout = crate::home::HomeLayout::active().ok()?;
+    let dir = layout.exec_cache_dir();
+    fs::create_dir_all(&dir).ok()?;
+    let dir_fd = open_directory_no_symlinks(&dir, OFlags::PATH | OFlags::DIRECTORY).ok()?;
+    let _ = rfs::fchmod(&dir_fd, Mode::RUSR | Mode::WUSR | Mode::XUSR);
+    let file_name = format!("stdout-{digest}.txt");
+    let fd = rfs::openat(
+        &dir_fd,
+        file_name.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .ok()?;
+    let mut file = File::from(fd);
+    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    file.write_all(body.as_bytes()).ok()?;
+    let _ = file.sync_all();
+    // Keep the published directory owner-only, matching the spill file.
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    Some(dir.join(file_name).to_string_lossy().into_owned())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spill_full_stdout(_text: &str, _secret: &str) -> Option<String> {
+    None
+}
+
+fn stdout_spill_warning(path: Option<&str>) -> String {
+    match path {
+        Some(path) => format!(
+            "execute_code stdout was truncated (head/tail shown); the script did run. FULL output saved to {path} — page it with read_file(path=\"{path}\", offset=...) instead of re-running."
+        ),
+        None => "execute_code stdout was truncated; the script did run, but only the captured head/tail output is included. Re-run only with narrower output if the omitted data is required.".to_owned(),
+    }
+}
+
+fn stale_modules_warning(payload: &Value) -> Option<String> {
+    let names: Vec<&str> = payload
+        .get("stale_modules")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| {
+            name.chars().count() <= 200
+                && !name.is_empty()
+                && name.split('.').all(python_identifier)
+        })
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let mut shown = names.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+    if names.len() > 8 {
+        shown.push_str(&format!(" and {} more", names.len() - 8));
+    }
+    let shown = sanitize_output_text(&shown);
+    Some(format!(
+        "Edited on disk after this kernel imported it: {shown}. If this cell used it without reloading, it ran the OLD code. Run importlib.reload(<module>) (and re-import any names taken from it), or call again with reset=true to start from fresh imports."
+    ))
+}
+
+// ── Persistent session kernels ──────────────────────────────────────────────
+
+const MAX_KERNEL_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct KernelKey {
+    owner: String,
+    python: Option<PathBuf>,
+    cwd: Option<PathBuf>,
+    private_root: Option<PathBuf>,
+    workspace_root: Option<PathBuf>,
+    bwrap: Option<PathBuf>,
+}
+
+struct SessionKernel {
+    #[allow(dead_code)]
+    id: u64,
+    attached: AtomicUsize,
+    inner: Mutex<Option<KernelInner>>,
+}
+
+struct KernelEntry {
+    kernel: Arc<SessionKernel>,
+    last_used: Instant,
+    idle_timeout: Duration,
+}
+
+struct KernelRegistry {
+    next_id: u64,
+    entries: HashMap<KernelKey, KernelEntry>,
+}
+
+fn session_kernel_registry() -> &'static Mutex<KernelRegistry> {
+    static REGISTRY: OnceLock<Mutex<KernelRegistry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        Mutex::new(KernelRegistry {
+            next_id: 0,
+            entries: HashMap::new(),
+        })
+    })
+}
+
+fn session_kernel_condvar() -> &'static Condvar {
+    static CONDVAR: OnceLock<Condvar> = OnceLock::new();
+    CONDVAR.get_or_init(Condvar::new)
+}
+
+fn ensure_session_kernel_reaper() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let _ = thread::Builder::new()
+            .name("hermes-kernel-idle-reaper".to_owned())
+            .spawn(|| loop {
+                let doomed = {
+                    let mut registry = session_kernel_registry()
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    loop {
+                        let now = Instant::now();
+                        let expired: Vec<KernelKey> = registry
+                            .entries
+                            .iter()
+                            .filter(|(_, entry)| {
+                                entry.kernel.attached.load(Ordering::SeqCst) == 0
+                                    && now.saturating_duration_since(entry.last_used)
+                                        >= entry.idle_timeout
+                            })
+                            .map(|(key, _)| key.clone())
+                            .collect();
+                        if !expired.is_empty() {
+                            break expired
+                                .into_iter()
+                                .filter_map(|key| {
+                                    registry.entries.remove(&key).map(|entry| entry.kernel)
+                                })
+                                .collect::<Vec<_>>();
+                        }
+                        let wait = registry
+                            .entries
+                            .iter()
+                            .filter(|(_, entry)| entry.kernel.attached.load(Ordering::SeqCst) == 0)
+                            .map(|(_, entry)| {
+                                entry
+                                    .idle_timeout
+                                    .saturating_sub(now.saturating_duration_since(entry.last_used))
+                            })
+                            .min()
+                            .unwrap_or(Duration::from_secs(30))
+                            .min(Duration::from_secs(30))
+                            .max(Duration::from_millis(50));
+                        let (guard, _) = session_kernel_condvar()
+                            .wait_timeout(registry, wait)
+                            .unwrap_or_else(|error| error.into_inner());
+                        registry = guard;
+                    }
+                };
+                for kernel in doomed {
+                    teardown_session_kernel(&kernel);
+                }
+            });
+    });
+}
+
+fn kernel_key(config: &CodeExecutionConfig, context: &ToolContext) -> KernelKey {
+    KernelKey {
+        owner: context
+            .session_key()
+            .map(str::to_owned)
+            .unwrap_or_else(|| context.owner_id().to_owned()),
+        python: config.python.clone(),
+        cwd: config.cwd.clone(),
+        private_root: config.private_root.clone(),
+        workspace_root: config.workspace_root.clone(),
+        bwrap: config.bwrap.clone(),
+    }
+}
+
+fn teardown_session_kernel(kernel: &Arc<SessionKernel>) {
+    let taken = {
+        let mut guard = kernel
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        guard.take()
+    };
+    drop(taken);
+}
+
+fn shutdown_session_kernels_matching(mut predicate: impl FnMut(&str) -> bool) -> usize {
+    let doomed: Vec<Arc<SessionKernel>> = {
+        let mut registry = session_kernel_registry()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let keys: Vec<KernelKey> = registry
+            .entries
+            .keys()
+            .filter(|key| predicate(&key.owner))
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| registry.entries.remove(&key).map(|entry| entry.kernel))
+            .collect()
+    };
+    let mut count = doomed.len();
+    for kernel in doomed {
+        teardown_session_kernel(&kernel);
+    }
+    count += shutdown_remote_kernels_matching(|owner| predicate(owner));
+    count
+}
+
+struct KernelLease {
+    key: KernelKey,
+    kernel: Arc<SessionKernel>,
+}
+
+impl Drop for KernelLease {
+    fn drop(&mut self) {
+        let orphaned = {
+            let mut registry = session_kernel_registry()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let previous = self.kernel.attached.fetch_sub(1, Ordering::SeqCst);
+            let remaining = previous.saturating_sub(1);
+            let registered = registry
+                .entries
+                .get_mut(&self.key)
+                .filter(|entry| Arc::ptr_eq(&entry.kernel, &self.kernel))
+                .map(|entry| {
+                    entry.last_used = Instant::now();
+                })
+                .is_some();
+            !registered && remaining == 0
+        };
+        session_kernel_condvar().notify_all();
+        if orphaned {
+            teardown_session_kernel(&self.kernel);
+        }
+    }
+}
+
+fn acquire_session_kernel(
+    config: &CodeExecutionConfig,
+    context: &ToolContext,
+    reset: bool,
+) -> Result<(KernelLease, bool, bool), ToolError> {
+    let key = kernel_key(config, context);
+    let idle = config.kernel_idle_timeout_effective();
+    let max_live = config.max_session_kernels_effective();
+    let now = Instant::now();
+    let mut doomed: Vec<Arc<SessionKernel>> = Vec::new();
+    let mut state_reset = false;
+    let mut reused = false;
+    let mut lease_kernel: Option<Arc<SessionKernel>> = None;
+    {
+        let mut registry = session_kernel_registry()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let expired: Vec<KernelKey> = registry
+            .entries
+            .iter()
+            .filter(|(_, entry)| {
+                entry.kernel.attached.load(Ordering::SeqCst) == 0
+                    && now.saturating_duration_since(entry.last_used) >= idle
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for expired_key in expired {
+            if let Some(entry) = registry.entries.remove(&expired_key) {
+                doomed.push(entry.kernel);
+            }
+        }
+        if reset {
+            if let Some(entry) = registry.entries.remove(&key) {
+                state_reset = true;
+                if entry.kernel.attached.load(Ordering::SeqCst) == 0 {
+                    doomed.push(entry.kernel);
+                }
+            }
+        } else if let Some(entry) = registry.entries.get_mut(&key) {
+            entry.kernel.attached.fetch_add(1, Ordering::SeqCst);
+            entry.last_used = now;
+            entry.idle_timeout = idle;
+            reused = true;
+            lease_kernel = Some(Arc::clone(&entry.kernel));
+        }
+        if lease_kernel.is_none() {
+            while registry.entries.len() >= max_live {
+                let victim = registry
+                    .entries
+                    .iter()
+                    .filter(|(_, entry)| entry.kernel.attached.load(Ordering::SeqCst) == 0)
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(key, _)| key.clone());
+                let Some(victim) = victim else {
+                    break;
+                };
+                if let Some(entry) = registry.entries.remove(&victim) {
+                    doomed.push(entry.kernel);
+                }
+            }
+            registry.next_id = registry.next_id.wrapping_add(1);
+            let id = registry.next_id;
+            let kernel = Arc::new(SessionKernel {
+                id,
+                attached: AtomicUsize::new(1),
+                inner: Mutex::new(None),
+            });
+            registry.entries.insert(
+                key.clone(),
+                KernelEntry {
+                    kernel: Arc::clone(&kernel),
+                    last_used: now,
+                    idle_timeout: idle,
+                },
+            );
+            lease_kernel = Some(kernel);
+        }
+    }
+    session_kernel_condvar().notify_all();
+    ensure_session_kernel_reaper();
+    for kernel in doomed {
+        teardown_session_kernel(&kernel);
+    }
+    let kernel = lease_kernel.expect("a session kernel lease is always selected");
+    Ok((
+        KernelLease {
+            key,
+            kernel: Arc::clone(&kernel),
+        },
+        reused,
+        state_reset,
+    ))
+}
+
+fn remove_session_kernel_entry(key: &KernelKey, kernel: &Arc<SessionKernel>) {
+    let mut registry = session_kernel_registry()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(entry) = registry.entries.get(key) {
+        if Arc::ptr_eq(&entry.kernel, kernel) {
+            registry.entries.remove(key);
+        }
+    }
+}
+
+/// Keeps the thread that spawned a persistent kernel alive for as long as the
+/// kernel lives. Bubblewrap's `--die-with-parent` installs `PR_SET_PDEATHSIG`,
+/// which Linux ties to the spawning *thread*; tool dispatch runs each call on
+/// a fresh worker thread, so the kernel must be spawned from a supervisor
+/// thread owned by the kernel itself rather than from the dispatch worker.
+struct KernelSupervisor {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+struct KernelSpawn {
+    sandbox: Sandbox,
+    workspace: Workspace,
+    interpreter: Interpreter,
+    child: ChildGuard,
+}
+
+impl KernelSupervisor {
+    fn spawn(
+        sandbox: Sandbox,
+        workspace: Workspace,
+        interpreter: Interpreter,
+    ) -> Result<(Self, KernelSpawn), ToolError> {
+        let (spawn_tx, spawn_rx) = std::sync::mpsc::channel::<Result<KernelSpawn, ToolError>>();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let thread = thread::Builder::new()
+            .name("hermes-kernel-supervisor".to_owned())
+            .spawn(move || {
+                let spawned = (|| -> Result<KernelSpawn, ToolError> {
+                    let mut command =
+                        sandbox.command(&interpreter, &workspace, SandboxMode::Kernel)?;
+                    command.stdin(Stdio::piped());
+                    let spawn_fds = sandbox.spawn_fds(&workspace, &interpreter);
+                    let child = spawn_sandboxed(command, &spawn_fds).map_err(|error| {
+                        ToolError::handler(format!(
+                            "execute_code could not start the sandboxed session kernel: {error}"
+                        ))
+                    })?;
+                    Ok(KernelSpawn {
+                        sandbox,
+                        workspace,
+                        interpreter,
+                        child,
+                    })
+                })();
+                let waiting = spawned.is_ok();
+                if spawn_tx.send(spawned).is_ok() && waiting {
+                    let _ = stop_rx.recv();
+                }
+            })
+            .map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not start the session kernel supervisor: {error}"
+                ))
+            })?;
+        match spawn_rx.recv() {
+            Ok(Ok(parts)) => Ok((
+                Self {
+                    stop: Some(stop_tx),
+                    thread: Some(thread),
+                },
+                parts,
+            )),
+            Ok(Err(error)) => {
+                drop(stop_tx);
+                let _ = thread.join();
+                Err(error)
+            }
+            Err(_) => {
+                drop(stop_tx);
+                let _ = thread.join();
+                Err(ToolError::internal(
+                    "session kernel supervisor exited before spawning the kernel",
+                ))
+            }
+        }
+    }
+}
+
+impl Drop for KernelSupervisor {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct KernelInner {
+    child: ChildGuard,
+    supervisor: KernelSupervisor,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    parser: KernelStdoutParser,
+    sequence: RpcSequence,
+    execution_count: u64,
+    sandbox: Sandbox,
+    #[allow(dead_code)]
+    workspace: Workspace,
+    #[allow(dead_code)]
+    interpreter: Interpreter,
+    cwd: PathBuf,
+    cwd_source: &'static str,
+    cwd_fallback: Option<String>,
+}
+
+struct KernelStdoutParser {
+    pending: Vec<u8>,
+    frames: std::collections::VecDeque<Result<Vec<u8>, String>>,
+    raw: Capture,
+    marker: Vec<u8>,
+}
+
+impl KernelStdoutParser {
+    fn new(sentinel: &str) -> Self {
+        Self {
+            pending: Vec::new(),
+            frames: std::collections::VecDeque::new(),
+            raw: Capture::default(),
+            marker: format!("\n{sentinel} ").into_bytes(),
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        self.pending.extend_from_slice(bytes);
+        loop {
+            let Some(position) = find_subslice(&self.pending, &self.marker) else {
+                let keep = self.marker.len().saturating_sub(1);
+                if self.pending.len() > keep {
+                    let drain = self.pending.len() - keep;
+                    let raw = self.pending[..drain].to_vec();
+                    self.raw
+                        .push(&raw, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES);
+                    self.pending.drain(..drain);
+                }
+                return;
+            };
+            let digits_start = position + self.marker.len();
+            let Some(newline) = self.pending[digits_start..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+            else {
+                if self.pending.len().saturating_sub(digits_start) > 20 {
+                    let raw = self.pending[..digits_start].to_vec();
+                    self.raw
+                        .push(&raw, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES);
+                    self.pending.drain(..digits_start);
+                    continue;
+                }
+                if position > 0 {
+                    let raw = self.pending[..position].to_vec();
+                    self.raw
+                        .push(&raw, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES);
+                    self.pending.drain(..position);
+                }
+                return;
+            };
+            let digits_end = digits_start + newline;
+            let length = std::str::from_utf8(&self.pending[digits_start..digits_end])
+                .ok()
+                .and_then(|text| text.parse::<usize>().ok());
+            let Some(length) = length else {
+                let raw = self.pending[..=digits_end].to_vec();
+                self.raw
+                    .push(&raw, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES);
+                self.pending.drain(..=digits_end);
+                continue;
+            };
+            if length > MAX_KERNEL_FRAME_BYTES {
+                self.frames.push_back(Err(format!(
+                    "the session kernel sent an oversized result frame ({length} bytes)"
+                )));
+                self.pending.clear();
+                return;
+            }
+            let body_start = digits_end + 1;
+            if self.pending.len() < body_start.saturating_add(length) {
+                if position > 0 {
+                    let raw = self.pending[..position].to_vec();
+                    self.raw
+                        .push(&raw, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES);
+                    self.pending.drain(..position);
+                }
+                return;
+            }
+            if position > 0 {
+                let raw = self.pending[..position].to_vec();
+                self.raw
+                    .push(&raw, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES);
+            }
+            let body = self.pending[body_start..body_start + length].to_vec();
+            self.pending.drain(..body_start + length);
+            self.frames.push_back(Ok(body));
+        }
+    }
+
+    fn take_frame(&mut self) -> Option<Result<Vec<u8>, String>> {
+        self.frames.pop_front()
+    }
+
+    fn flush_trailing_raw(&mut self) {
+        if !self.pending.is_empty() {
+            let raw = std::mem::take(&mut self.pending);
+            self.raw
+                .push(&raw, MAX_EXECUTE_CODE_STDOUT_BYTES, STDOUT_HEAD_BYTES);
+        }
+    }
+
+    fn drain_raw(&mut self) -> Capture {
+        self.flush_trailing_raw();
+        self.frames.clear();
+        std::mem::take(&mut self.raw)
+    }
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+#[cfg(target_os = "linux")]
+fn make_pipe_nonblocking<T: AsFd>(pipe: &T) -> Result<(), ToolError> {
+    let flags = rfs::fcntl_getfl(pipe).map_err(|error| {
+        ToolError::internal(format!(
+            "execute_code could not inspect its session kernel pipe: {error}"
+        ))
+    })?;
+    rfs::fcntl_setfl(pipe, flags | OFlags::NONBLOCK).map_err(|error| {
+        ToolError::internal(format!(
+            "execute_code could not make its session kernel pipe nonblocking: {error}"
+        ))
+    })?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn make_pipe_nonblocking<T>(_pipe: &T) -> Result<(), ToolError> {
+    Err(ToolError::handler(
+        "execute_code session kernels require the Linux bubblewrap backend",
+    ))
+}
+
+fn pump_kernel_stdout(
+    parser: &mut KernelStdoutParser,
+    stdout: &mut ChildStdout,
+) -> Result<(), ToolError> {
+    let mut buffer = [0u8; 16 * 1024];
+    loop {
+        match stdout.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(read) => parser.push(&buffer[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(ToolError::handler(format!(
+                    "execute_code could not read the session kernel stdout: {error}"
+                )))
+            }
+        }
+    }
+}
+
+fn pump_kernel_stderr(capture: &mut Capture, stderr: &mut ChildStderr) -> Result<(), ToolError> {
+    let mut buffer = [0u8; 16 * 1024];
+    loop {
+        match stderr.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(read) => capture.push(
+                &buffer[..read],
+                MAX_EXECUTE_CODE_STDERR_BYTES,
+                STDERR_HEAD_BYTES,
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(ToolError::handler(format!(
+                    "execute_code could not read the session kernel stderr: {error}"
+                )))
+            }
+        }
+    }
+}
+
+fn spawn_kernel_inner(
+    config: &CodeExecutionConfig,
+    context: &ToolContext,
+) -> Result<KernelInner, ToolError> {
+    let backend = SandboxBackend::resolve(config, context)?;
+    context.check()?;
+    let sandbox = Sandbox::create(config, &backend, "")?;
+    let (cwd, cwd_source, cwd_fallback, trusted_root) =
+        resolve_script_cwd(config, &sandbox, context)?;
+    let workspace = match &trusted_root {
+        Some(root) => Workspace::open_under(root, &cwd)?,
+        None => Workspace::open(&cwd)?,
+    };
+    let interpreter = resolve_interpreter_and_verify(config, &sandbox, &workspace, context)?;
+    context.check()?;
+    let (
+        supervisor,
+        KernelSpawn {
+            sandbox,
+            workspace,
+            interpreter,
+            mut child,
+        },
+    ) = KernelSupervisor::spawn(sandbox, workspace, interpreter)?;
+    let mut stdin = match child.take_stdin() {
+        Some(stdin) => stdin,
+        None => {
+            child.kill_job();
+            return Err(ToolError::internal(
+                "execute_code lost its session kernel capability stdin pipe",
+            ));
+        }
+    };
+    let config_line = sandbox.rpc_config_line();
+    if let Err(error) = stdin
+        .write_all(config_line.as_bytes())
+        .and_then(|()| stdin.flush())
+    {
+        child.kill_job();
+        return Err(ToolError::handler(format!(
+            "execute_code could not deliver the sandbox RPC capability to the session kernel: {error}"
+        )));
+    }
+    let stdout = match child.take_stdout() {
+        Some(stdout) => stdout,
+        None => {
+            child.kill_job();
+            return Err(ToolError::internal(
+                "execute_code lost its session kernel stdout pipe",
+            ));
+        }
+    };
+    let stderr = match child.take_stderr() {
+        Some(stderr) => stderr,
+        None => {
+            child.kill_job();
+            return Err(ToolError::internal(
+                "execute_code lost its session kernel stderr pipe",
+            ));
+        }
+    };
+    make_pipe_nonblocking(&stdout)?;
+    make_pipe_nonblocking(&stderr)?;
+    let parser = KernelStdoutParser::new(&sandbox.sentinel);
+    Ok(KernelInner {
+        child,
+        supervisor,
+        stdin,
+        stdout,
+        stderr,
+        parser,
+        sequence: RpcSequence::new(),
+        execution_count: 0,
+        sandbox,
+        workspace,
+        interpreter,
+        cwd,
+        cwd_source,
+        cwd_fallback,
+    })
+}
+
+enum KernelCellOutcome {
+    Reply,
+    Timeout { seconds: f64, window_seconds: f64 },
+    Dead(String),
+    Cancelled,
+}
+
+struct KernelCellRun {
+    outcome: KernelCellOutcome,
+    payload: Value,
+    raw_stdout: Capture,
+    raw_stderr: Capture,
+    tool_calls_made: usize,
+    tool_errors: Vec<Value>,
+    bytes_written: u64,
+    entries_created: u64,
+    execution_count_after: u64,
+}
+
+fn run_kernel_cell(
+    config: &CodeExecutionConfig,
+    context: &ToolContext,
+    inner: &mut KernelInner,
+    code: &str,
+) -> Result<KernelCellRun, ToolError> {
+    let KernelInner {
+        child,
+        stdin,
+        stdout,
+        stderr,
+        parser,
+        sequence,
+        execution_count,
+        sandbox,
+        workspace,
+        interpreter,
+        cwd,
+        ..
+    } = inner;
+    // Raw output leaked between cells belongs to no cell.
+    let _ = parser.drain_raw();
+    let mut stderr_discard = Capture::default();
+    pump_kernel_stderr(&mut stderr_discard, stderr)?;
+
+    let cell_start = Instant::now();
+    let window = context.remaining().min(EXECUTE_CODE_TIMEOUT);
+    let window_seconds = round_seconds(window);
+    let deadline = cell_start + window.max(Duration::from_millis(1));
+    let exec_number = *execution_count + 1;
+    let request_line = {
+        let mut line = serde_json::to_string(&json!({
+            "id": format!("cell-{exec_number}"),
+            "code": code,
+        }))
+        .map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not encode a session kernel cell: {error}"
+            ))
+        })?;
+        line.push('\n');
+        line
+    };
+    let (max_write_bytes, max_write_files) = config.write_quota();
+    let mut rpc = RpcService::new(
+        context,
+        sandbox,
+        workspace,
+        cwd.clone(),
+        interpreter.clone(),
+        RpcLimits {
+            max_calls: config.tool_call_budget(),
+            max_write_bytes,
+            max_write_files,
+        },
+        sequence,
+    );
+
+    let outcome;
+
+    let mut payload = Value::Null;
+    let mut raw_stderr = Capture::default();
+    let write_result = stdin
+        .write_all(request_line.as_bytes())
+        .and_then(|()| stdin.flush());
+    if let Err(error) = write_result {
+        outcome = KernelCellOutcome::Dead(if error.kind() == std::io::ErrorKind::BrokenPipe {
+            "the session kernel exited before accepting the cell".to_owned()
+        } else {
+            format!("the cell could not be delivered to the session kernel: {error}")
+        });
+    } else {
+        loop {
+            pump_kernel_stdout(parser, stdout)?;
+            pump_kernel_stderr(&mut raw_stderr, stderr)?;
+            if let Some(frame) = parser.take_frame() {
+                match frame {
+                    Ok(body) => match serde_json::from_slice::<Value>(&body) {
+                        Ok(value) => {
+                            payload = value;
+                            outcome = KernelCellOutcome::Reply;
+                        }
+                        Err(error) => {
+                            outcome = KernelCellOutcome::Dead(format!(
+                                "the session kernel returned malformed result JSON: {error}"
+                            ));
+                        }
+                    },
+                    Err(problem) => outcome = KernelCellOutcome::Dead(problem),
+                }
+                break;
+            }
+            if context.is_cancelled() {
+                outcome = KernelCellOutcome::Cancelled;
+                break;
+            }
+            match child.poll_exited() {
+                Ok(true) => {
+                    // The cell may have written its reply and then exited
+                    // (SystemExit) between the pump above and this probe.
+                    pump_kernel_stdout(parser, stdout)?;
+                    pump_kernel_stderr(&mut raw_stderr, stderr)?;
+                    if let Some(frame) = parser.take_frame() {
+                        match frame {
+                            Ok(body) => match serde_json::from_slice::<Value>(&body) {
+                                Ok(value) => {
+                                    payload = value;
+                                    outcome = KernelCellOutcome::Reply;
+                                }
+                                Err(error) => {
+                                    outcome = KernelCellOutcome::Dead(format!(
+                                        "the session kernel returned malformed result JSON: {error}"
+                                    ));
+                                }
+                            },
+                            Err(problem) => outcome = KernelCellOutcome::Dead(problem),
+                        }
+                    } else {
+                        outcome = KernelCellOutcome::Dead(
+                            "the session kernel died while running the cell".to_owned(),
+                        );
+                    }
+                    break;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    outcome = KernelCellOutcome::Dead(format!(
+                        "the session kernel could not be waited for: {error}"
+                    ));
+                    break;
+                }
+            }
+            if Instant::now() + RESULT_MARGIN >= deadline {
+                outcome = KernelCellOutcome::Timeout {
+                    seconds: round_seconds(deadline.saturating_duration_since(cell_start)),
+                    window_seconds,
+                };
+                break;
+            }
+            rpc.service()?;
+            thread::sleep(RPC_POLL_INTERVAL);
+        }
+        pump_kernel_stderr(&mut raw_stderr, stderr)?;
+        pump_kernel_stdout(parser, stdout)?;
+    }
+    parser.flush_trailing_raw();
+    let raw_stdout = parser.drain_raw();
+
+    let tool_calls_made = rpc.calls;
+    let mut tool_errors = std::mem::take(&mut rpc.errors);
+    let bytes_written = rpc.bytes_written();
+    let entries_created = rpc.entries_created();
+    drop(rpc);
+
+    let execution_count_after = payload
+        .get("execution_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(exec_number);
+    *execution_count = execution_count_after;
+    for error in &mut tool_errors {
+        redact_json_value(error, &sandbox.key);
+    }
+
+    Ok(KernelCellRun {
+        outcome,
+        payload,
+        raw_stdout,
+        raw_stderr,
+        tool_calls_made,
+        tool_errors,
+        bytes_written,
+        entries_created,
+        execution_count_after,
+    })
+}
+
+fn discard_kernel_handle(lease: &KernelLease, inner_guard: &mut Option<KernelInner>) {
+    inner_guard.take();
+    remove_session_kernel_entry(&lease.key, &lease.kernel);
+}
+
+fn format_timeout_seconds(seconds: f64) -> String {
+    if (seconds - seconds.round()).abs() < f64::EPSILON {
+        format!("{}", seconds.round() as u64)
+    } else {
+        format!("{seconds:.2}")
+    }
+}
+
+fn execute_code_session_kernel(
+    config: &CodeExecutionConfig,
+    context: &ToolContext,
+    reset: bool,
+    code: &str,
+) -> Result<Value, ToolError> {
+    let mut reset_argument = reset;
+    let mut state_lost_pending = false;
+    let mut state_reset_pending = false;
+    let mut attempts = 0u8;
+    loop {
+        attempts += 1;
+        let (lease, reused, acquired_state_reset) =
+            acquire_session_kernel(config, context, reset_argument)?;
+        reset_argument = false;
+        context.check()?;
+        let mut inner_guard = lease
+            .kernel
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // A kernel can die while detached (killed outside, OOM). Probe it
+        // before accepting a cell; a dead kernel is a reset, like the oracle.
+        if inner_guard.is_some() {
+            let dead = inner_guard
+                .as_mut()
+                .map(|inner| inner.child.poll_exited().unwrap_or(true))
+                .unwrap_or(true);
+            if dead {
+                inner_guard.take();
+                remove_session_kernel_entry(&lease.key, &lease.kernel);
+                if attempts == 1 {
+                    state_reset_pending = true;
+                    state_lost_pending = true;
+                    drop(inner_guard);
+                    drop(lease);
+                    continue;
+                }
+                drop(inner_guard);
+                drop(lease);
+                return Err(ToolError::handler(
+                    "execute_code session kernel exited before a cell could run",
+                ));
+            }
+        }
+        if inner_guard.is_none() {
+            match spawn_kernel_inner(config, context) {
+                Ok(inner) => *inner_guard = Some(inner),
+                Err(error) => {
+                    remove_session_kernel_entry(&lease.key, &lease.kernel);
+                    drop(inner_guard);
+                    drop(lease);
+                    return Err(error);
+                }
+            }
+        }
+        let state_reset = acquired_state_reset || state_reset_pending;
+        let sandbox_key = inner_guard
+            .as_ref()
+            .map(|inner| inner.sandbox.key.clone())
+            .expect("session kernel was spawned above");
+        let sandbox_report = {
+            let inner = inner_guard
+                .as_ref()
+                .expect("session kernel was spawned above");
+            sandbox_report(&inner.sandbox, config, 0, 0)
+        };
+        let cwd = inner_guard
+            .as_ref()
+            .map(|inner| inner.cwd.clone())
+            .expect("session kernel was spawned above");
+        let cwd_source = inner_guard
+            .as_ref()
+            .map(|inner| inner.cwd_source)
+            .expect("session kernel was spawned above");
+        let cwd_fallback = inner_guard
+            .as_ref()
+            .and_then(|inner| inner.cwd_fallback.clone());
+
+        let started = Instant::now();
+        let run_result = run_kernel_cell(
+            config,
+            context,
+            inner_guard
+                .as_mut()
+                .expect("session kernel was spawned above"),
+            code,
+        );
+        let run = match run_result {
+            Ok(run) => run,
+            Err(error) => {
+                discard_kernel_handle(&lease, &mut inner_guard);
+                drop(inner_guard);
+                drop(lease);
+                return Err(error);
+            }
+        };
+        let duration_seconds = round_seconds(started.elapsed());
+
+        if matches!(run.outcome, KernelCellOutcome::Cancelled) {
+            discard_kernel_handle(&lease, &mut inner_guard);
+            drop(inner_guard);
+            drop(lease);
+            return Err(ToolError::new(
+                ToolErrorCode::Cancelled,
+                "execute_code cancelled; the session kernel was killed and its state was lost",
+            ));
+        }
+
+        let payload_status = run
+            .payload
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let payload_stdout = run
+            .payload
+            .get("stdout")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let payload_stderr = run
+            .payload
+            .get("stderr")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let traceback = run
+            .payload
+            .get("traceback")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let raw_stdout_bytes = run.raw_stdout.bytes();
+        let raw_stderr_bytes = run.raw_stderr.bytes();
+        let full_stdout = sanitize_output_text(&format!(
+            "{payload_stdout}{}",
+            String::from_utf8_lossy(&raw_stdout_bytes)
+        ));
+        let full_stderr = sanitize_output_text(&format!(
+            "{payload_stderr}{}",
+            String::from_utf8_lossy(&raw_stderr_bytes)
+        ));
+        let clean_traceback = sanitize_output_text(traceback);
+        let full_stderr_with_trace = if payload_status == "error" && !clean_traceback.is_empty() {
+            format!("{full_stderr}{clean_traceback}")
+        } else {
+            full_stderr.clone()
+        };
+
+        let mut stdout_capture = Capture::default();
+        if !full_stdout.is_empty() {
+            stdout_capture.push(
+                full_stdout.as_bytes(),
+                MAX_EXECUTE_CODE_STDOUT_BYTES,
+                STDOUT_HEAD_BYTES,
+            );
+        }
+        let mut stderr_capture = Capture::default();
+        if !full_stderr_with_trace.is_empty() {
+            stderr_capture.push(
+                full_stderr_with_trace.as_bytes(),
+                MAX_EXECUTE_CODE_STDERR_BYTES,
+                STDERR_HEAD_BYTES,
+            );
+        }
+        let stdout_rendered =
+            render_capture(&stdout_capture, MAX_EXECUTE_CODE_STDOUT_BYTES, "STDOUT");
+        let stderr_rendered =
+            render_capture(&stderr_capture, MAX_EXECUTE_CODE_STDERR_BYTES, "STDERR");
+        let mut output = stdout_rendered.text.clone();
+        if !stderr_rendered.text.is_empty() {
+            output.push_str("\n--- stderr ---\n");
+            output.push_str(&stderr_rendered.text);
+        }
+
+        let mut ended = false;
+        let mut state_lost = false;
+        let mut discard = false;
+        let (status, exit_code, error_message): (&str, i64, Option<String>) = match run.outcome {
+            KernelCellOutcome::Timeout {
+                seconds,
+                window_seconds,
+            } => {
+                let _ = seconds;
+                let display = format_timeout_seconds(window_seconds);
+                let message = format!(
+                    "Cell timed out after {display}s; the session kernel was killed and its state was lost. The next execute_code call starts a fresh kernel."
+                );
+                output = if stdout_rendered.text.is_empty() {
+                    format!("⏰ {message}")
+                } else {
+                    format!("{}\n\n⏰ {message}", stdout_rendered.text)
+                };
+                ended = true;
+                state_lost = true;
+                discard = true;
+                ("timeout", -1, Some(message))
+            }
+            KernelCellOutcome::Dead(_detail) => {
+                let stderr_text = full_stderr.trim().to_owned();
+                let message = if stderr_text.is_empty() {
+                    "The session kernel died while running the cell.".to_owned()
+                } else {
+                    format!("The session kernel died while running the cell: {stderr_text}")
+                };
+                output = stdout_rendered.text.clone();
+                ended = true;
+                state_lost = true;
+                discard = true;
+                ("error", -1, Some(message))
+            }
+            KernelCellOutcome::Cancelled => unreachable!("handled above"),
+            KernelCellOutcome::Reply => match payload_status {
+                "error" => {
+                    let message = if clean_traceback.is_empty() {
+                        "Cell raised an exception.".to_owned()
+                    } else {
+                        clean_traceback.trim_end().to_owned()
+                    };
+                    ("error", 1, Some(message))
+                }
+                "exit" => {
+                    ended = true;
+                    discard = true;
+                    ("success", 0, None)
+                }
+                _ => ("success", 0, None),
+            },
+        };
+        if discard {
+            discard_kernel_handle(&lease, &mut inner_guard);
+        }
+        drop(inner_guard);
+        drop(lease);
+
+        let max_live = config.max_session_kernels_effective();
+        let mut result = json!({
+            "status": status,
+            "output": output,
+            "exit_code": exit_code,
+            "tool_calls_made": run.tool_calls_made,
+            "duration_seconds": duration_seconds,
+            "stdout_truncated": stdout_rendered.truncated,
+            "stdout_bytes_captured": stdout_rendered.captured,
+            "stdout_bytes_total": stdout_rendered.total,
+            "stdout_bytes_omitted": stdout_rendered.omitted,
+            "stderr_truncated": stderr_rendered.truncated,
+            "stderr_bytes_captured": stderr_rendered.captured,
+            "stderr_bytes_total": stderr_rendered.total,
+            "stderr_bytes_omitted": stderr_rendered.omitted,
+            "cwd": cwd.to_string_lossy(),
+            "cwd_source": cwd_source,
+            "kernel": {
+                "persistent": true,
+                "reused": reused,
+                "mode": "session",
+                "state_reset": state_reset,
+                "state_lost": state_lost || state_lost_pending,
+                "reset_requested": reset,
+                "execution_count": run.execution_count_after,
+                "ended": ended,
+                "note": "one verified bubblewrap sandbox per session; cells share interpreter state and the authenticated file RPC, and each cell gets a fresh tool budget"
+            }
+        });
+        if let Value::Object(report) = sandbox_report {
+            for (key, value) in report {
+                result[key] = value;
+            }
+        }
+        result["workspace_limits"]["bytes_written"] = json!(run.bytes_written);
+        result["workspace_limits"]["entries_created"] = json!(run.entries_created);
+        result["workspace_limits"]["max_kernels"] = json!(max_live);
+        if let Some(message) = error_message {
+            result["error"] = json!(message);
+        }
+        if let Some(fallback) = cwd_fallback {
+            result["cwd_fallback"] = json!(fallback);
+        }
+        if !run.tool_errors.is_empty() {
+            result["tool_errors"] = json!(run.tool_errors);
+        }
+        let spill_path = if stdout_rendered.truncated {
+            spill_full_stdout(&full_stdout, &sandbox_key)
+        } else {
+            None
+        };
+        if let Some(path) = &spill_path {
+            result["stdout_spill_path"] = json!(path);
+        }
+        let spill_warning = if stdout_rendered.truncated {
+            Some(stdout_spill_warning(spill_path.as_deref()))
+        } else {
+            None
+        };
+        if let Some(warning) = merge_warning(
+            spill_warning.as_deref(),
+            stale_modules_warning(&run.payload),
+        ) {
+            result["warning"] = json!(warning);
+        }
+        redact_in_place(&mut output, &sandbox_key);
+        result["output"] = json!(output);
+        redact_json_value(&mut result, &sandbox_key);
+        return Ok(result);
+    }
+}
+
+// ── Remote session kernels (terminal backends) ──────────────────────────────
+
+const REMOTE_CELL_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const REMOTE_CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
+
+const REMOTE_RUNNER_SOURCE: &str = r#"
+"""Auto-generated Hermes remote session-kernel runner (file cell protocol)."""
+import contextlib
+import io
+import json
+import os
+import sys
+import time
+import traceback
+
+KDIR = os.environ["HERMES_KERNEL_DIR"]
+CELLS = os.path.join(KDIR, "cells")
+_CAPTURE_LIMIT = __CAPTURE__
+IDLE_EXIT_SECONDS = __IDLE__
+
+
+def _clip(text):
+    if len(text) <= _CAPTURE_LIMIT:
+        return text, False
+    return text[:_CAPTURE_LIMIT], True
+
+
+GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
+_MODULE_RECORDS = {}
+_STDLIB_PREFIX = os.path.dirname(os.__file__) + os.sep
+_INSTALLED_MARKERS = (os.sep + "site-packages" + os.sep, os.sep + "dist-packages" + os.sep)
+
+
+def _edited_modules(report):
+    edited = []
+    for name, module in list(sys.modules.items()):
+        try:
+            fields = object.__getattribute__(module, "__dict__")
+            path, spec = fields.get("__file__"), fields.get("__spec__")
+            if (
+                not isinstance(name, str)
+                or not isinstance(path, str)
+                or not path.endswith(".py")
+                or path.startswith(_STDLIB_PREFIX)
+                or any(marker in path for marker in _INSTALLED_MARKERS)
+            ):
+                continue
+            mtime = os.stat(path).st_mtime_ns
+        except Exception:
+            continue
+        seen = _MODULE_RECORDS.get(name)
+        if report and seen is not None and seen[0] != mtime and seen[1] is spec:
+            edited.append(name)
+        if report or seen is None or seen[1] is not spec:
+            _MODULE_RECORDS[name] = (mtime, spec)
+    return sorted(edited)
+
+
+def _scan_edited_modules(report):
+    try:
+        return _edited_modules(report)
+    except Exception:
+        return []
+
+
+def run_cell(request, execution_count):
+    out, err = io.StringIO(), io.StringIO()
+    status, trace = "ok", ""
+    stale_modules = _scan_edited_modules(True)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            exec(compile(request.get("code", ""), "<cell>", "exec"), GLOBALS)
+    except SystemExit as exc:
+        status, trace = "exit", "SystemExit: " + repr(exc.code)
+    except BaseException:
+        status, trace = "error", traceback.format_exc()
+    _scan_edited_modules(False)
+    stdout_text, stdout_clipped = _clip(out.getvalue())
+    stderr_text, stderr_clipped = _clip(err.getvalue())
+    return {
+        "id": request.get("id", ""),
+        "status": status,
+        "stale_modules": stale_modules,
+        "stdout": stdout_text,
+        "stderr": stderr_text,
+        "stdout_clipped": stdout_clipped,
+        "stderr_clipped": stderr_clipped,
+        "traceback": trace,
+        "execution_count": execution_count,
+    }
+
+
+def main():
+    cwd = os.environ.get("HERMES_KERNEL_CWD", "")
+    if cwd:
+        try:
+            os.chdir(cwd)
+        except OSError:
+            pass
+    execution_count = 0
+    last_activity = time.time()
+    while True:
+        pending = sorted(
+            name for name in os.listdir(CELLS)
+            if name.startswith("cell_req_") and name.endswith(".json")
+        )
+        if not pending:
+            if time.time() - last_activity > IDLE_EXIT_SECONDS:
+                return
+            time.sleep(0.02)
+            continue
+        for name in pending:
+            req_path = os.path.join(CELLS, name)
+            try:
+                with open(req_path, "r", encoding="utf-8") as handle:
+                    request = json.load(handle)
+            except Exception:
+                continue
+            try:
+                os.remove(req_path)
+            except OSError:
+                pass
+            last_activity = time.time()
+            execution_count += 1
+            payload = run_cell(request, execution_count)
+            res_name = name.replace("cell_req_", "cell_res_")
+            tmp = os.path.join(CELLS, res_name + ".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False)
+            os.replace(tmp, os.path.join(CELLS, res_name))
+            if payload.get("status") == "exit":
+                return
+
+
+if __name__ == "__main__":
+    main()
+"#;
+
+struct RemoteKernel {
+    backend: Arc<dyn TerminalBackend>,
+    kind: BackendKind,
+    kernel_dir: String,
+    pid: String,
+    rpc_key: String,
+    call_id: String,
+    workspace: String,
+    state: Mutex<RemoteKernelState>,
+    run_lock: Mutex<()>,
+}
+
+struct RemoteKernelState {
+    attached: usize,
+    last_used: Instant,
+    cell_seq: u64,
+    sequence_next: u64,
+    execution_count: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct RemoteKernelKey {
+    owner: String,
+    kind: String,
+    backend: usize,
+}
+
+struct RemoteKernelRegistry {
+    entries: HashMap<RemoteKernelKey, Arc<RemoteKernel>>,
+}
+
+fn remote_kernel_registry() -> &'static Mutex<RemoteKernelRegistry> {
+    static REGISTRY: OnceLock<Mutex<RemoteKernelRegistry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        Mutex::new(RemoteKernelRegistry {
+            entries: HashMap::new(),
+        })
+    })
+}
+
+fn remote_hex(byte_count: usize) -> String {
+    let mut out = String::with_capacity(byte_count * 2);
+    while out.len() < byte_count * 2 {
+        out.push_str(&format!("{:016x}", rand::random::<u64>()));
+    }
+    out.truncate(byte_count * 2);
+    out
+}
+
+fn remote_shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn remote_error(error: TerminalError) -> ToolError {
+    ToolError::handler(format!("execute_code remote backend failed: {error}"))
+}
+
+fn remote_run(
+    backend: &Arc<dyn TerminalBackend>,
+    command: &str,
+    timeout: Duration,
+) -> Result<TerminalOutcome, TerminalError> {
+    let spec = TerminalSpec::new(command)
+        .with_timeout(timeout.min(Duration::from_secs(120)))
+        .with_output_limit(MAX_KERNEL_FRAME_BYTES);
+    backend.run(&spec)
+}
+
+fn remote_sh(
+    backend: &Arc<dyn TerminalBackend>,
+    command: &str,
+    timeout: Duration,
+) -> Result<String, ToolError> {
+    let outcome = remote_run(backend, command, timeout).map_err(remote_error)?;
+    if outcome.stdout.is_empty() && !outcome.stderr.is_empty() {
+        Ok(outcome.stderr)
+    } else {
+        Ok(outcome.stdout)
+    }
+}
+
+fn remote_checked(
+    backend: &Arc<dyn TerminalBackend>,
+    command: &str,
+    timeout: Duration,
+) -> Result<String, ToolError> {
+    let outcome = remote_run(backend, command, timeout).map_err(remote_error)?;
+    if outcome.timed_out {
+        return Err(ToolError::handler(format!(
+            "execute_code remote command timed out after {}s",
+            timeout.as_secs()
+        )));
+    }
+    if outcome.exit_code != 0 {
+        let detail = format!("{}{}", outcome.stderr, outcome.stdout);
+        let detail = truncate_chars(detail.trim(), 500);
+        return Err(ToolError::handler(format!(
+            "execute_code remote command failed (exit {}): {detail}",
+            outcome.exit_code
+        )));
+    }
+    Ok(outcome.stdout)
+}
+
+fn remote_write_bytes(
+    backend: &Arc<dyn TerminalBackend>,
+    path: &str,
+    bytes: &[u8],
+    atomic: bool,
+    mode: u32,
+) -> Result<(), ToolError> {
+    let target = if atomic {
+        format!("{path}.{}.tmp", rand::random::<u64>())
+    } else {
+        path.to_owned()
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    if encoded.is_empty() {
+        let command = format!(": > {}", remote_shell_quote(&target));
+        remote_checked(backend, &command, Duration::from_secs(15))?;
+    } else {
+        let mut first = true;
+        for chunk in encoded.as_bytes().chunks(24_000) {
+            let chunk = std::str::from_utf8(chunk).unwrap_or("");
+            let redirect = if first { ">" } else { ">>" };
+            let command = format!(
+                "printf '%s' {} | base64 -d {redirect} {}",
+                remote_shell_quote(chunk),
+                remote_shell_quote(&target)
+            );
+            remote_checked(backend, &command, Duration::from_secs(15))?;
+            first = false;
+        }
+    }
+    let chmod = format!("chmod {:o} {}", mode, remote_shell_quote(&target));
+    remote_checked(backend, &chmod, Duration::from_secs(15))?;
+    if atomic {
+        let publish = format!(
+            "mv -f {} {}",
+            remote_shell_quote(&target),
+            remote_shell_quote(path)
+        );
+        remote_checked(backend, &publish, Duration::from_secs(15))?;
+    }
+    Ok(())
+}
+
+fn remote_kernel_key(
+    config: &CodeExecutionConfig,
+    context: &ToolContext,
+    backend: &Arc<dyn TerminalBackend>,
+) -> RemoteKernelKey {
+    let _ = config;
+    RemoteKernelKey {
+        owner: context
+            .session_key()
+            .map(str::to_owned)
+            .unwrap_or_else(|| context.owner_id().to_owned()),
+        kind: backend.kind().as_str().to_owned(),
+        backend: Arc::as_ptr(backend) as *const () as usize,
+    }
+}
+
+fn kill_remote_kernel(kernel: &Arc<RemoteKernel>) {
+    let pid = remote_shell_quote(&kernel.pid);
+    let dir = remote_shell_quote(&kernel.kernel_dir);
+    let _ = remote_run(
+        &kernel.backend,
+        &format!("(pkill -TERM -P {pid} 2>/dev/null || true); kill {pid} 2>/dev/null || true"),
+        Duration::from_secs(10),
+    );
+    let _ = remote_run(
+        &kernel.backend,
+        &format!("rm -rf {dir}"),
+        Duration::from_secs(10),
+    );
+}
+
+fn discard_remote_kernel(key: &RemoteKernelKey, kernel: &Arc<RemoteKernel>) {
+    {
+        let mut registry = remote_kernel_registry()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(existing) = registry.entries.get(key) {
+            if Arc::ptr_eq(existing, kernel) {
+                registry.entries.remove(key);
+            }
+        }
+    }
+    kill_remote_kernel(kernel);
+}
+
+fn shutdown_remote_kernels_matching(mut predicate: impl FnMut(&str) -> bool) -> usize {
+    let doomed: Vec<Arc<RemoteKernel>> = {
+        let mut registry = remote_kernel_registry()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let keys: Vec<RemoteKernelKey> = registry
+            .entries
+            .keys()
+            .filter(|key| predicate(&key.owner))
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| registry.entries.remove(&key))
+            .collect()
+    };
+    let count = doomed.len();
+    for kernel in doomed {
+        kill_remote_kernel(&kernel);
+    }
+    count
+}
+
+fn spawn_remote_kernel(
+    config: &CodeExecutionConfig,
+    context: &ToolContext,
+    backend: &Arc<dyn TerminalBackend>,
+) -> Result<Arc<RemoteKernel>, ToolError> {
+    let kind = backend.kind();
+    let probe = remote_run(
+        backend,
+        "command -v python3 >/dev/null 2>&1 && echo OK",
+        Duration::from_secs(15),
+    )
+    .map_err(remote_error)?;
+    if !probe.stdout.contains("OK") {
+        return Err(ToolError::handler(format!(
+            "Python 3 is not available in the {} terminal environment. Install Python to use execute_code with remote backends.",
+            kind.as_str()
+        )));
+    }
+    let workspace = remote_sh(backend, "pwd", Duration::from_secs(15))?
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .next_back()
+        .unwrap_or("")
+        .to_owned();
+    if !workspace.starts_with('/') {
+        return Err(ToolError::handler(format!(
+            "execute_code remote backend {} did not report an absolute workspace",
+            kind.as_str()
+        )));
+    }
+    let kernel_dir = remote_checked(
+        backend,
+        "mktemp -d /tmp/hermes_rkernel_XXXXXX",
+        Duration::from_secs(15),
+    )?
+    .trim()
+    .to_owned();
+    if !kernel_dir.starts_with("/tmp/hermes_rkernel_") || kernel_dir.contains('\'') {
+        return Err(ToolError::handler(
+            "execute_code remote kernel could not create a private directory",
+        ));
+    }
+    let q_dir = remote_shell_quote(&kernel_dir);
+    let setup = format!(
+        "umask 077 && mkdir -p {q_dir}/cells {q_dir}/rpc && chmod 700 {q_dir} {q_dir}/cells {q_dir}/rpc"
+    );
+    if let Err(error) = remote_checked(backend, &setup, Duration::from_secs(15)) {
+        let _ = remote_run(backend, &format!("rm -rf {q_dir}"), Duration::from_secs(10));
+        return Err(error);
+    }
+    let rpc_key = remote_hex(32);
+    let call_id = remote_hex(16);
+    let idle_seconds = config.kernel_idle_timeout_effective().as_secs().max(1);
+    let runner = REMOTE_RUNNER_SOURCE
+        .replace("__CAPTURE__", &REMOTE_CAPTURE_LIMIT.to_string())
+        .replace("__IDLE__", &idle_seconds.to_string());
+    if let Err(error) = remote_write_bytes(
+        backend,
+        &format!("{kernel_dir}/kernel_runner.py"),
+        runner.as_bytes(),
+        true,
+        0o600,
+    )
+    .and_then(|()| {
+        remote_write_bytes(
+            backend,
+            &format!("{kernel_dir}/hermes_tools.py"),
+            EXECUTE_CODE_STUB.as_bytes(),
+            true,
+            0o600,
+        )
+    }) {
+        let _ = remote_run(backend, &format!("rm -rf {q_dir}"), Duration::from_secs(10));
+        return Err(error);
+    }
+    let rpc_config = serde_json::to_string(&json!({
+        "key": rpc_key,
+        "call": call_id,
+        "requests": format!("{kernel_dir}/rpc"),
+        "responses": format!("{kernel_dir}/rpc"),
+        "timeout": 300,
+        "sentinel": "",
+    }))
+    .map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code could not serialize remote RPC config: {error}"
+        ))
+    })?;
+    let env_file = format!(
+        "export HERMES_KERNEL_DIR={}\nexport HERMES_KERNEL_CWD={}\nexport HERMES_KERNEL_IDLE={}\nexport HERMES_EXECUTE_CODE_RPC_CONFIG={}\nexport PYTHONPATH={}\n",
+        remote_shell_quote(&kernel_dir),
+        remote_shell_quote(&workspace),
+        remote_shell_quote(&idle_seconds.to_string()),
+        remote_shell_quote(&rpc_config),
+        remote_shell_quote(&kernel_dir),
+    );
+    if let Err(error) = remote_write_bytes(
+        backend,
+        &format!("{kernel_dir}/kernel.env"),
+        env_file.as_bytes(),
+        false,
+        0o600,
+    ) {
+        let _ = remote_run(backend, &format!("rm -rf {q_dir}"), Duration::from_secs(10));
+        return Err(error);
+    }
+    let launch = format!(
+        "( cd {} && . ./kernel.env && rm -f ./kernel.env && touch runner.log && chmod 600 runner.log && {{ nohup python3 kernel_runner.py > runner.log 2>&1 & echo \"PID:$!\"; }} )",
+        q_dir
+    );
+    let started = match remote_sh(backend, &launch, Duration::from_secs(20)) {
+        Ok(started) => started,
+        Err(error) => {
+            let _ = remote_run(backend, &format!("rm -rf {q_dir}"), Duration::from_secs(10));
+            return Err(error);
+        }
+    };
+    let pid = started
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix("PID:"))
+        .map(str::trim)
+        .find(|value| !value.is_empty() && value.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or("")
+        .to_owned();
+    if pid.is_empty() {
+        let _ = remote_run(backend, &format!("rm -rf {q_dir}"), Duration::from_secs(10));
+        return Err(ToolError::handler(
+            "execute_code remote session kernel launch returned no PID",
+        ));
+    }
+    let alive = remote_sh(
+        backend,
+        &format!(
+            "kill -0 {} 2>/dev/null && echo ALIVE",
+            remote_shell_quote(&pid)
+        ),
+        Duration::from_secs(15),
+    )
+    .unwrap_or_default();
+    if !alive.contains("ALIVE") {
+        let log = remote_sh(
+            backend,
+            &format!("cat {q_dir}/runner.log 2>/dev/null"),
+            Duration::from_secs(10),
+        )
+        .unwrap_or_default();
+        let _ = remote_run(backend, &format!("rm -rf {q_dir}"), Duration::from_secs(10));
+        return Err(ToolError::handler(format!(
+            "execute_code remote session kernel died at spawn: {}",
+            truncate_chars(log.trim(), 500)
+        )));
+    }
+    context.check()?;
+    Ok(Arc::new(RemoteKernel {
+        backend: Arc::clone(backend),
+        kind,
+        kernel_dir,
+        pid,
+        rpc_key,
+        call_id,
+        workspace,
+        state: Mutex::new(RemoteKernelState {
+            attached: 1,
+            last_used: Instant::now(),
+            cell_seq: 0,
+            sequence_next: 1,
+            execution_count: 0,
+        }),
+        run_lock: Mutex::new(()),
+    }))
+}
+
+fn remote_kernel_alive(kernel: &Arc<RemoteKernel>) -> bool {
+    let command = format!(
+        "kill -0 {} 2>/dev/null && echo ALIVE",
+        remote_shell_quote(&kernel.pid)
+    );
+    remote_sh(&kernel.backend, &command, Duration::from_secs(15))
+        .map(|text| text.contains("ALIVE"))
+        .unwrap_or(false)
+}
+
+struct RemoteKernelLease {
+    key: RemoteKernelKey,
+    kernel: Arc<RemoteKernel>,
+}
+
+impl Drop for RemoteKernelLease {
+    fn drop(&mut self) {
+        let orphaned = {
+            let mut registry = remote_kernel_registry()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let registered = registry
+                .entries
+                .get(&self.key)
+                .map(|entry| Arc::ptr_eq(entry, &self.kernel))
+                .unwrap_or(false);
+            let mut state = self
+                .kernel
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let remaining = state.attached.saturating_sub(1);
+            state.attached = remaining;
+            state.last_used = Instant::now();
+            !registered && remaining == 0
+        };
+        if orphaned {
+            kill_remote_kernel(&self.kernel);
+        }
+    }
+}
+
+fn acquire_remote_kernel(
+    config: &CodeExecutionConfig,
+    context: &ToolContext,
+    backend: &Arc<dyn TerminalBackend>,
+    reset: bool,
+) -> Result<(RemoteKernelLease, bool, bool, bool), ToolError> {
+    let key = remote_kernel_key(config, context, backend);
+    let idle = config.kernel_idle_timeout_effective();
+    let max_live = config.max_session_kernels_effective();
+    let now = Instant::now();
+    let mut doomed: Vec<Arc<RemoteKernel>> = Vec::new();
+    let mut state_reset = false;
+    let mut reused = false;
+    let mut chosen: Option<Arc<RemoteKernel>> = None;
+    {
+        let mut registry = remote_kernel_registry()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let expired: Vec<RemoteKernelKey> = registry
+            .entries
+            .iter()
+            .filter(|(_, kernel)| {
+                let state = kernel
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                state.attached == 0 && now.duration_since(state.last_used) >= idle
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for expired_key in expired {
+            if let Some(kernel) = registry.entries.remove(&expired_key) {
+                doomed.push(kernel);
+            }
+        }
+        if reset {
+            if let Some(kernel) = registry.entries.remove(&key) {
+                state_reset = true;
+                let attached = kernel
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .attached;
+                if attached == 0 {
+                    doomed.push(kernel);
+                }
+            }
+        } else if let Some(kernel) = registry.entries.get(&key) {
+            let mut state = kernel
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            state.attached += 1;
+            state.last_used = now;
+            reused = true;
+            chosen = Some(Arc::clone(kernel));
+        }
+    }
+    for kernel in doomed {
+        kill_remote_kernel(&kernel);
+    }
+    let mut state_lost = false;
+    if let Some(kernel) = chosen.as_ref() {
+        if !remote_kernel_alive(kernel) {
+            let mut state = kernel
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            state.attached = state.attached.saturating_sub(1);
+            drop(state);
+            discard_remote_kernel(&key, kernel);
+            state_lost = true;
+            reused = false;
+            chosen = None;
+        }
+    }
+    if chosen.is_none() {
+        let kernel = spawn_remote_kernel(config, context, backend)?;
+        let inserted = {
+            let mut registry = remote_kernel_registry()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(existing) = registry.entries.get(&key) {
+                let mut state = existing
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                state.attached += 1;
+                state.last_used = Instant::now();
+                reused = true;
+                let existing = Arc::clone(existing);
+                drop(state);
+                Some(existing)
+            } else {
+                registry.entries.insert(key.clone(), Arc::clone(&kernel));
+                None
+            }
+        };
+        if let Some(existing) = inserted {
+            kill_remote_kernel(&kernel);
+            chosen = Some(existing);
+        } else {
+            chosen = Some(kernel);
+        }
+    }
+    let kernel = chosen.expect("remote kernel is selected above");
+    let mut evicted: Vec<Arc<RemoteKernel>> = Vec::new();
+    {
+        let mut registry = remote_kernel_registry()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if registry.entries.len() > max_live {
+            let mut victims: Vec<RemoteKernelKey> = registry
+                .entries
+                .iter()
+                .filter(|(entry_key, entry)| {
+                    **entry_key != key && {
+                        let state = entry
+                            .state
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        state.attached == 0
+                    }
+                })
+                .map(|(entry_key, _)| entry_key.clone())
+                .collect();
+            victims.sort_by_key(|entry_key| {
+                registry
+                    .entries
+                    .get(entry_key)
+                    .and_then(|entry| entry.state.lock().ok().map(|state| state.last_used))
+                    .unwrap_or(now)
+            });
+            let over = registry.entries.len().saturating_sub(max_live);
+            for victim_key in victims.into_iter().take(over) {
+                if let Some(victim) = registry.entries.remove(&victim_key) {
+                    evicted.push(victim);
+                }
+            }
+        }
+    }
+    for victim in evicted {
+        kill_remote_kernel(&victim);
+    }
+    Ok((
+        RemoteKernelLease {
+            key,
+            kernel: Arc::clone(&kernel),
+        },
+        reused,
+        state_reset,
+        state_lost,
+    ))
+}
+
+struct RemoteRpcState<'a> {
+    backend: &'a Arc<dyn TerminalBackend>,
+    kernel_dir: &'a str,
+    workspace: &'a str,
+    key: &'a str,
+    call_id: &'a str,
+    sequence: RpcSequence,
+    context: &'a ToolContext,
+    calls: usize,
+    max_calls: usize,
+    bytes_written: u64,
+    entries_created: u64,
+    max_write_bytes: u64,
+    max_write_files: u64,
+    errors: Vec<Value>,
+    log_entries: usize,
+}
+
+fn remote_resolve_path(workspace: &str, raw: &str, allow_root: bool) -> Result<String, String> {
+    if raw.is_empty() {
+        return Err("path must not be empty".to_owned());
+    }
+    if raw.contains('\0') {
+        return Err("path must not contain NUL bytes".to_owned());
+    }
+    if raw.starts_with('~') {
+        return Err("path does not expand '~'; use a path under the workspace".to_owned());
+    }
+    fn normalize(path: &Path) -> Result<PathBuf, String> {
+        let mut out = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::RootDir => out.push("/"),
+                Component::CurDir => {}
+                Component::Normal(part) => out.push(part),
+                Component::ParentDir => {
+                    return Err("path must not contain '..'".to_owned());
+                }
+                Component::Prefix(_) => {
+                    return Err("path has an unsupported prefix".to_owned());
+                }
+            }
+        }
+        if !out.is_absolute() {
+            return Err("path is not absolute".to_owned());
+        }
+        Ok(out)
+    }
+    let base = normalize(Path::new(workspace))?;
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        base.join(raw)
+    };
+    let resolved = normalize(&candidate)?;
+    if resolved != base && !resolved.starts_with(&base) {
+        return Err("path resolves outside the remote workspace".to_owned());
+    }
+    if !allow_root && resolved == base {
+        return Err("path does not name a file".to_owned());
+    }
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
+impl<'a> RemoteRpcState<'a> {
+    fn poll(&mut self) -> Result<(), ToolError> {
+        let rpc_dir = format!("{}/rpc", self.kernel_dir);
+        let listing = remote_sh(
+            self.backend,
+            &format!("ls -1 {} 2>/dev/null", remote_shell_quote(&rpc_dir)),
+            Duration::from_secs(15),
+        )
+        .unwrap_or_default();
+        let names: Vec<String> = listing
+            .lines()
+            .map(str::trim)
+            .filter(|name| name.starts_with("req_") && name.ends_with(".json"))
+            .map(str::to_owned)
+            .collect();
+        for name in names {
+            let path = format!("{rpc_dir}/{name}");
+            let outcome = match remote_run(
+                self.backend,
+                &format!("cat {} 2>/dev/null", remote_shell_quote(&path)),
+                Duration::from_secs(15),
+            ) {
+                Ok(outcome) => outcome,
+                Err(_) => continue,
+            };
+            if !outcome.succeeded() || outcome.stdout.trim().is_empty() {
+                continue;
+            }
+            let _ = remote_run(
+                self.backend,
+                &format!("rm -f {}", remote_shell_quote(&path)),
+                Duration::from_secs(10),
+            );
+            if outcome.stdout.len() > MAX_RPC_REQUEST_BYTES {
+                continue;
+            }
+            let body = outcome.stdout.trim().to_owned();
+            let Ok(envelope) = serde_json::from_str::<Value>(&body) else {
+                continue;
+            };
+            let Some(sequence) = envelope.get("seq").and_then(Value::as_u64) else {
+                continue;
+            };
+            if let Err(message) = self.sequence.check(sequence) {
+                let _ = self.respond(sequence, rpc_error(&message, "invalid_arguments"));
+                self.sequence.advance(sequence);
+                continue;
+            }
+            let Some(body) = envelope.get("body").and_then(Value::as_str) else {
+                let _ = self.respond(
+                    sequence,
+                    rpc_error(
+                        "RPC request is missing its authenticated body",
+                        "invalid_arguments",
+                    ),
+                );
+                self.sequence.advance(sequence);
+                continue;
+            };
+            let expected = request_auth(self.key, self.call_id, sequence, body);
+            if !constant_time_eq(
+                envelope.get("auth").and_then(Value::as_str).unwrap_or(""),
+                &expected,
+            ) {
+                let _ = self.respond(
+                    sequence,
+                    rpc_error("unauthorized RPC request", "unauthorized"),
+                );
+                self.sequence.advance(sequence);
+                continue;
+            }
+            let Ok(request) = serde_json::from_str::<Value>(body) else {
+                let _ = self.respond(
+                    sequence,
+                    rpc_error("invalid authenticated RPC body JSON", "invalid_arguments"),
+                );
+                self.sequence.advance(sequence);
+                continue;
+            };
+            if request.get("seq").and_then(Value::as_u64) != Some(sequence) {
+                let _ = self.respond(
+                    sequence,
+                    rpc_error("RPC body sequence mismatch", "invalid_arguments"),
+                );
+                self.sequence.advance(sequence);
+                continue;
+            }
+            let tool = request
+                .get("tool")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+            let Some(args) = args.as_object() else {
+                let _ = self.respond(
+                    sequence,
+                    rpc_error("RPC tool arguments must be an object", "invalid_arguments"),
+                );
+                self.sequence.advance(sequence);
+                continue;
+            };
+            let result = self.dispatch(&tool, args);
+            self.record_result(&tool, &result);
+            self.respond(sequence, result)?;
+            self.sequence.advance(sequence);
+        }
+        Ok(())
+    }
+
+    fn respond(&self, sequence: u64, result: Value) -> Result<(), ToolError> {
+        let mut envelope = json!({"result": result});
+        let mut raw = serde_json::to_vec(&envelope).map_err(|error| {
+            ToolError::handler(format!(
+                "execute_code could not serialize a remote RPC response: {error}"
+            ))
+        })?;
+        if raw.len() > MAX_RPC_RESPONSE_BYTES {
+            envelope = json!({
+                "result": {
+                    "error": "tool result exceeded the sandbox RPC response cap",
+                    "code": "result_too_large"
+                }
+            });
+            raw = serde_json::to_vec(&envelope).map_err(|error| {
+                ToolError::handler(format!(
+                    "execute_code could not serialize a capped remote RPC response: {error}"
+                ))
+            })?;
+        }
+        let path = format!("{}/rpc/res_{sequence:06}.json", self.kernel_dir);
+        remote_write_bytes(self.backend, &path, &raw, true, 0o600)
+    }
+
+    fn dispatch(&mut self, tool: &str, args: &Map<String, Value>) -> Value {
+        if tool == "web_search" || tool == "web_extract" {
+            return rpc_error(
+                "web tools are not available inside execute_code in this candidate: no web provider or external network credential is loaded",
+                "not_implemented",
+            );
+        }
+        if !EXECUTE_CODE_LOCAL_TOOLS.contains(&tool) {
+            return rpc_error(
+                &format!(
+                    "tool '{tool}' is not available in execute_code. Available: {}",
+                    EXECUTE_CODE_LOCAL_TOOLS.join(", ")
+                ),
+                "not_implemented",
+            );
+        }
+        if self.calls >= self.max_calls {
+            return rpc_error(
+                &format!(
+                    "Tool call limit reached ({}). No more tool calls allowed in this execution.",
+                    self.max_calls
+                ),
+                "limit_reached",
+            );
+        }
+        self.calls += 1;
+        if tool == "terminal" {
+            self.terminal(args)
+        } else {
+            self.write_file(args)
+        }
+    }
+
+    fn terminal(&mut self, args: &Map<String, Value>) -> Value {
+        for key in args.keys() {
+            if !matches!(key.as_str(), "command" | "timeout" | "workdir") {
+                return rpc_error(
+                    "terminal() inside execute_code accepts only command, timeout, and workdir; background, pty, notify, handoff, and persistent parameters are not available",
+                    "not_implemented",
+                );
+            }
+        }
+        let Some(command_text) = args.get("command").and_then(Value::as_str) else {
+            return rpc_error("terminal() requires a string command", "invalid_arguments");
+        };
+        if command_text.trim().is_empty() {
+            return rpc_error("terminal() command must not be empty", "invalid_arguments");
+        }
+        if command_text.len() > MAX_TERMINAL_COMMAND_BYTES {
+            return rpc_error(
+                &format!("terminal() command exceeds the {MAX_TERMINAL_COMMAND_BYTES} byte limit"),
+                "argument_limit",
+            );
+        }
+        let requested_seconds = match args.get("timeout") {
+            Some(Value::Null) | None => MAX_TERMINAL_SECONDS,
+            Some(value) => match value.as_i64() {
+                Some(seconds) if seconds > 0 => (seconds as u64).min(MAX_TERMINAL_SECONDS),
+                _ => {
+                    return rpc_error(
+                        "terminal() timeout must be a positive integer number of seconds",
+                        "invalid_arguments",
+                    )
+                }
+            },
+        };
+        let workdir = match args.get("workdir") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(raw)) if raw.is_empty() => {
+                return rpc_error("terminal() workdir must not be empty", "invalid_arguments")
+            }
+            Some(Value::String(raw)) => {
+                if !Path::new(raw).is_absolute() {
+                    return rpc_error(
+                        "terminal() workdir must be an absolute path inside the script directory",
+                        "invalid_arguments",
+                    );
+                }
+                match remote_resolve_path(self.workspace, raw, true) {
+                    Ok(path) => Some(path),
+                    Err(message) => return rpc_error(&message, "path_escape"),
+                }
+            }
+            Some(_) => {
+                return rpc_error(
+                    "terminal() workdir must be a string path",
+                    "invalid_arguments",
+                )
+            }
+        };
+        if let Some(message) = terminal_policy_rejection(
+            command_text,
+            Path::new(self.workspace),
+            Path::new(self.kernel_dir),
+        ) {
+            return rpc_error(&message, "blocked");
+        }
+        let remaining = self
+            .context
+            .remaining()
+            .saturating_sub(RESULT_MARGIN)
+            .max(Duration::from_millis(1));
+        let timeout = Duration::from_secs(requested_seconds).min(remaining);
+        let command = match workdir {
+            Some(dir) => format!("cd {} && {}", remote_shell_quote(&dir), command_text),
+            None => command_text.to_owned(),
+        };
+        let spec = TerminalSpec::new(command)
+            .with_timeout(timeout)
+            .with_output_limit(MAX_EXECUTE_CODE_STDOUT_BYTES);
+        let outcome = match self.backend.run(&spec) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return rpc_error(
+                    &format!("terminal() remote backend failed: {error}"),
+                    "handler_error",
+                )
+            }
+        };
+        let mut output = outcome.stdout.clone();
+        if !outcome.stderr.is_empty() {
+            if !output.is_empty() {
+                output.push_str("\n--- stderr ---\n");
+            }
+            output.push_str(&outcome.stderr);
+        }
+        redact_in_place(&mut output, self.key);
+        if outcome.timed_out {
+            let message = format!(
+                "terminal() command timed out after {}s and was killed",
+                timeout.as_secs()
+            );
+            let notice = format!("\n\n⏰ {message}");
+            if output.is_empty() {
+                output = format!("⏰ {message}");
+            } else {
+                output.push_str(&notice);
+            }
+            return json!({
+                "output": output,
+                "exit_code": outcome.exit_code as i64,
+                "timed_out": true,
+                "error": message,
+                "code": "timeout",
+                "stdout_truncated": outcome.stdout_truncated,
+                "stderr_truncated": outcome.stderr_truncated,
+            });
+        }
+        json!({
+            "output": output,
+            "exit_code": outcome.exit_code as i64,
+            "timed_out": false,
+            "stdout_truncated": outcome.stdout_truncated,
+            "stderr_truncated": outcome.stderr_truncated,
+        })
+    }
+
+    fn write_file(&mut self, args: &Map<String, Value>) -> Value {
+        for key in args.keys() {
+            if !matches!(key.as_str(), "path" | "content") {
+                return rpc_error(
+                    "write_file() inside execute_code accepts only path and content",
+                    "invalid_arguments",
+                );
+            }
+        }
+        let Some(raw) = args.get("path").and_then(Value::as_str) else {
+            return rpc_error("write_file() requires a string path", "invalid_arguments");
+        };
+        let Some(content) = args.get("content").and_then(Value::as_str) else {
+            return rpc_error(
+                "write_file() requires a string content",
+                "invalid_arguments",
+            );
+        };
+        if content.contains('\0') {
+            return rpc_error(
+                "write_file() content contains NUL bytes and appears to be binary; refusing",
+                "invalid_arguments",
+            );
+        }
+        if content.len() > MAX_WRITE_BYTES {
+            return rpc_error(
+                &format!(
+                    "write_file() content is {} bytes, exceeding the {MAX_WRITE_BYTES} byte write cap",
+                    content.len()
+                ),
+                "argument_limit",
+            );
+        }
+        let resolved = match remote_resolve_path(self.workspace, raw, false) {
+            Ok(path) => path,
+            Err(message) => return rpc_error(&message, "path_escape"),
+        };
+        let next_bytes = self.bytes_written.saturating_add(content.len() as u64);
+        let next_entries = self.entries_created.saturating_add(1);
+        if next_bytes > self.max_write_bytes {
+            return rpc_error(
+                &format!(
+                    "execute_code workspace write quota exceeded: {} bytes requested, {} allowed",
+                    next_bytes, self.max_write_bytes
+                ),
+                "limit_reached",
+            );
+        }
+        if next_entries > self.max_write_files {
+            return rpc_error(
+                &format!(
+                    "execute_code workspace entry quota exceeded: {} entries requested, {} allowed",
+                    next_entries, self.max_write_files
+                ),
+                "limit_reached",
+            );
+        }
+        if let Some(parent) = Path::new(&resolved).parent() {
+            let parent = parent.to_string_lossy().into_owned();
+            if let Err(error) = remote_checked(
+                self.backend,
+                &format!(
+                    "mkdir -p {} && chmod 700 {}",
+                    remote_shell_quote(&parent),
+                    remote_shell_quote(&parent)
+                ),
+                Duration::from_secs(15),
+            ) {
+                return rpc_error(&error.message, "handler_error");
+            }
+        }
+        if let Err(error) =
+            remote_write_bytes(self.backend, &resolved, content.as_bytes(), true, 0o600)
+        {
+            return rpc_error(&error.message, "handler_error");
+        }
+        self.bytes_written = next_bytes;
+        self.entries_created = next_entries;
+        json!({
+            "bytes_written": content.len(),
+            "dirs_created": 0,
+            "verified": true,
+            "resolved_path": resolved,
+            "files_modified": [resolved],
+        })
+    }
+
+    fn record_result(&mut self, tool: &str, result: &Value) {
+        let Some(error) = result.get("error").and_then(Value::as_str) else {
+            return;
+        };
+        if self.log_entries >= MAX_TOOL_LOG_ENTRIES {
+            return;
+        }
+        self.log_entries += 1;
+        if self.errors.len() >= MAX_TOOL_ERRORS_IN_RESULT {
+            return;
+        }
+        self.errors.push(json!({
+            "tool": tool,
+            "error": truncate_chars(error, MAX_TOOL_ERROR_CHARS),
+        }));
+    }
+}
+
+enum RemoteCellOutcome {
+    Reply {
+        payload: Value,
+        tool_calls_made: usize,
+        tool_errors: Vec<Value>,
+        bytes_written: u64,
+        entries_created: u64,
+    },
+    Timeout,
+    ProtocolError(String),
+}
+
+fn run_remote_kernel_cell(
+    config: &CodeExecutionConfig,
+    context: &ToolContext,
+    kernel: &Arc<RemoteKernel>,
+    code: &str,
+) -> Result<RemoteCellOutcome, ToolError> {
+    let _run_guard = kernel
+        .run_lock
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let (seq, sequence_next) = {
+        let mut state = kernel
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.cell_seq += 1;
+        (state.cell_seq, state.sequence_next)
+    };
+    let stem = format!("{seq:06}");
+    let request_path = format!("{}/cells/cell_req_{stem}.json", kernel.kernel_dir);
+    let response_path = format!("{}/cells/cell_res_{stem}.json", kernel.kernel_dir);
+    let request = serde_json::to_vec(&json!({"id": stem, "code": code})).map_err(|error| {
+        ToolError::handler(format!(
+            "execute_code could not serialize remote cell request: {error}"
+        ))
+    })?;
+    let rpc_dir = format!("{}/rpc", kernel.kernel_dir);
+    let _ = remote_run(
+        &kernel.backend,
+        &format!(
+            "rm -f {}/req_* {}/res_*",
+            remote_shell_quote(&rpc_dir),
+            remote_shell_quote(&rpc_dir)
+        ),
+        Duration::from_secs(10),
+    );
+    remote_write_bytes(&kernel.backend, &request_path, &request, true, 0o600)?;
+    let remaining = context
+        .remaining()
+        .saturating_sub(RESULT_MARGIN)
+        .max(Duration::from_millis(1));
+    let deadline = Instant::now() + remaining;
+    let (max_write_bytes, max_write_files) = config.write_quota();
+    let mut sequence = RpcSequence::new();
+    sequence.next = sequence_next;
+    let mut rpc = RemoteRpcState {
+        backend: &kernel.backend,
+        kernel_dir: &kernel.kernel_dir,
+        workspace: &kernel.workspace,
+        key: &kernel.rpc_key,
+        call_id: &kernel.call_id,
+        sequence,
+        context,
+        calls: 0,
+        max_calls: config.tool_call_budget(),
+        bytes_written: 0,
+        entries_created: 0,
+        max_write_bytes,
+        max_write_files,
+        errors: Vec::new(),
+        log_entries: 0,
+    };
+    loop {
+        context.check()?;
+        if let Err(error) = rpc.poll() {
+            let next_sequence = rpc.sequence.next;
+            {
+                let mut state = kernel
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                state.sequence_next = next_sequence;
+            }
+            return Err(error);
+        }
+        let outcome = remote_run(
+            &kernel.backend,
+            &format!("cat {} 2>/dev/null", remote_shell_quote(&response_path)),
+            Duration::from_secs(15),
+        );
+        if let Ok(outcome) = outcome {
+            let body = outcome.stdout.trim();
+            if !body.is_empty() {
+                let next_sequence = rpc.sequence.next;
+                {
+                    let mut state = kernel
+                        .state
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    state.sequence_next = next_sequence;
+                }
+                let _ = remote_run(
+                    &kernel.backend,
+                    &format!("rm -f {}", remote_shell_quote(&response_path)),
+                    Duration::from_secs(10),
+                );
+                match serde_json::from_str::<Value>(body) {
+                    Ok(payload) => {
+                        if let Some(count) = payload.get("execution_count").and_then(Value::as_u64)
+                        {
+                            let mut state = kernel
+                                .state
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner());
+                            state.execution_count = count;
+                        }
+                        return Ok(RemoteCellOutcome::Reply {
+                            payload,
+                            tool_calls_made: rpc.calls,
+                            tool_errors: rpc.errors,
+                            bytes_written: rpc.bytes_written,
+                            entries_created: rpc.entries_created,
+                        });
+                    }
+                    Err(error) => {
+                        return Ok(RemoteCellOutcome::ProtocolError(format!(
+                            "invalid remote cell result JSON: {error}"
+                        )))
+                    }
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            let next_sequence = rpc.sequence.next;
+            {
+                let mut state = kernel
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                state.sequence_next = next_sequence;
+            }
+            return Ok(RemoteCellOutcome::Timeout);
+        }
+        thread::sleep(REMOTE_CELL_POLL_INTERVAL);
+    }
+}
+
+fn execute_code_remote_kernel(
+    config: &CodeExecutionConfig,
+    context: &ToolContext,
+    backend: &Arc<dyn TerminalBackend>,
+    reset: bool,
+    code: &str,
+) -> Result<Value, ToolError> {
+    let persistent = config.session_kernel;
+    let started = Instant::now();
+    let requested_timeout_seconds = round_seconds(context.remaining().min(EXECUTE_CODE_TIMEOUT));
+    let mut lease: Option<RemoteKernelLease> = None;
+    let mut reused = false;
+    let mut state_reset = false;
+    let mut state_lost = false;
+    let kernel = if persistent {
+        let (acquired, was_reused, was_reset, lost) =
+            acquire_remote_kernel(config, context, backend, reset)?;
+        reused = was_reused;
+        state_reset = was_reset;
+        state_lost = lost;
+        let kernel = Arc::clone(&acquired.kernel);
+        lease = Some(acquired);
+        kernel
+    } else {
+        spawn_remote_kernel(config, context, backend)?
+    };
+    let outcome = match run_remote_kernel_cell(config, context, &kernel, code) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            if let Some(lease) = lease.take() {
+                discard_remote_kernel(&lease.key, &lease.kernel);
+            } else {
+                kill_remote_kernel(&kernel);
+            }
+            return Err(error);
+        }
+    };
+    let duration_seconds = round_seconds(started.elapsed());
+    let max_live = config.max_session_kernels_effective();
+    let (max_write_bytes, max_write_files) = config.write_quota();
+    let mut ended = false;
+    let mut cell_lost = false;
+    let mut discard = false;
+    let mut cell_lost_note: Option<String> = None;
+    let mut stale_warning: Option<String> = None;
+    let mut stdout_truncated = false;
+    let mut stderr_truncated = false;
+    let mut stdout_bytes_captured = 0u64;
+    let mut stdout_bytes_total = 0u64;
+    let mut stdout_bytes_omitted = 0u64;
+    let mut stderr_bytes_captured = 0u64;
+    let mut stderr_bytes_total = 0u64;
+    let mut stderr_bytes_omitted = 0u64;
+    let mut stdout_clipped = false;
+    let mut stderr_clipped = false;
+    let mut spill_path: Option<String> = None;
+    let (
+        status,
+        exit_code,
+        error_message,
+        output,
+        tool_calls_made,
+        tool_errors,
+        bytes_written,
+        entries_created,
+        execution_count,
+    ): (
+        &str,
+        i64,
+        Option<String>,
+        String,
+        usize,
+        Vec<Value>,
+        u64,
+        u64,
+        u64,
+    ) = match outcome {
+        RemoteCellOutcome::Timeout => {
+            let display = format_timeout_seconds(requested_timeout_seconds);
+            let message = format!(
+                "Cell timed out after {display}s; the remote session kernel was killed and its state was lost. The next call starts fresh."
+            );
+            cell_lost_note = Some(
+                "Cell timed out; the remote session kernel was killed and its state was lost. The next call starts a fresh kernel."
+                    .to_owned(),
+            );
+            ended = true;
+            cell_lost = true;
+            discard = true;
+            (
+                "timeout",
+                -1,
+                Some(message.clone()),
+                format!("⏰ {message}"),
+                0,
+                Vec::new(),
+                0,
+                0,
+                0,
+            )
+        }
+        RemoteCellOutcome::ProtocolError(_detail) => {
+            let message = "Remote kernel protocol failure; kernel killed, state lost.";
+            cell_lost_note = Some(message.to_owned());
+            ended = true;
+            cell_lost = true;
+            discard = true;
+            ("error", -1, None, String::new(), 0, Vec::new(), 0, 0, 0)
+        }
+        RemoteCellOutcome::Reply {
+            payload,
+            tool_calls_made,
+            tool_errors,
+            bytes_written,
+            entries_created,
+        } => {
+            let payload_status = payload.get("status").and_then(Value::as_str).unwrap_or("");
+            let payload_stdout = payload.get("stdout").and_then(Value::as_str).unwrap_or("");
+            let payload_stderr = payload.get("stderr").and_then(Value::as_str).unwrap_or("");
+            let traceback = payload
+                .get("traceback")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let full_stdout = sanitize_output_text(payload_stdout);
+            let full_stderr = sanitize_output_text(payload_stderr);
+            let clean_traceback = sanitize_output_text(traceback);
+            let full_stderr_with_trace = if clean_traceback.is_empty() {
+                full_stderr
+            } else {
+                format!("{full_stderr}{clean_traceback}")
+            };
+            let mut stdout_capture = Capture::default();
+            if !full_stdout.is_empty() {
+                stdout_capture.push(
+                    full_stdout.as_bytes(),
+                    MAX_EXECUTE_CODE_STDOUT_BYTES,
+                    STDOUT_HEAD_BYTES,
+                );
+            }
+            let mut stderr_capture = Capture::default();
+            if !full_stderr_with_trace.is_empty() {
+                stderr_capture.push(
+                    full_stderr_with_trace.as_bytes(),
+                    MAX_EXECUTE_CODE_STDERR_BYTES,
+                    STDERR_HEAD_BYTES,
+                );
+            }
+            let stdout_rendered =
+                render_capture(&stdout_capture, MAX_EXECUTE_CODE_STDOUT_BYTES, "STDOUT");
+            let stderr_rendered =
+                render_capture(&stderr_capture, MAX_EXECUTE_CODE_STDERR_BYTES, "STDERR");
+            stdout_truncated = stdout_rendered.truncated;
+            stderr_truncated = stderr_rendered.truncated;
+            stdout_bytes_captured = stdout_rendered.captured;
+            stdout_bytes_total = stdout_rendered.total;
+            stdout_bytes_omitted = stdout_rendered.omitted;
+            stderr_bytes_captured = stderr_rendered.captured;
+            stderr_bytes_total = stderr_rendered.total;
+            stderr_bytes_omitted = stderr_rendered.omitted;
+            stdout_clipped = payload
+                .get("stdout_clipped")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            stderr_clipped = payload
+                .get("stderr_clipped")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if stdout_truncated {
+                spill_path = spill_full_stdout(&full_stdout, &kernel.rpc_key);
+            }
+            let mut output = stdout_rendered.text.clone();
+            if !stderr_rendered.text.is_empty() {
+                output.push_str("\n--- stderr ---\n");
+                output.push_str(&stderr_rendered.text);
+            }
+            let traceback_line = clean_traceback
+                .trim()
+                .rsplit('\n')
+                .next()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned);
+            let (status, exit_code, error_message) = match payload_status {
+                "error" => ("error", 1, traceback_line),
+                "exit" => {
+                    ended = true;
+                    discard = true;
+                    ("success", 0, None)
+                }
+                "ok" => ("success", 0, None),
+                _ => ("error", 1, None),
+            };
+            let execution_count = match payload.get("execution_count") {
+                None | Some(Value::Null) => 0,
+                Some(Value::Number(number)) => number
+                    .as_u64()
+                    .or_else(|| {
+                        number
+                            .as_i64()
+                            .filter(|value| *value >= 0)
+                            .map(|value| value as u64)
+                    })
+                    .unwrap_or(0),
+                Some(Value::String(text)) => text.trim().parse::<u64>().unwrap_or(0),
+                _ => 0,
+            };
+            stale_warning = stale_modules_warning(&payload);
+            (
+                status,
+                exit_code,
+                error_message,
+                output,
+                tool_calls_made,
+                tool_errors,
+                bytes_written,
+                entries_created,
+                execution_count,
+            )
+        }
+    };
+    if discard {
+        if let Some(lease) = lease.take() {
+            discard_remote_kernel(&lease.key, &lease.kernel);
+        } else {
+            kill_remote_kernel(&kernel);
+        }
+    } else if !persistent {
+        kill_remote_kernel(&kernel);
+    }
+    drop(lease);
+    let state_lost = state_lost || cell_lost;
+    let mut result = json!({
+        "status": status,
+        "output": output,
+        "exit_code": exit_code,
+        "tool_calls_made": tool_calls_made,
+        "duration_seconds": duration_seconds,
+        "stdout_truncated": stdout_truncated,
+        "stdout_clipped": stdout_clipped,
+        "stdout_bytes_captured": stdout_bytes_captured,
+        "stdout_bytes_total": stdout_bytes_total,
+        "stdout_bytes_omitted": stdout_bytes_omitted,
+        "stderr_truncated": stderr_truncated,
+        "stderr_clipped": stderr_clipped,
+        "stderr_bytes_captured": stderr_bytes_captured,
+        "stderr_bytes_total": stderr_bytes_total,
+        "stderr_bytes_omitted": stderr_bytes_omitted,
+        "cwd": kernel.workspace.clone(),
+        "cwd_source": "remote_backend",
+        "kernel": {
+            "persistent": persistent,
+            "reused": reused,
+            "mode": if persistent { "session" } else { "remote-per-call" },
+            "remote": true,
+            "backend": kernel.kind.as_str(),
+            "state_reset": state_reset,
+            "state_lost": state_lost,
+            "reset_requested": reset,
+            "execution_count": execution_count,
+            "ended": ended,
+            "note": if persistent {
+                "one detached remote kernel per owner; cells share interpreter state and the authenticated file RPC, and each cell gets a fresh tool budget"
+            } else {
+                "fresh detached remote kernel per call; state does not persist between calls"
+            }
+        },
+        "workspace_limits": {
+            "max_new_bytes": max_write_bytes,
+            "max_new_entries": max_write_files,
+            "bytes_written": bytes_written,
+            "entries_created": entries_created,
+            "max_kernels": max_live,
+        },
+        "rpc_queue": {
+            "max_entries": MAX_RPC_QUEUE_ENTRIES,
+            "max_bytes": MAX_RPC_QUEUE_BYTES,
+            "max_request_bytes": MAX_RPC_REQUEST_BYTES,
+        },
+        "file_rpc": {
+            "surface": EXECUTE_CODE_LOCAL_TOOLS,
+            "transport": "remote-file-rpc",
+        }
+    });
+    if let Some(note) = cell_lost_note {
+        result["kernel"]["note"] = json!(note);
+    } else if state_lost && !cell_lost {
+        result["kernel"]["note"] = json!(
+            "The previous remote kernel was gone (transport drop, container restart, or idle self-exit); state from earlier calls was lost and a fresh kernel was started."
+        );
+    }
+    if let Some(message) = error_message {
+        result["error"] = json!(message);
+    }
+    if !tool_errors.is_empty() {
+        result["tool_errors"] = json!(tool_errors);
+    }
+    if let Some(path) = &spill_path {
+        result["stdout_spill_path"] = json!(path);
+    }
+    if let Some(stale) = &stale_warning {
+        result["kernel"]["warning"] = json!(stale);
+    }
+    let spill_warning = if stdout_truncated {
+        Some(stdout_spill_warning(spill_path.as_deref()))
+    } else {
+        None
+    };
+    if let Some(warning) = merge_warning(spill_warning.as_deref(), stale_warning) {
+        result["warning"] = json!(warning);
+    }
+    redact_json_value(&mut result, &kernel.rpc_key);
+    Ok(result)
 }
 
 // ── Sandbox backend and mounts ──────────────────────────────────────────────
@@ -2507,9 +5628,11 @@ struct Sandbox {
     responses: PathBuf,
     home: PathBuf,
     script: PathBuf,
+    kernel_script: PathBuf,
     scratch_bytes: u64,
     key: String,
     call_id: String,
+    sentinel: String,
     backend: SandboxBackend,
     #[cfg(target_os = "linux")]
     root_fd: std::fs::File,
@@ -2588,7 +5711,13 @@ impl Sandbox {
                 let (responses, _) = create_private_subdir_at(&rpc_fd, &rpc, "responses")?;
                 let (home, _) = create_private_subdir_at(directory, &root, "home")?;
                 let script = root.join("script.py");
+                let kernel_script = root.join("kernel.py");
                 write_private_file_at(directory, "script.py", code.as_bytes())?;
+                write_private_file_at(
+                    directory,
+                    "kernel.py",
+                    b"import hermes_tools\nhermes_tools._hermes_session_loop()\n",
+                )?;
                 write_private_file_at(directory, "hermes_tools.py", EXECUTE_CODE_STUB.as_bytes())?;
                 let requests_dir = open_rpc_dir_at(&rpc_fd, "requests")?;
                 let responses_dir = open_rpc_dir_at(&rpc_fd, "responses")?;
@@ -2598,9 +5727,11 @@ impl Sandbox {
                     responses,
                     home,
                     script,
+                    kernel_script,
                     scratch_bytes: config.write_quota().0.max(1),
                     key: random_hex(32),
                     call_id: random_hex(16),
+                    sentinel: format!("@@HERMES-KERNEL-{}@@", random_hex(16)),
                     backend: backend.clone(),
                     root_fd: directory_fd
                         .take()
@@ -2633,6 +5764,7 @@ impl Sandbox {
             "key": self.key,
             "call": self.call_id,
             "requests": self.requests.to_string_lossy(),
+            "sentinel": self.sentinel,
             "responses": self.responses.to_string_lossy(),
             "timeout": EXECUTE_CODE_TIMEOUT.as_secs(),
         });
@@ -2776,6 +5908,9 @@ impl Sandbox {
                 SandboxMode::Script => {
                     command.arg("script").arg(&self.script);
                 }
+                SandboxMode::Kernel => {
+                    command.arg("script").arg(&self.kernel_script);
+                }
                 SandboxMode::ProbeFile(path) => {
                     command.arg("file").arg(path);
                 }
@@ -2796,6 +5931,7 @@ impl Sandbox {
 
 enum SandboxMode<'a> {
     Script,
+    Kernel,
     ProbeFile(&'a Path),
     Shell(&'a str),
 }
@@ -3369,7 +6505,7 @@ struct RpcService<'a> {
     calls: usize,
     errors: Vec<Value>,
     log_entries: usize,
-    sequence: RpcSequence,
+    sequence: &'a mut RpcSequence,
     quota: WriteQuota,
 }
 
@@ -3381,6 +6517,7 @@ impl<'a> RpcService<'a> {
         root: PathBuf,
         interpreter: Interpreter,
         limits: RpcLimits,
+        sequence: &'a mut RpcSequence,
     ) -> Self {
         Self {
             context,
@@ -3392,7 +6529,7 @@ impl<'a> RpcService<'a> {
             calls: 0,
             errors: Vec::new(),
             log_entries: 0,
-            sequence: RpcSequence::new(),
+            sequence,
             quota: WriteQuota::new(limits.max_write_bytes, limits.max_write_files),
         }
     }
@@ -5199,56 +8336,734 @@ fn terminal_lifecycle_rejection(command: &str) -> Option<String> {
     lifecycle_scan(command, true)
 }
 
-fn lifecycle_scan(text: &str, force_invocation: bool) -> Option<String> {
-    let invocation_tokens = [
-        "os.system",
-        "subprocess",
-        "popen",
-        "sh(",
-        "exec(",
-        "terminal(",
-        "hermes_tools",
-        "run(",
-        "call(",
-        "f_globals",
-    ];
-    let mut reflection = false;
-    for line in text.lines() {
-        let lower = line.to_ascii_lowercase();
-        if lower.contains("__subclasses__")
-            || lower.contains("__base__")
-            || lower.contains("f_globals")
-        {
-            reflection = true;
+const INERT_PYTHON_IMPORTS: &[&str] = &[
+    "base64",
+    "collections",
+    "csv",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "difflib",
+    "enum",
+    "fractions",
+    "functools",
+    "hashlib",
+    "html",
+    "itertools",
+    "json",
+    "math",
+    "pathlib",
+    "pprint",
+    "random",
+    "re",
+    "statistics",
+    "string",
+    "textwrap",
+    "time",
+    "unicodedata",
+];
+
+const INERT_PYTHON_BUILTINS: &[&str] = &[
+    "abs",
+    "all",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "bytearray",
+    "bytes",
+    "chr",
+    "dict",
+    "divmod",
+    "enumerate",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "hash",
+    "hex",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "map",
+    "max",
+    "min",
+    "next",
+    "oct",
+    "open",
+    "ord",
+    "pow",
+    "print",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "slice",
+    "sorted",
+    "str",
+    "sum",
+    "tuple",
+    "zip",
+    "None",
+    "True",
+    "False",
+    "Exception",
+    "ValueError",
+    "KeyError",
+    "IndexError",
+    "TypeError",
+    "OSError",
+    "StopIteration",
+    "RuntimeError",
+];
+
+const INERT_PYTHON_SINK_ATTRS: &[&str] = &[
+    "os",
+    "sys",
+    "subprocess",
+    "system",
+    "popen",
+    "spawn",
+    "exec",
+    "eval",
+    "kill",
+    "killpg",
+    "run",
+    "call",
+    "check_call",
+    "check_output",
+    "Popen",
+    "import_module",
+    "builtins",
+    "get_type_hints",
+];
+
+const INERT_PYTHON_SINK_PREFIXES: &[&str] = &[
+    "_",
+    "exec",
+    "spawn",
+    "posix_spawn",
+    "popen",
+    "kill",
+    "fork",
+    "startfile",
+    "gi_",
+    "f_",
+    "tb_",
+    "cr_",
+    "ag_",
+];
+
+const PY_KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield", "match", "case",
+];
+
+const PY_FORBIDDEN_KEYWORDS: &[&str] = &[
+    "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else",
+    "except", "finally", "for", "global", "if", "lambda", "nonlocal", "raise", "return", "try",
+    "while", "yield", "match", "case",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PyToken {
+    Ident(String),
+    Str,
+    Number,
+    Newline,
+    Punct(String),
+}
+
+const MAX_INERT_PY_TOKENS: usize = 100_000;
+const MAX_INERT_PY_DEPTH: i32 = 200;
+
+fn lex_inert_python(code: &str) -> Option<Vec<PyToken>> {
+    let bytes = code.as_bytes();
+    let mut tokens = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if tokens.len() >= MAX_INERT_PY_TOKENS {
+            return None;
         }
-        let Some(kind) = detect_lifecycle_command(&lower) else {
+        let byte = bytes[index];
+        if byte == b'\n' {
+            tokens.push(PyToken::Newline);
+            index += 1;
+            continue;
+        }
+        if byte == b'\r' || byte == b' ' || byte == b'\t' || byte == 0x0c {
+            index += 1;
+            continue;
+        }
+        if byte == b'\\' {
+            if index + 1 < bytes.len() && bytes[index + 1] == b'\n' {
+                index += 2;
+                continue;
+            }
+            return None;
+        }
+        if byte == b'#' {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if byte == b'\'' || byte == b'"' {
+            index = scan_python_string(bytes, index, false)?;
+            tokens.push(PyToken::Str);
+            continue;
+        }
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            let start = index;
+            while index < bytes.len()
+                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+            {
+                index += 1;
+            }
+            let word = &code[start..index];
+            // A string prefix (r, b, u, f and two-letter combinations) is part of the
+            // literal, never a name. f-strings can hide arbitrary expressions, so they
+            // are conservatively not inert.
+            if index < bytes.len() && (bytes[index] == b'\'' || bytes[index] == b'"') {
+                let lower = word.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "r" | "b" | "u" | "f" | "rb" | "br" | "fr" | "rf" | "ur" | "ru"
+                ) && word.len() <= 2
+                {
+                    if lower.contains('f') {
+                        return None;
+                    }
+                    let raw = lower.contains('r');
+                    index = scan_python_string(bytes, index, raw)?;
+                    tokens.push(PyToken::Str);
+                    continue;
+                }
+            }
+            tokens.push(PyToken::Ident(word.to_owned()));
+            continue;
+        }
+        if byte.is_ascii_digit() {
+            while index < bytes.len()
+                && (bytes[index].is_ascii_alphanumeric()
+                    || bytes[index] == b'_'
+                    || bytes[index] == b'.')
+            {
+                index += 1;
+            }
+            tokens.push(PyToken::Number);
+            continue;
+        }
+        if byte == b'@' || byte == b'`' {
+            return None;
+        }
+        let rest = &code[index..];
+        let mut matched = None;
+        for operator in [
+            ":=", "==", "!=", "<=", ">=", "//", "**", "->", "+=", "-=", "*=", "/=", "%=", "&=",
+            "|=", "^=", "<<", ">>",
+        ] {
+            if rest.starts_with(operator) {
+                matched = Some(operator);
+                break;
+            }
+        }
+        if let Some(operator) = matched {
+            tokens.push(PyToken::Punct(operator.to_owned()));
+            index += operator.len();
+            continue;
+        }
+        if b"()[]{}:,.=+-*/%&|^~<>;".contains(&byte) {
+            tokens.push(PyToken::Punct((byte as char).to_string()));
+            index += 1;
+            continue;
+        }
+        return None;
+    }
+    Some(tokens)
+}
+
+fn scan_python_string(bytes: &[u8], quote_index: usize, _raw: bool) -> Option<usize> {
+    let quote = bytes[quote_index];
+    let triple = quote_index + 2 < bytes.len()
+        && bytes[quote_index + 1] == quote
+        && bytes[quote_index + 2] == quote;
+    let mut index = quote_index + if triple { 3 } else { 1 };
+    loop {
+        if index >= bytes.len() {
+            return None;
+        }
+        if triple {
+            if index + 2 < bytes.len()
+                && bytes[index] == quote
+                && bytes[index + 1] == quote
+                && bytes[index + 2] == quote
+            {
+                return Some(index + 3);
+            }
+        } else if bytes[index] == quote {
+            return Some(index + 1);
+        } else if bytes[index] == b'\n' {
+            return None;
+        }
+        if bytes[index] == b'\\' {
+            index += 1;
+            if index >= bytes.len() {
+                return None;
+            }
+        }
+        index += 1;
+    }
+}
+
+fn split_python_statements(tokens: Vec<PyToken>) -> Option<Vec<Vec<PyToken>>> {
+    let mut statements = Vec::new();
+    let mut current = Vec::new();
+    let mut depth = 0i32;
+    for token in tokens {
+        match &token {
+            PyToken::Punct(punct) if matches!(punct.as_str(), "(" | "[" | "{") => {
+                depth += 1;
+                if depth > MAX_INERT_PY_DEPTH {
+                    return None;
+                }
+                current.push(token);
+            }
+            PyToken::Punct(punct) if matches!(punct.as_str(), ")" | "]" | "}") => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+                current.push(token);
+            }
+            PyToken::Newline if depth == 0 => {
+                if !current.is_empty() {
+                    statements.push(std::mem::take(&mut current));
+                }
+            }
+            PyToken::Newline => {}
+            PyToken::Punct(punct) if punct == ";" && depth == 0 => {
+                if !current.is_empty() {
+                    statements.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(token),
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    if !current.is_empty() {
+        statements.push(current);
+    }
+    Some(statements)
+}
+
+fn python_attr_is_sink(attr: &str) -> bool {
+    INERT_PYTHON_SINK_ATTRS.contains(&attr)
+        || INERT_PYTHON_SINK_PREFIXES
+            .iter()
+            .any(|prefix| attr.starts_with(prefix))
+}
+
+fn python_name_is_safe(name: &str) -> bool {
+    INERT_PYTHON_BUILTINS.contains(&name)
+}
+
+fn check_inert_loads(
+    tokens: &[PyToken],
+    bound: &HashSet<String>,
+    skip_indices: &HashSet<usize>,
+) -> bool {
+    for (index, token) in tokens.iter().enumerate() {
+        if skip_indices.contains(&index) {
+            continue;
+        }
+        let PyToken::Ident(name) = token else {
             continue;
         };
-        let trimmed = line.trim();
-        let bare = trimmed.starts_with("sudo ")
-            || trimmed.starts_with("systemctl ")
-            || trimmed.starts_with("hermes gateway ")
-            || trimmed.starts_with("launchctl ")
-            || trimmed.starts_with("pkill ")
-            || trimmed.starts_with("killall ");
-        let invoked = force_invocation
-            || reflection
-            || bare
-            || invocation_tokens.iter().any(|token| lower.contains(token));
-        if !invoked {
+        if index > 0 && tokens[index - 1] == PyToken::Punct(".".to_owned()) {
+            if python_attr_is_sink(name) {
+                return false;
+            }
             continue;
         }
-        let matched = truncate_chars(trimmed, 160);
-        return Some(match kind {
-            LifecycleKind::GatewayService => format!(
-                "execute_code refused: the script can run a gateway lifecycle command ('{matched}'). execute_code cannot restart or stop the gateway. Use process_manage with an exact proc_ id or an explicit PID you own."
-            ),
-            LifecycleKind::ProcessKill => format!(
-                "execute_code refused: the script can signal Hermes/Python processes ('{matched}'). Use process_manage with the exact proc_ id or an explicit PID you own."
-            ),
-        });
+        if matches!(tokens.get(index + 1), Some(PyToken::Punct(punct)) if punct == "=") {
+            continue;
+        }
+        if PY_KEYWORDS.contains(&name.as_str()) {
+            if name != "and"
+                && name != "or"
+                && name != "not"
+                && name != "is"
+                && name != "in"
+                && name != "as"
+                && name != "with"
+                && name != "pass"
+                && name != "True"
+                && name != "False"
+                && name != "None"
+            {
+                return false;
+            }
+            continue;
+        }
+        if !python_name_is_safe(name) && !bound.contains(name) {
+            return false;
+        }
     }
-    None
+    true
+}
+
+fn check_python_import(
+    tokens: &[PyToken],
+    start: usize,
+    bound: &mut HashSet<String>,
+) -> Option<()> {
+    let first = match tokens.get(start) {
+        Some(PyToken::Ident(name)) => name.as_str(),
+        _ => return None,
+    };
+    let mut index = start + 1;
+    if first == "from" {
+        let mut root = None;
+        let mut expect_name = true;
+        while let Some(token) = tokens.get(index) {
+            match token {
+                PyToken::Ident(name) if name == "import" && root.is_some() => {
+                    index += 1;
+                    break;
+                }
+                PyToken::Ident(name) if expect_name => {
+                    if root.is_none() {
+                        root = Some(name.clone());
+                    }
+                    expect_name = false;
+                    index += 1;
+                }
+                PyToken::Punct(punct) if punct == "." => {
+                    expect_name = true;
+                    index += 1;
+                }
+                _ => return None,
+            }
+        }
+        let root = root?;
+        if !INERT_PYTHON_IMPORTS.contains(&root.as_str()) {
+            return None;
+        }
+        while index < tokens.len() {
+            let alias = match tokens.get(index) {
+                Some(PyToken::Ident(name))
+                    if name != "as" && PY_KEYWORDS.contains(&name.as_str()) == false =>
+                {
+                    name.clone()
+                }
+                _ => return None,
+            };
+            index += 1;
+            let bound_name = if let Some(PyToken::Ident(kw)) = tokens.get(index) {
+                if kw == "as" {
+                    let name = match tokens.get(index + 1) {
+                        Some(PyToken::Ident(name)) => name.clone(),
+                        _ => return None,
+                    };
+                    index += 2;
+                    name
+                } else {
+                    alias
+                }
+            } else {
+                alias
+            };
+            bound.insert(bound_name);
+            match tokens.get(index) {
+                Some(PyToken::Punct(punct)) if punct == "," => index += 1,
+                None => break,
+                _ => return None,
+            }
+        }
+        return Some(());
+    }
+    if first != "import" {
+        return None;
+    }
+    let mut expect_module = true;
+    let mut module_root: Option<String> = None;
+    let mut binding: Option<String> = None;
+    let close_module = |module_root: &mut Option<String>,
+                        binding: &mut Option<String>,
+                        bound: &mut HashSet<String>|
+     -> Option<()> {
+        let root = module_root.take()?;
+        if !INERT_PYTHON_IMPORTS.contains(&root.as_str()) {
+            return None;
+        }
+        bound.insert(binding.take()?);
+        Some(())
+    };
+    while index < tokens.len() {
+        match tokens.get(index) {
+            Some(PyToken::Ident(name)) if expect_module => {
+                if module_root.is_none() {
+                    module_root = Some(name.clone());
+                }
+                if binding.is_none() {
+                    binding = Some(name.clone());
+                }
+                expect_module = false;
+                index += 1;
+            }
+            Some(PyToken::Punct(punct)) if punct == "." && !expect_module => {
+                expect_module = true;
+                index += 1;
+            }
+            Some(PyToken::Ident(kw)) if kw == "as" && !expect_module => {
+                let name = match tokens.get(index + 1) {
+                    Some(PyToken::Ident(name)) => name.clone(),
+                    _ => return None,
+                };
+                binding = Some(name);
+                index += 2;
+                close_module(&mut module_root, &mut binding, bound)?;
+                match tokens.get(index) {
+                    Some(PyToken::Punct(punct)) if punct == "," => {
+                        index += 1;
+                        expect_module = true;
+                    }
+                    None => break,
+                    _ => return None,
+                }
+            }
+            Some(PyToken::Punct(punct)) if punct == "," && !expect_module => {
+                close_module(&mut module_root, &mut binding, bound)?;
+                index += 1;
+                expect_module = true;
+            }
+            None => {
+                if expect_module {
+                    return None;
+                }
+                close_module(&mut module_root, &mut binding, bound)?;
+                break;
+            }
+            _ => return None,
+        }
+    }
+    if expect_module {
+        return None;
+    }
+    if module_root.is_some() {
+        close_module(&mut module_root, &mut binding, bound)?;
+    }
+    Some(())
+}
+
+fn is_inert_python_cell(code: &str) -> bool {
+    let tokens = match lex_inert_python(code) {
+        Some(tokens) => tokens,
+        None => return false,
+    };
+    let statements = match split_python_statements(tokens) {
+        Some(statements) => statements,
+        None => return false,
+    };
+    let mut bound: HashSet<String> = HashSet::new();
+    for mut statement in statements {
+        while matches!(statement.last(), Some(PyToken::Punct(punct)) if punct == ":") {
+            statement.pop();
+        }
+        if statement.is_empty() {
+            continue;
+        }
+        for token in &statement {
+            match token {
+                PyToken::Ident(name) if PY_FORBIDDEN_KEYWORDS.contains(&name.as_str()) => {
+                    return false;
+                }
+                PyToken::Punct(punct) if punct == ":=" => return false,
+                _ => {}
+            }
+        }
+        let first_is = |keyword: &str| matches!(statement.first(), Some(PyToken::Ident(name)) if name == keyword);
+        if first_is("import") || first_is("from") {
+            if check_python_import(&statement, 0, &mut bound).is_none() {
+                return false;
+            }
+            continue;
+        }
+        if first_is("with") {
+            let mut skip = HashSet::new();
+            let mut bindings = Vec::new();
+            let mut index = 0usize;
+            while index < statement.len() {
+                if statement[index] == PyToken::Ident("as".to_owned()) {
+                    index += 1;
+                    let mut names = Vec::new();
+                    while index < statement.len() {
+                        match &statement[index] {
+                            PyToken::Ident(name) if !PY_KEYWORDS.contains(&name.as_str()) => {
+                                names.push((index, name.clone()));
+                                index += 1;
+                            }
+                            PyToken::Punct(punct) if matches!(punct.as_str(), "(" | ")" | ",") => {
+                                index += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if names.is_empty() {
+                        return false;
+                    }
+                    for (position, name) in names {
+                        skip.insert(position);
+                        bindings.push(name);
+                    }
+                    continue;
+                }
+                index += 1;
+            }
+            let mut inner_bound = bound.clone();
+            for binding in &bindings {
+                inner_bound.insert(binding.clone());
+            }
+            if !check_inert_loads(&statement, &inner_bound, &skip) {
+                return false;
+            }
+            for binding in bindings {
+                bound.insert(binding);
+            }
+            continue;
+        }
+        // Only straight-line simple assignment and expression statements reach here;
+        // any load must resolve to a builtin or a name bound by an EARLIER statement.
+        let mut skip = HashSet::new();
+        let mut bindings = Vec::new();
+        let mut depth = 0i32;
+        let mut colon = None;
+        let mut equals = None;
+        for (index, token) in statement.iter().enumerate() {
+            match token {
+                PyToken::Punct(punct) if matches!(punct.as_str(), "(" | "[" | "{") => depth += 1,
+                PyToken::Punct(punct) if matches!(punct.as_str(), ")" | "]" | "}") => depth -= 1,
+                PyToken::Punct(punct) if depth == 0 && punct == ":" && colon.is_none() => {
+                    colon = Some(index)
+                }
+                PyToken::Punct(punct) if depth == 0 && punct == "=" && equals.is_none() => {
+                    equals = Some(index)
+                }
+                _ => {}
+            }
+        }
+        if let Some(equals_index) = equals {
+            let target_end = colon
+                .filter(|position| *position < equals_index)
+                .unwrap_or(equals_index);
+            let target = &statement[..target_end];
+            let simple_tuple = target.iter().all(|token| match token {
+                PyToken::Ident(_) => true,
+                PyToken::Punct(punct) if matches!(punct.as_str(), "(" | ")" | ",") => true,
+                _ => false,
+            });
+            if simple_tuple {
+                for (index, token) in target.iter().enumerate() {
+                    if let PyToken::Ident(name) = token {
+                        skip.insert(index);
+                        bindings.push(name.clone());
+                    }
+                }
+            }
+        } else if let Some(colon_index) = colon {
+            let target = &statement[..colon_index];
+            if target.len() == 1 {
+                if let PyToken::Ident(name) = &target[0] {
+                    skip.insert(0);
+                    let _ = name;
+                }
+            }
+        }
+        if colon.is_some() && equals.is_none() {
+            if let Some(token) = statement.first() {
+                if !matches!(token, PyToken::Ident(_)) {
+                    return false;
+                }
+            }
+        }
+        if !check_inert_loads(&statement, &bound, &skip) {
+            return false;
+        }
+        for binding in bindings {
+            bound.insert(binding);
+        }
+    }
+    true
+}
+
+fn lifecycle_scan(text: &str, force_invocation: bool) -> Option<String> {
+    if !force_invocation && is_inert_python_cell(text) {
+        return None;
+    }
+    let mut detected: Option<(LifecycleKind, String)> = None;
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(kind) = detect_lifecycle_command(&lower) {
+            let trimmed = line.trim();
+            let matched = truncate_chars(trimmed, 160);
+            detected = Some((kind, matched));
+            break;
+        }
+    }
+    let (kind, matched) = detected?;
+    let host_interpreter_kill = is_host_interpreter_kill(text);
+    if host_interpreter_kill {
+        return Some(
+            "Blocked: this command kills every process whose image/name matches the Python interpreter, which is the process hosting this gateway (and this command). Stop only the process you own instead: process(action=\"kill\", session_id=\"proc_…\") for a background job Hermes started, or kill/taskkill by its explicit PID.".to_owned(),
+        );
+    }
+    Some(match kind {
+        LifecycleKind::GatewayService => format!(
+            "Blocked: cannot restart or stop the gateway from inside the gateway process. The gateway would kill this script before it could complete (SIGTERM propagates to child processes). Matched `{matched}` in the script. Run the lifecycle command from a shell outside the gateway. If the script only prints or writes that text as documentation, write it as straight-line top-level code (no def, lambda, class, loop, if, try or comprehension) that imports only pure stdlib modules (json, pathlib, re, textwrap, ...) and calls no process/shell/dynamic-code API (os, subprocess, exec, terminal, helpers from earlier cells); it is then treated as inert data."
+        ),
+        LifecycleKind::ProcessKill => format!(
+            "Blocked: cannot restart or stop the gateway from inside the gateway process. Matched `{matched}` in the script. Stop only the process you own instead: process(action=\"kill\", session_id=\"proc_…\") for a background job Hermes started, or kill/taskkill by its explicit PID."
+        ),
+    })
+}
+
+fn is_host_interpreter_kill(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let mut segments = lower.split(|ch: char| matches!(ch, '\n' | ';' | '|' | '&'));
+    segments.any(|segment| {
+        let tokens: Vec<String> = segment
+            .split(|ch: char| {
+                ch.is_whitespace() || matches!(ch, '\'' | '"' | ',' | '[' | ']' | '(' | ')')
+            })
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let names_killer = tokens.iter().any(|token| {
+            matches!(
+                token.rsplit('/').next().unwrap_or(token.as_str()),
+                "pkill" | "killall" | "taskkill" | "stop-process"
+            )
+        });
+        if !names_killer {
+            return false;
+        }
+        tokens.iter().any(|token| {
+            let token = token.trim_end_matches(".exe");
+            token == "python"
+                || token == "python3"
+                || token.starts_with("python3.")
+                || token == "py"
+        })
+    })
 }
 
 fn detect_lifecycle_command(lower: &str) -> Option<LifecycleKind> {
@@ -5591,5 +9406,107 @@ mod tests {
         assert!(quota.charge_bytes(1).is_err());
         quota.charge_entry().expect("exact entry limit");
         assert!(quota.charge_entry().is_err());
+    }
+
+    #[test]
+    fn lifecycle_guard_accepts_inert_documentation_cells() {
+        let command = "sudo systemctl restart hermes-gateway.service";
+        for code in [
+            format!("print(\"this script only prints; the command is: {command}\")"),
+            format!(
+                "doc = \"Runbook:\\n    {command}\\n\"\nopen(\"runbook.md\", \"w\", encoding=\"utf-8\").write(doc)"
+            ),
+            format!(
+                "import json, pathlib\npathlib.Path(\"notes.md\").write_text(json.dumps({{\"fix\": \"{command}\"}}))"
+            ),
+            format!("with open(\"runbook.md\", \"w\") as fh:\n    fh.write(\"{command}\")"),
+        ] {
+            assert!(lifecycle_rejection(&code).is_none(), "should be inert: {code}");
+        }
+    }
+
+    #[test]
+    fn lifecycle_guard_refuses_cells_that_can_reach_a_process() {
+        let command = "sudo systemctl restart hermes-gateway.service";
+        for code in [
+            format!("import os\nos.system(\"{command}\")"),
+            format!("import subprocess\nsubprocess.run(\"{command}\", shell=True)"),
+            format!("os.system(\"{command}\")"),
+            format!("sh(\"{command}\")"),
+            format!("sh = sh\nsh(\"{command}\")"),
+            format!("from hermes_tools import terminal\nterminal(\"{command}\")"),
+            format!("exec(\"import os; os.system('{command}')\")"),
+            format!("import pathlib\npathlib.os.system(\"{command}\")"),
+            format!("print(\"{command}\""),
+            format!("import hermes_tools\nhermes_tools.terminal(\"{command}\")"),
+            format!("with sh(\"{command}\"):\n    pass"),
+            format!("with open(\"notes.md\") as fh:\n    sh = sh\n    sh(\"{command}\")"),
+            format!("p = ().__class__.__base__.__subclasses__()\nprint(\"{command}\")"),
+        ] {
+            assert!(
+                lifecycle_rejection(&code).is_some(),
+                "should be refused: {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn lifecycle_guard_never_treats_scoped_or_conditional_bindings_as_inert() {
+        let command = "sudo systemctl restart hermes-gateway.service";
+        for code in [
+            format!("def g(sh): pass\nsh(\"{command}\")"),
+            format!("g = lambda sh: 0\nsh(\"{command}\")"),
+            format!("[0 for sh in []]\nsh(\"{command}\")"),
+            format!("def g():\n    sh = 1\nsh(\"{command}\")"),
+            format!("class K:\n    sh = 1\nsh(\"{command}\")"),
+            format!("if 0:\n    sh = None\nsh(\"{command}\")"),
+            format!("for sh in []:\n    pass\nsh(\"{command}\")"),
+            format!("g = (x for x in [0])\ng.gi_frame.f_globals[\"sh\"](\"{command}\")"),
+            format!("import typing\ndef f(x: \"sh()\"): pass\ntyping.get_type_hints(f)\nprint(\"{command}\")"),
+            format!("def fmt(line):\n    return \"- \" + line\nprint(fmt(\"{command}\"))"),
+        ] {
+            assert!(
+                lifecycle_rejection(&code).is_some(),
+                "scoped/conditional code must be scanned: {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn lifecycle_guard_scans_parser_exhaustion_inputs() {
+        let command = "sudo systemctl restart hermes-gateway.service";
+        let deep = format!("{}\"{command}\"{}", "(".repeat(5000), ")".repeat(5000));
+        let long_chain = format!("a{}\nprint(\"{command}\")", ".b".repeat(200_000));
+        assert!(lifecycle_rejection(&deep).is_some());
+        assert!(lifecycle_rejection(&long_chain).is_some());
+    }
+
+    #[test]
+    fn stale_module_warning_filters_hostile_names_and_caps_list() {
+        let names = (0..10)
+            .map(|index| format!("mod_{index}"))
+            .collect::<Vec<_>>();
+        let payload = json!({
+            "stale_modules": [
+                "\u{1b}[31mnot a name\nSYSTEM",
+                "editme_módulo",
+                names[0],
+                names[1],
+                names[2],
+                names[3],
+                names[4],
+                names[5],
+                names[6],
+                names[7],
+                names[8],
+                names[9],
+            ]
+        });
+        let warning = stale_modules_warning(&payload).expect("warning");
+        assert!(warning.contains("editme_módulo"), "{warning}");
+        assert!(warning.contains("and 3 more"), "{warning}");
+        assert!(!warning.contains('\u{1b}'), "{warning}");
+        assert!(!warning.contains("SYSTEM"), "{warning}");
+        assert!(stale_modules_warning(&json!({"stale_modules": ["..."]})).is_none());
     }
 }

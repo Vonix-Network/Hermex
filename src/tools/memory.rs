@@ -521,7 +521,15 @@ fn run_legacy(
             }
             if working.iter().any(|entry| entry == content) {
                 message = "Entry already exists (no duplicate added).".to_owned();
-            } else if entry_chars(&working) + if working.is_empty() { 0 } else { char_len(ENTRY_DELIMITER) } + char_len(content) > limit {
+            } else if entry_chars(&working)
+                + if working.is_empty() {
+                    0
+                } else {
+                    char_len(ENTRY_DELIMITER)
+                }
+                + char_len(content)
+                > limit
+            {
                 return add_overflow_payload(&current, limit, content, "");
             } else {
                 working.push(content.to_owned());
@@ -565,9 +573,7 @@ fn run_legacy(
                 extra.insert("removed_entry".to_owned(), json!(removed));
             } else {
                 if content.trim().is_empty() {
-                    return error_payload(&format!(
-                        "new_text cannot be empty. {PATCH_DROP_HINT}"
-                    ));
+                    return error_payload(&format!("new_text cannot be empty. {PATCH_DROP_HINT}"));
                 }
                 let entry = current[index].clone();
                 let occurrences = span_occurrences(&entry, lookup);
@@ -609,15 +615,11 @@ fn run_legacy(
     if working != current {
         let dir = home.home.join("memories");
         if let Err(error) = ensure_real_dir(&dir) {
-            return error_payload(&format!(
-                "Refusing to write: {error}. Nothing was written."
-            ));
+            return error_payload(&format!("Refusing to write: {error}. Nothing was written."));
         }
         let path = store_path(home, target);
         if let Err(error) = atomic_write_private(&path, &join_entries(&working)) {
-            return error_payload(&format!(
-                "Write failed: {error}. Nothing was changed."
-            ));
+            return error_payload(&format!("Write failed: {error}. Nothing was changed."));
         }
     }
     let mut payload = json!({
@@ -636,11 +638,7 @@ fn run_legacy(
 }
 
 /// Apply a non-empty batch atomically against the final budget.
-fn run_batch(
-    home: &ProfileHome,
-    target: &str,
-    raw_ops: &[Value],
-) -> Value {
+fn run_batch(home: &ProfileHome, target: &str, raw_ops: &[Value]) -> Value {
     let limit = limits_for(target);
     let current = match load_entries(home, target) {
         Ok(entries) => entries,
@@ -832,22 +830,14 @@ fn run_batch(
             );
         }
         if let Some(error) = scan_error(&patched) {
-            return batch_failure(
-                &format!("{pos}: {error}"),
-                &current,
-                limit,
-                None,
-            );
+            return batch_failure(&format!("{pos}: {error}"), &current, limit, None);
         }
         working[index_in_working] = patched.clone();
         matched.push(Some(previous));
         produced.insert(index + 1, patched);
     }
 
-    if !current.is_empty()
-        && working.is_empty()
-        && !(ops.len() == 1 && ops[0].action == "remove")
-    {
+    if !current.is_empty() && working.is_empty() && !(ops.len() == 1 && ops[0].action == "remove") {
         let label = label_for(target);
         return batch_failure(
             &format!(
@@ -885,15 +875,11 @@ fn run_batch(
     if working != current {
         let dir = home.home.join("memories");
         if let Err(error) = ensure_real_dir(&dir) {
-            return error_payload(&format!(
-                "Refusing to write: {error}. Nothing was written."
-            ));
+            return error_payload(&format!("Refusing to write: {error}. Nothing was written."));
         }
         let path = store_path(home, target);
         if let Err(error) = atomic_write_private(&path, &join_entries(&working)) {
-            return error_payload(&format!(
-                "Write failed: {error}. Nothing was changed."
-            ));
+            return error_payload(&format!("Write failed: {error}. Nothing was changed."));
         }
     }
 
@@ -1010,10 +996,12 @@ fn memory_handler(context: &ToolContext, arguments: &Value) -> Result<Value, Too
     };
 
     if let Some(list) = batch_list {
-        if list
-            .iter()
-            .any(|op| op.as_object().and_then(|object| object.get("action")).and_then(Value::as_str) == Some("replace"))
-        {
+        if list.iter().any(|op| {
+            op.as_object()
+                .and_then(|object| object.get("action"))
+                .and_then(Value::as_str)
+                == Some("replace")
+        }) {
             return Ok(error_payload(REPLACE_REMOVED));
         }
         return Ok(run_batch(&home, &target, list));

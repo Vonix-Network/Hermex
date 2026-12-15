@@ -15,7 +15,7 @@ use super::openai_responses;
 use super::vertex::{self, VertexRequest};
 use super::{
     decode_chunked_body, find_http_header_end, parse_json_completion, parse_streaming_sse,
-    response_framing, validate_tool_call, CompletionMode, DeltaSink, Provider,
+    response_framing, validate_tool_call, CompletionMode, DeltaSink, Provider, ProviderContentPart,
     ProviderConversationRequest, ProviderError, ProviderErrorKind, ProviderMessage,
     ProviderRequest, ProviderResponse, ProviderRoute, ProviderToolCall, ProviderToolCallingRequest,
     ResponseFraming, MAX_ASSISTANT_CONTENT_BYTES, MAX_HTTP_RESPONSE_BYTES, MAX_PROVIDER_TOOL_CALLS,
@@ -950,6 +950,15 @@ pub(crate) fn validate_request_messages(
             return Err(ProviderError::invalid_request(format!(
                 "provider message {index} content exceeds the bounded message size"
             )));
+        }
+        for part in &message.parts {
+            if let ProviderContentPart::Text(text) = part {
+                if text.len() > super::MAX_TOOL_CONVERSATION_CONTENT_BYTES {
+                    return Err(ProviderError::invalid_request(format!(
+                        "provider message {index} text part exceeds the bounded message size"
+                    )));
+                }
+            }
         }
     }
     Ok(())

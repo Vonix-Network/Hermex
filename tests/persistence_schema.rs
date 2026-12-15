@@ -1,6 +1,6 @@
 //! Schema-ladder, WAL, lifecycle and restart-replay evidence for the persistence lane.
 //!
-//! Fixtures are built from the candidate's own v1-v5 DDL, not from a SQLite file produced by
+//! Fixtures are built from the candidate's own v1-v5 fixture DDL (v6 is created by the store), not from a SQLite file produced by
 //! the Python oracle. The oracle's current shape is recorded separately in
 //! `parity/SCHEMA-DIFF.md`; these tests pin the candidate ladder and the durability behavior
 //! users depend on when several processes share one profile store.
@@ -134,14 +134,14 @@ const TOOL_MESSAGES: &str = "CREATE TABLE messages (
 const COMMON_INDEXES: &str = "CREATE INDEX idx_messages_session ON messages(session_id, id);
      CREATE INDEX idx_sessions_started ON sessions(started_at DESC);";
 
-/// Build the candidate's DDL for one ladder rung. v5 is produced by the store itself; v1-v4
+/// Build the candidate's DDL for one ladder rung. v6 is produced by the store itself; v1-v5
 /// are the exact shapes each migration branch validates before advancing the stamp.
 fn seed_fixture(home: &ProfileHome, version: i64) {
-    if version == 5 {
+    if version == 6 {
         let store = SessionStore::open(home).unwrap();
         store
             .create_session_with_id(
-                "fixture-v5",
+                "fixture-v6",
                 "default",
                 "fixture-model",
                 Some("fixture"),
@@ -149,7 +149,7 @@ fn seed_fixture(home: &ProfileHome, version: i64) {
             )
             .unwrap();
         store
-            .append_message_at("fixture-v5", "user", "fixture v5 message", 101)
+            .append_message_at("fixture-v6", "user", "fixture v6 message", 101)
             .unwrap();
         return;
     }
@@ -160,7 +160,7 @@ fn seed_fixture(home: &ProfileHome, version: i64) {
     );
     sql.push_str(match version {
         1 => V1_SESSIONS,
-        2..=4 => V2_SESSIONS,
+        2..=5 => V2_SESSIONS,
         _ => unreachable!(),
     });
     sql.push(';');
@@ -178,7 +178,7 @@ fn seed_fixture(home: &ProfileHome, version: i64) {
              VALUES ('fixture-v{version}', 'user', 'fixture v{version} message', 101);
          PRAGMA user_version = {version};"
     ));
-    if version == 4 {
+    if version >= 4 {
         sql.push_str(
             "CREATE VIRTUAL TABLE message_fts USING fts5(
                  content,
@@ -191,12 +191,28 @@ fn seed_fixture(home: &ProfileHome, version: i64) {
                  FROM messages;",
         );
     }
+    if version == 5 {
+        sql.push_str(
+            "CREATE TABLE usage (
+                 session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                 prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                 completion_tokens INTEGER NOT NULL DEFAULT 0,
+                 cached_tokens INTEGER NOT NULL DEFAULT 0,
+                 cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                 reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                 calls INTEGER NOT NULL DEFAULT 0,
+                 priced_calls INTEGER NOT NULL DEFAULT 0,
+                 unpriced_calls INTEGER NOT NULL DEFAULT 0,
+                 cost_usd REAL NOT NULL DEFAULT 0
+             );",
+        );
+    }
     connection.execute_batch(&sql).unwrap();
 }
 
 #[test]
 fn migration_ladder_stamps_every_boundary_and_reopens_idempotently() {
-    for version in 1..=5 {
+    for version in 1..=6 {
         let (root, home) = test_home(&format!("ladder-v{version}"));
         seed_fixture(&home, version);
         let session_id = format!("fixture-v{version}");
@@ -220,10 +236,10 @@ fn migration_ladder_stamps_every_boundary_and_reopens_idempotently() {
             .unwrap();
         drop(store);
 
-        assert_eq!(read_stamp(&home), (5, 5), "v{version} stamp");
+        assert_eq!(read_stamp(&home), (6, 6), "v{version} stamp");
         let fingerprint = schema_fingerprint(&home);
 
-        // Running the ladder again is a v5 validation-only open: no DDL, rows, stamp or index
+        // Running the ladder again is a v6 validation-only open: no DDL, rows, stamp or index
         // may move.
         let reopened = SessionStore::open(&home).unwrap();
         assert_eq!(
@@ -232,7 +248,7 @@ fn migration_ladder_stamps_every_boundary_and_reopens_idempotently() {
             "v{version} rows changed on reopen"
         );
         drop(reopened);
-        assert_eq!(read_stamp(&home), (5, 5), "v{version} reopen stamp");
+        assert_eq!(read_stamp(&home), (6, 6), "v{version} reopen stamp");
         assert_eq!(
             schema_fingerprint(&home),
             fingerprint,
@@ -279,8 +295,8 @@ fn seed_stamped_without_schema(home: &ProfileHome, version: i64) {
 fn ladder_refuses_zero_and_future_stamps_without_partial_migration() {
     for (label, version, expected) in [
         ("zero", 0_i64, "unsupported database version 0"),
-        ("next", 6, "newer than supported version 5"),
-        ("far", 99, "newer than supported version 5"),
+        ("next", 7, "newer than supported version 6"),
+        ("far", 99, "newer than supported version 6"),
     ] {
         let (root, home) = test_home(&format!("refusal-{label}"));
         seed_stamped_without_schema(&home, version);

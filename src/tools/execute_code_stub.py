@@ -42,27 +42,33 @@ _RPC_RESPONSE_DIR = ""
 _RPC_KEY = ""
 _RPC_CALL = ""
 _RPC_TIMEOUT = 300.0
+_RPC_SENTINEL = ""
 _RPC_ERROR = None
 _RPC_LOCK = threading.Lock()
 _seq = 0
 
 
 def _load_config():
-    global _RPC_DIR, _RPC_RESPONSE_DIR, _RPC_KEY, _RPC_CALL, _RPC_TIMEOUT, _RPC_ERROR
+    global _RPC_DIR, _RPC_RESPONSE_DIR, _RPC_KEY, _RPC_CALL, _RPC_TIMEOUT, _RPC_SENTINEL, _RPC_ERROR
     if _RPC_ERROR is not None or _RPC_KEY:
         return
     try:
-        raw = sys.stdin.buffer.readline(_MAX_CONFIG_BYTES + 1)
-        if len(raw) > _MAX_CONFIG_BYTES:
-            raise ValueError("RPC capability line exceeds its size cap")
-        if not raw:
-            raise ValueError("RPC capability was not delivered on stdin")
-        config = json.loads(raw.decode("utf-8"))
+        raw = os.environ.get("HERMES_EXECUTE_CODE_RPC_CONFIG")
+        if raw:
+            config = json.loads(raw)
+        else:
+            raw = sys.stdin.buffer.readline(_MAX_CONFIG_BYTES + 1)
+            if len(raw) > _MAX_CONFIG_BYTES:
+                raise ValueError("RPC capability line exceeds its size cap")
+            if not raw:
+                raise ValueError("RPC capability was not delivered on stdin")
+            config = json.loads(raw.decode("utf-8"))
         key = config.get("key")
         call = config.get("call")
         requests = config.get("requests")
         responses = config.get("responses")
         timeout = config.get("timeout", 300)
+        sentinel = config.get("sentinel", "")
         if (
             not isinstance(key, str)
             or len(key) != 64
@@ -72,6 +78,8 @@ def _load_config():
             or not isinstance(requests, str)
             or not isinstance(responses, str)
             or not isinstance(timeout, (int, float))
+            or not isinstance(sentinel, str)
+            or (sentinel and not sentinel.startswith("@@HERMES-KERNEL-"))
         ):
             raise ValueError("RPC capability is malformed")
         _RPC_DIR = requests
@@ -79,6 +87,7 @@ def _load_config():
         _RPC_KEY = key
         _RPC_CALL = call
         _RPC_TIMEOUT = float(timeout)
+        _RPC_SENTINEL = sentinel
     except Exception as error:  # noqa: BLE001 - retained for _call to fail closed
         _RPC_ERROR = str(error)
 
@@ -705,3 +714,115 @@ def retry(fn, max_attempts=3, delay=2):
             if attempt < max_attempts - 1:
                 time.sleep(delay * (2**attempt))
     raise last_error
+
+
+_MODULE_RECORDS = {}
+_STDLIB_PREFIX = os.path.dirname(os.__file__) + os.sep
+_INSTALLED_MARKERS = (os.sep + "site-packages" + os.sep, os.sep + "dist-packages" + os.sep)
+
+
+def _edited_modules(report):
+    edited = []
+    for name, module in list(sys.modules.items()):
+        try:
+            fields = object.__getattribute__(module, "__dict__")
+            path, spec = fields.get("__file__"), fields.get("__spec__")
+            if (
+                not isinstance(name, str)
+                or not isinstance(path, str)
+                or not path.endswith(".py")
+                or path.startswith(_STDLIB_PREFIX)
+                or any(marker in path for marker in _INSTALLED_MARKERS)
+            ):
+                continue
+            mtime = os.stat(path).st_mtime_ns
+        except Exception:
+            continue
+        seen = _MODULE_RECORDS.get(name)
+        if report and seen is not None and seen[0] != mtime and seen[1] is spec:
+            edited.append(name)
+        if report or seen is None or seen[1] is not spec:
+            _MODULE_RECORDS[name] = (mtime, spec)
+    return sorted(edited)
+
+
+def _scan_edited_modules(report):
+    try:
+        return _edited_modules(report)
+    except Exception:
+        return []
+
+
+def _hermes_session_loop():
+    """Serve persistent session cells over stdin; each reply is length-framed on the original stdout."""
+    import builtins
+    import io
+    import traceback
+
+    real_stdout = sys.stdout
+    sentinel = _RPC_SENTINEL or "@@HERMES-KERNEL-NO-SENTINEL@@"
+    header = ("\n" + sentinel + " ").encode("utf-8")
+    globals_dict = {"__name__": "__main__", "__builtins__": builtins, "__doc__": None}
+    execution_count = 0
+
+    def stream_text(stream):
+        try:
+            return stream.getvalue()
+        except Exception:
+            return ""
+
+    def reply(payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        real_stdout.buffer.write(header + str(len(body)).encode("ascii") + b"\n")
+        real_stdout.buffer.write(body)
+        real_stdout.buffer.flush()
+
+    for raw_line in sys.stdin.buffer:
+        line = raw_line.decode("utf-8", "replace").strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(request, dict):
+            continue
+        code = request.get("code", "")
+        if not isinstance(code, str):
+            code = ""
+        execution_count += 1
+        out = io.StringIO()
+        err = io.StringIO()
+        old_out, old_err = sys.stdout, sys.stderr
+        old_argv = sys.argv
+        status = "ok"
+        traceback_text = ""
+        stale_modules = _scan_edited_modules(True)
+        sys.stdout = out
+        sys.stderr = err
+        sys.argv = ["<cell>"]
+        try:
+            try:
+                compiled = compile(code, "<cell>", "exec")
+                exec(compiled, globals_dict)
+            except SystemExit:
+                status = "exit"
+            except BaseException:
+                status = "error"
+                traceback_text = traceback.format_exc()
+        finally:
+            sys.stdout = old_out
+            sys.stderr = old_err
+            sys.argv = old_argv
+        _scan_edited_modules(False)
+        reply({
+            "id": str(request.get("id", "")),
+            "status": status,
+            "execution_count": execution_count,
+            "stale_modules": stale_modules,
+            "stdout": stream_text(out),
+            "stderr": stream_text(err),
+            "traceback": traceback_text,
+        })
+        if status == "exit":
+            break

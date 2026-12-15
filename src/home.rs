@@ -363,7 +363,11 @@ pub const CACHE_DIR_PAIRS: &[(&str, &str, &str)] = &[
 
 pub const PLATFORM_STORE_PAIRS: &[(&str, &str, &str)] = &[
     ("pairing", "platforms/pairing", "pairing"),
-    ("whatsapp_session", "platforms/whatsapp/session", "whatsapp/session"),
+    (
+        "whatsapp_session",
+        "platforms/whatsapp/session",
+        "whatsapp/session",
+    ),
     (
         "whatsapp_cloud_media",
         "platforms/whatsapp_cloud/media",
@@ -385,7 +389,11 @@ const LEGACY_DIR_PAIRS: &[(&str, &str, &str)] = &[
     ("delegation", "cache/delegation", "delegation_cache"),
     ("piper_voices", "cache/piper-voices", "piper_voices_cache"),
     ("pairing", "platforms/pairing", "pairing"),
-    ("whatsapp_session", "platforms/whatsapp/session", "whatsapp/session"),
+    (
+        "whatsapp_session",
+        "platforms/whatsapp/session",
+        "whatsapp/session",
+    ),
     (
         "whatsapp_cloud_media",
         "platforms/whatsapp_cloud/media",
@@ -482,7 +490,10 @@ impl HomeLayout {
 
     /// Layout for the root home derived from an explicit installation home.
     pub fn root_for(home: &Path) -> Self {
-        let root = if home.parent().is_some_and(|parent| parent.ends_with("profiles")) {
+        let root = if home
+            .parent()
+            .is_some_and(|parent| parent.ends_with("profiles"))
+        {
             home.parent()
                 .and_then(Path::parent)
                 .map(Path::to_path_buf)
@@ -538,7 +549,11 @@ impl HomeLayout {
         if let Some(explicit) = &self.explicit_root {
             return explicit.clone();
         }
-        if self.home.parent().is_some_and(|parent| parent.ends_with("profiles")) {
+        if self
+            .home
+            .parent()
+            .is_some_and(|parent| parent.ends_with("profiles"))
+        {
             if let Some(grandparent) = self.home.parent().and_then(Path::parent) {
                 return grandparent.to_path_buf();
             }
@@ -563,8 +578,7 @@ impl HomeLayout {
     }
 
     pub fn is_named_profile(&self) -> bool {
-        self.profile_name()
-            .is_some_and(|name| name != "default")
+        self.profile_name().is_some_and(|name| name != "default")
     }
 
     pub fn tombstone_file(&self) -> PathBuf {
@@ -783,9 +797,7 @@ impl HomeLayout {
         &self,
         mut ensured: Option<&mut std::collections::HashSet<String>>,
     ) -> Result<(), AppError> {
-        if self.is_named_profile()
-            && (self.tombstone_file().exists() || !self.home.exists())
-        {
+        if self.is_named_profile() && (self.tombstone_file().exists() || !self.home.exists()) {
             return Err(AppError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 format!(

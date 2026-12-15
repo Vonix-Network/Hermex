@@ -2,10 +2,9 @@
 //! preparation, region clamping and history budgets (L13-05).
 
 use hermes_agent_rs::media::{
-    resolve_embed_target_bytes, resolve_repeat_cap, store_video_artifact,
-    vision_crop_bounds, vision_detect_mime_from_bytes, vision_image_key,
-    vision_mime_from_extension, vision_scale_note, vision_unsupported_inline_media_type,
-    GeneratedVideo, Provenance, VisionHistoryBudget,
+    resolve_embed_target_bytes, resolve_repeat_cap, store_video_artifact, vision_crop_bounds,
+    vision_detect_mime_from_bytes, vision_image_key, vision_mime_from_extension, vision_scale_note,
+    vision_unsupported_inline_media_type, GeneratedVideo, Provenance, VisionHistoryBudget,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -50,7 +49,10 @@ fn video_artifact_is_written_with_timestamp_name_and_round_trips() {
         .expect("artifact stored");
 
     assert!(artifact.path.is_file());
-    assert_eq!(std::fs::read(&artifact.path).expect("read artifact"), b"mp4-bytes");
+    assert_eq!(
+        std::fs::read(&artifact.path).expect("read artifact"),
+        b"mp4-bytes"
+    );
     assert_eq!(artifact.mime, "video/mp4");
     assert_eq!(artifact.provenance, provenance());
     let name = artifact.path.file_name().and_then(|n| n.to_str()).unwrap();
@@ -86,11 +88,17 @@ fn video_artifact_rejects_empty_bytes_and_unknown_mime() {
     let dir = temp_dir("bad");
     let err = store_video_artifact(&dir, &video("video/mp4", Vec::new()), "video")
         .expect_err("empty video refused");
-    assert!(matches!(err, hermes_agent_rs::media::MediaError::InvalidRequest(_)));
+    assert!(matches!(
+        err,
+        hermes_agent_rs::media::MediaError::InvalidRequest(_)
+    ));
 
     let err = store_video_artifact(&dir, &video("text/html", b"x".to_vec()), "video")
         .expect_err("unknown mime refused");
-    assert!(matches!(err, hermes_agent_rs::media::MediaError::UnsupportedMime { .. }));
+    assert!(matches!(
+        err,
+        hermes_agent_rs::media::MediaError::UnsupportedMime { .. }
+    ));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -116,22 +124,28 @@ fn unsupported_inline_media_type_matches_provider_rules() {
         vision_unsupported_inline_media_type("data:image/jpg;base64,AAAA"),
         None
     );
-    assert_eq!(vision_unsupported_inline_media_type("https://example.com/x.png"), None);
+    assert_eq!(
+        vision_unsupported_inline_media_type("https://example.com/x.png"),
+        None
+    );
 }
 
 #[test]
 fn image_mime_is_sniffed_from_magic_bytes_not_extension() {
-    assert_eq!(
-        vision_mime_from_extension("photo.JPG"),
-        "image/jpeg"
-    );
+    assert_eq!(vision_mime_from_extension("photo.JPG"), "image/jpeg");
     assert_eq!(vision_mime_from_extension("noext"), "image/jpeg");
     assert_eq!(
         vision_detect_mime_from_bytes(b"\x89PNG\r\n\x1a\n0000"),
         Some("image/png")
     );
-    assert_eq!(vision_detect_mime_from_bytes(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
-    assert_eq!(vision_detect_mime_from_bytes(b"GIF89a.."), Some("image/gif"));
+    assert_eq!(
+        vision_detect_mime_from_bytes(b"\xff\xd8\xff\xe0"),
+        Some("image/jpeg")
+    );
+    assert_eq!(
+        vision_detect_mime_from_bytes(b"GIF89a.."),
+        Some("image/gif")
+    );
     assert_eq!(vision_detect_mime_from_bytes(b"BM00"), Some("image/bmp"));
 
     let mut webp = b"RIFF\0\0\0\0WEBP".to_vec();
@@ -159,10 +173,16 @@ fn image_mime_is_sniffed_from_magic_bytes_not_extension() {
 #[test]
 fn region_clamps_to_bounds_and_rejects_zero_area_with_dims() {
     let bounds = vision_crop_bounds(&[-10, -10, 200, 200], 100, 50).expect("clamped");
-    assert_eq!((bounds.x, bounds.y, bounds.width, bounds.height), (0, 0, 100, 50));
+    assert_eq!(
+        (bounds.x, bounds.y, bounds.width, bounds.height),
+        (0, 0, 100, 50)
+    );
 
     let bounds = vision_crop_bounds(&[10, 10, 60, 40], 100, 50).expect("crop");
-    assert_eq!((bounds.x, bounds.y, bounds.width, bounds.height), (10, 10, 50, 30));
+    assert_eq!(
+        (bounds.x, bounds.y, bounds.width, bounds.height),
+        (10, 10, 50, 30)
+    );
 
     let err = vision_crop_bounds(&[200, 200, 300, 300], 100, 50).expect_err("zero area");
     assert!(err.contains("100x50"), "{err}");
@@ -178,18 +198,27 @@ fn scale_note_discloses_downscale_and_crop_offset() {
     assert_eq!(vision_scale_note(Some((0, 0, 0, 0)), None), None);
 
     let note = vision_scale_note(Some((3024, 1964, 1456, 945)), None).unwrap();
-    assert!(note.contains("downscaled from 3024x1964 to 1456x945"), "{note}");
+    assert!(
+        note.contains("downscaled from 3024x1964 to 1456x945"),
+        "{note}"
+    );
     assert!(note.contains("2.08"), "{note}");
     assert!(note.contains("2.08"), "uniform factor stated once: {note}");
     let _ = note;
 
     let note = vision_scale_note(Some((100, 100, 50, 25)), None).unwrap();
-    assert!(note.contains("any x coordinates") && note.contains("any y coordinates"), "{note}");
+    assert!(
+        note.contains("any x coordinates") && note.contains("any y coordinates"),
+        "{note}"
+    );
 
     let note = vision_scale_note(None, Some((10, 20, 50, 30))).unwrap();
     assert!(note.contains("offset (10, 20)"), "{note}");
     let both = vision_scale_note(Some((100, 100, 50, 50)), Some((10, 20, 50, 30))).unwrap();
-    assert!(both.contains("downscaled") && both.contains("offset (10, 20)"), "{both}");
+    assert!(
+        both.contains("downscaled") && both.contains("offset (10, 20)"),
+        "{both}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -199,10 +228,16 @@ fn scale_note_discloses_downscale_and_crop_offset() {
 #[test]
 fn embed_target_bytes_defaults_and_clamps() {
     assert_eq!(resolve_embed_target_bytes(None), 256 * 1024);
-    assert_eq!(resolve_embed_target_bytes(Some(&json!("not-a-number"))), 256 * 1024);
+    assert_eq!(
+        resolve_embed_target_bytes(Some(&json!("not-a-number"))),
+        256 * 1024
+    );
     assert_eq!(resolve_embed_target_bytes(Some(&json!(true))), 256 * 1024);
     assert_eq!(resolve_embed_target_bytes(Some(&json!(1))), 64 * 1024);
-    assert_eq!(resolve_embed_target_bytes(Some(&json!(64 * 1024 * 1024))), 4 * 1024 * 1024);
+    assert_eq!(
+        resolve_embed_target_bytes(Some(&json!(64 * 1024 * 1024))),
+        4 * 1024 * 1024
+    );
     assert_eq!(resolve_embed_target_bytes(Some(&json!(131072))), 131072);
     assert_eq!(resolve_embed_target_bytes(Some(&json!("65536"))), 65536);
 }
@@ -213,7 +248,10 @@ fn repeat_cap_is_three_for_subagents_unlimited_for_main() {
     assert_eq!(resolve_repeat_cap(None, false), 0);
     assert_eq!(resolve_repeat_cap(Some(&json!(1)), false), 1);
     assert_eq!(resolve_repeat_cap(Some(&json!(true)), true), 3);
-    assert_eq!(resolve_repeat_cap(Some(&Value::String("bad".into())), true), 3);
+    assert_eq!(
+        resolve_repeat_cap(Some(&Value::String("bad".into())), true),
+        3
+    );
     assert_eq!(resolve_repeat_cap(Some(&json!(-5)), true), 0);
 }
 
@@ -226,7 +264,10 @@ fn image_key_ignores_fragments_and_region_and_hashes_data_urls() {
 
     let key = vision_image_key(path);
     assert!(key.starts_with("file:"), "{key}");
-    assert_eq!(key, vision_image_key(&format!("file://{path}#region=1,2,3,4")));
+    assert_eq!(
+        key,
+        vision_image_key(&format!("file://{path}#region=1,2,3,4"))
+    );
 
     let url_key = vision_image_key("https://cdn.example.com/a.png#frag");
     assert_eq!(url_key, "url:https://cdn.example.com/a.png");
@@ -249,7 +290,9 @@ fn history_budget_reserves_atomically_and_releases_failed_embeds() {
     for _ in 0..3 {
         assert!(budget.repeat_refusal("sess", image, 3).is_none());
     }
-    let refusal = budget.repeat_refusal("sess", image, 3).expect("fourth refused");
+    let refusal = budget
+        .repeat_refusal("sess", image, 3)
+        .expect("fourth refused");
     let payload: Value = serde_json::from_str(&refusal).expect("refusal is tool JSON");
     assert_eq!(payload["success"], false);
     let error = payload["error"].as_str().unwrap();
@@ -257,10 +300,14 @@ fn history_budget_reserves_atomically_and_releases_failed_embeds() {
     assert!(error.contains("max_calls_per_image"), "{error}");
     // Other sessions and other images are unaffected.
     assert!(budget.repeat_refusal("other", image, 3).is_none());
-    assert!(budget.repeat_refusal("sess", "https://cdn.example.com/other.png", 3).is_none());
+    assert!(budget
+        .repeat_refusal("sess", "https://cdn.example.com/other.png", 3)
+        .is_none());
 
     // Uncapped sessions record explicitly and release returns the slot.
-    assert!(budget.repeat_refusal("sess", "https://cdn.example.com/third.png", 0).is_none());
+    assert!(budget
+        .repeat_refusal("sess", "https://cdn.example.com/third.png", 0)
+        .is_none());
     assert_eq!(budget.count("sess", image), 3);
     budget.release_embed("sess", image);
     assert_eq!(budget.count("sess", image), 2);

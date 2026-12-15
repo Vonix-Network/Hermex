@@ -18,10 +18,10 @@ use crate::home::ProfileHome;
 use crate::operations;
 use chrono::{SecondsFormat, Utc};
 use serde_json::json;
+use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
-use serde_yaml::{Mapping, Value};
 
 const RECEIPT_KEEP: usize = 20;
 
@@ -164,10 +164,7 @@ fn write_channel_record(
         Value::String("channel".to_owned()),
         Value::String(channel.to_owned()),
     );
-    installs_map.insert(
-        Value::String(install_id.to_owned()),
-        Value::Mapping(record),
-    );
+    installs_map.insert(Value::String(install_id.to_owned()), Value::Mapping(record));
     Ok(())
 }
 
@@ -250,9 +247,7 @@ fn prune_receipts(receipts: &std::path::Path) -> Result<(), AppError> {
             path.file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| {
-                    name.ends_with(".json")
-                        && name != "latest.json"
-                        && name != "latest-update.json"
+                    name.ends_with(".json") && name != "latest.json" && name != "latest-update.json"
                 })
         })
         .collect();
@@ -288,7 +283,9 @@ fn apply(home: &ProfileHome, args: UpdateArgs) -> Result<String, AppError> {
             }
             channel
         }
-        None => previous_channel.clone().unwrap_or_else(|| "stable".to_owned()),
+        None => previous_channel
+            .clone()
+            .unwrap_or_else(|| "stable".to_owned()),
     };
 
     let mut output = String::new();
@@ -451,7 +448,9 @@ fn rollback(home: &ProfileHome, target: &str) -> Result<String, AppError> {
         "refusal": null,
     });
     let receipt_path = write_receipt(home, &receipt, true)?;
-    output.push_str(&format!("✓ Rollback complete: restored {restored_target}\n"));
+    output.push_str(&format!(
+        "✓ Rollback complete: restored {restored_target}\n"
+    ));
     output.push_str(&format!("Update receipt: {}\n", receipt_path.display()));
     Ok(output)
 }

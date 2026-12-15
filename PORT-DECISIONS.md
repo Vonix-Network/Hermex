@@ -131,3 +131,39 @@ L0–L15 items closed earlier keep their v1.0.3 evidence and are re-verified by 
 **Cost / revisit:** captured CLI help assets under `src/cli/help/` (D1) must be re-captured
 wherever v1.0.4 changed the rendered text; revisit on the next upstream tag by re-running the
 pin steps.
+
+## D9 — L12 thin web/desktop surface scope (owner-directed lane)
+
+**Status:** accepted (L12-04..07, L16-12 web delta slice)
+
+- **Desktop launcher (L12-04):** `hermes desktop` / alias `hermes gui` port the oracle's launch
+  orchestration, environment bridge, window-state sanitisation, work-area clamping, geometry
+  debouncing and deep-link protocol helpers (`src/desktop.rs`). Building/launching the
+  Electron shell still depends on `apps/desktop/package.json`; a missing source tree fails with
+  the oracle's `Desktop GUI source not found at: <dir>` error. Rebuilding is the default;
+  `--skip-build` reuses a packaged/dist tree. The Electron renderer itself is not rebuilt in
+  Rust (thin parity boundary).
+- **Preview bridge (L12-05):** the existing `desktop_bridge` host-socket seam is retained as
+  the thin transport (`HERMES_DESKTOP_BRIDGE_SOCKET`), with `preview.act` over JSON-RPC still
+  failing closed with `unsupported_host` when no desktop host is reachable (asserted by
+  `tests/gateway_methods.rs` and `tests/desktop_tools.rs`). A live host socket carries the
+  CDP-driving desktop process; the Rust runtime does not embed Chromium/Electron.
+- **Themes/skins (L12-06):** 9 builtin skins load from `src/skins_builtin.json` (verbatim
+  upstream data) with user YAML skins merged ahead of builtins; `hermes skin list|use|set`
+  matches oracle semantics. Web dashboard tokens expose the 8 builtin dashboard themes and
+  `dashboard-themes/*.yaml` user themes, plus the 14 font choices and persistence to the
+  profile config.
+- **File browser/editor and git (L12-07):** `/api/fs/*` covers list/read-text/write-text/
+  stat/git-root/default-cwd/rename with FastAPI `{detail}` errors, sensitive-path denylist
+  (name and resolved-path aware) and atomic no-replace rename (`rustix::fs::renameat_with`
+  on Linux). `/api/git/*` mirrors status, gh-auth, github-pr, worktrees, branches,
+  base-branches, review list/diff/file-diff/commit-context/rev-parse/ship-info/pr-list/
+  stage/unstage/revert/commit/push/create-pr, worktree add/remove and branch switch by
+  shelling out to system `git`/`gh` with non-interactive env and 30 s timeouts.
+  `github-pr` uses `gh api repos/{owner}/{repo}/pulls/{n}` and answers 400 on malformed refs,
+  502 when GitHub/gh is unavailable, 404 for missing/inaccessible PRs.
+- **Simplifications:** worktree low-disk preflight (`worktree_space.py` 507 shape) and the
+  worktree registry are outside this thin web slice (L16-08 tracks `worktree_space.py`); the
+  `create-pr`/`pr-list`/`ship-info` paths require `gh` installed and authenticated, matching
+  the oracle's `ghReady=false` fallback. `oauth_cli_login.py` belongs to L16-12 and is not
+  wired here (provider OAuth routes remain as-is; recorded in L16-12).

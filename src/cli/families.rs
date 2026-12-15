@@ -192,12 +192,7 @@ pub const FAMILIES: &[Family] = &[
         "usage: hermes fallback [-h] {list,ls,add,remove,rm,clear,check} ...",
     ),
     wired("gateway.py", "gateway"),
-    refused(
-        "gui.py",
-        "desktop",
-        "desktop app build/launch (gui.py registers `desktop`)",
-        "usage: hermes desktop [-h] [--source] [--build-only] [--fake-boot]\n                      [--ignore-existing] [--hermes-root HERMES_ROOT]\n                      [--cwd CWD] [--skip-build] [--local] [--force-build]\n                      [--setup-tcc-identity] [--identity IDENTITY]\n                      [--install-apparmor-profile] [--close-preview]",
-    ),
+    wired("gui.py", "desktop"),
     wired("hooks.py", "hooks"),
     refused(
         "import_cmd.py",
@@ -288,12 +283,7 @@ pub const FAMILIES: &[Family] = &[
     wired("sessions.py", "sessions"),
     wired("setup.py", "setup"),
     wired("skills.py", "skills"),
-    refused(
-        "skin.py",
-        "skin",
-        "skin registry and switcher",
-        "usage: hermes skin [-h] {list,use,set} ...",
-    ),
+    wired("skin.py", "skin"),
     refused(
         "slack.py",
         "slack",
@@ -509,10 +499,12 @@ fn wired_help(command: &str) -> Option<&'static str> {
     Some(match command {
         "checkpoints" => CHECKPOINTS_HELP,
         "completion" => COMPLETION_HELP,
+        "desktop" => include_str!("help/desktop.txt"),
         "dump" => DUMP_HELP,
         "hooks" => HOOKS_HELP,
         "prompt-size" => PROMPT_SIZE_HELP,
         "secrets" => SECRETS_HELP,
+        "skin" => include_str!("help/skin.txt"),
         "verify" => VERIFY_HELP,
         _ => return None,
     })

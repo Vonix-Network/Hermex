@@ -580,9 +580,7 @@ fn handle_x_search(context: &ToolContext, arguments: &Value) -> Result<Value, To
         if let Some(raw) = crate::config::get(&config, "x_search.reasoning_effort") {
             if !matches!(raw, serde_yaml::Value::Null) {
                 let effort = python_str(raw).trim().to_ascii_lowercase();
-                if !effort.is_empty()
-                    && !X_SEARCH_REASONING_EFFORTS.contains(&effort.as_str())
-                {
+                if !effort.is_empty() && !X_SEARCH_REASONING_EFFORTS.contains(&effort.as_str()) {
                     return Err(invalid(format!(
                         "x_search.reasoning_effort must be one of: {} (got {})",
                         X_SEARCH_REASONING_EFFORTS.join(", "),

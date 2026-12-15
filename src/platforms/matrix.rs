@@ -73,9 +73,7 @@ pub fn is_bot_mentioned(
         return true;
     }
     let localpart = user_localpart(bot);
-    if !localpart.is_empty()
-        && contains_word_case_insensitive(body, &localpart)
-    {
+    if !localpart.is_empty() && contains_word_case_insensitive(body, &localpart) {
         return true;
     }
     formatted_body.is_some_and(|html| html.contains(&format!("matrix.to/#/{bot}")))
@@ -447,10 +445,27 @@ pub fn markdown_to_html(markdown: &str) -> String {
     }
     let mut html = out.join("<br>\n");
     // Cleanup `<br>` immediately after block opens/before closes.
-    for block in ["<blockquote>", "<h1>", "<h2>", "<h3>", "<h4>", "<h5>", "<h6>"] {
+    for block in [
+        "<blockquote>",
+        "<h1>",
+        "<h2>",
+        "<h3>",
+        "<h4>",
+        "<h5>",
+        "<h6>",
+    ] {
         html = html.replace(&format!("{block}<br>\n"), block);
     }
-    for block in ["</blockquote>", "</h1>", "</h2>", "</h3>", "</h4>", "</h5>", "</h6>", "<hr>"] {
+    for block in [
+        "</blockquote>",
+        "</h1>",
+        "</h2>",
+        "</h3>",
+        "</h4>",
+        "</h5>",
+        "</h6>",
+        "<hr>",
+    ] {
         html = html.replace(&format!("<br>\n{block}"), block);
     }
     // Restore placeholders.
@@ -550,7 +565,11 @@ fn convert_single_star_italic(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0usize;
     while i < chars.len() {
-        if chars[i] == '*' && chars.get(i + 1).is_some_and(|c| !c.is_whitespace() && *c != '*') {
+        if chars[i] == '*'
+            && chars
+                .get(i + 1)
+                .is_some_and(|c| !c.is_whitespace() && *c != '*')
+        {
             let mut j = i + 1;
             let mut close = None;
             while j < chars.len() {
@@ -585,11 +604,19 @@ fn convert_underscore_italic(text: &str) -> String {
     let mut i = 0usize;
     while i < chars.len() {
         let prev_ok = i == 0 || !is_word(chars[i - 1]);
-        if chars[i] == '_' && prev_ok && chars.get(i + 1).is_some_and(|ch| *ch != '_' && !ch.is_whitespace()) {
+        if chars[i] == '_'
+            && prev_ok
+            && chars
+                .get(i + 1)
+                .is_some_and(|ch| *ch != '_' && !ch.is_whitespace())
+        {
             let mut j = i + 1;
             let mut close = None;
             while j < chars.len() {
-                if chars[j] == '_' && chars[j - 1] != '_' && chars.get(j + 1).is_none_or(|ch| !is_word(*ch)) {
+                if chars[j] == '_'
+                    && chars[j - 1] != '_'
+                    && chars.get(j + 1).is_none_or(|ch| !is_word(*ch))
+                {
                     close = Some(j);
                     break;
                 }
@@ -840,7 +867,11 @@ pub fn build_text_message_content_with(
     value
 }
 
-pub fn apply_relation_metadata(content: &mut Value, reply_to: Option<&str>, thread_id: Option<&str>) {
+pub fn apply_relation_metadata(
+    content: &mut Value,
+    reply_to: Option<&str>,
+    thread_id: Option<&str>,
+) {
     let Some(map) = content.as_object_mut() else {
         return;
     };
@@ -860,10 +891,7 @@ pub fn apply_relation_metadata(content: &mut Value, reply_to: Option<&str>, thre
             relates_map.insert("is_falling_back".into(), Value::Bool(true));
             if !relates_map.contains_key("m.in_reply_to") {
                 let fallback = reply_to.filter(|value| !value.is_empty()).unwrap_or(thread);
-                relates_map.insert(
-                    "m.in_reply_to".into(),
-                    json!({"event_id": fallback}),
-                );
+                relates_map.insert("m.in_reply_to".into(), json!({"event_id": fallback}));
             }
         }
     }
@@ -952,7 +980,10 @@ impl MatrixAdapter {
 
 use rand::RngCore;
 
-fn matrix_retry_after(response: &super::webhook::HttpResponse, ceiling: Duration) -> Option<Duration> {
+fn matrix_retry_after(
+    response: &super::webhook::HttpResponse,
+    ceiling: Duration,
+) -> Option<Duration> {
     if let Some(value) = response.header("Retry-After") {
         if let Ok(seconds) = value.trim().parse::<f64>() {
             if seconds.is_finite() && seconds >= 0.0 {
@@ -961,18 +992,20 @@ fn matrix_retry_after(response: &super::webhook::HttpResponse, ceiling: Duration
         }
     }
     let body = serde_json::from_str::<Value>(&response.body).ok()?;
-    if let Some(ms) = body
-        .get("retry_after_ms")
-        .and_then(|value| value.as_f64().or_else(|| value.as_str().and_then(|s| s.parse().ok())))
-    {
+    if let Some(ms) = body.get("retry_after_ms").and_then(|value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+    }) {
         if ms.is_finite() && ms >= 0.0 {
             return Some(Duration::from_millis(ms as u64).min(ceiling));
         }
     }
-    if let Some(seconds) = body
-        .get("retry_after")
-        .and_then(|value| value.as_f64().or_else(|| value.as_str().and_then(|s| s.parse().ok())))
-    {
+    if let Some(seconds) = body.get("retry_after").and_then(|value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+    }) {
         if seconds.is_finite() && seconds >= 0.0 {
             return Some(Duration::from_secs_f64(seconds).min(ceiling));
         }
@@ -986,14 +1019,22 @@ impl PlatformAdapter for MatrixAdapter {
     }
 
     fn handle_inbound(&mut self, message: &Value) -> Option<TurnRequest> {
-        let sender = message.get("sender").and_then(Value::as_str)?.trim().to_string();
+        let sender = message
+            .get("sender")
+            .and_then(Value::as_str)?
+            .trim()
+            .to_string();
         if is_self_sender(&self.config.bot_user_id, &sender) {
             return None;
         }
         if is_system_or_bridge_sender(&sender) {
             return None;
         }
-        let room_id = message.get("room_id").and_then(Value::as_str)?.trim().to_string();
+        let room_id = message
+            .get("room_id")
+            .and_then(Value::as_str)?
+            .trim()
+            .to_string();
         if room_id.is_empty() {
             return None;
         }
@@ -1099,7 +1140,12 @@ impl PlatformAdapter for MatrixAdapter {
             .map(str::to_string);
         let thread_root = relates_to.and_then(|value| {
             (value.get("rel_type").and_then(Value::as_str) == Some("m.thread"))
-                .then(|| value.get("event_id").and_then(Value::as_str).map(str::to_string))
+                .then(|| {
+                    value
+                        .get("event_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
                 .flatten()
         });
         let mentioned = is_bot_mentioned(
@@ -1227,11 +1273,7 @@ impl PlatformAdapter for MatrixAdapter {
             let mut remaining: Vec<char> = piece.chars().collect();
             while !remaining.is_empty() {
                 let mut content = build_text_message_content(&remaining.iter().collect::<String>());
-                apply_relation_metadata(
-                    &mut content,
-                    outbound.reply_to.as_deref(),
-                    None,
-                );
+                apply_relation_metadata(&mut content, outbound.reply_to.as_deref(), None);
                 if content_bytes(&content) <= MATRIX_MAX_CONTENT_BYTES {
                     chunks.push(remaining.iter().collect());
                     break;
@@ -1275,9 +1317,8 @@ impl PlatformAdapter for MatrixAdapter {
             loop {
                 attempt += 1;
                 let txn = self.next_txn_id();
-                let path = format!(
-                    "/_matrix/client/v3/rooms/{encoded_room}/send/m.room.message/{txn}"
-                );
+                let path =
+                    format!("/_matrix/client/v3/rooms/{encoded_room}/send/m.room.message/{txn}");
                 match http_request(
                     "PUT",
                     &self.config.api_base,

@@ -380,8 +380,11 @@ fn unsupported_actions_return_not_implemented_without_mutation() {
             json!({"action":action,"job_id":id,"prompt":"transient context"}),
         );
         assert_eq!(status, DispatchStatus::Rejected, "{action}: {body}");
-        assert_eq!(body["code"], "not_implemented", "{action}: {body}");
-        assert!(body["error"].as_str().unwrap().contains("not implemented"));
+        assert_eq!(body["code"], "provider_unavailable", "{action}: {body}");
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("no provider route is configured"));
         assert_eq!(
             fs::read(store_path(&home)).unwrap(),
             before,

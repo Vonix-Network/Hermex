@@ -1,4 +1,11 @@
+use crate::approval::{
+    ApprovalPolicy, ApprovalRequest, ApprovalScope as PolicyApprovalScope, Decision,
+};
 use crate::compress::{elide_to_tokens, estimate_tokens, Budget};
+use crate::controls::{
+    ApprovalAnswer, ApprovalChoice, ApprovalKind, ApprovalPrompt, ControlOutcome, ControlPlane,
+    SessionHandle,
+};
 use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::persistence::{now_seconds, MessageInput, SessionMessage, SessionStore, UsageRecord};
@@ -10,14 +17,19 @@ use crate::provider::{
     MAX_PROVIDER_TOOL_CALL_ID_BYTES, MAX_PROVIDER_TOOL_NAME_BYTES, MAX_TOOL_CONVERSATION_MESSAGES,
 };
 use crate::tools::{
-    CancelToken, DispatchRequest, DispatchStatus, Scope, ToolErrorCode, ToolRuntime,
+    canonical_tool_arguments, deduplicate_tool_calls, BatchCall, BatchOptions, CancelToken,
+    DispatchStatus, Scope, ToolCallAuthorizer, ToolError, ToolErrorCode, ToolRuntime,
+    MAX_PARALLEL_TOOL_WORKERS,
 };
-use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Default maximum number of provider tool-call rounds in one user turn.
 pub const DEFAULT_MAX_TOOL_ROUNDS: u32 = 3;
@@ -410,12 +422,558 @@ impl AgentToolOptions {
     }
 }
 
+/// Default window a single approval prompt may stay open (`approvals.timeout`).
+pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How one approval prompt ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApprovalResponse {
+    Answered(ApprovalAnswer),
+    /// The human-facing window elapsed without an answer. Silence is not consent.
+    TimedOut,
+    /// The turn was cancelled while the prompt was open.
+    Cancelled,
+    /// No control transport could display the prompt.
+    Unavailable,
+}
+
+/// Transport seam for an `Ask` verdict. Implementations surface a
+/// [`ApprovalPrompt`] through their control path and block until it settles;
+/// [`ControlPlaneApprovalPrompter`] is the in-process implementation over
+/// [`ControlPlane`].
+pub trait ApprovalPrompter: Send + Sync + fmt::Debug {
+    fn present(
+        &self,
+        prompt: &ApprovalPrompt,
+        timeout: Duration,
+        cancel: Option<&CancelToken>,
+    ) -> ApprovalResponse;
+}
+
+/// Fail-closed default: no transport is attached, so an `Ask` never runs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnavailableApprovalPrompter;
+
+impl ApprovalPrompter for UnavailableApprovalPrompter {
+    fn present(
+        &self,
+        _prompt: &ApprovalPrompt,
+        _timeout: Duration,
+        _cancel: Option<&CancelToken>,
+    ) -> ApprovalResponse {
+        ApprovalResponse::Unavailable
+    }
+}
+
+/// Approval transport over the existing [`ControlPlane`] request/answer path.
+///
+/// The prompt becomes a pending approval control; the answer arrives through
+/// [`ControlPlane::answer_approval`] (gateway/client side), and this adapter
+/// polls the control outcome while honoring the approval window and cancellation.
+pub struct ControlPlaneApprovalPrompter {
+    plane: Arc<Mutex<ControlPlane>>,
+    session: SessionHandle,
+}
+
+impl ControlPlaneApprovalPrompter {
+    pub fn new(plane: Arc<Mutex<ControlPlane>>, session: SessionHandle) -> Self {
+        Self { plane, session }
+    }
+}
+
+impl fmt::Debug for ControlPlaneApprovalPrompter {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ControlPlaneApprovalPrompter")
+            .field("profile", &self.session.profile())
+            .field("session", &self.session.session())
+            .finish()
+    }
+}
+
+impl ApprovalPrompter for ControlPlaneApprovalPrompter {
+    fn present(
+        &self,
+        prompt: &ApprovalPrompt,
+        timeout: Duration,
+        cancel: Option<&CancelToken>,
+    ) -> ApprovalResponse {
+        let ttl_ms = Some(timeout.as_millis().clamp(1, u64::MAX as u128) as u64);
+        let view = match self.plane.lock() {
+            Ok(mut plane) => {
+                plane.request_approval(&self.session, prompt.clone(), unix_millis(), ttl_ms)
+            }
+            Err(_) => return ApprovalResponse::Unavailable,
+        };
+        let view = match view {
+            Ok(view) => view,
+            Err(_) => return ApprovalResponse::Unavailable,
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return ApprovalResponse::Cancelled;
+            }
+            let outcome = match self.plane.lock() {
+                Ok(mut plane) => plane
+                    .outcome(&self.session, &view.id, unix_millis())
+                    .ok()
+                    .flatten()
+                    .cloned(),
+                Err(_) => return ApprovalResponse::Unavailable,
+            };
+            match outcome {
+                Some(ControlOutcome::ApprovalGranted { choice }) => {
+                    return ApprovalResponse::Answered(ApprovalAnswer::grant(choice));
+                }
+                Some(ControlOutcome::ApprovalDenied { reason }) => {
+                    return ApprovalResponse::Answered(ApprovalAnswer::deny(reason));
+                }
+                Some(ControlOutcome::Expired) => return ApprovalResponse::TimedOut,
+                Some(ControlOutcome::Cancelled { .. }) => return ApprovalResponse::Cancelled,
+                Some(_) => return ApprovalResponse::Unavailable,
+                None => {}
+            }
+            if Instant::now() >= deadline {
+                return ApprovalResponse::TimedOut;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// Smart-mode guardian verdict (`approval/smart.py`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmartVerdict {
+    Approve,
+    Deny,
+    Escalate,
+}
+
+/// One flagged call presented to the smart-approval model.
+pub struct SmartApprovalRequest<'a> {
+    pub tool: &'a str,
+    pub arguments: &'a Value,
+    pub command: Option<&'a str>,
+    pub prompt: &'a str,
+}
+
+/// The smart-mode model call seam. Implementations are expected to be bounded
+/// and return [`SmartVerdict::Escalate`] on any uncertainty or failure.
+pub trait SmartApprovalModel: Send + Sync + fmt::Debug {
+    fn assess(&self, request: &SmartApprovalRequest<'_>) -> SmartVerdict;
+}
+
+/// Default guardian used when smart mode is enabled without a model: every
+/// verdict is escalated to the human prompt, exactly like an unavailable call.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnavailableSmartApproval;
+
+impl SmartApprovalModel for UnavailableSmartApproval {
+    fn assess(&self, _request: &SmartApprovalRequest<'_>) -> SmartVerdict {
+        SmartVerdict::Escalate
+    }
+}
+
+/// Opt-in approval behavior for one [`Agent`].
+#[derive(Clone)]
+pub struct ToolApproval {
+    policy: ApprovalPolicy,
+    scope: PolicyApprovalScope,
+    timeout: Duration,
+    smart: bool,
+    prompter: Arc<dyn ApprovalPrompter>,
+    smart_model: Arc<dyn SmartApprovalModel>,
+}
+
+impl fmt::Debug for ToolApproval {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ToolApproval")
+            .field("mode", &self.policy.effective_mode())
+            .field("scope", &self.scope)
+            .field("timeout", &self.timeout)
+            .field("smart", &self.smart)
+            .field("prompter", &self.prompter)
+            .field("smart_model", &self.smart_model)
+            .finish()
+    }
+}
+
+impl ToolApproval {
+    /// Build an approval gate from the loaded `approvals` policy. The default
+    /// transport is [`UnavailableApprovalPrompter`] (ask fails closed) and the
+    /// default smart model escalates.
+    pub fn new(policy: ApprovalPolicy) -> Self {
+        Self {
+            policy,
+            scope: PolicyApprovalScope::Local,
+            timeout: DEFAULT_APPROVAL_TIMEOUT,
+            smart: false,
+            prompter: Arc::new(UnavailableApprovalPrompter),
+            smart_model: Arc::new(UnavailableSmartApproval),
+        }
+    }
+
+    pub fn policy(&self) -> &ApprovalPolicy {
+        &self.policy
+    }
+
+    pub fn scope(mut self, scope: PolicyApprovalScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    /// Enable the smart-mode hook. `approvals.mode: smart` also enables it when
+    /// the caller passes the policy and sets this flag.
+    pub fn smart(mut self, enabled: bool) -> Self {
+        self.smart = enabled;
+        self
+    }
+
+    pub fn prompter(mut self, prompter: Arc<dyn ApprovalPrompter>) -> Self {
+        self.prompter = prompter;
+        self
+    }
+
+    pub fn smart_model(mut self, model: Arc<dyn SmartApprovalModel>) -> Self {
+        self.smart_model = model;
+        self
+    }
+}
+
+#[derive(Debug, Default)]
+struct GrantState {
+    sessions: BTreeMap<String, BTreeSet<String>>,
+    permanent: BTreeSet<String>,
+}
+
+/// Session- and process-scoped approval grants.
+///
+/// A `Session` answer suppresses later prompts for the same key in that durable
+/// session; `Always` suppresses it for the process. Nothing is written to disk.
+#[derive(Debug, Default)]
+pub struct ApprovalGrants {
+    state: Mutex<GrantState>,
+}
+
+impl ApprovalGrants {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether this call key is already approved for the session (session or
+    /// process scope).
+    pub fn is_granted(&self, session: &str, key: &str) -> bool {
+        let state = self.state.lock().expect("approval grant lock");
+        state.permanent.contains(key)
+            || state
+                .sessions
+                .get(session)
+                .is_some_and(|granted| granted.contains(key))
+    }
+
+    /// Drop every grant attached to one durable session.
+    pub fn clear_session(&self, session: &str) {
+        self.state
+            .lock()
+            .expect("approval grant lock")
+            .sessions
+            .remove(session);
+    }
+
+    fn grant(&self, session: &str, key: &str, choice: ApprovalChoice) {
+        let mut state = self.state.lock().expect("approval grant lock");
+        match choice {
+            ApprovalChoice::Once | ApprovalChoice::Deny => {}
+            ApprovalChoice::Session => {
+                state
+                    .sessions
+                    .entry(session.to_owned())
+                    .or_default()
+                    .insert(key.to_owned());
+            }
+            ApprovalChoice::Always => {
+                state.permanent.insert(key.to_owned());
+            }
+        }
+    }
+}
+
+struct LoopApprovalGate<'a> {
+    approval: &'a ToolApproval,
+    grants: &'a ApprovalGrants,
+    session: &'a str,
+}
+
+impl ToolCallAuthorizer for LoopApprovalGate<'_> {
+    fn authorize(
+        &self,
+        call: &BatchCall,
+        remaining: Option<Duration>,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), ToolError> {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(ToolError::new(
+                ToolErrorCode::Cancelled,
+                "tool execution was cancelled before approval",
+            ));
+        }
+        if remaining.is_some_and(|remaining| remaining.is_zero()) {
+            return Err(ToolError::new(
+                ToolErrorCode::Timeout,
+                "turn deadline expired before the approval prompt could run",
+            ));
+        }
+        let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+        let command = approval_tool_command(&call.tool, &arguments);
+        let decision = self.approval.policy.decide(&ApprovalRequest {
+            tool: &call.tool,
+            arguments: &arguments,
+            scope: self.approval.scope,
+            write: approval_tool_mutates(&call.tool),
+            command,
+        });
+        match decision {
+            Decision::Allow => Ok(()),
+            Decision::Deny { reason } => Err(ToolError::new(ToolErrorCode::ApprovalDenied, reason)),
+            Decision::Ask { prompt } => {
+                let key = approval_pattern_key(&call.tool, &call.arguments);
+                if self.grants.is_granted(self.session, &key) {
+                    return Ok(());
+                }
+                if self.approval.smart {
+                    let request = SmartApprovalRequest {
+                        tool: &call.tool,
+                        arguments: &arguments,
+                        command,
+                        prompt: &prompt,
+                    };
+                    match self.approval.smart_model.assess(&request) {
+                        SmartVerdict::Approve => return Ok(()),
+                        SmartVerdict::Deny => {
+                            return Err(ToolError::new(
+                                ToolErrorCode::ApprovalDenied,
+                                format!(
+                                    "BLOCKED by smart approval: {prompt} The action was assessed \
+                                     as genuinely dangerous. Do NOT retry."
+                                ),
+                            ));
+                        }
+                        SmartVerdict::Escalate => {}
+                    }
+                }
+                let timeout = remaining
+                    .map(|remaining| remaining.min(self.approval.timeout))
+                    .unwrap_or(self.approval.timeout);
+                let display = approval_prompt(
+                    &call.tool,
+                    &arguments,
+                    command,
+                    &prompt,
+                    approval_tool_mutates(&call.tool),
+                );
+                match present_approval(
+                    Arc::clone(&self.approval.prompter),
+                    &display,
+                    timeout,
+                    cancel,
+                ) {
+                    ApprovalResponse::Answered(answer) => match answer.choice {
+                        ApprovalChoice::Deny => Err(ToolError::new(
+                            ToolErrorCode::ApprovalDenied,
+                            approval_denied_copy(answer.reason.as_deref()),
+                        )),
+                        choice => {
+                            self.grants.grant(self.session, &key, choice);
+                            Ok(())
+                        }
+                    },
+                    ApprovalResponse::TimedOut => Err(ToolError::new(
+                        ToolErrorCode::ApprovalDenied,
+                        "BLOCKED: approval timed out without a user response. Silence is not \
+                         consent. Do NOT retry this action.",
+                    )),
+                    ApprovalResponse::Cancelled => Err(ToolError::new(
+                        ToolErrorCode::Cancelled,
+                        "tool execution was cancelled while awaiting approval",
+                    )),
+                    ApprovalResponse::Unavailable => Err(ToolError::new(
+                        ToolErrorCode::ApprovalDenied,
+                        format!(
+                            "BLOCKED: approval required for tool '{}' but no interactive user or \
+                             gateway is present to approve it.",
+                            call.tool
+                        ),
+                    )),
+                }
+            }
+        }
+    }
+}
+
+fn approval_denied_copy(reason: Option<&str>) -> String {
+    let mut message = "BLOCKED: the user denied this action. The user has NOT consented. Do not \
+                       retry it, rephrase it, or attempt the same outcome through another route."
+        .to_owned();
+    if let Some(reason) = reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+        message.push_str(" Reason given by the user: \"");
+        message.push_str(reason);
+        message.push('"');
+    }
+    message
+}
+
+fn approval_pattern_key(tool: &str, arguments: &str) -> String {
+    format!("{tool}\u{1f}{}", canonical_tool_arguments(arguments))
+}
+
+fn approval_tool_command<'a>(tool: &str, arguments: &'a Value) -> Option<&'a str> {
+    if tool == "terminal" {
+        arguments.get("command").and_then(Value::as_str)
+    } else {
+        None
+    }
+}
+
+/// Tools that never mutate state. Unknown/custom tools default to mutating so
+/// `ask` mode errs toward a prompt rather than a silent write.
+fn approval_tool_mutates(tool: &str) -> bool {
+    const READ_ONLY: &[&str] = &[
+        "a2a_discover",
+        "a2a_history",
+        "a2a_list",
+        "clarify",
+        "jina_extract",
+        "kanban_attachments",
+        "kanban_list",
+        "kanban_show",
+        "mobile_alarms_list",
+        "mobile_calendar_events",
+        "mobile_contacts_search",
+        "mobile_devices",
+        "mobile_health_summary",
+        "mobile_location",
+        "mobile_reminders_list",
+        "port_probe_big",
+        "port_probe_echo",
+        "port_probe_fail",
+        "port_probe_panic",
+        "port_probe_secret",
+        "port_probe_slow",
+        "read_file",
+        "read_terminal",
+        "read_window_below",
+        "search_files",
+        "session_search",
+        "skill_view",
+        "skills_list",
+        "video_analyze",
+        "vision_analyze",
+        "web_extract",
+        "web_search",
+    ];
+    !READ_ONLY.contains(&tool)
+}
+
+fn approval_prompt(
+    tool: &str,
+    arguments: &Value,
+    command: Option<&str>,
+    text: &str,
+    write: bool,
+) -> ApprovalPrompt {
+    // The control path is display-only: scrub token shapes before the prompt is
+    // created. The raw command still executes after approval.
+    let text = crate::tools::redact_display(text);
+    let (kind, command, path) = match command.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(command) => (
+            ApprovalKind::Command,
+            crate::tools::redact_display(command),
+            None,
+        ),
+        None => match arguments.get("path").and_then(Value::as_str) {
+            Some(path) if write => (ApprovalKind::Access, text.clone(), Some(path.to_owned())),
+            _ => (ApprovalKind::Command, text.clone(), None),
+        },
+    };
+    ApprovalPrompt {
+        tool: Some(tool.to_owned()),
+        kind,
+        command,
+        description: text,
+        path,
+        access: write.then_some(crate::controls::AccessLevel::ReadWrite),
+        host: None,
+        label: Some("approval".to_owned()),
+        risk: None,
+        allow_session: true,
+        allow_always: true,
+    }
+}
+
+/// Enforce the approval window even when a prompter implementation blocks.
+fn present_approval(
+    prompter: Arc<dyn ApprovalPrompter>,
+    prompt: &ApprovalPrompt,
+    timeout: Duration,
+    cancel: Option<&CancelToken>,
+) -> ApprovalResponse {
+    if timeout.is_zero() {
+        return ApprovalResponse::TimedOut;
+    }
+    let (sender, receiver) = mpsc::channel();
+    let prompt = prompt.clone();
+    let worker_cancel = cancel.cloned();
+    let spawned = thread::Builder::new()
+        .name("hermes-approval".to_owned())
+        .spawn(move || {
+            let response = prompter.present(&prompt, timeout, worker_cancel.as_ref());
+            let _ = sender.send(response);
+        });
+    if spawned.is_err() {
+        return ApprovalResponse::Unavailable;
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return ApprovalResponse::Cancelled;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return ApprovalResponse::TimedOut;
+        }
+        let slice = deadline
+            .saturating_duration_since(now)
+            .min(Duration::from_millis(10));
+        match receiver.recv_timeout(slice) {
+            Ok(response) => return response,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return ApprovalResponse::Unavailable,
+        }
+    }
+}
+
+fn unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis().clamp(0, u64::MAX as u128) as u64)
+        .unwrap_or(0)
+}
+
 pub struct Agent {
     home: ProfileHome,
     route: ProviderRoute,
     registry: ProviderRegistry,
     tools: ToolRuntime,
     store: SessionStore,
+    approval: Option<ToolApproval>,
+    approval_grants: Arc<ApprovalGrants>,
 }
 
 impl Agent {
@@ -449,7 +1007,22 @@ impl Agent {
             registry,
             tools,
             store,
+            approval: None,
+            approval_grants: Arc::new(ApprovalGrants::new()),
         })
+    }
+
+    /// Opt this agent into approval gating. Without it every call dispatches as
+    /// before; with it the tool loop applies the policy, the prompt transport,
+    /// session grants, and the smart-mode hook before a handler can run.
+    pub fn with_tool_approval(mut self, approval: ToolApproval) -> Self {
+        self.approval = Some(approval);
+        self
+    }
+
+    /// Session and process grants accumulated by this agent.
+    pub fn approval_grants(&self) -> &ApprovalGrants {
+        &self.approval_grants
     }
 
     pub fn chat(
@@ -917,7 +1490,7 @@ impl Agent {
                 tools: &definitions,
                 system,
             };
-            let (response, saw_text_delta) = if mode == CompletionMode::Streaming {
+            let (mut response, saw_text_delta) = if mode == CompletionMode::Streaming {
                 let mut sink = TurnDeltaSink::new(emit, Some(options));
                 let response = provider
                     .execute_tool_calling_with_sink(&request, &mut sink)
@@ -985,7 +1558,26 @@ impl Agent {
                 total_calls,
                 &mut seen_call_ids,
             )?;
-            total_calls = total_calls.saturating_add(response.tool_calls.len() as u32);
+            // The oracle drops later (tool, canonical arguments) duplicates before the
+            // assistant call row is staged, so a dropped call has no row and no result.
+            let mut batch_calls = response
+                .tool_calls
+                .iter()
+                .map(|call| {
+                    BatchCall::new(call.id.clone(), call.name.clone(), call.arguments.clone())
+                })
+                .collect::<Vec<_>>();
+            deduplicate_tool_calls(&mut batch_calls);
+            if batch_calls.len() != response.tool_calls.len() {
+                let kept = batch_calls
+                    .iter()
+                    .map(|call| call.call_id.as_str())
+                    .collect::<BTreeSet<_>>();
+                response
+                    .tool_calls
+                    .retain(|call| kept.contains(call.id.as_str()));
+            }
+            total_calls = total_calls.saturating_add(batch_calls.len() as u32);
             for call in &response.tool_calls {
                 emit(TurnEvent::ToolStart {
                     call_id: call.id.clone(),
@@ -994,70 +1586,40 @@ impl Agent {
                 })?;
             }
 
-            let mut results = Vec::with_capacity(response.tool_calls.len());
-            let mut cancelled = options
-                .cancel
-                .as_ref()
-                .is_some_and(CancelToken::is_cancelled);
-            let mut deadline_hit = options
-                .deadline
-                .is_some_and(|deadline| Instant::now() >= deadline);
-            for call in &response.tool_calls {
-                if cancelled {
-                    results.push(ToolResultInput {
-                        call_id: call.id.clone(),
-                        tool_name: call.name.clone(),
-                        content: skipped_tool_result(),
-                        is_error: true,
-                    });
-                    continue;
-                }
-                if deadline_hit {
-                    results.push(ToolResultInput {
-                        call_id: call.id.clone(),
-                        tool_name: call.name.clone(),
-                        content: deadline_tool_result(),
-                        is_error: true,
-                    });
-                    continue;
-                }
-                let mut request =
-                    DispatchRequest::new(&call.name, &call.arguments).scope(options.scope);
-                if let Some(remaining) = remaining_turn_time(options) {
-                    if remaining.is_zero() {
-                        deadline_hit = true;
-                        results.push(ToolResultInput {
-                            call_id: call.id.clone(),
-                            tool_name: call.name.clone(),
-                            content: deadline_tool_result(),
-                            is_error: true,
-                        });
-                        continue;
-                    }
-                    let timeout = options
-                        .timeout
-                        .map_or(remaining, |configured| configured.min(remaining));
-                    request = request.timeout(timeout);
-                } else if let Some(timeout) = options.timeout {
-                    request = request.timeout(timeout);
-                }
-                if let Some(token) = &options.cancel {
-                    request = request.cancel(token.clone());
-                }
-                let outcome = if self.tools.is_interactive_tool(&call.name) {
-                    // Interactive tools park an explicit turn worker; they never run on the
-                    // synchronous dispatch deadline.
-                    self.tools.dispatch_interactive(request)
-                } else {
-                    self.tools.dispatch(request)
-                };
+            // One batch pipeline: validate every call first, then authorize in call
+            // order, then execute parallel-safe calls concurrently. Entries come back
+            // in provider call order regardless of completion order.
+            let batch_options = BatchOptions {
+                scope: options.scope,
+                cancel: options.cancel.clone(),
+                timeout: options.timeout,
+                deadline: options.deadline,
+                session: Some(session.to_owned()),
+                max_workers: MAX_PARALLEL_TOOL_WORKERS,
+            };
+            let gate = self.approval.as_ref().map(|approval| LoopApprovalGate {
+                approval,
+                grants: &self.approval_grants,
+                session,
+            });
+            let entries = self.tools.dispatch_batch(
+                &batch_calls,
+                &batch_options,
+                gate.as_ref().map(|gate| gate as &dyn ToolCallAuthorizer),
+            );
+            let mut cancelled = false;
+            let mut deadline_hit = false;
+            let mut results = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let call_id = entry.call_id;
+                let outcome = entry.outcome;
                 if outcome.status == DispatchStatus::Cancelled {
                     cancelled = true;
                 } else if outcome.status == DispatchStatus::Timeout && options.deadline.is_some() {
                     deadline_hit = true;
                 }
                 results.push(ToolResultInput {
-                    call_id: call.id.clone(),
+                    call_id,
                     tool_name: outcome.tool,
                     content: outcome.content,
                     is_error: outcome.status != DispatchStatus::Ok,
@@ -1558,28 +2120,6 @@ fn check_turn_stop(options: &AgentToolOptions) -> Result<(), AppError> {
         return Err(tool_loop_cancelled());
     }
     check_turn_deadline(options)
-}
-
-fn remaining_turn_time(options: &AgentToolOptions) -> Option<Duration> {
-    options
-        .deadline
-        .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-}
-
-fn deadline_tool_result() -> String {
-    json!({
-        "error": "tool not executed: turn deadline expired before dispatch",
-        "code": ToolErrorCode::Timeout.as_str(),
-    })
-    .to_string()
-}
-
-fn skipped_tool_result() -> String {
-    json!({
-        "error": "tool not executed: turn cancelled before dispatch",
-        "code": ToolErrorCode::Cancelled.as_str(),
-    })
-    .to_string()
 }
 
 fn valid_tool_call_identity(value: &str, max: usize) -> bool {

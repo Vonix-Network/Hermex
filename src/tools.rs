@@ -87,7 +87,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
@@ -115,6 +115,36 @@ const REDACTED_VALUE: &str = "[REDACTED]";
 const MIN_SECRET_CHARS: usize = 8;
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
 const MAX_TOOL_NAME_BYTES: usize = 64;
+/// Worker cap for one parallel tool batch (`agent/tool_executor.py::_MAX_TOOL_WORKERS`).
+pub const MAX_PARALLEL_TOOL_WORKERS: usize = 8;
+
+/// Tools that are never executed concurrently; any occurrence is a batch barrier.
+const NEVER_PARALLEL_TOOLS: &[&str] = &[
+    "clarify",
+    "manage_catalog",
+    "manage_connections",
+    "setup_beat",
+];
+
+/// Read-only tools with no shared mutable session state.
+const PARALLEL_SAFE_TOOLS: &[&str] = &[
+    "image_generate",
+    "jina_extract",
+    "read_file",
+    "search_files",
+    "session_search",
+    "skill_view",
+    "skills_list",
+    "video_analyze",
+    "vision_analyze",
+    "web_extract",
+    "web_search",
+];
+
+/// Filesystem readers whose path reservations may share a subtree.
+const PATH_SCOPED_READERS: &[&str] = &["read_file", "search_files"];
+/// Filesystem writers whose reservation conflicts with any overlapping call.
+const PATH_SCOPED_WRITERS: &[&str] = &["patch", "write_file"];
 
 /// The deterministic probe tools registered by [`production_registry`].
 pub const PRODUCTION_PROBE_TOOLS: &[&str] = &[
@@ -1148,6 +1178,10 @@ pub enum ToolErrorCode {
     Timeout,
     HandlerError,
     Internal,
+    /// The call was refused by the approval gate before the handler ran.
+    ApprovalDenied,
+    /// Another call in the same batch had the same tool name and canonical arguments.
+    DuplicateCall,
     /// A provider/media backend is unavailable; the request was not executed.
     ProviderUnavailable,
     /// A required persisted-state slice is absent (e.g. the desktop-bridge
@@ -1175,6 +1209,8 @@ impl ToolErrorCode {
             Self::Timeout => "timeout",
             Self::HandlerError => "handler_error",
             Self::Internal => "internal",
+            Self::ApprovalDenied => "approval_denied",
+            Self::DuplicateCall => "duplicate_call",
             Self::ProviderUnavailable => "provider_unavailable",
             Self::MissingState => "missing_state",
             Self::UnsupportedHost => "unsupported_host",
@@ -1892,6 +1928,100 @@ pub struct DispatchOutcome {
     pub redacted: bool,
 }
 
+/// One call in a parallel-capable tool batch.
+///
+/// `call_id` is the provider/pairing identity; the runtime never parses it. The
+/// returned [`ToolBatchEntry`]s always preserve the input order, regardless of
+/// which worker finished first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchCall {
+    pub call_id: String,
+    pub tool: String,
+    pub arguments: String,
+}
+
+impl BatchCall {
+    pub fn new(
+        call_id: impl Into<String>,
+        tool: impl Into<String>,
+        arguments: impl Into<String>,
+    ) -> Self {
+        Self {
+            call_id: call_id.into(),
+            tool: tool.into(),
+            arguments: arguments.into(),
+        }
+    }
+}
+
+/// Bounds and identity applied to every call in one batch.
+#[derive(Clone, Debug)]
+pub struct BatchOptions {
+    pub scope: Scope,
+    pub cancel: Option<CancelToken>,
+    /// Per-call deadline requested by the caller; the runtime still clamps it.
+    pub timeout: Option<Duration>,
+    /// Absolute turn deadline. Calls that cannot start before it are reported as
+    /// timeouts without reaching a handler, and a running call's timeout is clamped
+    /// to the remainder.
+    pub deadline: Option<Instant>,
+    pub session: Option<String>,
+    pub max_workers: usize,
+}
+
+impl Default for BatchOptions {
+    fn default() -> Self {
+        Self {
+            scope: Scope::Local,
+            cancel: None,
+            timeout: None,
+            deadline: None,
+            session: None,
+            max_workers: MAX_PARALLEL_TOOL_WORKERS,
+        }
+    }
+}
+
+/// Approval (or any other pre-execution policy) seam for a batch.
+///
+/// `authorize` is called once per call, in input order, after that call's
+/// arguments passed validation and before any call in the batch executes.
+/// `remaining` is the turn budget still available when the prompt starts.
+pub trait ToolCallAuthorizer: Send + Sync {
+    fn authorize(
+        &self,
+        call: &BatchCall,
+        remaining: Option<Duration>,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), ToolError>;
+}
+
+/// One call's result, paired with the id the caller supplied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolBatchEntry {
+    pub call_id: String,
+    pub outcome: DispatchOutcome,
+}
+
+/// Canonical argument identity for deduplication: valid JSON is re-serialized
+/// with sorted keys and no whitespace so key order and spacing cannot evade the
+/// comparison. Invalid JSON falls back to its raw bytes.
+pub fn canonical_tool_arguments(arguments: &str) -> String {
+    match serde_json::from_str::<Value>(arguments) {
+        Ok(value) => serde_json::to_string(&value).unwrap_or_else(|_| arguments.to_owned()),
+        Err(_) => arguments.to_owned(),
+    }
+}
+
+/// Drop later calls with the same `(tool, canonical arguments)` pair, keeping
+/// the first occurrence. The oracle applies this before an assistant tool-call
+/// row is staged, so a dropped call has neither an assistant row nor a result.
+pub fn deduplicate_tool_calls(calls: &mut Vec<BatchCall>) {
+    let mut seen = BTreeSet::new();
+    calls
+        .retain(|call| seen.insert((call.tool.clone(), canonical_tool_arguments(&call.arguments))));
+}
+
 /// Registry plus limits and secret values used by one production runtime.
 #[derive(Clone)]
 pub struct ToolRuntime {
@@ -2045,6 +2175,254 @@ impl ToolRuntime {
         }
     }
 
+    /// Execute a batch of calls with per-call validation, optional pre-execution
+    /// authorization, and deterministic result ordering.
+    ///
+    /// Order contracts:
+    /// - every call is validated before any handler runs;
+    /// - authorization runs in input order, before the first execution;
+    /// - parallel segments run admitted read-only calls concurrently;
+    /// - entries are returned in input order no matter which worker finished first.
+    ///
+    /// Duplicate `(tool, canonical arguments)` pairs after the first are refused
+    /// as `duplicate_call` and never reach a handler. `call_id` uniqueness is the
+    /// caller's concern: the agent rejects a repeated provider id before this seam.
+    pub fn dispatch_batch(
+        &self,
+        calls: &[BatchCall],
+        options: &BatchOptions,
+        authorizer: Option<&dyn ToolCallAuthorizer>,
+    ) -> Vec<ToolBatchEntry> {
+        let mut outcomes: Vec<Option<DispatchOutcome>> = vec![None; calls.len()];
+
+        // 1. Preflight every call. A malformed call is reported without execution.
+        let mut seen = BTreeSet::new();
+        for (index, call) in calls.iter().enumerate() {
+            let key = (call.tool.clone(), canonical_tool_arguments(&call.arguments));
+            if !seen.insert(key) {
+                outcomes[index] = Some(self.error_outcome(
+                    &call.tool,
+                    ToolError::new(
+                        ToolErrorCode::DuplicateCall,
+                        "duplicate tool call; an identical call earlier in this batch already ran",
+                    ),
+                ));
+                continue;
+            }
+            if let Err(error) = self.preflight(call, options.scope) {
+                outcomes[index] = Some(self.error_outcome(&call.tool, error));
+            }
+        }
+
+        // 2. Stop the whole batch before it starts when cancellation/deadline already fired.
+        let cancel = options.cancel.as_ref();
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            self.fill_unstarted(&mut outcomes, calls, BatchStop::Cancelled);
+            return self.entries(calls, outcomes);
+        }
+        if options
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.fill_unstarted(&mut outcomes, calls, BatchStop::Deadline);
+            return self.entries(calls, outcomes);
+        }
+
+        // 3. Authorize valid calls in input order, before the first execution.
+        for (index, call) in calls.iter().enumerate() {
+            if outcomes[index].is_some() {
+                continue;
+            }
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                self.fill_unstarted(&mut outcomes, calls, BatchStop::Cancelled);
+                return self.entries(calls, outcomes);
+            }
+            let remaining = options
+                .deadline
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            if remaining.is_some_and(|remaining| remaining.is_zero()) {
+                self.fill_unstarted(&mut outcomes, calls, BatchStop::Deadline);
+                return self.entries(calls, outcomes);
+            }
+            let Some(authorizer) = authorizer else {
+                continue;
+            };
+            if let Err(error) = authorizer.authorize(call, remaining, cancel) {
+                if error.code == ToolErrorCode::Cancelled {
+                    outcomes[index] = Some(self.error_outcome(&call.tool, error));
+                    self.fill_unstarted(&mut outcomes, calls, BatchStop::Cancelled);
+                    return self.entries(calls, outcomes);
+                }
+                outcomes[index] = Some(self.error_outcome(&call.tool, error));
+            }
+        }
+
+        // 4. Execute the calls that survived validation and authorization.
+        let pending = (0..calls.len())
+            .filter(|index| outcomes[*index].is_none())
+            .collect::<Vec<_>>();
+        let segments = plan_batch_segments(calls, &pending);
+        let mut stop = None;
+        let max_workers = options.max_workers.clamp(1, MAX_PARALLEL_TOOL_WORKERS);
+        for segment in segments {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                stop = Some(BatchStop::Cancelled);
+                break;
+            }
+            if options
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                stop = Some(BatchStop::Deadline);
+                break;
+            }
+            match segment {
+                PlannedSegment::Sequential(indices) => {
+                    for index in indices {
+                        if cancel.is_some_and(CancelToken::is_cancelled) {
+                            stop = Some(BatchStop::Cancelled);
+                            break;
+                        }
+                        if options
+                            .deadline
+                            .is_some_and(|deadline| Instant::now() >= deadline)
+                        {
+                            stop = Some(BatchStop::Deadline);
+                            break;
+                        }
+                        let outcome = self.dispatch_one(&calls[index], options);
+                        let outcome_stop = batch_stop_for(&outcome, options);
+                        outcomes[index] = Some(outcome);
+                        if let Some(outcome_stop) = outcome_stop {
+                            stop = Some(outcome_stop);
+                            break;
+                        }
+                    }
+                }
+                PlannedSegment::Parallel(indices) => {
+                    for chunk in indices.chunks(max_workers) {
+                        let mut chunk_outcomes = Vec::with_capacity(chunk.len());
+                        thread::scope(|scope| {
+                            let mut workers = Vec::with_capacity(chunk.len());
+                            for index in chunk {
+                                let call = &calls[*index];
+                                workers.push(scope.spawn(move || self.dispatch_one(call, options)));
+                            }
+                            for worker in workers {
+                                chunk_outcomes.push(worker.join().unwrap_or_else(|_| {
+                                    self.error_outcome(
+                                        "",
+                                        ToolError::internal("tool batch worker panicked"),
+                                    )
+                                }));
+                            }
+                        });
+                        let mut chunk_stop = None;
+                        for (index, outcome) in chunk.iter().zip(chunk_outcomes) {
+                            let outcome_stop = batch_stop_for(&outcome, options);
+                            outcomes[*index] = Some(outcome);
+                            chunk_stop = chunk_stop.or(outcome_stop);
+                        }
+                        if chunk_stop.is_some() {
+                            stop = chunk_stop;
+                            break;
+                        }
+                    }
+                }
+            }
+            if stop.is_some() {
+                break;
+            }
+        }
+
+        if let Some(stop) = stop {
+            self.fill_unstarted(&mut outcomes, calls, stop);
+        }
+        self.entries(calls, outcomes)
+    }
+
+    fn preflight(&self, call: &BatchCall, scope: Scope) -> Result<(), ToolError> {
+        let mode = match self.registry.get(&call.tool) {
+            Some(tool) if tool.is_interactive() => DispatchMode::Interactive,
+            _ => DispatchMode::Synchronous,
+        };
+        let request = DispatchRequest::new(&call.tool, &call.arguments).scope(scope);
+        self.prepare(&request, mode)
+            .map(|_| ())
+            .map_err(|(_, error)| error)
+    }
+
+    fn dispatch_one(&self, call: &BatchCall, options: &BatchOptions) -> DispatchOutcome {
+        let mut request = DispatchRequest::new(&call.tool, &call.arguments).scope(options.scope);
+        if let Some(session) = &options.session {
+            request = request.session(session.clone());
+        }
+        if let Some(cancel) = &options.cancel {
+            request = request.cancel(cancel.clone());
+        }
+        if let Some(deadline) = options.deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let timeout = options
+                .timeout
+                .map_or(remaining, |configured| configured.min(remaining));
+            request = request.timeout(timeout);
+        } else if let Some(timeout) = options.timeout {
+            request = request.timeout(timeout);
+        }
+        if self.is_interactive_tool(&call.tool) {
+            self.dispatch_interactive(request)
+        } else {
+            self.dispatch(request)
+        }
+    }
+
+    fn fill_unstarted(
+        &self,
+        outcomes: &mut [Option<DispatchOutcome>],
+        calls: &[BatchCall],
+        stop: BatchStop,
+    ) {
+        for (index, call) in calls.iter().enumerate() {
+            if outcomes[index].is_none() {
+                outcomes[index] = Some(self.unstarted_outcome(&call.tool, stop));
+            }
+        }
+    }
+
+    fn unstarted_outcome(&self, tool: &str, stop: BatchStop) -> DispatchOutcome {
+        let (code, message) = match stop {
+            BatchStop::Cancelled => (
+                ToolErrorCode::Cancelled,
+                "tool not executed: the batch was cancelled before this call started",
+            ),
+            BatchStop::Deadline => (
+                ToolErrorCode::Timeout,
+                "tool not executed: the turn deadline expired before this call started",
+            ),
+        };
+        self.error_outcome(tool, ToolError::new(code, message))
+    }
+
+    fn entries(
+        &self,
+        calls: &[BatchCall],
+        outcomes: Vec<Option<DispatchOutcome>>,
+    ) -> Vec<ToolBatchEntry> {
+        calls
+            .iter()
+            .zip(outcomes)
+            .map(|(call, outcome)| ToolBatchEntry {
+                call_id: call.call_id.clone(),
+                outcome: outcome.unwrap_or_else(|| {
+                    self.error_outcome(
+                        &call.tool,
+                        ToolError::internal("tool batch ended without a result"),
+                    )
+                }),
+            })
+            .collect()
+    }
+
     fn prepare(
         &self,
         request: &DispatchRequest<'_>,
@@ -2108,7 +2486,8 @@ impl ToolRuntime {
                 ToolError::new(
                     ToolErrorCode::ArgumentLimit,
                     format!(
-                        "tool arguments exceed the {} byte limit",
+                        "tool '{}' arguments exceed the {} byte limit",
+                        tool.name(),
                         self.limits.max_argument_bytes
                     ),
                 ),
@@ -2121,13 +2500,22 @@ impl ToolRuntime {
                     tool_name,
                     ToolError::new(
                         ToolErrorCode::InvalidArguments,
-                        "tool arguments must be a valid JSON object",
+                        format!(
+                            "tool '{}' arguments must be a valid JSON object; the tool was not executed",
+                            tool.name()
+                        ),
                     ),
                 ));
             }
         };
         if let Err(error) = tool.schema.validate(&arguments) {
-            return Err((tool_name, error));
+            return Err((
+                tool_name,
+                ToolError::new(
+                    error.code,
+                    format!("tool '{}': {}", tool.name(), error.message),
+                ),
+            ));
         }
         let cancel = request.cancel.clone().unwrap_or_default();
         if cancel.is_cancelled() {
@@ -2296,6 +2684,142 @@ impl ToolRuntime {
         let (redacted, changed) = redact_text(label, &self.secret_values);
         (truncate_label(redacted, MAX_TOOL_NAME_BYTES), changed)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BatchStop {
+    Cancelled,
+    Deadline,
+}
+
+fn batch_stop_for(outcome: &DispatchOutcome, options: &BatchOptions) -> Option<BatchStop> {
+    match outcome.status {
+        DispatchStatus::Cancelled => Some(BatchStop::Cancelled),
+        DispatchStatus::Timeout
+            if options
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline) =>
+        {
+            Some(BatchStop::Deadline)
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug)]
+enum PlannedSegment {
+    Parallel(Vec<usize>),
+    Sequential(Vec<usize>),
+}
+
+/// Split the executable calls into ordered parallel and sequential segments.
+///
+/// Call order is preserved: a later call never crosses an earlier barrier. The
+/// admission mirrors the oracle planner: explicit never-parallel tools, calls
+/// with unparseable arguments, and anything not read-only start a sequential
+/// segment. Filesystem readers may share a subtree; any overlap involving a
+/// writer closes the parallel run.
+fn plan_batch_segments(calls: &[BatchCall], pending: &[usize]) -> Vec<PlannedSegment> {
+    let mut segments = Vec::new();
+    let mut current = Vec::new();
+    let mut reserved: Vec<(PathBuf, bool)> = Vec::new();
+
+    fn close_parallel(
+        segments: &mut Vec<PlannedSegment>,
+        current: &mut Vec<usize>,
+        reserved: &mut Vec<(PathBuf, bool)>,
+    ) {
+        if current.len() >= 2 {
+            segments.push(PlannedSegment::Parallel(std::mem::take(current)));
+        } else if let Some(index) = current.pop() {
+            extend_sequential(segments, vec![index]);
+        }
+        reserved.clear();
+    }
+
+    fn extend_sequential(segments: &mut Vec<PlannedSegment>, mut calls: Vec<usize>) {
+        if let Some(PlannedSegment::Sequential(existing)) = segments.last_mut() {
+            existing.append(&mut calls);
+        } else {
+            segments.push(PlannedSegment::Sequential(calls));
+        }
+    }
+
+    for index in pending {
+        let Some((paths, is_writer)) = parallel_admission(&calls[*index]) else {
+            close_parallel(&mut segments, &mut current, &mut reserved);
+            extend_sequential(&mut segments, vec![*index]);
+            continue;
+        };
+        let conflicts = paths.iter().any(|path| {
+            reserved.iter().any(|(existing, existing_writer)| {
+                (is_writer || *existing_writer) && paths_overlap(path, existing)
+            })
+        });
+        if conflicts {
+            close_parallel(&mut segments, &mut current, &mut reserved);
+        }
+        reserved.extend(paths.into_iter().map(|path| (path, is_writer)));
+        current.push(*index);
+    }
+    close_parallel(&mut segments, &mut current, &mut reserved);
+    segments
+}
+
+/// `None` means sequential barrier; otherwise the reserved paths and whether
+/// this call writes them.
+fn parallel_admission(call: &BatchCall) -> Option<(Vec<PathBuf>, bool)> {
+    if NEVER_PARALLEL_TOOLS.contains(&call.tool.as_str()) {
+        return None;
+    }
+    let arguments = serde_json::from_str::<Value>(&call.arguments).ok()?;
+    let object = arguments.as_object()?;
+    let is_writer = PATH_SCOPED_WRITERS.contains(&call.tool.as_str());
+    if is_writer || PATH_SCOPED_READERS.contains(&call.tool.as_str()) {
+        let mut paths = Vec::new();
+        let raw = object
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| if call.tool == "search_files" { "." } else { "" });
+        if !raw.trim().is_empty() {
+            if let Some(path) = canonical_scope_path(raw) {
+                paths.push(path);
+            }
+        }
+        return if paths.is_empty() {
+            None
+        } else {
+            Some((paths, is_writer))
+        };
+    }
+    if PARALLEL_SAFE_TOOLS.contains(&call.tool.as_str()) {
+        return Some((Vec::new(), false));
+    }
+    None
+}
+
+fn canonical_scope_path(raw: &str) -> Option<PathBuf> {
+    let path = Path::new(raw);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    Some(normalized)
+}
+
+fn paths_overlap(left: &Path, right: &Path) -> bool {
+    left.starts_with(right) || right.starts_with(left)
 }
 
 fn dispatch_status(code: ToolErrorCode) -> DispatchStatus {

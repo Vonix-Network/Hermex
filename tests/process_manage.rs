@@ -268,17 +268,23 @@ fn implemented_actions_are_self_owned_and_handoff_is_refused() {
         .expect("unsupported actions");
     assert_eq!(unsupported, &vec![json!("handoff")]);
 
+    // The oracle answers handoff from a non-subagent with a tool-result error
+    // body (dispatch itself succeeds); the candidate keeps that shape and the
+    // oracle's sentence verbatim.
     let runtime = ToolRuntime::production();
     let (outcome, parsed) = dispatch_json(
         &runtime,
         &json!({"action": "handoff", "session_id": "proc_4dae56ca81f6", "data": "purpose"}),
     );
-    assert_eq!(outcome.status, DispatchStatus::Rejected);
-    assert_eq!(outcome.code, Some(ToolErrorCode::NotImplemented));
-    assert_eq!(parsed["code"], "not_implemented");
-    let error = parsed["error"].as_str().expect("error text");
-    assert!(error.contains("handoff"), "{error}");
-    assert!(error.contains("ownership context"), "{error}");
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    assert_eq!(outcome.code, None);
+    assert_eq!(
+        parsed["error"],
+        "handoff is only available to a running subagent with a live parent; you are not one."
+    );
+    let (outcome, parsed) = dispatch_json(&runtime, &json!({"action": "handoff"}));
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    assert_eq!(parsed["error"], "session_id is required for handoff");
 }
 
 #[test]
@@ -824,31 +830,6 @@ fn terminal_output_and_environment_are_bounded() {
 fn terminal_refuses_unsupported_modes_and_ephemeral_backgrounds() {
     let runtime = ToolRuntime::production();
     let cases = [
-        (
-            json!({"command": "true", "background": true, "pty": true}),
-            ToolErrorCode::NotImplemented,
-            "PTY",
-        ),
-        (
-            json!({"command": "true", "background": true, "notify": true}),
-            ToolErrorCode::NotImplemented,
-            "notifications",
-        ),
-        (
-            json!({"command": "true", "background": true, "notify": ["ready"]}),
-            ToolErrorCode::NotImplemented,
-            "notifications",
-        ),
-        (
-            json!({"command": "true", "background": true, "heartbeat": 60}),
-            ToolErrorCode::NotImplemented,
-            "heartbeat",
-        ),
-        (
-            json!({"command": "true", "background": true, "persist_on_release": true}),
-            ToolErrorCode::NotImplemented,
-            "persist_on_release",
-        ),
         (
             json!({"command": "   ", "background": true}),
             ToolErrorCode::InvalidArguments,

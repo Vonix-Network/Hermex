@@ -12,14 +12,16 @@
 //!   spawned record carries that runtime's opaque owner id; `list` and every
 //!   session-scoped action filter on it. An id owned by another runtime is
 //!   indistinguishable from a missing one (`not_found`), so a leaked handle is
-//!   not a capability and there is no cross-runtime or cross-session control.
+//!   not a capability and there is no cross-runtime or cross-session control —
+//!   except a deliberate `persist_on_release` job, whose exact id stays
+//!   actionable after its spawning runtime is released.
 //! - Process handles are generated (`proc_` plus 16 random hex digits) and
 //!   resolved only against owned records. No action accepts or looks up a host
 //!   PID, and `kill` signals exactly the [`std::process::Child`] the registry
 //!   spawned (descendants are not controlled).
-//! - Each command runs through `/bin/sh -c` in a sanitized environment with a
-//!   private `HOME`/`TMPDIR`; no parent secret environment entries are
-//!   inherited. The child gets its own process group.
+//! - Each command runs through `/bin/sh -c` (or `script -qefc` for a PTY) in a
+//!   sanitized environment with a private `HOME`/`TMPDIR`; no parent secret
+//!   environment entries are inherited. The child gets its own process group.
 //! - Foreground commands are supervised under the tool's own deadline, capture
 //!   a 40/60 head+tail window (50,000 bytes), strip ANSI, and return the
 //!   oracle envelope (`output`/`exit_code`/`error` plus optional `cwd` and
@@ -37,16 +39,25 @@
 //! - `wait` is bounded to [`MAX_WAIT_SECONDS`] seconds and to the dispatch
 //!   deadline minus a safety margin. The handler returns `status: "timeout"`
 //!   before the dispatch deadline instead of letting the runtime cut the call.
-//! - `write`/`submit` accept at most [`MAX_STDIN_BYTES`]; `close` drops the
-//!   stdin pipe without signalling the process.
+//! - `write`/`submit` accept at most [`MAX_STDIN_BYTES`]; `submit` sends CR to
+//!   a PTY and LF to a pipe; `close` sends PTY EOF (Ctrl-D) or drops the pipe
+//!   without signalling the process.
+//! - `pty=true` runs a local background command under the util-linux `script`
+//!   pseudo-terminal. When no PTY can be allocated the command falls back to
+//!   the pipe path and the result carries the oracle's `pty_fallback` reason.
 //! - Dropping the last clone of the owning runtime kills its live children and
 //!   removes its records, so a one-shot `hermes tools call` runtime cannot
-//!   leave an unmanageable process behind. `terminal` therefore only spawns
-//!   when the dispatch context reports a persistent runtime.
-//! - The oracle's `handoff`, PTY sessions, completion/watch notifications,
-//!   `persist_on_release`, exported-environment snapshots, and retained
-//!   receipts are not implemented here; they are refused explicitly instead
-//!   of being simulated.
+//!   leave an unmanageable process behind. A `persist_on_release` spawn is
+//!   exempt: it keeps running and stays addressable by exact id (and by
+//!   `list` for the same session key). `terminal` still only spawns when the
+//!   dispatch context reports a persistent runtime.
+//! - Completion/watch notification delivery needs an async turn-delivery
+//!   surface this runtime does not have, so a spawn that requests it succeeds
+//!   with the oracle's unsupported-session note (`notify_unsupported`) and
+//!   `heartbeat_ignored` for heartbeats. `handoff` is refused with the
+//!   oracle's not-a-subagent error because no parent/child ownership context
+//!   is modelled. Exported-environment snapshots and retained receipts remain
+//!   unimplemented.
 
 use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
@@ -115,6 +126,36 @@ const SILENT_BACKGROUND_HINT: &str = concat!(
     "Only ignore this hint for genuine long-lived processes that never exit (servers, watchers, ",
     "daemons)."
 );
+
+/// Oracle's unsupported-async-delivery note, verbatim. The candidate has no
+/// surface that can inject a new agent turn after this one ends, so a spawn
+/// that asks for a completion or watch notification returns this note (and
+/// clears `notify_on_complete`) exactly as the oracle does for one-shot,
+/// /bg, cron, Kanban, hosted, and stateless sessions.
+const ASYNC_UNSUPPORTED_NOTE: &str = concat!(
+    "notify_on_complete / watch_patterns are not available in this session — it cannot receive ",
+    "an async completion after the turn ends (a one-shot runner such as `hermes -z`, a /bg ",
+    "background task, a cron job, a Kanban worker, a hosted agent, or a stateless HTTP endpoint). The process is running in the ",
+    "background; block on its result with process_manage(action='wait', session_id=..., timeout=120), ",
+    "repeating the wait while it runs, instead of polling."
+);
+
+/// Oracle's forced-wait note for a foreground call promoted to background on
+/// a session that cannot receive the completion.
+const PROMOTED_WAIT_ONLY_NOTE: &str = concat!(
+    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a ",
+    "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive ",
+    "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), ",
+    "repeating the wait while it runs, and never spin on action=\"poll\"."
+);
+
+/// Oracle's heartbeat-unsupported note, verbatim.
+const HEARTBEAT_UNSUPPORTED_NOTE: &str =
+    "heartbeat needs notify=true delivery, which this session cannot receive";
+
+/// Oracle's handoff refusal for a caller that is not a live subagent.
+const HANDOFF_SUBAGENT_ONLY_ERROR: &str =
+    "handoff is only available to a running subagent with a live parent; you are not one.";
 
 /// Oracle action enum, in oracle order.
 const PROCESS_ACTIONS: &[&str] = &[
@@ -221,6 +262,8 @@ struct ProcState {
 struct Process {
     id: String,
     owner: String,
+    /// Session that spawned the process, when the dispatch carried one.
+    session_key: Option<String>,
     command: String,
     cwd: String,
     pid: u32,
@@ -231,6 +274,10 @@ struct Process {
     state: Mutex<ProcState>,
     changed: Condvar,
     home_dir: Option<PathBuf>,
+    /// Opt out of the owner-release kill sweep; see [`reap_owner`].
+    persist_on_release: bool,
+    /// True when `stdin` feeds a pseudo-terminal (submit sends CR, close EOF).
+    pty: bool,
 }
 
 impl Process {
@@ -518,7 +565,11 @@ fn remove_home(home: &Path) {
 }
 
 fn sanitized_command(home: &Path) -> Command {
-    let mut command = Command::new("/bin/sh");
+    sanitized_program("/bin/sh", home)
+}
+
+fn sanitized_program(program: &str, home: &Path) -> Command {
+    let mut command = Command::new(program);
     command.env_clear();
     let path = std::env::var_os("PATH")
         .filter(|value| !value.is_empty())
@@ -579,12 +630,70 @@ fn generate_process_id() -> String {
 struct SpawnedProcess {
     id: String,
     pid: u32,
+    pty_fallback: Option<String>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SpawnOptions {
+    pty: bool,
+    persist_on_release: bool,
+}
+
+fn pipe_command(home: &Path, command_text: &str, cwd: &Path) -> Command {
+    let mut command = sanitized_command(home);
+    command
+        .arg("-c")
+        .arg(command_text)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
+    command
+}
+
+/// Spawn under util-linux `script`, which allocates a real pseudo-terminal:
+/// `-q` keeps the banner off stdout, `-e` returns the child's exit code, `-f`
+/// flushes each write, and `/dev/null` discards the typescript file. Anything
+/// the PTY cannot provide (no `script`, another platform) is reported as the
+/// oracle's `pty_fallback` reason so the caller can fall back to pipes.
+fn pty_command(home: &Path, command_text: &str, cwd: &Path) -> Result<Child, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut command = sanitized_program("script", home);
+        command
+            .env("SHELL", "/bin/sh")
+            .env("GIT_PAGER", "cat")
+            .env("PAGER", "cat");
+        if std::env::var_os("TERM").is_none() {
+            command.env("TERM", "xterm-256color");
+        }
+        command
+            .arg("-qefc")
+            .arg(command_text)
+            .arg("/dev/null")
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        return command
+            .spawn()
+            .map_err(|error| format!("the PTY spawn failed ({error})"));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (home, command_text, cwd);
+        Err("the PTY library (ptyprocess/pywinpty) is not installed".to_owned())
+    }
 }
 
 fn spawn_background(
     context: &ToolContext,
     command_text: &str,
     workdir: Option<&str>,
+    options: SpawnOptions,
 ) -> Result<SpawnedProcess, ToolError> {
     context.check()?;
     if command_text.trim().is_empty() {
@@ -613,25 +722,30 @@ fn spawn_background(
         }
     };
     let home = create_private_home(&id)?;
-    let mut command = sanitized_command(&home);
-    command
-        .arg("-c")
-        .arg(command_text)
-        .current_dir(&cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            remove_home(&home);
-            return Err(ToolError::handler(format!(
-                "could not start background process: {error}"
-            )));
+    let mut pty_fallback = None;
+    let mut pty_child = None;
+    if options.pty {
+        match pty_command(&home, command_text, &cwd) {
+            Ok(child) => pty_child = Some(child),
+            Err(reason) => pty_fallback = Some(reason),
+        }
+    }
+    let mut child = match pty_child {
+        Some(child) => child,
+        None => {
+            let mut command = pipe_command(&home, command_text, &cwd);
+            match command.spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    remove_home(&home);
+                    return Err(ToolError::handler(format!(
+                        "could not start background process: {error}"
+                    )));
+                }
+            }
         }
     };
+    let pty = options.pty && pty_fallback.is_none();
     let pid = child.id();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -639,6 +753,7 @@ fn spawn_background(
     let process = Arc::new(Process {
         id: id.clone(),
         owner: context.owner_id().to_owned(),
+        session_key: context.session_key().map(str::to_owned),
         command: command_text.to_owned(),
         cwd: cwd.to_string_lossy().into_owned(),
         pid,
@@ -660,6 +775,8 @@ fn spawn_background(
         }),
         changed: Condvar::new(),
         home_dir: Some(home.clone()),
+        persist_on_release: options.persist_on_release,
+        pty,
     });
     {
         let mut state = lock_mutex(registry());
@@ -693,7 +810,11 @@ fn spawn_background(
             "could not start process supervision: {error}"
         )));
     }
-    Ok(SpawnedProcess { id, pid })
+    Ok(SpawnedProcess {
+        id,
+        pid,
+        pty_fallback,
+    })
 }
 
 fn prune_locked(state: &mut RegistryState) {
@@ -749,7 +870,7 @@ fn reap_owner(owner: &str) {
         let ids = state
             .processes
             .iter()
-            .filter(|(_, process)| process.owner == owner)
+            .filter(|(_, process)| process.owner == owner && !process.persist_on_release)
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         ids.into_iter()
@@ -783,14 +904,18 @@ fn reap_owner(owner: &str) {
 fn resolve_process(owner: &str, session_id: &str) -> Option<Arc<Process>> {
     let mut state = lock_mutex(registry());
     prune_locked(&mut state);
-    if let Some(process) = state.processes.get(session_id) {
-        return (process.owner == owner).then(|| Arc::clone(process));
-    }
     let query = if session_id.starts_with("proc_") {
         session_id.to_owned()
     } else {
         format!("proc_{session_id}")
     };
+    // A `persist_on_release` process deliberately outlives its spawning runtime,
+    // so an exact id remains addressable from a later runtime. Prefixes do not:
+    // they stay owner-scoped, and an id owned by another runtime is otherwise
+    // indistinguishable from a missing one.
+    if let Some(process) = state.processes.get(&query) {
+        return (process.owner == owner || process.persist_on_release).then(|| Arc::clone(process));
+    }
     if query.len().saturating_sub("proc_".len()) < MIN_PREFIX_CHARS {
         return None;
     }
@@ -1035,7 +1160,8 @@ fn write_stdin(process: &Process, data: &str) -> Value {
 fn submit_stdin(process: &Process, data: &str) -> Value {
     let mut payload = String::with_capacity(data.len() + 1);
     payload.push_str(data);
-    payload.push('\n');
+    // A PTY's Enter is the CR a keyboard sends; pipes keep LF.
+    payload.push(if process.pty { '\r' } else { '\n' });
     write_stdin(process, &payload)
 }
 
@@ -1046,8 +1172,33 @@ fn close_stdin(process: &Process) -> Value {
             return already_exited(process, &process_state);
         }
     }
-    let _ = lock_mutex(&process.stdin).take();
-    json!({"status": "ok", "message": "stdin closed"})
+    if !process.pty {
+        let _ = lock_mutex(&process.stdin).take();
+        return json!({"status": "ok", "message": "stdin closed"});
+    }
+    let mut guard = lock_mutex(&process.stdin);
+    let Some(stdin) = guard.as_mut() else {
+        return json!({"status": "ok", "message": "stdin closed"});
+    };
+    // Ctrl-D at the start of a line is EOF; after a partial line it only
+    // flushes that line, so two bytes cover both states. They go to the PTY
+    // in one write so a reader that exits on the first cannot turn the second
+    // into an error for an already-successful close.
+    match stdin.write_all(&[0x04, 0x04]).and_then(|()| stdin.flush()) {
+        Ok(()) => json!({"status": "ok", "message": "stdin closed"}),
+        Err(error) => {
+            drop(guard);
+            let process_state = lock_mutex(&process.state);
+            if process_state.exited {
+                already_exited(process, &process_state)
+            } else {
+                json!({
+                    "status": "error",
+                    "error": format!("could not close stdin: {error}"),
+                })
+            }
+        }
+    }
 }
 
 fn already_exited(process: &Process, _process_state: &ProcState) -> Value {
@@ -1116,14 +1267,19 @@ fn kill_process(process: &Process, context: &ToolContext) -> Result<Value, ToolE
     }
 }
 
-fn list_owned(owner: &str) -> Vec<Value> {
+fn list_owned(owner: &str, session: Option<&str>) -> Vec<Value> {
     let processes = {
         let mut state = lock_mutex(registry());
         prune_locked(&mut state);
         state
             .processes
             .values()
-            .filter(|process| process.owner == owner)
+            .filter(|process| {
+                process.owner == owner
+                    || (process.persist_on_release
+                        && session.is_some()
+                        && process.session_key.as_deref() == session)
+            })
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -1142,6 +1298,9 @@ fn list_owned(owner: &str) -> Vec<Value> {
                 "output_preview": tail_bytes(&process_state.output, 200),
             });
             if let Some(object) = entry.as_object_mut() {
+                if process.persist_on_release {
+                    object.insert("persist_on_release".to_owned(), json!(true));
+                }
                 if process_state.exited {
                     object.insert("exit_code".to_owned(), json!(process_state.exit_code));
                     object.insert("exited_at".to_owned(), json!(process_state.exited_at_unix));
@@ -1271,24 +1430,29 @@ fn process_handler(context: &ToolContext, arguments: &Value) -> Result<Value, To
         .unwrap_or_default();
     if action == "list" {
         context.check()?;
-        return Ok(json!({ "processes": list_owned(context.owner_id()) }));
+        return Ok(json!({
+            "processes": list_owned(context.owner_id(), context.session_key())
+        }));
     }
     let session_id = arguments
         .get("session_id")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if action == "handoff" {
+        // No parent/child ownership context is modelled, so the oracle's
+        // first check always wins: handoff is only for a live subagent.
+        if session_id.is_empty() {
+            return Ok(json!({"error": "session_id is required for handoff"}));
+        }
+        validate_session_id(session_id)?;
+        return Ok(json!({"error": HANDOFF_SUBAGENT_ONLY_ERROR}));
+    }
     if session_id.is_empty() {
         return Err(ToolError::invalid_argument(format!(
             "session_id is required for {action}; use the id terminal(background=true) returned"
         )));
     }
     validate_session_id(session_id)?;
-    if action == "handoff" {
-        return Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
-            "process_manage action 'handoff' requires parent/child ownership context, which this runtime lane does not model; supported actions stay with the runtime that spawned the process",
-        ));
-    }
     if !IMPLEMENTED_ACTIONS.contains(&action) {
         return Err(ToolError::new(
             ToolErrorCode::NotImplemented,
@@ -1387,7 +1551,8 @@ fn terminal_handler(context: &ToolContext, arguments: &Value) -> Result<Value, T
     let notify_requested = match notify {
         None => false,
         Some(Value::Bool(value)) => *value,
-        Some(Value::Array(_)) => true,
+        // The oracle treats an empty pattern list as "no notification".
+        Some(Value::Array(patterns)) => !patterns.is_empty(),
         Some(_) => {
             return Ok(json!({
                 "error": "notify must be true/false (notify on exit) or a list of strings (notify on output pattern match)."
@@ -1429,24 +1594,18 @@ fn terminal_handler(context: &ToolContext, arguments: &Value) -> Result<Value, T
                     ),
                 ));
             }
-            if pty || notify_requested || heartbeat != 0 || persist_on_release {
-                return Err(ToolError::new(
-                    ToolErrorCode::NotImplemented,
-                    "a promoted background process cannot carry pty, notify, heartbeat, or persist_on_release in this runtime lane",
-                ));
-            }
-            let spawned = spawn_background(context, command, workdir)?;
+            let spawned = spawn_background(context, command, workdir, SpawnOptions::default())?;
             return Ok(json!({
                 "output": "Background process started",
                 "session_id": spawned.id,
                 "pid": spawned.pid,
                 "exit_code": 0,
                 "error": null,
-                "promoted_from_foreground_timeout": requested,
                 "notify_on_complete": false,
-                "note": format!(
-                    "Requested timeout {requested}s exceeds the {FOREGROUND_MAX_TIMEOUT_SECONDS}s foreground maximum, so the command was started as a tracked background process. Completion notifications are not implemented in this runtime lane; use process_manage(action='poll'|'wait'|'log') with the session_id above."
-                ),
+                "notify_unsupported": ASYNC_UNSUPPORTED_NOTE,
+                "promoted_from_foreground": PROMOTED_WAIT_ONLY_NOTE
+                    .replace("{requested}", &requested.to_string())
+                    .replace("{cap}", &FOREGROUND_MAX_TIMEOUT_SECONDS.to_string()),
             }));
         }
         return run_foreground(context, command, requested, workdir);
@@ -1458,40 +1617,52 @@ fn terminal_handler(context: &ToolContext, arguments: &Value) -> Result<Value, T
             "terminal background processes require a persistent agent runtime; this one-call CLI runtime is torn down when the call returns. Use `hermes chat --tools` to spawn and manage a background process.",
         ));
     }
-    if pty {
-        return Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
-            "PTY background sessions are not implemented in this runtime lane; omit pty",
-        ));
-    }
-    if notify_requested {
-        return Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
-            "completion and watch notifications are not implemented in this runtime lane; use process_manage poll/wait to observe the process",
-        ));
-    }
-    if heartbeat != 0 {
-        return Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
-            "heartbeat notifications are not implemented in this runtime lane; use 0",
-        ));
-    }
-    if persist_on_release {
-        return Err(ToolError::new(
-            ToolErrorCode::NotImplemented,
-            "persist_on_release is not implemented in this runtime lane; processes are killed when their owning runtime is dropped",
-        ));
-    }
+    // A heartbeat rides the completion-delivery path, so it implies notify.
+    let notify_requested = notify_requested || heartbeat != 0;
     let workdir = arguments.get("workdir").and_then(Value::as_str);
-    let spawned = spawn_background(context, command, workdir)?;
-    Ok(json!({
+    let spawned = spawn_background(
+        context,
+        command,
+        workdir,
+        SpawnOptions {
+            pty,
+            persist_on_release,
+        },
+    )?;
+    let mut result = json!({
         "output": "Background process started",
         "session_id": spawned.id,
         "pid": spawned.pid,
         "exit_code": 0,
         "error": null,
-        "hint": SILENT_BACKGROUND_HINT,
-    }))
+    });
+    if let Some(object) = result.as_object_mut() {
+        if persist_on_release {
+            object.insert("persist_on_release".to_owned(), json!(true));
+        }
+        if let Some(reason) = &spawned.pty_fallback {
+            object.insert("pty_fallback".to_owned(), json!(reason));
+        }
+        if notify_requested {
+            // This runtime has no surface that can deliver a completion or a
+            // watch match after the turn ends; say so in the oracle's words
+            // instead of accepting a notification that never arrives.
+            object.insert("notify_on_complete".to_owned(), json!(false));
+            object.insert(
+                "notify_unsupported".to_owned(),
+                json!(ASYNC_UNSUPPORTED_NOTE),
+            );
+        } else {
+            object.insert("hint".to_owned(), json!(SILENT_BACKGROUND_HINT));
+        }
+        if heartbeat != 0 {
+            object.insert(
+                "heartbeat_ignored".to_owned(),
+                json!(HEARTBEAT_UNSUPPORTED_NOTE),
+            );
+        }
+    }
+    Ok(result)
 }
 
 // ── Foreground execution ────────────────────────────────────────────────────

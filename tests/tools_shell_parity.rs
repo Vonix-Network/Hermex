@@ -1,0 +1,343 @@
+//! Oracle-witnesses for the shell/process capabilities the self-owned runtime
+//! used to refuse: `handoff`, PTY background sessions, completion/watch
+//! notifications, heartbeat, and `persist_on_release`.
+//!
+//! Every case enters through `ToolRuntime::dispatch`, the same path the agent
+//! loop uses, and asserts either the implemented outcome or the exact
+//! model-facing sentence the pinned oracle returns when the capability cannot
+//! exist in this runtime.
+
+use hermes_agent_rs::tools::{DispatchOutcome, DispatchRequest, DispatchStatus, ToolRuntime};
+use serde_json::{json, Value};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Pinned oracle wording for a session that cannot receive an async
+/// completion (`tools/terminal_tool_background.py`, `_ASYNC_UNSUPPORTED_NOTE`).
+const ASYNC_UNSUPPORTED_NOTE: &str = concat!(
+    "notify_on_complete / watch_patterns are not available in this session — it cannot receive ",
+    "an async completion after the turn ends (a one-shot runner such as `hermes -z`, a /bg ",
+    "background task, a cron job, a Kanban worker, a hosted agent, or a stateless HTTP endpoint). The process is running in the ",
+    "background; block on its result with process_manage(action='wait', session_id=..., timeout=120), ",
+    "repeating the wait while it runs, instead of polling."
+);
+
+/// Pinned oracle wording for a heartbeat that has no delivery path.
+const HEARTBEAT_UNSUPPORTED_NOTE: &str =
+    "heartbeat needs notify=true delivery, which this session cannot receive";
+
+/// Pinned oracle wording for handoff from a caller that is not a subagent.
+const HANDOFF_SUBAGENT_ONLY: &str =
+    "handoff is only available to a running subagent with a live parent; you are not one.";
+
+fn dispatch_json(
+    runtime: &ToolRuntime,
+    tool: &str,
+    arguments: &Value,
+    session: Option<&str>,
+) -> (DispatchOutcome, Value) {
+    let raw = arguments.to_string();
+    let mut request = DispatchRequest::new(tool, &raw);
+    if let Some(session) = session {
+        request = request.session(session);
+    }
+    let outcome = runtime.dispatch(request);
+    let parsed = serde_json::from_str(&outcome.content).unwrap_or(Value::Null);
+    (outcome, parsed)
+}
+
+fn dispatch_ok(runtime: &ToolRuntime, tool: &str, arguments: &Value) -> Value {
+    let (outcome, parsed) = dispatch_json(runtime, tool, arguments, None);
+    assert_eq!(
+        outcome.status,
+        DispatchStatus::Ok,
+        "{}: {}",
+        tool,
+        outcome.content
+    );
+    parsed
+}
+
+fn spawn_terminal(runtime: &ToolRuntime, arguments: Value) -> Value {
+    let value = dispatch_ok(runtime, "terminal", &arguments);
+    assert_eq!(value["output"], "Background process started", "{value}");
+    assert_eq!(value["exit_code"], 0, "{value}");
+    assert_eq!(value["error"], Value::Null, "{value}");
+    value
+}
+
+fn poll(runtime: &ToolRuntime, session_id: &str) -> Value {
+    dispatch_ok(
+        runtime,
+        "process_manage",
+        &json!({"action": "poll", "session_id": session_id}),
+    )
+}
+
+fn wait_for_output(runtime: &ToolRuntime, session_id: &str, needle: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let value = poll(runtime, session_id);
+        if value["output_preview"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(needle)
+        {
+            return value;
+        }
+        if value["status"] == "exited" {
+            panic!("process exited before output {needle:?}: {value}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {needle:?}: {value}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_exit(runtime: &ToolRuntime, session_id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let value = poll(runtime, session_id);
+        if value["status"] == "exited" {
+            return value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {session_id} to exit: {value}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_pid_gone(pid: u64) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+        assert!(Instant::now() < deadline, "child {pid} survived its kill");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn handoff_returns_the_oracle_subagent_only_error() {
+    let runtime = ToolRuntime::production();
+    let (outcome, parsed) = dispatch_json(
+        &runtime,
+        "process_manage",
+        &json!({
+            "action": "handoff",
+            "session_id": "proc_4dae56ca81f6",
+            "data": "purpose sentence",
+        }),
+        None,
+    );
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    assert_eq!(outcome.code, None);
+    assert_eq!(parsed["error"], HANDOFF_SUBAGENT_ONLY);
+
+    let (outcome, parsed) = dispatch_json(
+        &runtime,
+        "process_manage",
+        &json!({"action": "handoff"}),
+        None,
+    );
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    assert_eq!(parsed["error"], "session_id is required for handoff");
+}
+
+#[test]
+fn pty_background_session_has_a_terminal_and_takes_input() {
+    let runtime = ToolRuntime::production();
+    let started = spawn_terminal(
+        &runtime,
+        json!({
+            "command": "if [ -t 0 ] && [ -t 1 ]; then echo PTY_TTY; else echo PTY_PIPE; fi; read line; echo GOT:$line",
+            "background": true,
+            "pty": true,
+        }),
+    );
+    assert_eq!(
+        started["pty_fallback"],
+        Value::Null,
+        "no PTY backend: {started}"
+    );
+    let session_id = started["session_id"].as_str().expect("session id");
+    wait_for_output(&runtime, session_id, "PTY_TTY");
+    let submitted = dispatch_ok(
+        &runtime,
+        "process_manage",
+        &json!({"action": "submit", "session_id": session_id, "data": "hello"}),
+    );
+    assert_eq!(submitted["status"], "ok", "{submitted}");
+    wait_for_output(&runtime, session_id, "GOT:hello");
+    let exited = wait_for_exit(&runtime, session_id);
+    assert_eq!(exited["exit_code"], 0, "{exited}");
+}
+
+#[test]
+fn pty_close_sends_eof_and_ends_the_session() {
+    let runtime = ToolRuntime::production();
+    let started = spawn_terminal(
+        &runtime,
+        json!({"command": "cat", "background": true, "pty": true}),
+    );
+    let session_id = started["session_id"].as_str().expect("session id");
+    dispatch_ok(
+        &runtime,
+        "process_manage",
+        &json!({"action": "write", "session_id": session_id, "data": "hello\n"}),
+    );
+    wait_for_output(&runtime, session_id, "hello");
+    let closed = dispatch_ok(
+        &runtime,
+        "process_manage",
+        &json!({"action": "close", "session_id": session_id}),
+    );
+    assert_eq!(closed["status"], "ok", "{closed}");
+    let exited = wait_for_exit(&runtime, session_id);
+    assert_eq!(exited["exit_code"], 0, "{exited}");
+}
+
+#[test]
+fn notify_spawn_succeeds_with_the_oracle_unsupported_note() {
+    let runtime = ToolRuntime::production();
+    let started = spawn_terminal(
+        &runtime,
+        json!({"command": "printf 'notified\\n'", "background": true, "notify": true}),
+    );
+    let session_id = started["session_id"].as_str().expect("session id");
+    assert_eq!(started["notify_on_complete"], false, "{started}");
+    assert_eq!(started["notify_unsupported"], ASYNC_UNSUPPORTED_NOTE);
+    assert!(started.get("hint").is_none(), "{started}");
+    let exited = wait_for_exit(&runtime, session_id);
+    assert_eq!(exited["exit_code"], 0, "{exited}");
+}
+
+#[test]
+fn watch_patterns_are_dropped_with_the_same_unsupported_note() {
+    let runtime = ToolRuntime::production();
+    let started = spawn_terminal(
+        &runtime,
+        json!({
+            "command": "printf 'ready\\n'; sleep 0.1",
+            "background": true,
+            "notify": ["ready"],
+        }),
+    );
+    let session_id = started["session_id"].as_str().expect("session id");
+    assert_eq!(started["notify_on_complete"], false, "{started}");
+    assert_eq!(started["notify_unsupported"], ASYNC_UNSUPPORTED_NOTE);
+    assert!(started.get("watch_patterns").is_none(), "{started}");
+    let _ = wait_for_exit(&runtime, session_id);
+}
+
+#[test]
+fn heartbeat_is_ignored_when_completions_cannot_be_delivered() {
+    let runtime = ToolRuntime::production();
+    let started = spawn_terminal(
+        &runtime,
+        json!({"command": "sleep 0.1", "background": true, "heartbeat": 60}),
+    );
+    let session_id = started["session_id"].as_str().expect("session id");
+    assert_eq!(started["notify_on_complete"], false, "{started}");
+    assert_eq!(started["notify_unsupported"], ASYNC_UNSUPPORTED_NOTE);
+    assert_eq!(started["heartbeat_ignored"], HEARTBEAT_UNSUPPORTED_NOTE);
+    assert!(started.get("hint").is_none(), "{started}");
+    let _ = wait_for_exit(&runtime, session_id);
+}
+
+#[test]
+fn persist_on_release_survives_runtime_drop_and_can_be_killed() {
+    let session = "persist-lane-test";
+    let runtime = ToolRuntime::production();
+    let (outcome, started) = dispatch_json(
+        &runtime,
+        "terminal",
+        &json!({
+            "command": "exec sleep 30",
+            "background": true,
+            "persist_on_release": true,
+        }),
+        Some(session),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    assert_eq!(started["persist_on_release"], true, "{started}");
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    let pid = started["pid"].as_u64().expect("pid");
+
+    drop(runtime);
+
+    // A later runtime in the same conversation can still observe and stop it.
+    let later = ToolRuntime::production();
+    let (outcome, listed) = dispatch_json(
+        &later,
+        "process_manage",
+        &json!({"action": "list"}),
+        Some(session),
+    );
+    assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
+    let entry = listed["processes"]
+        .as_array()
+        .expect("process list")
+        .iter()
+        .find(|entry| entry["session_id"] == session_id.as_str())
+        .unwrap_or_else(|| panic!("persisted process missing from list: {listed}"));
+    assert_eq!(entry["persist_on_release"], true, "{entry}");
+    assert_eq!(entry["status"], "running", "{entry}");
+
+    let polled = poll(&later, &session_id);
+    assert_eq!(polled["status"], "running", "{polled}");
+    let killed = dispatch_ok(
+        &later,
+        "process_manage",
+        &json!({"action": "kill", "session_id": session_id}),
+    );
+    assert_eq!(killed["status"], "killed", "{killed}");
+    wait_for_pid_gone(pid);
+}
+
+#[test]
+fn foreground_heartbeat_is_normalized_away() {
+    let runtime = ToolRuntime::production();
+    let value = dispatch_ok(
+        &runtime,
+        "terminal",
+        &json!({"command": "printf 'foreground-ok\\n'", "heartbeat": 60}),
+    );
+    assert_eq!(value["exit_code"], 0, "{value}");
+    assert!(value["output"]
+        .as_str()
+        .expect("output")
+        .contains("foreground-ok"));
+}
+
+#[test]
+fn promoted_foreground_timeout_says_completions_cannot_arrive() {
+    let runtime = ToolRuntime::production();
+    let value = dispatch_ok(
+        &runtime,
+        "terminal",
+        &json!({"command": "printf 'promoted\\n'", "timeout": 601}),
+    );
+    assert_eq!(value["output"], "Background process started", "{value}");
+    assert_eq!(value["notify_on_complete"], false, "{value}");
+    assert_eq!(value["notify_unsupported"], ASYNC_UNSUPPORTED_NOTE);
+    let note = value["promoted_from_foreground"]
+        .as_str()
+        .expect("promoted note");
+    assert!(
+        note.contains("Requested foreground timeout 601s exceeds the 600s cap"),
+        "{note}"
+    );
+    assert!(
+        note.contains("This session cannot receive completion notifications"),
+        "{note}"
+    );
+    assert!(value.get("hint").is_none(), "{value}");
+    let session_id = value["session_id"].as_str().expect("session id");
+    let _ = wait_for_exit(&runtime, session_id);
+}

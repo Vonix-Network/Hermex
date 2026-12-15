@@ -14,8 +14,12 @@
 //!   named dangerous-command families from the brief (`rm -rf /`, fork bombs,
 //!   `curl | sh`, base64-to-shell, `chmod 777`, `~/.ssh` and `/etc` writes,
 //!   credential reads, secret exfiltration) are reproduced as bounded
-//!   token-based rules. The regex catalogue, deobfuscation variants, Windows
-//!   tier, SQL tier, and `find`/`xargs` structural scan are not ported.
+//!   token-based rules, as are the system power commands (`shutdown`,
+//!   `reboot`, `halt`, `poweroff`, `init 0/6`, `systemctl
+//!   poweroff/reboot/halt/kexec`, `telinit 0/6`) with the `sudo -l` listing
+//!   exemption on command carriers (`su -c`, shell `-c`). The regex
+//!   catalogue, deobfuscation variants, Windows tier, SQL tier, and
+//!   `find`/`xargs` structural scan are not ported.
 //! - `approval/threat_patterns.py`: **source-present, not wired**. That module
 //!   scans untrusted *content* (memory, context files, tool results); the
 //!   command-facing patterns live in `detection/patterns.py`. Only the command
@@ -1005,7 +1009,10 @@ fn hardline_floor(command: &str) -> Option<Hardline> {
             description: "fork bomb",
         });
     }
-    let tokens = tokenize(command);
+    if let Some(description) = power_floor_script(command, 0) {
+        return Some(Hardline { description });
+    }
+    let tokens = tokenize(&mask_literal_heredocs(command));
     for stage in command_stages(&tokens) {
         if let Some(index) = command_word_index(&stage) {
             let name = basename(&stage[index]);
@@ -1024,6 +1031,394 @@ fn hardline_floor(command: &str) -> Option<Hardline> {
         }
     }
     None
+}
+
+/// Drop the body of a literal (quoted/escaped delimiter) heredoc copied by `cat`/`tee`: it is
+/// data written to a file, not commands. Heredocs fed to a shell (or behind a pipe / `ssh`) and
+/// unquoted delimiters (which expand) stay in the scan.
+fn mask_literal_heredocs(input: &str) -> String {
+    let lines: Vec<&str> = input.split_inclusive('\n').collect();
+    if lines.is_empty() {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        if let Some(delimiter) = literal_heredoc_delimiter(strip_line_end(line)) {
+            let mut header_end = index;
+            let mut executed = false;
+            while ends_with_continuation(strip_line_end(lines[header_end]))
+                && header_end + 1 < lines.len()
+            {
+                header_end += 1;
+                let next = strip_line_end(lines[header_end]);
+                let trimmed = next.trim();
+                if next.contains('|')
+                    || next.contains('`')
+                    || next.contains("$(")
+                    || matches!(
+                        trimmed.split_whitespace().next(),
+                        Some("sh" | "bash" | "zsh" | "dash" | "ksh" | "ssh")
+                    )
+                {
+                    executed = true;
+                }
+            }
+            if !executed {
+                let mut cursor = header_end + 1;
+                while cursor < lines.len() && strip_line_end(lines[cursor]).trim() != delimiter {
+                    cursor += 1;
+                }
+                if cursor < lines.len() {
+                    for kept in &lines[index..=header_end] {
+                        out.push_str(kept);
+                    }
+                    index = cursor + 1;
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        index += 1;
+    }
+    out
+}
+
+fn strip_line_end(line: &str) -> &str {
+    line.trim_end_matches(['\n', '\r'])
+}
+
+fn ends_with_continuation(line: &str) -> bool {
+    line.chars().rev().take_while(|ch| *ch == '\\').count() % 2 == 1
+}
+
+fn literal_heredoc_delimiter(line: &str) -> Option<String> {
+    let marker = line.find("<<")?;
+    if line[marker + 2..].starts_with('<') {
+        return None;
+    }
+    let before = line[..marker].trim();
+    let program = before.split_whitespace().next()?;
+    if !matches!(basename(program).as_str(), "cat" | "tee") {
+        return None;
+    }
+    if line.contains('|') || line.contains('`') || line.contains("$(") {
+        return None;
+    }
+    let mut rest = line[marker + 2..].trim_start();
+    rest = rest.strip_prefix('-').unwrap_or(rest).trim_start();
+    let end = rest
+        .find(|ch: char| ch.is_whitespace() || ch == '>' || ch == '<')
+        .unwrap_or(rest.len());
+    let token = &rest[..end];
+    let (delimiter, literal) = if token.len() >= 2
+        && ((token.starts_with('\'') && token.ends_with('\''))
+            || (token.starts_with('"') && token.ends_with('"')))
+    {
+        (&token[1..token.len() - 1], true)
+    } else if let Some(escaped) = token.strip_prefix('\\') {
+        (escaped, true)
+    } else {
+        (token, false)
+    };
+    (literal && !delimiter.is_empty()).then(|| delimiter.to_owned())
+}
+
+/// Command substitutions a shell expands even inside double quotes (`"$(su -c reboot)"`).
+/// Single-quoted occurrences stay literal data.
+fn command_substitutions(input: &str) -> Vec<String> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut found = Vec::new();
+    let mut index = 0;
+    let mut quote: Option<char> = None;
+    while index < chars.len() {
+        let ch = chars[index];
+        if let Some(active) = quote {
+            if ch == active {
+                quote = None;
+                index += 1;
+            } else if active == '"' && ch == '\\' && index + 1 < chars.len() {
+                index += 2;
+            } else if active == '"' && ch == '$' && chars.get(index + 1) == Some(&'(') {
+                if let Some((body, next)) = capture_substitution(&chars, index + 2) {
+                    found.push(body);
+                    index = next;
+                } else {
+                    index += 1;
+                }
+            } else if active == '"' && ch == '`' {
+                if let Some((body, next)) = capture_backtick(&chars, index + 1) {
+                    found.push(body);
+                    index = next;
+                } else {
+                    index += 1;
+                }
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        match ch {
+            '\'' => {
+                quote = Some('\'');
+                index += 1;
+            }
+            '"' => {
+                quote = Some('"');
+                index += 1;
+            }
+            '\\' => index += 2,
+            '$' if chars.get(index + 1) == Some(&'(') => {
+                if let Some((body, next)) = capture_substitution(&chars, index + 2) {
+                    found.push(body);
+                    index = next;
+                } else {
+                    index += 1;
+                }
+            }
+            '`' => {
+                if let Some((body, next)) = capture_backtick(&chars, index + 1) {
+                    found.push(body);
+                    index = next;
+                } else {
+                    index += 1;
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    found
+}
+
+fn capture_substitution(chars: &[char], start: usize) -> Option<(String, usize)> {
+    let mut body = String::new();
+    let mut depth = 1usize;
+    let mut quote: Option<char> = None;
+    let mut index = start;
+    while index < chars.len() {
+        let ch = chars[index];
+        if let Some(active) = quote {
+            if ch == active {
+                quote = None;
+            } else if active == '"' && ch == '\\' && index + 1 < chars.len() {
+                index += 1;
+                body.push(chars[index]);
+            } else {
+                body.push(ch);
+            }
+            index += 1;
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                quote = Some(ch);
+                body.push(ch);
+            }
+            '\\' if index + 1 < chars.len() => {
+                index += 1;
+                body.push(chars[index]);
+            }
+            '(' => {
+                depth += 1;
+                body.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((body, index + 1));
+                }
+                body.push(ch);
+            }
+            _ => body.push(ch),
+        }
+        index += 1;
+    }
+    None
+}
+
+fn capture_backtick(chars: &[char], start: usize) -> Option<(String, usize)> {
+    let mut body = String::new();
+    let mut index = start;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '`' {
+            return Some((body, index + 1));
+        }
+        if ch == '\\' && index + 1 < chars.len() {
+            index += 1;
+            body.push(chars[index]);
+        } else {
+            body.push(ch);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The oracle's `_SUDO_LIST`: `sudo [-n|--non-interactive]* (-l|-ll|-ln|...|--list) ...` lists what
+/// a command *would* run; nothing in that invocation executes, so the power rules ignore it.
+fn stage_is_sudo_list(stage: &[String]) -> bool {
+    let mut index = 0;
+    while index < stage.len() && is_assignment(&stage[index]) {
+        index += 1;
+    }
+    if index >= stage.len() || basename(&stage[index]) != "sudo" {
+        return false;
+    }
+    index += 1;
+    while index < stage.len() {
+        let word = &stage[index];
+        if word == "-n" || word == "--non-interactive" {
+            index += 1;
+            continue;
+        }
+        if word == "--list" {
+            return true;
+        }
+        return is_sudo_list_short(word);
+    }
+    false
+}
+
+/// `-n*l[ln]*` (the oracle's sudo listing flag group; `-ul`, `-p` and `-lS` do not match).
+fn is_sudo_list_short(word: &str) -> bool {
+    let Some(rest) = word.strip_prefix('-') else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && bytes[index] == b'n' {
+        index += 1;
+    }
+    if bytes.get(index) != Some(&b'l') {
+        return false;
+    }
+    index += 1;
+    while matches!(bytes.get(index), Some(&b'l' | &b'n')) {
+        index += 1;
+    }
+    index == bytes.len()
+}
+
+fn starts_with_verb_word(word: &str, verb: &str) -> bool {
+    word.strip_prefix(verb).is_some_and(|tail| {
+        tail.chars()
+            .next()
+            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    })
+}
+
+fn power_verb_description(name: &str, next: Option<&String>) -> Option<&'static str> {
+    match name {
+        "shutdown" | "reboot" | "halt" | "poweroff" => Some("system shutdown/reboot"),
+        "init" | "telinit" => {
+            let word = next?;
+            if word == "0" || word == "6" {
+                Some(if name == "init" {
+                    "init 0/6 (shutdown/reboot)"
+                } else {
+                    "telinit 0/6 (shutdown/reboot)"
+                })
+            } else {
+                None
+            }
+        }
+        "systemctl" => {
+            let word = next?;
+            ["poweroff", "reboot", "halt", "kexec"]
+                .iter()
+                .any(|verb| starts_with_verb_word(word, verb))
+                .then_some("systemctl poweroff/reboot")
+        }
+        _ => None,
+    }
+}
+
+/// The command a `su`/`runuser`/shell carrier would run (`-c script`, `--command=script`,
+/// `bash -lc script`), so `su -c reboot` is read like `reboot`.
+fn carrier_script(words: &[String], command_index: usize) -> Option<String> {
+    let name = basename(&words[command_index]);
+    let args = &words[command_index + 1..];
+    if matches!(name.as_str(), "su" | "runuser") {
+        let mut index = 0;
+        while index < args.len() {
+            let word = &args[index];
+            if word == "--" {
+                return None;
+            }
+            if word == "-c" || word == "--command" {
+                return args.get(index + 1).cloned();
+            }
+            if let Some(script) = word.strip_prefix("--command=") {
+                return Some(script.to_owned());
+            }
+            if word == "-u" || word == "--user" || word == "-g" || word == "--group" {
+                index += 2;
+                continue;
+            }
+            if word.starts_with('-') {
+                index += 1;
+                continue;
+            }
+            return None;
+        }
+        return None;
+    }
+    if !is_shell(&name) {
+        return None;
+    }
+    let mut index = 0;
+    while index < args.len() {
+        let word = &args[index];
+        if word == "--" {
+            return None;
+        }
+        if word == "-c" || word == "--command" {
+            return args.get(index + 1).cloned();
+        }
+        if let Some(flags) = word.strip_prefix('-') {
+            if !flags.starts_with('-') && flags.contains('c') {
+                return args.get(index + 1).cloned();
+            }
+            index += 1;
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+fn power_floor_script(script: &str, depth: usize) -> Option<&'static str> {
+    if depth > 4 {
+        return None;
+    }
+    let masked = mask_literal_heredocs(script);
+    for stage in command_stages(&tokenize(&masked)) {
+        if let Some(description) = power_floor_stage(&stage, depth) {
+            return Some(description);
+        }
+    }
+    for substitution in command_substitutions(&masked) {
+        if let Some(description) = power_floor_script(&substitution, depth + 1) {
+            return Some(description);
+        }
+    }
+    None
+}
+
+fn power_floor_stage(stage: &[String], depth: usize) -> Option<&'static str> {
+    if stage_is_sudo_list(stage) {
+        return None;
+    }
+    let index = command_word_index(stage)?;
+    let name = basename(&stage[index]);
+    let args = &stage[index + 1..];
+    if let Some(script) = carrier_script(stage, index) {
+        // `bash -c 'reboot'`: scan the carried script like a command of its own.
+        return power_floor_script(&script, depth + 1);
+    }
+    power_verb_description(&name, args.first())
 }
 
 fn destructive_target(target: &str) -> Option<&'static str> {

@@ -17,7 +17,11 @@
 //!   agent-surface ownership of a session's source/created_source.
 //! - **Media and attachments** — native admission media references, hosted prompt documents,
 //!   spillover/prune archive pointers and their retirement candidates (`media.py`), and the
-//!   compaction of a settled API admission's stored payload (`api_payloads.py`).
+//!   compaction of a settled API admission's stored payload, including inline audio omission in
+//!   `text` and kept `history` (`api_payloads.py`).
+//! - **Durable message projection** — the text-only DB shape of saved history (`turns.py`):
+//!   multimodal snippets, image `[screenshot]` markers with optional detail, and the audio
+//!   omission marker.
 //! - **Imports** — foreign session acceptance: shape, id, message and byte limits, per-field
 //!   typing, and per-entry rejection without aborting the rest (`imports.py`).
 //! - **Results** — what a caller may read (`settled_result` fences) and the current-turn
@@ -1205,20 +1209,122 @@ fn compacted_content(content: Option<&Value>, media: Option<&Vec<Value>>) -> Opt
     changed.then_some(Value::Array(compacted))
 }
 
+/// Inline audio clip marker for a settled API admission payload.
+pub const AUDIO_OMITTED_TEXT: &str = "[audio omitted: not kept after the request settled]";
+
+/// Inline audio clip marker for saved conversation history.
+pub const SAVED_AUDIO_OMITTED_TEXT: &str = "[audio omitted: not kept in saved history]";
+
+fn is_audio_part(part: &Value) -> bool {
+    part.as_object()
+        .and_then(|object| object.get("type"))
+        .and_then(Value::as_str)
+        == Some("input_audio")
+}
+
+fn audio_omitted_part() -> Value {
+    json!({"type": "text", "text": AUDIO_OMITTED_TEXT})
+}
+
+/// `content` with every `input_audio` part replaced by the omission marker, or `None` when it has
+/// none.
+fn without_audio(content: Option<&Value>) -> Option<Value> {
+    let parts = content?.as_array()?;
+    if !parts.iter().any(is_audio_part) {
+        return None;
+    }
+    Some(Value::Array(
+        parts
+            .iter()
+            .map(|part| {
+                if is_audio_part(part) {
+                    audio_omitted_part()
+                } else {
+                    part.clone()
+                }
+            })
+            .collect(),
+    ))
+}
+
+/// Whether an API admission payload's `text` or kept `history` still holds an inline
+/// `input_audio` part.
+pub fn carries_audio(payload: &Value) -> bool {
+    let data = payload.get("api_turn_v1").and_then(Value::as_object);
+    let history = data
+        .and_then(|object| object.get("history"))
+        .and_then(Value::as_array);
+    without_audio(payload.get("text")).is_some()
+        || history.is_some_and(|rows| {
+            rows.iter().any(|row| {
+                let Some(object) = row.as_object() else {
+                    return false;
+                };
+                ["content", "api_content"]
+                    .iter()
+                    .any(|key| without_audio(object.get(*key)).is_some())
+            })
+        })
+}
+
+/// `history` with every message's inline `input_audio` (`content` and the `api_content` sidecar)
+/// replaced by the omission marker; unchanged rows stay equal. Applies to a settled admission's
+/// kept history and to every stored Responses snapshot: a chained follow-up replays the marker,
+/// since the model already answered about that clip.
+pub fn history_without_audio(history: &Value) -> Value {
+    let Some(rows) = history.as_array() else {
+        return history.clone();
+    };
+    Value::Array(
+        rows.iter()
+            .map(|row| {
+                let Some(object) = row.as_object() else {
+                    return row.clone();
+                };
+                let mut changes = Map::new();
+                for key in ["content", "api_content"] {
+                    if let Some(replaced) = without_audio(object.get(key)) {
+                        changes.insert(key.to_owned(), replaced);
+                    }
+                }
+                if changes.is_empty() {
+                    row.clone()
+                } else {
+                    let mut next = object.clone();
+                    next.extend(changes);
+                    Value::Object(next)
+                }
+            })
+            .collect(),
+    )
+}
+
 /// A TERMINAL API admission's stored payload without what it no longer needs, or `None` when
 /// nothing changes.
 ///
 /// The redundant base64 copy of committed images in `text` is replaced by
-/// [`RETAINED_PREFIX`] references (the bytes stay in content-addressed `native-inputs`), and the
+/// [`RETAINED_PREFIX`] references (the bytes stay in content-addressed `native-inputs`), inline
+/// `input_audio` clips in `text` and a kept `history` become omission markers, and the
 /// caller-supplied `api_turn_v1.history` is dropped except for Responses rows, whose terminal
 /// replay rebuilds the `previous_response_id` snapshot from it.
 pub fn compacted_api_payload(payload: &Value, request_id: &str) -> Option<Value> {
     let data = payload.get("api_turn_v1")?.as_object()?;
     let media = data.get("media").and_then(Value::as_array);
-    let text = compacted_content(payload.get("text"), media);
-    let drop_history =
-        data.get("history").is_some_and(Value::is_array) && !request_id.starts_with("responses:");
-    if text.is_none() && !drop_history {
+    let image_compacted = compacted_content(payload.get("text"), media);
+    let audio_source = image_compacted
+        .as_ref()
+        .or_else(|| payload.get("text"));
+    let text = without_audio(audio_source).or(image_compacted);
+    let history = data.get("history");
+    let drop_history = history.is_some_and(Value::is_array) && !request_id.starts_with("responses:");
+    let kept_history = if drop_history || !history.is_some_and(Value::is_array) {
+        None
+    } else {
+        let original = history.expect("history is present");
+        let stripped = history_without_audio(original);
+        (stripped != *original).then_some(stripped)
+    };
+    if text.is_none() && !drop_history && kept_history.is_none() {
         return None;
     }
     let mut compacted = payload.as_object().cloned()?;
@@ -1229,9 +1335,107 @@ pub fn compacted_api_payload(payload: &Value, request_id: &str) -> Option<Value>
     let mut api = data.clone();
     if drop_history {
         api.insert("history".to_owned(), Value::Null);
+    } else if let Some(kept) = kept_history {
+        api.insert("history".to_owned(), kept);
     }
     compacted.insert("api_turn_v1".to_owned(), Value::Object(api));
     Some(Value::Object(compacted))
+}
+
+fn is_multimodal_tool_result(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.get("_multimodal").and_then(Value::as_bool) == Some(true)
+        && object.get("content").is_some_and(Value::is_array)
+}
+
+fn python_str(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "None".to_owned(),
+        Value::Bool(true) => "True".to_owned(),
+        Value::Bool(false) => "False".to_owned(),
+        Value::Number(number) => number.to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn multimodal_text_summary(value: &Value) -> String {
+    if let Some(summary) = value.get("text_summary").filter(|summary| {
+        !summary.is_null() && summary.as_str().is_none_or(|text| !text.is_empty())
+    }) {
+        return python_str(summary);
+    }
+    let parts: Vec<String> = value
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+        .map(|part| part.get("text").map(python_str).unwrap_or_default())
+        .collect();
+    if parts.is_empty() {
+        "[multimodal tool result]".to_owned()
+    } else {
+        parts.join("\n")
+    }
+}
+
+fn image_marker(part: &Value) -> String {
+    let detail = part
+        .get("detail")
+        .filter(|detail| !detail.is_null())
+        .or_else(|| {
+            part.get("image_url")
+                .and_then(Value::as_object)
+                .and_then(|image| image.get("detail"))
+                .filter(|detail| !detail.is_null())
+        })
+        .and_then(Value::as_str);
+    match detail {
+        Some(detail @ ("low" | "high" | "auto")) => format!("[screenshot detail={detail}]"),
+        _ => "[screenshot]".to_owned(),
+    }
+}
+
+/// Text-only DB projection of message content: multimodal envelopes become their summary; part
+/// lists keep text, images become `[screenshot]`, and audio becomes an omission marker (the clip
+/// is not stored, and a resumed model must not answer as if it heard it).
+pub fn durable_content(content: &Value) -> Value {
+    if is_multimodal_tool_result(content) {
+        return Value::String(multimodal_text_summary(content));
+    }
+    let Some(parts) = content.as_array() else {
+        return content.clone();
+    };
+    let mut rendered = Vec::new();
+    for part in parts {
+        let Some(object) = part.as_object() else {
+            continue;
+        };
+        let kind = object
+            .get("type")
+            .map(python_str)
+            .unwrap_or_else(|| "None".to_owned());
+        match kind.as_str() {
+            "text" => rendered.push(
+                object
+                    .get("text")
+                    .map(python_str)
+                    .unwrap_or_default(),
+            ),
+            "image" | "image_url" | "input_image" => rendered.push(image_marker(part)),
+            "audio" | "input_audio" => rendered.push(SAVED_AUDIO_OMITTED_TEXT.to_owned()),
+            _ => {}
+        }
+    }
+    if rendered.is_empty() {
+        Value::Null
+    } else {
+        Value::String(rendered.join("\n"))
+    }
 }
 
 // ── Import rules ─────────────────────────────────────────────────────────────────────────

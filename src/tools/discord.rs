@@ -20,10 +20,9 @@ use super::{
     ToolSchema,
 };
 use crate::home::ProfileHome;
-use serde::Deserialize;
 use serde_json::Value;
 
-const CORE_ACTIONS: &[&str] = &["fetch_messages", "search_members", "create_thread"];
+const CORE_ACTIONS: &[&str] = &["search_members", "fetch_messages", "create_thread"];
 const ADMIN_ACTIONS: &[&str] = &[
     "list_guilds",
     "server_info",
@@ -44,7 +43,7 @@ pub(super) fn register_discord_tools(registry: &mut ToolRegistry) -> Result<(), 
     let scopes: &[Scope] = &[Scope::Local];
     registry.register(
         "discord",
-        "Read and participate in a Discord server. Actions: fetch_messages, search_members, \
+        "Read and participate in a Discord server. Actions: search_members, fetch_messages, \
          create_thread. Requires a Discord bot token and REST access; this Rust runtime has no \
          Discord transport, so validated calls fail closed with unsupported_host and send no \
          request.",
@@ -108,11 +107,10 @@ fn discord_schema(actions: &[&str]) -> ToolSchema {
             PropertySchema::plain_string(),
             "New thread name (create_thread).",
         )
-        .property_default(
+        .property_documented(
             "limit",
             PropertySchema::integer(1, 100),
-            "Max results (default 50). Applies to fetch_messages and search_members.",
-            serde_json::json!(50),
+            "Max results (default 50). Applies to fetch_messages, search_members.",
         )
         .property_documented(
             "before",
@@ -124,11 +122,10 @@ fn discord_schema(actions: &[&str]) -> ToolSchema {
             PropertySchema::plain_string(),
             "Snowflake ID for forward pagination (fetch_messages).",
         )
-        .property_default(
+        .property_documented(
             "auto_archive_duration",
             PropertySchema::integer(60, 10080),
             "Thread archive duration in minutes (create_thread, default 1440).",
-            serde_json::json!(1440),
         )
         .require("action")
 }
@@ -254,35 +251,23 @@ fn valid_snowflake(value: &str) -> bool {
     (1..=20).contains(&bytes.len()) && bytes.iter().all(u8::is_ascii_digit)
 }
 
-#[derive(Debug, Deserialize, Default)]
-struct DiscordConfig {
-    #[serde(default)]
-    server_actions: Option<Value>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ConfigFile {
-    #[serde(default)]
-    discord: DiscordConfig,
-}
-
 /// `discord.server_actions` allowlist (comma string or YAML list), or `None`
 /// when unrestricted. An unreadable config or an unexpected type allows all,
-/// matching the oracle's fail-open config read.
+/// matching the oracle's fail-open config read. Reads the merged config so
+/// managed/default layers participate as they do upstream.
 fn allowed_actions(home: &ProfileHome) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(home.config_path()).ok()?;
-    let config: ConfigFile = serde_yaml::from_str(&text).ok()?;
-    let raw = config.discord.server_actions?;
+    let config = crate::config::load(home, false).ok()?;
+    let raw = crate::config::get(&config, "discord.server_actions")?;
     let names: Vec<String> = match raw {
-        Value::Null => return None,
-        Value::String(text) => {
+        serde_yaml::Value::Null => return None,
+        serde_yaml::Value::String(text) => {
             if text.is_empty() {
                 return None;
             }
             text.split(',').map(|name| name.trim().to_owned()).collect()
         }
-        Value::Array(items) => items
-            .into_iter()
+        serde_yaml::Value::Sequence(items) => items
+            .iter()
             .filter_map(|item| item.as_str().map(str::to_owned))
             .collect(),
         _ => return None,

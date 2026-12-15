@@ -15,19 +15,21 @@ use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
     ToolSchema,
 };
+use crate::provider::auth::{OAuthTokenStore, TokenLayout};
 use serde_json::{json, Value};
 
 const ASPECT_RATIOS: &[&str] = &["landscape", "square", "portrait"];
 const DEFAULT_ASPECT_RATIO: &str = "landscape";
 const VIDEO_ASPECT_RATIOS: &[&str] = &["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9"];
 const VIDEO_RESOLUTIONS: &[&str] = &["480p", "540p", "720p", "768p", "1080p"];
-const FIND_VOICE_SOURCES: &[&str] = &["account", "library"];
+const FIND_VOICE_SOURCES: &[&str] = &["library", "account"];
 const FIND_VOICE_SORTS: &[&str] = &[
+    "usage_character_count_1y",
+    "trending",
     "cloned_by_count",
     "created_date",
-    "trending",
-    "usage_character_count_1y",
 ];
+const X_SEARCH_REASONING_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 const MAX_X_HANDLES: usize = 10;
 
 fn invalid(message: impl Into<String>) -> ToolError {
@@ -57,9 +59,13 @@ fn non_empty(arguments: &Value, name: &str, message: &str) -> Result<String, Too
         .ok_or_else(|| invalid(message.to_owned()))
 }
 
-fn configured(context: &ToolContext, key: &str) -> Option<String> {
+fn profile_config(context: &ToolContext) -> Option<serde_yaml::Value> {
     let home = context.profile_home()?;
-    let config = crate::config::load(&home, false).ok()?;
+    crate::config::load(&home, false).ok()
+}
+
+fn configured(context: &ToolContext, key: &str) -> Option<String> {
+    let config = profile_config(context)?;
     crate::config::get(&config, key)
         .and_then(serde_yaml::Value::as_str)
         .map(str::trim)
@@ -67,17 +73,143 @@ fn configured(context: &ToolContext, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn env_present(name: &str) -> bool {
-    std::env::var(name)
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false)
+/// Python `is_truthy_value(value, default=False)` for YAML scalars and containers.
+fn yaml_truthy(value: &serde_yaml::Value) -> bool {
+    match value {
+        serde_yaml::Value::Null => false,
+        serde_yaml::Value::Bool(flag) => *flag,
+        serde_yaml::Value::Number(number) => number
+            .as_i64()
+            .map(|value| value != 0)
+            .or_else(|| number.as_u64().map(|value| value != 0))
+            .or_else(|| number.as_f64().map(|value| value != 0.0))
+            .unwrap_or(false),
+        serde_yaml::Value::String(text) => matches!(
+            text.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        serde_yaml::Value::Sequence(items) => !items.is_empty(),
+        serde_yaml::Value::Mapping(map) => !map.is_empty(),
+        _ => true,
+    }
 }
 
-/// Read a configured provider name or fall back to the oracle's default. The
-/// oracle maps `nous` to its OpenAI path; callers that report a provider keep
-/// that mapping so their message names the backend that would actually run.
-fn configured_or_default(context: &ToolContext, key: &str, default: &str) -> String {
-    configured(context, key).unwrap_or_else(|| default.to_owned())
+/// Whether a credential is present in the profile `.env` (after the process
+/// environment, matching the oracle's env-then-dotenv resolution). Value is
+/// trimmed and empty values count as unset; the value itself never leaves
+/// this helper except as a presence boolean.
+fn env_configured(context: &ToolContext, name: &str) -> bool {
+    if std::env::var(name)
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let Some(home) = context.profile_home() else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(home.env_path()) else {
+        return false;
+    };
+    let Ok(parsed) = crate::util::dotenv::DotEnv::parse(&text) else {
+        return false;
+    };
+    let lookup = |key: &str| std::env::var(key).ok();
+    parsed
+        .resolve(&lookup, false)
+        .ok()
+        .and_then(|values| values.get(name).cloned())
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
+fn xai_oauth_configured(context: &ToolContext) -> bool {
+    let Some(home) = context.profile_home() else {
+        return false;
+    };
+    for provider in ["xai-oauth", "xai"] {
+        for layout in [TokenLayout::Nested, TokenLayout::Flat] {
+            let Ok(Some(tokens)) = OAuthTokenStore::new(&home, provider, layout).load() else {
+                continue;
+            };
+            let access = !tokens.access_token().expose().trim().is_empty();
+            let refresh = tokens
+                .refresh_token()
+                .is_some_and(|token| !token.expose().trim().is_empty());
+            if access || refresh {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn xai_credential_source(context: &ToolContext) -> Option<&'static str> {
+    let oauth_first = configured(context, "x_search.provider")
+        .is_some_and(|provider| provider.eq_ignore_ascii_case("xai-oauth"));
+    if oauth_first {
+        if xai_oauth_configured(context) {
+            return Some("stored xAI OAuth credentials");
+        }
+        if env_configured(context, "XAI_API_KEY") {
+            return Some("XAI_API_KEY");
+        }
+        return None;
+    }
+    if env_configured(context, "XAI_API_KEY") {
+        return Some("XAI_API_KEY");
+    }
+    if xai_oauth_configured(context) {
+        return Some("stored xAI OAuth credentials");
+    }
+    None
+}
+
+/// Oracle `_get_provider`: legacy `tts.use_gateway` truthy selects the managed
+/// OpenAI route regardless of `tts.provider`; `nous` maps to `openai`.
+fn tts_provider(context: &ToolContext) -> String {
+    let Some(config) = profile_config(context) else {
+        return "edge".to_owned();
+    };
+    if crate::config::get(&config, "tts.use_gateway").is_some_and(yaml_truthy) {
+        return "openai".to_owned();
+    }
+    let raw = crate::config::get(&config, "tts.provider").and_then(serde_yaml::Value::as_str);
+    let provider = match raw {
+        Some(value) if !value.is_empty() => value.to_lowercase().trim().to_owned(),
+        _ => "edge".to_owned(),
+    };
+    if provider == "nous" {
+        "openai".to_owned()
+    } else {
+        provider
+    }
+}
+
+fn python_str(value: &serde_yaml::Value) -> String {
+    match value {
+        serde_yaml::Value::Null => "None".to_owned(),
+        serde_yaml::Value::Bool(true) => "True".to_owned(),
+        serde_yaml::Value::Bool(false) => "False".to_owned(),
+        serde_yaml::Value::Number(number) => number.to_string(),
+        serde_yaml::Value::String(text) => text.clone(),
+        other => serde_yaml::to_string(other)
+            .unwrap_or_default()
+            .trim()
+            .to_owned(),
+    }
+}
+
+fn python_repr(value: &serde_yaml::Value) -> String {
+    match value {
+        serde_yaml::Value::Null => "None".to_owned(),
+        serde_yaml::Value::Bool(true) => "True".to_owned(),
+        serde_yaml::Value::Bool(false) => "False".to_owned(),
+        serde_yaml::Value::Number(number) => number.to_string(),
+        serde_yaml::Value::String(text) => {
+            format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+        }
+        other => python_str(other),
+    }
 }
 
 // ── image_generate ──────────────────────────────────────────────────────────
@@ -89,7 +221,7 @@ fn handle_image_generate(context: &ToolContext, arguments: &Value) -> Result<Val
         "prompt",
         "prompt is required for image generation",
     )?;
-    let detail = if env_present("FAL_KEY") {
+    let detail = if env_configured(context, "FAL_KEY") {
         "an image provider credential is configured (FAL_KEY), but this build has no TLS \
          media transport and no managed FAL gateway client"
             .to_owned()
@@ -172,11 +304,26 @@ fn run_xai_video_tool(
              from a prior Imagine result)",
         ));
     }
+    if op == "extend"
+        && arguments
+            .get("duration")
+            .and_then(Value::as_i64)
+            .is_some_and(|duration| duration < 1)
+    {
+        return Err(invalid("duration must be a positive number of seconds"));
+    }
     if configured(context, "video_gen.provider").as_deref() != Some("xai") {
         return Err(provider_unavailable(
             &format!("xai_video_{op}"),
             "xAI video edit/extend tools require `video_gen.provider` to be configured as \
              `xai` via `hermes tools` -> Video Generation",
+        ));
+    }
+    if xai_credential_source(context).is_none() {
+        return Err(provider_unavailable(
+            &format!("xai_video_{op}"),
+            "No xAI credentials found. Sign in via `hermes auth add xai-oauth` (SuperGrok / \
+             Premium+) or set XAI_API_KEY from https://console.x.ai/.",
         ));
     }
     Err(provider_unavailable(
@@ -260,43 +407,48 @@ fn handle_video_analyze(context: &ToolContext, arguments: &Value) -> Result<Valu
 
 // ── text_to_speech ──────────────────────────────────────────────────────────
 
+fn voice_arg(object: &serde_json::Map<String, Value>, name: &str) -> String {
+    match object.get(name) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(value)) => value.trim().to_owned(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Bool(true)) => "True".to_owned(),
+        Some(Value::Bool(false)) => "False".to_owned(),
+        Some(other) => other.to_string(),
+    }
+}
+
 fn check_find_voices(find: &Value) -> Result<(), ToolError> {
     let Some(object) = find.as_object() else {
         return Err(invalid(
             "find_voices must be an object, e.g. {\"query\": \"orc\"}",
         ));
     };
-    if let Some(source) = object.get("source") {
-        if !source
-            .as_str()
-            .is_some_and(|source| FIND_VOICE_SOURCES.contains(&source))
-        {
-            return Err(invalid(
-                "find_voices.source must be one of account, library",
-            ));
-        }
+    let source = voice_arg(object, "source").to_lowercase();
+    let source = if source.is_empty() {
+        FIND_VOICE_SOURCES[0].to_owned()
+    } else {
+        source
+    };
+    if !FIND_VOICE_SOURCES.contains(&source.as_str()) {
+        return Err(invalid(format!(
+            "find_voices.source must be one of {}",
+            FIND_VOICE_SOURCES.join(", ")
+        )));
     }
-    if let Some(sort) = object.get("sort") {
-        if !sort
-            .as_str()
-            .is_some_and(|sort| FIND_VOICE_SORTS.contains(&sort))
-        {
-            return Err(invalid(
-                "find_voices.sort must be one of usage_character_count_1y, trending, \
-                 cloned_by_count, created_date",
-            ));
+    if source == "library" {
+        let page = voice_arg(object, "page");
+        if !page.is_empty() && !page.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(invalid(format!(
+                "Invalid library page '{page}': pass next_page from the previous result."
+            )));
         }
-    }
-    if let Some(page_size) = object.get("page_size") {
-        let Some(page_size) = page_size.as_i64() else {
-            return Err(invalid(
-                "find_voices.page_size must be a whole number from 1 to 100",
-            ));
-        };
-        if !(1..=100).contains(&page_size) {
-            return Err(invalid(
-                "find_voices.page_size must be a whole number from 1 to 100",
-            ));
+        let sort = voice_arg(object, "sort").to_lowercase();
+        if !sort.is_empty() && !FIND_VOICE_SORTS.contains(&sort.as_str()) {
+            return Err(invalid(format!(
+                "find_voices.sort must be one of {}",
+                FIND_VOICE_SORTS.join(", ")
+            )));
         }
     }
     Ok(())
@@ -304,38 +456,46 @@ fn check_find_voices(find: &Value) -> Result<(), ToolError> {
 
 fn handle_text_to_speech(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
     context.check()?;
-    if let Some(voice_id) = arg_str(arguments, "voice_id") {
-        let voice_id = voice_id.trim();
-        if !voice_id.is_empty()
-            && (!(8..=64).contains(&voice_id.chars().count())
-                || !voice_id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-        {
+    if let Some(find) = arguments.get("find_voices") {
+        if !find.is_object() {
             return Err(invalid(
-                "Invalid ElevenLabs voice_id: use a voice_id returned by find_voices.",
+                "find_voices must be an object, e.g. {\"query\": \"orc\"}",
             ));
         }
-    }
-    let find_voices = arguments.get("find_voices");
-    if let Some(find) = find_voices {
+        let provider = tts_provider(context);
+        if provider != "elevenlabs" {
+            return Err(provider_unavailable(
+                "text_to_speech",
+                "find_voices needs tts.provider: elevenlabs",
+            ));
+        }
+        if !env_configured(context, "ELEVENLABS_API_KEY") {
+            return Err(provider_unavailable(
+                "text_to_speech",
+                "ELEVENLABS_API_KEY not set. Get one at https://elevenlabs.io/",
+            ));
+        }
         check_find_voices(find)?;
-    }
-    if find_voices.is_none() {
-        non_empty(arguments, "text", "Text is required")?;
-    }
-    let provider = configured_or_default(context, "tts.provider", "edge");
-    let provider = if provider.eq_ignore_ascii_case("nous") {
-        "openai".to_owned()
-    } else {
-        provider
-    };
-    if find_voices.is_some() {
         return Err(provider_unavailable(
             "text_to_speech",
-            format!(
-                "find_voices needs the ElevenLabs provider (tts.provider is '{provider}') and \
-                 this build has no TTS provider transport"
-            ),
+            "ElevenLabs voice search is configured, but this build has no ElevenLabs API \
+             transport for find_voices",
         ));
+    }
+    non_empty(arguments, "text", "Text is required")?;
+    let provider = tts_provider(context);
+    if let Some(voice_id) = arg_str(arguments, "voice_id") {
+        let voice_id = voice_id.trim();
+        if !voice_id.is_empty() && provider == "elevenlabs" {
+            let valid = (8..=64).contains(&voice_id.chars().count())
+                && voice_id.bytes().all(|byte| byte.is_ascii_alphanumeric());
+            if !valid {
+                return Err(invalid(format!(
+                    "Invalid ElevenLabs voice_id '{voice_id}': use a voice_id returned by \
+                     find_voices."
+                )));
+            }
+        }
     }
     Err(provider_unavailable(
         "text_to_speech",
@@ -416,11 +576,29 @@ fn handle_x_search(context: &ToolContext, arguments: &Value) -> Result<Value, To
             )));
         }
     }
-    if env_present("XAI_API_KEY") {
+    if let Some(config) = profile_config(context) {
+        if let Some(raw) = crate::config::get(&config, "x_search.reasoning_effort") {
+            if !matches!(raw, serde_yaml::Value::Null) {
+                let effort = python_str(raw).trim().to_ascii_lowercase();
+                if !effort.is_empty()
+                    && !X_SEARCH_REASONING_EFFORTS.contains(&effort.as_str())
+                {
+                    return Err(invalid(format!(
+                        "x_search.reasoning_effort must be one of: {} (got {})",
+                        X_SEARCH_REASONING_EFFORTS.join(", "),
+                        python_repr(raw)
+                    )));
+                }
+            }
+        }
+    }
+    if let Some(source) = xai_credential_source(context) {
         return Err(provider_unavailable(
             "x_search",
-            "xAI credentials are configured (XAI_API_KEY), but this build has no TLS transport \
-             for the xAI Responses API",
+            format!(
+                "xAI credentials are configured ({source}), but this build has no TLS transport \
+                 for the xAI Responses API"
+            ),
         ));
     }
     Err(provider_unavailable(
@@ -485,7 +663,7 @@ pub(super) fn register_media_tools(registry: &mut ToolRegistry) -> Result<(), Re
             )
             .property_documented(
                 "duration",
-                PropertySchema::integer(1, 86_400),
+                PropertySchema::integer_unbounded(),
                 "Desired video duration in seconds. Providers clamp to their supported range. Omit for the provider default.",
             )
             .property_default(
@@ -616,7 +794,7 @@ pub(super) fn register_media_tools(registry: &mut ToolRegistry) -> Result<(), Re
             )
             .property_documented(
                 "voice_id",
-                PropertySchema::string(0, 64),
+                PropertySchema::plain_string(),
                 "ElevenLabs voice for this audio (a voice_id from find_voices). Omit to use the user's configured voice.",
             )
             .property_documented(
@@ -707,7 +885,7 @@ pub(super) fn register_media_tools(registry: &mut ToolRegistry) -> Result<(), Re
             )
             .property_documented(
                 "duration",
-                PropertySchema::integer(1, 86_400),
+                PropertySchema::integer_unbounded(),
                 "Desired extension duration in seconds. xAI clamps this to its supported range.",
             )
             .require("prompt")

@@ -59,12 +59,23 @@ CREATE TABLE IF NOT EXISTS discovered_repos (
 const DESCRIPTION: &str = "Create or switch desktop Projects (named workspaces). create: make one; pass path to anchor it to a repo/folder. This chat stays where it is and the active project is unchanged. switch: move this chat into an existing project by name/slug/id (the chat's workspace moves there, the sidebar follows); the intentional way to move the session, not `cd`. show: inspect one project by name/slug/id. list: all projects + which one this chat is in.";
 
 #[derive(Clone, Debug)]
+struct ProjectFolder {
+    path: String,
+    label: Option<String>,
+    is_primary: bool,
+    added_at: i64,
+}
+
+#[derive(Clone, Debug)]
 struct Project {
     id: String,
     slug: String,
     name: String,
+    description: Option<String>,
+    board_slug: Option<String>,
     primary_path: Option<String>,
-    folders: Vec<String>,
+    archived: bool,
+    folders: Vec<ProjectFolder>,
 }
 
 impl Project {
@@ -74,7 +85,11 @@ impl Project {
         if let Some(path) = self.primary_path.as_deref().filter(|path| !path.is_empty()) {
             return Some(path.to_owned());
         }
-        self.folders.first().cloned()
+        self.folders
+            .iter()
+            .find(|folder| folder.is_primary)
+            .or_else(|| self.folders.first())
+            .map(|folder| folder.path.clone())
     }
 }
 
@@ -213,15 +228,26 @@ fn slugify(name: &str) -> String {
     }
 }
 
-fn load_folders(connection: &Connection, project_id: &str) -> Result<Vec<String>, ToolError> {
+fn load_folders(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<Vec<ProjectFolder>, ToolError> {
     let mut statement = connection
         .prepare(
-            "SELECT path FROM project_folders WHERE project_id = ?1
+            "SELECT path, label, is_primary, added_at FROM project_folders
+             WHERE project_id = ?1
              ORDER BY is_primary DESC, added_at ASC",
         )
         .map_err(|error| handler_error(format!("cannot read project folders: {error}")))?;
     let rows = statement
-        .query_map(params![project_id], |row| row.get::<_, String>(0))
+        .query_map(params![project_id], |row| {
+            Ok(ProjectFolder {
+                path: row.get(0)?,
+                label: row.get(1)?,
+                is_primary: row.get::<_, i64>(2)? != 0,
+                added_at: row.get(3)?,
+            })
+        })
         .map_err(|error| handler_error(format!("cannot read project folders: {error}")))?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|error| handler_error(format!("cannot read project folders: {error}")))
@@ -232,10 +258,11 @@ fn list_projects(
     include_archived: bool,
 ) -> Result<Vec<Project>, ToolError> {
     let sql = if include_archived {
-        "SELECT id, slug, name, primary_path FROM projects ORDER BY created_at ASC, id ASC"
+        "SELECT id, slug, name, description, board_slug, primary_path, archived
+         FROM projects ORDER BY created_at ASC, id ASC"
     } else {
-        "SELECT id, slug, name, primary_path FROM projects WHERE archived = 0
-         ORDER BY created_at ASC, id ASC"
+        "SELECT id, slug, name, description, board_slug, primary_path, archived
+         FROM projects WHERE archived = 0 ORDER BY created_at ASC, id ASC"
     };
     let mut statement = connection
         .prepare(sql)
@@ -247,19 +274,25 @@ fn list_projects(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
             ))
         })
         .map_err(|error| handler_error(format!("cannot read projects: {error}")))?;
     let mut projects = Vec::new();
     for row in rows {
-        let (id, slug, name, primary_path) =
+        let (id, slug, name, description, board_slug, primary_path, archived) =
             row.map_err(|error| handler_error(format!("cannot read projects: {error}")))?;
         let folders = load_folders(connection, &id)?;
         projects.push(Project {
             id,
             slug,
             name,
+            description,
+            board_slug,
             primary_path,
+            archived: archived != 0,
             folders,
         });
     }
@@ -336,6 +369,37 @@ fn project_summary(project: &Project, active: Option<&str>) -> Value {
         "primary_path": project.resolved_primary_path(),
         "active": active == Some(project.id.as_str()),
     })
+}
+
+/// Oracle CLI `_print_project` data for `show`: identity plus the sparse detail
+/// fields and the folder set (primary first), so a caller never needs a second
+/// lookup to render the project.
+fn project_detail(project: &Project, active: Option<&str>) -> Value {
+    let mut value = project_summary(project, active);
+    let Some(map) = value.as_object_mut() else {
+        return value;
+    };
+    map.insert("archived".to_owned(), json!(project.archived));
+    if let Some(description) = project.description.as_deref() {
+        map.insert("description".to_owned(), json!(description));
+    }
+    if let Some(board) = project.board_slug.as_deref() {
+        map.insert("board_slug".to_owned(), json!(board));
+    }
+    map.insert(
+        "folders".to_owned(),
+        json!(project
+            .folders
+            .iter()
+            .map(|folder| json!({
+                "path": folder.path,
+                "label": folder.label,
+                "is_primary": folder.is_primary,
+                "added_at": folder.added_at,
+            }))
+            .collect::<Vec<_>>()),
+    );
+    value
 }
 
 fn project_list(connection: &Connection) -> Result<Value, ToolError> {
@@ -474,13 +538,10 @@ fn handle_project(context: &ToolContext, arguments: &Value) -> Result<Value, Too
             let token = arguments.get("name").and_then(Value::as_str).unwrap_or("");
             let Some(project) = resolve_project(&connection, token)? else {
                 return Ok(
-                    json!({"success": false, "error": format!("no project matching '{token}")}),
+                    json!({"success": false, "error": format!("no project matching '{token}'")}),
                 );
             };
-            Ok(project_summary(
-                &project,
-                active_id(&connection)?.as_deref(),
-            ))
+            Ok(project_detail(&project, active_id(&connection)?.as_deref()))
         }
         "create" => {
             let name = arguments.get("name").and_then(Value::as_str).unwrap_or("");

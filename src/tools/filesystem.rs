@@ -33,6 +33,10 @@ pub const MAX_READ_CHARS: usize = 100_000;
 pub const MAX_LINE_CHARS: usize = 2000;
 /// Hard cap on files read/patched (metadata-checked before reading).
 pub const MAX_READ_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Oracle `_UTF16_MAX_BYTES`: larger files skip the UTF-16 rescue and read as binary.
+const MAX_UTF16_BYTES: u64 = 10 * 1024 * 1024;
+/// UTF-8 byte-order mark; stripped on read, restored on write/patch.
+const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 /// Hard cap on `write_file` content bytes.
 pub const MAX_WRITE_BYTES: usize = 1024 * 1024;
 /// `search_files` per-file scan cap.
@@ -166,6 +170,11 @@ impl Workspace {
         }
         if raw.contains('\0') {
             return Err(handler_err("path must not contain NUL bytes"));
+        }
+        if crate::util::path_safety::has_unsafe_path_chars(raw) {
+            return Err(handler_err(
+                "path contains control characters or line separators",
+            ));
         }
         let lower = raw.to_ascii_lowercase();
         if raw.starts_with("\\\\")
@@ -330,7 +339,135 @@ fn arg_i64(arguments: &Value, name: &str) -> Option<i64> {
     arguments.get(name).and_then(Value::as_i64)
 }
 
-fn read_text_file(path: &Path, raw: &str) -> Result<String, ToolError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextEncoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+}
+
+impl TextEncoding {
+    fn label(self) -> &'static str {
+        match self {
+            TextEncoding::Utf8 | TextEncoding::Utf8Bom => "UTF-8",
+            TextEncoding::Utf16Le => "UTF-16 LE",
+            TextEncoding::Utf16Be => "UTF-16 BE",
+        }
+    }
+
+    fn is_utf16(self) -> bool {
+        matches!(self, TextEncoding::Utf16Le | TextEncoding::Utf16Be)
+    }
+}
+
+struct DecodedText {
+    text: String,
+    encoding: TextEncoding,
+}
+
+fn binary_text_error(raw: &str) -> ToolError {
+    handler_err(format!(
+        "'{raw}' appears to be binary (NUL bytes or invalid UTF-8) and cannot be read as text"
+    ))
+}
+
+/// Oracle `_try_read_utf16` detection: trust a BOM, else zero-byte PARITY
+/// (zeros at odd indices mean UTF-16 LE, at even indices BE; both parities or a
+/// single zero stay binary). Undecodable units become U+FFFD like the oracle's
+/// `errors="replace"`.
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
+    let units = bytes
+        .chunks_exact(2)
+        .map(|pair| {
+            if little_endian {
+                u16::from_le_bytes([pair[0], pair[1]])
+            } else {
+                u16::from_be_bytes([pair[0], pair[1]])
+            }
+        })
+        .collect::<Vec<_>>();
+    char::decode_utf16(units)
+        .map(|unit| unit.unwrap_or('\u{FFFD}'))
+        .collect()
+}
+
+fn detect_utf16(bytes: &[u8]) -> Option<bool> {
+    let sample = &bytes[..bytes.len().min(512)];
+    let mut even_zeros = 0usize;
+    let mut odd_zeros = 0usize;
+    for (index, byte) in sample.iter().enumerate() {
+        if *byte == 0 {
+            if index % 2 == 0 {
+                even_zeros += 1;
+            } else {
+                odd_zeros += 1;
+            }
+        }
+    }
+    if even_zeros == 0 && odd_zeros >= 2 {
+        Some(true)
+    } else if odd_zeros == 0 && even_zeros >= 2 {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn decode_text(bytes: &[u8], raw: &str) -> Result<DecodedText, ToolError> {
+    if bytes.starts_with(&UTF8_BOM) {
+        let text =
+            std::str::from_utf8(&bytes[UTF8_BOM.len()..]).map_err(|_| binary_text_error(raw))?;
+        return Ok(DecodedText {
+            text: text.to_owned(),
+            encoding: TextEncoding::Utf8Bom,
+        });
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        if bytes.len() as u64 > MAX_UTF16_BYTES {
+            return Err(binary_text_error(raw));
+        }
+        return Ok(DecodedText {
+            text: decode_utf16(&bytes[2..], true),
+            encoding: TextEncoding::Utf16Le,
+        });
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        if bytes.len() as u64 > MAX_UTF16_BYTES {
+            return Err(binary_text_error(raw));
+        }
+        return Ok(DecodedText {
+            text: decode_utf16(&bytes[2..], false),
+            encoding: TextEncoding::Utf16Be,
+        });
+    }
+    if bytes.contains(&0) {
+        let Some(little_endian) = detect_utf16(bytes) else {
+            return Err(binary_text_error(raw));
+        };
+        if bytes.len() as u64 > MAX_UTF16_BYTES {
+            return Err(binary_text_error(raw));
+        }
+        let text = decode_utf16(bytes, little_endian);
+        return Ok(DecodedText {
+            text,
+            encoding: if little_endian {
+                TextEncoding::Utf16Le
+            } else {
+                TextEncoding::Utf16Be
+            },
+        });
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(DecodedText {
+            text: text.to_owned(),
+            encoding: TextEncoding::Utf8,
+        }),
+        Err(_) => Err(binary_text_error(raw)),
+    }
+}
+
+fn read_text_file(path: &Path, raw: &str) -> Result<DecodedText, ToolError> {
     if is_binary_extension(path) {
         return Err(handler_err(format!(
             "'{raw}' has a binary extension and cannot be read as text"
@@ -338,16 +475,63 @@ fn read_text_file(path: &Path, raw: &str) -> Result<String, ToolError> {
     }
     let bytes =
         fs::read(path).map_err(|error| handler_err(format!("cannot read '{raw}': {error}")))?;
-    if bytes.contains(&0) {
-        return Err(handler_err(format!(
-            "'{raw}' appears to be binary (contains NUL bytes) and cannot be read as text"
-        )));
+    decode_text(&bytes, raw)
+}
+
+/// Oracle `_detect_line_ending`: `\r\n` when any CRLF appears in the first
+/// 4096 characters, else `\n`, else `None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineEnding {
+    Lf,
+    CrLf,
+}
+
+fn detect_line_ending(content: &str) -> Option<LineEnding> {
+    let head = content.chars().take(4096).collect::<String>();
+    if head.contains("\r\n") {
+        Some(LineEnding::CrLf)
+    } else if head.contains('\n') {
+        Some(LineEnding::Lf)
+    } else {
+        None
     }
-    String::from_utf8(bytes).map_err(|_| {
-        handler_err(format!(
-            "'{raw}' is not valid UTF-8 text and cannot be read as text"
-        ))
-    })
+}
+
+/// Oracle `_normalize_line_endings`: collapse CRLF and lone CR to LF first, then
+/// expand to the target; idempotent.
+fn normalize_line_endings(text: &str, target: LineEnding) -> String {
+    let lf = text.replace("\r\n", "\n").replace('\r', "\n");
+    match target {
+        LineEnding::Lf => lf,
+        LineEnding::CrLf => lf.replace('\n', "\r\n"),
+    }
+}
+
+struct WriteProfile {
+    bom: bool,
+    ending: Option<LineEnding>,
+}
+
+/// Probe an existing write target for the BOM and dominant line ending the
+/// oracle preserves across `write_file`/`patch`.
+fn probe_write_profile(path: &Path) -> WriteProfile {
+    let Ok(bytes) = fs::read(path) else {
+        return WriteProfile {
+            bom: false,
+            ending: None,
+        };
+    };
+    let bom = bytes.starts_with(&UTF8_BOM);
+    let sample = if bom {
+        &bytes[UTF8_BOM.len()..]
+    } else {
+        &bytes[..]
+    };
+    let head = String::from_utf8_lossy(&sample[..sample.len().min(4096)]).into_owned();
+    WriteProfile {
+        bom,
+        ending: detect_line_ending(&head),
+    }
 }
 
 fn atomic_write(final_path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
@@ -356,11 +540,27 @@ fn atomic_write(final_path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
         .ok_or_else(|| handler_err("resolved path has no parent directory"))?;
     let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp = parent.join(format!(".hermes-fs-tmp-{}-{unique}", std::process::id()));
+    // Oracle `_atomic_write`: an existing target's mode survives the swap, and a
+    // new target gets the umask default rather than the temp file's 0600.
+    let existing_permissions = fs::metadata(final_path)
+        .ok()
+        .map(|metadata| metadata.permissions());
     let write_result = (|| -> std::io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(if existing_permissions.is_some() {
+                0o600
+            } else {
+                0o666
+            });
+        }
+        let mut file = options.open(&temp)?;
+        if let Some(permissions) = existing_permissions.clone() {
+            file.set_permissions(permissions)?;
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
@@ -431,7 +631,14 @@ fn directory_listing(root: &Path, dir: &Path) -> Result<Value, ToolError> {
             .then_with(|| a.file_name().cmp(&b.file_name()))
     });
     let total = entries.len();
-    let mut rows = vec![format!("{total} entries")];
+    let dirs = entries
+        .iter()
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .count();
+    let mut rows = vec![format!(
+        "{total} entries ({dirs} dirs, {} other). size  mtime  name",
+        total - dirs
+    )];
     for entry in entries.iter().take(MAX_DIR_ENTRIES) {
         let path = entry.path();
         let metadata = fs::symlink_metadata(&path).ok();
@@ -471,6 +678,39 @@ fn directory_listing(root: &Path, dir: &Path) -> Result<Value, ToolError> {
     Ok(Value::Object(result))
 }
 
+/// Oracle `_truncate_to_char_budget`: keep the last COMPLETE line within
+/// `max_chars`; if not even the first line fits, clamp it mid-line so the read
+/// is never empty and the cursor can advance.
+fn truncate_to_char_budget(content: &str, max_chars: usize) -> (String, usize, bool) {
+    let total_chars = content.chars().count();
+    if total_chars <= max_chars {
+        return (
+            content.to_owned(),
+            if content.is_empty() {
+                0
+            } else {
+                content.matches('\n').count() + 1
+            },
+            false,
+        );
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut running = 0usize;
+    for line in content.split('\n') {
+        let addition = line.chars().count() + usize::from(!kept.is_empty());
+        if running + addition > max_chars {
+            break;
+        }
+        kept.push(line);
+        running += addition;
+    }
+    if kept.is_empty() {
+        let first = content.split('\n').next().unwrap_or("");
+        return (first.chars().take(max_chars).collect(), 1, true);
+    }
+    (kept.join("\n"), kept.len(), true)
+}
+
 fn read_file_handler(
     workspace: &Arc<Workspace>,
     context: &ToolContext,
@@ -497,7 +737,17 @@ fn read_file_handler(
             MAX_READ_FILE_BYTES
         )));
     }
-    let content = read_text_file(&resolved, &raw)?;
+    let decoded = read_text_file(&resolved, &raw)?;
+    let content = decoded.text;
+    let mut result = Map::new();
+    if metadata.len() == 0 {
+        result.insert("content".to_owned(), json!(""));
+        result.insert("total_lines".to_owned(), json!(0));
+        result.insert("file_size".to_owned(), json!(0));
+        result.insert("truncated".to_owned(), json!(false));
+        result.insert("hint".to_owned(), json!("File is empty (0 bytes)."));
+        return Ok(Value::Object(result));
+    }
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
     let (start, count) = if offset < 0 {
@@ -514,6 +764,20 @@ fn read_file_handler(
             (start1 - 1, limit.min(total_lines - (start1 - 1)))
         }
     };
+    let first_line = start + 1;
+    if offset > 0 && start >= total_lines && total_lines > 0 {
+        result.insert("content".to_owned(), json!(""));
+        result.insert("total_lines".to_owned(), json!(total_lines));
+        result.insert("file_size".to_owned(), json!(metadata.len()));
+        result.insert("truncated".to_owned(), json!(false));
+        result.insert(
+            "hint".to_owned(),
+            json!(format!(
+                "Note: offset {offset} is beyond the end of the file ({total_lines} lines total). Retry with offset <= {total_lines}."
+            )),
+        );
+        return Ok(Value::Object(result));
+    }
     let mut truncated_lines = false;
     let mut formatted_lines: Vec<String> = Vec::with_capacity(count);
     for (index, line) in lines[start..start + count]
@@ -541,7 +805,7 @@ fn read_file_handler(
         Some(format!(
             "Use offset={} to continue reading (showing {}-{} of {} lines)",
             end_line + 1,
-            start + 1,
+            first_line,
             end_line,
             total_lines
         ))
@@ -549,32 +813,40 @@ fn read_file_handler(
         None
     };
     let budget = (MAX_READ_CHARS).min((context.max_result_bytes() / 2).max(1024));
-    if formatted.len() > budget && !formatted.is_empty() {
-        let cut = formatted[..budget.min(formatted.len())]
-            .rfind('\n')
-            .unwrap_or(0);
-        let (kept, kept_lines) = if cut == 0 {
-            truncated_lines = true;
-            let clamped: String = formatted.chars().take(budget).collect();
-            (clamped, 0usize)
-        } else {
-            let kept = formatted[..cut].to_owned();
-            let lines = kept.matches('\n').count() + 1;
-            (kept, lines)
-        };
-        let full_len = formatted.len();
+    if formatted.chars().count() > budget {
+        let (kept, kept_lines, _) = truncate_to_char_budget(&formatted, budget);
+        let next = first_line + kept_lines;
+        let first_clamped = kept
+            .split('\n')
+            .next()
+            .map(|line| line.chars().count() >= budget)
+            .unwrap_or(false);
         formatted = kept;
         truncated = true;
         truncated_by = Some(json!("bytes"));
-        let next = start + kept_lines + 1;
         next_offset = Some(json!(next));
-        hint = Some(format!(
-            "Partial read (first {} of {full_len} chars). Use offset={next} to continue.",
-            formatted.len()
-        ));
+        let mut budget_hint = format!(
+            "Partial read: output truncated at the {budget}-char read budget after {kept_lines} line(s) (showing lines {first_line}-{} of {total_lines}). Use offset={next} to continue.",
+            next.saturating_sub(1)
+        );
+        if first_clamped {
+            truncated_lines = true;
+            budget_hint.push_str(
+                " Note: the first line alone exceeded the budget and was clamped mid-line; its remainder is not retrievable via offset.",
+            );
+        }
+        hint = Some(budget_hint);
     }
-    let _ = &truncated_lines;
-    let mut result = Map::new();
+    if decoded.encoding.is_utf16() && truncated_by.is_none() {
+        let transcode = format!(
+            "Transcoded from {} to UTF-8 for display. Text edits via patch/write_file would re-encode as UTF-8.",
+            decoded.encoding.label()
+        );
+        hint = Some(match hint {
+            Some(existing) => format!("{transcode} {existing}"),
+            None => transcode,
+        });
+    }
     result.insert("content".to_owned(), json!(formatted));
     result.insert("total_lines".to_owned(), json!(total_lines));
     result.insert("file_size".to_owned(), json!(metadata.len()));
@@ -699,24 +971,40 @@ fn write_file_handler(
         .ok_or_else(|| ToolError::invalid_argument("missing required argument: path"))?;
     let content = arg_str(arguments, "content")
         .ok_or_else(|| ToolError::invalid_argument("missing required argument: content"))?;
-    // Validate confinement and size before creating any directories so a
-    // refused write leaves the tree unchanged.
+    // Validate confinement before creating any directories so a refused write
+    // leaves the tree unchanged. Line endings and a UTF-8 BOM are preserved from
+    // the existing target (Oracle `write_file`'s CRLF/BOM round-trip).
     let prep = prepare_write(workspace, &root, &raw)?;
-    if content.len() > MAX_WRITE_BYTES {
-        return Err(handler_err(format!(
-            "content for '{raw}' is {} bytes, exceeding the {MAX_WRITE_BYTES} byte write cap",
-            content.len()
-        )));
-    }
     if content.contains('\0') {
         return Err(handler_err(format!(
             "content for '{raw}' contains NUL bytes and appears to be binary; refusing to write"
         )));
     }
+    let profile = prep
+        .existing_final
+        .as_deref()
+        .map(probe_write_profile)
+        .unwrap_or(WriteProfile {
+            bom: false,
+            ending: None,
+        });
+    let mut payload = match profile.ending {
+        Some(ending) => normalize_line_endings(&content, ending),
+        None => content.clone(),
+    };
+    if profile.bom && !payload.starts_with('\u{feff}') {
+        payload.insert(0, '\u{feff}');
+    }
+    if payload.len() > MAX_WRITE_BYTES {
+        return Err(handler_err(format!(
+            "content for '{raw}' is {} bytes, exceeding the {MAX_WRITE_BYTES} byte write cap",
+            payload.len()
+        )));
+    }
     let final_path = finish_write_target(&root, &raw, &prep)?;
-    atomic_write(&final_path, content.as_bytes())?;
+    atomic_write(&final_path, payload.as_bytes())?;
     let verified = fs::read(&final_path)
-        .map(|bytes| bytes == content.as_bytes())
+        .map(|bytes| bytes == payload.as_bytes())
         .unwrap_or(false);
     if !verified {
         return Err(handler_err(format!(
@@ -725,7 +1013,7 @@ fn write_file_handler(
     }
     let resolved = final_path.to_string_lossy().into_owned();
     let mut result = Map::new();
-    result.insert("bytes_written".to_owned(), json!(content.len()));
+    result.insert("bytes_written".to_owned(), json!(payload.len()));
     result.insert("dirs_created".to_owned(), json!(prep.dirs_created));
     result.insert("verified".to_owned(), json!(true));
     result.insert("resolved_path".to_owned(), json!(resolved.clone()));
@@ -856,6 +1144,985 @@ fn unified_diff(old: &str, new: &str, rel: &str) -> String {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Fuzzy find-and-replace (oracle `tools/builtin/files/fuzzy.py`).
+//
+// The oracle runs an ordered chain of increasingly permissive strategies so
+// whitespace, indentation, escaping and Unicode drift in tool-call arguments
+// still land on the intended region. Similarity strategies are last and are
+// never used for `replace_all`; a failed match returns the oracle's
+// "Did you mean" diagnostics.
+// ---------------------------------------------------------------------------
+
+type Span = (usize, usize);
+type StrategyFn = fn(&str, &str) -> Vec<Span>;
+
+const IDENTICAL_STRINGS_ERROR: &str = "No edit was applied because old_string and new_string are identical. Provide the existing text to replace in old_string and the changed replacement text in new_string.";
+const EMPTY_OLD_STRING_ERROR: &str = "old_string is empty — nothing to match. Set old_string to the exact existing text the replacement should replace (read the file first if unsure). To create a new file or fully rewrite one, use write_file instead. Do not re-send this call unchanged.";
+const WHITESPACE_OLD_STRING_ERROR: &str = "old_string is only whitespace — provide non-blank text to match. Set it to the exact existing text the replacement should replace (read the file first if unsure). Do not re-send this call unchanged.";
+const GUTTER_MISS_SUFFIX: &str = " (its read_file `N|` line-number prefixes were stripped first; only an exact or whitespace-tolerant match of the remaining text is accepted)";
+const GUTTER_STRIPPED_NOTE: &str = "old_string carried read_file's line-number prefixes (`N|`); they were stripped before matching. Send file text without the `N|` gutter next time.";
+const GUTTER_NEW_STRING_ERROR: &str = "old_string looks like read_file output with its `N|` line-number prefixes, but new_string's `N|` prefixes are not a clean read_file gutter (missing on some non-blank lines, or not numbered consecutively), so the intended replacement text is ambiguous. Resend both strings without any `N|` prefixes.";
+
+fn unicode_replacement(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        '\u{201c}' | '\u{201d}' => "\"",
+        '\u{2018}' | '\u{2019}' => "'",
+        '\u{2014}' => "--",
+        '\u{2013}' | '\u{2212}' => "-",
+        '\u{2026}' => "...",
+        '\u{00a0}' => " ",
+        '\u{2000}'..='\u{200a}' => " ",
+        '\u{202f}' | '\u{205f}' | '\u{3000}' => " ",
+        _ => return None,
+    })
+}
+
+fn unicode_normalize(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match unicode_replacement(ch) {
+            Some(replacement) => out.push_str(replacement),
+            None => out.push(ch),
+        }
+    }
+    out
+}
+
+/// `orig_to_norm[i]` = character index in `unicode_normalize(original)` of
+/// original character `i`; the last entry is one past the end.
+fn build_orig_to_norm_map(original: &str) -> Vec<usize> {
+    let mut map = Vec::with_capacity(original.chars().count() + 1);
+    let mut norm_pos = 0usize;
+    for ch in original.chars() {
+        map.push(norm_pos);
+        norm_pos += unicode_replacement(ch).map(str::len).unwrap_or(1);
+    }
+    map.push(norm_pos);
+    map
+}
+
+fn norm_end_to_orig(orig_to_norm: &[usize], orig_start: usize, norm_end: usize) -> usize {
+    let orig_len = orig_to_norm.len().saturating_sub(1);
+    let mut end = orig_start;
+    while end < orig_len && orig_to_norm[end] < norm_end {
+        end += 1;
+    }
+    end
+}
+
+fn char_offsets(text: &str) -> Vec<usize> {
+    let mut offsets = text
+        .char_indices()
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    offsets.push(text.len());
+    offsets
+}
+
+fn byte_span_to_char_span(text: &str, (start, end): Span) -> Span {
+    let char_start = text[..start].chars().count();
+    let char_end = char_start + text[start..end].chars().count();
+    (char_start, char_end)
+}
+
+fn map_norm_spans_to_orig(
+    orig_to_norm: &[usize],
+    norm_spans: &[Span],
+    original: &str,
+) -> Vec<Span> {
+    let orig_len = orig_to_norm.len().saturating_sub(1);
+    let offsets = char_offsets(original);
+    let mut out = Vec::new();
+    for &(norm_start, norm_end) in norm_spans {
+        let mut start = orig_len;
+        for index in 0..orig_len {
+            if orig_to_norm[index] >= norm_start {
+                start = index;
+                break;
+            }
+        }
+        let end = norm_end_to_orig(orig_to_norm, start, norm_end);
+        out.push((offsets[start], offsets[end]));
+    }
+    out
+}
+
+fn lcs_len(left: &[char], right: &[char]) -> usize {
+    let mut previous = vec![0usize; right.len() + 1];
+    let mut current = vec![0usize; right.len() + 1];
+    for left_char in left {
+        for (index, right_char) in right.iter().enumerate() {
+            current[index + 1] = if left_char == right_char {
+                previous[index] + 1
+            } else {
+                previous[index + 1].max(current[index])
+            };
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right.len()]
+}
+
+fn multiset_common(left: &[char], right: &[char]) -> usize {
+    let mut counts: BTreeMap<char, usize> = BTreeMap::new();
+    for ch in left {
+        *counts.entry(*ch).or_insert(0) += 1;
+    }
+    let mut common = 0usize;
+    for ch in right {
+        if let Some(remaining) = counts.get_mut(ch) {
+            if *remaining > 0 {
+                *remaining -= 1;
+                common += 1;
+            }
+        }
+    }
+    common
+}
+
+/// Approximation of `difflib.SequenceMatcher.ratio()`: `2*M/(len(a)+len(b))`
+/// with M the character LCS. Bounded so a pathological patch cannot allocate a
+/// quadratic table.
+fn similarity(left: &str, right: &str) -> f64 {
+    if left == right {
+        return 1.0;
+    }
+    let a: Vec<char> = left.chars().collect();
+    let b: Vec<char> = right.chars().collect();
+    let total = a.len() + b.len();
+    if total == 0 {
+        return 1.0;
+    }
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let matched = if a.len().saturating_mul(b.len()) <= 4_000_000 {
+        lcs_len(&a, &b)
+    } else {
+        multiset_common(&a, &b)
+    };
+    2.0 * matched as f64 / total as f64
+}
+
+fn line_starts(lines: &[&str]) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut position = 0usize;
+    for line in lines {
+        starts.push(position);
+        position += line.len() + 1;
+    }
+    starts
+}
+
+fn window_span(starts: &[usize], index: usize, count: usize, content_len: usize) -> Span {
+    let start = starts[index];
+    let end = starts
+        .get(index + count)
+        .map(|next| next.saturating_sub(1))
+        .unwrap_or(content_len)
+        .min(content_len);
+    (start, end.max(start))
+}
+
+fn match_transformed_lines(
+    content: &str,
+    pattern: &str,
+    transform: fn(&str) -> String,
+) -> Vec<Span> {
+    let content_lines: Vec<&str> = content.split('\n').collect();
+    let pattern_lines: Vec<&str> = pattern.split('\n').collect();
+    let count = pattern_lines.len();
+    if count == 0 || count > content_lines.len() {
+        return Vec::new();
+    }
+    let hay: Vec<String> = content_lines.iter().map(|line| transform(line)).collect();
+    let needle: Vec<String> = pattern_lines.iter().map(|line| transform(line)).collect();
+    let starts = line_starts(&content_lines);
+    let mut out = Vec::new();
+    for index in 0..=content_lines.len() - count {
+        if (0..count).all(|offset| hay[index + offset] == needle[offset]) {
+            out.push(window_span(&starts, index, count, content.len()));
+        }
+    }
+    out
+}
+
+fn strip_boundary(lines: &[&str]) -> Vec<String> {
+    let mut out = lines
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect::<Vec<_>>();
+    if out.is_empty() {
+        return out;
+    }
+    out[0] = out[0].trim().to_owned();
+    if out.len() > 1 {
+        let last = out.len() - 1;
+        out[last] = out[last].trim().to_owned();
+    }
+    out
+}
+
+/// Collapse runs of `is_run_char` to one space, recording for each original
+/// character the normalized character index it maps to (all run characters map
+/// to the single emitted space). The trailing entry is the normalized length.
+fn collapse_runs<F: Fn(char) -> bool>(text: &str, is_run_char: F) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.chars().count() + 1);
+    let mut chars = text.chars().peekable();
+    let mut norm_position = 0usize;
+    while let Some(ch) = chars.next() {
+        if is_run_char(ch) {
+            map.push(norm_position);
+            while let Some(next) = chars.peek().copied() {
+                if is_run_char(next) {
+                    chars.next();
+                    map.push(norm_position);
+                } else {
+                    break;
+                }
+            }
+            out.push(' ');
+            norm_position += 1;
+        } else {
+            map.push(norm_position);
+            out.push(ch);
+            norm_position += 1;
+        }
+    }
+    map.push(norm_position);
+    (out, map)
+}
+
+fn strategy_exact(content: &str, pattern: &str) -> Vec<Span> {
+    if pattern.is_empty() {
+        return Vec::new();
+    }
+    content
+        .match_indices(pattern)
+        .map(|(start, _)| (start, start + pattern.len()))
+        .collect()
+}
+
+fn strategy_line_trimmed(content: &str, pattern: &str) -> Vec<Span> {
+    match_transformed_lines(content, pattern, |line| line.trim().to_owned())
+}
+
+fn strategy_whitespace_normalized(content: &str, pattern: &str) -> Vec<Span> {
+    let (normalized_content, map) = collapse_runs(content, |ch| ch == ' ' || ch == '\t');
+    let (normalized_pattern, _) = collapse_runs(pattern, |ch| ch == ' ' || ch == '\t');
+    let matches = strategy_exact(&normalized_content, &normalized_pattern);
+    if matches.is_empty() {
+        return Vec::new();
+    }
+    let char_spans = matches
+        .iter()
+        .map(|span| byte_span_to_char_span(&normalized_content, *span))
+        .collect::<Vec<_>>();
+    map_norm_spans_to_orig(&map, &char_spans, content)
+}
+
+fn strategy_whitespace_collapsed(content: &str, pattern: &str) -> Vec<Span> {
+    if pattern.trim() != pattern {
+        return Vec::new();
+    }
+    let (normalized_content, map) = collapse_runs(content, char::is_whitespace);
+    let (normalized_pattern, _) = collapse_runs(pattern, char::is_whitespace);
+    let matches = strategy_exact(&normalized_content, &normalized_pattern);
+    if matches.is_empty() {
+        return Vec::new();
+    }
+    let char_spans = matches
+        .iter()
+        .map(|span| byte_span_to_char_span(&normalized_content, *span))
+        .collect::<Vec<_>>();
+    map_norm_spans_to_orig(&map, &char_spans, content)
+}
+
+fn strategy_indentation_flexible(content: &str, pattern: &str) -> Vec<Span> {
+    match_transformed_lines(content, pattern, |line| line.trim_start().to_owned())
+}
+
+fn strategy_escape_normalized(content: &str, pattern: &str) -> Vec<Span> {
+    let unescaped = pattern
+        .replace("\\n", "\n")
+        .replace("\\t", "\t")
+        .replace("\\r", "\r");
+    if unescaped == pattern {
+        return Vec::new();
+    }
+    strategy_exact(content, &unescaped)
+}
+
+fn strategy_trimmed_boundary(content: &str, pattern: &str) -> Vec<Span> {
+    let content_lines: Vec<&str> = content.split('\n').collect();
+    let pattern_lines: Vec<&str> = pattern.split('\n').collect();
+    let count = pattern_lines.len();
+    if count == 0 || count > content_lines.len() {
+        return Vec::new();
+    }
+    let needle = strip_boundary(&pattern_lines);
+    let starts = line_starts(&content_lines);
+    let mut out = Vec::new();
+    for index in 0..=content_lines.len() - count {
+        let hay = strip_boundary(&content_lines[index..index + count]);
+        if hay == needle {
+            out.push(window_span(&starts, index, count, content.len()));
+        }
+    }
+    out
+}
+
+fn strategy_unicode_normalized(content: &str, pattern: &str) -> Vec<Span> {
+    let normalized_pattern = unicode_normalize(pattern);
+    let normalized_content = unicode_normalize(content);
+    if normalized_content == content && normalized_pattern == pattern {
+        return Vec::new();
+    }
+    let mut matches = strategy_exact(&normalized_content, &normalized_pattern);
+    if matches.is_empty() {
+        matches = strategy_line_trimmed(&normalized_content, &normalized_pattern);
+    }
+    if matches.is_empty() {
+        return Vec::new();
+    }
+    let char_spans = matches
+        .iter()
+        .map(|span| byte_span_to_char_span(&normalized_content, *span))
+        .collect::<Vec<_>>();
+    let map = build_orig_to_norm_map(content);
+    map_norm_spans_to_orig(&map, &char_spans, content)
+}
+
+fn strategy_block_anchor(content: &str, pattern: &str) -> Vec<Span> {
+    let pattern_lines: Vec<&str> = pattern.split('\n').collect();
+    if pattern_lines.len() < 2 {
+        return Vec::new();
+    }
+    let count = pattern_lines.len();
+    let normalized_pattern = unicode_normalize(pattern);
+    let normalized_pattern_lines: Vec<&str> = normalized_pattern.split('\n').collect();
+    if normalized_pattern_lines.len() != count {
+        return Vec::new();
+    }
+    let first_line = normalized_pattern_lines[0].trim();
+    let last_line = normalized_pattern_lines[count - 1].trim();
+    let normalized_content = unicode_normalize(content);
+    let normalized_lines: Vec<&str> = normalized_content.split('\n').collect();
+    let content_lines: Vec<&str> = content.split('\n').collect();
+    if normalized_lines.len() != content_lines.len() || normalized_lines.len() < count {
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    for index in 0..=normalized_lines.len() - count {
+        if normalized_lines[index].trim() == first_line
+            && normalized_lines[index + count - 1].trim() == last_line
+        {
+            candidates.push(index);
+        }
+    }
+    let threshold = if candidates.len() == 1 { 0.50 } else { 0.70 };
+    let pattern_middle = normalized_pattern_lines[1..count - 1].join("\n");
+    let starts = line_starts(&content_lines);
+    let mut out = Vec::new();
+    for index in candidates {
+        let accepted = if count <= 2 {
+            true
+        } else {
+            let content_middle = normalized_lines[index + 1..index + count - 1].join("\n");
+            similarity(&content_middle, &pattern_middle) >= threshold
+        };
+        if accepted {
+            out.push(window_span(&starts, index, count, content.len()));
+        }
+    }
+    out
+}
+
+fn strategy_context_aware(content: &str, pattern: &str) -> Vec<Span> {
+    let pattern_lines: Vec<&str> = pattern.split('\n').collect();
+    let content_lines: Vec<&str> = content.split('\n').collect();
+    let count = pattern_lines.len();
+    if count == 0 || count > content_lines.len() {
+        return Vec::new();
+    }
+    let first_pattern = pattern_lines[0].trim();
+    let last_pattern = pattern_lines[count - 1].trim();
+    let starts = line_starts(&content_lines);
+    let mut out = Vec::new();
+    for index in 0..=content_lines.len() - count {
+        let block = &content_lines[index..index + count];
+        if similarity(first_pattern, block[0].trim()) < 0.80 {
+            continue;
+        }
+        if similarity(last_pattern, block[count - 1].trim()) < 0.80 {
+            continue;
+        }
+        if pattern_lines
+            .iter()
+            .zip(block.iter())
+            .all(|(pattern_line, content_line)| {
+                pattern_line.trim().is_empty()
+                    || similarity(pattern_line.trim(), content_line.trim()) >= 0.80
+            })
+        {
+            out.push(window_span(&starts, index, count, content.len()));
+        }
+    }
+    out
+}
+
+const STRATEGIES: [(&str, StrategyFn); 10] = [
+    ("exact", strategy_exact),
+    ("line_trimmed", strategy_line_trimmed),
+    ("whitespace_normalized", strategy_whitespace_normalized),
+    ("indentation_flexible", strategy_indentation_flexible),
+    ("escape_normalized", strategy_escape_normalized),
+    ("trimmed_boundary", strategy_trimmed_boundary),
+    ("unicode_normalized", strategy_unicode_normalized),
+    ("whitespace_collapsed", strategy_whitespace_collapsed),
+    ("block_anchor", strategy_block_anchor),
+    ("context_aware", strategy_context_aware),
+];
+const PRECISE_STRATEGY_COUNT: usize = 8;
+
+fn is_similarity_strategy(name: &str) -> bool {
+    matches!(name, "block_anchor" | "context_aware")
+}
+
+struct FuzzyEdit {
+    content: String,
+    notes: Vec<String>,
+}
+
+fn boundary_note(strategy: &str) -> Option<String> {
+    if !is_similarity_strategy(strategy) {
+        return None;
+    }
+    Some(format!(
+        "Non-exact match (strategy: {strategy}). The edit span was located approximately, not matched to old_string's literal boundaries — review the diff below to confirm the change landed exactly where intended (a shifted boundary can duplicate or drop a line just outside the edited region)."
+    ))
+}
+
+fn leading_whitespace(line: &str) -> &str {
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    &line[..line.len() - trimmed.len()]
+}
+
+fn first_meaningful_line(text: &str) -> Option<&str> {
+    text.split('\n').find(|line| !line.trim().is_empty())
+}
+
+fn match_starts_mid_line(content: &str, start: usize, end: usize) -> bool {
+    let mut line_offset = start;
+    for line in content[start..end].split('\n') {
+        if !line.trim().is_empty() {
+            let line_start = content[..line_offset]
+                .rfind('\n')
+                .map(|index| index + 1)
+                .unwrap_or(0);
+            return !content[line_start..line_offset]
+                .trim_matches([' ', '\t', '\r'])
+                .is_empty();
+        }
+        line_offset += line.len() + 1;
+    }
+    false
+}
+
+fn reindent_replacement(
+    file_region: &str,
+    old_string: &str,
+    new_string: &str,
+    starts_mid_line: bool,
+) -> String {
+    if new_string.is_empty() || starts_mid_line {
+        return new_string.to_owned();
+    }
+    let (Some(old_first), Some(file_first)) = (
+        first_meaningful_line(old_string),
+        first_meaningful_line(file_region),
+    ) else {
+        return new_string.to_owned();
+    };
+    let old_indent = leading_whitespace(old_first);
+    let file_indent = leading_whitespace(file_first);
+    if old_indent == file_indent {
+        return new_string.to_owned();
+    }
+    new_string
+        .split('\n')
+        .map(|line| {
+            if line.trim().is_empty() {
+                line.to_owned()
+            } else if leading_whitespace(line).starts_with(old_indent) {
+                format!("{file_indent}{}", &line[old_indent.len()..])
+            } else {
+                format!("{file_indent}{}", line.trim_start_matches([' ', '\t']))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn apply_replacements(
+    content: &str,
+    matches: &[Span],
+    new_string: &str,
+    old_string: Option<&str>,
+) -> String {
+    let mut result = content.to_owned();
+    let mut ordered = matches.to_vec();
+    ordered.sort_by_key(|(start, _)| *start);
+    for (start, end) in ordered.into_iter().rev() {
+        let adjusted = match old_string {
+            Some(old) => reindent_replacement(
+                &content[start..end],
+                old,
+                new_string,
+                match_starts_mid_line(content, start, end),
+            ),
+            None => new_string.to_owned(),
+        };
+        result.replace_range(start..end, &adjusted);
+    }
+    result
+}
+
+fn backslash_runs(text: &str) -> Vec<usize> {
+    let mut runs = Vec::new();
+    let mut current = 0usize;
+    for ch in text.chars() {
+        if ch == '\\' {
+            current += 1;
+        } else if current > 0 {
+            runs.push(current);
+            current = 0;
+        }
+    }
+    if current > 0 {
+        runs.push(current);
+    }
+    runs
+}
+
+fn has_lone_cr(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .iter()
+        .enumerate()
+        .any(|(index, ch)| *ch == '\r' && chars.get(index + 1) != Some(&'\n'))
+}
+
+fn matched_regions(content: &str, matches: &[Span]) -> String {
+    matches
+        .iter()
+        .map(|(start, end)| &content[*start..*end])
+        .collect()
+}
+
+fn detect_escape_drift(
+    content: &str,
+    matches: &[Span],
+    old_string: &str,
+    new_string: &str,
+) -> Option<String> {
+    let has_quote_suspects = new_string.contains("\\'") || new_string.contains("\\\"");
+    if !has_quote_suspects && !old_string.contains('\\') {
+        return None;
+    }
+    let regions = matched_regions(content, matches);
+    if has_quote_suspects {
+        for suspect in ["\\'", "\\\""] {
+            if new_string.contains(suspect)
+                && old_string.contains(suspect)
+                && !regions.contains(suspect)
+            {
+                let plain = &suspect[1..];
+                return Some(format!(
+                    "Escape-drift detected: old_string and new_string contain the literal sequence {suspect:?} but the matched region of the file does not. This is almost always a tool-call serialization artifact where an apostrophe or quote got prefixed with a spurious backslash. Re-read the file with read_file and pass old_string/new_string without backslash-escaping {plain:?} characters."
+                ));
+            }
+        }
+    }
+    if new_string.contains("\\n") {
+        let old_literals = old_string.matches("\\n").count();
+        for (start, end) in matches {
+            let region = &content[*start..*end];
+            if region.contains('\n') && old_literals > region.matches("\\n").count() {
+                return Some(
+                    "Escape-drift detected: old_string contains more literal '\\\\n' sequences than the matched region of the file, which has real line breaks there instead. This is almost always a tool-call serialization artifact where a line break got escaped one extra time; new_string would write it as backslash + n. Re-read the file with read_file and pass old_string/new_string with actual line breaks, keeping only the '\\\\n' sequences that appear literally in the file."
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    let old_runs = backslash_runs(old_string);
+    let file_runs = backslash_runs(&regions);
+    if old_runs.is_empty()
+        || file_runs.is_empty()
+        || old_runs.len() != file_runs.len()
+        || old_runs == file_runs
+        || old_runs
+            .iter()
+            .zip(file_runs.iter())
+            .any(|(old, file)| *old != *file * 2)
+        || !(file_runs.iter().any(|run| *run >= 2) || file_runs.len() >= 2)
+        || backslash_runs(new_string) == file_runs
+    {
+        return None;
+    }
+    Some(
+        "Escape-drift detected: every backslash run in old_string is exactly twice as long as in the matched region of the file (e.g. the file has `\\\\` where old_string has `\\\\\\\\`). The tool-call arguments were JSON-escaped one extra time; applying new_string verbatim would double every backslash in the file. Re-read the file with read_file and resend old_string/new_string with the backslash counts exactly as they appear in the file."
+            .to_owned(),
+    )
+}
+
+fn maybe_unescape_new_string(
+    new_string: &str,
+    content: &str,
+    matches: &[Span],
+    old_string: &str,
+) -> String {
+    if !new_string.contains("\\t") && !new_string.contains("\\r") {
+        return new_string.to_owned();
+    }
+    let regions = matched_regions(content, matches);
+    let mut out = new_string.to_owned();
+    for (literal, control) in [("\\t", '\t'), ("\\r", '\r')] {
+        let typed = if control == '\t' {
+            old_string.contains('\t')
+        } else {
+            has_lone_cr(old_string)
+        };
+        if out.contains(literal)
+            && regions.contains(control)
+            && (old_string.contains(literal) || typed)
+        {
+            out = out.replace(literal, &control.to_string());
+        }
+    }
+    out
+}
+
+fn format_match_locations(content: &str, matches: &[Span], cap: usize) -> String {
+    let mut rows = Vec::new();
+    for (start, _) in matches.iter().take(cap) {
+        let line_number = content[..*start].matches('\n').count() + 1;
+        let line_start = content[..*start]
+            .rfind('\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let line_end = content[line_start..]
+            .find('\n')
+            .map(|offset| line_start + offset)
+            .unwrap_or(content.len());
+        let mut snippet = content[line_start..line_end].trim().to_owned();
+        if snippet.chars().count() > 80 {
+            snippet = format!("{}...", snippet.chars().take(77).collect::<String>());
+        }
+        rows.push(format!("  L{line_number}: {snippet}"));
+    }
+    let extra = matches.len().saturating_sub(cap);
+    if extra > 0 {
+        rows.push(format!("  ... and {extra} more"));
+    }
+    rows.join("\n")
+}
+
+fn visualize_whitespace(line: &str) -> String {
+    let stripped = line.trim_start_matches([' ', '\t']);
+    let prefix = &line[..line.len() - stripped.len()];
+    format!(
+        "{}{}",
+        prefix.replace('\t', "→").replace(' ', "·"),
+        stripped
+    )
+}
+
+fn find_closest_lines(old_string: &str, content: &str) -> String {
+    let old_lines: Vec<&str> = old_string.lines().collect();
+    let content_lines: Vec<&str> = content.lines().collect();
+    if old_lines.is_empty() || content_lines.is_empty() {
+        return String::new();
+    }
+    let anchor = if !old_lines[0].trim().is_empty() {
+        old_lines[0].trim()
+    } else {
+        match old_lines
+            .iter()
+            .map(|line| line.trim())
+            .find(|line| !line.is_empty())
+        {
+            Some(anchor) => anchor,
+            None => return String::new(),
+        }
+    };
+    let mut scored = content_lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| (similarity(anchor, line.trim()), index))
+        .collect::<Vec<_>>();
+    scored.sort_by(|left, right| {
+        right
+            .0
+            .partial_cmp(&left.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let top = scored
+        .into_iter()
+        .filter(|(score, _)| *score > 0.3)
+        .take(3)
+        .collect::<Vec<_>>();
+    if top.is_empty() {
+        return String::new();
+    }
+    let mut seen = Vec::<(usize, usize)>::new();
+    let mut parts = Vec::new();
+    for (_, line_index) in &top {
+        let start = line_index.saturating_sub(2);
+        let end = (line_index + old_lines.len() + 2).min(content_lines.len());
+        if seen.contains(&(start, end)) {
+            continue;
+        }
+        seen.push((start, end));
+        parts.push(
+            (start..end)
+                .map(|line| format!("{:4}| {}", line + 1, content_lines[line]))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    let mut result = parts.join("\n---\n");
+    let best_line = content_lines[top[0].1];
+    if best_line.trim() == anchor && best_line != old_lines[0] {
+        result.push_str(&format!(
+            "\n\nWhitespace difference detected (→ = tab, · = space):\n  file has: {}\n  you sent: {}\nUse the exact whitespace shown in 'file has'.",
+            visualize_whitespace(best_line),
+            visualize_whitespace(old_lines[0])
+        ));
+    }
+    result
+}
+
+fn run_strategy_chain(
+    content: &str,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+    strategies: &[(&'static str, StrategyFn)],
+) -> Option<Result<FuzzyEdit, String>> {
+    for (name, strategy) in strategies {
+        let matches = strategy(content, old_string);
+        if matches.is_empty() {
+            continue;
+        }
+        if matches.len() > 1 && !replace_all {
+            return Some(Err(format!(
+                "Found {} matches for old_string. old_string occurs {} times. Provide more context to make it unique, or use replace_all=True. Matches:\n{}",
+                matches.len(),
+                matches.len(),
+                format_match_locations(content, &matches, 5)
+            )));
+        }
+        if replace_all && matches.len() > 1 && is_similarity_strategy(name) {
+            return Some(Err(format!(
+                "Found {} approximate matches via the '{name}' strategy; replace_all only applies to exact matches. Provide the precise text (whitespace included) so an exact/line-trimmed match can be made.",
+                matches.len()
+            )));
+        }
+        if *name != "exact" {
+            if let Some(error) = detect_escape_drift(content, &matches, old_string, new_string) {
+                return Some(Err(error));
+            }
+        }
+        let effective_new = maybe_unescape_new_string(new_string, content, &matches, old_string);
+        let new_content = apply_replacements(
+            content,
+            &matches,
+            &effective_new,
+            if *name == "exact" {
+                None
+            } else {
+                Some(old_string)
+            },
+        );
+        let mut notes = Vec::new();
+        if let Some(note) = boundary_note(name) {
+            notes.push(note);
+        }
+        return Some(Ok(FuzzyEdit {
+            content: new_content,
+            notes,
+        }));
+    }
+    None
+}
+
+fn gutter_prefix(line: &str) -> Option<(u64, usize)> {
+    let mut digits = String::new();
+    for (index, ch) in line.char_indices() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+            continue;
+        }
+        if ch == '|' && !digits.is_empty() {
+            return digits.parse().ok().map(|number| (number, index + 1));
+        }
+        return None;
+    }
+    None
+}
+
+fn strip_line_number_gutter(text: &str, min_numbered: usize) -> Option<String> {
+    let mut stripped = Vec::new();
+    let mut expected: Option<u64> = None;
+    let mut numbered = 0usize;
+    for line in text.split('\n') {
+        let mut content = line;
+        match gutter_prefix(line) {
+            Some((number, prefix_len)) => {
+                if expected.is_some_and(|value| value != number) {
+                    return None;
+                }
+                expected = Some(number);
+                numbered += 1;
+                content = &line[prefix_len..];
+            }
+            None => {
+                if !line.trim().is_empty() {
+                    return None;
+                }
+            }
+        }
+        if let Some(value) = expected {
+            expected = Some(value + 1);
+        }
+        stripped.push(content.to_owned());
+    }
+    if numbered >= min_numbered {
+        Some(stripped.join("\n"))
+    } else {
+        None
+    }
+}
+
+fn has_gutter_line(text: &str) -> bool {
+    text.split('\n').any(|line| gutter_prefix(line).is_some())
+}
+
+fn gutter_stripped_old(content: &str, old_string: &str) -> Option<(String, bool)> {
+    let stripped = strip_line_number_gutter(old_string, 1)?;
+    if stripped.trim().is_empty() || has_gutter_line(content) {
+        return None;
+    }
+    // A single numbered line is only matched as a whole line (a bare `2|4`
+    // stripped to `4` must not land inside `a = 4`).
+    let whole_line_only = strip_line_number_gutter(old_string, 2).is_none();
+    Some((stripped, whole_line_only))
+}
+
+fn gutter_recovery(
+    content: &str,
+    stripped_old: &str,
+    whole_line_only: bool,
+    new_string: &str,
+    replace_all: bool,
+) -> Option<Result<FuzzyEdit, String>> {
+    let stripped_new = match strip_line_number_gutter(new_string, 1) {
+        Some(stripped) => stripped,
+        None => {
+            if has_gutter_line(new_string) {
+                return Some(Err(GUTTER_NEW_STRING_ERROR.to_owned()));
+            }
+            new_string.to_owned()
+        }
+    };
+    if stripped_old == stripped_new {
+        return Some(Err(IDENTICAL_STRINGS_ERROR.to_owned()));
+    }
+    let strategies: &[(&'static str, StrategyFn)] = if whole_line_only {
+        &STRATEGIES[1..2]
+    } else {
+        &STRATEGIES[..PRECISE_STRATEGY_COUNT]
+    };
+    match run_strategy_chain(
+        content,
+        stripped_old,
+        &stripped_new,
+        replace_all,
+        strategies,
+    ) {
+        Some(Ok(mut edit)) => {
+            edit.notes.push(GUTTER_STRIPPED_NOTE.to_owned());
+            Some(Ok(edit))
+        }
+        other => other,
+    }
+}
+
+fn is_already_applied(content: &str, old_string: &str, new_string: &str) -> bool {
+    if new_string.trim().chars().count() < 8 || !content.contains(new_string) {
+        return false;
+    }
+    old_string == new_string || !content.contains(old_string)
+}
+
+fn fuzzy_find_and_replace(
+    content: &str,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+) -> Result<FuzzyEdit, String> {
+    if old_string.is_empty() {
+        return Err(EMPTY_OLD_STRING_ERROR.to_owned());
+    }
+    if old_string.trim().is_empty() {
+        return Err(WHITESPACE_OLD_STRING_ERROR.to_owned());
+    }
+    if old_string == new_string {
+        return Err(IDENTICAL_STRINGS_ERROR.to_owned());
+    }
+    let precise = &STRATEGIES[..PRECISE_STRATEGY_COUNT];
+    let similarity_tier = &STRATEGIES[PRECISE_STRATEGY_COUNT..];
+    if let Some(result) = run_strategy_chain(content, old_string, new_string, replace_all, precise)
+    {
+        return result;
+    }
+    let stripped = gutter_stripped_old(content, old_string);
+    if let Some((stripped_old, whole_line_only)) = &stripped {
+        if let Some(result) = gutter_recovery(
+            content,
+            stripped_old,
+            *whole_line_only,
+            new_string,
+            replace_all,
+        ) {
+            return result;
+        }
+    } else if let Some(result) = run_strategy_chain(
+        content,
+        old_string,
+        new_string,
+        replace_all,
+        similarity_tier,
+    ) {
+        return result;
+    }
+    let mut error = String::from("Could not find a match for old_string in the file");
+    if stripped.is_some() {
+        error.push_str(GUTTER_MISS_SUFFIX);
+    }
+    let hint = find_closest_lines(old_string, content);
+    if !hint.is_empty() {
+        error.push_str("\n\nDid you mean one of these sections?\n");
+        error.push_str(&hint);
+    }
+    Err(error)
+}
+
 fn patch_handler(
     workspace: &Arc<Workspace>,
     context: &ToolContext,
@@ -873,14 +2140,6 @@ fn patch_handler(
         .get("replace_all")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if old_string.is_empty() {
-        return Err(handler_err("patch failed: old_string must not be empty"));
-    }
-    if old_string == new_string {
-        return Err(handler_err(
-            "patch failed: new_string must differ from old_string",
-        ));
-    }
     let resolved = workspace.resolve_existing(&root, &raw)?;
     let metadata = fs::metadata(&resolved)
         .map_err(|error| handler_err(format!("cannot stat '{raw}': {error}")))?;
@@ -894,48 +2153,68 @@ fn patch_handler(
             MAX_READ_FILE_BYTES
         )));
     }
-    let content = read_text_file(&resolved, &raw)?;
-    let occurrences = content.matches(&old_string).count();
-    if occurrences == 0 {
-        return Err(handler_err(format!(
-            "patch failed: old_string not found in '{raw}' (exact match required); file unchanged"
-        )));
-    }
-    if occurrences > 1 && !replace_all {
-        return Err(handler_err(format!(
-            "patch failed: old_string occurs {occurrences} times in '{raw}'; ambiguous without replace_all=true; file unchanged"
-        )));
-    }
-    let new_content = if replace_all {
-        content.replace(&old_string, &new_string)
-    } else {
-        content.replacen(&old_string, &new_string, 1)
+    let profile = probe_write_profile(&resolved);
+    let content = read_text_file(&resolved, &raw)?.text;
+    let edit = match fuzzy_find_and_replace(&content, &old_string, &new_string, replace_all) {
+        Ok(edit) => edit,
+        Err(error) => {
+            if error.starts_with("Could not find")
+                && is_already_applied(&content, &old_string, &new_string)
+            {
+                let mut result = Map::new();
+                result.insert("success".to_owned(), json!(true));
+                result.insert("no_change".to_owned(), json!(true));
+                result.insert(
+                    "note".to_owned(),
+                    json!(format!(
+                        "File already contains the target text — the edit appears to be already applied to {raw}. No write performed; do not re-send this patch."
+                    )),
+                );
+                result.insert(
+                    "files_modified".to_owned(),
+                    json!([resolved.to_string_lossy().into_owned()]),
+                );
+                return Ok(Value::Object(result));
+            }
+            return Err(handler_err(error));
+        }
     };
-    if new_content.len() > MAX_READ_FILE_BYTES as usize {
+    // Models send bare-LF old/new strings; normalize the substituted region to
+    // the file's ending so CRLF files stay consistent, then restore a UTF-8 BOM.
+    let mut payload = match profile.ending {
+        Some(ending) => normalize_line_endings(&edit.content, ending),
+        None => edit.content.clone(),
+    };
+    if profile.bom && !payload.starts_with('\u{feff}') {
+        payload.insert(0, '\u{feff}');
+    }
+    if payload.len() > MAX_READ_FILE_BYTES as usize {
         return Err(handler_err(format!(
             "patched content for '{raw}' exceeds the {} byte cap; file unchanged",
             MAX_READ_FILE_BYTES
         )));
     }
-    let diff = unified_diff(&content, &new_content, &display_rel(&root, &resolved));
-    // All failure modes above return before any write, so a failed patch
+    let diff = unified_diff(&content, &edit.content, &display_rel(&root, &resolved));
+    // Every failure path above returns before the write, so a failed patch
     // never partially modifies the file.
-    atomic_write(&resolved, new_content.as_bytes())?;
+    atomic_write(&resolved, payload.as_bytes())?;
     let verified = fs::read(&resolved)
-        .map(|bytes| bytes == new_content.as_bytes())
+        .map(|bytes| bytes == payload.as_bytes())
         .unwrap_or(false);
     if !verified {
         return Err(handler_err(format!(
             "patch verification failed for '{raw}': on-disk content does not match"
         )));
     }
+    let resolved_text = resolved.to_string_lossy().into_owned();
     let mut result = Map::new();
     result.insert("success".to_owned(), json!(true));
     result.insert("diff".to_owned(), json!(diff));
-    result.insert(
-        "files_modified".to_owned(),
-        json!([resolved.to_string_lossy().into_owned()]),
-    );
+    result.insert("files_modified".to_owned(), json!([resolved_text.clone()]));
+    result.insert("resolved_path".to_owned(), json!(resolved_text));
+    if !edit.notes.is_empty() {
+        result.insert("note".to_owned(), json!(edit.notes.join("\n")));
+    }
     Ok(Value::Object(result))
 }
 
@@ -963,6 +2242,18 @@ fn add_search_extras(result: &mut Map<String, Value>, truncated: bool, omitted: 
             "_omitted".to_owned(),
             json!(format!(
                 "{omitted} result(s) omitted because they target credential, token, cache, or secret-bearing environment files."
+            )),
+        );
+    }
+}
+
+fn add_search_hint(result: &mut Map<String, Value>, truncated: bool, offset: usize, limit: usize) {
+    if truncated {
+        result.insert(
+            "_hint".to_owned(),
+            json!(format!(
+                "Results truncated. Use offset={} to see more, or narrow with a more specific pattern or file_glob.",
+                offset + limit
             )),
         );
     }
@@ -1189,6 +2480,7 @@ fn search_files_handler(
         result.insert("files".to_owned(), Value::Array(page));
         let truncated = scan_truncated || end < total;
         add_search_extras(&mut result, truncated, omitted);
+        add_search_hint(&mut result, truncated, offset, limit);
         return Ok(Value::Object(result));
     }
     let regex = regex.expect("content search compiles a regex above");
@@ -1254,8 +2546,15 @@ fn search_files_handler(
     match output_mode.as_str() {
         "count" => {
             result.insert("total_count".to_owned(), json!(total_count));
-            result.insert("counts".to_owned(), json!(counts));
+            let mut ordered = counts.iter().collect::<Vec<_>>();
+            ordered.sort_by(|left, right| right.1.cmp(left.1).then_with(|| left.0.cmp(right.0)));
+            let counts_map: Map<String, Value> = ordered
+                .into_iter()
+                .map(|(path, count)| (path.clone(), json!(count)))
+                .collect();
+            result.insert("counts".to_owned(), Value::Object(counts_map));
             add_search_extras(&mut result, scan_truncated, omitted);
+            add_search_hint(&mut result, scan_truncated, offset, limit);
         }
         "files_only" => {
             let end = (offset + limit).min(files_in_order.len());
@@ -1269,6 +2568,7 @@ fn search_files_handler(
             result.insert("files".to_owned(), Value::Array(page));
             let truncated = scan_truncated || end < files_in_order.len();
             add_search_extras(&mut result, truncated, omitted);
+            add_search_hint(&mut result, truncated, offset, limit);
         }
         _ => {
             let end = (offset + limit).min(matched_lines.len());
@@ -1280,17 +2580,6 @@ fn search_files_handler(
             };
             result.insert("total_count".to_owned(), json!(total_count));
             if !rows.is_empty() {
-                let matches: Vec<Value> = rows
-                    .iter()
-                    .map(|row| {
-                        json!({
-                            "path": row.rel,
-                            "line": row.line_no,
-                            "content": row.content,
-                        })
-                    })
-                    .collect();
-                result.insert("matches".to_owned(), Value::Array(matches));
                 if rows.len() >= 5 {
                     let mut text = String::new();
                     let mut current: Option<&str> = None;
@@ -1309,10 +2598,23 @@ fn search_files_handler(
                         json!("path-grouped: each file path on its own line, followed by indented '<line>: <content>' rows for matches in that file"),
                     );
                     result.insert("matches_text".to_owned(), json!(text));
+                } else {
+                    let matches: Vec<Value> = rows
+                        .iter()
+                        .map(|row| {
+                            json!({
+                                "path": row.rel,
+                                "line": row.line_no,
+                                "content": row.content,
+                            })
+                        })
+                        .collect();
+                    result.insert("matches".to_owned(), Value::Array(matches));
                 }
             }
             let truncated = scan_truncated || end < matched_lines.len();
             add_search_extras(&mut result, truncated, omitted);
+            add_search_hint(&mut result, truncated, offset, limit);
         }
     }
     Ok(Value::Object(result))
@@ -2103,11 +3405,11 @@ impl Regex {
 // ---------------------------------------------------------------------------
 
 const READ_DESCRIPTION: &str =
-    "Read a text file with line numbers and pagination, or list a directory. Use offset/limit for large files. Text only; binary files are refused.";
+    "Read a text file with line numbers and pagination, or list a directory. Use offset/limit for large files. UTF-8 (with or without BOM) and UTF-16 are decoded; binary files are refused.";
 const WRITE_DESCRIPTION: &str =
-    "Write content to a file, completely replacing existing content. Creates parent directories as needed. Writes are verified by reading the file back.";
+    "Write content to a file, completely replacing existing content. Creates parent directories as needed. Existing line endings and a UTF-8 BOM are preserved. Writes are verified by reading the file back.";
 const PATCH_DESCRIPTION: &str =
-    "Targeted find-and-replace edits in files. Use this instead of sed/awk in terminal. Exact-match only: old_string must occur verbatim in the file; ambiguous matches fail without replace_all and failed patches never modify the file.";
+    "Targeted find-and-replace edits in files. Use this instead of sed/awk in terminal. Uses fuzzy matching (9 strategies) so minor whitespace/indentation differences won't break it. Returns a unified diff. Finds a unique string and replaces it.";
 const SEARCH_DESCRIPTION: &str =
     "Search file contents or find files by name. Use this instead of grep/rg/find/ls in terminal. Confined to the workspace root; credential files and ignored heavy directories are skipped.";
 
@@ -2179,17 +3481,17 @@ pub(super) fn register_filesystem_tools(
         .property_documented(
             "old_string",
             PropertySchema::plain_string(),
-            "Exact text to find and replace. Must occur verbatim in the file.",
+            "Exact text to find and replace. Must be unique in the file unless replace_all=true. Include surrounding context lines to ensure uniqueness.",
         )
         .property_documented(
             "new_string",
             PropertySchema::plain_string(),
-            "Replacement text. Must differ from old_string.",
+            "Changed replacement text; it must differ from old_string. Pass empty string '' to delete the matched text.",
         )
         .property_default(
             "replace_all",
             PropertySchema::boolean(),
-            "Replace every occurrence instead of requiring exactly one.",
+            "Replace all occurrences instead of requiring a unique match",
             json!(false),
         )
         .require("path")

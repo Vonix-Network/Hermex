@@ -1322,26 +1322,25 @@ fn ignored_user_config_refuses_writes_and_never_reads_the_user_file() {
 }
 
 #[test]
-fn config_edit_and_migrate_fail_closed_without_touching_the_file() {
+fn config_edit_and_migrate_use_the_editor_and_migration_ladder() {
     let _env_guard = ENV_LOCK.lock().unwrap();
     let root = temp_home("config-edit-migrate");
     std::env::set_var("HERMES_HOME", &root);
-    fs::write(root.join("config.yaml"), "model: {}\n").unwrap();
+    fs::write(root.join("config.yaml"), "_config_version: 1\nmodel: {}\n").unwrap();
 
-    let error = run_cli(&["hermes", "config", "edit"]).unwrap_err();
+    let migrated = run_cli(&["hermes", "config", "migrate"]).unwrap();
+    assert!(migrated.contains("Configuration updated"), "{migrated}");
+    let text = fs::read_to_string(root.join("config.yaml")).unwrap();
+    assert!(text.contains("_config_version: 58"), "{text}");
     assert!(
-        error.contains("error: unsupported effect: config edit"),
-        "{error}"
+        root.join("config.yaml.bak").is_file(),
+        "migration did not keep a backup"
     );
-    let error = run_cli(&["hermes", "config", "migrate"]).unwrap_err();
-    assert!(
-        error.contains("error: unsupported effect: config migration"),
-        "{error}"
-    );
-    assert_eq!(
-        fs::read_to_string(root.join("config.yaml")).unwrap(),
-        "model: {}\n"
-    );
+
+    std::env::set_var("EDITOR", "true");
+    run_cli(&["hermes", "config", "edit"]).unwrap();
+    assert!(root.join("config.yaml").is_file());
+    std::env::remove_var("EDITOR");
 
     std::env::remove_var("HERMES_HOME");
 }

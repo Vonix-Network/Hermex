@@ -5,7 +5,6 @@ use crate::gateway::{GatewayConfig, GatewayProviderConfig, GatewayServer};
 use crate::home::{validate_profile_name, ProfileHome};
 use crate::mcp;
 use crate::operations;
-use crate::persistence::SessionStore;
 use crate::plugins;
 use crate::provider;
 use crate::tools;
@@ -19,10 +18,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod cron;
+pub mod families;
 mod frontdoor;
 mod logs;
 mod memory;
 mod models;
+mod oneshot;
 mod skills;
 
 pub use cron::CronArgs;
@@ -119,6 +120,20 @@ pub enum Command {
     Logs(LogsArgs),
     /// Multi-profile collaboration board (tasks, links, comments)
     Kanban(KanbanArgs),
+    /// Inspect / prune / clear the checkpoint store
+    Checkpoints(families::CheckpointsArgs),
+    /// Print a shell completion script
+    Completion(families::CompletionArgs),
+    /// Dump a setup summary for support/debugging
+    Dump(families::DumpArgs),
+    /// Inspect configured shell-script hooks
+    Hooks(families::HooksArgs),
+    /// Show a byte breakdown of the system prompt and tool schemas
+    PromptSize(families::PromptSizeArgs),
+    /// Inspect configured external secret sources
+    Secrets(families::SecretsArgs),
+    /// Detect a project's run recipe and smoke-test it
+    Verify(families::VerifyArgs),
 }
 
 #[derive(Debug, Args)]
@@ -419,6 +434,9 @@ pub struct ChatArgs {
     pub oneshot: bool,
     #[arg(short = 'Q', long)]
     pub quiet: bool,
+    /// Emit one machine-readable JSON object for the completed turn
+    #[arg(long, conflicts_with = "format")]
+    pub json: bool,
     #[arg(short = 'm', long)]
     pub model: Option<String>,
     #[arg(long)]
@@ -533,6 +551,61 @@ pub enum SessionsCommand {
         limit: u32,
     },
     Path,
+    /// Browse stored sessions as a table (interactive picker is not ported)
+    Browse {
+        /// Filter by source (not modeled by this port's store)
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long, default_value_t = 500)]
+        limit: u32,
+        /// Include sessions with no messages (the store already lists them)
+        #[arg(long)]
+        all: bool,
+    },
+    /// Export sessions to JSONL, Markdown, or HTML
+    Export {
+        /// Output path, or '-' for stdout
+        #[arg(value_name = "OUTPUT")]
+        output: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = SessionsExportFormat::Jsonl)]
+        format: SessionsExportFormat,
+        /// Session ID or unique prefix to export
+        #[arg(long = "session-id")]
+        session_id: Option<String>,
+        /// Export only a filtered view
+        #[arg(long, value_enum)]
+        only: Option<SessionsExportOnly>,
+        /// Redact secrets from exported content
+        #[arg(long)]
+        redact: bool,
+        /// Overwrite an existing export file
+        #[arg(long)]
+        force: bool,
+    },
+    /// Repair a malformed state.db schema
+    Repair {
+        /// Only report whether the database opens cleanly
+        #[arg(long = "check-only")]
+        check_only: bool,
+        /// Skip the backup (not available: recovery always restores a verified backup)
+        #[arg(long = "no-backup")]
+        no_backup: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SessionsExportFormat {
+    Jsonl,
+    Md,
+    Html,
+    Qmd,
+    Trace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SessionsExportOnly {
+    #[value(name = "user-prompts")]
+    UserPrompts,
 }
 
 fn parse_channel(value: &str) -> Result<String, String> {
@@ -606,6 +679,10 @@ where
         .into_iter()
         .map(Into::into)
         .collect::<Vec<std::ffi::OsString>>();
+    let args = oneshot::normalize(args)?;
+    if let Some(error) = families::intercept(&args) {
+        return Err(CliError::FrontDoor(error));
+    }
     if let Some(error) = frontdoor::intercept(&args) {
         return Err(CliError::FrontDoor(error));
     }
@@ -644,6 +721,13 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Model(args)) => models::model_command(&home, ignore_user_config, args),
         Some(Command::Logs(args)) => logs::logs_command(&home, args),
         Some(Command::Kanban(args)) => kanban_command(&home, args),
+        Some(Command::Checkpoints(args)) => families::checkpoints(&home, args),
+        Some(Command::Completion(args)) => Ok(families::completion(args)),
+        Some(Command::Dump(args)) => families::dump(&home, ignore_user_config, args),
+        Some(Command::Hooks(args)) => families::hooks(&home, ignore_user_config, args),
+        Some(Command::PromptSize(args)) => families::prompt_size(&home, ignore_user_config, args),
+        Some(Command::Secrets(args)) => families::secrets(&home, ignore_user_config, args),
+        Some(Command::Verify(args)) => families::verify(args),
     }
 }
 
@@ -832,13 +916,13 @@ fn config_command(
             if ignore {
                 return Err(config_ignored_error());
             }
-            Err(operations::unsupported_effect("config edit"))
+            families::edit_config(home, ignore)
         }
         ConfigCommand::Migrate => {
             if ignore {
                 return Err(config_ignored_error());
             }
-            Err(operations::unsupported_effect("config migration"))
+            families::migrate_config(home)
         }
         ConfigCommand::Set { key, value } => {
             if ignore {
@@ -944,18 +1028,7 @@ fn sessions_command(
     home: &ProfileHome,
     command: Option<SessionsCommand>,
 ) -> Result<String, AppError> {
-    match command.unwrap_or(SessionsCommand::List { limit: 20 }) {
-        SessionsCommand::Path => Ok(format!("{}\n", home.state_path().display())),
-        SessionsCommand::List { limit } => {
-            let rows = SessionStore::open(home)?.list(limit)?;
-            if rows.is_empty() {
-                return Ok("No sessions found.\n".to_owned());
-            }
-            Ok(serde_json::to_string_pretty(&rows)
-                .map_err(|error| AppError::Config(error.to_string()))?
-                + "\n")
-        }
-    }
+    families::sessions_command(home, command.unwrap_or(SessionsCommand::List { limit: 20 }))
 }
 
 fn project_command(home: &ProfileHome, args: ProjectArgs) -> Result<String, AppError> {
@@ -1424,13 +1497,18 @@ fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppE
         agent.chat(&query, args.resume.as_deref(), None)?
     };
     match args.format {
-        OutputFormat::Text if args.quiet || args.oneshot => Ok(format!("{response}\n")),
-        OutputFormat::Text => Ok(format!("{response}\nSession: {session}\n")),
         OutputFormat::StreamJson => Ok(serde_json::to_string(
             &json!({"type":"final","session_id":session,"content":response}),
         )
         .unwrap()
             + "\n"),
+        OutputFormat::Text if args.json => Ok(serde_json::to_string(
+            &json!({"type":"final","session_id":session,"content":response}),
+        )
+        .unwrap()
+            + "\n"),
+        OutputFormat::Text if args.quiet || args.oneshot => Ok(format!("{response}\n")),
+        OutputFormat::Text => Ok(format!("{response}\nSession: {session}\n")),
     }
 }
 
@@ -2018,6 +2096,6 @@ fn profile_names(home: &ProfileHome) -> Result<Vec<String>, AppError> {
 }
 
 fn help_text() -> String {
-    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, project, mcp, plugins, setup, update, pm, doctor, status, cron, memory, skills, models, model, logs\n"
+    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, project, mcp, plugins, setup, update, pm, doctor, status, cron, memory, skills, models, model, logs, checkpoints, completion, dump, hooks, prompt-size, secrets, verify\n"
         .into()
 }

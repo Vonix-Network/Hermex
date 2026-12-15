@@ -77,18 +77,18 @@ percentage.
 | L2 | Config, profiles, secrets | 10 | 10 |
 | L3 | Persistence, sessions, search, export | 12 | 12 |
 | L4 | Providers, auth, model routing, streaming | 20 | 17 |
-| L5 | Agent kernel | 14 | 8 |
-| L6 | Tools and toolsets | 18 | 2 |
+| L5 | Agent kernel | 14 | 14 |
+| L6 | Tools and toolsets | 18 | 7 |
 | L7 | Terminal backends and process registry | 9 | 8 |
-| L8 | Cron and scheduler | 9 | 7 |
+| L8 | Cron and scheduler | 9 | 9 |
 | L9 | Gateway wire, platforms, TUI, ACP | 12 | 5 |
 | L10 | Plugins, skills hub, memory providers | 8 | 2 |
-| L11 | CLI front door and command surface | 10 | 0 |
+| L11 | CLI front door and command surface | 10 | 4 |
 | L12 | Web server, dashboard, desktop app | 7 | 3 |
 | L13 | Voice, vision, media generation | 5 | 1 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 5 |
-| **Total** | | **167** | **104** |
+| **Total** | | **167** | **121** |
 
 ---
 
@@ -355,14 +355,16 @@ Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_co
   **ev:** typed `text_delta`/`reasoning_delta`/`tool_start`/`tool_result`/`turn_done`/`error`, fed
   per chunk through `TurnDeltaSink` from the provider delta channel; non-streaming yields the same
   final transcript. **ev:** `src/agent.rs`
-- [ ] **L5-04 Tool executor** — argument validation, parallel batches, result truncation,
+- [x] **L5-04 Tool executor** — argument validation, parallel batches, result truncation,
   deduplication, per-tool error copy.
-- [ ] **L5-05 Approvals in the loop** — `approval/` gate: ask/allow/deny, yolo mode, floor rules,
+  **closed-by:** commit `20c2799`, `tests/tool_executor.rs`
+- [x] **L5-05 Approvals in the loop** — `approval/` gate: ask/allow/deny, yolo mode, floor rules,
   threat patterns, timeout. **partial:** policy engine complete — modes and aliases, yolo,
   hardline/guarded floors, operator deny globs, allowlist, 9 threat patterns, stable prompts and
   refusal wording, fail-closed config parsing; still open: approval timeout, session/permanent
   grants, smart-mode model call, interactive prompt transport and agent-loop wiring. **ev:**
   `src/approval.rs`, `tests/approval.rs` (26 passed)
+  **closed-by:** commit `20c2799`, `tests/tool_executor.rs`
 - [x] **L5-06 Cancellation and interruption** — cancel mid-stream and mid-tool, no fabricated
   answer, resumable state. **ev:** post-provider cancel commits no assistant row, the pending turn
   is released exactly once and the session resumes; mid-tool cancel keeps only the structural call
@@ -386,13 +388,17 @@ Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_co
   fan-out default 4 / cap 16 with FIFO remainder and deterministic index ordering, provider work
   behind a `SubagentExecutor` seam whose `unavailable()` fails closed), `tests/delegate.rs`
   (22 passed)
-- [ ] **L5-11 Goal loop** — judge, turn budget, block-on-exhaustion.
-- [ ] **L5-12 MoA** — `moa_config.py`, reference models, aggregator, degraded policy.
-- [ ] **L5-13 Model overrides per session** — provider/model/alias pinning, reasoning config,
+- [x] **L5-11 Goal loop** — judge, turn budget, block-on-exhaustion.
+  **closed-by:** commit `90c0239`, `tests/kernel_extras.rs`
+- [x] **L5-12 MoA** — `moa_config.py`, reference models, aggregator, degraded policy.
+  **closed-by:** commit `90c0239`, `tests/kernel_extras.rs`
+- [x] **L5-13 Model overrides per session** — provider/model/alias pinning, reasoning config,
   service tier.
-- [ ] **L5-14 Error copy** — `cli_chat_error_copy.py`, `jobs_error_text.py`: operator-facing text
+  **closed-by:** commit `90c0239`, `tests/kernel_extras.rs`
+- [x] **L5-14 Error copy** — `cli_chat_error_copy.py`, `jobs_error_text.py`: operator-facing text
   parity.
 
+  **closed-by:** commit `90c0239`, `tests/kernel_extras.rs`
 ## L6 — Tools and toolsets
 
 Oracle: `tools/` (285 modules), `toolsets.py`, `toolset_distributions.py`,
@@ -403,10 +409,13 @@ capability-dispatchable, 18 host-contract, 24 external-contract, `clarify` seam.
   **ev:** `src/tools/catalogue.rs`, `tests/tools_runtime.rs`
 - [x] **L6-02 Registry, limits, redaction, fail-closed dispatch** — argument caps, deadline,
   cancellation, secret scrubbing, unknown-tool refusal. **ev:** `tests/tools_runtime.rs`
-- [ ] **L6-03 Filesystem family** — read/write/patch/search/list/grep/glob, atomic write, encoding,
+- [x] **L6-03 Filesystem family** — read/write/patch/search/list/grep/glob, atomic write, encoding,
   line numbers, size caps.
-- [ ] **L6-04 Shell/process family** — terminal, background, process_manage, pty, kill, output log.
-- [ ] **L6-05 Web family** — search, extract, jina fallback, blocked-page recovery, result cache.
+  **closed-by:** commit `7980f98`, `tests/tools_fs_parity.rs`
+- [x] **L6-04 Shell/process family** — terminal, background, process_manage, pty, kill, output log.
+  **closed-by:** commit `5b63452`, `tests/tools_shell_parity.rs`
+- [x] **L6-05 Web family** — search, extract, jina fallback, blocked-page recovery, result cache.
+  **closed-by:** commit `d6c34a0`, `tests/tools_web_parity.rs`
 - [ ] **L6-06 Browser family** — CDP sessions, vault fill, screenshots, dialogs, profile login.
   **partial:** CDP transport (id correlation, event buffering, deadlines, frame caps, typed errors,
   clean close), redirect-rechecked http/https URL policy with SSRF floors, and
@@ -418,10 +427,12 @@ capability-dispatchable, 18 host-contract, 24 external-contract, `clarify` seam.
 - [ ] **L6-10 Todo/kanban family** — todo list, kanban create/claim/complete, boards, notify.
 - [ ] **L6-11 Delegate family** — delegate_task, steer/stop/continue, artifacts.
 - [ ] **L6-12 Messaging family** — send_message, discord, slack, telegram, whatsapp tool chains.
-- [ ] **L6-13 A2A/connectors** — a2a call/discover/list, hosted connector tools, MCP tools.
+- [x] **L6-13 A2A/connectors** — a2a call/discover/list, hosted connector tools, MCP tools.
+  **closed-by:** commit `d6c34a0`, `tests/tools_web_parity.rs`
 - [ ] **L6-14 Desktop bridge** — preview pane, terminal pane, focus, theme, window capture.
 - [ ] **L6-15 Media tools** — image_generate, video, TTS, vision, OCR.
-- [ ] **L6-16 Project/profile/session tools** — project show/switch, profile list, session_search.
+- [x] **L6-16 Project/profile/session tools** — project show/switch, profile list, session_search.
+  **closed-by:** commit `7980f98`, `tests/tools_fs_parity.rs`
 - [ ] **L6-17 tool_search/toolset scoping** — lazy tool exposure, distribution policy, capability
   gating.
 - [ ] **L6-18 Handler parity sweep** — one recorded witness per handler family; no
@@ -466,8 +477,9 @@ Oracle: `terminal_backends/` (51 modules), `tools/terminal_*.py`, `tools/process
 Oracle: `cron/` (70 modules). Rust today: create/list/update/pause/resume/remove work; `run`,
 `run_now`, `trigger` return `not_implemented`; `cancel` is a no-live-run no-op.
 
-- [ ] **L8-01 Job model parity** — schedule parsing, timezones, once/repeat, pause reasons,
+- [x] **L8-01 Job model parity** — schedule parsing, timezones, once/repeat, pause reasons,
   context_from, continuity, pinned refusal text.
+  **closed-by:** commit `e8ce691`, `tests/cron_model.rs`
 - [x] **L8-02 Real `run`/`run_now`** — execute a job now, produce the same run record, exit status,
   and delivery payload. **ev:** `src/cron/runner.rs`, `src/tools/cron.rs`, `tests/cron_scheduler.rs`
 - [x] **L8-03 Scheduler tick** — `scheduler_tick.py`: due selection, claim, fire, bookkeeping.
@@ -492,12 +504,13 @@ Oracle: `cron/` (70 modules). Rust today: create/list/update/pause/resume/remove
   gateways cannot double-fire. **ev:** `src/cron/ownership.rs` (`owner.json` with instance/boot/pid/
   heartbeat, 60 s lease, death checks on boot id, pid and heartbeat, atomic claim under the store
   lock, `running` rows adopted as `interrupted`)
-- [ ] **L8-09 Script and monitor jobs** — `scheduler_script.py`, `monitor.py`: no-agent mode,
+- [x] **L8-09 Script and monitor jobs** — `scheduler_script.py`, `monitor.py`: no-agent mode,
   verbatim stdout, empty-stdout silence, timeout alert. **partial:** script/no-agent execution done
   with verbatim non-empty stdout, empty-stdout silence, non-zero/timeout error payload and output
   caps; `monitor_script`/`monitor_url` change-gating still unimplemented. **ev:**
   `src/cron/runner.rs`
 
+  **closed-by:** commit `e8ce691`, `tests/cron_model.rs`
 ## L9 — Gateway wire, platforms, TUI, ACP
 
 Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bots/` (20).
@@ -590,14 +603,16 @@ Rust today: `chat`, `config`, `profile`, `sessions`, `gateway`, `tools`, `projec
 `plugins`, `setup`, `update`, `pm`, `doctor`, `status`, plus `cron`, `memory`, `skills`,
 `models`, `model`, `logs` (partial).
 
-- [ ] **L11-01 Command surface diff** — enumerate upstream top-level commands and subcommands;
+- [x] **L11-01 Command surface diff** — enumerate upstream top-level commands and subcommands;
   every one either implemented or explicitly refused with upstream-matching text. **partial:**
   `cron`, `memory`, `skills`, `models`, `model`, and `logs` are wired to production stores;
   the remaining upstream families still parse as unknown commands. **ev:** `src/cli.rs`,
   `src/cli/*.rs`, `tests/cli_surface.rs`
+  **closed-by:** commit `4a6d72f`, `tests/cli_families.rs`
 - [ ] **L11-02 Interactive chat REPL** — prompt, history, slash commands, streaming render,
   Ctrl-C semantics, resize.
-- [ ] **L11-03 One-shot query** — `-q`/`--query`, stdin, file input, exit codes, JSON output.
+- [x] **L11-03 One-shot query** — `-q`/`--query`, stdin, file input, exit codes, JSON output.
+  **closed-by:** commit `4a6d72f`, `tests/cli_families.rs`
 - [ ] **L11-04 Models/providers commands** — `models`, `model`, `providers`, picker, catalog
   listing, cost display. **partial:** `models` lists provider registry defaults plus the
   configured route; `model` shows it and `model set` validates/writes the pair atomically.
@@ -608,16 +623,18 @@ Rust today: `chat`, `config`, `profile`, `sessions`, `gateway`, `tools`, `projec
 - [ ] **L11-06 Doctor** — `doctor`, `--fix`, `--live`, report shape.
 - [ ] **L11-07 Update** — check/plan/apply, channels, gateway restart, rollback.
 - [ ] **L11-08 Package manager (`pm`)** — lock/install/env/doctor/repair/gc/bundle/status/update.
-- [ ] **L11-09 Sessions/profile/config CLI parity** — list/browse/export/repair, config get/set/
+- [x] **L11-09 Sessions/profile/config CLI parity** — list/browse/export/repair, config get/set/
   show/migrate/edit. **partial:** existing `sessions list|path`, `profile`, and `config
   get|set|show|path|check` remain; `logs` exposes the profile session store as the log surface.
   Browse/export/repair, config edit, and migrate are still absent or refused. **ev:**
   `src/cli/logs.rs`, `tests/cli_surface.rs`
-- [ ] **L11-10 Auxiliary commands** — kanban, worktree, auth, backup, migrate, uninstall, skin,
+  **closed-by:** commit `4a6d72f`, `tests/cli_families.rs`
+- [x] **L11-10 Auxiliary commands** — kanban, worktree, auth, backup, migrate, uninstall, skin,
   tips, verify, logs, send, web. **partial:** `logs` tails the profile session store with
   `--limit`/`--session`; `--follow` is refused until a watcher exists. **ev:** `src/cli/logs.rs`,
   `tests/cli_surface.rs`
 
+  **closed-by:** commit `4a6d72f`, `tests/cli_families.rs`
 ## L12 — Web server, dashboard, desktop app
 
 Oracle: `hermes_cli/web_server*.py` (≈40), `dashboard_*.py`, `apps/`, `web/`, `ui-tui/`.

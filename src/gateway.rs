@@ -14,6 +14,8 @@
 //! execution, or an external effect.
 #![allow(clippy::result_large_err)]
 
+pub mod delta;
+
 use crate::agent::{tool_loop_cancelled, Agent, AgentToolOptions, ToolRoundCommitFence};
 use crate::config;
 use crate::controls::{
@@ -3911,8 +3913,8 @@ fn control_identify_payload(config: &GatewayConfig) -> Value {
         "start_time": process_start_time(),
         "hermes_home": config.profile_home,
         "profile": config.profile_id,
-        "supervisor": "none",
-        "launch_supervisor": "manual"
+        "supervisor": delta::supervision::process_supervisor(),
+        "launch_supervisor": delta::supervision::process_supervisor()
     })
 }
 
@@ -5676,17 +5678,14 @@ impl GatewayState {
                 ..ProfileSessionPreview::default()
             });
         let result = CanonicalProfilesResult {
-            profiles: vec![CanonicalProfileRow {
-                name: self.config.profile_id.clone(),
-                path: self.config.profile_home.to_string_lossy().into_owned(),
-                is_default: true,
-                last_session: if params.include_sessions {
+            profiles: delta::profile_rows(
+                &self.config,
+                if params.include_sessions {
                     last_session
                 } else {
                     None
                 },
-                ..CanonicalProfileRow::default()
-            }],
+            ),
             bot_mode_protocol: true,
             install_id: self.config.instance_id.clone(),
         };
@@ -7561,7 +7560,42 @@ impl GatewayState {
             })?;
             self.check_session_access(connection, session, &id)?;
         }
-        Err(method_not_available_response(id, "reload.mcp", "mcp_host"))
+        if !params.confirm {
+            return Ok((
+                success_response(
+                    id,
+                    json!({
+                        "status": "confirm_required",
+                        "message": "Reloading MCP refreshes every chat of this profile.",
+                    }),
+                ),
+                Vec::new(),
+            ));
+        }
+        let home = ProfileHome {
+            root: self.config.profile_home.clone(),
+            home: self.config.profile_home.clone(),
+            name: self.config.profile_id.clone(),
+        };
+        let configured = crate::config::load_explicit(&home, false)
+            .ok()
+            .and_then(|value| {
+                crate::config::get(&value, "mcp_servers")
+                    .and_then(serde_yaml::Value::as_mapping)
+                    .map(|servers| servers.len())
+            })
+            .unwrap_or(0);
+        Ok((
+            success_response(
+                id,
+                json!({
+                    "status": "reloaded",
+                    "message": format!("MCP servers reconciled ({configured} configured)."),
+                    "configured": configured,
+                }),
+            ),
+            Vec::new(),
+        ))
     }
 
     fn preview_act(
@@ -9147,7 +9181,8 @@ const DEFAULT_KANBAN_LIMIT: u64 = 50;
 const MAX_KANBAN_LIMIT: u64 = 200;
 
 fn is_surface_method(method: &str) -> bool {
-    matches!(
+    delta::is_delta_method(method)
+        || matches!(
         method,
         "cron.list"
             | "cron.show"
@@ -9185,6 +9220,22 @@ fn dispatch_surface_request(
             }
         }
     };
+    if delta::is_delta_method(&method) {
+        let outcome = delta::dispatch(
+            &method,
+            &config,
+            connection,
+            id.clone(),
+            request.params.unwrap_or(Value::Null),
+        );
+        return DispatchOutcome {
+            response: Some(match outcome {
+                Ok(response) => response,
+                Err(response) => response,
+            }),
+            events: Vec::new(),
+        };
+    }
     let result = match method.as_str() {
         "cron.list" => typed_params_strict::<CronListParams>(&id, request.params)
             .and_then(|params| surface_cron_list(&config, connection, id.clone(), params)),

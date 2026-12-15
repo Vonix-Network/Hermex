@@ -32,9 +32,8 @@ HOME_DIR="$work/home"
 mkdir -p "$HOME_DIR/.hermes"
 chmod 700 "$HOME_DIR" "$HOME_DIR/.hermes"
 
-# Expected exit codes are part of the contract: `tools list` reproduces the pinned oracle's
-# recorded abort byte for byte (see PORT-DECISIONS D5), so it exits 1 by design. What this check
-# forbids is the *binary invoking Python*, not the oracle's failure being reproduced as text.
+# Expected exit codes are part of the contract: since v1.0.4 `tools list` succeeds (exit 0) as
+# recorded from the pinned oracle. What this check forbids is the *binary invoking Python*.
 check_case() {
   local args=$1 expected=$2
   # shellcheck disable=SC2086
@@ -55,7 +54,7 @@ check_case() {
 
 check_case "--version" 0
 check_case "doctor --help" 0
-check_case "tools list" 1
+check_case "tools list" 0
 check_case "tools list --json" 0
 
 if [ "$fail" -ne 0 ]; then

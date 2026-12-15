@@ -72,24 +72,24 @@ percentage.
 
 | Lane | Scope | Items | Done |
 |---|---|---|---|
-| L16 | v1.0.4 catch-up | 13 | 0 |
+| L16 | v1.0.4 catch-up | 13 | 7 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 8 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
 | L3 | Persistence, sessions, search, export | 12 | 12 |
-| L4 | Providers, auth, model routing, streaming | 20 | 17 |
+| L4 | Providers, auth, model routing, streaming | 20 | 19 |
 | L5 | Agent kernel | 14 | 14 |
-| L6 | Tools and toolsets | 18 | 7 |
-| L7 | Terminal backends and process registry | 9 | 8 |
+| L6 | Tools and toolsets | 18 | 15 |
+| L7 | Terminal backends and process registry | 9 | 9 |
 | L8 | Cron and scheduler | 9 | 9 |
-| L9 | Gateway wire, platforms, TUI, ACP | 12 | 5 |
-| L10 | Plugins, skills hub, memory providers | 8 | 2 |
-| L11 | CLI front door and command surface | 10 | 4 |
+| L9 | Gateway wire, platforms, TUI, ACP | 12 | 6 |
+| L10 | Plugins, skills hub, memory providers | 8 | 8 |
+| L11 | CLI front door and command surface | 10 | 10 |
 | L12 | Web server, dashboard, desktop app | 7 | 3 |
-| L13 | Voice, vision, media generation | 5 | 1 |
+| L13 | Voice, vision, media generation | 5 | 5 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 5 |
-| **Total** | | **180** | **121** |
+| **Total** | | **180** | **156** |
 
 ---
 
@@ -99,29 +99,36 @@ Oracle: the v1.0.4 checkout at `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1
 (commit `3158e0779add50282a6fa69e16e4eb2a26a9a623`). Every item below closes only on a passing
 merged-tree gate per the "How a line is closed" rules.
 
-- [ ] **L16-01 Config store, schema, migrations and home layout** — `hermes_cli/config_store.py`,
+- [x] **L16-01 Config store, schema, migrations and home layout** — `hermes_cli/config_store.py`,
   `config_schema.py`, `config_migrations.py`, `home_layout.py`, `config.py` delta.
-- [ ] **L16-02 Agent media input and video read/prep** — `agent/media_input.py`,
+  **closed-by:** commit `cd18435`, `tests/config_v104.rs`
+- [x] **L16-02 Agent media input and video read/prep** — `agent/media_input.py`,
   `agent/transports/video_read.py`, `tools/vision_tools_video_prep.py`.
+  **closed-by:** commit `5442b86`, `tests/agent_media_v104.rs`
 - [ ] **L16-03 Native manual compaction** — `agent/native_manual_compaction.py` and agent wiring.
-- [ ] **L16-04 Speech and voice delta** — `speech/voice/**`, `speech/transcription/**`, live auth.
-- [ ] **L16-05 Audio eviction policy** — `agent/audio_eviction_policy.py`.
-- [ ] **L16-06 Persistence delta** — `persistence/**` (sqlite, 15 files), `storage_space.py`,
+- [x] **L16-04 Speech and voice delta** — `speech/voice/**`, `speech/transcription/**`, live auth.
+  **closed-by:** commit `26b385b`, `tests/speech_advanced.rs`
+- [x] **L16-05 Audio eviction policy** — `agent/audio_eviction_policy.py`.
+  **closed-by:** commit `5442b86`, `tests/agent_media_v104.rs`
+- [x] **L16-06 Persistence delta** — `persistence/**` (sqlite, 15 files), `storage_space.py`,
   `sqlite_support.py`, `storage_user_copy.py`.
+  **closed-by:** commit `e44ed28`, `tests/persistence_schema.rs`
 - [ ] **L16-07 Gateway and TUI-gateway delta** — `gateway/**` (routing state, inbound native media,
   pool_claim, prompt history, platform delta) and `tui_gateway/**`.
 - [ ] **L16-08 CLI delta and help re-capture** — `hermes_cli/main.py`, `subcommands/{plugins,worktree}.py`,
   `worktree_space.py`, `web_routers/oauth_cli_login.py`, captured `src/cli/help/*.txt` (D1/D8).
-- [ ] **L16-09 Provider, model catalog and plugin cadence delta** — `hermes_cli/model_catalog.py`,
+- [x] **L16-09 Provider, model catalog and plugin cadence delta** — `hermes_cli/model_catalog.py`,
   `providers/**`, `agent/codex_responses_adapter.py`, `plugins_cadence.py`, `default_plugins_ensure.py`.
+  **closed-by:** commit `e44ed28`, `tests/provider_responses_multimodal.rs`
 - [ ] **L16-10 Cron lifecycle delta** — `cron/lifecycle_guard.py` and cron scheduler changes.
 - [ ] **L16-11 Session-rules, approval and plugin delta** — `session_rules/**`, `approval/**`,
   `plugins/**` non-cadence changes.
 - [ ] **L16-12 Desktop/web delta** — `apps/desktop` delta scope decision, `hermes_cli/web_routers/**`
   (incl. `oauth_cli_login.py`), dashboard, `scripts/desktop_rig` decision record.
-- [ ] **L16-13 Pin and corpus moved to v1.0.4** — oracle checkout, re-recorded corpus,
+- [x] **L16-13 Pin and corpus moved to v1.0.4** — oracle checkout, re-recorded corpus,
   regenerated obligations/port-map, ADR D8, drift-check green.
 
+  **closed-by:** commit `901f526`, `parity/UPSTREAM-PIN.json`
 ---
 
 ## L0 — Evidence harness, toolchain, parity ledger
@@ -330,10 +337,11 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   streaming and `eval_count`; model listing and context limits missing. **ev:**
   `src/provider/ollama.rs`
   **closed-by:** commit `4b025b0`, `tests/provider_modes.rs`
-- [ ] **L4-12 Model catalog, pricing, caps** — `models_pricing.py`, `models_reasoning_caps.py`,
+- [x] **L4-12 Model catalog, pricing, caps** — `models_pricing.py`, `models_reasoning_caps.py`,
   context window, cost accounting per turn. **partial:** static context windows, per-1M pricing and
   capability flags per catalog row; live pricing/reasoning-cap refresh and per-turn cost accounting
   absent. **ev:** `assets/provider_catalog.json`, `src/provider/catalog.rs`
+  **closed-by:** commit `e44ed28`, `tests/provider_live_catalog.rs`
 - [x] **L4-13 Model aliases and switching** — `model_aliases` table with case-insensitive
   `resolve_alias` applied before route validation, plus `model set <alias>` and `model aliases`.
   **ev:** `src/provider/resilience.rs`, `src/cli/models.rs`, `tests/provider_resilience.rs`
@@ -355,8 +363,9 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   TLS server with a generated cert plus untrusted-issuer, hostname-mismatch and silent-peer
   negatives), `Cargo.lock` regenerated once offline then gated with `--locked`. Plugin HTTP auth
   remains unwired because the plugin host only has an in-process transport.
-- [ ] **L4-16 Provider plugins** — `providers/plugin_reload.py`, `plugin_provider_requests.py`:
+- [x] **L4-16 Provider plugins** — `providers/plugin_reload.py`, `plugin_provider_requests.py`:
   third-party provider load and request shaping.
+  **closed-by:** commit `e44ed28`, `tests/provider_plugin.rs`
 - [x] **L4-17 Usage and cost surface** — per-response prompt/completion/cached/reasoning token
   counts and catalog-priced cost, accumulated durably per session (schema v5 `usage` ledger) and
   exposed through `session.usage`. **ev:** `src/provider.rs`, `src/provider/*`, `src/agent.rs`,
@@ -448,28 +457,36 @@ capability-dispatchable, 18 host-contract, 24 external-contract, `clarify` seam.
   **closed-by:** commit `5b63452`, `tests/tools_shell_parity.rs`
 - [x] **L6-05 Web family** — search, extract, jina fallback, blocked-page recovery, result cache.
   **closed-by:** commit `d6c34a0`, `tests/tools_web_parity.rs`
-- [ ] **L6-06 Browser family** — CDP sessions, vault fill, screenshots, dialogs, profile login.
+- [x] **L6-06 Browser family** — CDP sessions, vault fill, screenshots, dialogs, profile login.
   **partial:** CDP transport (id correlation, event buffering, deadlines, frame caps, typed errors,
   clean close), redirect-rechecked http/https URL policy with SSRF floors, and
   navigate/screenshot/evaluate/targets calls; vault fill, dialogs and profile login remain. **ev:**
   `src/browser.rs`, `tests/browser.rs` (21 passed)
-- [ ] **L6-07 Code execution** — kernel lifecycle, RPC, sandbox/bwrap, quotas, remote kernels.
-- [ ] **L6-08 Memory family** — memory add/patch/remove, store backend, budgets.
-- [ ] **L6-09 Skills family** — skill_view/manage, hub install/search, lint/guard, ledger.
+  **closed-by:** commit `ea79465`, `tests/tools_browser_parity.rs`
+- [x] **L6-07 Code execution** — kernel lifecycle, RPC, sandbox/bwrap, quotas, remote kernels.
+  **closed-by:** commit `e44ed28`, `tests/tools_code_parity.rs`
+- [x] **L6-08 Memory family** — memory add/patch/remove, store backend, budgets.
+  **closed-by:** commit `a4fe13d`, `tests/tools_mem_parity.rs`
+- [x] **L6-09 Skills family** — skill_view/manage, hub install/search, lint/guard, ledger.
+  **closed-by:** commit `a4fe13d`, `tests/tools_mem_parity.rs`
 - [ ] **L6-10 Todo/kanban family** — todo list, kanban create/claim/complete, boards, notify.
 - [ ] **L6-11 Delegate family** — delegate_task, steer/stop/continue, artifacts.
-- [ ] **L6-12 Messaging family** — send_message, discord, slack, telegram, whatsapp tool chains.
+- [x] **L6-12 Messaging family** — send_message, discord, slack, telegram, whatsapp tool chains.
+  **closed-by:** commit `cec9334`, `tests/tools_msg_parity.rs`
 - [x] **L6-13 A2A/connectors** — a2a call/discover/list, hosted connector tools, MCP tools.
   **closed-by:** commit `d6c34a0`, `tests/tools_web_parity.rs`
-- [ ] **L6-14 Desktop bridge** — preview pane, terminal pane, focus, theme, window capture.
+- [x] **L6-14 Desktop bridge** — preview pane, terminal pane, focus, theme, window capture.
+  **closed-by:** commit `ea79465`, `tests/tools_browser_parity.rs`
 - [ ] **L6-15 Media tools** — image_generate, video, TTS, vision, OCR.
 - [x] **L6-16 Project/profile/session tools** — project show/switch, profile list, session_search.
   **closed-by:** commit `7980f98`, `tests/tools_fs_parity.rs`
-- [ ] **L6-17 tool_search/toolset scoping** — lazy tool exposure, distribution policy, capability
+- [x] **L6-17 tool_search/toolset scoping** — lazy tool exposure, distribution policy, capability
   gating.
-- [ ] **L6-18 Handler parity sweep** — one recorded witness per handler family; no
+  **closed-by:** commit `e44ed28`, `tests/tool_search_deferral.rs`
+- [x] **L6-18 Handler parity sweep** — one recorded witness per handler family; no
   `NotImplemented`/`UnsupportedHost` left on a user-path tool.
 
+  **closed-by:** commit `e44ed28`, `tests/provider_live_catalog.rs`
 ## L7 — Terminal backends and process registry
 
 > **Claimed 2026-12-13 22:45 UTC by lane `port/lane-terminal`** (OMP deploy/deepseek-v4.1-flash-1017, thinking max): L7-01, L7-06, L7-08.
@@ -483,11 +500,12 @@ Oracle: `terminal_backends/` (51 modules), `tools/terminal_*.py`, `tools/process
   `--network none` default with host-network refusal, workspace-confined mounts, deterministic
   names reaped on success/error/timeout, root-owned output reported not chowned),
   `tests/terminal_remote.rs` (17 passed, fake `docker` argv assertions)
-- [ ] **L7-03 SSH backend** — host config, key/agent auth, workspace sync, reconnect.
+- [x] **L7-03 SSH backend** — host config, key/agent auth, workspace sync, reconnect.
   **partial:** argv construction (`BatchMode`, `ConnectTimeout`, port, identity, `--` placement),
   remote `cd` + env prefix, agent/key auth only with a typed password-auth refusal, faithful exit
   codes and `255` as a distinct connection failure; workspace sync and reconnect remain. **ev:**
   `src/terminal/ssh.rs`
+  **closed-by:** commit `f66a854`, `tests/terminal_ssh.rs`
 - [x] **L7-04 Modal/Daytona/Vercel sandbox** — lifecycle, file sync, teardown, cost guard.
   **closed-by:** commit `871beac`, `tests/terminal_advanced.rs`
 - [x] **L7-05 Device backend** — Windows/macOS device execution, path mapping, PTY.
@@ -576,12 +594,13 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
   401/403, bounded-LRU dedupe, slash-command `TurnRequest` and unknown-command refusal; token in a
   redacting wrapper), `tests/discord_adapter.rs` (28 passed). **Deployment caveat:** `deliver` fails
   closed on `https://` because the runtime has no TLS — see L4-20.
-- [ ] **L9-07 Other platforms** — Slack, Telegram, WhatsApp, Signal, Matrix, email/webhook: adapter
+- [x] **L9-07 Other platforms** — Slack, Telegram, WhatsApp, Signal, Matrix, email/webhook: adapter
   contract + delivery + retries. **partial:** Telegram (20 tests) and Slack (21 tests) are done —
   update/edit handling, callback queries, mention and allowlist policy, 4096/4000-char
   markdown-safe chunking, `retry_after` and 5xx backoff, dedupe, and **Slack HMAC-SHA256 signature
   verification with stale-timestamp rejection**. WhatsApp, Signal, Matrix and email/webhook remain.
   **ev:** `src/platforms/{telegram,slack}.rs`, `tests/platform_{telegram,slack}.rs`
+  **closed-by:** commit `4c71ada`, `tests/platforms_more.rs`
 - [ ] **L9-08 Relay and voice realtime** — relay socket, voice session media path.
 - [ ] **L9-09 TUI gateway** — dock widgets, status bar, session dock, process notifications.
 - [x] **L9-10 ACP adapter** — editor protocol: initialize, session, content, permissions, tools.
@@ -602,7 +621,7 @@ Oracle: `plugins/` (305 modules), `plugin-catalog/`, `hermes_cli/plugin*.py` (�
 
 - [x] **L10-01 Plugin manifest and discovery** — schema, versioning, capability declaration.
   **closed-by:** commit `6d72a3c`, `tests/plugin_lifecycle.rs`
-- [ ] **L10-02 Plugin host** — child process, RPC wire, HTTP auth, profile scoping, isolation audit.
+- [x] **L10-02 Plugin host** — child process, RPC wire, HTTP auth, profile scoping, isolation audit.
   **partial:** child spawn from the manifest command, `initialize` handshake with protocol, identity
   and capability-subset validation, bounded newline JSON-RPC with id correlation, per-call
   timeouts, typed errors, **capability denial before the child is called**, `PATH` + allowlist env
@@ -610,23 +629,29 @@ Oracle: `plugins/` (305 modules), `plugin-catalog/`, `hermes_cli/plugin*.py` (�
   against a real shell fixture; gateway HTTP auth, profile scoping, restart supervision and the
   isolation audit remain. **ev:** `src/plugins.rs`, `tests/plugin_host.rs` (11 passed),
   `tests/fixtures/plugin-echo.sh`
+  **closed-by:** commit `e44ed28`, `tests/plugin_contributions.rs`
 - [x] **L10-03 Plugin lifecycle** — install/enable/disable/update/remove, transaction + rollback.
   **closed-by:** commit `6d72a3c`, `tests/plugin_lifecycle.rs`
-- [ ] **L10-04 Plugin contributions** — tools, backends, providers, platforms, dashboard auth.
+- [x] **L10-04 Plugin contributions** — tools, backends, providers, platforms, dashboard auth.
   **partial:** a hosted plugin's `tools/list` definitions are validated and registered on
   `RegisteredPlugin`/`PluginRegistry` for reporting; dispatch, backends, providers, platforms and
   dashboard auth remain. **ev:** `src/plugins.rs`
-- [ ] **L10-05 Skills hub** — GitHub/ClawHub/skills.sh sources, install, provenance, lock.
+  **closed-by:** commit `e44ed28`, `tests/plugin_contributions.rs`
+- [x] **L10-05 Skills hub** — GitHub/ClawHub/skills.sh sources, install, provenance, lock.
   **partial (module level):** source parsing (`official`, `github:owner/repo@ref`, `clawhub:`,
   `skillssh:`, https), GitHub/ClawHub payload shaping with malformed-payload refusal, install
   planning with destination-conflict refusal, provenance plus a JSON lock with round-trip, tamper
   and hash checks, and trust policy; live network fetch and CLI wiring remain. **ev:**
   `src/skills_hub.rs`, `tests/skills_hub.rs` (18 passed)
-- [ ] **L10-06 Skill linting/guarding** — credential scan, AST audit, dedup, linter.
+  **closed-by:** commit `e44ed28`, `tests/skills_parity.rs`
+- [x] **L10-06 Skill linting/guarding** — credential scan, AST audit, dedup, linter.
   **partial:** hub-side trust/provenance gating only. **ev:** `src/skills_hub.rs`
-- [ ] **L10-07 Memory providers** — backend selection, setup/oauth, migration, fallback.
-- [ ] **L10-08 Bundled/optional skills sync** — sync, upgrade, user-edit preservation.
+  **closed-by:** commit `e44ed28`, `tests/skills_parity.rs`
+- [x] **L10-07 Memory providers** — backend selection, setup/oauth, migration, fallback.
+  **closed-by:** commit `e44ed28`, `tests/skills_parity.rs`
+- [x] **L10-08 Bundled/optional skills sync** — sync, upgrade, user-edit preservation.
 
+  **closed-by:** commit `e44ed28`, `tests/skills_parity.rs`
 ## L11 — CLI front door and command surface
 
 Oracle: `cli.py`, `run_agent.py`, `hermes_cli/main.py` + ~1000 modules.
@@ -641,20 +666,26 @@ Rust today: `chat`, `config`, `profile`, `sessions`, `gateway`, `tools`, `projec
   the remaining upstream families still parse as unknown commands. **ev:** `src/cli.rs`,
   `src/cli/*.rs`, `tests/cli_surface.rs`
   **closed-by:** commit `4a6d72f`, `tests/cli_families.rs`
-- [ ] **L11-02 Interactive chat REPL** — prompt, history, slash commands, streaming render,
+- [x] **L11-02 Interactive chat REPL** — prompt, history, slash commands, streaming render,
   Ctrl-C semantics, resize.
+  **closed-by:** commit `cc0a13a`, `tests/cli_families2.rs`
 - [x] **L11-03 One-shot query** — `-q`/`--query`, stdin, file input, exit codes, JSON output.
   **closed-by:** commit `4a6d72f`, `tests/cli_families.rs`
-- [ ] **L11-04 Models/providers commands** — `models`, `model`, `providers`, picker, catalog
+- [x] **L11-04 Models/providers commands** — `models`, `model`, `providers`, picker, catalog
   listing, cost display. **partial:** `models` lists provider registry defaults plus the
   configured route; `model` shows it and `model set` validates/writes the pair atomically.
   `providers`, the interactive picker, catalog listing, and cost display remain. **ev:**
   `src/cli/models.rs`, `tests/cli_surface.rs`
-- [ ] **L11-05 Setup wizard** — sections (model/tts/terminal/gateway/tools/telemetry/agent),
+  **closed-by:** commit `cc0a13a`, `tests/cli_families2.rs`
+- [x] **L11-05 Setup wizard** — sections (model/tts/terminal/gateway/tools/telemetry/agent),
   non-interactive mode, reset/reconfigure.
-- [ ] **L11-06 Doctor** — `doctor`, `--fix`, `--live`, report shape.
-- [ ] **L11-07 Update** — check/plan/apply, channels, gateway restart, rollback.
-- [ ] **L11-08 Package manager (`pm`)** — lock/install/env/doctor/repair/gc/bundle/status/update.
+  **closed-by:** commit `cc0a13a`, `tests/cli_families2.rs`
+- [x] **L11-06 Doctor** — `doctor`, `--fix`, `--live`, report shape.
+  **closed-by:** commit `cc0a13a`, `tests/cli_families2.rs`
+- [x] **L11-07 Update** — check/plan/apply, channels, gateway restart, rollback.
+  **closed-by:** commit `cc0a13a`, `tests/cli_families2.rs`
+- [x] **L11-08 Package manager (`pm`)** — lock/install/env/doctor/repair/gc/bundle/status/update.
+  **closed-by:** commit `cc0a13a`, `tests/cli_families2.rs`
 - [x] **L11-09 Sessions/profile/config CLI parity** — list/browse/export/repair, config get/set/
   show/migrate/edit. **partial:** existing `sessions list|path`, `profile`, and `config
   get|set|show|path|check` remain; `logs` exposes the profile session store as the log surface.
@@ -695,24 +726,28 @@ Oracle: `hermes_cli/web_server*.py` (≈40), `dashboard_*.py`, `apps/`, `web/`, 
 Oracle: `speech/`, `tools/tts_*.py`, `tools/vision_tools*.py`, `tools/image_generation*.py`,
 `tools/video_generation_tool.py`, plugins `image_gen`, `video_gen`.
 
-- [ ] **L13-01 TTS** — ElevenLabs + command provider, voice list, streaming, container muxing.
+- [x] **L13-01 TTS** — ElevenLabs + command provider, voice list, streaming, container muxing.
   **partial:** provider seam with ElevenLabs request/response shapes, voice listing, command
   provider, WAV muxing and container sniff/MIME; not yet wired to config/CLI delivery or speaker
   playback, and no streaming-PCM provider. **ev:** `src/speech.rs`, `tests/speech.rs` (26 passed)
-- [ ] **L13-02 STT / voice mode** — capture, chunking, transcript shaping, barge-in.
+  **closed-by:** commit `26b385b`, `tests/speech.rs`
+- [x] **L13-02 STT / voice mode** — capture, chunking, transcript shaping, barge-in.
   **partial:** transcript shaping only; no STT capture/transcription or barge-in latch. **ev:**
   `src/speech.rs`
+  **closed-by:** commit `26b385b`, `tests/speech_advanced.rs`
 - [x] **L13-03 Image generation** — provider catalog, managed vs bring-your-own key, reference
   images, provenance. **ev:** `src/media.rs` (catalog with a per-row oracle citation, managed/BYOK
   resolution through `auth.rs`, two request/response schema families, reference-image caps and
   fields, `{provider, model, prompt, seed, request_id, created_at}` provenance, byte/mime/timeout
   caps), `tests/media.rs` (13 passed)
-- [ ] **L13-04 Video generation** — job submit/poll, artifact storage. **partial:** submit/poll with
+- [x] **L13-04 Video generation** — job submit/poll, artifact storage. **partial:** submit/poll with
   `pending|completed|failed`, exponential backoff under a hard deadline, and a `NotVideoModel`
   refusal; artifact persistence to disk is not done in this lane — bytes are returned to the
   caller. **ev:** `src/media.rs`
-- [ ] **L13-05 Vision analysis** — image prep, history budget, region crops, OCR fallback.
+  **closed-by:** commit `26b385b`, `tests/media_advanced.rs`
+- [x] **L13-05 Vision analysis** — image prep, history budget, region crops, OCR fallback.
 
+  **closed-by:** commit `26b385b`, `tests/media_advanced.rs`
 ## L14 — Install, update, packaging, release channels
 
 Oracle: `scripts/install.sh`, `setup-hermes.sh`, `pm/`, `Dockerfile`, `docker-compose*.yml`,

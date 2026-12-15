@@ -27,10 +27,11 @@ use self::policy::NavigationUrl;
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::fmt::{Display, Formatter};
 use std::net::Ipv4Addr;
+use std::path::Path;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::{timeout, timeout_at, Instant};
@@ -406,6 +407,16 @@ impl CdpClient {
 
     /// Send one CDP command and return its `result` object.
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value, BrowserError> {
+        self.call_with_session(method, params, None).await
+    }
+
+    /// Send one CDP command on a flattened target session (or browser level when `None`).
+    pub async fn call_with_session(
+        &mut self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+    ) -> Result<Value, BrowserError> {
         if method.is_empty() || method.len() > MAX_METHOD_BYTES {
             return Err(BrowserError::InvalidMethod(format!(
                 "method must be 1..={MAX_METHOD_BYTES} bytes"
@@ -419,7 +430,10 @@ impl CdpClient {
             .next_id
             .checked_add(1)
             .ok_or_else(|| BrowserError::Transport("CDP request id overflow".to_string()))?;
-        let frame = json!({"id": id, "method": method, "params": params});
+        let mut frame = json!({"id": id, "method": method, "params": params});
+        if let Some(session_id) = session_id {
+            frame["sessionId"] = json!(session_id);
+        }
         let text = serde_json::to_string(&frame).map_err(|error| {
             BrowserError::Transport(format!("could not encode CDP frame: {error}"))
         })?;
@@ -1182,6 +1196,583 @@ fn parse_ipv4_component(part: &str) -> Option<u64> {
         return None;
     }
     part.parse::<u64>().ok()
+}
+
+// ---------------------------------------------------------------------------------------
+// Raw CDP tool support: endpoint resolution, URL literals, redaction, profile logins
+// ---------------------------------------------------------------------------------------
+
+/// Redact a CDP endpoint or arbitrary tool error text before it is echoed.
+///
+/// Matches oracle `agent/redaction/cdp_path.py`: shape redaction, query
+/// credentials masked, URL userinfo passwords masked, and token-length path
+/// segments (`>= 32` chars) masked while Chrome `/devtools/<kind>/<uuid|32hex>`
+/// ids are preserved.
+pub fn redact_cdp_url(raw: &str) -> String {
+    let text = crate::util::redact::redact_shapes(raw);
+    if text.is_empty() {
+        return text;
+    }
+    let text = redact_cdp_url_credentials(&text);
+    mask_cdp_path_tokens(&text)
+}
+
+fn is_sensitive_cdp_query_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "access_token"
+            | "refresh_token"
+            | "id_token"
+            | "token"
+            | "api_key"
+            | "apikey"
+            | "client_secret"
+            | "password"
+            | "auth"
+            | "jwt"
+            | "session"
+            | "secret"
+            | "key"
+            | "code"
+            | "signature"
+            | "x-amz-signature"
+            | "x-goog-signature"
+            | "sig"
+            | "usertoken"
+    )
+}
+
+fn redact_cdp_query_string(query: &str) -> String {
+    query
+        .split('&')
+        .map(|pair| {
+            if let Some((key, _)) = pair.split_once('=') {
+                if is_sensitive_cdp_query_key(key) {
+                    return format!("{key}=***");
+                }
+            }
+            pair.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn redact_cdp_url_credentials(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b':'
+            && bytes.get(index + 1) == Some(&b'/')
+            && bytes.get(index + 2) == Some(&b'/')
+        {
+            let mut scheme_start = index;
+            while scheme_start > 0 && bytes[scheme_start - 1].is_ascii_alphabetic() {
+                scheme_start -= 1;
+            }
+            let scheme = text[scheme_start..index].to_ascii_lowercase();
+            if matches!(scheme.as_str(), "http" | "https" | "ws" | "wss" | "ftp") {
+                let auth_start = index + 3;
+                let mut auth_end = auth_start;
+                while auth_end < bytes.len()
+                    && !matches!(
+                        bytes[auth_end],
+                        b'/' | b'?' | b'#' | b' ' | b'\t' | b'\n' | b'\r'
+                    )
+                {
+                    auth_end += 1;
+                }
+                out.push_str(&text[copied..auth_start]);
+                let authority = &text[auth_start..auth_end];
+                if let Some(at) = authority.find('@') {
+                    let userinfo = &authority[..at];
+                    let host = &authority[at + 1..];
+                    if let Some((user, pass)) = userinfo.split_once(':') {
+                        if !user.is_empty() && !pass.is_empty() && !user.contains(':') {
+                            out.push_str(user);
+                            out.push_str(":***@");
+                            out.push_str(host);
+                        } else {
+                            out.push_str(authority);
+                        }
+                    } else {
+                        out.push_str(authority);
+                    }
+                } else {
+                    out.push_str(authority);
+                }
+                copied = auth_end;
+                if auth_end < bytes.len() && bytes[auth_end] == b'?' {
+                    let query_start = auth_end + 1;
+                    let mut query_end = query_start;
+                    while query_end < bytes.len()
+                        && !matches!(
+                            bytes[query_end],
+                            b'#' | b' ' | b'\t' | b'\n' | b'\r'
+                        )
+                    {
+                        query_end += 1;
+                    }
+                    out.push('?');
+                    out.push_str(&redact_cdp_query_string(&text[query_start..query_end]));
+                    copied = query_end;
+                    index = query_end;
+                } else {
+                    index = auth_end;
+                }
+                continue;
+            }
+        }
+        index += 1;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+fn is_chrome_devtools_parent(prefix: &str) -> bool {
+    let Some(last_slash) = prefix.rfind('/') else {
+        return false;
+    };
+    let kind = &prefix[last_slash + 1..];
+    if kind.is_empty() || !kind.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_') {
+        return false;
+    }
+    prefix[..last_slash].ends_with("/devtools")
+}
+
+fn is_chrome_devtools_id(segment: &str) -> bool {
+    if segment.len() == 32 {
+        return segment.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+    if segment.len() == 36 {
+        let parts: Vec<&str> = segment.split('-').collect();
+        return parts.len() == 5
+            && parts[0].len() == 8
+            && parts[1].len() == 4
+            && parts[2].len() == 4
+            && parts[3].len() == 4
+            && parts[4].len() == 12
+            && parts
+                .iter()
+                .all(|part| part.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+    false
+}
+
+fn mask_cdp_path_tokens(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'/' {
+            if index >= 2 && &text.as_bytes()[index - 2..=index] == b"://" {
+                index += 1;
+                continue;
+            }
+            let segment_start = index + 1;
+            let mut segment_end = segment_start;
+            while segment_end < bytes.len()
+                && !matches!(
+                    bytes[segment_end],
+                    b'/' | b'?'
+                        | b'#'
+                        | b' '
+                        | b'\t'
+                        | b'\n'
+                        | b'\r'
+                        | b'\''
+                        | b'"'
+                        | b'<'
+                        | b'>'
+                )
+            {
+                segment_end += 1;
+            }
+            let segment = &text[segment_start..segment_end];
+            if segment.len() >= 32 {
+                let keep = is_chrome_devtools_parent(&text[..index])
+                    && is_chrome_devtools_id(segment);
+                if !keep {
+                    out.push_str(&text[copied..segment_start]);
+                    out.push_str("***");
+                    copied = segment_end;
+                    index = segment_end;
+                    continue;
+                }
+            }
+            index = segment_end;
+            continue;
+        }
+        index += 1;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Resolve a configured endpoint through `/json/version` when it is a bare `ws://host:port`.
+/// Full `/devtools/browser/...` endpoints pass through; discovery failures fall back to `raw`.
+pub fn resolve_cdp_endpoint(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    let lowered = raw.to_ascii_lowercase();
+    if lowered.contains("/devtools/browser/") {
+        return raw.to_string();
+    }
+    let discovery = if let Some(rest) = lowered.strip_prefix("ws://") {
+        let _ = rest;
+        let colon_count = raw.matches(':').count();
+        let after_scheme = raw.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+        let trimmed = raw.trim_end_matches('/');
+        let suffix = trimmed.rsplit(':').next().unwrap_or("");
+        let authority_has_slash = after_scheme.contains('/');
+        if !(colon_count == 2 && suffix.bytes().all(|b| b.is_ascii_digit()) && !authority_has_slash) {
+            return raw.to_string();
+        }
+        format!(
+            "http://{}",
+            raw.split_once("://").map(|(_, rest)| rest).unwrap_or("")
+        )
+    } else if lowered.starts_with("wss://") {
+        // TLS discovery is not available in this build; the endpoint itself rejects wss at connect.
+        return raw.to_string();
+    } else {
+        return raw.to_string();
+    };
+    let version_url = if discovery
+        .to_ascii_lowercase()
+        .ends_with("/json/version")
+    {
+        discovery
+    } else {
+        format!("{}/json/version", discovery.trim_end_matches('/'))
+    };
+    match fetch_discovery_ws_url(&version_url) {
+        Some(ws_url) if !ws_url.is_empty() => ws_url,
+        _ => raw.to_string(),
+    }
+}
+
+fn fetch_discovery_ws_url(version_url: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    let rest = version_url.strip_prefix("http://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    let host = authority
+        .rsplit_once(':')
+        .map(|(host, _)| host)
+        .unwrap_or(authority);
+    let port = authority
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .unwrap_or(80);
+    let addr = format!("{host}:{port}");
+    let socket = addr.to_socket_addrs().ok()?.next()?;
+    let mut stream = TcpStream::connect_timeout(&socket, Duration::from_secs(10)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = String::new();
+    // Cap the discovery response so a hostile endpoint cannot exhaust memory.
+    let mut limited = stream.take(1024 * 1024);
+    limited.read_to_string(&mut response).ok()?;
+    let status = response.lines().next().unwrap_or("");
+    let mut parts = status.split_whitespace();
+    let _version = parts.next()?;
+    let code = parts.next().and_then(|code| code.parse::<u16>().ok())?;
+    if !(200..300).contains(&code) {
+        return None;
+    }
+    let (_, body) = response.split_once("\r\n\r\n")?;
+    let payload: Value = serde_json::from_str(body.trim()).ok()?;
+    payload
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// True when `literal` names a private/internal/non-web destination (or metadata).
+pub fn url_literal_blocked(literal: &str) -> bool {
+    let candidate = if literal.starts_with('/') || literal.starts_with('\\') {
+        let normalized = literal
+            .trim_start_matches(['/', '\\'])
+            .replace('\\', "/");
+        format!("http://{normalized}")
+    } else {
+        literal.to_string()
+    };
+    policy::UrlPolicy::default().check(&candidate).is_err()
+}
+
+/// True when `literal` hits the unconditional cloud-metadata floor.
+pub fn literal_targets_metadata(literal: &str) -> bool {
+    let candidate = if literal.starts_with('/') || literal.starts_with('\\') {
+        let normalized = literal
+            .trim_start_matches(['/', '\\'])
+            .replace('\\', "/");
+        format!("http://{normalized}")
+    } else {
+        literal.to_string()
+    };
+    let policy = policy::UrlPolicy {
+        allow_local: true,
+        resolve_names: false,
+    };
+    match policy.check(&candidate) {
+        Err(BrowserError::Blocked(message)) => message.contains("cloud metadata"),
+        _ => false,
+    }
+}
+
+/// Extract `http(s)://` literals (and optionally scheme-relative `//host`/`\\host`) from free text.
+pub fn url_literals(text: &str, protocol_relative: bool) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let lower = text.to_ascii_lowercase();
+    let lb = lower.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let http_len = if lb[index..].starts_with(b"https://") {
+            Some(8)
+        } else if lb[index..].starts_with(b"http://") {
+            Some(7)
+        } else {
+            None
+        };
+        let start_len = if let Some(len) = http_len {
+            Some(len)
+        } else if protocol_relative {
+            let is_slash_pair = bytes[index] == b'/' || bytes[index] == b'\\';
+            if is_slash_pair {
+                let mut end = index;
+                while end < bytes.len() && (bytes[end] == b'/' || bytes[end] == b'\\') {
+                    end += 1;
+                }
+                let run = end - index;
+                let prev_ok = index == 0
+                    || !(bytes[index - 1].is_ascii_alphanumeric()
+                        || matches!(bytes[index - 1], b'_' | b':' | b'/' | b'\\'));
+                let next = bytes.get(end).copied();
+                let next_ok = matches!(next, Some(c) if c != b'/' && c != b'\\' && !c.is_ascii_whitespace());
+                if run >= 2 && prev_ok && next_ok {
+                    Some(run)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(prefix_len) = start_len else {
+            index += 1;
+            continue;
+        };
+        let mut end = index + prefix_len;
+        let mut bracket = false;
+        while end < bytes.len() {
+            let ch = bytes[end];
+            if bracket {
+                bracket = ch != b']';
+                end += 1;
+                continue;
+            }
+            if ch == b'[' {
+                bracket = true;
+                end += 1;
+                continue;
+            }
+            if ch.is_ascii_whitespace()
+                || matches!(ch, b'"' | b'\'' | b'`' | b')' | b']' | b'<' | b'>')
+            {
+                break;
+            }
+            end += 1;
+        }
+        let literal = text[index..end].trim_end_matches(['.', ',', ';']);
+        if !literal.is_empty() {
+            out.push(literal.to_string());
+        }
+        index = end.max(index + 1);
+    }
+    out
+}
+
+fn descend_paths<'a>(paths: &[&[&'a str]], key: &str) -> Vec<Vec<&'a str>> {
+    paths
+        .iter()
+        .filter(|path| path.len() > 1 && path[0] == key)
+        .map(|path| path[1..].to_vec())
+        .collect()
+}
+
+/// Redact a CDP method result per the oracle's opaque-binary path rules and 320-level cap.
+pub fn redact_cdp_output(method: &str, value: &Value) -> Value {
+    let always: &[&[&str]] = match method {
+        "Page.captureScreenshot" | "Page.printToPDF" => &[&["data"]],
+        "Network.streamResourceContent" => &[&["bufferedData"]],
+        "HeadlessExperimental.beginFrame" => &[&["screenshotData"]],
+        "CacheStorage.requestCachedResponse" => &[&["response", "body"]],
+        _ => &[],
+    };
+    let flagged: &[&[&str]] = match method {
+        "Network.getResponseBody" | "Fetch.getResponseBody" => &[&["body"]],
+        "IO.read" => &[&["data"]],
+        "Network.getRequestPostData" => &[&["postData"]],
+        _ => &[],
+    };
+
+    fn walk(
+        value: &Value,
+        depth: usize,
+        always: &[&[&str]],
+        flagged: &[&[&str]],
+    ) -> Value {
+        if depth >= 320 {
+            return Value::String("[redacted: nesting limit]".to_string());
+        }
+        match value {
+            Value::String(text) => Value::String(crate::util::redact::redact_shapes(text)),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| walk(item, depth + 1, &[], &[]))
+                    .collect(),
+            ),
+            Value::Object(map) => {
+                let base64_flagged = map.get("base64Encoded") == Some(&Value::Bool(true));
+                let mut out = Map::new();
+                for (key, item) in map {
+                    let exact = |paths: &[&[&str]]| {
+                        paths.iter().any(|path| path.len() == 1 && path[0] == key.as_str())
+                    };
+                    let opaque = exact(always) || (base64_flagged && exact(flagged));
+                    let new_key = crate::util::redact::redact_shapes(key);
+                    let next_value = if opaque && item.is_string() {
+                        item.clone()
+                    } else {
+                        let next_always_raw = descend_paths(always, key.as_str());
+                        let next_flagged_raw = descend_paths(flagged, key.as_str());
+                        let next_always: Vec<&[&str]> =
+                            next_always_raw.iter().map(Vec::as_slice).collect();
+                        let next_flagged: Vec<&[&str]> =
+                            next_flagged_raw.iter().map(Vec::as_slice).collect();
+                        walk(item, depth + 1, &next_always, &next_flagged)
+                    };
+                    out.insert(new_key, next_value);
+                }
+                Value::Object(out)
+            }
+            other => other.clone(),
+        }
+    }
+    walk(value, 0, always, flagged)
+}
+
+/// Normalize a URL or origin to `scheme://host[:port]` (default ports removed).
+pub fn normalize_origin(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    if !value.contains("://") {
+        return None;
+    }
+    let (scheme_raw, rest) = value.split_once("://")?;
+    let scheme = scheme_raw.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let mut authority = &rest[..authority_end];
+    if let Some((_, hostpart)) = authority.rsplit_once('@') {
+        authority = hostpart;
+    }
+    let (host, port) = if authority.starts_with('[') {
+        let close = authority.find(']')?;
+        let host = authority[..=close].to_ascii_lowercase();
+        let port = authority[close + 1..].strip_prefix(':');
+        (host, port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => {
+                (host.to_ascii_lowercase(), Some(port))
+            }
+            _ => (authority.to_ascii_lowercase(), None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port_num = match port {
+        Some(text) => Some(text.parse::<u16>().ok()?),
+        None => None,
+    };
+    let default_port = (scheme == "http" && port_num == Some(80))
+        || (scheme == "https" && port_num == Some(443));
+    if port_num.is_none() || default_port {
+        Some(format!("{scheme}://{host}"))
+    } else {
+        Some(format!("{scheme}://{host}:{}", port_num.unwrap()))
+    }
+}
+
+/// Read plaintext `origin_url` / `username_value` rows from a profile snapshot's `Login Data`.
+/// Never selects or reads `password_value`.
+pub fn read_profile_login_metadata(copy_dir: &Path) -> Vec<(String, String)> {
+    let candidates = [
+        copy_dir.join("Default").join("Login Data"),
+        copy_dir.join("Default").join("Login Data For Account"),
+    ];
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for path in candidates {
+        if !path.is_file() {
+            continue;
+        }
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let connection = match rusqlite::Connection::open_with_flags(&path, flags) {
+            Ok(connection) => connection,
+            Err(_) => continue,
+        };
+        let mut statement = match connection.prepare(
+            "SELECT origin_url, username_value FROM logins \
+             WHERE blacklisted_by_user = 0 AND origin_url <> ''",
+        ) {
+            Ok(statement) => statement,
+            Err(_) => continue,
+        };
+        let rows = match statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
+            Ok(rows) => rows,
+            Err(_) => continue,
+        };
+        for row in rows {
+            let Ok((origin_url, username)) = row else {
+                continue;
+            };
+            let origin_url = origin_url.trim().to_string();
+            if origin_url.is_empty() {
+                continue;
+            }
+            if seen.insert((origin_url.clone(), username.clone())) {
+                out.push((origin_url, username));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

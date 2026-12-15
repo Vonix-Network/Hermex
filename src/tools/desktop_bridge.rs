@@ -149,6 +149,17 @@ fn invalid(message: impl Into<String>) -> ToolError {
     ToolError::new(ToolErrorCode::InvalidArguments, message)
 }
 
+/// Python `repr(str)` for the oracle's error wording (single-quoted, backslashes escaped).
+fn py_repr(value: &str) -> String {
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t");
+    format!("'{escaped}'")
+}
+
 fn str_arg<'a>(arguments: &'a Value, name: &str) -> Option<&'a str> {
     arguments.get(name).and_then(Value::as_str)
 }
@@ -398,16 +409,16 @@ fn set_theme_handler(
     let picker = str_arg(arguments, "picker");
     let has_values = accent.is_some() || mode.is_some() || layout.is_some();
     if let Some(picker) = picker {
-        if has_values {
-            return Err(invalid(
-                "picker shows a card for the user to choose; pass picker alone, without values",
-            ));
-        }
         if !THEME_PICKERS.contains(&picker) {
             return Err(invalid(format!(
                 "picker must be one of: {}.",
                 THEME_PICKERS.join(", ")
             )));
+        }
+        if has_values {
+            return Err(invalid(
+                "picker shows a card for the user to choose; pass picker alone, without values.",
+            ));
         }
         // The picker card is a live desktop-UI wait; headless it is host-only.
         return require_host(
@@ -423,15 +434,27 @@ fn set_theme_handler(
             "Pass at least one of accent, mode or layout, or picker to let the user choose.",
         ));
     }
+    if let Some(mode) = mode {
+        if !THEME_MODES.contains(&mode) {
+            return Ok(json!({
+                "success": false,
+                "error": format!("Unknown mode {}.", py_repr(mode)),
+                "available": THEME_MODES,
+            }));
+        }
+    }
     if let Some(accent) = accent {
         if !valid_accent(accent) {
-            return Err(ToolError::new(
-                ToolErrorCode::ArgumentRange,
-                format!(
-                    "unknown accent '{accent}': use a swatch id ({}), 'theme', or a #rrggbb hex colour",
-                    ACCENT_SWATCHES.join(", ")
+            let mut available: Vec<&str> = ACCENT_SWATCHES.to_vec();
+            available.push("theme");
+            return Ok(json!({
+                "success": false,
+                "error": format!(
+                    "Unknown accent {}: use a swatch id, 'theme' or #rrggbb.",
+                    py_repr(accent)
                 ),
-            ));
+                "available": available,
+            }));
         }
     }
     if let Some(layout) = layout {
@@ -515,10 +538,18 @@ fn show_tip_handler(
     }
     if selector.is_empty() {
         return Err(invalid(
-            "tip needs a selector to point at. Call gui_tour action='targets' to see what's on screen and prefer a target reporting stable: true.",
+            "tip needs a selector to point at. Call tour(action='targets') to see what's on screen and prefer a target reporting stable: true.",
         ));
     }
     let side = trimmed_arg(arguments, "side");
+    if let Some(side) = side {
+        if !SIDES.contains(&side) {
+            return Err(invalid(format!(
+                "side must be one of: {}.",
+                SIDES.join(", ")
+            )));
+        }
+    }
     let title = trimmed_arg(arguments, "title").unwrap_or_default();
     let _guard = shared
         .lock
@@ -914,8 +945,13 @@ fn annotate_preview_handler(
             ANNOTATE_ACTIONS.join(", ")
         )));
     }
-    if matches!(verb.as_str(), "add" | "remove") {
-        needs_ref_or_selector(arguments, &verb)?;
+    if matches!(verb.as_str(), "add" | "remove")
+        && trimmed_arg(arguments, "ref").is_none()
+        && trimmed_arg(arguments, "selector").is_none()
+    {
+        return Err(invalid(format!(
+            "{verb} needs a ref from drive_preview action='elements' (e.g. 'btn-sign-in') or a CSS selector."
+        )));
     }
     require_host(
         shared,
@@ -963,6 +999,11 @@ fn drive_preview_handler(
     }
     if verb == "press" && trimmed_arg(arguments, "key").is_none() {
         return Err(invalid("press needs a key, e.g. 'Enter' or 'Escape'."));
+    }
+    if let Some(to) = str_arg(arguments, "to") {
+        if !matches!(to, "top" | "bottom") {
+            return Err(invalid("to must be one of: top, bottom."));
+        }
     }
     require_host(
         shared,
@@ -1035,6 +1076,16 @@ fn focus_pane_handler(
     arguments: &Value,
 ) -> Result<Value, ToolError> {
     context.check()?;
+    let pane = str_arg(arguments, "pane")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !PANES.contains(&pane.as_str()) {
+        return Err(invalid(format!(
+            "pane must be one of: {}.",
+            PANES.join(", ")
+        )));
+    }
     require_host(
         shared,
         context,
@@ -1327,31 +1378,119 @@ fn canonical_key_part(part: &str) -> &str {
     }
 }
 
-fn blocked_key_combo(keys: &str) -> bool {
+fn blocked_key_combo(keys: &str) -> Option<Vec<&'static str>> {
     let owned: Vec<String> = keys
         .split(['+', '-'])
         .map(|part| canonical_key_part(part.trim().to_ascii_lowercase().as_str()).to_owned())
         .filter(|part| !part.is_empty())
         .collect();
-    BLOCKED_KEY_COMBOS.iter().any(|blocked| {
-        blocked
+    BLOCKED_KEY_COMBOS.iter().find_map(|blocked| {
+        if blocked
             .iter()
             .all(|part| owned.iter().any(|held| held == part))
+        {
+            let mut sorted = blocked.to_vec();
+            sorted.sort_unstable();
+            Some(sorted)
+        } else {
+            None
+        }
     })
 }
 
-fn blocked_type_text(text: &str) -> bool {
+const BLOCKED_TYPE_PATTERNS: &[&str] = &[
+    r"curl\s+[^|]*\|\s*bash",
+    r"curl\s+[^|]*\|\s*sh",
+    r"wget\s+[^|]*\|\s*bash",
+    r"\bsudo\s+rm\s+-[rf]",
+    r"\brm\s+-rf\s+/\s*$",
+    r":\s*\(\)\s*\{\s*:\|:\s*&\s*\}",
+];
+
+fn pipe_to_shell(lower: &str, head: &str, tail: &str) -> bool {
+    let mut cursor = 0;
+    while let Some(offset) = lower[cursor..].find(head) {
+        let start = cursor + offset;
+        let rest = &lower[start + head.len()..];
+        let trimmed = rest.trim_start();
+        if trimmed.len() < rest.len() {
+            if let Some(pipe) = trimmed.find('|') {
+                let after = trimmed[pipe + 1..].trim_start();
+                if after.starts_with(tail) {
+                    return true;
+                }
+            }
+        }
+        cursor = start + head.len();
+    }
+    false
+}
+
+fn word_occurs_at(lower: &str, index: usize, word: &str) -> bool {
+    let bytes = lower.as_bytes();
+    if !lower[index..].starts_with(word) {
+        return false;
+    }
+    index == 0 || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_')
+}
+
+fn blocked_type_pattern(text: &str) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
-    let normalized = lower.split_whitespace().collect::<Vec<_>>().join(" ");
-    let piped_shell = ["| bash", "|bash", "| sh", "|sh", "|zsh", "|zsh"]
-        .iter()
-        .any(|needle| normalized.contains(needle))
-        && (normalized.contains("curl") || normalized.contains("wget"));
-    let sudo_remove = normalized.contains("sudo rm -rf")
-        || normalized.contains("sudo rm -fr")
-        || normalized.contains("rm -rf /");
-    let fork_bomb = normalized.contains(":(){") && normalized.contains(":|:&");
-    piped_shell || sudo_remove || fork_bomb
+    if pipe_to_shell(&lower, "curl", "bash") {
+        return Some(BLOCKED_TYPE_PATTERNS[0]);
+    }
+    if pipe_to_shell(&lower, "curl", "sh") {
+        return Some(BLOCKED_TYPE_PATTERNS[1]);
+    }
+    if pipe_to_shell(&lower, "wget", "bash") {
+        return Some(BLOCKED_TYPE_PATTERNS[2]);
+    }
+    // \bsudo\s+rm\s+-[rf]
+    let mut cursor = 0;
+    while let Some(offset) = lower[cursor..].find("sudo") {
+        let index = cursor + offset;
+        if word_occurs_at(&lower, index, "sudo") {
+            let rest = &lower[index + 4..];
+            let trimmed = rest.trim_start();
+            if trimmed.len() < rest.len() && trimmed.starts_with("rm") {
+                let after_rm = &trimmed[2..];
+                let after_ws = after_rm.trim_start();
+                if after_ws.len() < after_rm.len() {
+                    let bytes = after_ws.as_bytes();
+                    if bytes.len() >= 2
+                        && bytes[0] == b'-'
+                        && (bytes[1] == b'r' || bytes[1] == b'f')
+                    {
+                        return Some(BLOCKED_TYPE_PATTERNS[3]);
+                    }
+                }
+            }
+        }
+        cursor = index + 4;
+    }
+    // \brm\s+-rf\s+/\s*$
+    let tail = lower.trim_end();
+    let mut cursor = 0;
+    while let Some(offset) = tail[cursor..].find("rm") {
+        let index = cursor + offset;
+        if word_occurs_at(tail, index, "rm") {
+            let rest = &tail[index + 2..];
+            let trimmed = rest.trim_start();
+            if trimmed.len() < rest.len() && trimmed.starts_with("-rf") {
+                let after_rm = &trimmed[3..];
+                let after_ws = after_rm.trim_start();
+                if after_ws.len() < after_rm.len() && after_ws == "/" {
+                    return Some(BLOCKED_TYPE_PATTERNS[4]);
+                }
+            }
+        }
+        cursor = index + 2;
+    }
+    let compact: String = lower.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if compact.contains(":(){:|:&}") {
+        return Some(BLOCKED_TYPE_PATTERNS[5]);
+    }
+    None
 }
 
 fn computer_use_handler(
@@ -1368,10 +1507,16 @@ fn computer_use_handler(
         if keys.trim().is_empty() {
             return Err(invalid("key needs keys, e.g. 'cmd+s' or 'return'."));
         }
-        if blocked_key_combo(keys) {
-            return Err(invalid(format!(
-                "blocked key combo in '{keys}': destructive system shortcuts are hard-blocked"
-            )));
+        if let Some(blocked) = blocked_key_combo(keys) {
+            let rendered = blocked
+                .iter()
+                .map(|part| py_repr(part))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Ok(json!({
+                "error": format!("blocked key combo: [{rendered}]"),
+                "hint": "Destructive system shortcuts are hard-blocked.",
+            }));
         }
     }
     if action == "type" {
@@ -1380,10 +1525,11 @@ fn computer_use_handler(
             return Err(invalid("type needs the text to type."));
         }
         if let Some(text) = text {
-            if blocked_type_text(text) {
-                return Err(invalid(
-                    "blocked pattern in type text: dangerous shell patterns cannot be typed via computer_use",
-                ));
+            if let Some(pattern) = blocked_type_pattern(text) {
+                return Ok(json!({
+                    "error": format!("blocked pattern in type text: {}", py_repr(pattern)),
+                    "hint": "Dangerous shell patterns cannot be typed via computer_use.",
+                }));
             }
         }
     }
@@ -1396,9 +1542,31 @@ fn computer_use_handler(
         .unwrap_or(false)
         && str_arg(arguments, "delivery_mode").unwrap_or("background") != "foreground"
     {
-        return Err(invalid(
-            "bring_to_front requires delivery_mode='foreground' (bring_to_front_requires_foreground)",
-        ));
+        return Ok(json!({
+            "error": "bring_to_front requires delivery_mode='foreground'",
+            "code": "bring_to_front_requires_foreground",
+        }));
+    }
+    if action == "drag" {
+        let has_elements = arguments
+            .get("from_element")
+            .is_some_and(|value| !value.is_null())
+            && arguments
+                .get("to_element")
+                .is_some_and(|value| !value.is_null());
+        let src = arguments
+            .get("from_coordinate")
+            .and_then(Value::as_array)
+            .filter(|value| !value.is_empty());
+        let dst = arguments
+            .get("to_coordinate")
+            .and_then(Value::as_array)
+            .filter(|value| !value.is_empty());
+        if !has_elements && !(src.is_some() && dst.is_some()) {
+            return Ok(json!({
+                "error": "drag requires from_coordinate/to_coordinate or from_element/to_element",
+            }));
+        }
     }
     if let Some(modifiers) = arguments.get("modifiers").and_then(Value::as_array) {
         for modifier in modifiers {

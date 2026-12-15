@@ -1549,7 +1549,7 @@ pub fn route_from_chat_id(chat_id: &str) -> Option<String> {
             .decode(token)
             .ok()?;
         let value: Value = serde_json::from_slice(&decoded).ok()?;
-        let route = value.get(2).and_then(Value::as_str)?;
+        let route = value.get(1).and_then(Value::as_str)?;
         return Some(route.to_string());
     }
     if let Some(rest) = chat_id.strip_prefix("webhook:") {
@@ -1963,6 +1963,13 @@ fn domain_of(address: &str) -> String {
     ascii_lower(&address.rsplit_once('@').map(|(_, domain)| domain).unwrap_or(""))
 }
 
+/// DMARC/SPF/DKIM properties may carry either a bare domain or an address.
+fn authentication_domain(value: &str) -> String {
+    let lowered = ascii_lower(value.trim());
+    let domain = lowered.rsplit_once('@').map(|(_, domain)| domain).unwrap_or(&lowered);
+    domain.trim_end_matches('.').to_string()
+}
+
 fn domains_aligned(left: &str, right: &str) -> bool {
     let a = ascii_lower(left.trim()).trim_end_matches('.').to_string();
     let b = ascii_lower(right.trim()).trim_end_matches('.').to_string();
@@ -2191,7 +2198,7 @@ pub fn verify_sender_authentication(
         let domains: Vec<String> = props
             .iter()
             .filter(|(name, _)| names.contains(&name.as_str()))
-            .map(|(_, value)| domain_of(value))
+            .map(|(_, value)| authentication_domain(value))
             .collect();
         (required || !domains.is_empty())
             && domains

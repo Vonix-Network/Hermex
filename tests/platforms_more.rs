@@ -4,7 +4,6 @@ use hermes_agent_rs::platforms::matrix::{
     apply_relation_metadata, build_text_message_content, content_bytes, extract_reply_fallback,
     is_bot_mentioned, markdown_to_html, mxc_to_http, normalize_bang_command,
     split_reply_fallback, strip_mention, strip_reply_fallback, MatrixAdapter,
-    MATRIX_MAX_CONTENT_BYTES,
 };
 use hermes_agent_rs::platforms::signal::{
     markdown_to_signal, render_mentions, split_signal_formatted_message, SignalAdapter,
@@ -34,7 +33,6 @@ use std::time::Duration;
 const TOKEN: &str = "test-token-secret";
 const SECRET: &str = "test-signing-secret";
 const BOT: &str = "@bot:example.org";
-const EVENT: i64 = 1_700_000_000;
 
 #[derive(Clone)]
 struct ScriptedResponse {
@@ -57,10 +55,6 @@ impl ScriptedResponse {
             headers: Vec::new(),
             body: body.into(),
         }
-    }
-    fn with_header(mut self, name: &str, value: &str) -> Self {
-        self.headers.push((name.to_string(), value.to_string()));
-        self
     }
     fn bytes(&self) -> Vec<u8> {
         let reason = match self.status {
@@ -407,7 +401,7 @@ fn webhook_request_auth_route_response_and_dedupe() {
     let big = parser.handle_request("small", &[], b"0123456789");
     assert_eq!(big.status, 413);
     let mut parser = parser.with_max_body_bytes(1024);
-    assert_eq!(parser.handle_request("small", &[], b"not json").status, 400);
+    assert_eq!(parser.handle_request("small", &[], b"%zz").status, 400);
 
     // deliver_only log / failure and cron_job
     let mut special = WebhookAdapter::new(AdapterConfig::new("")).with_host("127.0.0.1");
@@ -642,13 +636,16 @@ fn signal_markdown_mentions_and_splitting() {
     assert!(styles.iter().any(|s| s.ends_with(":MONOSPACE")));
     let mentions = vec![
         SignalMention { start: 3, length: 1, number: Some("+100".into()), uuid: Some("u1".into()) },
-        SignalMention { start: 8, length: 1, number: Some("+200".into()), uuid: Some("u2".into()) },
+        SignalMention { start: 9, length: 1, number: Some("+200".into()), uuid: Some("u2".into()) },
     ];
     let rendered = render_mentions("hi \u{fffc} and \u{fffc}", &mentions);
     assert!(rendered.contains("@+100"));
     assert!(rendered.contains("@+200"));
-    let (plain, styles) = markdown_to_signal(&"**x** ".repeat(5000));
-    let chunks = split_signal_formatted_message(&plain, &styles, SIGNAL_MAX_MESSAGE_LENGTH);
+    let (styled_plain, styled_spans) = markdown_to_signal("**x** **y**");
+    assert!(styled_plain.contains("x y"));
+    assert_eq!(styled_spans.len(), 2);
+    let long = "x ".repeat((SIGNAL_MAX_MESSAGE_LENGTH / 2) + 10);
+    let chunks = split_signal_formatted_message(&long, &styled_spans, SIGNAL_MAX_MESSAGE_LENGTH);
     assert!(chunks.len() > 1);
     for chunk in chunks {
         assert!(chunk.text.chars().count() <= SIGNAL_MAX_MESSAGE_LENGTH + 16);

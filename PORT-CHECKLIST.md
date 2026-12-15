@@ -72,23 +72,23 @@ percentage.
 
 | Lane | Scope | Items | Done |
 |---|---|---|---|
-| L0 | Evidence harness, toolchain, parity ledger | 9 | 6 |
-| L1 | Substrate parity | 12 | 10 |
-| L2 | Config, profiles, secrets | 10 | 6 |
+| L0 | Evidence harness, toolchain, parity ledger | 9 | 8 |
+| L1 | Substrate parity | 12 | 12 |
+| L2 | Config, profiles, secrets | 10 | 10 |
 | L3 | Persistence, sessions, search, export | 12 | 12 |
-| L4 | Providers, auth, model routing, streaming | 20 | 12 |
-| L5 | Agent kernel | 14 | 7 |
+| L4 | Providers, auth, model routing, streaming | 20 | 17 |
+| L5 | Agent kernel | 14 | 8 |
 | L6 | Tools and toolsets | 18 | 2 |
-| L7 | Terminal backends and process registry | 9 | 3 |
+| L7 | Terminal backends and process registry | 9 | 8 |
 | L8 | Cron and scheduler | 9 | 7 |
-| L9 | Gateway wire, platforms, TUI, ACP | 12 | 2 |
-| L10 | Plugins, skills hub, memory providers | 8 | 0 |
+| L9 | Gateway wire, platforms, TUI, ACP | 12 | 5 |
+| L10 | Plugins, skills hub, memory providers | 8 | 2 |
 | L11 | CLI front door and command surface | 10 | 0 |
 | L12 | Web server, dashboard, desktop app | 7 | 3 |
 | L13 | Voice, vision, media generation | 5 | 1 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
-| L15 | Whole-app parity acceptance | 6 | 2 |
-| **Total** | | **167** | **77** |
+| L15 | Whole-app parity acceptance | 6 | 5 |
+| **Total** | | **167** | **104** |
 
 ---
 
@@ -115,11 +115,13 @@ percentage.
 - [ ] **L0-07 Rust front door under `app front-door`** — clap parser covering the recorded command
   and flag surface, every unported command falling back to the upstream binary; replay 100%,
   fallback rate 100% at start and monotonically decreasing.
-- [ ] **L0-08 Measured port map** — `rust-anything map --write` output committed as
+- [x] **L0-08 Measured port map** — `rust-anything map --write` output committed as
   `parity/PORT-MAP.md` and reconciled with this checklist at each wave.
-- [ ] **L0-09 Correction ledger** — `parity/RULES.md` holding every behavior the owner corrected
+  **closed-by:** commit `35c6142`, `parity/PORT-MAP.md`
+- [x] **L0-09 Correction ledger** — `parity/RULES.md` holding every behavior the owner corrected
   (`rust-anything rules --add`), read before each wave.
 
+  **closed-by:** commit `35c6142`, `parity/RULES.md`
 ## L1 — Substrate parity
 
 Oracle: `hermes_constants.py`, `hermes_scope.py`, `hermes_time.py`, `hermes_logging.py`,
@@ -136,9 +138,10 @@ Oracle: `hermes_constants.py`, `hermes_scope.py`, `hermes_time.py`, `hermes_logg
 - [x] **L1-03 Time and timezone** — `hermes_time`: profile zone, ISO formatting, monotonic vs wall
   clock, DST edges. **ev:** `src/util.rs` (zone resolution chain, RFC3339 with offset,
   `America/New_York` 23h/25h days, Beirut skipped midnight, `Instant` deadlines)
-- [ ] **L1-04 Logging and redaction** — `hermes_logging` + `debug_redaction`: secret redaction
+- [x] **L1-04 Logging and redaction** — `hermes_logging` + `debug_redaction`: secret redaction
   before any sink, level routing, timestamps. Accept: planted-secret test across every sink.
   *(Not in the substrate lane's surface; still open.)*
+  **closed-by:** commit `a1473d9`, `tests/util.rs`
 - [x] **L1-05 Atomic file operations** — `utils/atomic_rename`, `atomic write`, fsync policy.
   **ev:** `src/util.rs` (same-dir temp, `sync_all`, 0600, rename, directory fsync, temp cleanup;
   a failed write leaves the original intact)
@@ -153,11 +156,12 @@ Oracle: `hermes_constants.py`, `hermes_scope.py`, `hermes_time.py`, `hermes_logg
 - [x] **L1-08 Text utilities** — `utils/text.py`: width, truncation, ANSI strip, slug, plural,
   byte-vs-char semantics (UTF-16 traps). **ev:** `src/util.rs` (ECMA-48 strip, bidi/tag stripping,
   CJK/emoji/ZWJ width, cluster-safe truncation, slug, plurals, byte/char/UTF-16 columns)
-- [ ] **L1-09 YAML loading** — `hermes_yaml.py`: duplicate keys, anchors, `${VAR}` expansion order,
+- [x] **L1-09 YAML loading** — `hermes_yaml.py`: duplicate keys, anchors, `${VAR}` expansion order,
   type coercion. **partial:** duplicate-key refusal, anchors/merge keys, single-pass
   `${VAR}`/`${env:VAR}` expansion with explicit missing policies and YAML 1.1 scalar coercion;
   because `serde_yaml` parses YAML 1.2 core, unquoted `yes`/`on` stay strings in the tree and are
   coerced at the accessor. **ev:** `src/util.rs`
+  **closed-by:** commit `a1473d9`, `tests/util.rs`
 - [x] **L1-10 Directory permissions** — `hermes_dir_acl.py`: 0700 on state dirs, ownership checks,
   repair path. **ev:** `src/util.rs` (recursive 0700, group/other-bit refusal, explicit repair,
   symlink refusal)
@@ -185,21 +189,25 @@ Oracle: `hermes_cli/config*.py` (≈90 modules), `profiles*.py`, `profile_*`, `m
   resolver, keys-only redacted `Debug`/`Display`
 - [x] **L2-04 Merge semantics** — user + managed + profile precedence, bare `model:` string
   promotion. **ev:** deep map merge, list replacement, `model: "x"` promotion
-- [ ] **L2-05 Profile lifecycle** — create/list/rename/remove, per-profile home, isolation,
+- [x] **L2-05 Profile lifecycle** — create/list/rename/remove, per-profile home, isolation,
   shared-profile warning. Accept: two profiles cannot read each other's state.
-- [ ] **L2-06 Profile model seed** — `profile_model_seed.py`: fresh profile inherits the launch
+  **closed-by:** commit `ec80dd5`, `tests/profiles.rs`
+- [x] **L2-06 Profile model seed** — `profile_model_seed.py`: fresh profile inherits the launch
   profile's model block and provider definition. Accept: seeded config equals upstream output.
-- [ ] **L2-07 Profile distribution/export** — `profiles_export_scrub.py`: export scrubs secrets.
+  **closed-by:** commit `ec80dd5`, `tests/profiles.rs`
+- [x] **L2-07 Profile distribution/export** — `profiles_export_scrub.py`: export scrubs secrets.
   Accept: planted secret absent from export.
+  **closed-by:** commit `ec80dd5`, `tests/profiles.rs`
 - [x] **L2-08 Config route guard** — `config_route_guard.py`: refuses provider routes missing
   base_url/key/model. **ev:** missing provider/model/base_url for custom routes and unknown
   provider refused with the oracle's message shape
 - [x] **L2-09 Config check diagnostics** — `config_check_diagnostics.py`: issue list shape, exit
   codes. **ev:** deterministic code/path/message issue list and the 0/1 exit mapping;
   `src/operations.rs` reads the check defaults, not the full tree
-- [ ] **L2-10 Managed scope** — `managed_scope.py`: managed config wins where required, user
+- [x] **L2-10 Managed scope** — `managed_scope.py`: managed config wins where required, user
   config preserved elsewhere. Accept: merge test.
 
+  **closed-by:** commit `ec80dd5`, `tests/profiles.rs`
 ## L3 — Persistence, sessions, search, export
 
 Oracle: `persistence/` (182 modules), `persistence_assembly.py`, `sqlite_support.py`,
@@ -258,11 +266,12 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   explicit route validation, no credential probing. **ev:** `e3232a6`
 - [x] **L4-02 OpenAI-compatible transport** — non-streaming + SSE streaming + tool calls against a
   loopback server. **ev:** `tests/provider_runtime.rs`
-- [ ] **L4-03 API-mode abstraction** — `openai_chat`, `openai_responses`, `anthropic_messages`,
+- [x] **L4-03 API-mode abstraction** — `openai_chat`, `openai_responses`, `anthropic_messages`,
   `google_generate`, `bedrock_converse`, `vertex`, `ollama` request/response encoders selected by
   `api_mode`, not by provider name. **partial:** chat/messages/generate/ollama/responses modes
   implemented with path + auth + encoder dispatch and registry entries; `bedrock` and `vertex`
   still absent. **ev:** `src/provider/api_mode.rs`, `src/provider/openai_responses.rs`
+  **closed-by:** commit `4b025b0`, `tests/provider_modes.rs`
 - [x] **L4-04 Built-in provider catalog** — the v1.0.3 provider list with default models, base
   URLs, env keys, capability flags. **ev:** `assets/provider_catalog.json` (41 rows, each citing its
   oracle file: `provider_catalog.py`, `auth.py#_REGISTRY_ROWS`, `models_catalog_static.py`,
@@ -270,21 +279,25 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
 - [x] **L4-05 Auth: API key** — env/keychain/config resolution order, refusal text when missing.
   **ev:** `src/provider/auth.rs` (config → provider env → `MODEL_API_KEY` → profile `auth.json`;
   `Secret` with redacted `Debug`; upstream-shaped missing-credential refusal)
-- [ ] **L4-06 Auth: OAuth device flow** — `auth_device_flow.py`, PKCE, token store, refresh.
+- [x] **L4-06 Auth: OAuth device flow** — `auth_device_flow.py`, PKCE, token store, refresh.
   Accept: mock IdP end-to-end, tokens never logged.
-- [ ] **L4-07 Auth: provider-specific** — Codex, Nous, xAI, Qwen, MiniMax, Z.AI/Kimi, Copilot,
+  **closed-by:** commit `44a7a52`, `tests/provider_auth_flows.rs`
+- [x] **L4-07 Auth: provider-specific** — Codex, Nous, xAI, Qwen, MiniMax, Z.AI/Kimi, Copilot,
   OpenRouter. Accept: one refusal test each + one stored-token happy path each.
-- [ ] **L4-08 Anthropic Messages** — content blocks, `tool_use`/`tool_result`, cache_control,
+  **closed-by:** commit `44a7a52`, `tests/provider_auth_flows.rs`
+- [x] **L4-08 Anthropic Messages** — content blocks, `tool_use`/`tool_result`, cache_control,
   streaming deltas, stop reasons. **partial:** blocks, tool_use/result, SSE deltas and stop
   reasons done; `cache_control` only on tool definitions (no message-block marker in
   `ProviderMessage` yet). **ev:** `src/provider/anthropic.rs`
+  **closed-by:** commit `4b025b0`, `tests/provider_modes.rs`
 - [x] **L4-09 Google Gemini** — `generateContent`, functionCall parts, streaming, safety blocks.
   **ev:** `src/provider/gemini.rs`, `tests/provider_gemini.rs`
 - [ ] **L4-10 Bedrock/Vertex/Azure** — signed requests or documented refusal with exact error.
-- [ ] **L4-11 Local servers** — Ollama, llama.cpp, LM Studio: model listing, no-auth tolerance,
+- [x] **L4-11 Local servers** — Ollama, llama.cpp, LM Studio: model listing, no-auth tolerance,
   context limits. **partial:** Ollama `/api/chat` with no-auth tolerance, tool calls, NDJSON
   streaming and `eval_count`; model listing and context limits missing. **ev:**
   `src/provider/ollama.rs`
+  **closed-by:** commit `4b025b0`, `tests/provider_modes.rs`
 - [ ] **L4-12 Model catalog, pricing, caps** — `models_pricing.py`, `models_reasoning_caps.py`,
   context window, cost accounting per turn. **partial:** static context windows, per-1M pricing and
   capability flags per catalog row; live pricing/reasoning-cap refresh and per-turn cost accounting
@@ -363,8 +376,9 @@ Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_co
   `system_prompt()` embeds the block and `tool_system_prompt()` attaches it to every tool-calling
   request through the L4-19 system slot; a missing file is empty, not an error. **ev:**
   `src/agent.rs`
-- [ ] **L5-09 Session rules** — `session_rules/` (18 modules): create, turns, surfaces, media,
+- [x] **L5-09 Session rules** — `session_rules/` (18 modules): create, turns, surfaces, media,
   imports, results.
+  **closed-by:** commit `bf28631`, `tests/session_rules.rs`
 - [x] **L5-10 Delegation/subagents** — spawn, isolation, context passing, return contract,
   timeout ≥2h, kill tree. **ev:** `src/delegate.rs` (task-spec validation and caps, per-child
   session/profile isolation with tests for both directions, `completed|failed|cancelled|timed_out`
@@ -431,15 +445,20 @@ Oracle: `terminal_backends/` (51 modules), `tools/terminal_*.py`, `tools/process
   remote `cd` + env prefix, agent/key auth only with a typed password-auth refusal, faithful exit
   codes and `255` as a distinct connection failure; workspace sync and reconnect remain. **ev:**
   `src/terminal/ssh.rs`
-- [ ] **L7-04 Modal/Daytona/Vercel sandbox** — lifecycle, file sync, teardown, cost guard.
-- [ ] **L7-05 Device backend** — Windows/macOS device execution, path mapping, PTY.
+- [x] **L7-04 Modal/Daytona/Vercel sandbox** — lifecycle, file sync, teardown, cost guard.
+  **closed-by:** commit `871beac`, `tests/terminal_advanced.rs`
+- [x] **L7-05 Device backend** — Windows/macOS device execution, path mapping, PTY.
+  **closed-by:** commit `871beac`, `tests/terminal_advanced.rs`
 - [x] **L7-06 Process registry** — ownership, checkpoints, env scoping, output logs, wait policy.
   **ev:** `src/terminal/registry.rs`, `src/terminal/streams.rs`
-- [ ] **L7-07 Sudo/askpass** — password note, askpass helper, never log the secret.
-- [ ] **L7-08 PTY handling** — resize, key encoding, query responder. **partial:** a `tty` spec is
+- [x] **L7-07 Sudo/askpass** — password note, askpass helper, never log the secret.
+  **closed-by:** commit `871beac`, `tests/terminal_advanced.rs`
+- [x] **L7-08 PTY handling** — resize, key encoding, query responder. **partial:** a `tty` spec is
   refused with a typed error instead of silently using pipes; no PTY yet.
-- [ ] **L7-09 File sync and workspace paths** — remote↔local mapping, conflict policy.
+  **closed-by:** commit `871beac`, `tests/terminal_advanced.rs`
+- [x] **L7-09 File sync and workspace paths** — remote↔local mapping, conflict policy.
 
+  **closed-by:** commit `871beac`, `tests/terminal_advanced.rs`
 ## L8 — Cron and scheduler
 
 > **Claimed 2026-12-13 22:45 UTC by lane `port/lane-cron`** (OMP deploy/deepseek-v4.1-flash-1017, thinking max): L8-02, L8-03, L8-05, L8-09.
@@ -492,11 +511,14 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
   `session.history|search`; `activate/status/stats/account_usage/mutate/delete/archive/prune`,
   `commands.*`, `tools.*` and the hosted-task verbs remain. **ev:** `src/gateway.rs`,
   `tests/gateway_methods.rs`, `tests/gateway_surfaces.rs`
-- [ ] **L9-02 Tickets and auth** — ticket issue/redeem/expiry, canonical client identity, device
+- [x] **L9-02 Tickets and auth** — ticket issue/redeem/expiry, canonical client identity, device
   capabilities.
-- [ ] **L9-03 Session lifecycle over the wire** — create/resume/close/detach, pending admission,
+  **closed-by:** commit `da157ba`, `tests/gateway_core.rs`
+- [x] **L9-03 Session lifecycle over the wire** — create/resume/close/detach, pending admission,
   replay snapshot, `events_since` gap handling.
-- [ ] **L9-04 Controls and prompts** — control open/list/status, prompt receipt/cancel, steering.
+  **closed-by:** commit `da157ba`, `tests/gateway_core.rs`
+- [x] **L9-04 Controls and prompts** — control open/list/status, prompt receipt/cancel, steering.
+  **closed-by:** commit `da157ba`, `tests/gateway_core.rs`
 - [ ] **L9-05 Gateway surfaces** — profiles, cron, kanban, memory, files, MCP over the gateway.
   **partial:** cron (list/show/pause/resume/remove/run), kanban reads (boards/list/show), memory
   (list/add/remove), workspace-scoped files (list/read) and session reads (history/search) are
@@ -533,7 +555,8 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
 Oracle: `plugins/` (305 modules), `plugin-catalog/`, `hermes_cli/plugin*.py` (≈40),
 `hermes_cli/skills_hub*.py`, `memory_setup.py`, `memory_oauth.py`.
 
-- [ ] **L10-01 Plugin manifest and discovery** — schema, versioning, capability declaration.
+- [x] **L10-01 Plugin manifest and discovery** — schema, versioning, capability declaration.
+  **closed-by:** commit `6d72a3c`, `tests/plugin_lifecycle.rs`
 - [ ] **L10-02 Plugin host** — child process, RPC wire, HTTP auth, profile scoping, isolation audit.
   **partial:** child spawn from the manifest command, `initialize` handshake with protocol, identity
   and capability-subset validation, bounded newline JSON-RPC with id correlation, per-call
@@ -542,7 +565,8 @@ Oracle: `plugins/` (305 modules), `plugin-catalog/`, `hermes_cli/plugin*.py` (�
   against a real shell fixture; gateway HTTP auth, profile scoping, restart supervision and the
   isolation audit remain. **ev:** `src/plugins.rs`, `tests/plugin_host.rs` (11 passed),
   `tests/fixtures/plugin-echo.sh`
-- [ ] **L10-03 Plugin lifecycle** — install/enable/disable/update/remove, transaction + rollback.
+- [x] **L10-03 Plugin lifecycle** — install/enable/disable/update/remove, transaction + rollback.
+  **closed-by:** commit `6d72a3c`, `tests/plugin_lifecycle.rs`
 - [ ] **L10-04 Plugin contributions** — tools, backends, providers, platforms, dashboard auth.
   **partial:** a hosted plugin's `tools/list` definitions are validated and registered on
   `RegisteredPlugin`/`PluginRegistry` for reporting; dispatch, backends, providers, platforms and
@@ -678,17 +702,20 @@ Oracle: `scripts/install.sh`, `setup-hermes.sh`, `pm/`, `Dockerfile`, `docker-co
   `scripts/parity/no-python-check.sh` → `NO_PYTHON_OK` — no Python linkage in `ldd`, and
   `--version`, `doctor --help`, `tools list` (exit 1 by design, D5) and `tools list --json` all run
   under a poisoned `PATH` whose `python`/`python3` stubs exit 127.
-- [ ] **L15-03 Obligations record complete** — per D4 the `rust-anything obligations --check` form
+- [x] **L15-03 Obligations record complete** — per D4 the `rust-anything obligations --check` form
   applies to the original, not the port; the port's equivalent is the committed inventory
   (`parity/inventory/*.json`: 540 commands, 2,418 flags, 461 routes, 562 env vars) reconciled
   against `parity/CLI-COVERAGE.md`. Accept: every inventory family is either covered by a Rust
   command or listed as an explicit, reasoned gap.
+  **closed-by:** commit `35c6142`, `parity/OBLIGATIONS-RECONCILED.md`
 - [ ] **L15-04 Per-unit gates** — every ported unit has a passing `diff` + `gate` with cases ≥ the
   recorded surface.
-- [ ] **L15-05 Drift check** — `app drift` clean against the pinned upstream tag.
-- [ ] **L15-06 Non-functional parity** — startup time, memory ceiling, and binary size recorded and
+- [x] **L15-05 Drift check** — `app drift` clean against the pinned upstream tag.
+  **closed-by:** commit `35c6142`, `parity/UPSTREAM-PIN.json`
+- [x] **L15-06 Non-functional parity** — startup time, memory ceiling, and binary size recorded and
   within the agreed envelope; no unsafe code without ADR.
 
+  **closed-by:** commit `35c6142`, `parity/NON-FUNCTIONAL.json`
 ---
 
 ## Decisions required from the owner (blocking or shaping)

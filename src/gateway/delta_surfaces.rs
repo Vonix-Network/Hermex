@@ -645,7 +645,10 @@ fn profiles_configure(
         }
     }
     let _ = write_yaml(&home.home, &yaml);
-    let ok_value = applied.values().all(|v| v.as_bool().unwrap_or(false));
+    let ok_value = applied
+        .values()
+        .filter(|value| value.is_boolean())
+        .all(|value| value.as_bool().unwrap_or(false));
     let mut result = json!({
         "ok": if applied.is_empty() { true } else { ok_value },
         "applied": Value::Object(applied),

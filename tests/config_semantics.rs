@@ -32,7 +32,7 @@ fn yaml(text: &str) -> Value {
 #[test]
 fn defaults_match_the_pinned_oracle_shape() {
     let defaults = config::default_config();
-    assert_eq!(config::config_version(&defaults), Some(58));
+    assert_eq!(config::config_version(&defaults), Some(59));
     assert_eq!(
         config::get(&defaults, "model").and_then(Value::as_str),
         Some("")
@@ -129,16 +129,16 @@ custom_extension:
 
     let report = config::migrate(&home).unwrap();
     assert_eq!(report.from_version, 30);
-    assert_eq!(report.to_version, 58);
+    assert_eq!(report.to_version, 59);
     assert_eq!(report.applied.first(), Some(&31));
-    assert_eq!(report.applied.last(), Some(&58));
+    assert_eq!(report.applied.last(), Some(&59));
     assert!(report.changed);
     let backup = report.backup.as_ref().expect("migration backup");
     assert_eq!(backup, &root.join("config.yaml.bak"));
     assert_eq!(fs::read_to_string(backup).unwrap(), fixture);
 
     let migrated = yaml(&fs::read_to_string(&path).unwrap());
-    assert_eq!(config::config_version(&migrated), Some(58));
+    assert_eq!(config::config_version(&migrated), Some(59));
     assert_eq!(
         config::get(&migrated, "model.provider").and_then(Value::as_str),
         Some("openrouter")
@@ -172,7 +172,7 @@ custom_extension:
     );
 
     let second = config::migrate(&home).unwrap();
-    assert_eq!(second.from_version, 58);
+    assert_eq!(second.from_version, 59);
     assert!(!second.changed);
     assert!(second.applied.is_empty());
     assert!(second.backup.is_none());
@@ -224,7 +224,7 @@ voice:
     )
     .unwrap();
     let report = config::migrate(&home).unwrap();
-    assert_eq!(report.to_version, 58);
+    assert_eq!(report.to_version, 59);
     let migrated = yaml(&fs::read_to_string(home.config_path()).unwrap());
 
     assert_eq!(
@@ -302,7 +302,7 @@ custom_providers:
         config::get(&migrated, "providers.lab-endpoint.base_url").and_then(Value::as_str),
         Some("https://lab.example/v1")
     );
-    assert_eq!(config::config_version(&migrated), Some(58));
+    assert_eq!(config::config_version(&migrated), Some(59));
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -311,23 +311,23 @@ custom_providers:
 fn migration_refuses_a_newer_stamp_and_stamps_an_unversioned_file() {
     let (root, home) = temp_home("migrate-newer");
     let path = home.config_path();
-    let newer = "_config_version: 59\nmodel: keep\n";
+    let newer = "_config_version: 60\nmodel: keep\n";
     fs::write(&path, newer).unwrap();
     let error = config::migrate(&home).unwrap_err().to_string();
-    assert!(error.contains("newer than supported version 58"), "{error}");
+    assert!(error.contains("newer than supported version 59"), "{error}");
     assert_eq!(fs::read_to_string(&path).unwrap(), newer);
     assert!(!root.join("config.yaml.bak").exists());
 
     let mut value = yaml("model: bare-model\n");
     let report = config::migrate_value(&mut value).unwrap();
     assert_eq!(report.from_version, 0);
-    assert_eq!(config::config_version(&value), Some(58));
+    assert_eq!(config::config_version(&value), Some(59));
     assert_eq!(
         config::get(&value, "model").and_then(Value::as_str),
         Some("bare-model")
     );
 
-    let mut current = yaml("_config_version: 58\nmodel: unchanged\n");
+    let mut current = yaml("_config_version: 59\nmodel: unchanged\n");
     let original = current.clone();
     let report = config::migrate_value(&mut current).unwrap();
     assert!(!report.changed);

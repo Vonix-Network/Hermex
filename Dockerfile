@@ -29,8 +29,7 @@ ENV HERMES_HOME=/home/nonroot/.hermes
 USER nonroot:nonroot
 VOLUME ["/home/nonroot/.hermes"]
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
-    CMD ["/usr/local/bin/hermes", "status"]
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 CMD ["/usr/local/bin/hermes", "status"]
 
 ENTRYPOINT ["/usr/local/bin/hermes"]
 CMD ["gateway", "run"]

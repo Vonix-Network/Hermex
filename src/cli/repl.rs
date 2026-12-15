@@ -200,7 +200,7 @@ pub fn run(
             } else {
                 agent.chat(input, session_id.as_deref(), None)
             };
-            if let Ok((content, sid)) = &result {
+            if let Ok((sid, content)) = &result {
                 session_id = Some(sid.clone());
                 if !wrote_text && !content.is_empty() {
                     write!(std::io::stdout(), "{content}")?;

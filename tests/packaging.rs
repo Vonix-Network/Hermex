@@ -252,7 +252,7 @@ fn update_channel_accepts_documented_names_and_refuses_unknown() {
     let scratch = Scratch::new("channels");
     let home = scratch.path("hermes");
 
-    for channel in ["stable", "beta", "dev"] {
+    for channel in ["stable", "canary", "main", "team-2"] {
         let output = Command::new(HERMES)
             .args(["update", "--check", "--channel", channel])
             .env("HERMES_HOME", &home)
@@ -264,17 +264,22 @@ fn update_channel_accepts_documented_names_and_refuses_unknown() {
         assert_eq!(report["request"]["channel"], channel);
     }
 
-    let output = Command::new(HERMES)
-        .args(["update", "--check", "--channel", "nightly"])
-        .env("HERMES_HOME", &home)
-        .output()
-        .unwrap();
-    assert!(!output.status.success(), "unknown channel was accepted");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("invalid choice: 'nightly' (choose from 'stable', 'beta', 'dev')"),
-        "unexpected refusal:\n{stderr}"
-    );
+    for invalid in ["Nightly", "con", "com1", "a--b"] {
+        let output = Command::new(HERMES)
+            .args(["update", "--check", "--channel", invalid])
+            .env("HERMES_HOME", &home)
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "invalid channel {invalid} was accepted"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Invalid channel name"),
+            "unexpected refusal for {invalid}:\n{stderr}"
+        );
+    }
 }
 
 #[test]

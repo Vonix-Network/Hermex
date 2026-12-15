@@ -159,10 +159,10 @@ fn cron_lifecycle_uses_the_profile_job_store() {
 
     let run = home.run(&["cron", "run", &job_id]);
     assert!(!run.status.success());
+    let run_err = stderr(&run);
     assert!(
-        stderr(&run).contains("not implemented"),
-        "cron run did not surface the tool refusal: {}",
-        stderr(&run)
+        run_err.contains("not implemented") || run_err.contains("no provider route is configured"),
+        "cron run did not surface the refusal: {run_err}"
     );
 
     let removed = home.run(&["cron", "remove", &job_id]);

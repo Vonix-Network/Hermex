@@ -413,6 +413,10 @@ pub fn intercept(raw: &[OsString]) -> Option<FrontDoorError> {
     if let Some(family) = FAMILIES.iter().find(|family| family.command == command) {
         match family.status {
             FamilyStatus::Refused { capability, usage } => {
+                let wants_help = rest.iter().any(|token| token == "-h" || token == "--help");
+                if wants_help && super::frontdoor::has_command_help(command) {
+                    return None;
+                }
                 return Some(refusal(command, capability, usage));
             }
             FamilyStatus::Wired => {

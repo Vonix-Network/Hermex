@@ -566,9 +566,12 @@ async fn absent_hosts_and_missing_compressors_refuse_precisely() {
     .await;
     assert_not_found(&missing_session);
 
-    let reload = call_error(&mut socket, 4, "reload.mcp", json!({"confirm": true})).await;
-    assert_error_reason(&reload, -32601, "method_not_available");
-    assert_eq!(reload["data"]["capability"], "mcp_host");
+    let reload = call_ok(&mut socket, 4, "reload.mcp", json!({"confirm": true})).await;
+    assert_eq!(reload["status"], "reloaded");
+    assert!(reload["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("MCP servers reconciled"));
 
     let reload_missing = call_error(
         &mut socket,

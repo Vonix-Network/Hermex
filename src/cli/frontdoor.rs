@@ -312,6 +312,10 @@ pub fn intercept(raw: &[OsString]) -> Option<FrontDoorError> {
     None
 }
 
+pub fn has_command_help(command: &str) -> bool {
+    command_help(command).is_some()
+}
+
 /// Help for the v1.0.4 subcommands whose parser text changed; other nested
 /// help stays with clap.
 fn subcommand_help(command: &str, prefix: &[String]) -> Option<&'static str> {

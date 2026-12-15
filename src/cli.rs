@@ -12,19 +12,25 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use rand::{rngs::OsRng, RngCore};
 use serde_json::json;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod cron;
+mod doctor;
 pub mod families;
 mod frontdoor;
 mod logs;
 mod memory;
 mod models;
+mod models_picker;
 mod oneshot;
+mod pm;
+mod repl;
+mod setup;
 mod skills;
+mod update;
 
 pub use cron::CronArgs;
 pub use logs::LogsArgs;
@@ -114,6 +120,8 @@ pub enum Command {
     Skills(SkillsArgs),
     /// List configured provider/model routes
     Models(ModelsArgs),
+    /// List the provider catalog with pricing and capabilities
+    Providers(ProvidersArgs),
     /// Show or set the default model and provider
     Model(ModelArgs),
     /// View and filter Hermes log files
@@ -134,6 +142,93 @@ pub enum Command {
     Secrets(families::SecretsArgs),
     /// Detect a project's run recipe and smoke-test it
     Verify(families::VerifyArgs),
+    /// List, switch, and tweak skins
+    Skin(SkinArgs),
+    /// Build and launch the native desktop app
+    #[command(alias = "gui")]
+    Desktop(DesktopArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SkinArgs {
+    #[command(subcommand)]
+    pub command: Option<CliSkinCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CliSkinCommand {
+    /// List available skins
+    List,
+    /// Switch the active skin
+    Use {
+        /// Skin name
+        name: String,
+    },
+    /// Set one color of the active skin (e.g. `skin set ui_tool '#00FFFF'`)
+    Set {
+        /// Color key (e.g. ui_tool, ui_accent, background)
+        key: String,
+        /// Hex color (#rrggbb)
+        value: String,
+        /// Target a specific skin instead of the active one
+        #[arg(long)]
+        skin: Option<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(
+    about = "Launch the Hermes Electron desktop app. By default this installs workspace Node dependencies, builds the current OS's unpacked Electron app, then launches that packaged artifact."
+)]
+pub struct DesktopArgs {
+    /// Launch via `electron .` against apps/desktop/dist instead of the packaged app
+    #[arg(long)]
+    pub source: bool,
+    /// Build the desktop app but do not launch it
+    #[arg(long)]
+    pub build_only: bool,
+    /// Enable deterministic desktop boot delays for validating startup UI
+    #[arg(long)]
+    pub fake_boot: bool,
+    /// Skip the installed Hermes runtime (~/.hermes/hermes-agent) so no local backend starts
+    #[arg(long)]
+    pub ignore_existing: bool,
+    /// Override the Hermes source root used by Desktop (sets HERMES_DESKTOP_HERMES_ROOT)
+    #[arg(long)]
+    pub hermes_root: Option<String>,
+    /// Initial project directory for Desktop chat sessions (sets HERMES_DESKTOP_CWD)
+    #[arg(long)]
+    pub cwd: Option<String>,
+    /// Skip pnpm install/package and launch the existing unpacked app from apps/desktop/release
+    #[arg(long)]
+    pub skip_build: bool,
+    /// Show the local-models UI in the desktop app
+    #[arg(long)]
+    pub local: bool,
+    /// Force a full rebuild even if the content stamp matches
+    #[arg(long)]
+    pub force_build: bool,
+    /// macOS only: create/import a self-signed code-signing certificate
+    #[arg(long)]
+    pub setup_tcc_identity: bool,
+    /// Certificate name to create/use for --setup-tcc-identity
+    #[arg(long, default_value = "Hermes Local Signing")]
+    pub identity: String,
+    /// Linux only: install an AppArmor profile and exit
+    #[arg(long)]
+    pub install_apparmor_profile: bool,
+    /// Close the preview pane and exit its fullscreen
+    #[arg(long)]
+    pub close_preview: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ProvidersArgs {
+    /// Optional provider slug or alias to show in detail
+    pub provider: Option<String>,
+    /// Output JSON instead of a table
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -193,10 +288,13 @@ pub struct UpdateArgs {
     pub set_channel: Option<String>,
     #[arg(long = "install-id")]
     pub install_id: bool,
-    #[arg(long, value_parser = parse_release_channel)]
+    #[arg(long, value_parser = parse_channel)]
     pub channel: Option<String>,
     #[arg(long = "no-gateway-restart")]
     pub no_gateway_restart: bool,
+    /// Roll back to the previous recorded update target (or a named target/sha)
+    #[arg(long, value_name = "TARGET", num_args = 0..=1, default_missing_value = "")]
+    pub rollback: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -462,6 +560,12 @@ pub struct ChatArgs {
     /// Per-call tool timeout in milliseconds when --tools is enabled.
     #[arg(long, requires = "tools")]
     pub tool_timeout_ms: Option<u64>,
+    /// Force the line-oriented interactive REPL even when stdin is not a TTY
+    #[arg(long)]
+    pub repl: bool,
+    /// Run the chat session in a dedicated git worktree (v1.0.4 -w/--worktree)
+    #[arg(short = 'w', long = "worktree")]
+    pub worktree: bool,
 }
 
 #[derive(Debug, Clone, ValueEnum)]
@@ -647,18 +751,6 @@ fn parse_channel(value: &str) -> Result<String, String> {
         .ok_or_else(|| "Invalid channel name".to_owned())
 }
 
-/// Release channels accepted by `hermes update --channel`. `packaging/CHANNELS.md`
-/// is the resolution authority; this parser only refuses names outside it.
-fn parse_release_channel(value: &str) -> Result<String, String> {
-    if matches!(value, "stable" | "beta" | "dev") {
-        Ok(value.to_owned())
-    } else {
-        Err(format!(
-            "invalid choice: '{value}' (choose from 'stable', 'beta', 'dev')"
-        ))
-    }
-}
-
 fn setup_section_name(section: Option<SetupSectionArg>) -> Option<&'static str> {
     section.map(|section| match section {
         SetupSectionArg::Model => "model",
@@ -670,6 +762,24 @@ fn setup_section_name(section: Option<SetupSectionArg>) -> Option<&'static str> 
         SetupSectionArg::Agent => "agent",
     })
 }
+/// v1.0.4 adds a top-level `hermes providers` command. The pinned front-door
+/// table (non-owned) predates it and would refuse the name, so recognize the
+/// command here before front-door interception and let clap parse it.
+fn top_level_is_providers(args: &[std::ffi::OsString]) -> bool {
+    let mut index = 1;
+    while index < args.len() {
+        let token = args[index].to_string_lossy();
+        match token.as_ref() {
+            "-p" | "--profile" => index += 2,
+            "--ignore-user-config" => index += 1,
+            _ if token.starts_with("--profile=") => index += 1,
+            "providers" => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
 pub fn parse<I, T>(args: I) -> Result<Cli, CliError>
 where
     I: IntoIterator<Item = T>,
@@ -680,6 +790,9 @@ where
         .map(Into::into)
         .collect::<Vec<std::ffi::OsString>>();
     let args = oneshot::normalize(args)?;
+    if top_level_is_providers(&args) {
+        return Cli::try_parse_from(args).map_err(CliError::from);
+    }
     if let Some(error) = families::intercept(&args) {
         return Err(CliError::FrontDoor(error));
     }
@@ -708,16 +821,17 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Project(args)) => project_command(&home, args),
         Some(Command::Mcp(args)) => mcp_command(&home, ignore_user_config, args),
         Some(Command::Plugins(args)) => plugins_command(args),
-        Some(Command::Setup(args)) => setup_command(&home, ignore_user_config, args),
-        Some(Command::Update(args)) => update_command(&home, ignore_user_config, args),
-        Some(Command::Pm(args)) => pm_command(&home, ignore_user_config, args),
-        Some(Command::Doctor(args)) => doctor_command(&home, ignore_user_config, args),
+        Some(Command::Setup(args)) => setup::setup_command(&home, ignore_user_config, args),
+        Some(Command::Update(args)) => update::update_command(&home, ignore_user_config, args),
+        Some(Command::Pm(args)) => pm::pm_command(&home, ignore_user_config, args),
+        Some(Command::Doctor(args)) => doctor::doctor_command(&home, ignore_user_config, args),
         Some(Command::Status) => status(&home, ignore_user_config),
         Some(Command::Chat(args)) => chat(&home, ignore_user_config, args),
         Some(Command::Cron(args)) => cron::cron_command(&home, args),
         Some(Command::Memory(args)) => memory::memory_command(&home, args),
         Some(Command::Skills(args)) => skills::skills_command(&home, args),
         Some(Command::Models(args)) => models::models_command(&home, ignore_user_config, args),
+        Some(Command::Providers(args)) => models::providers_command(&home, ignore_user_config, args),
         Some(Command::Model(args)) => models::model_command(&home, ignore_user_config, args),
         Some(Command::Logs(args)) => logs::logs_command(&home, args),
         Some(Command::Kanban(args)) => kanban_command(&home, args),
@@ -728,125 +842,29 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::PromptSize(args)) => families::prompt_size(&home, ignore_user_config, args),
         Some(Command::Secrets(args)) => families::secrets(&home, ignore_user_config, args),
         Some(Command::Verify(args)) => families::verify(args),
+        Some(Command::Skin(args)) => {
+            let command = match args.command.unwrap_or(CliSkinCommand::List) {
+                CliSkinCommand::List => crate::skin::SkinCommand::List,
+                CliSkinCommand::Use { name } => crate::skin::SkinCommand::Use { name },
+                CliSkinCommand::Set { key, value, skin } => {
+                    crate::skin::SkinCommand::Set { key, value, skin }
+                }
+            };
+            crate::skin::skin_command(&home, ignore_user_config, command)
+        }
+        Some(Command::Desktop(args)) => crate::desktop::desktop_command(&home, &args),
     }
 }
 
 /// Upstream `ConfigIgnoredError` refusal: a run that ignores user config
 /// serves built-in defaults, so a settings-changing command is refused
 /// instead of editing a view that is not the file.
-fn config_ignored_error() -> AppError {
+pub(crate) fn config_ignored_error() -> AppError {
     AppError::InvalidInput(
         "config.yaml is ignored in this run (--ignore-user-config, --safe-mode): \
          start Hermes without it to change settings"
             .to_owned(),
     )
-}
-
-fn setup_command(
-    home: &ProfileHome,
-    ignore_user_config: bool,
-    args: SetupArgs,
-) -> Result<String, AppError> {
-    if ignore_user_config {
-        return Err(config_ignored_error());
-    }
-    if !args.non_interactive {
-        return Err(operations::unsupported_effect("interactive setup"));
-    }
-    if args.reset || args.reconfigure || args.quick || args.portal {
-        return Err(operations::unsupported_effect(
-            "setup configuration changes",
-        ));
-    }
-    operations::setup_preflight(home, setup_section_name(args.section), ignore_user_config)
-}
-
-fn update_command(
-    home: &ProfileHome,
-    ignore_user_config: bool,
-    args: UpdateArgs,
-) -> Result<String, AppError> {
-    if ignore_user_config {
-        return Err(config_ignored_error());
-    }
-    if args.list_venv_holders {
-        return Err(operations::unsupported_effect(
-            "venv-holder process inspection",
-        ));
-    }
-    if args.install_id {
-        return Err(operations::unsupported_effect("install identity discovery"));
-    }
-    if args.gateway
-        || args.no_backup
-        || args.backup
-        || args.yes
-        || args.keep_stash
-        || args.switch_branch
-        || args.force
-        || args.force_venv
-        || args.set_channel.is_some()
-        || args.no_gateway_restart
-    {
-        return Err(operations::unsupported_effect("live update"));
-    }
-    if !args.check && !args.plan {
-        return Err(operations::unsupported_effect("live update"));
-    }
-    let mode = if args.plan { "plan" } else { "check" };
-    operations::update_preflight(
-        home,
-        mode,
-        args.branch.as_deref(),
-        args.channel.as_deref(),
-        ignore_user_config,
-    )
-}
-
-fn doctor_command(
-    home: &ProfileHome,
-    ignore_user_config: bool,
-    args: DoctorArgs,
-) -> Result<String, AppError> {
-    if args.fix {
-        return Err(operations::unsupported_effect("doctor repair"));
-    }
-    if args.live {
-        return Err(operations::unsupported_effect("doctor live probes"));
-    }
-    if args.ack.is_some() {
-        return Err(operations::unsupported_effect(
-            "doctor advisory acknowledgement",
-        ));
-    }
-    operations::doctor_preflight(home, ignore_user_config)
-}
-
-fn pm_command(
-    home: &ProfileHome,
-    ignore_user_config: bool,
-    args: PmArgs,
-) -> Result<String, AppError> {
-    if ignore_user_config {
-        return Err(config_ignored_error());
-    }
-    match args.command {
-        PmCommand::Doctor { repair: false } => {
-            operations::pm_preflight(home, "doctor", ignore_user_config)
-        }
-        PmCommand::Status => operations::pm_preflight(home, "status", ignore_user_config),
-        PmCommand::Doctor { repair: true } => {
-            Err(operations::unsupported_effect("pm doctor repair"))
-        }
-        PmCommand::Bundle(_) => Err(operations::unsupported_effect("package bundle staging")),
-        PmCommand::Lock(_)
-        | PmCommand::Install(_)
-        | PmCommand::Env { .. }
-        | PmCommand::Repair
-        | PmCommand::Environment(_)
-        | PmCommand::Gc
-        | PmCommand::Update(_) => Err(operations::unsupported_effect("package-manager operation")),
-    }
 }
 
 fn gateway_command(home: &ProfileHome, args: GatewayArgs) -> Result<String, AppError> {
@@ -1453,6 +1471,24 @@ fn push_table_row(output: &mut String, cells: &[String], widths: &[usize]) {
 }
 
 fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppError> {
+    if args.worktree {
+        return Err(operations::unsupported_effect(
+            "worktree chat sessions",
+        ));
+    }
+    let wants_repl = args.query.is_none()
+        && args.query_file.is_none()
+        && (args.repl || std::io::stdin().is_terminal());
+    if wants_repl {
+        let route = provider::route_with_base_url(
+            &config::load(home, ignore)?,
+            args.provider.as_deref(),
+            args.model.as_deref(),
+            args.base_url.as_deref(),
+        )?;
+        let agent = Agent::open(home.clone(), route)?;
+        return repl::run(home, ignore, agent, args);
+    }
     let query = match (args.query, args.query_file) {
         (Some(query), None) => query,
         (None, Some(path)) if path == "-" => {
@@ -1588,6 +1624,21 @@ fn atomic_text_write(path: &Path, value: &str) -> Result<(), AppError> {
         let _ = fs::remove_file(&temp);
     }
     result.map_err(AppError::Io)
+}
+
+/// Create a private (0700) directory tree under the profile root.
+pub(super) fn ensure_private_dir(home: &ProfileHome, path: &Path) -> Result<(), AppError> {
+    crate::home::ensure_private_tree(path, Some(&home.root))
+}
+
+/// Atomically write a pretty JSON document into a private directory.
+pub(super) fn atomic_json_write(
+    path: &Path,
+    value: &serde_json::Value,
+) -> Result<(), AppError> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|error| AppError::Config(error.to_string()))?;
+    atomic_text_write(path, &(text + "\n"))
 }
 
 fn random_suffix() -> String {

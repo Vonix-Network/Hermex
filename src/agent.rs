@@ -21,7 +21,7 @@ use crate::tools::{
     DispatchStatus, Scope, ToolCallAuthorizer, ToolError, ToolErrorCode, ToolRuntime,
     MAX_PARALLEL_TOOL_WORKERS,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -817,6 +817,147 @@ impl ToolCallAuthorizer for LoopApprovalGate<'_> {
     }
 }
 
+/// Bare reasoning levels this port accepts (`VALID_REASONING_EFFORTS`).
+pub const REASONING_EFFORTS: [&str; 7] =
+    ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+
+/// Effective reasoning configuration for one model route (`resolve_reasoning_config`).
+///
+/// A bare level is canonicalised to lower case; the dict form's `effort` is passed through
+/// verbatim so a provider with bespoke thinking tiers can be asked for its real level.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReasoningConfig {
+    Disabled,
+    Effort(String),
+}
+
+impl ReasoningConfig {
+    /// Parse `agent.reasoning_effort` / `reasoning_overrides.<model>` (`parse_reasoning_effort`).
+    ///
+    /// `None`/`true` mean "unset, use the route default"; `"none"`, `"false"`, `"disabled"` and
+    /// `{enabled: false}` mean disabled; an unknown bare level is `None`, so a typo never reaches
+    /// the wire.
+    pub fn parse(value: &Value) -> Option<Self> {
+        match value {
+            Value::Null | Value::Bool(true) => None,
+            Value::Bool(false) => Some(Self::Disabled),
+            Value::String(text) => {
+                let level = text.trim().to_ascii_lowercase();
+                if level.is_empty() {
+                    None
+                } else if matches!(level.as_str(), "none" | "false" | "disabled") {
+                    Some(Self::Disabled)
+                } else if REASONING_EFFORTS.contains(&level.as_str()) {
+                    Some(Self::Effort(level))
+                } else {
+                    None
+                }
+            }
+            Value::Object(mapping) => {
+                if mapping.get("enabled") == Some(&Value::Bool(false)) {
+                    return Some(Self::Disabled);
+                }
+                let level = match mapping.get("effort") {
+                    Some(Value::String(text)) => text.trim().to_owned(),
+                    Some(Value::Number(number)) => number.to_string(),
+                    _ => String::new(),
+                };
+                (!level.is_empty()).then_some(Self::Effort(level))
+            }
+            _ => None,
+        }
+    }
+
+    /// The wire level, or `None` when thinking is disabled.
+    pub fn effort(&self) -> Option<&str> {
+        match self {
+            Self::Disabled => None,
+            Self::Effort(level) => Some(level),
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        matches!(self, Self::Effort(_))
+    }
+}
+
+/// One per-session model pin: route, alias provenance, reasoning and service tier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelPin {
+    pub route: ProviderRoute,
+    /// The alias the pick resolved through, when it did.
+    pub alias: Option<String>,
+    /// Reasoning config that applies to this route for the session.
+    pub reasoning: Option<ReasoningConfig>,
+    /// OpenAI-style `service_tier` / fast mode.
+    pub service_tier: Option<String>,
+}
+
+impl ModelPin {
+    pub fn new(route: ProviderRoute) -> Self {
+        Self {
+            route,
+            alias: None,
+            reasoning: None,
+            service_tier: None,
+        }
+    }
+
+    pub fn with_alias(mut self, alias: impl Into<String>) -> Self {
+        self.alias = Some(alias.into());
+        self
+    }
+
+    pub fn with_reasoning(mut self, reasoning: ReasoningConfig) -> Self {
+        self.reasoning = Some(reasoning);
+        self
+    }
+
+    pub fn with_service_tier(mut self, tier: impl Into<String>) -> Self {
+        self.service_tier = Some(tier.into());
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), AppError> {
+        if self.route.provider.trim().is_empty() || self.route.model.trim().is_empty() {
+            return Err(AppError::InvalidInput(
+                "model pin requires a non-empty provider and model".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn normalized(mut self) -> Result<Self, AppError> {
+        self.route.provider = self.route.provider.trim().to_owned();
+        self.route.model = self.route.model.trim().to_owned();
+        self.route.base_url = self
+            .route
+            .base_url
+            .map(|base_url| base_url.trim().trim_end_matches('/').to_owned())
+            .filter(|base_url| !base_url.is_empty());
+        self.alias = self
+            .alias
+            .map(|alias| alias.trim().to_owned())
+            .filter(|alias| !alias.is_empty());
+        self.service_tier = self
+            .service_tier
+            .map(|tier| tier.trim().to_owned())
+            .filter(|tier| !tier.is_empty());
+        self.validate()?;
+        Ok(self)
+    }
+
+    fn into_turn(self, source: PinSource) -> EffectiveTurn {
+        EffectiveTurn {
+            route: self.route,
+            alias: self.alias,
+            reasoning: self.reasoning,
+            service_tier: self.service_tier,
+            source,
+        }
+    }
+}
+
 fn approval_denied_copy(reason: Option<&str>) -> String {
     let mut message = "BLOCKED: the user denied this action. The user has NOT consented. Do not \
                        retry it, rephrase it, or attempt the same outcome through another route."
@@ -959,11 +1100,50 @@ fn present_approval(
     }
 }
 
+/// Where the effective turn's route came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinSource {
+    /// The agent's launch route.
+    Launch,
+    /// A session-long pin.
+    Session,
+    /// A one-turn pin, consumed by the turn that read it.
+    Once,
+}
+
+impl PinSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Launch => "launch",
+            Self::Session => "session",
+            Self::Once => "once",
+        }
+    }
+}
+
 fn unix_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis().clamp(0, u64::MAX as u128) as u64)
         .unwrap_or(0)
+}
+
+/// What one turn reads: the exact route, alias, reasoning and service tier in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectiveTurn {
+    pub route: ProviderRoute,
+    pub alias: Option<String>,
+    pub reasoning: Option<ReasoningConfig>,
+    pub service_tier: Option<String>,
+    pub source: PinSource,
+}
+
+/// Per-agent override table. `once` is separate from the session pin so consuming a one-turn
+/// pick restores the session pin (or the launch route) without touching it.
+#[derive(Default)]
+struct SessionOverrides {
+    pinned: BTreeMap<String, ModelPin>,
+    once: BTreeMap<String, ModelPin>,
 }
 
 pub struct Agent {
@@ -974,6 +1154,7 @@ pub struct Agent {
     store: SessionStore,
     approval: Option<ToolApproval>,
     approval_grants: Arc<ApprovalGrants>,
+    overrides: Mutex<SessionOverrides>,
 }
 
 impl Agent {
@@ -1009,6 +1190,7 @@ impl Agent {
             store,
             approval: None,
             approval_grants: Arc::new(ApprovalGrants::new()),
+            overrides: Mutex::new(SessionOverrides::default()),
         })
     }
 
@@ -1023,6 +1205,86 @@ impl Agent {
     /// Session and process grants accumulated by this agent.
     pub fn approval_grants(&self) -> &ApprovalGrants {
         &self.approval_grants
+    }
+
+    /// The agent's launch route. Per-session pins are read through [`Self::effective_turn`].
+    pub fn route(&self) -> &ProviderRoute {
+        &self.route
+    }
+
+    /// Pin a session to a provider/model (optionally an alias, reasoning config and service tier).
+    ///
+    /// A session pin survives until [`Self::restore_session`] or another pin replaces it, and it
+    /// wins over the launch route on every later turn of that session.
+    pub fn pin_session(&self, session_id: &str, pin: ModelPin) -> Result<(), AppError> {
+        let session_id = override_session_id(session_id)?;
+        let pin = pin.normalized()?;
+        self.overrides().pinned.insert(session_id.to_owned(), pin);
+        Ok(())
+    }
+
+    /// Arm a one-turn pin (`/model … --once` or a one-shot `/moa` preset).
+    ///
+    /// The pin is consumed by [`Self::begin_turn`] — the next turn that actually starts — so a
+    /// request rejected before the turn leaves it armed. Arming twice before that turn replaces
+    /// the first pick; the restore target stays the session pin or the launch route, matching the
+    /// oracle's "a second --once restores to the route before the first one".
+    pub fn pin_once(&self, session_id: &str, pin: ModelPin) -> Result<(), AppError> {
+        let session_id = override_session_id(session_id)?;
+        let pin = pin.normalized()?;
+        self.overrides().once.insert(session_id.to_owned(), pin);
+        Ok(())
+    }
+
+    /// Read the turn override without consuming a one-turn pin.
+    pub fn effective_turn(&self, session_id: &str) -> EffectiveTurn {
+        let overrides = self.overrides();
+        if let Some(pin) = overrides.once.get(session_id) {
+            return pin.clone().into_turn(PinSource::Once);
+        }
+        if let Some(pin) = overrides.pinned.get(session_id) {
+            return pin.clone().into_turn(PinSource::Session);
+        }
+        self.launch_turn()
+    }
+
+    /// Read the turn override and consume a one-turn pin: the turn is starting now.
+    pub fn begin_turn(&self, session_id: &str) -> EffectiveTurn {
+        let mut overrides = self.overrides();
+        if let Some(pin) = overrides.once.remove(session_id) {
+            return pin.into_turn(PinSource::Once);
+        }
+        if let Some(pin) = overrides.pinned.get(session_id) {
+            return pin.clone().into_turn(PinSource::Session);
+        }
+        self.launch_turn()
+    }
+
+    /// Restore a session to the launch route: drop its session pin and any armed one-turn pin.
+    ///
+    /// Returns the pin that was in force (the one-turn pin first), for an audit line or a caller
+    /// that wants to re-apply it elsewhere.
+    pub fn restore_session(&self, session_id: &str) -> Option<ModelPin> {
+        let mut overrides = self.overrides();
+        let once = overrides.once.remove(session_id);
+        let pinned = overrides.pinned.remove(session_id);
+        once.or(pinned)
+    }
+
+    fn launch_turn(&self) -> EffectiveTurn {
+        EffectiveTurn {
+            route: self.route.clone(),
+            alias: None,
+            reasoning: None,
+            service_tier: None,
+            source: PinSource::Launch,
+        }
+    }
+
+    fn overrides(&self) -> std::sync::MutexGuard<'_, SessionOverrides> {
+        self.overrides
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn chat(
@@ -1088,9 +1350,10 @@ impl Agent {
         let session = self.resolve_session(session_id, title)?;
         self.store.append_message(&session, "user", message)?;
         let transcript = provider_messages(&self.store.read_messages(&session)?)?;
-        let provider = self.registry.resolve(&self.route)?;
+        let turn = self.begin_turn(&session);
+        let provider = self.registry.resolve(&turn.route)?;
         let request = ProviderConversationRequest {
-            model: &self.route.model,
+            model: &turn.route.model,
             messages: &transcript,
             mode,
             system: None,
@@ -1119,7 +1382,7 @@ impl Agent {
                 "provider returned tool calls on the text chat path; use chat with tools".into(),
             ));
         }
-        let usage = usage_record(&self.route, &response.usage);
+        let usage = usage_record(&turn.route, &response.usage);
         self.store.append_messages_with_usage(
             &session,
             &[MessageInput::new(
@@ -1305,10 +1568,19 @@ impl Agent {
         options.validate()?;
         let session = self.resolve_session(session_id, title)?;
         self.store.append_message(&session, "user", message)?;
-        let provider = self.registry.resolve(&self.route)?;
+        let turn = self.begin_turn(&session);
+        let provider = self.registry.resolve(&turn.route)?;
         let messages = provider_messages(&self.store.read_messages(&session)?)?;
-        let (content, usage) =
-            self.run_tool_turn(&session, messages, &*provider, options, mode, true, emit)?;
+        let (content, usage) = self.run_tool_turn(
+            &session,
+            messages,
+            &*provider,
+            &turn.route,
+            options,
+            mode,
+            true,
+            emit,
+        )?;
         emit(TurnEvent::TurnDone {
             session_id: session.clone(),
             content: content.clone(),
@@ -1354,8 +1626,16 @@ impl Agent {
         self.validate_existing_tool_turn(session_id, message, options)?;
         self.store.append_message(session_id, "user", message)?;
         let messages = provider_messages(&self.store.read_messages(session_id)?)?;
-        let (content, usage) =
-            self.run_tool_turn(session_id, messages, provider, options, mode, false, emit)?;
+        let (content, usage) = self.run_tool_turn(
+            session_id,
+            messages,
+            provider,
+            &self.route,
+            options,
+            mode,
+            false,
+            emit,
+        )?;
         emit(TurnEvent::TurnDone {
             session_id: session_id.to_owned(),
             content: content.clone(),
@@ -1404,6 +1684,7 @@ impl Agent {
             session_id,
             vec![ProviderMessage::user(message)],
             provider,
+            &self.route,
             options,
             CompletionMode::NonStreaming,
             false,
@@ -1428,6 +1709,7 @@ impl Agent {
             session_id,
             vec![ProviderMessage::user(message)],
             provider,
+            &self.route,
             options,
             CompletionMode::NonStreaming,
             false,
@@ -1467,6 +1749,7 @@ impl Agent {
         session: &str,
         mut messages: Vec<ProviderMessage>,
         provider: &dyn Provider,
+        route: &ProviderRoute,
         options: &AgentToolOptions,
         mode: CompletionMode,
         attach_system: bool,
@@ -1485,7 +1768,7 @@ impl Agent {
         loop {
             check_turn_stop(options)?;
             let request = ProviderToolCallingRequest {
-                model: &self.route.model,
+                model: &route.model,
                 messages: &messages,
                 tools: &definitions,
                 system,
@@ -1519,7 +1802,7 @@ impl Agent {
                 return Err(tool_loop_cancelled());
             }
             check_turn_deadline(options)?;
-            let call_usage = usage_record(&self.route, &response.usage);
+            let call_usage = usage_record(route, &response.usage);
 
             if response.tool_calls.is_empty() {
                 if response.finish_reason.as_deref() == Some("tool_calls") {
@@ -2120,6 +2403,38 @@ fn check_turn_stop(options: &AgentToolOptions) -> Result<(), AppError> {
         return Err(tool_loop_cancelled());
     }
     check_turn_deadline(options)
+}
+
+fn remaining_turn_time(options: &AgentToolOptions) -> Option<Duration> {
+    options
+        .deadline
+        .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+}
+
+fn deadline_tool_result() -> String {
+    json!({
+        "error": "tool not executed: turn deadline expired before dispatch",
+        "code": ToolErrorCode::Timeout.as_str(),
+    })
+    .to_string()
+}
+
+fn skipped_tool_result() -> String {
+    json!({
+        "error": "tool not executed: turn cancelled before dispatch",
+        "code": ToolErrorCode::Cancelled.as_str(),
+    })
+    .to_string()
+}
+
+fn override_session_id(session_id: &str) -> Result<&str, AppError> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err(AppError::InvalidInput(
+            "session id must not be empty".into(),
+        ));
+    }
+    Ok(session_id)
 }
 
 fn valid_tool_call_identity(value: &str, max: usize) -> bool {

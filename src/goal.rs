@@ -1,1 +1,621 @@
-//! Placeholder filled by its lane. See PORT-LANES-PLAN.md.
+//! Persistent session goals — the judge seam, the turn budget and the block-on-exhaustion boundary.
+//!
+//! Oracle: `hermes_cli/goals/manager.py` (`GoalState`, `judge_goal`, `_parse_judge_response`,
+//! `evaluate_after_turn`, `next_continuation_prompt`). The port keeps the same contract:
+//!
+//! - the judge is an injected [`GoalJudge`]; a judge that cannot run reports
+//!   [`JudgeVerdict::unavailable`], which is fail-closed: it never returns `done`, so an
+//!   unreachable judge cannot wave a goal through. The loop keeps consuming the turn budget and
+//!   then pauses at exhaustion instead of declaring completion;
+//! - every judged turn counts against `max_turns` — real user prompts and continuation turns
+//!   alike — and the turn that spends the last one yields a paused decision with the recorded
+//!   reason `turn budget exhausted (<used>/<max>)`;
+//! - `blocked` / `needs_user` pause the goal with the judge's reason instead of burning turns;
+//! - repeated judge *parse* and *transport* failures auto-pause, so a broken judge cannot drain
+//!   the whole budget.
+//!
+//! Persistence, gates and the needs-user blocker re-check are orchestration a later surface can
+//! add around this state machine; nothing here touches the network.
+
+use crate::error::AppError;
+
+/// Default turn budget (`DEFAULT_MAX_TURNS`).
+pub const DEFAULT_MAX_TURNS: u32 = 20;
+/// Consecutive judge *parse* failures before the loop auto-pauses.
+pub const DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES: u32 = 3;
+/// Consecutive judge transport failures before the loop auto-pauses.
+pub const DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES: u32 = 5;
+
+/// Recorded pause reason prefix for a judge `needs_user` verdict.
+pub const NEEDS_USER_PAUSE_PREFIX: &str = "waiting on you: ";
+/// Recorded pause reason prefix for a judge `blocked` verdict.
+pub const UNACHIEVABLE_PAUSE_PREFIX: &str = "judged unachievable: ";
+/// Every paused surface points at the resume command.
+pub const GOAL_RESUME_HINT: &str = "/goal resume to continue";
+
+/// Where to route a broken goal judge (`_JUDGE_CONFIG_HINT`).
+const JUDGE_CONFIG_HINT: &str = "~/.hermes/config.yaml:\n  auxiliary:\n    goal_judge:\n      provider: {provider}\n      model: {model}\nThen /goal resume to continue.";
+
+/// Continuation prompt appended as a normal user message (`CONTINUATION_PROMPT_TEMPLATE`).
+pub const CONTINUATION_PROMPT_TEMPLATE: &str = "[Continuing toward your standing goal]\nGoal: {goal}\n\nContinue working toward this goal. Take the next concrete step. If you believe the goal is complete, state so explicitly and stop. If you are blocked and need input from the user, say so clearly and stop.";
+
+/// How much of the last response the judge sees (`_JUDGE_RESPONSE_SNIPPET_CHARS`).
+pub const JUDGE_RESPONSE_SNIPPET_CHARS: usize = 4_000;
+/// How much of the goal text the judge sees.
+pub const JUDGE_GOAL_SNIPPET_CHARS: usize = 2_000;
+
+/// Strict judge system prompt (`JUDGE_SYSTEM_PROMPT`).
+pub const JUDGE_SYSTEM_PROMPT: &str = "You are a strict judge evaluating whether an autonomous agent has achieved a user's stated goal. You receive the goal text, the agent's most recent response, and — when present — a list of background processes the agent has running. Decide one of five verdicts.\n\nDONE — the goal is fully satisfied:\n- The response explicitly confirms the goal was completed, OR\n- The response clearly shows the final deliverable was produced.\nDONE requires the deliverable to actually exist. If the response only explains why the goal cannot be reached, the verdict is BLOCKED or NEEDS_USER, not DONE.\n\nBLOCKED — the goal cannot be satisfied as stated: the response explains it is genuinely unachievable (impossible, out of scope, no valid path to the deliverable), or refuses to fabricate a deliverable that cannot exist.\nNEEDS_USER — progress is blocked until the USER does or answers something only they can (sign in, provide a key or file, make a decision), after which the agent could carry on.\nReturn BLOCKED or NEEDS_USER with the reason describing what is blocking. Neither is a completion — never return them for a goal that was achieved.\nWhen the block is an error the agent hit (an HTTP status, an API, sign-in or token failure), quote the error text verbatim in the reason and attribute it only to a provider, service or credential the response itself names. Never infer one the response does not name — an unnamed 401 belongs to the model provider the agent was calling, not to some other service's token.\n\nWAIT — the goal is NOT done, but the next step is to wait for async work to finish rather than act again. Choose this ONLY when the agent's progress is genuinely gated on something running on its own:\n- A background process listed below is still running AND the response shows the agent is waiting on its result (e.g. a CI poller, build, test run, deploy). If the process has a session id, return it in ``wait_on_session`` — that releases when the process exits OR its ``watch_patterns`` trigger fires (use this for a long-lived watcher that signals mid-run and may never exit). Otherwise return its pid in ``wait_on_pid`` (releases on exit only).\n- The agent says it is rate-limited / backing off / must wait a fixed period — return seconds in ``wait_for_seconds``.\n- The agent has delegated subagents still running (stated below as active delegations) and the response says it is waiting on them with nothing else dispatchable — return ``wait_for_seconds`` between 600 and 1800. Their results wake the agent on their own; re-poking it now only produces a status recap.\nPicking WAIT parks the loop without burning a turn; it resumes automatically when the pid exits or the time elapses. Do NOT pick WAIT just because work remains — only when re-poking now would be pure busy-work because the agent can't progress until the async thing finishes.\n\nCONTINUE — not done, and there is a concrete next step the agent can take right now. This is the default when in doubt.\n\nReply ONLY with a single JSON object on one line. Shapes:\n{\"verdict\": \"done\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"blocked\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"needs_user\", \"reason\": \"<one sentence: what the user must do>\"}\n{\"verdict\": \"continue\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"wait\", \"wait_on_session\": \"<id>\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"wait\", \"wait_on_pid\": <int>, \"reason\": \"<one sentence>\"}\n{\"verdict\": \"wait\", \"wait_for_seconds\": <int>, \"reason\": \"<one sentence>\"}\nThe legacy shape {\"done\": <true|false>, \"reason\": \"...\"} is still accepted (true=done, false=continue).";
+
+/// Plain judge user prompt (`JUDGE_USER_PROMPT_TEMPLATE`).
+pub const JUDGE_USER_PROMPT_TEMPLATE: &str = "Goal:\n{goal}\n\nAgent's most recent response:\n{response}\n\n{background_block}Current time: {current_time}\n\nIs the goal satisfied — done, blocked, needs_user, continue, or wait?";
+
+/// What the judge is asked to evaluate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JudgeRequest<'a> {
+    pub goal: &'a str,
+    pub last_response: &'a str,
+}
+
+impl<'a> JudgeRequest<'a> {
+    pub fn new(goal: &'a str, last_response: &'a str) -> Self {
+        Self {
+            goal,
+            last_response,
+        }
+    }
+
+    /// Render the oracle's plain judge prompt; `background_block` is the already-rendered
+    /// background-processes section (empty when none) and `current_time` the caller's clock.
+    pub fn prompt(&self, background_block: &str, current_time: &str) -> String {
+        format!(
+            "Goal:\n{goal}\n\nAgent's most recent response:\n{response}\n\n{background_block}Current time: {current_time}\n\nIs the goal satisfied — done, blocked, needs_user, continue, or wait?",
+            goal = truncate(self.goal, JUDGE_GOAL_SNIPPET_CHARS),
+            response = truncate(self.last_response, JUDGE_RESPONSE_SNIPPET_CHARS),
+        )
+    }
+}
+
+/// The target a `wait` verdict parks on; the caller owns observing the barrier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WaitDirective {
+    Session(String),
+    Pid(u32),
+    Seconds(u32),
+}
+
+/// One judge verdict plus the failure flags the loop's auto-pause needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JudgeVerdict {
+    pub verdict: Verdict,
+    pub reason: String,
+    /// The reply was empty or not a JSON object (`_parse_judge_response`'s `parse_failed`).
+    pub parse_failed: bool,
+    /// The judge client could not be reached or the API call failed.
+    pub transport_failed: bool,
+    /// Set only for [`Verdict::Wait`].
+    pub wait: Option<WaitDirective>,
+}
+
+impl JudgeVerdict {
+    pub fn new(verdict: Verdict, reason: impl Into<String>) -> Self {
+        Self {
+            verdict,
+            reason: reason.into(),
+            parse_failed: false,
+            transport_failed: false,
+            wait: None,
+        }
+    }
+
+    /// Fail-closed result for a judge that cannot run: `continue`, flagged as a transport failure.
+    ///
+    /// It is deliberately not `done`: absence of a verdict is never evidence of completion, so
+    /// the loop keeps its budget and ends at the exhaustion pause.
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            verdict: Verdict::Continue,
+            reason: reason.into(),
+            parse_failed: false,
+            transport_failed: true,
+            wait: None,
+        }
+    }
+
+    /// Parse one judge reply exactly like `_parse_judge_response`, including the legacy
+    /// `{"done": <bool>}` shape. Unusable output fails closed to `continue` with `parse_failed`.
+    pub fn parse(raw: &str) -> Self {
+        if raw.is_empty() {
+            return Self {
+                verdict: Verdict::Continue,
+                reason: "judge returned empty response".to_owned(),
+                parse_failed: true,
+                transport_failed: false,
+                wait: None,
+            };
+        }
+        let Some(data) = extract_json_object(raw) else {
+            return Self {
+                verdict: Verdict::Continue,
+                reason: format!("judge reply was not JSON: {:?}", truncate(raw, 200)),
+                parse_failed: true,
+                transport_failed: false,
+                wait: None,
+            };
+        };
+        let reason = data
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .unwrap_or("no reason provided")
+            .to_owned();
+        let verdict = match data.get("verdict").and_then(serde_json::Value::as_str) {
+            Some(raw) => Verdict::parse(raw).unwrap_or(Verdict::Continue),
+            None => {
+                let done = match data.get("done") {
+                    Some(serde_json::Value::String(text)) => matches!(
+                        text.trim().to_ascii_lowercase().as_str(),
+                        "true" | "yes" | "1" | "done"
+                    ),
+                    Some(value) => value.as_bool().unwrap_or(false),
+                    None => false,
+                };
+                if done {
+                    Verdict::Done
+                } else {
+                    Verdict::Continue
+                }
+            }
+        };
+        if verdict != Verdict::Wait {
+            return Self::new(verdict, reason);
+        }
+        if let Some(session) = json_text(&data, &["wait_on_session", "session_id", "wait_session"])
+        {
+            return Self {
+                verdict: Verdict::Wait,
+                reason,
+                parse_failed: false,
+                transport_failed: false,
+                wait: Some(WaitDirective::Session(session.to_owned())),
+            };
+        }
+        if let Some(pid) = json_positive_int(&data, &["wait_on_pid", "pid", "wait_pid"]) {
+            return Self {
+                verdict: Verdict::Wait,
+                reason,
+                parse_failed: false,
+                transport_failed: false,
+                wait: Some(WaitDirective::Pid(pid)),
+            };
+        }
+        if let Some(seconds) =
+            json_positive_int(&data, &["wait_for_seconds", "seconds", "wait_seconds"])
+        {
+            return Self {
+                verdict: Verdict::Wait,
+                reason,
+                parse_failed: false,
+                transport_failed: false,
+                wait: Some(WaitDirective::Seconds(seconds)),
+            };
+        }
+        Self::new(
+            Verdict::Continue,
+            format!("{reason} (wait verdict had no target — continuing)"),
+        )
+    }
+}
+
+/// The judge seam. Implementations call the auxiliary model; a runtime without one returns
+/// [`JudgeVerdict::unavailable`] and the loop still terminates on its turn budget.
+pub trait GoalJudge: Send + Sync {
+    fn judge(&self, request: &JudgeRequest<'_>) -> JudgeVerdict;
+
+    /// Fail-closed answer when no judge can run. Kept overridable so a judge can name its cause.
+    fn unavailable(&self, reason: &str) -> JudgeVerdict {
+        JudgeVerdict::unavailable(reason)
+    }
+}
+
+/// Judge with no provider integration: every call reports itself unavailable.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnavailableJudge;
+
+impl GoalJudge for UnavailableJudge {
+    fn judge(&self, _request: &JudgeRequest<'_>) -> JudgeVerdict {
+        self.unavailable("goal judge auxiliary client unavailable")
+    }
+}
+
+/// Judge verdicts (`GoalState.last_verdict`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Done,
+    Blocked,
+    NeedsUser,
+    Continue,
+    Wait,
+    Skipped,
+}
+
+impl Verdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+            Self::NeedsUser => "needs_user",
+            Self::Continue => "continue",
+            Self::Wait => "wait",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    /// Lenient parse used by the judge wire: dashes and spaces become underscores, unknown
+    /// words are not a verdict.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let normalized = raw
+            .trim()
+            .to_ascii_lowercase()
+            .replace('-', "_")
+            .replace(' ', "_");
+        match normalized.as_str() {
+            "done" => Some(Self::Done),
+            "blocked" => Some(Self::Blocked),
+            "needs_user" => Some(Self::NeedsUser),
+            "continue" => Some(Self::Continue),
+            "wait" => Some(Self::Wait),
+            "skipped" => Some(Self::Skipped),
+            _ => None,
+        }
+    }
+}
+
+/// Goal lifecycle (`GoalState.status`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoalStatus {
+    Active,
+    Paused,
+    Done,
+    Cleared,
+}
+
+impl GoalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Done => "done",
+            Self::Cleared => "cleared",
+        }
+    }
+}
+
+/// Serializable goal state (`GoalState`); persistence belongs to the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoalState {
+    pub goal: String,
+    pub status: GoalStatus,
+    pub turns_used: u32,
+    pub max_turns: u32,
+    pub last_verdict: Option<Verdict>,
+    pub last_reason: Option<String>,
+    /// Why the goal auto-paused (exhaustion, a broken judge, a blocked verdict).
+    pub paused_reason: Option<String>,
+    pub consecutive_parse_failures: u32,
+    pub consecutive_transport_failures: u32,
+}
+
+impl GoalState {
+    /// Create an active goal. Empty goal text is refused; `max_turns` of `None` or `0` uses the
+    /// oracle default rather than an unbounded loop.
+    pub fn new(goal: &str, max_turns: Option<u32>) -> Result<Self, AppError> {
+        let goal = goal.trim();
+        if goal.is_empty() {
+            return Err(AppError::InvalidInput("goal text is empty".to_owned()));
+        }
+        Ok(Self {
+            goal: goal.to_owned(),
+            status: GoalStatus::Active,
+            turns_used: 0,
+            max_turns: max_turns
+                .filter(|max| *max > 0)
+                .unwrap_or(DEFAULT_MAX_TURNS),
+            last_verdict: None,
+            last_reason: None,
+            paused_reason: None,
+            consecutive_parse_failures: 0,
+            consecutive_transport_failures: 0,
+        })
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.status == GoalStatus::Active
+    }
+
+    /// Run one post-turn judge pass and return the caller's decision.
+    ///
+    /// Every pass on an active goal consumes one turn, including one that ends in `done`,
+    /// `blocked` or `needs_user`: the oracle counts a judged turn before branching. A paused,
+    /// done or cleared goal is inactive and is not judged again.
+    pub fn after_turn(&mut self, judge: &dyn GoalJudge, last_response: &str) -> GoalDecision {
+        if self.status != GoalStatus::Active {
+            return GoalDecision::inactive(self.status, "no active goal");
+        }
+        self.turns_used = self.turns_used.saturating_add(1);
+
+        let judged = if last_response.trim().is_empty() {
+            JudgeVerdict::new(Verdict::Continue, "empty response (nothing to evaluate)")
+        } else {
+            judge.judge(&JudgeRequest::new(&self.goal, last_response))
+        };
+        self.last_verdict = Some(judged.verdict);
+        self.last_reason = Some(judged.reason.clone());
+        self.consecutive_parse_failures = if judged.parse_failed {
+            self.consecutive_parse_failures.saturating_add(1)
+        } else {
+            0
+        };
+        self.consecutive_transport_failures = if judged.transport_failed {
+            self.consecutive_transport_failures.saturating_add(1)
+        } else {
+            0
+        };
+
+        match judged.verdict {
+            Verdict::Done => {
+                self.status = GoalStatus::Done;
+                GoalDecision {
+                    status: self.status,
+                    should_continue: false,
+                    continuation_prompt: None,
+                    verdict: Some(Verdict::Done),
+                    reason: judged.reason.clone(),
+                    message: format!("✓ Goal achieved: {}", judged.reason),
+                    wait: None,
+                }
+            }
+            Verdict::NeedsUser => {
+                self.pause(format!("{NEEDS_USER_PAUSE_PREFIX}{}", judged.reason));
+                GoalDecision {
+                    status: self.status,
+                    should_continue: false,
+                    continuation_prompt: None,
+                    verdict: Some(Verdict::NeedsUser),
+                    reason: judged.reason.clone(),
+                    message: format!(
+                        "⏸ Goal waiting on you — paused: {} Reply once it's done and I'll check and resume, or /goal resume.",
+                        judged.reason
+                    ),
+                    wait: None,
+                }
+            }
+            Verdict::Blocked => {
+                self.pause(format!("{UNACHIEVABLE_PAUSE_PREFIX}{}", judged.reason));
+                GoalDecision {
+                    status: self.status,
+                    should_continue: false,
+                    continuation_prompt: None,
+                    verdict: Some(Verdict::Blocked),
+                    reason: judged.reason.clone(),
+                    message: format!(
+                        "🚫 Goal judged unachievable — paused: {} It stays paused until you /goal resume (e.g. once you've unblocked it), or /goal <new objective> to replace it.",
+                        judged.reason
+                    ),
+                    wait: None,
+                }
+            }
+            Verdict::Wait => GoalDecision {
+                status: self.status,
+                should_continue: false,
+                continuation_prompt: None,
+                verdict: Some(Verdict::Wait),
+                reason: judged.reason.clone(),
+                message: format!(
+                    "⏳ Goal parked (judge) — waiting on {}: {}",
+                    wait_label(judged.wait.as_ref()),
+                    judged.reason
+                ),
+                wait: judged.wait,
+            },
+            Verdict::Continue | Verdict::Skipped => {
+                if self.consecutive_transport_failures >= DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES
+                {
+                    let turns = self.consecutive_transport_failures;
+                    self.pause(format!(
+                        "judge API unreachable {turns} turns in a row (check auxiliary.goal_judge provider/key in config.yaml)"
+                    ));
+                    return GoalDecision {
+                        status: self.status,
+                        should_continue: false,
+                        continuation_prompt: None,
+                        verdict: Some(judged.verdict),
+                        reason: judged.reason.clone(),
+                        message: format!(
+                            "⏸ Goal paused — judge API returned errors ({turns} turns). Check the goal_judge provider/key in {}",
+                            JUDGE_CONFIG_HINT
+                                .replace("{provider}", "deepseek")
+                                .replace("{model}", "deepseek-flash")
+                        ),
+                        wait: None,
+                    };
+                }
+                if self.consecutive_parse_failures >= DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES {
+                    let turns = self.consecutive_parse_failures;
+                    self.pause(format!(
+                        "judge model returned unparseable output {turns} turns in a row"
+                    ));
+                    return GoalDecision {
+                        status: self.status,
+                        should_continue: false,
+                        continuation_prompt: None,
+                        verdict: Some(judged.verdict),
+                        reason: judged.reason.clone(),
+                        message: format!(
+                            "⏸ Goal paused — the judge model ({turns} turns) isn't returning the required JSON verdict. Route the judge to a stricter model in {}",
+                            JUDGE_CONFIG_HINT
+                                .replace("{provider}", "openrouter")
+                                .replace("{model}", "google/gemini-3-flash-preview")
+                        ),
+                        wait: None,
+                    };
+                }
+                if self.turns_used >= self.max_turns {
+                    let reason = format!(
+                        "turn budget exhausted ({}/{})",
+                        self.turns_used, self.max_turns
+                    );
+                    self.pause(reason);
+                    return GoalDecision {
+                        status: self.status,
+                        should_continue: false,
+                        continuation_prompt: None,
+                        verdict: Some(judged.verdict),
+                        reason: judged.reason.clone(),
+                        message: format!(
+                            "⏸ Goal paused — {}/{} turns used. Use /goal resume to keep going, or /goal clear to stop.",
+                            self.turns_used, self.max_turns
+                        ),
+                        wait: None,
+                    };
+                }
+                GoalDecision {
+                    status: self.status,
+                    should_continue: true,
+                    continuation_prompt: self.next_continuation_prompt(),
+                    verdict: Some(judged.verdict),
+                    reason: judged.reason.clone(),
+                    message: format!(
+                        "↻ Continuing toward goal ({}/{}): {}",
+                        self.turns_used, self.max_turns, judged.reason
+                    ),
+                    wait: None,
+                }
+            }
+        }
+    }
+
+    /// Continuation prompt for the next turn; `None` unless the goal is active.
+    pub fn next_continuation_prompt(&self) -> Option<String> {
+        (self.status == GoalStatus::Active)
+            .then(|| CONTINUATION_PROMPT_TEMPLATE.replace("{goal}", &self.goal))
+    }
+
+    /// Resume a paused goal. `reset_budget` also clears `turns_used` (the oracle's `/goal resume`).
+    pub fn resume(&mut self, reset_budget: bool) -> bool {
+        if self.status == GoalStatus::Cleared {
+            return false;
+        }
+        self.status = GoalStatus::Active;
+        self.paused_reason = None;
+        self.consecutive_parse_failures = 0;
+        self.consecutive_transport_failures = 0;
+        if reset_budget {
+            self.turns_used = 0;
+        }
+        true
+    }
+
+    /// Stop and preserve the goal for audit (`status=cleared`).
+    pub fn clear(&mut self) {
+        self.status = GoalStatus::Cleared;
+        self.paused_reason = None;
+    }
+
+    /// Mark the goal achieved without a judge (an explicit user/agent completion).
+    pub fn mark_done(&mut self, reason: &str) {
+        self.status = GoalStatus::Done;
+        self.last_verdict = Some(Verdict::Done);
+        self.last_reason = Some(reason.to_owned());
+    }
+
+    fn pause(&mut self, reason: String) {
+        self.status = GoalStatus::Paused;
+        self.paused_reason = Some(reason);
+    }
+}
+
+/// One post-turn decision (`_decision`). `verdict` is `None` when no judge ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoalDecision {
+    pub status: GoalStatus,
+    pub should_continue: bool,
+    pub continuation_prompt: Option<String>,
+    pub verdict: Option<Verdict>,
+    pub reason: String,
+    pub message: String,
+    pub wait: Option<WaitDirective>,
+}
+
+impl GoalDecision {
+    fn inactive(status: GoalStatus, reason: &str) -> Self {
+        Self {
+            status,
+            should_continue: false,
+            continuation_prompt: None,
+            verdict: None,
+            reason: reason.to_owned(),
+            message: String::new(),
+            wait: None,
+        }
+    }
+}
+
+fn wait_label(wait: Option<&WaitDirective>) -> String {
+    match wait {
+        Some(WaitDirective::Session(session)) => format!("session {session}"),
+        Some(WaitDirective::Pid(pid)) => format!("pid {pid}"),
+        Some(WaitDirective::Seconds(seconds)) => format!("{seconds}s"),
+        None => "an unspecified barrier".to_owned(),
+    }
+}
+
+fn truncate(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    text.chars().take(limit).collect()
+}
+
+/// Oracle `_extract_json_object`: strip code fences, parse the blob, else the first `{...}`.
+fn extract_json_object(raw: &str) -> Option<serde_json::Value> {
+    let mut text = raw.trim();
+    if text.starts_with("```") {
+        text = text.trim_matches('`');
+        if let Some(newline) = text.find('\n') {
+            text = &text[newline + 1..];
+        }
+    }
+    let value = serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .or_else(|| {
+            let start = text.find('{')?;
+            let end = text[start..].find('}')? + start;
+            serde_json::from_str::<serde_json::Value>(&text[start..=end]).ok()
+        })?;
+    value.is_object().then_some(value)
+}
+
+fn json_text<'a>(data: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| {
+        data.get(*key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    })
+}
+
+/// Oracle `_first_int`: first positive integer named by the keys.
+fn json_positive_int(data: &serde_json::Value, keys: &[&str]) -> Option<u32> {
+    keys.iter().find_map(|key| {
+        let value = data.get(*key)?;
+        let number = match value {
+            serde_json::Value::Number(number) => number.as_f64(),
+            serde_json::Value::String(text) => text.trim().parse::<f64>().ok(),
+            serde_json::Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
+            _ => None,
+        }?;
+        (number.is_finite() && number > 0.0).then_some(number as u32)
+    })
+}

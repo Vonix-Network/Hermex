@@ -24,7 +24,10 @@
 //! `summary_target_tokens` budget. Everything here is pure: no I/O, no clock, no env, no
 //! global state.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+
+use serde_json::{json, Map, Value};
 
 /// Rough chars-per-token ratio for ASCII text. The oracle's `CHARS_PER_TOKEN`.
 pub const CHARS_PER_TOKEN: usize = 4;
@@ -830,5 +833,1093 @@ pub fn assemble(parts: &PromptParts<'_>, budget: &Budget) -> AssembledPrompt {
         limit: budget.limit,
         reserve: budget.reserve,
         truncated,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native Responses compaction (v1.0.4): endpoint quirks, route classification,
+// `context_management` injection, manual `compaction_trigger` and checkpoint
+// helpers ported from `agent/native_compaction.py`,
+// `agent/native_manual_compaction.py`, `agent/codex_responses_adapter.py` and
+// `agent/context_compressor.py`.
+// ---------------------------------------------------------------------------
+
+/// Safety margin between the local trigger and the native compaction threshold.
+pub const LOCAL_TRIGGER_SAFETY_MARGIN: i64 = 8192;
+/// Default native compaction threshold when neither the local trigger nor the config supplies one.
+pub const DEFAULT_COMPACT_THRESHOLD: i64 = 200_000;
+/// Text of the assistant row appended when no assistant row exists to carry the checkpoint.
+pub const NATIVE_COMPACTION_CHECKPOINT_NOTICE: &str =
+    "[Context compacted natively by the Responses API — encrypted compaction checkpoint attached.]";
+
+const REJECTION_MARKERS: &[&str] = &[
+    "unknown",
+    "unsupported",
+    "invalid",
+    "unexpected",
+    "not permitted",
+    "not allowed",
+    "unrecognized",
+    "extra field",
+    "no such",
+    "bad request",
+    "not supported",
+];
+
+/// Responses endpoint capability flags. The Python transport reads these from a
+/// provider-profile registry; the Rust catalog does not carry endpoint profiles, so
+/// [`responses_endpoint_quirks`] returns the oracle's `_GENERIC_ENDPOINT` defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointQuirks {
+    pub replay_item_ids: bool,
+    pub prompt_cache_key: bool,
+    pub issuer_kind: String,
+    pub native_compaction: bool,
+    pub profile_reasoning: bool,
+}
+
+impl Default for EndpointQuirks {
+    fn default() -> Self {
+        Self {
+            replay_item_ids: true,
+            prompt_cache_key: true,
+            issuer_kind: String::new(),
+            native_compaction: true,
+            profile_reasoning: false,
+        }
+    }
+}
+
+/// Endpoint quirks for a Responses base URL. No endpoint profile registry is ported
+/// to the Rust provider catalog, so this is always the generic endpoint.
+pub fn responses_endpoint_quirks(_base_url: &str) -> EndpointQuirks {
+    EndpointQuirks::default()
+}
+
+/// Which special Responses-API route an agent is talking to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponsesRouteFlags {
+    pub is_codex_backend: bool,
+    pub is_xai_responses: bool,
+    pub endpoint: EndpointQuirks,
+}
+
+/// Native compaction mode parsed from config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeCompactionMode {
+    Auto,
+    Enabled,
+    Disabled,
+}
+
+/// Minimal urlsplit result used by the endpoint identity helpers.
+#[derive(Debug, Clone, Default)]
+struct ParsedUrl {
+    scheme: Option<String>,
+    userinfo: Option<String>,
+    host: String,
+    port_raw: Option<String>,
+    path: String,
+    query: String,
+}
+
+impl ParsedUrl {
+    fn port(&self) -> Result<Option<u16>, ()> {
+        match self.port_raw.as_deref() {
+            None | Some("") => Ok(None),
+            Some(raw) => raw.parse::<u16>().map(Some).map_err(|_| ()),
+        }
+    }
+}
+
+fn is_scheme_prefix(raw: &str) -> bool {
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+fn urlsplit(raw: &str) -> ParsedUrl {
+    let before_frag = raw.split('#').next().unwrap_or(raw);
+    let (before_query, query) = match before_frag.find('?') {
+        Some(idx) => (&before_frag[..idx], before_frag[idx + 1..].to_string()),
+        None => (before_frag, String::new()),
+    };
+    let (scheme, rest) = match before_query.find(':') {
+        Some(idx) if is_scheme_prefix(&before_query[..idx]) => (
+            Some(before_query[..idx].to_ascii_lowercase()),
+            &before_query[idx + 1..],
+        ),
+        _ => (None, before_query),
+    };
+    let (authority, path) = if let Some(after) = rest.strip_prefix("//") {
+        match after.find('/') {
+            Some(idx) => (&after[..idx], &after[idx..]),
+            None => (after, ""),
+        }
+    } else {
+        ("", rest)
+    };
+    let mut parsed = ParsedUrl {
+        scheme,
+        path: path.to_string(),
+        query,
+        ..ParsedUrl::default()
+    };
+    if authority.is_empty() {
+        return parsed;
+    }
+    let hostport = match authority.rsplit_once('@') {
+        Some((userinfo, hostport)) => {
+            parsed.userinfo = Some(userinfo.to_string());
+            hostport
+        }
+        None => authority,
+    };
+    if let Some(after_bracket) = hostport.strip_prefix('[') {
+        if let Some(close) = after_bracket.find(']') {
+            parsed.host = after_bracket[..close].to_ascii_lowercase();
+            let tail = &after_bracket[close + 1..];
+            if let Some(port) = tail.strip_prefix(':') {
+                if port.contains(':') {
+                    parsed.port_raw = Some(port.to_string());
+                } else {
+                    parsed.port_raw = Some(port.to_string());
+                }
+            }
+        } else {
+            parsed.host = hostport.to_ascii_lowercase();
+        }
+        return parsed;
+    }
+    match hostport.rsplit_once(':') {
+        Some((host, port)) if !port.contains(':') => {
+            parsed.host = host.to_ascii_lowercase();
+            parsed.port_raw = Some(port.to_string());
+        }
+        _ => parsed.host = hostport.to_ascii_lowercase(),
+    }
+    parsed
+}
+
+fn base_url_hostname(base_url: &str) -> String {
+    let raw = base_url.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    let work = if raw.contains("://") {
+        raw.to_string()
+    } else {
+        format!("//{raw}")
+    };
+    let parsed = urlsplit(&work);
+    parsed
+        .host
+        .to_ascii_lowercase()
+        .trim_end_matches('.')
+        .to_string()
+}
+
+/// Canonicalize only proven-equivalent endpoint URL components
+/// (`hermes_cli/route_identity.py::normalize_route_base_url`).
+pub fn normalize_route_base_url(base_url: &str) -> String {
+    let raw = base_url;
+    if raw.is_empty() {
+        return String::new();
+    }
+    if raw.chars().any(|c| (c as u32) <= 0x20) {
+        return raw.to_string();
+    }
+    let before_frag = raw.split('#').next().unwrap_or(raw);
+    let had_query_delimiter = before_frag.contains('?');
+    let parsed = urlsplit(raw);
+    let Some(scheme) = parsed.scheme.as_deref() else {
+        return raw.to_string();
+    };
+    if parsed.host.is_empty() {
+        return raw.to_string();
+    }
+    let Ok(port) = parsed.port() else {
+        return raw.to_string();
+    };
+    let host = if let Some((address, zone)) = parsed.host.split_once('%') {
+        format!("{}%{zone}", address.to_ascii_lowercase())
+    } else {
+        parsed.host.to_ascii_lowercase()
+    };
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    // Presence of a port matters even when the port equals the default? The oracle
+    // strips default ports and formats the rest canonically.
+    let mut host = host;
+    if let Some(p) = port {
+        if !((scheme == "http" && p == 80) || (scheme == "https" && p == 443)) {
+            host = format!("{host}:{p}");
+        }
+    }
+    if let Some(userinfo) = parsed.userinfo.as_deref() {
+        host = format!("{userinfo}@{host}");
+    }
+    let mut path = parsed.path.clone();
+    if path.ends_with('/') && !had_query_delimiter {
+        path.pop();
+    }
+    let mut normalized = format!("{scheme}://{host}{path}");
+    if !parsed.query.is_empty() {
+        normalized.push('?');
+        normalized.push_str(&parsed.query);
+    } else if had_query_delimiter {
+        normalized.push('?');
+    }
+    normalized
+}
+
+/// `agent/codex_headers.py::is_official_codex_base_url`.
+pub fn is_official_codex_base_url(base_url: &str) -> bool {
+    let parsed = urlsplit(base_url);
+    if parsed.scheme.as_deref() != Some("https") {
+        return false;
+    }
+    if parsed.host != "chatgpt.com" {
+        return false;
+    }
+    let Ok(port) = parsed.port() else {
+        return false;
+    };
+    if port.is_some() && port != Some(443) {
+        return false;
+    }
+    let path = parsed.path.trim_end_matches('/');
+    path == "/backend-api/codex" || path.starts_with("/backend-api/codex/")
+}
+
+fn host_is(hostname: &str, domain: &str) -> bool {
+    hostname == domain || hostname.ends_with(&format!(".{domain}"))
+}
+
+/// `agent/codex_responses_adapter.py::classify_responses_route`.
+pub fn classify_responses_route(
+    provider: Option<&str>,
+    base_url: Option<&str>,
+    hostname_override: Option<&str>,
+    base_url_lower_override: Option<&str>,
+) -> ResponsesRouteFlags {
+    let provider = provider.unwrap_or("");
+    let base_url = base_url.unwrap_or("");
+    let hostname = hostname_override
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_ascii_lowercase())
+        .unwrap_or_else(|| base_url_hostname(base_url));
+    let lower = base_url_lower_override
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_ascii_lowercase())
+        .unwrap_or_else(|| base_url.to_ascii_lowercase());
+    let is_codex_backend =
+        provider == "openai-codex" || (host_is(&hostname, "chatgpt.com") && lower.contains("/backend-api/codex"));
+    let is_xai_responses = provider == "xai"
+        || provider == "xai-oauth"
+        || hostname == "api.x.ai"
+        || hostname == "cli-chat-proxy.grok.com";
+    ResponsesRouteFlags {
+        is_codex_backend,
+        is_xai_responses,
+        endpoint: responses_endpoint_quirks(base_url),
+    }
+}
+
+/// `agent/codex_responses_adapter.py::_classify_responses_issuer`.
+pub fn classify_responses_issuer(
+    is_xai_responses: bool,
+    is_codex_backend: bool,
+    base_url: Option<&str>,
+    endpoint: Option<&EndpointQuirks>,
+) -> String {
+    let endpoint_kind = endpoint.map(|e| e.issuer_kind.as_str()).unwrap_or("");
+    if is_xai_responses {
+        return "xai_responses".to_string();
+    }
+    if !endpoint_kind.is_empty() {
+        return endpoint_kind.to_string();
+    }
+    if is_codex_backend {
+        return "codex_backend".to_string();
+    }
+    match base_url {
+        None | Some("") => "other".to_string(),
+        Some(url) => format!("other:{}", normalize_route_base_url(url.trim())),
+    }
+}
+
+/// Strip the picker-only `-900k` context variant suffix the wire must not see.
+pub fn strip_codex_context_variant_suffix(model: Option<&str>) -> String {
+    let raw = model.unwrap_or("").trim();
+    if raw.to_ascii_lowercase().ends_with("-900k") {
+        raw[..raw.len() - 5].to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+/// `agent/codex_responses_adapter.py::_wire_model_identity`.
+pub fn wire_model_identity(model: Option<&str>) -> Option<String> {
+    let stripped = strip_codex_context_variant_suffix(model).trim().to_string();
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped)
+    }
+}
+
+/// `utils/env.py::is_truthy_value`.
+pub fn is_truthy_value(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) => {
+            let lowered = s.trim().to_ascii_lowercase();
+            matches!(lowered.as_str(), "1" | "true" | "yes" | "on")
+        }
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+fn positive_int_strict(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    let parsed = match value {
+        Value::Number(n) => {
+            if n.is_f64() {
+                return None;
+            }
+            n.as_i64().or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))?
+        }
+        Value::String(s) => s.trim().parse::<i64>().ok()?,
+        _ => return None,
+    };
+    if parsed > 0 {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+fn positive_int_local(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    let parsed = match value {
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i
+            } else if let Some(u) = n.as_u64() {
+                i64::try_from(u).ok()?
+            } else {
+                let f = n.as_f64()?;
+                if !f.is_finite() {
+                    return None;
+                }
+                f.trunc() as i64
+            }
+        }
+        Value::String(s) => s.trim().parse::<i64>().ok()?,
+        _ => return None,
+    };
+    if parsed > 0 {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+/// Parse `codex_responses_native` / `codex_responses_compact_threshold` from config.
+pub fn native_compaction_settings(cfg: &Value) -> (NativeCompactionMode, Option<i64>) {
+    let raw_mode = cfg.get("codex_responses_native");
+    let mode = match raw_mode {
+        None => NativeCompactionMode::Auto,
+        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("auto") => NativeCompactionMode::Auto,
+        Some(v @ (Value::String(_) | Value::Bool(_))) if is_truthy_value(Some(v)) => {
+            NativeCompactionMode::Enabled
+        }
+        Some(Value::Number(n)) if !n.is_f64() && n.as_f64().unwrap_or(0.0) != 0.0 => {
+            NativeCompactionMode::Enabled
+        }
+        _ => NativeCompactionMode::Disabled,
+    };
+    let threshold = positive_int_strict(cfg.get("codex_responses_compact_threshold"));
+    (mode, threshold)
+}
+
+fn threshold_from_values(configured: Option<i64>, local_trigger: Option<i64>) -> i64 {
+    let upper = local_trigger.map(|local| {
+        let derived = if local > LOCAL_TRIGGER_SAFETY_MARGIN {
+            local - LOCAL_TRIGGER_SAFETY_MARGIN
+        } else {
+            ((local as f64) * 0.8).trunc() as i64
+        };
+        derived.max(1024)
+    });
+    match (configured, upper) {
+        (None, None) => DEFAULT_COMPACT_THRESHOLD,
+        (None, Some(upper)) => upper,
+        (Some(configured), None) => configured,
+        (Some(configured), Some(upper)) => configured.min(upper).max(1024),
+    }
+}
+
+/// `agent/native_compaction.py::resolve_compact_threshold`.
+pub fn resolve_compact_threshold(
+    configured_threshold: Option<&Value>,
+    local_trigger_tokens: Option<&Value>,
+) -> i64 {
+    let configured = positive_int_strict(configured_threshold);
+    let local = positive_int_local(local_trigger_tokens);
+    threshold_from_values(configured, local)
+}
+
+/// `agent/native_compaction.py::resolve_native_compaction_capabilities`.
+pub fn resolve_native_compaction_capabilities(
+    model: Option<&str>,
+    base_url: Option<&str>,
+    provider: Option<&str>,
+    is_codex_backend: bool,
+) -> HashMap<String, bool> {
+    let provider_lower = provider.unwrap_or("").trim().to_ascii_lowercase();
+    let raw_model = model.unwrap_or("").trim();
+    let model_eligible = !raw_model.is_empty()
+        && if provider_lower == "openai-codex" {
+            is_official_codex_base_url(base_url.unwrap_or(""))
+        } else {
+            raw_model.to_ascii_lowercase().contains("gpt-5.6")
+        };
+    let direct_default = provider_lower == "openai" && base_url.unwrap_or("").is_empty();
+    let mut caps = HashMap::new();
+    caps.insert(
+        "native_compaction".to_string(),
+        model_eligible && (direct_default || is_direct_openai_route(base_url.unwrap_or(""), is_codex_backend)),
+    );
+    caps
+}
+
+/// `agent/native_compaction.py::is_codex_compaction_route`.
+pub fn is_codex_compaction_route(agent: &NativeCompactionAgent) -> bool {
+    agent.api_mode.as_deref() == Some("codex_responses")
+        && agent
+            .provider
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            == "openai-codex"
+        && is_official_codex_base_url(agent.base_url.as_deref().unwrap_or(""))
+}
+
+/// `agent/native_compaction.py::is_native_compaction_model`.
+pub fn is_native_compaction_model(
+    model: Option<&str>,
+    provider: Option<&str>,
+    base_url: Option<&str>,
+) -> bool {
+    let model = model.unwrap_or("").trim();
+    if model.is_empty() {
+        return false;
+    }
+    if provider.unwrap_or("").trim().to_ascii_lowercase() == "openai-codex" {
+        return is_official_codex_base_url(base_url.unwrap_or(""));
+    }
+    model.to_ascii_lowercase().contains("gpt-5.6")
+}
+
+/// `agent/native_compaction.py::is_direct_openai_route`.
+pub fn is_direct_openai_route(base_url: &str, is_codex_backend: bool) -> bool {
+    if is_codex_backend {
+        return true;
+    }
+    urlsplit(base_url).host == "api.openai.com"
+}
+
+/// `agent/native_compaction.py::is_native_compaction_rejection`.
+pub fn is_native_compaction_rejection(error_text: &str, status_code: Option<i64>) -> bool {
+    let text = error_text.to_ascii_lowercase();
+    if !text.contains("context_management") && !text.contains("compact_threshold") {
+        return false;
+    }
+    if let Some(code) = status_code {
+        if code != 400 {
+            return false;
+        }
+    }
+    REJECTION_MARKERS.iter().any(|marker| text.contains(marker))
+}
+
+fn is_compaction_item(item: &Value) -> bool {
+    item.as_object()
+        .and_then(|obj| obj.get("type"))
+        .and_then(Value::as_str)
+        == Some("compaction")
+}
+
+fn encrypted_content_nonempty(item: &Value) -> bool {
+    item.as_object()
+        .and_then(|obj| obj.get("encrypted_content"))
+        .and_then(Value::as_str)
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// `agent/native_compaction.py::has_compaction_checkpoint`.
+pub fn has_compaction_checkpoint(items: &[Value]) -> bool {
+    items
+        .iter()
+        .any(|item| is_compaction_item(item) && encrypted_content_nonempty(item))
+}
+
+/// `agent/native_compaction.py::merge_interim_reasoning_items`.
+pub fn merge_interim_reasoning_items(prior_items: &[Value], new_items: &[Value]) -> Vec<Value> {
+    let kept_checkpoints: Vec<Value> = prior_items
+        .iter()
+        .filter(|item| is_compaction_item(item))
+        .cloned()
+        .collect();
+    if has_compaction_checkpoint(new_items) || kept_checkpoints.is_empty() {
+        return new_items.to_vec();
+    }
+    let mut merged = kept_checkpoints;
+    merged.extend(new_items.iter().cloned());
+    merged
+}
+
+/// Compressor state consulted by native compaction and mutated on a successful manual pass.
+#[derive(Debug, Clone)]
+pub struct CompressorState {
+    pub threshold_tokens: Option<i64>,
+    pub awaiting_real_usage_after_compression: bool,
+    pub last_compression_rough_tokens: usize,
+    pub last_compression_made_progress: bool,
+    pub last_compress_aborted: bool,
+    pub last_compress_refused_would_grow: bool,
+    pub last_summary_fallback_used: bool,
+    pub last_feasibility_skip: bool,
+    pub last_summary_error: Option<String>,
+}
+
+impl Default for CompressorState {
+    fn default() -> Self {
+        Self {
+            threshold_tokens: None,
+            awaiting_real_usage_after_compression: false,
+            last_compression_rough_tokens: 0,
+            last_compression_made_progress: false,
+            last_compress_aborted: false,
+            last_compress_refused_would_grow: false,
+            last_summary_fallback_used: false,
+            last_feasibility_skip: false,
+            last_summary_error: None,
+        }
+    }
+}
+
+impl CompressorState {
+    /// `agent/context_compressor.py::note_native_compaction_checkpoint`.
+    pub fn note_native_compaction_checkpoint(&mut self) {
+        self.awaiting_real_usage_after_compression = true;
+        self.last_compression_rough_tokens = 0;
+    }
+}
+
+/// Agent fields that drive native compaction route classification.
+#[derive(Debug, Clone)]
+pub struct NativeCompactionAgent {
+    pub api_mode: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub compression_enabled: bool,
+    pub compression_checkpoint_required: bool,
+    pub codex_responses_native_compaction: NativeCompactionMode,
+    pub codex_responses_compact_threshold: Option<i64>,
+    pub runtime_capabilities: Option<HashMap<String, bool>>,
+    pub capabilities: HashMap<String, bool>,
+    pub context_compressor: Option<CompressorState>,
+    pub native_compaction_rejected: bool,
+    pub codex_reasoning_replay_enabled: bool,
+    pub tools: Option<Value>,
+    pub session_id: Option<String>,
+    pub prompt_cache_scope: Option<String>,
+    pub timeout: Option<f64>,
+    pub cached_system_prompt: Option<String>,
+    pub client_responses_create: bool,
+}
+
+impl Default for NativeCompactionAgent {
+    fn default() -> Self {
+        Self {
+            api_mode: None,
+            provider: None,
+            model: None,
+            base_url: None,
+            compression_enabled: true,
+            compression_checkpoint_required: false,
+            codex_responses_native_compaction: NativeCompactionMode::Disabled,
+            codex_responses_compact_threshold: None,
+            runtime_capabilities: None,
+            capabilities: HashMap::new(),
+            context_compressor: None,
+            native_compaction_rejected: false,
+            codex_reasoning_replay_enabled: true,
+            tools: None,
+            session_id: None,
+            prompt_cache_scope: None,
+            timeout: None,
+            cached_system_prompt: None,
+            client_responses_create: false,
+        }
+    }
+}
+
+/// `agent/native_compaction.py::native_compaction_enabled`.
+pub fn native_compaction_enabled(agent: &NativeCompactionAgent) -> bool {
+    if agent.native_compaction_rejected {
+        return false;
+    }
+    match agent.codex_responses_native_compaction {
+        NativeCompactionMode::Enabled => true,
+        NativeCompactionMode::Auto => is_codex_compaction_route(agent),
+        NativeCompactionMode::Disabled => false,
+    }
+}
+
+/// `agent/native_compaction.py::native_compaction_context_management`.
+pub fn native_compaction_context_management(
+    agent: &NativeCompactionAgent,
+    is_codex_backend: bool,
+    is_xai_responses: bool,
+    endpoint: Option<&EndpointQuirks>,
+) -> Option<Vec<Value>> {
+    if let Some(caps) = agent.runtime_capabilities.as_ref() {
+        if !caps.get("native_compaction").copied().unwrap_or(false) {
+            return None;
+        }
+    }
+    if !native_compaction_enabled(agent) || !agent.compression_enabled {
+        return None;
+    }
+    if agent.compression_checkpoint_required {
+        return None;
+    }
+    if is_xai_responses
+        || endpoint.map(|e| !e.native_compaction).unwrap_or(false)
+        || !is_native_compaction_model(
+            agent.model.as_deref(),
+            agent.provider.as_deref(),
+            agent.base_url.as_deref(),
+        )
+    {
+        return None;
+    }
+    let trusted_proxy = agent
+        .capabilities
+        .get("openai_native_compaction")
+        .copied()
+        .unwrap_or(false);
+    if !trusted_proxy
+        && !is_direct_openai_route(agent.base_url.as_deref().unwrap_or(""), is_codex_backend)
+    {
+        return None;
+    }
+    let local_trigger = agent
+        .context_compressor
+        .as_ref()
+        .and_then(|c| c.threshold_tokens);
+    let threshold = threshold_from_values(agent.codex_responses_compact_threshold, local_trigger);
+    Some(vec![json!({
+        "type": "compaction",
+        "compact_threshold": threshold,
+    })])
+}
+
+/// `agent/native_manual_compaction.py::_checkpoint_payloads`.
+pub fn checkpoint_payloads(messages: &[Value]) -> HashSet<String> {
+    let mut payloads = HashSet::new();
+    for msg in messages {
+        let Some(obj) = msg.as_object() else {
+            continue;
+        };
+        let Some(items) = obj.get("codex_reasoning_items").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            if is_compaction_item(item) && encrypted_content_nonempty(item) {
+                if let Some(enc) = item.get("encrypted_content").and_then(Value::as_str) {
+                    payloads.insert(enc.to_string());
+                }
+            }
+        }
+    }
+    payloads
+}
+
+/// `agent/native_manual_compaction.py::has_new_native_compaction_checkpoint`.
+pub fn has_new_native_compaction_checkpoint(original_messages: &[Value], compressed: &[Value]) -> bool {
+    let new_payloads = checkpoint_payloads(compressed);
+    if new_payloads.is_empty() {
+        return false;
+    }
+    let original = checkpoint_payloads(original_messages);
+    new_payloads.difference(&original).next().is_some()
+}
+
+/// `agent/native_manual_compaction.py::_resolve_native_manual_route`.
+pub fn resolve_native_manual_route(
+    agent: &NativeCompactionAgent,
+    force: bool,
+    focus_topic: Option<&str>,
+) -> Option<(bool, bool, EndpointQuirks, Vec<Value>)> {
+    if !force || !focus_topic.unwrap_or("").trim().is_empty() {
+        return None;
+    }
+    if agent.api_mode.as_deref() != Some("codex_responses") {
+        return None;
+    }
+    if !agent.codex_reasoning_replay_enabled {
+        return None;
+    }
+    if agent.context_compressor.is_none() {
+        return None;
+    }
+    if !agent.client_responses_create {
+        return None;
+    }
+    let route = classify_responses_route(
+        agent.provider.as_deref(),
+        agent.base_url.as_deref(),
+        None,
+        None,
+    );
+    let context_management = native_compaction_context_management(
+        agent,
+        route.is_codex_backend,
+        route.is_xai_responses,
+        Some(&route.endpoint),
+    )?;
+    if context_management.is_empty() {
+        return None;
+    }
+    Some((
+        route.is_codex_backend,
+        route.is_xai_responses,
+        route.endpoint,
+        context_management,
+    ))
+}
+
+/// `agent/native_manual_compaction.py::_extract_compaction_items`.
+pub fn extract_compaction_items(
+    final_response: &Value,
+    issuer_kind: &str,
+    issuer_model: Option<&str>,
+) -> Vec<Value> {
+    let status = final_response
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if status != "completed" {
+        return Vec::new();
+    }
+    let Some(output) = final_response.get("output").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    if output.is_empty() {
+        return Vec::new();
+    }
+    let mut items = Vec::new();
+    for (idx, item) in output.iter().enumerate() {
+        if !is_compaction_item(item) || !encrypted_content_nonempty(item) {
+            continue;
+        }
+        let Some(enc) = item.get("encrypted_content").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut raw = Map::new();
+        raw.insert("type".to_string(), json!("compaction"));
+        raw.insert("encrypted_content".to_string(), json!(enc));
+        if !issuer_kind.is_empty() {
+            raw.insert("_issuer_kind".to_string(), json!(issuer_kind));
+        }
+        if let Some(model) = issuer_model.filter(|m| !m.is_empty()) {
+            raw.insert("_issuer_model".to_string(), json!(model));
+        }
+        raw.insert("_codex_output_index".to_string(), json!(idx));
+        items.push(Value::Object(raw));
+    }
+    items
+}
+
+/// `agent/context_compressor.py::_newest_checkpoint_carrier`, as an index.
+pub fn newest_checkpoint_carrier(messages: &[Value], key: &str) -> Option<usize> {
+    for (idx, msg) in messages.iter().enumerate().rev() {
+        let Some(obj) = msg.as_object() else {
+            continue;
+        };
+        if obj.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        if let Some(items) = obj.get(key).and_then(Value::as_array) {
+            if items.iter().any(is_compaction_item) {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+/// `agent/context_compressor.py::drop_shadowed_checkpoints`.
+pub fn drop_shadowed_checkpoints(
+    messages: &mut [Value],
+    key: &str,
+    before: Option<usize>,
+) -> Vec<usize> {
+    let newest = newest_checkpoint_carrier(messages, key);
+    let newest_i64 = newest.map(|n| n as i64).unwrap_or(-1);
+    let stop = match before {
+        Some(before) => newest_i64.min(before as i64),
+        None => newest_i64,
+    };
+    let mut rewritten = Vec::new();
+    if stop <= 0 {
+        return rewritten;
+    }
+    for idx in 0..(stop as usize) {
+        let msg = &mut messages[idx];
+        let Some(obj) = msg.as_object_mut() else {
+            continue;
+        };
+        if obj.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let Some(items) = obj.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        if !items.iter().any(is_compaction_item) {
+            continue;
+        }
+        let kept: Vec<Value> = items
+            .iter()
+            .filter(|item| !is_compaction_item(item))
+            .cloned()
+            .collect();
+        if kept.is_empty() {
+            obj.remove(key);
+        } else {
+            obj.insert(key.to_string(), Value::Array(kept));
+        }
+        rewritten.push(idx);
+    }
+    rewritten
+}
+
+fn last_assistant_index(messages: &[Value]) -> Option<usize> {
+    messages.iter().enumerate().rev().find_map(|(idx, msg)| {
+        let role = msg.as_object().and_then(|obj| obj.get("role")).and_then(Value::as_str);
+        (role == Some("assistant")).then_some(idx)
+    })
+}
+
+/// `agent/native_manual_compaction.py::_build_compacted_messages`.
+pub fn build_compacted_messages(messages: &[Value], compaction_items: &[Value]) -> Vec<Value> {
+    let mut compacted: Vec<Value> = messages
+        .iter()
+        .map(|msg| {
+            let mut fresh = msg.clone();
+            if let Some(obj) = fresh.as_object_mut() {
+                obj.remove("_db_persisted");
+            }
+            fresh
+        })
+        .collect();
+    match last_assistant_index(&compacted) {
+        Some(carrier_idx) => {
+            let kept_non_cp: Vec<Value> = compacted[carrier_idx]
+                .as_object()
+                .and_then(|obj| obj.get("codex_reasoning_items"))
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|item| !is_compaction_item(item))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut merged = compaction_items.to_vec();
+            merged.extend(kept_non_cp);
+            if let Some(obj) = compacted[carrier_idx].as_object_mut() {
+                obj.insert("codex_reasoning_items".to_string(), Value::Array(merged));
+            }
+        }
+        None => {
+            compacted.push(json!({
+                "role": "assistant",
+                "content": NATIVE_COMPACTION_CHECKPOINT_NOTICE,
+                "codex_reasoning_items": compaction_items,
+            }));
+        }
+    }
+    drop_shadowed_checkpoints(&mut compacted, "codex_reasoning_items", None);
+    compacted
+}
+
+fn build_manual_compaction_kwargs(
+    agent: &NativeCompactionAgent,
+    api_messages: &[Value],
+    context_management: &[Value],
+    is_codex_backend: bool,
+    is_xai_responses: bool,
+) -> Value {
+    let cache_scope_id = agent
+        .prompt_cache_scope
+        .clone()
+        .or_else(|| agent.session_id.clone());
+    // The Python transport converts chat messages into Responses `input` items before
+    // removing `context_management` and appending the compaction trigger. The Rust
+    // transport seam is outside this module, so pass the chat rows as `input` items.
+    let mut input_items: Vec<Value> = api_messages.to_vec();
+    input_items.push(json!({"type": "compaction_trigger"}));
+    json!({
+        "model": agent.model,
+        "messages": api_messages,
+        "tools": agent.tools,
+        "reasoning_config": {"enabled": true, "effort": "low"},
+        "session_id": agent.session_id,
+        "cache_scope_id": cache_scope_id,
+        "base_url": agent.base_url,
+        "timeout": agent.timeout,
+        "provider": agent.provider,
+        "is_codex_backend": is_codex_backend,
+        "is_xai_responses": is_xai_responses,
+        "replay_encrypted_reasoning": true,
+        "context_management": context_management,
+        "input": input_items,
+    })
+}
+
+/// `agent/native_manual_compaction.py::try_native_manual_compaction`.
+///
+/// The closure `send_compaction` receives the Responses request kwargs (with
+/// `stream: true`, no `context_management` and a terminal `compaction_trigger`
+/// input item) and returns the final completed Responses JSON object. Any error or
+/// missing checkpoint returns `None` so callers fall back to the local summarizer.
+pub fn try_native_manual_compaction<F>(
+    agent: &mut NativeCompactionAgent,
+    messages: &[Value],
+    system_message: Option<&str>,
+    force: bool,
+    focus_topic: Option<&str>,
+    mut check_stale: Option<&mut dyn FnMut(&CompressorState)>,
+    mut send_compaction: F,
+) -> Option<Vec<Value>>
+where
+    F: FnMut(&Value) -> Result<Value, String>,
+{
+    if messages.is_empty() {
+        return None;
+    }
+    let (is_codex_backend, is_xai_responses, endpoint, context_management) =
+        resolve_native_manual_route(agent, force, focus_topic)?;
+
+    let sys_prompt = system_message
+        .or(agent.cached_system_prompt.as_deref())
+        .unwrap_or("");
+    let mut api_messages: Vec<Value> = Vec::new();
+    if !sys_prompt.is_empty() {
+        api_messages.push(json!({"role": "system", "content": sys_prompt}));
+    }
+    api_messages.extend(messages.iter().cloned());
+
+    let mut resp_kwargs = build_manual_compaction_kwargs(
+        agent,
+        &api_messages,
+        &context_management,
+        is_codex_backend,
+        is_xai_responses,
+    );
+    if let Some(obj) = resp_kwargs.as_object_mut() {
+        obj.remove("context_management");
+        obj.insert("stream".to_string(), json!(true));
+    }
+
+    let issuer_kind = classify_responses_issuer(
+        is_xai_responses,
+        is_codex_backend,
+        agent.base_url.as_deref(),
+        Some(&endpoint),
+    );
+    let issuer_model = wire_model_identity(
+        resp_kwargs
+            .get("model")
+            .and_then(Value::as_str)
+            .or(agent.model.as_deref()),
+    );
+
+    let final_response = send_compaction(&resp_kwargs).ok()?;
+    let compaction_items = extract_compaction_items(
+        &final_response,
+        &issuer_kind,
+        issuer_model.as_deref(),
+    );
+    if compaction_items.is_empty() {
+        return None;
+    }
+
+    let compacted = build_compacted_messages(messages, &compaction_items);
+    if let Some(compressor) = agent.context_compressor.as_mut() {
+        if let Some(check) = check_stale.as_mut() {
+            check(compressor);
+        }
+        compressor.last_compression_made_progress = true;
+        compressor.last_compress_aborted = false;
+        compressor.last_compress_refused_would_grow = false;
+        compressor.last_summary_fallback_used = false;
+        compressor.last_feasibility_skip = false;
+        compressor.last_summary_error = None;
+        compressor.note_native_compaction_checkpoint();
+    }
+    Some(compacted)
+}
+
+/// `agent/native_manual_compaction.py::wrap_compress_with_native_manual`.
+pub fn wrap_compress_with_native_manual<'a, F, N>(
+    force: bool,
+    focus_topic: Option<&'a str>,
+    system_message: Option<&'a str>,
+    mut compress_fn: F,
+    mut native_fn: N,
+) -> impl FnMut(&mut NativeCompactionAgent, &[Value]) -> Option<Vec<Value>> + 'a
+where
+    F: FnMut(&[Value]) -> Option<Vec<Value>> + 'a,
+    N: FnMut(&Value) -> Result<Value, String> + 'a,
+{
+    let native_eligible = force && focus_topic.unwrap_or("").trim().is_empty();
+    move |agent, msgs| {
+        if native_eligible {
+            let compacted = try_native_manual_compaction(
+                agent,
+                msgs,
+                system_message,
+                force,
+                focus_topic,
+                None,
+                |kwargs| native_fn(kwargs),
+            );
+            if compacted.is_some() {
+                return compacted;
+            }
+        }
+        compress_fn(msgs)
     }
 }

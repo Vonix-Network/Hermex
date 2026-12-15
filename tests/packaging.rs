@@ -371,3 +371,93 @@ fn bundle_is_deterministic_and_self_verifying() {
         assert!(!member.contains(".."), "escaping member {member}");
     }
 }
+
+fn dockerfile_lines() -> Vec<String> {
+    fs::read_to_string(Path::new(ROOT).join("Dockerfile"))
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn dockerfile_declares_hardened_runtime_contract() {
+    let lines = dockerfile_lines();
+    let stages: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("FROM "))
+        .collect();
+    assert!(
+        stages.len() >= 2,
+        "expected a multi-stage build, got: {stages:?}"
+    );
+    let runtime = stages.last().unwrap();
+    assert!(
+        runtime.contains("distroless") && runtime.contains("nonroot"),
+        "runtime stage is not distroless nonroot: {runtime}"
+    );
+    assert!(
+        lines.iter().any(|line| line == "USER nonroot:nonroot"),
+        "runtime does not run as non-root"
+    );
+    let healthcheck = lines
+        .iter()
+        .position(|line| line.starts_with("HEALTHCHECK"))
+        .expect("Dockerfile has no HEALTHCHECK");
+    let healthcheck_end = lines[healthcheck..]
+        .iter()
+        .take_while(|line| !line.starts_with("ENTRYPOINT") && !line.starts_with("CMD"))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        healthcheck_end.contains("status"),
+        "HEALTHCHECK does not probe `hermes status`: {healthcheck_end}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("ENTRYPOINT") && line.contains("/usr/local/bin/hermes")),
+        "entrypoint is not the hermes binary"
+    );
+    for forbidden in ["config.yaml", ".env", "credentials", ".hermes"] {
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.starts_with("COPY") && line.contains(forbidden)),
+            "Dockerfile copies profile/credential material: {forbidden}"
+        );
+    }
+    let ignore = fs::read_to_string(Path::new(ROOT).join(".dockerignore")).unwrap();
+    for excluded in ["target/", ".git/", ".hermes/", ".env"] {
+        assert!(
+            ignore.lines().any(|line| line.trim() == excluded),
+            ".dockerignore does not exclude {excluded}"
+        );
+    }
+}
+
+#[test]
+fn adr_draft_records_l14_scope_decisions() {
+    let path = Path::new(ROOT).join("docs/ADR-L14-DRAFT.md");
+    let adr = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("missing {}: {error}", path.display()));
+    assert!(
+        adr.contains("L14-04") && adr.contains("out of scope"),
+        "ADR does not record L14-04 as out of scope"
+    );
+    assert!(
+        adr.contains("install.ps1") && adr.contains("MSIX") && adr.contains("ACL"),
+        "ADR does not name the deferred Windows installer / MSIX / ACL surface"
+    );
+    assert!(
+        adr.contains("L14-05") && adr.contains("partial") && adr.contains("container runtime"),
+        "ADR does not record L14-05's partial verification and missing container runtime"
+    );
+    assert!(
+        adr.contains("Dockerfile") && adr.contains("HEALTHCHECK"),
+        "ADR does not record the Dockerfile contract verified statically"
+    );
+}

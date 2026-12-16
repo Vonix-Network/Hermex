@@ -815,6 +815,15 @@ impl Response {
         Self::json(status, &json!({ "error": message }))
     }
 
+    pub(crate) fn bytes(status: u16, content_type: &str, body: Vec<u8>) -> Self {
+        let mut response = Self::new(status);
+        response
+            .headers
+            .push(("content-type".to_owned(), content_type.to_owned()));
+        response.body = body;
+        response
+    }
+
     pub(crate) fn text(status: u16, message: &str) -> Self {
         let mut response = Self::new(status);
         response.headers.push((
@@ -849,6 +858,19 @@ impl Response {
         self
     }
 
+    pub(crate) fn set_header(mut self, name: &str, value: &str) -> Self {
+        if let Some(existing) = self
+            .headers
+            .iter_mut()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        {
+            existing.1 = value.to_owned();
+        } else {
+            self.header_mut(name, value);
+        }
+        self
+    }
+
     fn header_mut(&mut self, name: &str, value: &str) {
         self.headers.push((name.to_owned(), value.to_owned()));
     }
@@ -864,6 +886,7 @@ fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
         201 => "Created",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -1155,6 +1178,38 @@ impl Request {
     }
 }
 
+/// `/api/providers/oauth/{provider}/accounts[/{entry}]` (L16-12). The provider layer currently
+/// exposes no external-CLI sign-in profile (`login_args` / `external_process`), so the oracle's
+/// deterministic "no sign-in Hermes can run" 400 is the only truthful response; no accounts are
+/// invented and no process is spawned.
+fn oauth_cli_accounts_route(request: &Request, rest: &str) -> Response {
+    let Some((provider_id, suffix)) = rest.split_once("/accounts") else {
+        return Response::error(404, "not found");
+    };
+    if provider_id.is_empty() || provider_id.contains('/') {
+        return Response::error(404, "not found");
+    }
+    let detail = format!("{provider_id} has no sign-in Hermes can run");
+    if suffix.is_empty() {
+        return if request.method == "GET" {
+            Response::json(400, &json!({"detail": detail}))
+        } else {
+            method_not_allowed(&request.method, "GET")
+        };
+    }
+    let Some(entry_id) = suffix.strip_prefix('/') else {
+        return Response::error(404, "not found");
+    };
+    if entry_id.is_empty() || entry_id.contains('/') {
+        return Response::error(404, "not found");
+    }
+    if request.method == "DELETE" {
+        Response::json(400, &json!({"detail": detail}))
+    } else {
+        method_not_allowed(&request.method, "DELETE")
+    }
+}
+
 async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -> Response {
     let response = if request.path == "/api/health" {
         health_response(state, request)
@@ -1192,6 +1247,8 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
             .unwrap_or_else(|| Response::error(404, "not found"))
     } else if request.path == "/api/ui-preferences" {
         crate::ui_preferences::handle(request, &state.config.profile)
+    } else if let Some(rest) = request.path.strip_prefix("/api/providers/oauth/") {
+        oauth_cli_accounts_route(request, rest)
     } else if request.path == "/api/files" {
         upload_file(state, request).await
     } else if request.path == "/api" || request.path.starts_with("/api/") {

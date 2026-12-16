@@ -12,6 +12,20 @@ use std::sync::LazyLock;
 
 const BUILTIN_SKINS_JSON: &str = include_str!("skins_builtin.json");
 
+/// Oracle `_BUILTIN_SKINS` insertion order (`serde_json::Map` is a `BTreeMap`
+/// without `preserve_order`, so listing must use this explicit order).
+pub const BUILTIN_SKIN_NAMES: [&str; 9] = [
+    "default",
+    "ares",
+    "mono",
+    "slate",
+    "daylight",
+    "warm-lightmode",
+    "poseidon",
+    "sisyphus",
+    "charizard",
+];
+
 /// Resolved runtime skin config (oracle `_build_skin_config`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkinConfig {
@@ -20,8 +34,8 @@ pub struct SkinConfig {
     pub colors: serde_json::Map<String, serde_json::Value>,
     pub spinner: serde_json::Value,
     pub branding: serde_json::Value,
-    pub light_colors: Option<serde_json::Value>,
-    pub dark_colors: Option<serde_json::Value>,
+    pub light_colors: serde_json::Value,
+    pub dark_colors: serde_json::Value,
     pub tool_prefix: String,
     pub tool_emojis: serde_json::Value,
     pub banner_logo: String,
@@ -145,9 +159,17 @@ pub fn build_skin_config(data: &serde_json::Value) -> SkinConfig {
         }
         serde_json::Value::Object(base)
     };
+    let section = |key: &str| -> serde_json::Value {
+        serde_json::Value::Object(
+            data.get(key)
+                .and_then(serde_json::Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+        )
+    };
     let spinner = merge("spinner");
     let branding = merge("branding");
-    let tool_emojis = merge("tool_emojis");
+    let tool_emojis = section("tool_emojis");
     let tool_prefix = data
         .get("tool_prefix")
         .and_then(serde_json::Value::as_str)
@@ -164,27 +186,24 @@ pub fn build_skin_config(data: &serde_json::Value) -> SkinConfig {
             .unwrap_or("")
             .to_owned()
     };
-    let mut custom_css: String = data
-        .get("customCSS")
-        .or_else(|| data.get("custom_css"))
-        .map(|value| match value {
-            serde_json::Value::String(text) => text.clone(),
-            other => other.to_string(),
-        })
-        .unwrap_or_default();
+    let mut custom_css: String = match data.get("customCSS") {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(serde_json::Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
     custom_css = custom_css.trim().chars().take(32 * 1024).collect();
     SkinConfig {
         name: data
             .get("name")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("default")
+            .unwrap_or("unknown")
             .to_owned(),
         description: text("description"),
         colors,
         spinner,
         branding,
-        light_colors: data.get("light_colors").cloned(),
-        dark_colors: data.get("dark_colors").cloned(),
+        light_colors: section("light_colors"),
+        dark_colors: section("dark_colors"),
         tool_prefix,
         tool_emojis,
         banner_logo: text("banner_logo"),
@@ -195,10 +214,11 @@ pub fn build_skin_config(data: &serde_json::Value) -> SkinConfig {
 
 /// All skins: builtins in oracle order, then user skins sorted by file name.
 pub fn list_skins(home: &Path) -> Vec<SkinEntry> {
-    let mut entries: Vec<SkinEntry> = builtin_map()
+    let mut entries: Vec<SkinEntry> = BUILTIN_SKIN_NAMES
         .iter()
+        .filter_map(|name| builtin_map().get(*name).map(|data| (*name, data)))
         .map(|(name, data)| SkinEntry {
-            name: name.clone(),
+            name: name.to_owned(),
             description: data
                 .get("description")
                 .and_then(serde_json::Value::as_str)
@@ -232,9 +252,8 @@ pub fn list_skins(home: &Path) -> Vec<SkinEntry> {
             .get("name")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
-            .filter(|name| !name.is_empty())
             .unwrap_or_else(|| stem.clone());
-        if builtin_map().contains_key(&name) {
+        if entries.iter().any(|entry| entry.name == name) {
             continue;
         }
         entries.push(SkinEntry {

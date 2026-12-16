@@ -4,6 +4,8 @@
 
 use crate::home::ProfileHome;
 use crate::web_server::{method_not_allowed, Request, Response};
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -13,6 +15,7 @@ use std::time::Instant;
 pub const FS_TEXT_SOURCE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const FS_TEXT_PREVIEW_MAX_BYTES: usize = 512 * 1024;
 pub const FS_TEXT_WRITE_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const FS_DATA_URL_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 pub const FS_READDIR_HIDDEN: [&str; 13] = [
     ".git",
@@ -802,15 +805,7 @@ fn fs_write_text(body: &[u8], home: &ProfileHome) -> Response {
     }
 }
 
-fn fs_stat(value: &str, home: &ProfileHome) -> Response {
-    let target = match fs_path(value, true) {
-        Ok(target) => target,
-        Err((status, detail)) => return detail_error(status, &detail),
-    };
-    let (metadata, target) = match regular_file(&target, home) {
-        Ok(found) => found,
-        Err((status, detail)) => return detail_error(status, &detail),
-    };
+fn stat_stamp(target: &Path, metadata: &std::fs::Metadata) -> String {
     #[cfg(unix)]
     let (dev, ino, mtime_ns, ctime_ns) = {
         use std::os::unix::fs::MetadataExt;
@@ -835,8 +830,37 @@ fn fs_stat(value: &str, home: &ProfileHome) -> Response {
     let mut hasher = Sha256::new();
     hasher.update(identity.as_bytes());
     let digest = format!("{:x}", hasher.finalize());
-    let stamp = &digest[..32];
-    let mtime_ms = mtime_ns as f64 / 1_000_000.0;
+    digest[..32].to_owned()
+}
+
+fn mtime_ns(metadata: &std::fs::Metadata) -> i128 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.mtime() as i128 * 1_000_000_000 + metadata.mtime_nsec() as i128
+    }
+    #[cfg(not(unix))]
+    {
+        metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos() as i128)
+            .unwrap_or(0)
+    }
+}
+
+fn fs_stat(value: &str, home: &ProfileHome) -> Response {
+    let target = match fs_path(value, true) {
+        Ok(target) => target,
+        Err((status, detail)) => return detail_error(status, &detail),
+    };
+    let (metadata, target) = match regular_file(&target, home) {
+        Ok(found) => found,
+        Err((status, detail)) => return detail_error(status, &detail),
+    };
+    let stamp = stat_stamp(&target, &metadata);
+    let mtime_ms = mtime_ns(&metadata) as f64 / 1_000_000.0;
     Response::json(
         200,
         &json!({
@@ -847,6 +871,121 @@ fn fs_stat(value: &str, home: &ProfileHome) -> Response {
         }),
     )
     .header("cache-control", "no-store")
+}
+
+fn if_none_match(request: &Request, etag: &str) -> bool {
+    let Some(header) = request.header("if-none-match") else {
+        return false;
+    };
+    header.split(',').map(str::trim).any(|tag| {
+        let tag = tag.strip_prefix("W/").unwrap_or(tag);
+        tag == etag || tag == "*"
+    })
+}
+
+fn fs_read_data_url(request: &Request, value: &str, home: &ProfileHome) -> Response {
+    let target = match fs_path(value, true) {
+        Ok(target) => target,
+        Err((status, detail)) => return detail_error(status, &detail),
+    };
+    let (metadata, target) = match regular_file(&target, home) {
+        Ok(found) => found,
+        Err((status, detail)) => return detail_error(status, &detail),
+    };
+    if metadata.len() > FS_DATA_URL_MAX_BYTES {
+        return detail_error(413, "File too large");
+    }
+    let etag = format!("\"{}\"", stat_stamp(&target, &metadata));
+    if if_none_match(request, &etag) {
+        return Response::new(304)
+            .set_header("cache-control", "private, no-cache")
+            .set_header("etag", &etag);
+    }
+    let data = match std::fs::read(&target) {
+        Ok(data) => data,
+        Err(error) => return detail_error(500, &format!("Could not read file: {error}")),
+    };
+    let encoded = BASE64_STANDARD.encode(&data);
+    let type_path = preview_type_path(value, &target);
+    let mime = mime_type(&type_path);
+    Response::json(
+        200,
+        &json!({"dataUrl": format!("data:{mime};base64,{encoded}")}),
+    )
+    .set_header("cache-control", "private, no-cache")
+    .set_header("etag", &etag)
+}
+
+fn quote_content_disposition_filename(name: &str) -> String {
+    let mut encoded = String::with_capacity(name.len());
+    for &byte in name.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b'~' | b'/') {
+            encoded.push(byte as char);
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            encoded.push('%');
+            encoded.push(HEX[(byte >> 4) as usize] as char);
+            encoded.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    encoded
+}
+
+fn content_disposition(filename: &str) -> String {
+    let encoded = quote_content_disposition_filename(filename);
+    if encoded == filename {
+        format!("attachment; filename=\"{filename}\"")
+    } else {
+        format!("attachment; filename*=utf-8''{encoded}")
+    }
+}
+
+fn http_date(time: Option<std::time::SystemTime>) -> String {
+    let seconds = time
+        .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0)
+        .map(|value| value.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
+        .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 GMT".to_owned())
+}
+
+fn download_etag(metadata: &std::fs::Metadata) -> String {
+    let mtime = metadata
+        .modified()
+        .ok()
+        .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| {
+            duration.as_secs() as f64 + duration.subsec_nanos() as f64 / 1_000_000_000.0
+        })
+        .unwrap_or(0.0);
+    let base = format!("{mtime}-{}", metadata.len());
+    format!("\"{}\"", crate::skills_sync::md5_hex(base.as_bytes()))
+}
+
+fn fs_download(value: &str, home: &ProfileHome) -> Response {
+    let target = match fs_path(value, true) {
+        Ok(target) => target,
+        Err((status, detail)) => return detail_error(status, &detail),
+    };
+    let (metadata, target) = match regular_file(&target, home) {
+        Ok(found) => found,
+        Err((status, detail)) => return detail_error(status, &detail),
+    };
+    let data = match std::fs::read(&target) {
+        Ok(data) => data,
+        Err(error) => return detail_error(500, &format!("Could not read file: {error}")),
+    };
+    let filename = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download".to_owned());
+    Response::bytes(200, &mime_type(&target), data)
+        .set_header("content-disposition", &content_disposition(&filename))
+        .set_header("content-length", &metadata.len().to_string())
+        .set_header("accept-ranges", "bytes")
+        .set_header("last-modified", &http_date(metadata.modified().ok()))
+        .set_header("etag", &download_etag(&metadata))
 }
 
 pub fn find_git_root(start: &Path) -> Option<String> {
@@ -1240,6 +1379,26 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
                 Err(response) => return Some(response),
             };
             fs_stat(&value, home)
+        }
+        "read-data-url" => {
+            if method != "GET" {
+                return allow("GET");
+            }
+            let value = match path_param() {
+                Ok(value) => value,
+                Err(response) => return Some(response),
+            };
+            fs_read_data_url(request, &value, home)
+        }
+        "download" => {
+            if method != "GET" && method != "HEAD" {
+                return allow("GET, HEAD");
+            }
+            let value = match path_param() {
+                Ok(value) => value,
+                Err(response) => return Some(response),
+            };
+            fs_download(&value, home)
         }
         "git-root" => {
             if method != "GET" && method != "HEAD" {

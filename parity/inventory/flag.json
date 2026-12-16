@@ -1,6 +1,6 @@
 {
  "family": "flag",
- "total": 2454,
+ "total": 2514,
  "items": [
   {
    "id": "flag:acp_adapter/entry.py#--check",
@@ -1974,7 +1974,7 @@
    "id": "flag:hermes_cli/_launchers.py#<out_dir>",
    "family": "flag",
    "name": "<out_dir>",
-   "site": "hermes_cli/_launchers.py:1335",
+   "site": "hermes_cli/_launchers.py:1346",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -2051,10 +2051,18 @@
    "detail": null
   },
   {
+   "id": "flag:hermes_cli/bundle_migration/__main__.py#migrate/--confirmed-downgrade",
+   "family": "flag",
+   "name": "--confirmed-downgrade",
+   "site": "hermes_cli/bundle_migration/__main__.py:33",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
    "id": "flag:hermes_cli/bundle_migration/__main__.py#migrate/--dry-run",
    "family": "flag",
    "name": "--dry-run",
-   "site": "hermes_cli/bundle_migration/__main__.py:42",
+   "site": "hermes_cli/bundle_migration/__main__.py:46",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2062,7 +2070,7 @@
    "id": "flag:hermes_cli/bundle_migration/__main__.py#migrate/--force-stop",
    "family": "flag",
    "name": "--force-stop",
-   "site": "hermes_cli/bundle_migration/__main__.py:30",
+   "site": "hermes_cli/bundle_migration/__main__.py:34",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2078,7 +2086,7 @@
    "id": "flag:hermes_cli/bundle_migration/__main__.py#migrate/--no-reregister-service",
    "family": "flag",
    "name": "--no-reregister-service",
-   "site": "hermes_cli/bundle_migration/__main__.py:31",
+   "site": "hermes_cli/bundle_migration/__main__.py:35",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2086,7 +2094,15 @@
    "id": "flag:hermes_cli/bundle_migration/__main__.py#migrate/--repair-dangling-shims",
    "family": "flag",
    "name": "--repair-dangling-shims",
-   "site": "hermes_cli/bundle_migration/__main__.py:36",
+   "site": "hermes_cli/bundle_migration/__main__.py:40",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/bundle_migration/__main__.py#migrate/--require-compatible",
+   "family": "flag",
+   "name": "--require-compatible",
+   "site": "hermes_cli/bundle_migration/__main__.py:32",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2094,65 +2110,9 @@
    "id": "flag:hermes_cli/bundle_migration/__main__.py#migrate/--yes",
    "family": "flag",
    "name": "--yes",
-   "site": "hermes_cli/bundle_migration/__main__.py:41",
+   "site": "hermes_cli/bundle_migration/__main__.py:45",
    "unit": "acp_adapter/",
    "detail": "-y"
-  },
-  {
-   "id": "flag:hermes_cli/bundles.py#create/--description",
-   "family": "flag",
-   "name": "--description",
-   "site": "hermes_cli/bundles.py:155",
-   "unit": "acp_adapter/",
-   "detail": "-d"
-  },
-  {
-   "id": "flag:hermes_cli/bundles.py#create/--force",
-   "family": "flag",
-   "name": "--force",
-   "site": "hermes_cli/bundles.py:161",
-   "unit": "acp_adapter/",
-   "detail": "-f"
-  },
-  {
-   "id": "flag:hermes_cli/bundles.py#create/--instruction",
-   "family": "flag",
-   "name": "--instruction",
-   "site": "hermes_cli/bundles.py:158",
-   "unit": "acp_adapter/",
-   "detail": "-i"
-  },
-  {
-   "id": "flag:hermes_cli/bundles.py#create/--skill",
-   "family": "flag",
-   "name": "--skill",
-   "site": "hermes_cli/bundles.py:152",
-   "unit": "acp_adapter/",
-   "detail": "-s"
-  },
-  {
-   "id": "flag:hermes_cli/bundles.py#create/<name>",
-   "family": "flag",
-   "name": "<name>",
-   "site": "hermes_cli/bundles.py:151",
-   "unit": "acp_adapter/",
-   "detail": "positional"
-  },
-  {
-   "id": "flag:hermes_cli/bundles.py#delete/<name>",
-   "family": "flag",
-   "name": "<name>",
-   "site": "hermes_cli/bundles.py:167",
-   "unit": "acp_adapter/",
-   "detail": "positional"
-  },
-  {
-   "id": "flag:hermes_cli/bundles.py#show/<name>",
-   "family": "flag",
-   "name": "<name>",
-   "site": "hermes_cli/bundles.py:142",
-   "unit": "acp_adapter/",
-   "detail": "positional"
   },
   {
    "id": "flag:hermes_cli/checkpoints.py#--force",
@@ -2353,6 +2313,102 @@
    "site": "hermes_cli/kanban_parser.py:473",
    "unit": "acp_adapter/",
    "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#add/--hermes-path",
+   "family": "flag",
+   "name": "--hermes-path",
+   "site": "hermes_cli/machines_cmd.py:291",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#add/--key",
+   "family": "flag",
+   "name": "--key",
+   "site": "hermes_cli/machines_cmd.py:289",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#add/--no-agent",
+   "family": "flag",
+   "name": "--no-agent",
+   "site": "hermes_cli/machines_cmd.py:293",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#add/--no-test",
+   "family": "flag",
+   "name": "--no-test",
+   "site": "hermes_cli/machines_cmd.py:294",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#add/--port",
+   "family": "flag",
+   "name": "--port",
+   "site": "hermes_cli/machines_cmd.py:290",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#add/--remote-profile",
+   "family": "flag",
+   "name": "--remote-profile",
+   "site": "hermes_cli/machines_cmd.py:292",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#add/<label>",
+   "family": "flag",
+   "name": "<label>",
+   "site": "hermes_cli/machines_cmd.py:287",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#add/<target>",
+   "family": "flag",
+   "name": "<target>",
+   "site": "hermes_cli/machines_cmd.py:288",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#allow/<name>",
+   "family": "flag",
+   "name": "<name>",
+   "site": "hermes_cli/machines_cmd.py:306",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#deny/<name>",
+   "family": "flag",
+   "name": "<name>",
+   "site": "hermes_cli/machines_cmd.py:310",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#remove/<name>",
+   "family": "flag",
+   "name": "<name>",
+   "site": "hermes_cli/machines_cmd.py:298",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/machines_cmd.py#test/[name]",
+   "family": "flag",
+   "name": "[name]",
+   "site": "hermes_cli/machines_cmd.py:302",
+   "unit": "acp_adapter/",
+   "detail": "positional"
   },
   {
    "id": "flag:hermes_cli/post_update.py#--scope",
@@ -3067,6 +3123,62 @@
    "detail": null
   },
   {
+   "id": "flag:hermes_cli/subcommands/bundles.py#create/--description",
+   "family": "flag",
+   "name": "--description",
+   "site": "hermes_cli/subcommands/bundles.py:31",
+   "unit": "acp_adapter/",
+   "detail": "-d"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/bundles.py#create/--force",
+   "family": "flag",
+   "name": "--force",
+   "site": "hermes_cli/subcommands/bundles.py:37",
+   "unit": "acp_adapter/",
+   "detail": "-f"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/bundles.py#create/--instruction",
+   "family": "flag",
+   "name": "--instruction",
+   "site": "hermes_cli/subcommands/bundles.py:34",
+   "unit": "acp_adapter/",
+   "detail": "-i"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/bundles.py#create/--skill",
+   "family": "flag",
+   "name": "--skill",
+   "site": "hermes_cli/subcommands/bundles.py:28",
+   "unit": "acp_adapter/",
+   "detail": "-s"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/bundles.py#create/<name>",
+   "family": "flag",
+   "name": "<name>",
+   "site": "hermes_cli/subcommands/bundles.py:27",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/bundles.py#delete/<name>",
+   "family": "flag",
+   "name": "<name>",
+   "site": "hermes_cli/subcommands/bundles.py:42",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/bundles.py#show/<name>",
+   "family": "flag",
+   "name": "<name>",
+   "site": "hermes_cli/subcommands/bundles.py:19",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
    "id": "flag:hermes_cli/subcommands/clipboard.py#clipboard image/--out",
    "family": "flag",
    "name": "--out",
@@ -3238,7 +3350,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors accounts/--all",
    "family": "flag",
    "name": "--all",
-   "site": "hermes_cli/subcommands/connectors.py:19",
+   "site": "hermes_cli/subcommands/connectors.py:24",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3246,7 +3358,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors accounts/[app]",
    "family": "flag",
    "name": "[app]",
-   "site": "hermes_cli/subcommands/connectors.py:18",
+   "site": "hermes_cli/subcommands/connectors.py:23",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -3254,7 +3366,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors connect/--alias",
    "family": "flag",
    "name": "--alias",
-   "site": "hermes_cli/subcommands/connectors.py:23",
+   "site": "hermes_cli/subcommands/connectors.py:28",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3262,7 +3374,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors connect/--force",
    "family": "flag",
    "name": "--force",
-   "site": "hermes_cli/subcommands/connectors.py:26",
+   "site": "hermes_cli/subcommands/connectors.py:31",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3270,7 +3382,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors connect/--reconnect",
    "family": "flag",
    "name": "--reconnect",
-   "site": "hermes_cli/subcommands/connectors.py:25",
+   "site": "hermes_cli/subcommands/connectors.py:30",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3278,7 +3390,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors connect/<app>",
    "family": "flag",
    "name": "<app>",
-   "site": "hermes_cli/subcommands/connectors.py:22",
+   "site": "hermes_cli/subcommands/connectors.py:27",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -3286,7 +3398,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors disconnect/--alias",
    "family": "flag",
    "name": "--alias",
-   "site": "hermes_cli/subcommands/connectors.py:36",
+   "site": "hermes_cli/subcommands/connectors.py:41",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3294,7 +3406,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors disconnect/--yes",
    "family": "flag",
    "name": "--yes",
-   "site": "hermes_cli/subcommands/connectors.py:37",
+   "site": "hermes_cli/subcommands/connectors.py:42",
    "unit": "acp_adapter/",
    "detail": "-y"
   },
@@ -3302,7 +3414,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors disconnect/<app>",
    "family": "flag",
    "name": "<app>",
-   "site": "hermes_cli/subcommands/connectors.py:35",
+   "site": "hermes_cli/subcommands/connectors.py:40",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -3310,7 +3422,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors rename/--to",
    "family": "flag",
    "name": "--to",
-   "site": "hermes_cli/subcommands/connectors.py:32",
+   "site": "hermes_cli/subcommands/connectors.py:37",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3318,7 +3430,7 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors rename/<app>",
    "family": "flag",
    "name": "<app>",
-   "site": "hermes_cli/subcommands/connectors.py:30",
+   "site": "hermes_cli/subcommands/connectors.py:35",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -3326,7 +3438,15 @@
    "id": "flag:hermes_cli/subcommands/connectors.py#connectors rename/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "hermes_cli/subcommands/connectors.py:31",
+   "site": "hermes_cli/subcommands/connectors.py:36",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/connectors.py#connectors/<app>",
+   "family": "flag",
+   "name": "<app>",
+   "site": "hermes_cli/subcommands/connectors.py:47",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -4102,7 +4222,7 @@
    "id": "flag:hermes_cli/subcommands/fallback.py#fallback check/--live",
    "family": "flag",
    "name": "--live",
-   "site": "hermes_cli/subcommands/fallback.py:28",
+   "site": "hermes_cli/subcommands/fallback.py:33",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4806,7 +4926,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#--activate-routines",
    "family": "flag",
    "name": "--activate-routines",
-   "site": "hermes_cli/subcommands/migrate.py:67",
+   "site": "hermes_cli/subcommands/migrate.py:82",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4814,7 +4934,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#--bot",
    "family": "flag",
    "name": "--bot",
-   "site": "hermes_cli/subcommands/migrate.py:69",
+   "site": "hermes_cli/subcommands/migrate.py:84",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4822,7 +4942,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#--dry-run",
    "family": "flag",
    "name": "--dry-run",
-   "site": "hermes_cli/subcommands/migrate.py:60",
+   "site": "hermes_cli/subcommands/migrate.py:75",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4830,7 +4950,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#--migrate-secrets",
    "family": "flag",
    "name": "--migrate-secrets",
-   "site": "hermes_cli/subcommands/migrate.py:64",
+   "site": "hermes_cli/subcommands/migrate.py:79",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4838,7 +4958,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#--overwrite",
    "family": "flag",
    "name": "--overwrite",
-   "site": "hermes_cli/subcommands/migrate.py:61",
+   "site": "hermes_cli/subcommands/migrate.py:76",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4846,7 +4966,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#--source",
    "family": "flag",
    "name": "--source",
-   "site": "hermes_cli/subcommands/migrate.py:59",
+   "site": "hermes_cli/subcommands/migrate.py:74",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4854,7 +4974,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#--yes",
    "family": "flag",
    "name": "--yes",
-   "site": "hermes_cli/subcommands/migrate.py:62",
+   "site": "hermes_cli/subcommands/migrate.py:77",
    "unit": "acp_adapter/",
    "detail": "-y"
   },
@@ -4862,7 +4982,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#migrate relay/--all-profiles",
    "family": "flag",
    "name": "--all-profiles",
-   "site": "hermes_cli/subcommands/migrate.py:36",
+   "site": "hermes_cli/subcommands/migrate.py:52",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4870,7 +4990,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#migrate relay/--no-validate",
    "family": "flag",
    "name": "--no-validate",
-   "site": "hermes_cli/subcommands/migrate.py:39",
+   "site": "hermes_cli/subcommands/migrate.py:55",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4878,7 +4998,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#migrate xai/--apply",
    "family": "flag",
    "name": "--apply",
-   "site": "hermes_cli/subcommands/migrate.py:23",
+   "site": "hermes_cli/subcommands/migrate.py:39",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4886,7 +5006,7 @@
    "id": "flag:hermes_cli/subcommands/migrate.py#migrate xai/--no-backup",
    "family": "flag",
    "name": "--no-backup",
-   "site": "hermes_cli/subcommands/migrate.py:26",
+   "site": "hermes_cli/subcommands/migrate.py:42",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4894,7 +5014,7 @@
    "id": "flag:hermes_cli/subcommands/moa.py#moa configure/[name]",
    "family": "flag",
    "name": "[name]",
-   "site": "hermes_cli/subcommands/moa.py:16",
+   "site": "hermes_cli/subcommands/moa.py:20",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -4902,7 +5022,7 @@
    "id": "flag:hermes_cli/subcommands/moa.py#moa delete/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "hermes_cli/subcommands/moa.py:18",
+   "site": "hermes_cli/subcommands/moa.py:22",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -11035,6 +11155,38 @@
    "detail": null
   },
   {
+   "id": "flag:optional-skills/research/parallel-cli/scripts/cohort_table.py#--cohort",
+   "family": "flag",
+   "name": "--cohort",
+   "site": "optional-skills/research/parallel-cli/scripts/cohort_table.py:381",
+   "unit": "optional-skills/research/parallel-cli/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:optional-skills/research/parallel-cli/scripts/cohort_table.py#--json",
+   "family": "flag",
+   "name": "--json",
+   "site": "optional-skills/research/parallel-cli/scripts/cohort_table.py:385",
+   "unit": "optional-skills/research/parallel-cli/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:optional-skills/research/parallel-cli/scripts/cohort_table.py#--results",
+   "family": "flag",
+   "name": "--results",
+   "site": "optional-skills/research/parallel-cli/scripts/cohort_table.py:382",
+   "unit": "optional-skills/research/parallel-cli/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:optional-skills/research/parallel-cli/scripts/cohort_table.py#--retry-out",
+   "family": "flag",
+   "name": "--retry-out",
+   "site": "optional-skills/research/parallel-cli/scripts/cohort_table.py:384",
+   "unit": "optional-skills/research/parallel-cli/scripts/",
+   "detail": null
+  },
+  {
    "id": "flag:optional-skills/research/rss-feeds/scripts/feed.py#discover/--json",
    "family": "flag",
    "name": "--json",
@@ -12758,7 +12910,7 @@
    "id": "flag:pm/cli.py#bundle/--cache",
    "family": "flag",
    "name": "--cache",
-   "site": "pm/cli.py:1110",
+   "site": "pm/cli.py:1121",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12766,7 +12918,7 @@
    "id": "flag:pm/cli.py#bundle/--out",
    "family": "flag",
    "name": "--out",
-   "site": "pm/cli.py:1108",
+   "site": "pm/cli.py:1119",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12774,7 +12926,7 @@
    "id": "flag:pm/cli.py#bundle/--ref",
    "family": "flag",
    "name": "--ref",
-   "site": "pm/cli.py:1109",
+   "site": "pm/cli.py:1120",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12782,7 +12934,7 @@
    "id": "flag:pm/cli.py#doctor/--repair",
    "family": "flag",
    "name": "--repair",
-   "site": "pm/cli.py:1086",
+   "site": "pm/cli.py:1097",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12790,7 +12942,7 @@
    "id": "flag:pm/cli.py#env/[names...]",
    "family": "flag",
    "name": "[names...]",
-   "site": "pm/cli.py:1082",
+   "site": "pm/cli.py:1093",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -12798,7 +12950,7 @@
    "id": "flag:pm/cli.py#environment/--extra",
    "family": "flag",
    "name": "--extra",
-   "site": "pm/cli.py:1100",
+   "site": "pm/cli.py:1111",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12806,7 +12958,7 @@
    "id": "flag:pm/cli.py#environment/--requirement",
    "family": "flag",
    "name": "--requirement",
-   "site": "pm/cli.py:1101",
+   "site": "pm/cli.py:1112",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12814,7 +12966,7 @@
    "id": "flag:pm/cli.py#environment/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "pm/cli.py:1099",
+   "site": "pm/cli.py:1110",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -12822,7 +12974,7 @@
    "id": "flag:pm/cli.py#install/--extra",
    "family": "flag",
    "name": "--extra",
-   "site": "pm/cli.py:1060",
+   "site": "pm/cli.py:1071",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12830,7 +12982,7 @@
    "id": "flag:pm/cli.py#install/--target",
    "family": "flag",
    "name": "--target",
-   "site": "pm/cli.py:1074",
+   "site": "pm/cli.py:1085",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12838,7 +12990,7 @@
    "id": "flag:pm/cli.py#install/--test-environment",
    "family": "flag",
    "name": "--test-environment",
-   "site": "pm/cli.py:1071",
+   "site": "pm/cli.py:1082",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12846,7 +12998,7 @@
    "id": "flag:pm/cli.py#install/--tools-only",
    "family": "flag",
    "name": "--tools-only",
-   "site": "pm/cli.py:1066",
+   "site": "pm/cli.py:1077",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12854,7 +13006,7 @@
    "id": "flag:pm/cli.py#install/--trust-recorded",
    "family": "flag",
    "name": "--trust-recorded",
-   "site": "pm/cli.py:1068",
+   "site": "pm/cli.py:1079",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12862,7 +13014,7 @@
    "id": "flag:pm/cli.py#install/--without",
    "family": "flag",
    "name": "--without",
-   "site": "pm/cli.py:1062",
+   "site": "pm/cli.py:1073",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12870,7 +13022,7 @@
    "id": "flag:pm/cli.py#install/[names...]",
    "family": "flag",
    "name": "[names...]",
-   "site": "pm/cli.py:1059",
+   "site": "pm/cli.py:1070",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -12878,7 +13030,7 @@
    "id": "flag:pm/cli.py#lock/--bump",
    "family": "flag",
    "name": "--bump",
-   "site": "pm/cli.py:1053",
+   "site": "pm/cli.py:1064",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12886,7 +13038,7 @@
    "id": "flag:pm/cli.py#lock/[version]",
    "family": "flag",
    "name": "[version]",
-   "site": "pm/cli.py:1055",
+   "site": "pm/cli.py:1066",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -12894,7 +13046,7 @@
    "id": "flag:pm/cli.py#update/--check",
    "family": "flag",
    "name": "--check",
-   "site": "pm/cli.py:1117",
+   "site": "pm/cli.py:1128",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12902,7 +13054,7 @@
    "id": "flag:pm/cli.py#update/--pnpm",
    "family": "flag",
    "name": "--pnpm",
-   "site": "pm/cli.py:1124",
+   "site": "pm/cli.py:1135",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12910,7 +13062,7 @@
    "id": "flag:pm/cli.py#update/--skip-target",
    "family": "flag",
    "name": "--skip-target",
-   "site": "pm/cli.py:1120",
+   "site": "pm/cli.py:1131",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12918,7 +13070,7 @@
    "id": "flag:pm/cli.py#update/--target",
    "family": "flag",
    "name": "--target",
-   "site": "pm/cli.py:1119",
+   "site": "pm/cli.py:1130",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12926,7 +13078,7 @@
    "id": "flag:pm/cli.py#update/--termux",
    "family": "flag",
    "name": "--termux",
-   "site": "pm/cli.py:1125",
+   "site": "pm/cli.py:1136",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12934,7 +13086,7 @@
    "id": "flag:pm/cli.py#update/--uv",
    "family": "flag",
    "name": "--uv",
-   "site": "pm/cli.py:1123",
+   "site": "pm/cli.py:1134",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -12942,7 +13094,7 @@
    "id": "flag:pm/cli.py#update/[names...]",
    "family": "flag",
    "name": "[names...]",
-   "site": "pm/cli.py:1116",
+   "site": "pm/cli.py:1127",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -13014,7 +13166,7 @@
    "id": "flag:scripts/boundary_lint.py#--check",
    "family": "flag",
    "name": "--check",
-   "site": "scripts/boundary_lint.py:176",
+   "site": "scripts/boundary_lint.py:197",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13022,7 +13174,7 @@
    "id": "flag:scripts/boundary_lint.py#--list",
    "family": "flag",
    "name": "--list",
-   "site": "scripts/boundary_lint.py:175",
+   "site": "scripts/boundary_lint.py:196",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13030,7 +13182,7 @@
    "id": "flag:scripts/boundary_lint.py#--update",
    "family": "flag",
    "name": "--update",
-   "site": "scripts/boundary_lint.py:177",
+   "site": "scripts/boundary_lint.py:198",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -18267,6 +18419,78 @@
    "detail": "positional"
   },
   {
+   "id": "flag:skills/productivity/microsoft-office/scripts/report_export.py#--base-dir",
+   "family": "flag",
+   "name": "--base-dir",
+   "site": "skills/productivity/microsoft-office/scripts/report_export.py:565",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/productivity/microsoft-office/scripts/report_export.py#--formats",
+   "family": "flag",
+   "name": "--formats",
+   "site": "skills/productivity/microsoft-office/scripts/report_export.py:563",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/productivity/microsoft-office/scripts/report_export.py#--fresh",
+   "family": "flag",
+   "name": "--fresh",
+   "site": "skills/productivity/microsoft-office/scripts/report_export.py:560",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/productivity/microsoft-office/scripts/report_export.py#--out-dir",
+   "family": "flag",
+   "name": "--out-dir",
+   "site": "skills/productivity/microsoft-office/scripts/report_export.py:558",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/productivity/microsoft-office/scripts/report_export.py#--plan",
+   "family": "flag",
+   "name": "--plan",
+   "site": "skills/productivity/microsoft-office/scripts/report_export.py:567",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/productivity/microsoft-office/scripts/report_export.py#--preflight",
+   "family": "flag",
+   "name": "--preflight",
+   "site": "skills/productivity/microsoft-office/scripts/report_export.py:561",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/productivity/microsoft-office/scripts/report_export.py#--require-all",
+   "family": "flag",
+   "name": "--require-all",
+   "site": "skills/productivity/microsoft-office/scripts/report_export.py:569",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/productivity/microsoft-office/scripts/report_export.py#--without-documents",
+   "family": "flag",
+   "name": "--without-documents",
+   "site": "skills/productivity/microsoft-office/scripts/report_export.py:559",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/productivity/microsoft-office/scripts/report_export.py#[report]",
+   "family": "flag",
+   "name": "[report]",
+   "site": "skills/productivity/microsoft-office/scripts/report_export.py:557",
+   "unit": "skills/productivity/microsoft-office/scripts/",
+   "detail": "positional"
+  },
+  {
    "id": "flag:skills/productivity/microsoft-office/scripts/xlsx_create.py#<output>",
    "family": "flag",
    "name": "<output>",
@@ -19371,10 +19595,34 @@
    "detail": "positional"
   },
   {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#--cited-in",
+   "family": "flag",
+   "name": "--cited-in",
+   "site": "skills/research/grounded-citations/scripts/sources.py:279",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#--ledger",
    "family": "flag",
    "name": "--ledger",
-   "site": "skills/research/grounded-citations/scripts/sources.py:523",
+   "site": "skills/research/grounded-citations/scripts/sources.py:300",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#--report",
+   "family": "flag",
+   "name": "--report",
+   "site": "skills/research/grounded-citations/scripts/sources.py:301",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#--worker",
+   "family": "flag",
+   "name": "--worker",
+   "site": "skills/research/grounded-citations/scripts/sources.py:302",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19382,7 +19630,7 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#add/--accessed",
    "family": "flag",
    "name": "--accessed",
-   "site": "skills/research/grounded-citations/scripts/sources.py:531",
+   "site": "skills/research/grounded-citations/scripts/sources.py:310",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19390,7 +19638,15 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#add/--json",
    "family": "flag",
    "name": "--json",
-   "site": "skills/research/grounded-citations/scripts/sources.py:532",
+   "site": "skills/research/grounded-citations/scripts/sources.py:311",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#add/--state",
+   "family": "flag",
+   "name": "--state",
+   "site": "skills/research/grounded-citations/scripts/sources.py:312",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19398,7 +19654,15 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#add/--title",
    "family": "flag",
    "name": "--title",
-   "site": "skills/research/grounded-citations/scripts/sources.py:530",
+   "site": "skills/research/grounded-citations/scripts/sources.py:309",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#add/--via",
+   "family": "flag",
+   "name": "--via",
+   "site": "skills/research/grounded-citations/scripts/sources.py:313",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19406,15 +19670,103 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#add/<urls...>",
    "family": "flag",
    "name": "<urls...>",
-   "site": "skills/research/grounded-citations/scripts/sources.py:529",
+   "site": "skills/research/grounded-citations/scripts/sources.py:308",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": "positional"
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#claim/--accounts",
+   "family": "flag",
+   "name": "--accounts",
+   "site": "skills/research/grounded-citations/scripts/sources.py:266",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#claim/--reason",
+   "family": "flag",
+   "name": "--reason",
+   "site": "skills/research/grounded-citations/scripts/sources.py:267",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#claim/<text>",
+   "family": "flag",
+   "name": "<text>",
+   "site": "skills/research/grounded-citations/scripts/sources.py:265",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#classify/--class",
+   "family": "flag",
+   "name": "--class",
+   "site": "skills/research/grounded-citations/scripts/sources.py:256",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#classify/--reason",
+   "family": "flag",
+   "name": "--reason",
+   "site": "skills/research/grounded-citations/scripts/sources.py:257",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#classify/<ids...>",
+   "family": "flag",
+   "name": "<ids...>",
+   "site": "skills/research/grounded-citations/scripts/sources.py:255",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#ingest/--via",
+   "family": "flag",
+   "name": "--via",
+   "site": "skills/research/grounded-citations/scripts/sources.py:317",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
   },
   {
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#ingest/<file>",
    "family": "flag",
    "name": "<file>",
-   "site": "skills/research/grounded-citations/scripts/sources.py:535",
+   "site": "skills/research/grounded-citations/scripts/sources.py:316",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#input/--alias",
+   "family": "flag",
+   "name": "--alias",
+   "site": "skills/research/grounded-citations/scripts/sources.py:247",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#input/--state",
+   "family": "flag",
+   "name": "--state",
+   "site": "skills/research/grounded-citations/scripts/sources.py:248",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#input/--via",
+   "family": "flag",
+   "name": "--via",
+   "site": "skills/research/grounded-citations/scripts/sources.py:252",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#input/<path>",
+   "family": "flag",
+   "name": "<path>",
+   "site": "skills/research/grounded-citations/scripts/sources.py:246",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": "positional"
   },
@@ -19422,15 +19774,87 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#list/--json",
    "family": "flag",
    "name": "--json",
-   "site": "skills/research/grounded-citations/scripts/sources.py:548",
+   "site": "skills/research/grounded-citations/scripts/sources.py:330",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#merge/--rewrite",
+   "family": "flag",
+   "name": "--rewrite",
+   "site": "skills/research/grounded-citations/scripts/sources.py:284",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#origin/--reason",
+   "family": "flag",
+   "name": "--reason",
+   "site": "skills/research/grounded-citations/scripts/sources.py:262",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#origin/--same-as",
+   "family": "flag",
+   "name": "--same-as",
+   "site": "skills/research/grounded-citations/scripts/sources.py:261",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#origin/<ids...>",
+   "family": "flag",
+   "name": "<ids...>",
+   "site": "skills/research/grounded-citations/scripts/sources.py:260",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#publish/--limitations",
+   "family": "flag",
+   "name": "--limitations",
+   "site": "skills/research/grounded-citations/scripts/sources.py:292",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#publish/--out",
+   "family": "flag",
+   "name": "--out",
+   "site": "skills/research/grounded-citations/scripts/sources.py:290",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#publish/--receipt",
+   "family": "flag",
+   "name": "--receipt",
+   "site": "skills/research/grounded-citations/scripts/sources.py:293",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#publish/--style",
+   "family": "flag",
+   "name": "--style",
+   "site": "skills/research/grounded-citations/scripts/sources.py:291",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#publish/<draft>",
+   "family": "flag",
+   "name": "<draft>",
+   "site": "skills/research/grounded-citations/scripts/sources.py:289",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": "positional"
   },
   {
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#quote/--from",
    "family": "flag",
    "name": "--from",
-   "site": "skills/research/grounded-citations/scripts/sources.py:540",
+   "site": "skills/research/grounded-citations/scripts/sources.py:322",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19438,7 +19862,7 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#quote/--text",
    "family": "flag",
    "name": "--text",
-   "site": "skills/research/grounded-citations/scripts/sources.py:539",
+   "site": "skills/research/grounded-citations/scripts/sources.py:321",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19446,7 +19870,39 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#quote/<id>",
    "family": "flag",
    "name": "<id>",
-   "site": "skills/research/grounded-citations/scripts/sources.py:538",
+   "site": "skills/research/grounded-citations/scripts/sources.py:320",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#read/--note",
+   "family": "flag",
+   "name": "--note",
+   "site": "skills/research/grounded-citations/scripts/sources.py:243",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#read/--state",
+   "family": "flag",
+   "name": "--state",
+   "site": "skills/research/grounded-citations/scripts/sources.py:241",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#read/--via",
+   "family": "flag",
+   "name": "--via",
+   "site": "skills/research/grounded-citations/scripts/sources.py:242",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#read/<id>",
+   "family": "flag",
+   "name": "<id>",
+   "site": "skills/research/grounded-citations/scripts/sources.py:240",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": "positional"
   },
@@ -19454,7 +19910,7 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#render/--cited-in",
    "family": "flag",
    "name": "--cited-in",
-   "site": "skills/research/grounded-citations/scripts/sources.py:555",
+   "site": "skills/research/grounded-citations/scripts/sources.py:337",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19462,7 +19918,7 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#render/--only",
    "family": "flag",
    "name": "--only",
-   "site": "skills/research/grounded-citations/scripts/sources.py:554",
+   "site": "skills/research/grounded-citations/scripts/sources.py:336",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19470,7 +19926,7 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#render/--replace-in",
    "family": "flag",
    "name": "--replace-in",
-   "site": "skills/research/grounded-citations/scripts/sources.py:556",
+   "site": "skills/research/grounded-citations/scripts/sources.py:338",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19478,15 +19934,39 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#render/--style",
    "family": "flag",
    "name": "--style",
-   "site": "skills/research/grounded-citations/scripts/sources.py:551",
+   "site": "skills/research/grounded-citations/scripts/sources.py:333",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#resolve/--by",
+   "family": "flag",
+   "name": "--by",
+   "site": "skills/research/grounded-citations/scripts/sources.py:271",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#resolve/--reason",
+   "family": "flag",
+   "name": "--reason",
+   "site": "skills/research/grounded-citations/scripts/sources.py:272",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "flag:skills/research/grounded-citations/scripts/sources.py#resolve/<claim_id>",
+   "family": "flag",
+   "name": "<claim_id>",
+   "site": "skills/research/grounded-citations/scripts/sources.py:270",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": "positional"
   },
   {
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#verify/--evidence",
    "family": "flag",
    "name": "--evidence",
-   "site": "skills/research/grounded-citations/scripts/sources.py:565",
+   "site": "skills/research/grounded-citations/scripts/sources.py:347",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19494,7 +19974,7 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#verify/--min-coverage",
    "family": "flag",
    "name": "--min-coverage",
-   "site": "skills/research/grounded-citations/scripts/sources.py:564",
+   "site": "skills/research/grounded-citations/scripts/sources.py:346",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19502,7 +19982,7 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#verify/--strict",
    "family": "flag",
    "name": "--strict",
-   "site": "skills/research/grounded-citations/scripts/sources.py:563",
+   "site": "skills/research/grounded-citations/scripts/sources.py:345",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -19510,7 +19990,7 @@
    "id": "flag:skills/research/grounded-citations/scripts/sources.py#verify/<draft>",
    "family": "flag",
    "name": "<draft>",
-   "site": "skills/research/grounded-citations/scripts/sources.py:562",
+   "site": "skills/research/grounded-citations/scripts/sources.py:344",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": "positional"
   },

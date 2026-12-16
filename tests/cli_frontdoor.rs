@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 const HERMES: &str = env!("CARGO_BIN_EXE_hermes-agent-rs");
-const V104_INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4";
+const V105_INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5";
 static NEXT_TEMP: AtomicU32 = AtomicU32::new(0);
 static CLI_LOCK: Mutex<()> = Mutex::new(());
 
@@ -83,7 +83,7 @@ fn success(output: &Output) -> String {
 }
 
 #[test]
-fn version_matches_v104_oracle() {
+fn version_matches_v105_oracle() {
     let _guard = serial();
     let home = TempHome::new("version");
     let output = home.run(&["--version"]);
@@ -93,13 +93,13 @@ fn version_matches_v104_oracle() {
         include_str!("../parity/app-cases/example-001-version.stdout")
     );
     assert_eq!(text, frontdoor::version_text());
-    assert_eq!(frontdoor::INSTALL_DIR, V104_INSTALL_DIR);
-    assert!(text.contains("Hermes Agent v1.0.4 (2026.9.24)"));
-    assert!(text.contains(&format!("Install directory: {V104_INSTALL_DIR}\n")));
+    assert_eq!(frontdoor::INSTALL_DIR, V105_INSTALL_DIR);
+    assert!(text.contains("Hermes Agent v1.0.5 (2026.9.24)"));
+    assert!(text.contains(&format!("Install directory: {V105_INSTALL_DIR}\n")));
 }
 
 #[test]
-fn top_level_help_matches_v104_oracle() {
+fn top_level_help_matches_v105_oracle() {
     let _guard = serial();
     let home = TempHome::new("help");
     let output = home.run(&["--help"]);
@@ -112,7 +112,7 @@ fn top_level_help_matches_v104_oracle() {
 }
 
 #[test]
-fn command_help_matches_v104_corpus() {
+fn command_help_matches_v105_corpus() {
     let _guard = serial();
     let home = TempHome::new("command-help");
     let cases: &[(&str, &str)] = &[
@@ -166,7 +166,7 @@ fn command_help_matches_v104_corpus() {
 }
 
 #[test]
-fn changed_v104_help_assets_match_oracle() {
+fn changed_v105_help_assets_match_oracle() {
     let _guard = serial();
     let home = TempHome::new("changed-help");
     let worktree = home.run(&["worktree", "--help"]);
@@ -178,10 +178,17 @@ fn changed_v104_help_assets_match_oracle() {
     let auto_update = home.run(&["plugins", "auto-update", "--help"]);
     let auto_update = success(&auto_update);
     assert_eq!(auto_update, PLUGINS_AUTO_UPDATE_HELP);
+    let connectors = home.run(&["connectors", "--help"]);
+    let connectors = success(&connectors);
+    assert_eq!(connectors, frontdoor::command_help("connectors").unwrap());
+    assert!(connectors.contains("enable,disable"), "{connectors}");
+    let machines = home.run(&["machines", "--help"]);
+    let machines = success(&machines);
+    assert_eq!(machines, frontdoor::command_help("machines").unwrap());
 }
 
 #[test]
-fn tools_list_and_plugins_list_match_v104_outputs() {
+fn tools_list_and_plugins_list_match_v105_outputs() {
     let _guard = serial();
     let home = TempHome::new("lists");
     let tools = success(&home.run(&["tools", "list"]));
@@ -203,7 +210,7 @@ fn tools_list_and_plugins_list_match_v104_outputs() {
 }
 
 #[test]
-fn models_help_is_v104_refusal_without_legacy_warning() {
+fn models_help_is_v105_refusal_without_legacy_warning() {
     let _guard = serial();
     let home = TempHome::new("models");
     let output = home.run(&["models", "--help"]);
@@ -218,13 +225,13 @@ Run `hermes --help` to see all commands.\n"
 }
 
 #[test]
-fn config_show_reports_v104_install_directory() {
+fn config_show_reports_v105_install_directory() {
     let _guard = serial();
     let home = TempHome::new("config");
     let text = success(&home.run(&["config", "show"]));
     assert!(
-        text.contains(&format!("  Install:      {V104_INSTALL_DIR}\n")),
-        "config show did not report the v1.0.4 install directory:\n{text}"
+        text.contains(&format!("  Install:      {V105_INSTALL_DIR}\n")),
+        "config show did not report the v1.0.5 install directory:\n{text}"
     );
     assert!(!text.contains("hermes-oracle-v103"));
 }

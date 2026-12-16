@@ -12,13 +12,13 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **12** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`
+Decisions: **13** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`
 
 ## Index
 
 | ID | Rule | Status | Affects |
 |---|---|---|---|
-| `D1` | `src/cli/frontdoor.rs` serves `--help`, `--version` and unknown-command refusals from `src/cli/help/` (76 files, 201,125 bytes ≈ 196 KB: 72… | accepted | L15-01, L11-01 |
+| `D1` | `src/cli/frontdoor.rs` serves `--help`, `--version` and unknown-command refusals from `src/cli/help/` (77 files, 202,328 bytes ≈ 198 KB: 73… | accepted | L15-01, L11-01 |
 | `D2` | Two lanes independently claimed schema v4 — FTS5 search (merged first) and the token/cost ledger. Integration kept FTS5 at **v4** and moved… | accepted | L3-06, L4-17 |
 | `D3` | Upstream bounds tools by their own budgets (terminal 600 s, HTTP clients, code execution), not a global cap. The candidate's 2 s default ma… | accepted | L6-* |
 | `D4` | `rust-anything app replay` can only drive a build it scaffolded itself (a proxy crate under `rust/app`). The candidate is the app, so `scri… | accepted | L15-01, L15-02, L15-03 |
@@ -30,6 +30,7 @@ Decisions: **12** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D10` | Windows support is delivered by cross-compiling to `x86_64-pc-windows-gnu` and shipping per-user packaging: `packaging/windows/install.ps1`… | accepted | L14-04 |
 | `D11` | `tests/packaging.rs` asserts the Dockerfile contract (multi-stage Rust builder → distroless nonroot runtime, non-root user, `HEALTHCHECK` r… | accepted | L14-05 |
 | `D12` | The captured CLI help/version/`config show` assets embed the recording host's install directory and scratch paths, because D1 requires byte… | accepted | D1, L0-07, L0-10 |
+| `D13` | The active oracle is v1.0.5 (tag object `3e1b7cdd6070f1f74bc3d054edee666d1527e9cb`, commit `e84079c39520fd83a678a41cbeaab2c01dc4c114`, tree… | accepted | L17-01..08, all lanes |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -40,11 +41,13 @@ Decisions: **12** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 **Rule**
 
 `src/cli/frontdoor.rs` serves `--help`, `--version` and unknown-command refusals from
-`src/cli/help/` (76 files, 201,125 bytes ≈ 196 KB: 72 `.txt` help assets, 2 captured abort
-`.stderr`, 2 `.stdout`) captured from the pinned v1.0.4 oracle (D1/D8). `intercept()` runs before
+`src/cli/help/` (77 files, 202,328 bytes ≈ 198 KB: 73 `.txt` help assets, 2 captured abort
+`.stderr`, 2 `.stdout`) captured from the pinned oracle (currently v1.0.5, D13; D1/D8). `intercept()` runs before
 clap, so these paths never touch the derived parser. The captured version/`config show` text
 retains the recording host's install directory; this is an intentional byte-identity contract
-(D12).
+(D12). `scripts/parity/diff-cli.py` ignores only the trailing passive update-status line of
+`--version`, which upstream derives from a live GitHub lookup and so alternates between
+`Up to date` and `Update available ...` with network reachability.
 
 **Why**
 
@@ -323,3 +326,24 @@ corpus records; the alternative (parameterizing the banner) is a separate produc
 
 the port is packaged for general distribution and the version/config banner
 should show the user's own install path rather than the recorder's.
+
+## D13 — Pin moved from v1.0.4 to v1.0.5 (successor target, owner-directed)
+
+**Status:** accepted
+
+**Affects:** L17-01..08, all lanes
+
+**Rule**
+
+The active oracle is v1.0.5 (tag object `3e1b7cdd6070f1f74bc3d054edee666d1527e9cb`, commit
+`e84079c39520fd83a678a41cbeaab2c01dc4c114`, tree `274e3f1e92fbe0fe0ab11886eb4cbe7d7143e156`);
+the recorded CLI corpus and generated parity records are pinned to that tree. L0–L16 items keep
+their v1.0.3/v1.0.4 evidence; L17 carries the v1.0.5 delta.
+
+**Why**
+
+upstream tagged v1.0.5 while the v1.0.4 catch-up was completing; the owner directed the
+port to re-pin rather than finish against a stale oracle. Delta v1.0.4→v1.0.5: 1,694 files,
++67,467/−12,060; non-test Python 398 files, +19,172/−5,224, 44 new modules. Top areas:
+`hermes_cli` 132 files, `agent` 69, `gateway` 43, `tools` 41, `tui_gateway` 21, `plugins` 19,
+`persistence` 15, `terminal_backends` 9.

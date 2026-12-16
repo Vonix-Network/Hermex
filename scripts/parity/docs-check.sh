@@ -6,7 +6,7 @@ set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-UPSTREAM=${HERMES_UPSTREAM:-$HOME/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4}
+UPSTREAM=${HERMES_UPSTREAM:-$HOME/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5}
 
 while [ $# -gt 0 ]; do
   case "$1" in

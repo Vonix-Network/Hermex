@@ -308,8 +308,11 @@ def main() -> int:
         for family in FAMILIES
     }
     problems: list[str] = []
-    if len(coverage) != 64:
-        problems.append(f"CLI-COVERAGE.md has {len(coverage)} rows, expected 64")
+    expected_rows = len(coverage_by_module)
+    if len(coverage) != expected_rows:
+        problems.append(
+            f"CLI-COVERAGE.md has {len(coverage)} rows, expected {expected_rows}"
+        )
     rust_commands = set(lib.rust_commands(repo / "src" / "cli.rs"))
     for module, row in coverage_by_module.items():
         alias = lib.UPSTREAM_ALIASES.get(module, module)

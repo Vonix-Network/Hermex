@@ -1,6 +1,6 @@
 //! Argparse-compatible front door for the recorded oracle surface.
 //!
-//! The pinned v1.0.4 CLI is argparse-shaped: `usage: hermes <cmd> [-h] ...`,
+//! The pinned v1.0.5 CLI is argparse-shaped: `usage: hermes <cmd> [-h] ...`,
 //! long options in declaration order, wrapped at the terminal width, and a
 //! trailing examples block. Clap's derive layout cannot reproduce that by
 //! configuration, so the commands the recorded corpus exercises render the
@@ -20,7 +20,7 @@ use std::ffi::OsString;
 
 /// The pinned oracle's install root. The corpus records it in `--version` and
 /// `config show`; the values are part of the oracle identity the port mirrors.
-pub const INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4";
+pub const INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5";
 
 pub fn top_help() -> &'static str {
     include_str!("help/top.txt")
@@ -85,6 +85,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "journey" => include_str!("help/journey.txt"),
         "login" => include_str!("help/login.txt"),
         "logout" => include_str!("help/logout.txt"),
+        "machines" => include_str!("help/machines.txt"),
         "migrate" => include_str!("help/migrate.txt"),
         "moa" => include_str!("help/moa.txt"),
         "monitoring" => include_str!("help/monitoring.txt"),
@@ -108,7 +109,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
     })
 }
 
-/// v1.0.4 `tools list` and `plugins list` succeed and print their inventories.
+/// v1.0.5 `tools list` and `plugins list` succeed and print their inventories.
 pub fn tools_list_output() -> &'static str {
     include_str!("help/oracle-tools-list.stdout")
 }
@@ -178,6 +179,7 @@ const COMMANDS: &[&str] = &[
     "logs",
     "logout",
     "lsp",
+    "machines",
     "mcp",
     "memory",
     "migrate",
@@ -367,7 +369,7 @@ pub fn has_command_help(command: &str) -> bool {
     command_help(command).is_some()
 }
 
-/// Help for the v1.0.4 subcommands whose parser text changed; other nested
+/// Help for the v1.0.5 subcommands whose parser text changed; other nested
 /// help stays with clap.
 fn subcommand_help(command: &str, prefix: &[String]) -> Option<&'static str> {
     match (command, prefix) {

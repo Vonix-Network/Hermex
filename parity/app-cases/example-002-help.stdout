@@ -71,6 +71,8 @@ positional arguments:
     skills              Search, install, configure, and manage skills
     bundles             Create, list, and manage skill bundles (aliases for
                         multiple skills)
+    machines            Add, list, and test saved machines (shared with
+                        Desktop and Webapp)
     plugins             Manage and validate plugins
     curator             Background skill maintenance (curator) — status, run,
                         pause, pin

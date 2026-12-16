@@ -10,7 +10,7 @@ positional arguments:
     edit                Edit an existing scheduled job
     pause               Pause a scheduled job
     resume              Resume a paused job
-    run                 Run a job on the next scheduler tick
+    run                 Request a real run now, including delivery
     cancel              Stop a job's live run (its schedule is untouched)
     remove (rm, delete)
                         Remove a scheduled job

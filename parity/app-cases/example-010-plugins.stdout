@@ -263,9 +263,10 @@
 │                     │             │         │ generation backend   │         │
 │                     │             │         │ (flux-2-klein,       │         │
 │                     │             │         │ flux-2-pro,          │         │
+│                     │             │         │ nano-banana-3,       │         │
 │                     │             │         │ nano-banana-2,       │         │
 │                     │             │         │ nano-banana-pro,     │         │
-│                     │             │         │ gpt-image-1.5,       │         │
+│                     │             │         │ gpt-image-2,         │         │
 │                     │             │         │ recraft-v3, etc.).   │         │
 │ krea                │ enabled     │ 1.1.0   │ Krea image           │ bundled │
 │                     │             │         │ generation backend:  │         │

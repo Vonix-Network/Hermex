@@ -1,78 +1,72 @@
 {
-  "schema": "rust-anything/obligations@1",
-  "language": "python",
-  "shape": "server",
-  "families": [
-    {
-      "family": "export",
-      "completeness": "partial",
-      "count": 47088,
-      "reason": "262 sites could not be enumerated (first at activate.ps1:1)",
-      "detectors": [
-        "tree-sitter-exports"
-      ],
-      "at": "/families/0"
-    },
-    {
-      "family": "command",
-      "completeness": "partial",
-      "count": 550,
-      "reason": "1170 sites could not be enumerated (first at acp_adapter/auth.py:37)",
-      "detectors": [
-        "tree-sitter-surface",
-        "argparse"
-      ],
-      "at": "/families/1"
-    },
-    {
-      "family": "flag",
-      "completeness": "partial",
-      "count": 2454,
-      "reason": "1087 sites could not be enumerated (first at acp_adapter/auth.py:37)",
-      "detectors": [
-        "tree-sitter-surface",
-        "argparse"
-      ],
-      "at": "/families/2"
-    },
-    {
-      "family": "route",
-      "completeness": "partial",
-      "count": 464,
-      "reason": "697 sites could not be enumerated (first at acp_adapter/auth.py:37)",
-      "detectors": [
-        "tree-sitter-surface",
-        "aiohttp",
-        "fastapi",
-        "starlette"
-      ],
-      "at": "/families/3"
-    },
-    {
-      "family": "env",
-      "completeness": "partial",
-      "count": 568,
-      "reason": "1491 sites could not be enumerated (first at acp_adapter/auth.py:37)",
-      "detectors": [
-        "tree-sitter-surface",
-        "getpass",
-        "os",
-        "shutil",
-        "tempfile",
-        "webbrowser"
-      ],
-      "at": "/families/4"
-    },
-    {
-      "family": "error-path",
-      "completeness": "partial",
-      "count": 11896,
-      "reason": "231 sites could not be scanned, so error paths may be missing (first at activate.ps1:1)",
-      "detectors": [
-        "tree-sitter-raise"
-      ],
-      "at": "/families/5"
-    }
-  ],
-  "note": "Generated from the v1.0.4 obligations run; per-family item exports are in parity/inventory/."
+ "schema": "rust-anything/obligations@1",
+ "language": "python",
+ "shape": "server",
+ "families": [
+  {
+   "family": "export",
+   "completeness": "partial",
+   "count": 47735,
+   "reason": "265 sites could not be enumerated (first at activate.ps1:1)",
+   "detectors": [
+    "tree-sitter-exports"
+   ]
+  },
+  {
+   "family": "command",
+   "completeness": "partial",
+   "count": 565,
+   "reason": "1195 sites could not be enumerated (first at acp_adapter/auth.py:37)",
+   "detectors": [
+    "tree-sitter-surface",
+    "argparse"
+   ]
+  },
+  {
+   "family": "flag",
+   "completeness": "partial",
+   "count": 2514,
+   "reason": "1110 sites could not be enumerated (first at acp_adapter/auth.py:37)",
+   "detectors": [
+    "tree-sitter-surface",
+    "argparse"
+   ]
+  },
+  {
+   "family": "route",
+   "completeness": "partial",
+   "count": 468,
+   "reason": "700 sites could not be enumerated (first at acp_adapter/auth.py:37)",
+   "detectors": [
+    "tree-sitter-surface",
+    "aiohttp",
+    "fastapi",
+    "starlette"
+   ]
+  },
+  {
+   "family": "env",
+   "completeness": "partial",
+   "count": 572,
+   "reason": "1497 sites could not be enumerated (first at acp_adapter/auth.py:37)",
+   "detectors": [
+    "tree-sitter-surface",
+    "getpass",
+    "os",
+    "shutil",
+    "tempfile",
+    "webbrowser"
+   ]
+  },
+  {
+   "family": "error-path",
+   "completeness": "partial",
+   "count": 12087,
+   "reason": "232 sites could not be scanned, so error paths may be missing (first at activate.ps1:1)",
+   "detectors": [
+    "tree-sitter-raise"
+   ]
+  }
+ ],
+ "note": "Generated from the v1.0.5 obligations run; per-family item exports are in parity/inventory/."
 }

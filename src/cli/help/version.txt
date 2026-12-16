@@ -1,6 +1,6 @@
-Hermes Agent v1.0.4 (2026.9.24) · upstream e8639fd4 · local 3158e077 (+27492 carried commits)
-Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4
+Hermes Agent v1.0.5 (2026.9.24) · stable · local e84079c39520
+Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5
 Install method: git
 Python: 3.14.9
 OpenAI SDK: 2.54.0
-Up to date
+Update available — run 'hermes update'

@@ -369,7 +369,7 @@ def main() -> int:
 
     lines = [
         lib.generated_notice("port-map.py"),
-        "# Port map — pinned upstream v1.0.4 → Rust candidate",
+        "# Port map — pinned upstream v1.0.5 → Rust candidate",
         "",
         "One row per upstream module family. Families are the Oracle-line groupings of",
         "`PORT-CHECKLIST.md` expanded against the pinned tree, plus every top-level directory and",

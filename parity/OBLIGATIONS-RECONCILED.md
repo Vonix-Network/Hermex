@@ -9,9 +9,9 @@ Coverage is a **surface** measure, not behavioral proof:
 - **route** — present when the path (or a static two-segment prefix) appears in a Rust server module.
 - **env** — present when the variable name appears in the counterpart sources for its site.
 
-- Upstream pin: `v1.0.4` `3158e0779add50282a6fa69e16e4eb2a26a9a623` (`parity/UPSTREAM-PIN.json`)
-- CLI families: **64**; Rust front door present: **24**; families with at least one flag present: **15**
-- Totals: command **183/550**, flag **193/2454**, route **24/464**, env **9/568**
+- Upstream pin: `v1.0.5` `e84079c39520fd83a678a41cbeaab2c01dc4c114` (`parity/UPSTREAM-PIN.json`)
+- CLI families: **65**; Rust front door present: **25**; families with at least one flag present: **15**
+- Totals: command **184/565**, flag **201/2514**, route **26/468**, env **9/572**
 
 Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
@@ -19,10 +19,10 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
 | Family | Inventory | CLI-family items | Other-site items | Present | Balanced |
 |---|---|---|---|---|---|
-| command | 550 | 291 | 259 | 183/550 | yes |
-| flag | 2,454 | 564 | 1,890 | 193/2,454 | yes |
-| route | 464 | — | 464 | 24/464 | yes |
-| env | 568 | — | 568 | 9/568 | yes |
+| command | 565 | 297 | 268 | 184/565 | yes |
+| flag | 2,514 | 572 | 1,942 | 201/2,514 | yes |
+| route | 468 | — | 468 | 26/468 | yes |
+| env | 572 | — | 572 | 9/572 | yes |
 
 ## CLI families (command + flag inventory)
 
@@ -33,7 +33,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `auth` | `auth.py` | no | 0/11 | 0/32 | gap | L4 20/20 | front door: no; flags 0/32; commands 0/11; CLI-COVERAGE records the family as absent |
 | `backup` | `backup.py` | no | 0/1 | 0/5 | gap | L2 10/10, L3 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent |
 | `browser` | `browser.py` | no | 0/3 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/3; CLI-COVERAGE records the family as absent |
-| `bundles` | `bundles.py` | no | 0/1 | — | gap | L11 10/10, L14 6/6 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
+| `bundles` | `bundles.py` | no | 0/6 | 0/7 | gap | L11 10/10, L14 6/6 | front door: no; flags 0/7; commands 0/6; CLI-COVERAGE records the family as absent |
 | `checkpoints` | `checkpoints.py` | yes | 1/1 | — | covered | L7 9/9 | front door: yes; commands 1/1 |
 | `clipboard` | `clipboard.py` | no | 0/2 | 0/1 | gap | — | front door: no; flags 0/1; commands 0/2; CLI-COVERAGE records the family as absent |
 | `cloud` | `cloud.py` | no | 0/4 | 0/6 | gap | — | front door: no; flags 0/6; commands 0/4; CLI-COVERAGE records the family as absent |
@@ -42,7 +42,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `computer_use` | `computer_use.py` | no | 0/7 | 0/3 | gap | — | front door: no; flags 0/3; commands 0/7; CLI-COVERAGE records the family as absent |
 | `computer-use` | `computer_use_screen.py` | no | 0/5 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/5; CLI-COVERAGE records the family as absent |
 | `config` | `config.py` | yes | 10/10 | 1/6 | partial | L2 10/10 | front door: yes; flags 1/6; commands 10/10 |
-| `connectors` | `connectors.py` | no | 0/7 | 0/12 | gap | L6 18/18 | front door: no; flags 0/12; commands 0/7; CLI-COVERAGE records the family as absent |
+| `connectors` | `connectors.py` | no | 0/7 | 0/13 | gap | L6 18/18 | front door: no; flags 0/13; commands 0/7; CLI-COVERAGE records the family as absent |
 | `console` | `console.py` | no | 0/1 | — | gap | — | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
 | `cron` | `cron.py` | yes | 15/15 | 9/66 | partial | L8 9/9 | front door: yes; flags 9/66; commands 15/15 |
 | `curator` | `curator.py` | no | 0/1 | — | gap | — | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
@@ -61,6 +61,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `login` | `login.py` | no | 0/1 | 0/9 | gap | L6 18/18 | front door: no; flags 0/9; commands 0/1; CLI-COVERAGE records the family as absent |
 | `logout` | `logout.py` | no | 0/1 | 0/1 | gap | — | front door: no; flags 0/1; commands 0/1; CLI-COVERAGE records the family as absent |
 | `logs` | `logs.py` | yes | 1/1 | 2/7 | partial | L11 10/10 | front door: yes; flags 2/7; commands 1/1 |
+| `machines` | `machines.py` | yes | 1/1 | — | covered | L17 0/8 | front door: yes; commands 1/1; lane L17 0/8 open: L17-01 `agent/allowance/__init__.py`,; L17-02 ; +6 more |
 | `mcp` | `mcp.py` | yes | 11/11 | 1/22 | partial | L6 18/18 | front door: yes; flags 1/22; commands 11/11 |
 | `memory` | `memory.py` | yes | 5/5 | 1/2 | partial | L10 8/8 | front door: yes; flags 1/2; commands 5/5 |
 | `migrate` | `migrate.py` | no | 0/3 | 0/11 | gap | L11 10/10 | front door: no; flags 0/11; commands 0/3; CLI-COVERAGE records the family as absent |
@@ -98,9 +99,9 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
 | `optional-skills/` | 141 | 0 | gap | — | optional-skill script content; the skills hub installs it, it is not a compiled front-door command |
+| `skills/` | 37 | 0 | gap | L10 8/8 | bundled skill script content; not a compiled front-door command |
+| `hermes_cli/` | 34 | 0 | gap | L16 13/13 | non-subcommand CLI modules; see the per-family rows |
 | `scripts/` | 34 | 0 | gap | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
-| `hermes_cli/` | 33 | 0 | gap | L16 13/13 | non-subcommand CLI modules; see the per-family rows |
-| `skills/` | 29 | 0 | gap | L10 8/8 | bundled skill script content; not a compiled front-door command |
 | `pm/` | 10 | 0 | gap | L14 6/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08) |
 | `evals/` | 7 | 0 | gap | — | upstream evaluation harness; not shipped |
 | `plugins/` | 4 | 0 | gap | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02 |
@@ -110,11 +111,11 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
-| `optional-skills/` | 641 | 0 | gap | — | optional-skill script content; the skills hub installs it, it is not a compiled front-door command |
+| `optional-skills/` | 645 | 0 | gap | — | optional-skill script content; the skills hub installs it, it is not a compiled front-door command |
 | `scripts/` | 557 | 4 | partial | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
-| `skills/` | 267 | 24 | partial | L10 8/8 | bundled skill script content; not a compiled front-door command; 24/267 present |
+| `skills/` | 308 | 31 | partial | L10 8/8 | bundled skill script content; not a compiled front-door command; 31/308 present |
 | `evals/` | 213 | 0 | gap | — | upstream evaluation harness; not shipped |
-| `hermes_cli/` | 103 | 58 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 58/103 present |
+| `hermes_cli/` | 110 | 59 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 59/110 present |
 | `pm/` | 51 | 20 | partial | L14 6/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08); 20/51 present |
 | `plugins/` | 15 | 1 | partial | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02; 1/15 present |
 | `agent/` | 14 | 2 | partial | L16 13/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands; 2/14 present |
@@ -129,7 +130,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
-| `hermes_cli/` | 393 | 15 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 15/393 present |
+| `hermes_cli/` | 397 | 17 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 17/397 present |
 | `plugins/` | 61 | 7 | partial | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02; 7/61 present |
 | `evals/` | 5 | 1 | partial | — | upstream evaluation harness; not shipped; 1/5 present |
 | `gateway/` | 5 | 1 | partial | L9 12/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 1/5 present |
@@ -139,7 +140,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
 | `hermes_cli/` | 141 | 6 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 6/141 present |
-| `scripts/` | 94 | 0 | gap | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
+| `scripts/` | 98 | 0 | gap | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
 | `evals/` | 84 | 0 | gap | — | upstream evaluation harness; not shipped |
 | `agent/` | 62 | 0 | gap | L16 13/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands; 0/62 present |
 | `gateway/` | 43 | 0 | gap | L9 12/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 0/43 present |

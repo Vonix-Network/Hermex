@@ -1,13 +1,13 @@
-# Hermes Agent v1.0.4 → Rust: Remaining-Work Checklist
+# Hermes Agent v1.0.5 → Rust: Remaining-Work Checklist
 
-This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.4 (upstream Python)
-to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta. It is the plan of record: work is claimed here, crossed off
+This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.5 (upstream Python)
+to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta. It is the plan of record: work is claimed here, crossed off
 here, and each line names the evidence that closes it. `PORT_STATUS.md` stays the candidate
 ledger; this file is the ordered work.
 
-- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4`
-  (tag `v1.0.4` → commit `3158e0779add50282a6fa69e16e4eb2a26a9a623`, tree
-  `9be305f0643ef9214db3e557708f9a2334b68019`)
+- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5`
+  (tag `v1.0.5` → commit `e84079c39520fd83a678a41cbeaab2c01dc4c114`, tree
+  `274e3f1e92fbe0fe0ab11886eb4cbe7d7143e156`)
 - **Candidate:** `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
   (branch `port/full-v1.0.3-completion`)
 - **Parity oracle tool:** `rust-anything` 5.3.0 (`npm i -g rust-anything`), workflow skill at
@@ -73,6 +73,7 @@ percentage.
 | Lane | Scope | Items | Done |
 |---|---|---|---|
 | L16 | v1.0.4 catch-up | 13 | 13 |
+| L17 | v1.0.5 catch-up | 8 | 0 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 9 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
@@ -89,7 +90,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 5 |
 | L14 | Install, update, packaging, release channels | 6 | 6 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
-| **Total** | | **180** | **180** |
+| **Total** | | **188** | **180** |
 
 ---
 
@@ -140,6 +141,63 @@ merged-tree gate per the "How a line is closed" rules.
   regenerated obligations/port-map, ADR D8, drift-check green.
 
   **closed-by:** commit `901f526`, `parity/UPSTREAM-PIN.json`
+
+---
+
+## L17 — v1.0.5 catch-up
+
+Oracle: the v1.0.5 checkout at `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5`
+(commit `e84079c39520fd83a678a41cbeaab2c01dc4c114`). Every item below closes only on a passing
+merged-tree gate per the "How a line is closed" rules.
+
+- [ ] **L17-01 Agent allowance/budget routes** — `agent/allowance/__init__.py`,
+  `agent/allowance/anthropic.py`, `agent/allowance/route.py`, `agent/account_usage.py`,
+  `agent/account_usage_cache.py`.
+- [ ] **L17-02 Agent credential pool, stream diagnostics and turn observer lifecycle** —
+  `agent/credential_pool/__init__.py`, `agent/credential_pool/entries.py`,
+  `agent/credential_pool/pool.py`, `agent/credential_pool/providers.py`,
+  `agent/credential_pool/seeding.py`, `agent/stream_diag.py`, `agent/stream_delivery.py`,
+  `agent/turn_observer_lifecycle.py`.
+- [ ] **L17-03 Gateway relay redial backoff, approval remote-power and secret port/plugin** —
+  `gateway/relay/redial_backoff.py`, `gateway/relay/ws_transport.py`,
+  `approval/detection/remote_power.py`, `hermes_secret_port/__init__.py`,
+  `hermes_secret_port/base.py`, `hermes_secret_port/local.py`,
+  `plugins/secret_store/__init__.py`.
+- [ ] **L17-04 CLI machines, shared metrics, backup_keep_host split, web report export and
+  bundle-migration git safety** — `hermes_cli/subcommands/machines.py`,
+  `hermes_cli/machines_cmd.py`, `hermes_cli/observability/shared_metrics/__init__.py`,
+  `hermes_cli/observability/shared_metrics/delivery.py`,
+  `hermes_cli/observability/shared_metrics/install_origin.py`,
+  `hermes_cli/observability/shared_metrics/route.py`,
+  `hermes_cli/observability/shared_metrics/store.py`,
+  `hermes_cli/observability/shared_metrics/tasks.py`, `hermes_cli/backup_keep_host/__init__.py`,
+  `hermes_cli/backup_keep_host/messaging.py`, `hermes_cli/backup_keep_host/policy.py`,
+  `hermes_cli/backup_keep_host/undo.py`, `hermes_cli/web_routers/report_export.py`,
+  `hermes_cli/bundle_migration/git_safety.py`.
+- [ ] **L17-05 Tools tool-search catalog, video generation and FAL plugin** —
+  `tools/tool_search_catalog.py`, `tools/video_generation_tool.py`,
+  `tools/fal_media_inputs.py`, `plugins/video_gen/fal/__init__.py`,
+  `plugins/video_gen/fal/media_ops.py`, `plugins/video_gen/fal/references.py`,
+  `plugins/image_gen/fal/__init__.py`.
+- [ ] **L17-06 Skills and optional-skills script deltas** —
+  `skills/productivity/microsoft-office/scripts/report_export.py`,
+  `skills/productivity/microsoft-office/scripts/report_md.py`,
+  `skills/research/grounded-citations/scripts/citation_ledger.py`,
+  `skills/research/grounded-citations/scripts/citation_provenance.py`,
+  `skills/research/grounded-citations/scripts/citation_reports.py`,
+  `skills/research/grounded-citations/scripts/sources.py`,
+  `optional-skills/research/parallel-cli/scripts/cohort_table.py`.
+- [ ] **L17-07 v1.0.5 identity and version assets** — `src/cli/help/version.txt`,
+  `src/cli/frontdoor.rs`, `src/cli/help/top.txt`, `src/cli/help/machines.txt` re-pinned in this
+  wave; `packaging/VERSION`, `packaging/windows/AppxManifest.xml` and release tag `v1.0.5-rs`
+  remain open.
+- [ ] **L17-08 Remaining v1.0.5 sweep** — `persistence/sqlite/_schema_ddl.py`,
+  `persistence/authority/**`, `persistence/housekeeping/maintenance.py`,
+  `tui_gateway/server.py`, `tui_gateway/methods_complete.py`,
+  `terminal_backends/backends.py`, `terminal_backends/process_registry.py`,
+  `cron/jobs.py`, `cron/scheduler_delivery.py`, `speech/transcription/transcriber.py`,
+  `utils/booleans.py`, `utils/path_containment.py`, `pm/cli.py`.
+
 ---
 
 ## L0 — Evidence harness, toolchain, parity ledger

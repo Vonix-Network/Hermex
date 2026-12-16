@@ -8,11 +8,13 @@ pinned upstream behavior. Each entry names the checklist item it affects and how
 **Status:** accepted (L15-01, L11-01)
 
 `src/cli/frontdoor.rs` serves `--help`, `--version` and unknown-command refusals from
-`src/cli/help/` (76 files, 201,125 bytes ≈ 196 KB: 72 `.txt` help assets, 2 captured abort
-`.stderr`, 2 `.stdout`) captured from the pinned v1.0.4 oracle (D1/D8). `intercept()` runs before
+`src/cli/help/` (77 files, 202,328 bytes ≈ 198 KB: 73 `.txt` help assets, 2 captured abort
+`.stderr`, 2 `.stdout`) captured from the pinned oracle (currently v1.0.5, D13; D1/D8). `intercept()` runs before
 clap, so these paths never touch the derived parser. The captured version/`config show` text
 retains the recording host's install directory; this is an intentional byte-identity contract
-(D12).
+(D12). `scripts/parity/diff-cli.py` ignores only the trailing passive update-status line of
+`--version`, which upstream derives from a live GitHub lookup and so alternates between
+`Up to date` and `Update available ...` with network reachability.
 
 **Why:** upstream renders help with argparse; clap cannot be configured to reproduce its layout,
 metavars, brace subcommand lists and stream/exit-code split. The text is a static contract —
@@ -232,3 +234,29 @@ corpus records; the alternative (parameterizing the banner) is a separate produc
 
 **Revisit when:** the port is packaged for general distribution and the version/config banner
 should show the user's own install path rather than the recorder's.
+
+## D13 — Pin moved from v1.0.4 to v1.0.5 (successor target, owner-directed)
+
+**Status:** accepted (L17-01..08, all lanes)
+
+The active oracle is v1.0.5 (tag object `3e1b7cdd6070f1f74bc3d054edee666d1527e9cb`, commit
+`e84079c39520fd83a678a41cbeaab2c01dc4c114`, tree `274e3f1e92fbe0fe0ab11886eb4cbe7d7143e156`);
+the recorded CLI corpus and generated parity records are pinned to that tree. L0–L16 items keep
+their v1.0.3/v1.0.4 evidence; L17 carries the v1.0.5 delta.
+
+**Why:** upstream tagged v1.0.5 while the v1.0.4 catch-up was completing; the owner directed the
+port to re-pin rather than finish against a stale oracle. Delta v1.0.4→v1.0.5: 1,694 files,
++67,467/−12,060; non-test Python 398 files, +19,172/−5,224, 44 new modules. Top areas:
+`hermes_cli` 132 files, `agent` 69, `gateway` 43, `tools` 41, `tui_gateway` 21, `plugins` 19,
+`persistence` 15, `terminal_backends` 9.
+
+**What changed:** the oracle snapshot is now
+`~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5`; the recorded CLI corpus
+(`parity/app-cases/`) was re-recorded from that oracle; obligations, coverage, port map,
+reconciliation and `UPSTREAM-PIN.json` were regenerated against it; the front-door version/top
+help assets were re-captured (`Hermes Agent v1.0.5 (2026.9.24) · stable · local e84079c39520`).
+L17 lists the v1.0.5 delta work.
+
+**Cost / revisit:** captured CLI help assets under `src/cli/help/` (D1) must be re-captured
+wherever v1.0.5 changed the rendered text; the recorded corpus and obligations inventory grow
+with the tree. Revisit on the next upstream tag by re-running the pin steps.

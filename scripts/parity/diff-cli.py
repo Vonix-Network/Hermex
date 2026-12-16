@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 DEFAULT_ORACLE = os.path.expanduser(
-    "~/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v104/bin/hermes-oracle"
+    "~/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v105/bin/hermes-oracle"
 )
 
 
@@ -124,6 +124,12 @@ def normalize(text: str) -> str:
     return text
 
 
+def strip_update_status(text: str) -> str:
+    """Drop the trailing passive update-status line: upstream contacts GitHub, so it varies
+    with network state ("Up to date" when unreachable, "Update available ..." when reachable)."""
+    return re.sub(r"(?m)^(?:Up to date|Update available\b.*|Newer than stable release\b.*)\n?", "", text)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cases", default="parity/app-cases")
@@ -167,6 +173,8 @@ def main() -> int:
                 continue
         o_out, r_out = normalize(o_out), normalize(r_out)
         o_err, r_err = normalize(o_err), normalize(r_err)
+        if "--version" in argv:
+            o_out, r_out = strip_update_status(o_out), strip_update_status(r_out)
         problems = []
         if o_rc != r_rc:
             problems.append(f"exit {o_rc} != {r_rc}")

@@ -1,6 +1,6 @@
 {
  "family": "command",
- "total": 550,
+ "total": 565,
  "items": [
   {
    "id": "command:agent/lsp/cli.py#lsp",
@@ -91,46 +91,6 @@
    "detail": null
   },
   {
-   "id": "command:hermes_cli/bundles.py#create",
-   "family": "command",
-   "name": "create",
-   "site": "hermes_cli/bundles.py:145",
-   "unit": "acp_adapter/",
-   "detail": null
-  },
-  {
-   "id": "command:hermes_cli/bundles.py#delete",
-   "family": "command",
-   "name": "delete",
-   "site": "hermes_cli/bundles.py:166",
-   "unit": "acp_adapter/",
-   "detail": null
-  },
-  {
-   "id": "command:hermes_cli/bundles.py#list",
-   "family": "command",
-   "name": "list",
-   "site": "hermes_cli/bundles.py:138",
-   "unit": "acp_adapter/",
-   "detail": null
-  },
-  {
-   "id": "command:hermes_cli/bundles.py#reload",
-   "family": "command",
-   "name": "reload",
-   "site": "hermes_cli/bundles.py:170",
-   "unit": "acp_adapter/",
-   "detail": null
-  },
-  {
-   "id": "command:hermes_cli/bundles.py#show",
-   "family": "command",
-   "name": "show",
-   "site": "hermes_cli/bundles.py:141",
-   "unit": "acp_adapter/",
-   "detail": null
-  },
-  {
    "id": "command:hermes_cli/checkpoints.py#list",
    "family": "command",
    "name": "list",
@@ -201,6 +161,54 @@
    "site": "hermes_cli/kanban_parser.py:462",
    "unit": "acp_adapter/",
    "detail": null
+  },
+  {
+   "id": "command:hermes_cli/machines_cmd.py#add",
+   "family": "command",
+   "name": "add",
+   "site": "hermes_cli/machines_cmd.py:286",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/machines_cmd.py#allow",
+   "family": "command",
+   "name": "allow",
+   "site": "hermes_cli/machines_cmd.py:305",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/machines_cmd.py#deny",
+   "family": "command",
+   "name": "deny",
+   "site": "hermes_cli/machines_cmd.py:309",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/machines_cmd.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "hermes_cli/machines_cmd.py:283",
+   "unit": "acp_adapter/",
+   "detail": "aliases: ls"
+  },
+  {
+   "id": "command:hermes_cli/machines_cmd.py#remove",
+   "family": "command",
+   "name": "remove",
+   "site": "hermes_cli/machines_cmd.py:297",
+   "unit": "acp_adapter/",
+   "detail": "aliases: rm"
+  },
+  {
+   "id": "command:hermes_cli/machines_cmd.py#test",
+   "family": "command",
+   "name": "test",
+   "site": "hermes_cli/machines_cmd.py:301",
+   "unit": "acp_adapter/",
+   "detail": "aliases: check"
   },
   {
    "id": "command:hermes_cli/portal_cli.py#portal",
@@ -422,7 +430,47 @@
    "id": "command:hermes_cli/subcommands/bundles.py#bundles",
    "family": "command",
    "name": "bundles",
-   "site": "hermes_cli/subcommands/bundles.py:8",
+   "site": "hermes_cli/subcommands/bundles.py:49",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/bundles.py#create",
+   "family": "command",
+   "name": "create",
+   "site": "hermes_cli/subcommands/bundles.py:21",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/bundles.py#delete",
+   "family": "command",
+   "name": "delete",
+   "site": "hermes_cli/subcommands/bundles.py:41",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/bundles.py#list",
+   "family": "command",
+   "name": "list",
+   "site": "hermes_cli/subcommands/bundles.py:16",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/bundles.py#reload",
+   "family": "command",
+   "name": "reload",
+   "site": "hermes_cli/subcommands/bundles.py:44",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/bundles.py#show",
+   "family": "command",
+   "name": "show",
+   "site": "hermes_cli/subcommands/bundles.py:18",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -686,7 +734,7 @@
    "id": "command:hermes_cli/subcommands/connectors.py#connector-transfer",
    "family": "command",
    "name": "connector-transfer",
-   "site": "hermes_cli/subcommands/connectors.py:40",
+   "site": "hermes_cli/subcommands/connectors.py:50",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -694,7 +742,7 @@
    "id": "command:hermes_cli/subcommands/connectors.py#connectors",
    "family": "command",
    "name": "connectors",
-   "site": "hermes_cli/subcommands/connectors.py:10",
+   "site": "hermes_cli/subcommands/connectors.py:14",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -702,7 +750,7 @@
    "id": "command:hermes_cli/subcommands/connectors.py#connectors accounts",
    "family": "command",
    "name": "connectors accounts",
-   "site": "hermes_cli/subcommands/connectors.py:17",
+   "site": "hermes_cli/subcommands/connectors.py:22",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -710,7 +758,7 @@
    "id": "command:hermes_cli/subcommands/connectors.py#connectors connect",
    "family": "command",
    "name": "connectors connect",
-   "site": "hermes_cli/subcommands/connectors.py:21",
+   "site": "hermes_cli/subcommands/connectors.py:26",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -718,7 +766,7 @@
    "id": "command:hermes_cli/subcommands/connectors.py#connectors disconnect",
    "family": "command",
    "name": "connectors disconnect",
-   "site": "hermes_cli/subcommands/connectors.py:34",
+   "site": "hermes_cli/subcommands/connectors.py:39",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -726,7 +774,7 @@
    "id": "command:hermes_cli/subcommands/connectors.py#connectors list",
    "family": "command",
    "name": "connectors list",
-   "site": "hermes_cli/subcommands/connectors.py:15",
+   "site": "hermes_cli/subcommands/connectors.py:20",
    "unit": "acp_adapter/",
    "detail": "aliases: ls"
   },
@@ -734,7 +782,7 @@
    "id": "command:hermes_cli/subcommands/connectors.py#connectors rename",
    "family": "command",
    "name": "connectors rename",
-   "site": "hermes_cli/subcommands/connectors.py:29",
+   "site": "hermes_cli/subcommands/connectors.py:34",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -958,7 +1006,7 @@
    "id": "command:hermes_cli/subcommands/fallback.py#fallback",
    "family": "command",
    "name": "fallback",
-   "site": "hermes_cli/subcommands/fallback.py:11",
+   "site": "hermes_cli/subcommands/fallback.py:16",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -966,7 +1014,7 @@
    "id": "command:hermes_cli/subcommands/fallback.py#fallback add",
    "family": "command",
    "name": "fallback add",
-   "site": "hermes_cli/subcommands/fallback.py:20",
+   "site": "hermes_cli/subcommands/fallback.py:25",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -974,7 +1022,7 @@
    "id": "command:hermes_cli/subcommands/fallback.py#fallback check",
    "family": "command",
    "name": "fallback check",
-   "site": "hermes_cli/subcommands/fallback.py:26",
+   "site": "hermes_cli/subcommands/fallback.py:31",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -982,7 +1030,7 @@
    "id": "command:hermes_cli/subcommands/fallback.py#fallback clear",
    "family": "command",
    "name": "fallback clear",
-   "site": "hermes_cli/subcommands/fallback.py:25",
+   "site": "hermes_cli/subcommands/fallback.py:30",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -990,7 +1038,7 @@
    "id": "command:hermes_cli/subcommands/fallback.py#fallback list",
    "family": "command",
    "name": "fallback list",
-   "site": "hermes_cli/subcommands/fallback.py:18",
+   "site": "hermes_cli/subcommands/fallback.py:23",
    "unit": "acp_adapter/",
    "detail": "aliases: ls"
   },
@@ -998,7 +1046,7 @@
    "id": "command:hermes_cli/subcommands/fallback.py#fallback remove",
    "family": "command",
    "name": "fallback remove",
-   "site": "hermes_cli/subcommands/fallback.py:23",
+   "site": "hermes_cli/subcommands/fallback.py:28",
    "unit": "acp_adapter/",
    "detail": "aliases: rm"
   },
@@ -1267,6 +1315,14 @@
    "detail": null
   },
   {
+   "id": "command:hermes_cli/subcommands/machines.py#machines",
+   "family": "command",
+   "name": "machines",
+   "site": "hermes_cli/subcommands/machines.py:8",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
    "id": "command:hermes_cli/subcommands/mcp.py#mcp",
    "family": "command",
    "name": "mcp",
@@ -1398,7 +1454,7 @@
    "id": "command:hermes_cli/subcommands/migrate.py#migrate",
    "family": "command",
    "name": "migrate",
-   "site": "hermes_cli/subcommands/migrate.py:10",
+   "site": "hermes_cli/subcommands/migrate.py:26",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1406,7 +1462,7 @@
    "id": "command:hermes_cli/subcommands/migrate.py#migrate relay",
    "family": "command",
    "name": "migrate relay",
-   "site": "hermes_cli/subcommands/migrate.py:31",
+   "site": "hermes_cli/subcommands/migrate.py:47",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1414,7 +1470,7 @@
    "id": "command:hermes_cli/subcommands/migrate.py#migrate xai",
    "family": "command",
    "name": "migrate xai",
-   "site": "hermes_cli/subcommands/migrate.py:17",
+   "site": "hermes_cli/subcommands/migrate.py:33",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1422,7 +1478,7 @@
    "id": "command:hermes_cli/subcommands/moa.py#moa",
    "family": "command",
    "name": "moa",
-   "site": "hermes_cli/subcommands/moa.py:10",
+   "site": "hermes_cli/subcommands/moa.py:14",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1430,7 +1486,7 @@
    "id": "command:hermes_cli/subcommands/moa.py#moa configure",
    "family": "command",
    "name": "moa configure",
-   "site": "hermes_cli/subcommands/moa.py:15",
+   "site": "hermes_cli/subcommands/moa.py:19",
    "unit": "acp_adapter/",
    "detail": "aliases: config"
   },
@@ -1438,7 +1494,7 @@
    "id": "command:hermes_cli/subcommands/moa.py#moa delete",
    "family": "command",
    "name": "moa delete",
-   "site": "hermes_cli/subcommands/moa.py:17",
+   "site": "hermes_cli/subcommands/moa.py:21",
    "unit": "acp_adapter/",
    "detail": "aliases: rm"
   },
@@ -1446,7 +1502,7 @@
    "id": "command:hermes_cli/subcommands/moa.py#moa list",
    "family": "command",
    "name": "moa list",
-   "site": "hermes_cli/subcommands/moa.py:14",
+   "site": "hermes_cli/subcommands/moa.py:18",
    "unit": "acp_adapter/",
    "detail": "aliases: ls"
   },
@@ -3822,7 +3878,7 @@
    "id": "command:pm/cli.py#bundle",
    "family": "command",
    "name": "bundle",
-   "site": "pm/cli.py:1107",
+   "site": "pm/cli.py:1118",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3830,7 +3886,7 @@
    "id": "command:pm/cli.py#doctor",
    "family": "command",
    "name": "doctor",
-   "site": "pm/cli.py:1085",
+   "site": "pm/cli.py:1096",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3838,7 +3894,7 @@
    "id": "command:pm/cli.py#env",
    "family": "command",
    "name": "env",
-   "site": "pm/cli.py:1081",
+   "site": "pm/cli.py:1092",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3846,7 +3902,7 @@
    "id": "command:pm/cli.py#environment",
    "family": "command",
    "name": "environment",
-   "site": "pm/cli.py:1093",
+   "site": "pm/cli.py:1104",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3854,7 +3910,7 @@
    "id": "command:pm/cli.py#gc",
    "family": "command",
    "name": "gc",
-   "site": "pm/cli.py:1104",
+   "site": "pm/cli.py:1115",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3862,7 +3918,7 @@
    "id": "command:pm/cli.py#install",
    "family": "command",
    "name": "install",
-   "site": "pm/cli.py:1058",
+   "site": "pm/cli.py:1069",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3870,7 +3926,7 @@
    "id": "command:pm/cli.py#lock",
    "family": "command",
    "name": "lock",
-   "site": "pm/cli.py:1048",
+   "site": "pm/cli.py:1059",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3878,7 +3934,7 @@
    "id": "command:pm/cli.py#repair",
    "family": "command",
    "name": "repair",
-   "site": "pm/cli.py:1090",
+   "site": "pm/cli.py:1101",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3886,7 +3942,7 @@
    "id": "command:pm/cli.py#status",
    "family": "command",
    "name": "status",
-   "site": "pm/cli.py:1113",
+   "site": "pm/cli.py:1124",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3894,7 +3950,7 @@
    "id": "command:pm/cli.py#update",
    "family": "command",
    "name": "update",
-   "site": "pm/cli.py:1115",
+   "site": "pm/cli.py:1126",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4350,7 +4406,23 @@
    "id": "command:skills/research/grounded-citations/scripts/sources.py#add",
    "family": "command",
    "name": "add",
-   "site": "skills/research/grounded-citations/scripts/sources.py:528",
+   "site": "skills/research/grounded-citations/scripts/sources.py:307",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#claim",
+   "family": "command",
+   "name": "claim",
+   "site": "skills/research/grounded-citations/scripts/sources.py:264",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#classify",
+   "family": "command",
+   "name": "classify",
+   "site": "skills/research/grounded-citations/scripts/sources.py:254",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -4358,7 +4430,15 @@
    "id": "command:skills/research/grounded-citations/scripts/sources.py#ingest",
    "family": "command",
    "name": "ingest",
-   "site": "skills/research/grounded-citations/scripts/sources.py:534",
+   "site": "skills/research/grounded-citations/scripts/sources.py:315",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#input",
+   "family": "command",
+   "name": "input",
+   "site": "skills/research/grounded-citations/scripts/sources.py:245",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -4366,7 +4446,31 @@
    "id": "command:skills/research/grounded-citations/scripts/sources.py#list",
    "family": "command",
    "name": "list",
-   "site": "skills/research/grounded-citations/scripts/sources.py:547",
+   "site": "skills/research/grounded-citations/scripts/sources.py:329",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#merge",
+   "family": "command",
+   "name": "merge",
+   "site": "skills/research/grounded-citations/scripts/sources.py:283",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#origin",
+   "family": "command",
+   "name": "origin",
+   "site": "skills/research/grounded-citations/scripts/sources.py:259",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#publish",
+   "family": "command",
+   "name": "publish",
+   "site": "skills/research/grounded-citations/scripts/sources.py:288",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -4374,7 +4478,15 @@
    "id": "command:skills/research/grounded-citations/scripts/sources.py#quote",
    "family": "command",
    "name": "quote",
-   "site": "skills/research/grounded-citations/scripts/sources.py:537",
+   "site": "skills/research/grounded-citations/scripts/sources.py:319",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#read",
+   "family": "command",
+   "name": "read",
+   "site": "skills/research/grounded-citations/scripts/sources.py:239",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -4382,7 +4494,7 @@
    "id": "command:skills/research/grounded-citations/scripts/sources.py#render",
    "family": "command",
    "name": "render",
-   "site": "skills/research/grounded-citations/scripts/sources.py:550",
+   "site": "skills/research/grounded-citations/scripts/sources.py:332",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -4390,7 +4502,15 @@
    "id": "command:skills/research/grounded-citations/scripts/sources.py#reset",
    "family": "command",
    "name": "reset",
-   "site": "skills/research/grounded-citations/scripts/sources.py:526",
+   "site": "skills/research/grounded-citations/scripts/sources.py:305",
+   "unit": "skills/research/grounded-citations/scripts/",
+   "detail": null
+  },
+  {
+   "id": "command:skills/research/grounded-citations/scripts/sources.py#resolve",
+   "family": "command",
+   "name": "resolve",
+   "site": "skills/research/grounded-citations/scripts/sources.py:269",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   },
@@ -4398,7 +4518,7 @@
    "id": "command:skills/research/grounded-citations/scripts/sources.py#verify",
    "family": "command",
    "name": "verify",
-   "site": "skills/research/grounded-citations/scripts/sources.py:561",
+   "site": "skills/research/grounded-citations/scripts/sources.py:343",
    "unit": "skills/research/grounded-citations/scripts/",
    "detail": null
   }

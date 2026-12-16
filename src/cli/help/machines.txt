@@ -1,0 +1,16 @@
+usage: hermes machines [-h] {list,ls,add,remove,rm,test,check,allow,deny} ...
+
+Manage saved SSH machines in the shared machine registry and control which
+ones the agent may run tools on via device="<id>".
+
+positional arguments:
+  {list,ls,add,remove,rm,test,check,allow,deny}
+    list (ls)           List saved machines
+    add                 Add an SSH machine to the shared registry
+    remove (rm)         Remove a saved machine
+    test (check)        Test SSH reachability for saved machine(s)
+    allow               Allow the agent to run tools on a saved SSH machine
+    deny                Disable agent tool access on a saved SSH machine
+
+options:
+  -h, --help            show this help message and exit

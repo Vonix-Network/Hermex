@@ -1,20 +1,20 @@
 {
  "schema": "hermes-port/nonfunctional@1",
- "recorded_at": "2026-12-16T03:46:08+00:00",
+ "recorded_at": "2026-12-16T04:50:31+00:00",
  "binary": "hermes-agent-rs",
- "binary_sha256": "f5990ae0b31ca0550ab94e2a6e899e9841c37ada4700b52884955a6873ec371f",
- "binary_size_mib": 15.75,
+ "binary_sha256": "75e6a64946b4111cd4d092e557bbd7fb37848ce2868a60068f0a912f6c2ec9d5",
+ "binary_size_mib": 21.12,
  "version": {
   "exit": 0,
-  "median_ms": 26.87,
-  "max_ms": 67.47,
-  "rss_mib": 5.18
+  "median_ms": 2.48,
+  "max_ms": 2.57,
+  "rss_mib": 5.77
  },
  "tools_list_json": {
   "exit": 0,
-  "median_ms": 60.7,
-  "max_ms": 105.13,
-  "rss_mib": 11.17
+  "median_ms": 8.0,
+  "max_ms": 9.08,
+  "rss_mib": 13.35
  },
  "envelope": {
   "schema": "hermes-port/nonfunctional-envelope@1",

@@ -58,6 +58,10 @@ pub const DEFAULT_SESSION_ID_HEX_LEN: usize = 6;
 /// `strftime` shape of the stamp in a minted session id.
 pub const SESSION_ID_TIMESTAMP_FORMAT: &str = "%Y%m%d_%H%M%S";
 
+/// Default goal turn budget (`session_rules/automation.py` `DEFAULT_MAX_TURNS`); v1.0.4 raised
+/// it from 20 to 250. `goal::DEFAULT_MAX_TURNS` re-exports this single value.
+pub const DEFAULT_MAX_TURNS: u32 = 250;
+
 /// Queued inputs one session holds; `admit` refuses the next with `queue_full`.
 pub const ADMISSION_QUEUE_MAX: u64 = 32;
 

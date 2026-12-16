@@ -19,8 +19,8 @@
 
 use crate::error::AppError;
 
-/// Default turn budget (`DEFAULT_MAX_TURNS`).
-pub const DEFAULT_MAX_TURNS: u32 = 20;
+/// Default turn budget (`session_rules/automation.py` `DEFAULT_MAX_TURNS`).
+pub use crate::session_rules::DEFAULT_MAX_TURNS;
 /// Consecutive judge *parse* failures before the loop auto-pauses.
 pub const DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES: u32 = 3;
 /// Consecutive judge transport failures before the loop auto-pauses.
@@ -30,6 +30,8 @@ pub const DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES: u32 = 5;
 pub const NEEDS_USER_PAUSE_PREFIX: &str = "waiting on you: ";
 /// Recorded pause reason prefix for a judge `blocked` verdict.
 pub const UNACHIEVABLE_PAUSE_PREFIX: &str = "judged unachievable: ";
+/// Recorded pause reason prefix for a turn-budget pause (`BUDGET_PAUSE_PREFIX`).
+pub const BUDGET_PAUSE_PREFIX: &str = "turn budget exhausted";
 /// Every paused surface points at the resume command.
 pub const GOAL_RESUME_HINT: &str = "/goal resume to continue";
 
@@ -305,6 +307,9 @@ pub struct GoalState {
     pub paused_reason: Option<String>,
     pub consecutive_parse_failures: u32,
     pub consecutive_transport_failures: u32,
+    /// Bumped by each fresh round (`/goal continue`): callers key compare-and-set saves on it so
+    /// a judge that read the previous round cannot overwrite the continued goal.
+    pub round: u32,
 }
 
 impl GoalState {
@@ -327,6 +332,7 @@ impl GoalState {
             paused_reason: None,
             consecutive_parse_failures: 0,
             consecutive_transport_failures: 0,
+            round: 0,
         })
     }
 
@@ -463,7 +469,7 @@ impl GoalState {
                 }
                 if self.turns_used >= self.max_turns {
                     let reason = format!(
-                        "turn budget exhausted ({}/{})",
+                        "{BUDGET_PAUSE_PREFIX} ({}/{})",
                         self.turns_used, self.max_turns
                     );
                     self.pause(reason);
@@ -474,8 +480,8 @@ impl GoalState {
                         verdict: Some(judged.verdict),
                         reason: judged.reason.clone(),
                         message: format!(
-                            "⏸ Goal paused — {}/{} turns used. Use /goal resume to keep going, or /goal clear to stop.",
-                            self.turns_used, self.max_turns
+                            "⏸ Goal paused — {}/{} turns used. Use /goal continue for {} more turns (or /goal continue <N>), or /goal clear to stop.",
+                            self.turns_used, self.max_turns, self.max_turns
                         ),
                         wait: None,
                     };
@@ -504,8 +510,18 @@ impl GoalState {
 
     /// Resume a paused goal. `reset_budget` also clears `turns_used` (the oracle's `/goal resume`).
     pub fn resume(&mut self, reset_budget: bool) -> bool {
+        self.resume_with_max_turns(reset_budget, None)
+    }
+
+    /// `/goal resume [N]` / `/goal continue [N]`: reactivate the goal, optionally replacing the
+    /// turn budget (`None` or `0` keeps the goal's own budget), and start a fresh round when
+    /// `reset_budget` is set. A fresh round clears `turns_used` and bumps [`GoalState::round`].
+    pub fn resume_with_max_turns(&mut self, reset_budget: bool, max_turns: Option<u32>) -> bool {
         if self.status == GoalStatus::Cleared {
             return false;
+        }
+        if let Some(max) = max_turns.filter(|max| *max > 0) {
+            self.max_turns = max;
         }
         self.status = GoalStatus::Active;
         self.paused_reason = None;
@@ -513,6 +529,7 @@ impl GoalState {
         self.consecutive_transport_failures = 0;
         if reset_budget {
             self.turns_used = 0;
+            self.round = self.round.saturating_add(1);
         }
         true
     }

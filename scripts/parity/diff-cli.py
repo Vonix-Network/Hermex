@@ -51,30 +51,62 @@ def run(binary: list[str], args: list[str], home: Path) -> tuple[int, str, str]:
         "LANG": "C.UTF-8",
         "PYTHONIOENCODING": "utf-8",
     }
-    proc = subprocess.Popen(
-        binary + args,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-        start_new_session=True,
-    )
-    try:
-        out, err = proc.communicate(timeout=120)
-        rc = proc.returncode
-    except subprocess.TimeoutExpired:
+    with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+        proc = subprocess.Popen(
+            binary + args,
+            stdout=out_file,
+            stderr=err_file,
+            env=env,
+            start_new_session=True,
+        )
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        out, err = proc.communicate()
-        rc = 124
-    finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+            rc = proc.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            rc = 124
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        out_file.seek(0)
+        err_file.seek(0)
+        out = out_file.read().decode("utf-8", "replace")
+        err = err_file.read().decode("utf-8", "replace")
     return rc, out, err
+
+
+def kill_sandbox_processes(home: Path) -> None:
+    """Kill detached oracle helpers whose cmdline or environment names this sandbox.
+
+    The oracle's default-plugin/pm-runtime helpers double-fork and keep only HOME/HERMES_HOME in
+    their environment pointing at the sandbox, so cmdline-only matching misses them and they pile
+    up (load 100+, each holding ~600 MB of install files)."""
+    needle = str(home).encode()
+    me = {os.getpid(), os.getppid()}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid in me:
+            continue
+        matched = False
+        for name in ("cmdline", "environ"):
+            try:
+                if needle in (entry / name).read_bytes():
+                    matched = True
+                    break
+            except OSError:
+                continue
+        if matched:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
 
 
 def remove_tree(path: Path, attempts: int = 8) -> None:
@@ -124,9 +156,12 @@ def main() -> int:
             home = Path(sandbox)
             try:
                 o_rc, o_out, o_err = run(oracle, argv, home)
+                kill_sandbox_processes(home)
                 remove_tree(home)
                 home.mkdir(mode=0o700)
                 r_rc, r_out, r_err = run(rust, argv, home)
+                kill_sandbox_processes(home)
+                remove_tree(home)
             except subprocess.TimeoutExpired:
                 results.append({"case": name, "args": argv, "ok": False, "reason": "timeout"})
                 continue

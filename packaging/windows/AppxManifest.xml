@@ -8,7 +8,7 @@
   <Identity
       Name="Vonix.HermesAgent"
       Publisher="CN=Vonix"
-      Version="1.0.3.0"
+      Version="1.0.4.0"
       ProcessorArchitecture="x64" />
 
   <Properties>

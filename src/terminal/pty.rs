@@ -13,7 +13,7 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -701,6 +701,144 @@ fn child_pids(pid: u32) -> Vec<u32> {
     }
 }
 
+/// Result returned by the Windows ConPTY helper (`packaging/windows/conpty-helper.ps1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConptyResult {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub signal: Option<i32>,
+    pub timed_out: bool,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
+}
+
+/// Locate the ConPTY helper script.
+///
+/// A non-empty `env_override` (`HERMES_CONPTY_HELPER`) is authoritative and must exist;
+/// otherwise `conpty-helper.ps1` next to the executable is used. `exists` is injected so the
+/// same lookup logic is testable on every host.
+pub fn conpty_helper_lookup<F>(
+    env_override: Option<&Path>,
+    executable_dir: Option<&Path>,
+    exists: F,
+) -> Option<PathBuf>
+where
+    F: Fn(&Path) -> bool,
+{
+    if let Some(path) = env_override {
+        if !path.as_os_str().is_empty() {
+            return if exists(path) {
+                Some(path.to_path_buf())
+            } else {
+                None
+            };
+        }
+    }
+    let dir = executable_dir?;
+    let candidate = dir.join("conpty-helper.ps1");
+    if exists(&candidate) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ConptyWire {
+    stdout_b64: String,
+    stderr_b64: String,
+    exit_code: i32,
+    #[serde(default)]
+    signal: Option<i32>,
+    #[serde(default)]
+    timed_out: bool,
+    #[serde(default)]
+    truncated: bool,
+    #[serde(default)]
+    stdout_bytes: Option<u64>,
+    #[serde(default)]
+    stderr_bytes: Option<u64>,
+    #[serde(default)]
+    stdout_truncated: Option<bool>,
+    #[serde(default)]
+    stderr_truncated: Option<bool>,
+}
+
+fn decode_conpty_stream(label: &str, encoded: &str) -> Result<Vec<u8>, TerminalError> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .map_err(|error| {
+            TerminalError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("conpty-helper.ps1 returned invalid base64 for {label}: {error}"),
+            ))
+        })
+}
+
+/// Parse the single JSON object emitted by `conpty-helper.ps1`.
+pub fn parse_conpty_result(json: &str) -> Result<ConptyResult, TerminalError> {
+    let wire: ConptyWire = serde_json::from_str(json.trim()).map_err(|error| {
+        TerminalError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("conpty-helper.ps1 returned invalid JSON: {error}"),
+        ))
+    })?;
+    let stdout_raw = decode_conpty_stream("stdout_b64", &wire.stdout_b64)?;
+    let stderr_raw = decode_conpty_stream("stderr_b64", &wire.stderr_b64)?;
+    let stdout = String::from_utf8_lossy(&stdout_raw).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr_raw).into_owned();
+    Ok(ConptyResult {
+        stdout,
+        stderr,
+        exit_code: wire.exit_code,
+        signal: wire.signal,
+        timed_out: wire.timed_out,
+        stdout_truncated: wire.stdout_truncated.unwrap_or(wire.truncated),
+        stderr_truncated: wire.stderr_truncated.unwrap_or(wire.truncated),
+        stdout_bytes: wire.stdout_bytes.unwrap_or(stdout_raw.len() as u64),
+        stderr_bytes: wire.stderr_bytes.unwrap_or(stderr_raw.len() as u64),
+    })
+}
+
+/// Build the `-Spec` JSON document sent to `conpty-helper.ps1` for `spec` and `size`.
+pub fn conpty_spec_json(spec: &TerminalSpec, size: PtySize, shell: &Path) -> String {
+    let mut environment = serde_json::Map::new();
+    environment.insert(
+        "PATH".to_owned(),
+        serde_json::Value::String(client_path().to_string_lossy().into_owned()),
+    );
+    for (name, value) in allowlisted_environment(spec) {
+        environment.insert(
+            name,
+            serde_json::Value::String(value.to_string_lossy().into_owned()),
+        );
+    }
+    let timeout_ms = u64::try_from(spec.timeout.as_millis()).unwrap_or(u64::MAX);
+    serde_json::json!({
+        "command": spec.command,
+        "cwd": spec.cwd.as_ref().map(|path| path.to_string_lossy().into_owned()),
+        "shell": shell.to_string_lossy(),
+        "env": serde_json::Value::Object(environment),
+        "rows": size.rows,
+        "cols": size.cols,
+        "timeout_ms": timeout_ms,
+        "output_limit_bytes": spec.output_limit_bytes,
+    })
+    .to_string()
+}
+
+#[cfg(windows)]
+fn conpty_helper_path() -> Option<PathBuf> {
+    let env_override = std::env::var_os("HERMES_CONPTY_HELPER").map(PathBuf::from);
+    let exe = std::env::current_exe().ok();
+    let exe_dir = exe.as_deref().and_then(Path::parent);
+    conpty_helper_lookup(env_override.as_deref(), exe_dir, |path| path.is_file())
+}
+
 /// Local pty backend. Unlike [`super::local::LocalBackend`], this one requires `spec.tty`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PtyBackend {
@@ -725,12 +863,17 @@ impl TerminalBackend for PtyBackend {
     }
 
     fn run(&self, spec: &TerminalSpec) -> Result<TerminalOutcome, TerminalError> {
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            return self.run_conpty(spec);
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             return Err(TerminalError::Unsupported {
                 backend: BackendKind::Local,
                 feature: "tty",
-                reason: "pseudo-terminal allocation is implemented for POSIX hosts only".to_owned(),
+                reason: "pseudo-terminal allocation is implemented for POSIX and Windows hosts only"
+                    .to_owned(),
             });
         }
         #[cfg(unix)]
@@ -758,6 +901,77 @@ impl TerminalBackend for PtyBackend {
                 duration: started.elapsed(),
             })
         }
+    }
+}
+
+#[cfg(windows)]
+impl PtyBackend {
+    fn run_conpty(&self, spec: &TerminalSpec) -> Result<TerminalOutcome, TerminalError> {
+        if !spec.tty {
+            return Err(TerminalError::InvalidSpec(
+                "PtyBackend requires tty=true; use LocalBackend for a pipe-backed command"
+                    .to_owned(),
+            ));
+        }
+        validate_common_spec(spec)?;
+        let helper = conpty_helper_path().ok_or_else(|| TerminalError::BackendUnavailable {
+            backend: BackendKind::Local,
+            reason: "the ConPTY helper `conpty-helper.ps1` was not found next to the executable and HERMES_CONPTY_HELPER is not set to an existing script".to_owned(),
+        })?;
+        let shell = super::local::shell_path();
+        let spec_json = conpty_spec_json(spec, self.size, &shell);
+        let started = Instant::now();
+        let output = Command::new("powershell.exe")
+            .arg("-NoProfile")
+            .arg("-ExecutionPolicy")
+            .arg("Bypass")
+            .arg("-File")
+            .arg(&helper)
+            .arg("-Spec")
+            .arg(&spec_json)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|source| {
+                if source.kind() == io::ErrorKind::NotFound {
+                    TerminalError::BackendUnavailable {
+                        backend: BackendKind::Local,
+                        reason: "powershell.exe was not found; the ConPTY helper `conpty-helper.ps1` requires Windows PowerShell 5.1".to_owned(),
+                    }
+                } else {
+                    TerminalError::Spawn {
+                        shell: PathBuf::from("powershell.exe"),
+                        source,
+                    }
+                }
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let detail = if !stderr.trim().is_empty() {
+                stderr.trim().to_owned()
+            } else {
+                stdout.trim().to_owned()
+            };
+            return Err(TerminalError::Io(io::Error::other(format!(
+                "conpty-helper.ps1 failed ({}): {detail}",
+                output.status
+            ))));
+        }
+        let result = parse_conpty_result(&String::from_utf8_lossy(&output.stdout))?;
+        Ok(TerminalOutcome {
+            stdout: result.stdout,
+            stderr: result.stderr,
+            exit_code: result.exit_code,
+            signal: result.signal,
+            timed_out: result.timed_out,
+            stdout_truncated: result.stdout_truncated,
+            stderr_truncated: result.stderr_truncated,
+            stdout_bytes: result.stdout_bytes,
+            stderr_bytes: result.stderr_bytes,
+            duration: started.elapsed(),
+        })
     }
 }
 

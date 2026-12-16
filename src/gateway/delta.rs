@@ -75,13 +75,39 @@ pub mod supervision {
     }
 
     pub fn launchd_job_label(env: &BTreeMap<String, String>) -> Option<String> {
-        for key in [LAUNCHD_LABEL_ENV, "XPC_SERVICE_NAME"] {
+        for key in ["XPC_SERVICE_NAME", LAUNCHD_LABEL_ENV] {
             let value = env.get(key).map(|v| v.trim()).unwrap_or("");
-            if !value.is_empty() && value != "0" && value.starts_with("ai.hermes") {
+            if !value.is_empty() && value.starts_with("ai.hermes") {
                 return Some(value.to_owned());
             }
         }
         None
+    }
+
+    /// Translate gateway EX_CONFIG into a clean launchd stop (KeepAlive.SuccessfulExit=false),
+    /// while exit 75 and other statuses pass through so launchd relaunches them.
+    pub fn map_fatal_config_exit_for_launchd(returncode: i32) -> i32 {
+        if returncode == GATEWAY_FATAL_CONFIG_EXIT_CODE {
+            0
+        } else {
+            returncode
+        }
+    }
+
+    pub fn launchd_service_label(
+        env: &BTreeMap<String, String>,
+        platform: &str,
+    ) -> Option<String> {
+        if platform != "darwin" {
+            return None;
+        }
+        launchd_job_label(env)
+    }
+
+    pub fn is_supervised_gateway_launch(env: &BTreeMap<String, String>) -> bool {
+        env.get("HERMES_SUPERVISED_CHILD")
+            .is_some_and(|v| !v.is_empty())
+            || is_gateway_supervisor_process(env)
     }
 
     pub fn is_gateway_supervisor_process(env: &BTreeMap<String, String>) -> bool {
@@ -125,29 +151,48 @@ pub mod supervision {
         detect_supervisor(&env)
     }
 
-    /// launchd's plist `ExitTimeOut` in seconds, if present.
-    pub fn parse_launchd_exit_timeout(plist: &str) -> Option<f64> {
-        let lower = plist.to_ascii_lowercase();
-        let exit_pos = lower.find("exit")?;
-        let after_exit = &lower[exit_pos..];
-        let timeout_pos = after_exit.find("timeout")?;
-        let after_key = after_exit[timeout_pos + "timeout".len()..].trim_start();
-        let after_key = after_key
-            .strip_prefix('=')
-            .unwrap_or(after_key)
-            .trim_start();
-        if let Some(tail) = after_key
-            .strip_prefix("<real>")
-            .or_else(|| after_key.strip_prefix("<integer>"))
-        {
-            let end = tail.find('<')?;
-            return tail[..end].trim().parse::<f64>().ok();
+    /// launchd's `ExitTimeOut` from `launchctl print` output (`exit timeout = 60`).
+    pub fn parse_launchd_exit_timeout(print_output: &str) -> Option<f64> {
+        for line in print_output.lines() {
+            let trimmed = line.trim();
+            let Some(rest) = trimmed.strip_prefix("exit timeout") else {
+                continue;
+            };
+            let Some(rest) = rest.trim_start().strip_prefix('=') else {
+                continue;
+            };
+            let rest = rest.trim();
+            if !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()) {
+                return rest.parse::<f64>().ok();
+            }
         }
-        let number = after_key
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))
-            .collect::<String>();
-        number.parse::<f64>().ok()
+        None
+    }
+
+    /// Cap a graceful-stop drain so it finishes before launchd's `ExitTimeOut` kill point.
+    pub fn resolve_launchd_capped_drain(
+        drain_timeout: f64,
+        launchd_exit_timeout_s: Option<f64>,
+        cleanup_reserve_s: f64,
+    ) -> f64 {
+        let drain = if drain_timeout.is_finite() {
+            drain_timeout.max(0.0)
+        } else {
+            0.0
+        };
+        let budget = launchd_exit_timeout_s
+            .filter(|value| value.is_finite())
+            .map(|value| value.max(0.0))
+            .unwrap_or(0.0);
+        if budget <= 0.0 {
+            return drain;
+        }
+        let reserve = if cleanup_reserve_s.is_finite() {
+            cleanup_reserve_s.max(0.0)
+        } else {
+            0.0
+        };
+        drain.min((budget - reserve).max(0.0))
     }
 }
 
@@ -165,7 +210,8 @@ pub mod restart_loop {
 
     fn read_boots(root: &Path) -> Vec<f64> {
         let raw = fs::read_to_string(state_path(root)).unwrap_or_default();
-        let value: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+        let raw = raw.trim_start_matches('\u{feff}');
+        let value: Value = serde_json::from_str(raw).unwrap_or_else(|_| json!({}));
         value
             .get("boots")
             .and_then(Value::as_array)
@@ -173,30 +219,31 @@ pub mod restart_loop {
             .unwrap_or_default()
     }
 
-    fn chain_len(boots: &[f64], now: f64, gap: f64) -> usize {
-        let mut sorted = boots.to_vec();
-        sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-        let mut count = 0;
-        let mut anchor = now;
-        for ts in sorted {
-            if (anchor - ts).abs() <= gap {
-                count += 1;
-                anchor = ts;
-            }
-        }
-        count
+    fn chain_gap(window_seconds: f64, max_gap_seconds: f64) -> f64 {
+        window_seconds.max(max_gap_seconds).max(1.0)
     }
 
-    pub fn check_and_record(
-        root: &Path,
-        max_restarts: usize,
-        _window_seconds: f64,
-        now: f64,
-        max_gap_seconds: f64,
-    ) -> bool {
-        let mut boots = read_boots(root);
-        boots.push(now);
-        boots.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    fn chain_ending_at(boots: &[f64], now: f64, gap: f64) -> Vec<f64> {
+        let mut sorted = boots.to_vec();
+        sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        let mut chain = Vec::new();
+        let mut anchor = now;
+        for ts in sorted {
+            if ts > now {
+                chain.push(ts);
+                continue;
+            }
+            if anchor - ts > gap {
+                break;
+            }
+            chain.push(ts);
+            anchor = ts;
+        }
+        chain.reverse();
+        chain
+    }
+
+    fn save_boots(root: &Path, mut boots: Vec<f64>) {
         if boots.len() > MAX_STORED_BOOTS {
             let excess = boots.len() - MAX_STORED_BOOTS;
             boots.drain(0..excess);
@@ -205,7 +252,122 @@ pub mod restart_loop {
             &state_path(root),
             json!({"boots": boots}).to_string().as_bytes(),
         );
-        max_restarts > 0 && chain_len(&boots, now, max_gap_seconds.max(1.0)) >= max_restarts
+    }
+
+    pub fn check_and_record(
+        root: &Path,
+        max_restarts: usize,
+        window_seconds: f64,
+        now: f64,
+        max_gap_seconds: f64,
+    ) -> bool {
+        let gap = chain_gap(window_seconds, max_gap_seconds);
+        let mut chain = chain_ending_at(&read_boots(root), now, gap);
+        chain.push(now);
+        save_boots(root, chain.clone());
+        max_restarts > 0 && chain.len() >= max_restarts
+    }
+
+    fn notice_state_path(root: &Path) -> PathBuf {
+        root.join("gateway").join("lifecycle_notice_loop.json")
+    }
+
+    struct NoticeState {
+        boots: Vec<f64>,
+        sent: Vec<f64>,
+        start: Option<f64>,
+    }
+
+    fn read_notice_state(root: &Path) -> NoticeState {
+        let raw = fs::read_to_string(notice_state_path(root)).unwrap_or_default();
+        let raw = raw.trim_start_matches('\u{feff}');
+        let value: Value = serde_json::from_str(raw).unwrap_or_else(|_| json!({}));
+        NoticeState {
+            boots: value
+                .get("boots")
+                .and_then(Value::as_array)
+                .map(|rows| rows.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default(),
+            sent: value
+                .get("sent")
+                .and_then(Value::as_array)
+                .map(|rows| rows.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default(),
+            start: value.get("start").and_then(Value::as_f64),
+        }
+    }
+
+    fn save_notice_state(
+        root: &Path,
+        start: Option<f64>,
+        mut boots: Vec<f64>,
+        mut sent: Vec<f64>,
+    ) {
+        if boots.len() > MAX_STORED_BOOTS {
+            let excess = boots.len() - MAX_STORED_BOOTS;
+            boots.drain(0..excess);
+        }
+        if sent.len() > MAX_STORED_BOOTS {
+            let excess = sent.len() - MAX_STORED_BOOTS;
+            sent.drain(0..excess);
+        }
+        let start = start.map(Value::from).unwrap_or(Value::Null);
+        let _ = write_private(
+            &notice_state_path(root),
+            json!({"boots": boots, "sent": sent, "start": start})
+                .to_string()
+                .as_bytes(),
+        );
+    }
+
+    /// Record `now` in the lifecycle-notice loop and report whether enough lifecycle notices
+    /// have already been delivered inside the same restart chain.
+    pub fn notice_loop_tripped(
+        root: &Path,
+        max_restarts: usize,
+        window_seconds: f64,
+        now: f64,
+        max_gap_seconds: f64,
+    ) -> bool {
+        let gap = chain_gap(window_seconds, max_gap_seconds);
+        let state = read_notice_state(root);
+        let chain = chain_ending_at(&state.boots, now, gap);
+        let start = if chain.is_empty() {
+            now
+        } else {
+            let oldest = state
+                .boots
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min);
+            if state.start.is_some() && chain[0] == oldest {
+                state.start.unwrap_or(chain[0]).min(chain[0])
+            } else {
+                chain[0]
+            }
+        };
+        let sent: Vec<f64> = if chain.is_empty() {
+            Vec::new()
+        } else {
+            state
+                .sent
+                .iter()
+                .copied()
+                .filter(|ts| *ts >= start)
+                .collect()
+        };
+        let mut boots = chain;
+        boots.push(now);
+        let count = sent.len();
+        save_notice_state(root, Some(start), boots, sent);
+        max_restarts > 0 && count >= max_restarts
+    }
+
+    pub fn record_notice_delivered(root: &Path, now: f64) {
+        let state = read_notice_state(root);
+        let mut sent = state.sent;
+        sent.push(now);
+        save_notice_state(root, state.start, state.boots, sent);
     }
 
     pub fn clear(root: &Path) {
@@ -658,7 +820,7 @@ pub mod voice {
 
 pub mod media {
     use super::*;
-    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::engine::general_purpose::STANDARD;
     use base64::Engine as _;
 
     #[derive(Clone, Debug, PartialEq)]
@@ -674,63 +836,18 @@ pub mod media {
         }
     }
 
-    fn valid_data_url(url: &str, prefix: &str) -> bool {
-        url.starts_with(prefix) && url.contains(";base64,")
+    fn json_truthy(value: Option<&Value>) -> bool {
+        match value {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
+            Some(Value::String(text)) => !text.is_empty(),
+            Some(Value::Array(items)) => !items.is_empty(),
+            Some(Value::Object(map)) => !map.is_empty(),
+        }
     }
 
-    pub fn normalize_image_part(part: &Value) -> Result<Value, MediaError> {
-        let Some(url_value) = part.get("image_url") else {
-            return Err(err("invalid_content_part", "image part requires image_url"));
-        };
-        let detail_fallback = part
-            .get("detail")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let (url, detail) = match url_value {
-            Value::String(url) => (url.trim(), detail_fallback),
-            Value::Object(object) => {
-                let url = object
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .ok_or_else(|| err("invalid_image_url", "image_url.url must be a string"))?;
-                let detail = object
-                    .get("detail")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .or(detail_fallback);
-                (url, detail)
-            }
-            _ => {
-                return Err(err(
-                    "invalid_image_url",
-                    "image_url must be a string or object",
-                ))
-            }
-        };
-        if url.is_empty() {
-            return Err(err("invalid_image_url", "image_url must not be empty"));
-        }
-        if url.starts_with("data:") {
-            if !valid_data_url(url, "data:image/") {
-                return Err(err("unsupported_content_type", "data URL must be an image"));
-            }
-        } else if !url.starts_with("https://") && !url.starts_with("http://") {
-            return Err(err(
-                "invalid_image_url",
-                "image_url must be http(s) or a data URL",
-            ));
-        }
-        let mut image_url = json!({"url": url});
-        if let Some(detail) = detail {
-            image_url["detail"] = json!(detail);
-        }
-        Ok(json!({"type": "image_url", "image_url": image_url}))
-    }
-
-    fn audio_format_for(mime: &str) -> Option<&'static str> {
+    fn audio_format_for_mime(mime: &str) -> Option<&'static str> {
         match mime {
             "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
             "audio/mpeg" | "audio/mp3" => Some("mp3"),
@@ -738,79 +855,129 @@ pub mod media {
         }
     }
 
-    fn valid_base64(data: &str) -> bool {
-        STANDARD.decode(data).is_ok() || URL_SAFE_NO_PAD.decode(data).is_ok()
+    fn audio_format_for_name(name: &str) -> Option<&'static str> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "wav" => Some("wav"),
+            "mp3" => Some("mp3"),
+            _ => None,
+        }
+    }
+
+    fn decode_strict_base64(data: &str) -> Option<String> {
+        let trimmed = data.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        STANDARD.decode(trimmed).ok().map(|_| trimmed.to_owned())
+    }
+
+    pub fn normalize_image_part(part: &Value) -> Result<Value, MediaError> {
+        let image_ref = part.get("image_url");
+        let detail_fallback = part.get("detail");
+        let (url_value, detail) = match image_ref {
+            Some(Value::Object(object)) => (
+                object.get("url"),
+                object.get("detail").or(detail_fallback),
+            ),
+            other => (other, detail_fallback),
+        };
+        let Some(url) = url_value.and_then(Value::as_str) else {
+            return Err(err(
+                "invalid_image_url",
+                "Image parts must include a non-empty image URL.",
+            ));
+        };
+        let url = url.trim();
+        if url.is_empty() {
+            return Err(err(
+                "invalid_image_url",
+                "Image parts must include a non-empty image URL.",
+            ));
+        }
+        let lowered = url.to_ascii_lowercase();
+        if lowered.starts_with("data:") {
+            if !lowered.starts_with("data:image/") || !url.contains(',') {
+                return Err(err(
+                    "unsupported_content_type",
+                    "Only image data URLs are supported. Non-image data payloads are not supported.",
+                ));
+            }
+        } else if !lowered.starts_with("https://") && !lowered.starts_with("http://") {
+            return Err(err(
+                "invalid_image_url",
+                "Image inputs must use http(s) URLs or data:image/... URLs.",
+            ));
+        }
+        let detail = match detail {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if !text.trim().is_empty() => Some(text.trim().to_owned()),
+            Some(_) => {
+                return Err(err(
+                    "invalid_content_part",
+                    "Image detail must be a non-empty string when provided.",
+                ))
+            }
+        };
+        let mut image_url = json!({"url": url});
+        if let Some(detail) = detail {
+            image_url["detail"] = json!(detail);
+        }
+        Ok(json!({"type": "image_url", "image_url": image_url}))
     }
 
     pub fn normalize_audio_part(part: &Value) -> Result<Value, MediaError> {
-        if let Some(input) = part.get("input_audio") {
-            let object = input
-                .as_object()
-                .ok_or_else(|| err("invalid_content_part", "input_audio must be an object"))?;
-            if object.contains_key("file_id") {
-                return Err(err(
-                    "invalid_content_part",
-                    "file_id audio parts are not supported",
-                ));
-            }
-            let data = object
-                .get("data")
-                .and_then(Value::as_str)
-                .ok_or_else(|| err("invalid_content_part", "input_audio.data is required"))?;
-            let format = object
-                .get("format")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
-                .ok_or_else(|| err("invalid_content_part", "input_audio.format is required"))?;
-            if !matches!(format.as_str(), "wav" | "mp3") {
-                return Err(err(
-                    "unsupported_content_type",
-                    "only wav and mp3 audio are supported",
-                ));
-            }
-            if !valid_base64(data) {
-                return Err(err(
-                    "invalid_content_part",
-                    "input_audio.data is not valid base64",
-                ));
-            }
-            return Ok(
-                json!({"type": "input_audio", "input_audio": {"data": data, "format": format}}),
-            );
-        }
-        let url = part
-            .get("audio_url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .ok_or_else(|| {
-                err(
-                    "invalid_content_part",
-                    "audio part requires input_audio or audio_url",
-                )
-            })?;
-        let rest = url
-            .strip_prefix("data:")
-            .ok_or_else(|| err("invalid_image_url", "audio_url must be a data URL"))?;
-        let (meta, data) = rest.split_once(',').ok_or_else(|| {
-            err(
-                "invalid_content_part",
-                "audio_url is missing base64 payload",
-            )
-        })?;
-        let (mime, _) = meta.split_once(";base64").ok_or_else(|| {
-            err(
-                "unsupported_content_type",
-                "audio_url must be ;base64 encoded",
-            )
-        })?;
-        let format = audio_format_for(mime)
-            .ok_or_else(|| err("unsupported_content_type", "unsupported audio content type"))?;
-        if !valid_base64(data) {
+        if json_truthy(part.get("file_id")) {
             return Err(err(
-                "invalid_content_part",
-                "audio_url payload is not valid base64",
+                "unsupported_content_type",
+                "Audio file_id references are not supported; send the clip inline.",
             ));
         }
+        let payload = part.get("input_audio");
+        let url = part.get("audio_url").and_then(Value::as_str).map(str::trim);
+        let (data_text, format): (Option<String>, Option<&'static str>) =
+            if let Some(object) = payload.and_then(Value::as_object) {
+                let format = object
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .and_then(audio_format_for_name);
+                (
+                    object.get("data").and_then(Value::as_str).map(str::to_owned),
+                    format,
+                )
+            } else if let Some(url) =
+                url.filter(|url| url.to_ascii_lowercase().starts_with("data:"))
+            {
+                let (header, data) = url.split_once(',').unwrap_or((url, ""));
+                let format = if header.to_ascii_lowercase().contains(";base64") {
+                    let mime = header[5..]
+                        .split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    audio_format_for_mime(&mime)
+                } else {
+                    None
+                };
+                (Some(data.to_owned()), format)
+            } else {
+                return Err(err(
+                    "invalid_content_part",
+                    "Audio parts must carry input_audio {data, format} or a base64 audio_url data URL.",
+                ));
+            };
+        let Some(format) = format else {
+            return Err(err("unsupported_content_type", "Audio must be wav or mp3."));
+        };
+        let Some(data) = data_text.filter(|data| !data.trim().is_empty()) else {
+            return Err(err(
+                "invalid_content_part",
+                "Audio parts must include non-empty base64 data.",
+            ));
+        };
+        let Some(data) = decode_strict_base64(&data) else {
+            return Err(err("invalid_content_part", "Audio data must be valid base64."));
+        };
         Ok(json!({"type": "input_audio", "input_audio": {"data": data, "format": format}}))
     }
 
@@ -822,7 +989,6 @@ pub mod media {
                 .is_some_and(|parts| {
                     parts.iter().any(|part| {
                         part.get("type").and_then(Value::as_str) == Some("input_audio")
-                            || part.get("input_audio").is_some()
                     })
                 })
         })
@@ -960,6 +1126,29 @@ pub mod pool_claim {
         Some(secret)
     }
 
+    fn flatten_config_keys(map: &serde_json::Map<String, Value>) -> Vec<String> {
+        fn walk(
+            map: &serde_json::Map<String, Value>,
+            prefix: &str,
+            keys: &mut Vec<String>,
+        ) {
+            for (name, value) in map {
+                let dotted = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                match value.as_object() {
+                    Some(child) if !child.is_empty() => walk(child, &dotted, keys),
+                    _ => keys.push(dotted),
+                }
+            }
+        }
+        let mut keys = Vec::new();
+        walk(map, "", &mut keys);
+        keys
+    }
+
     fn deep_merge(base: &mut Value, overlay: &Value) {
         match (base, overlay) {
             (Value::Object(base_map), Value::Object(overlay_map)) => {
@@ -1044,8 +1233,9 @@ pub mod pool_claim {
             }
         };
         if object
-            .get("config")
+            .get("auth_json")
             .is_some_and(|value| !value.is_object() && !value.is_null())
+            || object.get("config").is_some_and(|value| !value.is_object())
             || object
                 .get("soul")
                 .is_some_and(|value| !value.is_string() && !value.is_null())
@@ -1053,6 +1243,44 @@ pub mod pool_claim {
             return ClaimResponse {
                 status: 422,
                 body: json!({"detail": "Invalid claim."}),
+            };
+        }
+        let mut locked: Vec<String> = Vec::new();
+        if let Some(dir) = crate::config::managed_config_dir() {
+            for key in env.keys() {
+                if crate::profile_lifecycle::is_env_managed(&dir, key).unwrap_or(false) {
+                    let source = dir.join(".env");
+                    locked.push(format!(
+                        "Cannot set {key}: it is managed by your administrator ({}) and cannot be changed.",
+                        source.display()
+                    ));
+                }
+            }
+            let overlay_keys = object
+                .get("config")
+                .and_then(Value::as_object)
+                .map(flatten_config_keys)
+                .unwrap_or_default();
+            if !overlay_keys.is_empty() {
+                let pins = crate::profile_lifecycle::managed_config_keys(&dir).unwrap_or_default();
+                let mut overlapping: Vec<String> = overlay_keys
+                    .iter()
+                    .filter(|key| {
+                        pins.iter().any(|pin| {
+                            format!("{key}.").starts_with(&format!("{pin}."))
+                                || format!("{pin}.").starts_with(&format!("{key}."))
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                overlapping.sort();
+                locked.extend(overlapping);
+            }
+        }
+        if !locked.is_empty() {
+            return ClaimResponse {
+                status: 409,
+                body: json!({"detail": format!("Locked settings cannot be claimed: {}", locked.join(", "))}),
             };
         }
         let started = root.join(".pool_claim_started");
@@ -1068,15 +1296,36 @@ pub mod pool_claim {
                 body: json!({"detail": "This instance has already been claimed."}),
             };
         }
-        for (key, value) in &env {
-            if crate::memory_providers::save_env_value(root, key, value).is_err() {
+        if let Some(auth_json) = object.get("auth_json").filter(|value| !value.is_null()) {
+            let mut store = auth_json.as_object().cloned().unwrap_or_default();
+            store.insert("version".to_owned(), json!(1));
+            store.insert(
+                "updated_at".to_owned(),
+                json!(chrono::Utc::now()
+                    .to_rfc3339_opts(chrono::SecondsFormat::Micros, false)),
+            );
+            let bytes = serde_json::to_vec_pretty(&Value::Object(store))
+                .unwrap_or_else(|_| b"{}".to_vec());
+            if write_private(&root.join("auth.json"), &bytes).is_err() {
                 return ClaimResponse {
-                    status: 409,
-                    body: json!({"detail": "The claim could not be persisted."}),
+                    status: 502,
+                    body: json!({"detail": "The gateway did not apply the claim."}),
                 };
             }
         }
-        if let Some(config_overlay) = object.get("config").filter(|value| value.is_object()) {
+        for (key, value) in &env {
+            if crate::memory_providers::save_env_value(root, key, value).is_err() {
+                return ClaimResponse {
+                    status: 502,
+                    body: json!({"detail": "The gateway did not apply the claim."}),
+                };
+            }
+        }
+        if let Some(config_overlay) = object
+            .get("config")
+            .and_then(Value::as_object)
+            .filter(|overlay| !overlay.is_empty())
+        {
             let home = ProfileHome {
                 root: root.to_path_buf(),
                 home: root.to_path_buf(),
@@ -1088,28 +1337,28 @@ pub mod pool_claim {
             if !current.is_object() {
                 current = json!({});
             }
-            deep_merge(&mut current, config_overlay);
+            deep_merge(&mut current, &Value::Object(config_overlay.clone()));
             let persisted: serde_yaml::Value = serde_json::from_value(current)
                 .unwrap_or_else(|_| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
             if crate::config::atomic_write(&home.config_path(), &persisted).is_err() {
                 return ClaimResponse {
-                    status: 409,
-                    body: json!({"detail": "The claim could not be persisted."}),
+                    status: 502,
+                    body: json!({"detail": "The gateway did not apply the claim."}),
                 };
             }
         }
         if let Some(soul) = object.get("soul").and_then(Value::as_str) {
             if write_private(&root.join("SOUL.md"), soul.as_bytes()).is_err() {
                 return ClaimResponse {
-                    status: 409,
-                    body: json!({"detail": "The claim could not be persisted."}),
+                    status: 502,
+                    body: json!({"detail": "The gateway did not apply the claim."}),
                 };
             }
         }
         if write_private(&root.join(".pool_claimed"), b"").is_err() {
             return ClaimResponse {
-                status: 409,
-                body: json!({"detail": "The claim could not be persisted."}),
+                status: 502,
+                body: json!({"detail": "The gateway did not apply the claim."}),
             };
         }
         ClaimResponse {

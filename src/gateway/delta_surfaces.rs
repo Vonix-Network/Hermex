@@ -825,6 +825,36 @@ fn config_home(
     }
 }
 
+fn history_profile_home(
+    config: &GatewayConfig,
+    map: &Map<String, Value>,
+    id: &JsonRpcId,
+) -> Result<ProfileHome, JsonRpcResponse> {
+    let default_home = || ProfileHome {
+        root: config.profile_home.clone(),
+        home: config.profile_home.clone(),
+        name: config.profile_id.clone(),
+    };
+    match map.get("profile") {
+        None | Some(Value::Null) => Ok(default_home()),
+        Some(Value::String(value)) if value.is_empty() => Ok(default_home()),
+        Some(Value::String(value)) => resolve_profile(config, Some(value), id).map_err(|_| {
+            error_response(
+                id.clone(),
+                INVALID_PARAMS_CODE,
+                "profile_mismatch",
+                Some(json!({"reason": "profile_mismatch"})),
+            )
+        }),
+        Some(_) => Err(error_response(
+            id.clone(),
+            INVALID_PARAMS_CODE,
+            "profile_mismatch",
+            Some(json!({"reason": "profile_mismatch"})),
+        )),
+    }
+}
+
 fn load_explicit_config(home: &ProfileHome) -> Value {
     let yaml = crate::config::load_explicit(home, false)
         .unwrap_or_else(|_| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
@@ -1381,37 +1411,29 @@ fn history_path(home: &ProfileHome) -> PathBuf {
     home.home.join(".hermes_history")
 }
 
-fn read_history(path: &Path) -> Vec<String> {
+fn history_entries(path: &Path) -> Vec<String> {
     let raw = fs::read_to_string(path).unwrap_or_default();
     let mut entries = Vec::new();
-    let mut current: Option<String> = None;
-    for line in raw.lines() {
-        if line.starts_with('#') {
-            if let Some(entry) = current.take() {
-                entries.push(entry);
-            }
-            current = Some(String::new());
-            continue;
-        }
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.split('\n') {
         if let Some(rest) = line.strip_prefix('+') {
-            let slot = current.get_or_insert_with(String::new);
-            slot.push_str(rest);
-            slot.push('\n');
-        } else if let Some(rest) = line.strip_prefix(' ') {
-            let slot = current.get_or_insert_with(String::new);
-            slot.push_str(rest);
-            slot.push('\n');
+            lines.push(rest.to_owned());
+        } else if !lines.is_empty() {
+            entries.push(lines.join("\n"));
+            lines.clear();
         }
     }
-    if let Some(entry) = current {
-        entries.push(entry);
+    if !lines.is_empty() {
+        entries.push(lines.join("\n"));
     }
-    if entries.is_empty() && !raw.is_empty() {
-        entries = raw.split('\n').map(str::to_owned).collect();
-    }
+    entries
+}
+
+fn read_history(path: &Path) -> Vec<String> {
+    let entries = history_entries(path);
     let mut out = Vec::new();
     for raw in entries.into_iter().rev() {
-        let trimmed = raw.trim().trim_end_matches('\n').to_owned();
+        let trimmed = raw.trim().to_owned();
         if trimmed.is_empty() || trimmed.chars().count() > 2000 || out.contains(&trimmed) {
             continue;
         }
@@ -1429,14 +1451,10 @@ fn prompt_history_list(
     params: Value,
 ) -> Result<JsonRpcResponse, JsonRpcResponse> {
     let map = obj_params(&id, &params)?;
-    let home = config_home(config, map, &id).map_err(|_| {
-        error_response(
-            id.clone(),
-            INVALID_PARAMS_CODE,
-            "permission_denied",
-            Some(json!({"reason": "permission_denied"})),
-        )
-    })?;
+    if map.keys().any(|key| key != "profile") {
+        return Err(invalid_params(id, "invalid_params"));
+    }
+    let home = history_profile_home(config, map, &id)?;
     let entries = read_history(&history_path(&home));
     ok(id, json!({"entries": entries}))
 }
@@ -1447,34 +1465,32 @@ fn prompt_history_add(
     params: Value,
 ) -> Result<JsonRpcResponse, JsonRpcResponse> {
     let map = obj_params(&id, &params)?;
+    if map.keys().any(|key| key != "profile" && key != "text") {
+        return Err(invalid_params(id, "invalid_params"));
+    }
     let text = map
         .get("text")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid_params_field(id.clone(), "text", "text must be a string"))?
         .trim()
         .to_owned();
-    let home = config_home(config, map, &id).map_err(|_| {
-        error_response(
-            id.clone(),
-            INVALID_PARAMS_CODE,
-            "permission_denied",
-            Some(json!({"reason": "permission_denied"})),
-        )
-    })?;
+    let home = history_profile_home(config, map, &id)?;
     if text.is_empty() {
         return ok(id, json!({"ok": true}));
     }
     let path = history_path(&home);
-    let newest = read_history(&path).into_iter().next();
+    let newest = history_entries(&path).pop();
     if newest.as_deref() != Some(text.as_str()) {
         let mut body = fs::read_to_string(&path).unwrap_or_default();
         if !body.is_empty() && !body.ends_with('\n') {
             body.push('\n');
         }
-        body.push_str("# 0\n");
-        body.push('+');
-        body.push_str(&text.replace('\n', "\n "));
-        body.push('\n');
+        body.push_str(&format!("# {}\n", unix_timestamp().max(0.0) as u64));
+        for line in text.split('\n') {
+            body.push('+');
+            body.push_str(line);
+            body.push('\n');
+        }
         let _ = write_private(&path, body.as_bytes());
     }
     ok(id, json!({"ok": true}))

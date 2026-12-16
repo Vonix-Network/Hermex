@@ -20,9 +20,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 DEFAULT_ORACLE = os.path.expanduser(
@@ -49,10 +51,39 @@ def run(binary: list[str], args: list[str], home: Path) -> tuple[int, str, str]:
         "LANG": "C.UTF-8",
         "PYTHONIOENCODING": "utf-8",
     }
-    proc = subprocess.run(
-        binary + args, capture_output=True, text=True, env=env, timeout=120
+    proc = subprocess.Popen(
+        binary + args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        start_new_session=True,
     )
-    return proc.returncode, proc.stdout, proc.stderr
+    try:
+        out, err = proc.communicate(timeout=120)
+        rc = proc.returncode
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        out, err = proc.communicate()
+        rc = 124
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    return rc, out, err
+
+
+def remove_tree(path: Path, attempts: int = 8) -> None:
+    """Remove a sandbox even if oracle helpers still hold files; retries, never leaves 600MB behind."""
+    for _ in range(attempts):
+        shutil.rmtree(path, ignore_errors=True)
+        if not path.exists():
+            return
+        time.sleep(0.4)
 
 
 def normalize(text: str) -> str:
@@ -85,7 +116,7 @@ def main() -> int:
     for toml_path in tomls[: args.limit or None]:
         name = toml_path.stem
         argv = parse_case(toml_path)
-        with tempfile.TemporaryDirectory(prefix="cli-diff-") as sandbox:
+        with tempfile.TemporaryDirectory(prefix="cli-diff-", ignore_cleanup_errors=True) as sandbox:
             # Both binaries must see the same HOME path: `config show` prints
             # absolute profile paths, so two random sandboxes can never match.
             # The directory is emptied between runs so neither sees the other's
@@ -93,7 +124,7 @@ def main() -> int:
             home = Path(sandbox)
             try:
                 o_rc, o_out, o_err = run(oracle, argv, home)
-                shutil.rmtree(home)
+                remove_tree(home)
                 home.mkdir(mode=0o700)
                 r_rc, r_out, r_err = run(rust, argv, home)
             except subprocess.TimeoutExpired:

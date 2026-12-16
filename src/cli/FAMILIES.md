@@ -83,7 +83,7 @@ line on stderr, exit `2`. No family is left to clap's generic
 | 61 | `webapp.py` | `webapp` | refused | web app build/registration server |
 | 62 | `webhook.py` | `webhook` | refused | dynamic webhook subscription store |
 | 63 | `whatsapp.py` | `whatsapp` | refused | WhatsApp integration setup |
-| 64 | `worktree.py` | `worktree` | refused | git worktree audit/prune/restore |
+| 64 | `worktree.py` | `worktree` | **wired** | git worktree list/audit, prune, restore, archive, and worktree space preflight |
 
 ## Other parser-registered top-level commands
 

@@ -1,24 +1,25 @@
 <#
 .SYNOPSIS
-Install the Hermes Agent Rust candidate for the current Windows user.
+Install the Hermex (Hermes Agent Rust candidate) distribution for the current Windows user.
 
 .DESCRIPTION
-Copies hermes-agent-rs.exe and the Windows launcher scripts into
-%LOCALAPPDATA%\Programs\Hermes, adds that directory to the user PATH, creates
-%USERPROFILE%\.hermes with a best-effort current-user-only ACL, and creates
-Start Menu shortcuts (Hermes launcher and Hermes Tray). With -Autostart a
-per-user Scheduled Task (HermesGateway) starts `gateway run` at logon; with
--Tray a Startup shortcut runs the tray app at logon.
+Copies hermex.exe (renamed from the built hermes-agent-rs.exe) and the Windows
+launcher scripts into %LOCALAPPDATA%\Programs\Hermex, adds that directory to the
+user PATH, creates %USERPROFILE%\.hermex with a best-effort current-user-only
+ACL, and creates Start Menu shortcuts (Hermex launcher and Hermex Tray). With
+-Autostart a per-user Scheduled Task (HermexGateway) starts `gateway run` at
+logon; with -Tray a Startup shortcut runs the tray app at logon.
 
 .PARAMETER Source
-Path to hermes-agent-rs.exe. Defaults to the standard cross-build locations.
+Path to hermex.exe (or the built hermes-agent-rs.exe). Defaults to the standard
+cross-build locations.
 
 .PARAMETER Autostart
-Register the per-user Scheduled Task HermesGateway to run
-`hermes-agent-rs.exe gateway run` at logon.
+Register the per-user Scheduled Task HermexGateway to run
+`hermex.exe gateway run` at logon.
 
 .PARAMETER Tray
-Create a Startup-folder shortcut for the tray app (hermes-tray.ps1).
+Create a Startup-folder shortcut for the tray app (hermex-tray.ps1).
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\packaging\windows\install.ps1
@@ -38,24 +39,26 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Hermes"
-$ExeName = "hermes-agent-rs.exe"
+$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Hermex"
+$ExeName = "hermex.exe"
+$BuiltExeName = "hermes-agent-rs.exe"
 $TargetExe = Join-Path $InstallDir $ExeName
-$TrayScript = Join-Path $InstallDir "hermes-tray.ps1"
-$StartCmd = Join-Path $InstallDir "start-hermes.cmd"
-$ProfileDir = Join-Path $env:USERPROFILE ".hermes"
+$TrayScript = Join-Path $InstallDir "hermex-tray.ps1"
+$StartCmd = Join-Path $InstallDir "start-hermex.cmd"
+$ProfileDir = Join-Path $env:USERPROFILE ".hermex"
 $StartupDir = [Environment]::GetFolderPath("Startup")
-$ShortcutPath = Join-Path $StartupDir "Hermes.lnk"
-$TrayStartupShortcut = Join-Path $StartupDir "HermesTray.lnk"
+$ShortcutPath = Join-Path $StartupDir "Hermex.lnk"
+$TrayStartupShortcut = Join-Path $StartupDir "HermexTray.lnk"
 $ProgramsDir = [Environment]::GetFolderPath("Programs")
-$StartMenuDir = Join-Path $ProgramsDir "Hermes"
-$TaskName = "HermesGateway"
+$StartMenuDir = Join-Path $ProgramsDir "Hermex"
+$TaskName = "HermexGateway"
 
 if ([string]::IsNullOrWhiteSpace($Source)) {
     $candidates = @(
         (Join-Path $PSScriptRoot "$ExeName"),
-        (Join-Path $PSScriptRoot "..\..\target\x86_64-pc-windows-gnu\release\$ExeName"),
-        (Join-Path $env:LOCALAPPDATA "cache\hermes-agent-rs\target-win\x86_64-pc-windows-gnu\release\$ExeName")
+        (Join-Path $PSScriptRoot "$BuiltExeName"),
+        (Join-Path $PSScriptRoot "..\..\target\x86_64-pc-windows-gnu\release\$BuiltExeName"),
+        (Join-Path $env:LOCALAPPDATA "cache\hermes-agent-rs\target-win\x86_64-pc-windows-gnu\release\$BuiltExeName")
     )
     foreach ($candidate in $candidates) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
@@ -66,7 +69,7 @@ if ([string]::IsNullOrWhiteSpace($Source)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($Source) -or -not (Test-Path -LiteralPath $Source -PathType Leaf)) {
-    throw "$ExeName not found. Build it with scripts/windows-build.sh for x86_64-pc-windows-gnu, or pass -Source <path>."
+    throw "$ExeName not found. Build it with scripts/windows-build.sh for x86_64-pc-windows-gnu, or pass -Source <path> (hermes-agent-rs.exe is accepted and installed as $ExeName)."
 }
 
 $Source = (Resolve-Path -LiteralPath $Source).Path
@@ -81,7 +84,7 @@ if ($Source.TrimEnd('\').ToLowerInvariant() -ne $TargetExe.TrimEnd('\').ToLowerI
 }
 Write-Host "Installed $TargetExe"
 
-foreach ($name in @("hermes-tray.ps1", "start-hermes.cmd", "uninstall.ps1")) {
+foreach ($name in @("hermex-tray.ps1", "start-hermex.cmd", "uninstall.ps1")) {
     $from = Join-Path $PSScriptRoot $name
     $to = Join-Path $InstallDir $name
     if (-not (Test-Path -LiteralPath $from -PathType Leaf)) {
@@ -137,19 +140,19 @@ if ($icacls -and -not [string]::IsNullOrWhiteSpace($env:USERNAME)) {
 New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
 $wsh = New-Object -ComObject WScript.Shell
 
-$launchShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermes.lnk"))
+$launchShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermex.lnk"))
 $launchShortcut.TargetPath = $StartCmd
 $launchShortcut.WorkingDirectory = $InstallDir
 $launchShortcut.WindowStyle = 7
-$launchShortcut.Description = "Start Hermes Agent gateway and open the dashboard"
+$launchShortcut.Description = "Start Hermex gateway and open the dashboard"
 $launchShortcut.Save()
 
-$trayShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermes Tray.lnk"))
+$trayShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermex Tray.lnk"))
 $trayShortcut.TargetPath = "powershell.exe"
 $trayShortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$TrayScript`""
 $trayShortcut.WorkingDirectory = $InstallDir
 $trayShortcut.WindowStyle = 7
-$trayShortcut.Description = "Hermes Agent tray menu"
+$trayShortcut.Description = "Hermex tray menu"
 $trayShortcut.Save()
 Write-Host "Created Start Menu shortcuts in $StartMenuDir"
 
@@ -172,7 +175,7 @@ if ($Autostart) {
         $shortcut.Arguments = "gateway run"
         $shortcut.WorkingDirectory = $InstallDir
         $shortcut.WindowStyle = 7
-        $shortcut.Description = "Hermes Agent gateway"
+        $shortcut.Description = "Hermex gateway"
         $shortcut.Save()
         Write-Host "Created autostart shortcut $ShortcutPath (starts 'gateway run' at logon)"
     }
@@ -185,10 +188,10 @@ if ($Tray) {
     $shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$TrayScript`""
     $shortcut.WorkingDirectory = $InstallDir
     $shortcut.WindowStyle = 7
-    $shortcut.Description = "Hermes Agent tray menu"
+    $shortcut.Description = "Hermex tray menu"
     $shortcut.Save()
     Write-Host "Created tray autostart shortcut $TrayStartupShortcut"
 }
 
 Write-Host "Run '$TargetExe --version' to verify. Profile home: $ProfileDir"
-Write-Host "Start from the Start Menu ('Hermes' or 'Hermes Tray') or run '$StartCmd'."
+Write-Host "Start from the Start Menu ('Hermex' or 'Hermex Tray') or run '$StartCmd'."

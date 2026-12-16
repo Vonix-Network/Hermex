@@ -6,6 +6,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const PROFILE_REST: &str = "abcdefghijklmnopqrstuvwxyz0123456789_-";
 
+/// On-disk profile directory name under the user's home when `HERMES_HOME` is unset.
+/// The Windows distribution is branded "Hermex" and uses `.hermex` so it cannot collide
+/// with a normal Hermes installation's `.hermes` profile; unix keeps `.hermes`.
+pub const fn default_profile_dir_name(windows: bool) -> &'static str {
+    if windows {
+        ".hermex"
+    } else {
+        ".hermes"
+    }
+}
+
+/// Default profile root under `user_home` when `HERMES_HOME` is unset.
+pub fn default_profile_root(user_home: &Path, windows: bool) -> PathBuf {
+    user_home.join(default_profile_dir_name(windows))
+}
+
 /// Canonical profile id, as the oracle's `normalize_profile_name`: title-cased labels arrive
 /// from dashboards and tools, and `default` matches case-insensitively. The on-disk directory
 /// name is always lowercase.
@@ -50,10 +66,12 @@ impl ProfileHome {
         let has_configured_home = configured.is_some();
         let base_home = match configured.clone() {
             Some(path) => path,
-            None => user_home
-                .map(PathBuf::from)
-                .ok_or_else(|| AppError::InvalidInput("HERMES_HOME or HOME is required".into()))?
-                .join(".hermes"),
+            None => default_profile_root(
+                &user_home
+                    .map(PathBuf::from)
+                    .ok_or_else(|| AppError::InvalidInput("HERMES_HOME or HOME is required".into()))?,
+                cfg!(windows),
+            ),
         };
         let root = if base_home
             .parent()

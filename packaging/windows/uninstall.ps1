@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-Uninstall the Hermes Agent Rust candidate for the current Windows user.
+Uninstall the Hermex (Hermes Agent Rust candidate) distribution for the current Windows user.
 
 .DESCRIPTION
-Removes the Scheduled Task HermesGateway, Startup-folder shortcuts, Start Menu
-shortcuts, removes %LOCALAPPDATA%\Programs\Hermes from the user PATH, deletes
-the install directory, and leaves %USERPROFILE%\.hermes intact unless -Purge
+Removes the Scheduled Task HermexGateway, Startup-folder shortcuts, Start Menu
+shortcuts, removes %LOCALAPPDATA%\Programs\Hermex from the user PATH, deletes
+the install directory, and leaves %USERPROFILE%\.hermex intact unless -Purge
 is supplied.
 
 .PARAMETER Purge
-Also delete the profile home %USERPROFILE%\.hermes (configuration, state,
+Also delete the profile home %USERPROFILE%\.hermex (configuration, state,
 sessions, credentials).
 
 .EXAMPLE
@@ -25,15 +25,15 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Hermes"
-$ProfileDir = Join-Path $env:USERPROFILE ".hermes"
+$InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Hermex"
+$ProfileDir = Join-Path $env:USERPROFILE ".hermex"
 $StartupDir = [Environment]::GetFolderPath("Startup")
 $ShortcutPaths = @(
-    (Join-Path $StartupDir "Hermes.lnk"),
-    (Join-Path $StartupDir "HermesTray.lnk")
+    (Join-Path $StartupDir "Hermex.lnk"),
+    (Join-Path $StartupDir "HermexTray.lnk")
 )
-$StartMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "Hermes"
-$TaskName = "HermesGateway"
+$StartMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "Hermex"
+$TaskName = "HermexGateway"
 
 if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) {
     $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -90,7 +90,7 @@ if (Test-Path -LiteralPath $InstallDir) {
         Remove-Item -LiteralPath $InstallDir -Recurse -Force
         Write-Host "Removed $InstallDir"
     } catch {
-        Write-Warning "Could not remove $InstallDir (is hermes-agent-rs.exe or hermes-tray.ps1 still running?): $($_.Exception.Message)"
+        Write-Warning "Could not remove $InstallDir (is hermex.exe or hermex-tray.ps1 still running?): $($_.Exception.Message)"
     }
 }
 

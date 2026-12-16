@@ -1,21 +1,21 @@
 <#
 .SYNOPSIS
-Stage and pack the Hermes Agent Rust candidate as a full-trust MSIX package.
+Stage and pack Hermex (Hermes Agent Rust candidate) as a full-trust MSIX package.
 
 .DESCRIPTION
-Copies hermes-agent-rs.exe and the Windows helper scripts into dist\msix\,
-validates packaging\windows\AppxManifest.xml, generates solid-color PNG logo
-assets with System.Drawing, patches the manifest Identity Version to match
-packaging\VERSION, locates MakeAppx.exe (Windows SDK or -MakeAppxPath), and
-packs dist\HermesAgent.msix. With -Sign, signs the package with signtool.exe
-using the supplied certificate.
+Copies hermex.exe (renamed from the built hermes-agent-rs.exe) and the Windows
+helper scripts into dist\msix\, validates packaging\windows\AppxManifest.xml,
+generates solid-color PNG logo assets with System.Drawing, patches the manifest
+Identity Version to match packaging\VERSION, locates MakeAppx.exe (Windows SDK
+or -MakeAppxPath), and packs dist\Hermex.msix. With -Sign, signs the package
+with signtool.exe using the supplied certificate.
 
 .PARAMETER Source
-Path to hermes-agent-rs.exe. Defaults to the packaging directory or the
-standard cross-build locations.
+Path to hermes-agent-rs.exe (or hermex.exe). Defaults to the packaging
+directory or the standard cross-build locations.
 
 .PARAMETER Output
-Path of the output .msix. Defaults to dist\HermesAgent.msix.
+Path of the output .msix. Defaults to dist\Hermex.msix.
 
 .PARAMETER MakeAppxPath
 Explicit path to MakeAppx.exe (otherwise searched in PATH and the Windows
@@ -48,11 +48,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$ExeName = "hermes-agent-rs.exe"
+$ExeName = "hermex.exe"
+$BuiltExeName = "hermes-agent-rs.exe"
 $ManifestTemplate = Join-Path $PSScriptRoot "AppxManifest.xml"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if ([string]::IsNullOrWhiteSpace($Output)) {
-    $Output = Join-Path $Root "dist\HermesAgent.msix"
+    $Output = Join-Path $Root "dist\Hermex.msix"
 }
 $StageDir = Join-Path $Root "dist\msix"
 $AssetsDir = Join-Path $StageDir "Assets"
@@ -71,16 +72,17 @@ try {
 if ([string]::IsNullOrWhiteSpace($Source)) {
     $candidates = @(
         (Join-Path $PSScriptRoot $ExeName),
-        (Join-Path $Root "dist\windows\hermes-agent-rs-windows-x64\$ExeName"),
-        (Join-Path $Root "target\x86_64-pc-windows-gnu\release\$ExeName"),
-        (Join-Path $env:LOCALAPPDATA "cache\hermes-agent-rs\target-win\x86_64-pc-windows-gnu\release\$ExeName")
+        (Join-Path $PSScriptRoot $BuiltExeName),
+        (Join-Path $Root "dist\windows\hermex-windows-x64\$ExeName"),
+        (Join-Path $Root "target\x86_64-pc-windows-gnu\release\$BuiltExeName"),
+        (Join-Path $env:LOCALAPPDATA "cache\hermes-agent-rs\target-win\x86_64-pc-windows-gnu\release\$BuiltExeName")
     )
     foreach ($candidate in $candidates) {
         if (Test-Path -LiteralPath $candidate) { $Source = $candidate; break }
     }
 }
 if ([string]::IsNullOrWhiteSpace($Source) -or -not (Test-Path -LiteralPath $Source)) {
-    Write-Error "hermes-agent-rs.exe not found. Pass -Source <path> (build it with scripts\windows-build.sh or cargo build --release --target x86_64-pc-windows-gnu)."
+    Write-Error "$BuiltExeName not found. Pass -Source <path> (build it with scripts\windows-build.sh or cargo build --release --target x86_64-pc-windows-gnu; it is staged as $ExeName)."
     exit 1
 }
 
@@ -103,7 +105,7 @@ $manifestPath = Join-Path $StageDir "AppxManifest.xml"
 $manifest.Save($manifestPath)
 
 Copy-Item -LiteralPath $Source -Destination (Join-Path $StageDir $ExeName) -Force
-foreach ($extra in @("install.ps1", "uninstall.ps1", "hermes-tray.ps1", "start-hermes.cmd", "README.md")) {
+foreach ($extra in @("install.ps1", "uninstall.ps1", "hermex-tray.ps1", "start-hermex.cmd", "README.md")) {
     $path = Join-Path $PSScriptRoot $extra
     if (Test-Path -LiteralPath $path) {
         Copy-Item -LiteralPath $path -Destination (Join-Path $StageDir $extra) -Force

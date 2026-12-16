@@ -1,24 +1,24 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Dependency-free Windows tray menu for Hermes Agent (Rust candidate).
+Dependency-free Windows tray menu for Hermex (Hermes Agent Rust candidate).
 
 .DESCRIPTION
 Shows a notification-area icon with a context menu:
   Open Dashboard  - opens http://127.0.0.1:<port> in the default browser
-  Start Gateway   - starts hermes-agent-rs.exe gateway run as a hidden child
+  Start Gateway   - starts hermex.exe gateway run as a hidden child
   Stop Gateway    - terminates the child started by this tray instance
-  Edit Config     - opens %USERPROFILE%\.hermes\config.yaml in Notepad
+  Edit Config     - opens %USERPROFILE%\.hermex\config.yaml in Notepad
   Exit            - stops the tray (the gateway child is left running)
 
 .PARAMETER Port
 Dashboard port (default 9120, or HERMES_DASHBOARD_PORT when set).
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\packaging\windows\hermes-tray.ps1
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\hermex-tray.ps1
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\packaging\windows\hermes-tray.ps1 -Port 9120
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\hermex-tray.ps1 -Port 9120
 #>
 [CmdletBinding()]
 param(
@@ -41,7 +41,7 @@ try {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
 } catch {
-    [Console]::Error.WriteLine("hermes-tray: Windows Forms is unavailable ($($_.Exception.Message)); this tray requires Windows PowerShell 5.1 on Windows 10/11.")
+    [Console]::Error.WriteLine("hermex-tray: Windows Forms is unavailable ($($_.Exception.Message)); this tray requires Windows PowerShell 5.1 on Windows 10/11.")
     exit 1
 }
 
@@ -51,12 +51,12 @@ $Menu = $null
 $Timer = $null
 $script:GatewayProcess = $null
 
-function Resolve-HermesExe {
+function Resolve-HermexExe {
     $candidates = @(
-        (Join-Path $PSScriptRoot "hermes-agent-rs.exe"),
-        (Join-Path $env:LOCALAPPDATA "Programs\Hermes\hermes-agent-rs.exe")
+        (Join-Path $PSScriptRoot "hermex.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Hermex\hermex.exe")
     )
-    $cmd = Get-Command "hermes-agent-rs.exe" -ErrorAction SilentlyContinue
+    $cmd = Get-Command "hermex.exe" -ErrorAction SilentlyContinue
     if ($cmd) { $candidates += $cmd.Source }
     foreach ($candidate in $candidates) {
         if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
@@ -85,9 +85,9 @@ function Update-TrayState {
     try {
         $running = Get-GatewayRunning
         if ($running) {
-            $NotifyIcon.Text = "Hermes Agent - gateway running"
+            $NotifyIcon.Text = "Hermex - gateway running"
         } else {
-            $NotifyIcon.Text = "Hermes Agent - gateway stopped"
+            $NotifyIcon.Text = "Hermex - gateway stopped"
         }
         $startItem.Enabled = -not $running
         $stopItem.Enabled = $running
@@ -101,11 +101,11 @@ function Update-TrayState {
 
 function Start-Gateway {
     if (Get-GatewayRunning) { return }
-    $exe = Resolve-HermesExe
+    $exe = Resolve-HermexExe
     if (-not $exe) {
         [System.Windows.Forms.MessageBox]::Show(
-            "hermes-agent-rs.exe was not found beside this script, in %LOCALAPPDATA%\Programs\Hermes, or on PATH.",
-            "Hermes Agent",
+            "hermex.exe was not found beside this script, in %LOCALAPPDATA%\Programs\Hermex, or on PATH.",
+            "Hermex",
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning
         ) | Out-Null
@@ -122,7 +122,7 @@ function Start-Gateway {
     } catch {
         [System.Windows.Forms.MessageBox]::Show(
             "Could not start the gateway: $($_.Exception.Message)",
-            "Hermes Agent",
+            "Hermex",
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Error
         ) | Out-Null
@@ -152,7 +152,7 @@ function Open-Dashboard {
 }
 
 function Edit-Config {
-    $profileDir = Join-Path $env:USERPROFILE ".hermes"
+    $profileDir = Join-Path $env:USERPROFILE ".hermex"
     if (-not (Test-Path -LiteralPath $profileDir -PathType Container)) {
         New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
     }
@@ -205,7 +205,7 @@ try {
 
     $NotifyIcon = New-Object System.Windows.Forms.NotifyIcon
     $NotifyIcon.Icon = [System.Drawing.SystemIcons]::Application
-    $NotifyIcon.Text = "Hermes Agent"
+    $NotifyIcon.Text = "Hermex"
     $NotifyIcon.Visible = $true
     $NotifyIcon.ContextMenuStrip = $Menu
     $NotifyIcon.DoubleClick += { Open-Dashboard }
@@ -218,7 +218,7 @@ try {
     Update-TrayState
     [System.Windows.Forms.Application]::Run($Tray)
 } catch {
-    [Console]::Error.WriteLine("hermes-tray: failed to start the tray UI: $($_.Exception.Message)")
+    [Console]::Error.WriteLine("hermex-tray: failed to start the tray UI: $($_.Exception.Message)")
     if ($null -ne $NotifyIcon) {
         try {
             $NotifyIcon.Visible = $false

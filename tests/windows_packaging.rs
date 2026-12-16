@@ -18,8 +18,8 @@ fn packaging_files_exist() {
         "packaging/windows/README.md",
         "packaging/windows/install.ps1",
         "packaging/windows/uninstall.ps1",
-        "packaging/windows/hermes-tray.ps1",
-        "packaging/windows/start-hermes.cmd",
+        "packaging/windows/hermex-tray.ps1",
+        "packaging/windows/start-hermex.cmd",
         "packaging/windows/AppxManifest.xml",
         "packaging/windows/build-msix.ps1",
         "scripts/windows-build.sh",
@@ -35,15 +35,19 @@ fn packaging_files_exist() {
 fn install_script_installs_launcher_tray_shortcuts_and_autostart() {
     let script = read_repo_file("packaging/windows/install.ps1");
     for needle in [
-        "hermes-tray.ps1",
-        "start-hermes.cmd",
+        "hermex-tray.ps1",
+        "start-hermex.cmd",
+        "hermex.exe",
+        "Programs\\Hermex",
+        "HermexGateway",
+        "Hermex.lnk",
+        "HermexTray.lnk",
         "uninstall.ps1",
         "ScheduledTask",
-        "HermesGateway",
         "PATH",
         "Start Menu",
         "Startup",
-        ".hermes",
+        ".hermex",
     ] {
         assert!(
             script.contains(needle),
@@ -52,18 +56,21 @@ fn install_script_installs_launcher_tray_shortcuts_and_autostart() {
     }
     assert!(
         script.contains("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File"),
-        "install.ps1 tray shortcut must launch hermes-tray.ps1 hidden"
+        "install.ps1 tray shortcut must launch hermex-tray.ps1 hidden"
     );
 }
 
 #[test]
 fn tray_script_defines_notify_icon_and_menu_actions() {
-    let script = read_repo_file("packaging/windows/hermes-tray.ps1");
+    let script = read_repo_file("packaging/windows/hermex-tray.ps1");
     assert!(
         script.contains("#Requires -Version 5.1"),
         "tray script must declare Windows PowerShell 5.1"
     );
     for needle in [
+        "hermex.exe",
+        "Programs\\Hermex",
+        ".hermex",
         "NotifyIcon",
         "ContextMenuStrip",
         "Open Dashboard",
@@ -78,7 +85,7 @@ fn tray_script_defines_notify_icon_and_menu_actions() {
     ] {
         assert!(
             script.contains(needle),
-            "hermes-tray.ps1 must contain {needle:?}"
+            "hermex-tray.ps1 must contain {needle:?}"
         );
     }
     assert!(
@@ -89,9 +96,10 @@ fn tray_script_defines_notify_icon_and_menu_actions() {
 
 #[test]
 fn start_cmd_starts_hidden_gateway_and_opens_dashboard() {
-    let script = read_repo_file("packaging/windows/start-hermes.cmd");
+    let script = read_repo_file("packaging/windows/start-hermex.cmd");
     for needle in [
-        "hermes-agent-rs.exe",
+        "hermex.exe",
+        "Programs\\Hermex",
         "Start-Process",
         "-WindowStyle Hidden",
         "gateway",
@@ -99,7 +107,7 @@ fn start_cmd_starts_hidden_gateway_and_opens_dashboard() {
     ] {
         assert!(
             script.contains(needle),
-            "start-hermes.cmd must contain {needle:?}"
+            "start-hermex.cmd must contain {needle:?}"
         );
     }
 }
@@ -109,9 +117,11 @@ fn uninstall_removes_task_shortcuts_and_path_entry() {
     let script = read_repo_file("packaging/windows/uninstall.ps1");
     for needle in [
         "Unregister-ScheduledTask",
-        "HermesGateway",
-        "Hermes.lnk",
-        "HermesTray.lnk",
+        "HermexGateway",
+        "Hermex.lnk",
+        "HermexTray.lnk",
+        "Programs\\Hermex",
+        ".hermex",
         "Start Menu",
         "Path",
         "Purge",
@@ -127,12 +137,13 @@ fn uninstall_removes_task_shortcuts_and_path_entry() {
 fn msix_manifest_matches_packaging_version_and_full_trust_entrypoint() {
     let manifest = read_repo_file("packaging/windows/AppxManifest.xml");
     for needle in [
-        "Name=\"Vonix.HermesAgent\"",
+        "Name=\"Vonix.Hermex\"",
         "Publisher=\"CN=Vonix\"",
         "rescap:Capability Name=\"runFullTrust\"",
-        "Id=\"Hermes\"",
-        "Executable=\"hermes-agent-rs.exe\"",
+        "Id=\"Hermex\"",
+        "Executable=\"hermex.exe\"",
         "EntryPoint=\"Windows.FullTrustApplication\"",
+        "<DisplayName>Hermex</DisplayName>",
         "Square150x150Logo",
         "Square44x44Logo",
     ] {
@@ -167,7 +178,7 @@ fn build_msix_stages_assets_packs_with_makeappx_and_documents_add_appxpackage() 
         "System.Drawing",
         "Square150x150Logo.png",
         "Square44x44Logo.png",
-        "HermesAgent.msix",
+        "Hermex.msix",
         "signtool",
         "CertPath",
     ] {
@@ -190,11 +201,11 @@ fn build_script_stages_windows_zip() {
     let script = read_repo_file("scripts/windows-build.sh");
     for needle in [
         "dist/windows",
-        "hermes-agent-rs-windows-x64.zip",
+        "hermex-windows-x64.zip",
         "zip -r",
         "Compress-Archive",
-        "hermes-tray.ps1",
-        "start-hermes.cmd",
+        "hermex-tray.ps1",
+        "start-hermex.cmd",
     ] {
         assert!(
             script.contains(needle),

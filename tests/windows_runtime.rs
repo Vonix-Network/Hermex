@@ -1,5 +1,7 @@
+use hermes_agent_rs::home::default_profile_root;
 use hermes_agent_rs::terminal::local::{default_shell_program, shell_args, shell_command_for};
 use std::ffi::OsString;
+use std::path::Path;
 
 fn args_strings(args: Vec<OsString>) -> Vec<String> {
     args.into_iter()
@@ -21,6 +23,13 @@ fn windows_shell_selection_uses_cmd_slash_c() {
     assert_eq!(program, std::path::PathBuf::from("cmd.exe"));
     assert_eq!(args_strings(args), vec!["/C", "dir /b"]);
     assert_eq!(default_shell_program(true), "cmd.exe");
+}
+
+#[test]
+fn default_profile_root_isolated_as_hermex_on_windows_only() {
+    let user_home = Path::new("/home/tester");
+    assert_eq!(default_profile_root(user_home, false), user_home.join(".hermes"));
+    assert_eq!(default_profile_root(user_home, true), user_home.join(".hermex"));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-check or cross-build the Hermes Agent Rust candidate for Windows.
+# Cross-check or cross-build Hermex (Hermes Agent Rust candidate) for Windows.
 #
 # Default action is a release build for x86_64-pc-windows-gnu:
 #   cargo build --release --offline --locked --target x86_64-pc-windows-gnu
@@ -121,16 +121,16 @@ else
     x86_64-w64-mingw32-objdump -p "$ARTIFACT" | awk '/DLL Name:/ {print "  " $3}' || true
   fi
 
-  # Stage the per-user Windows distribution: exe + packaging scripts.
+  # Stage the per-user Hermex Windows distribution: exe + packaging scripts.
   DIST_DIR="$ROOT/dist/windows"
-  STAGE_DIR="$DIST_DIR/hermes-agent-rs-windows-x64"
-  ZIP_PATH="$DIST_DIR/hermes-agent-rs-windows-x64.zip"
+  STAGE_DIR="$DIST_DIR/hermex-windows-x64"
+  ZIP_PATH="$DIST_DIR/hermex-windows-x64.zip"
   mkdir -p -- "$STAGE_DIR"
-  cp -f -- "$ARTIFACT" "$STAGE_DIR/hermes-agent-rs.exe"
+  cp -f -- "$ARTIFACT" "$STAGE_DIR/hermex.exe"
   cp -f -- "$ROOT/packaging/windows/install.ps1" \
            "$ROOT/packaging/windows/uninstall.ps1" \
-           "$ROOT/packaging/windows/hermes-tray.ps1" \
-           "$ROOT/packaging/windows/start-hermes.cmd" \
+           "$ROOT/packaging/windows/hermex-tray.ps1" \
+           "$ROOT/packaging/windows/start-hermex.cmd" \
            "$ROOT/packaging/windows/README.md" \
            "$STAGE_DIR/"
   if command -v zip >/dev/null 2>&1; then

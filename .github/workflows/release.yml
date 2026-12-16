@@ -18,7 +18,7 @@ jobs:
           - os: ubuntu-latest
             artifact: hermes-agent-rs-linux-x64
           - os: windows-latest
-            artifact: hermes-agent-rs-windows-x64
+            artifact: hermex-windows-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +51,7 @@ jobs:
           cargo build --release --locked
           $dir = "dist/${{ matrix.artifact }}"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Copy-Item target/release/hermes-agent-rs.exe "$dir/"
+          Copy-Item target/release/hermes-agent-rs.exe "$dir/hermex.exe"
           Copy-Item packaging/windows/* "$dir/" -Recurse -Force
           Copy-Item PORTING.md, CHANGELOG.md, Dockerfile, .dockerignore "$dir/" -ErrorAction SilentlyContinue
           Compress-Archive -Path "$dir/*" -DestinationPath "dist/${{ matrix.artifact }}.zip" -Force
@@ -86,11 +86,13 @@ jobs:
 
             Assets:
             - `hermes-agent-rs-linux-x64.tar.gz` (`hermes-agent-rs` binary + packaging contract files)
-            - `hermes-agent-rs-windows-x64.zip` (`hermes-agent-rs.exe` + PowerShell installer/tray/MSIX/conpty scripts)
+            - `hermex-windows-x64.zip` (Hermex Windows distribution: `hermex.exe` + PowerShell installer/tray/MSIX/conpty scripts; profile home `%USERPROFILE%\.hermex` isolated from a normal Hermes `.hermes` install)
             - `.sha256` checksums for each archive
 
-            Windows: extract the zip and run `install.ps1` from PowerShell (add `-Autostart` / `-Tray`
-            for the tray launcher/autostart). See `README.md` inside the archive. The Windows-host
-            install→launch smoke test is the owner follow-up recorded in `PORT-DECISIONS.md` D10.
+            Windows (Hermex): extract the zip and run `install.ps1` from PowerShell (add `-Autostart` / `-Tray`
+            for the tray launcher/autostart). Install dir `%LOCALAPPDATA%\Programs\Hermex`, profile home
+            `%USERPROFILE%\.hermex`, so it does not collide with an existing Hermes installation. See
+            `README.md` inside the archive. The Windows-host install→launch smoke test is the owner
+            follow-up recorded in `PORT-DECISIONS.md` D10.
           files: dist/*
           fail_on_unmatched_files: true

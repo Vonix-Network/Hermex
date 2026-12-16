@@ -6,15 +6,15 @@
     IgnorableNamespaces="uap rescap">
 
   <Identity
-      Name="Vonix.HermesAgent"
+      Name="Vonix.Hermex"
       Publisher="CN=Vonix"
       Version="1.0.4.0"
       ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>Hermes Agent</DisplayName>
+    <DisplayName>Hermex</DisplayName>
     <PublisherDisplayName>Vonix</PublisherDisplayName>
-    <Description>Hermes Agent — local-first AI agent CLI, gateway and browser dashboard.</Description>
+    <Description>Hermex — local-first AI agent CLI, gateway and browser dashboard.</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 
@@ -28,12 +28,12 @@
 
   <Applications>
     <Application
-        Id="Hermes"
-        Executable="hermes-agent-rs.exe"
+        Id="Hermex"
+        Executable="hermex.exe"
         EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-          DisplayName="Hermes Agent"
-          Description="Hermes Agent — local-first AI agent CLI, gateway and browser dashboard."
+          DisplayName="Hermex"
+          Description="Hermex — local-first AI agent CLI, gateway and browser dashboard."
           BackgroundColor="transparent"
           Square150x150Logo="Assets\Square150x150Logo.png"
           Square44x44Logo="Assets\Square44x44Logo.png">

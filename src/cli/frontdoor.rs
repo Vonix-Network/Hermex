@@ -174,6 +174,7 @@ const COMMANDS: &[&str] = &[
     "insights",
     "journey",
     "kanban",
+    "login",
     "logs",
     "logout",
     "lsp",

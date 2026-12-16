@@ -31,14 +31,15 @@ use crate::provider::catalog;
 use crate::provider::Usage;
 use crate::tools::CancelToken;
 use serde::Serialize;
+use serde_json::Value;
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{Display, Formatter};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, LazyLock, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Default bounded fan-out; the remainder queues FIFO.
 pub const DEFAULT_MAX_CONCURRENCY: usize = 4;
@@ -107,8 +108,13 @@ pub struct TaskSpec {
     pub timeout: Option<Duration>,
     /// Artifact names this child is expected to produce.
     pub artifacts: Vec<String>,
+    images: Vec<String>,
     isolation: Option<ChildSession>,
     progress: ProgressSink,
+    steer_inbox: SteerInbox,
+    history: Vec<TranscriptMessage>,
+    resumed_session_id: Option<String>,
+    resumed_profile_home: Option<PathBuf>,
 }
 
 impl TaskSpec {
@@ -122,8 +128,13 @@ impl TaskSpec {
             toolsets: ToolsetScope::InheritParent,
             timeout: None,
             artifacts: Vec::new(),
+            images: Vec::new(),
             isolation: None,
             progress: ProgressSink::new(),
+            steer_inbox: SteerInbox::new(),
+            history: Vec::new(),
+            resumed_session_id: None,
+            resumed_profile_home: None,
         }
     }
 
@@ -157,6 +168,16 @@ impl TaskSpec {
         self
     }
 
+    /// Local paths or http(s) URLs the child must see on its first turn.
+    pub fn with_images(mut self, images: Vec<String>) -> Self {
+        self.images = images;
+        self
+    }
+
+    pub fn images(&self) -> &[String] {
+        &self.images
+    }
+
     pub fn with_artifact(mut self, artifact: impl Into<String>) -> Self {
         self.artifacts.push(artifact.into());
         self
@@ -171,6 +192,42 @@ impl TaskSpec {
     /// here so a timeout or cancellation can return real partial work.
     pub fn progress(&self) -> &ProgressSink {
         &self.progress
+    }
+
+    /// Steering text queued for a live child. The executor drains it at a
+    /// delivery boundary; steering never cuts an in-flight tool call.
+    pub fn steer_inbox(&self) -> &SteerInbox {
+        &self.steer_inbox
+    }
+
+    /// Conversation history restored when this task is a `continue` of a
+    /// finished child. Empty for a fresh spawn.
+    pub fn history(&self) -> &[TranscriptMessage] {
+        &self.history
+    }
+
+    /// The preserved child session id for a continuation, if any.
+    pub fn resumed_session_id(&self) -> Option<&str> {
+        self.resumed_session_id.as_deref()
+    }
+
+    /// Attach restored history and preserve the child's original session id.
+    /// Public so callers using the scheduler directly can exercise the
+    /// continuation seam the same way `delegate_task(action='continue')` does.
+    pub fn with_continuation(
+        mut self,
+        session_id: impl Into<String>,
+        history: Vec<TranscriptMessage>,
+    ) -> Self {
+        self.resumed_session_id = Some(session_id.into());
+        self.history = history;
+        self
+    }
+
+    /// Profile home of the continued child's original session.
+    pub fn with_resumed_profile_home(mut self, home: impl Into<PathBuf>) -> Self {
+        self.resumed_profile_home = Some(home.into());
+        self
     }
 }
 
@@ -239,6 +296,13 @@ impl ChildSession {
     /// report.
     pub fn transcript_path(&self) -> PathBuf {
         self.profile_home.join("transcript.jsonl")
+    }
+
+    fn resumed(session_id: String, profile_home: PathBuf) -> Self {
+        Self {
+            session_id,
+            profile_home,
+        }
     }
 
     fn derive(parent: &ParentScope, index: usize, task_id: &str) -> Self {
@@ -382,6 +446,579 @@ pub struct TaskReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub usage: TaskUsage,
+}
+
+// ── Live control plane (delegate_task action=list/steer/stop/continue) ──────
+
+/// Cap on finished children retained for `action='continue'`.
+pub const RECENT_SUBAGENTS_CAP: usize = 200;
+
+const LIST_EMPTY_NOTE: &str = "No live subagents right now. Children that already finished have delivered (or will deliver) their results as normal completion messages — there is nothing to steer or stop.";
+const STOP_NOTE: &str = "The subagent stops at its next iteration boundary (in-flight tool calls are asked to cancel). Its partial result still re-enters the conversation as a completion message — do not wait or poll.";
+const STEER_NOTE: &str = "Steering text queued. The subagent sees it as a user message after its current tool calls, which are never cut. If the child finishes before a delivery boundary remains, the text is reported back as missed_steer in its completion entry.";
+const STEER_CLOSED: &str = "Subagent '{sid}' is no longer accepting steering (finishing or already finished). Its result arrives as a normal completion message; once it has, action='continue' with this subagent_id gives it a follow-up.";
+const STOP_FAILED: &str = "Could not interrupt '{sid}' — it likely finished in the last moment. Its result arrives as a normal completion message.";
+const NO_LIVE: &str = "No live subagent '{sid}' in this conversation's spawn tree. It may have already finished (its result arrives as a normal completion message). Use action='list' to see live children.";
+const CONTINUE_NOT_FOUND: &str = "No finished subagent '{sid}' in this conversation's spawn tree can be continued (unknown id, not yours, or no longer retained). Spawn a new task instead.";
+const CONTINUE_RUNNING: &str = "Subagent '{sid}' is still running: use action='steer' to send it this message.";
+const CONTINUE_STOPPING: &str = "Subagent '{sid}' is still stopping: its previous run has not exited yet. Try again shortly; if this persists, spawn a new task.";
+const CONTINUE_NO_TRANSCRIPT: &str = "Subagent '{sid}' has no saved transcript to continue from. Spawn a new task instead.";
+const CONTINUE_REQUIRED: &str = "action='continue' requires subagent_id (a finished child of yours) and a non-empty 'message' (its next instruction).";
+
+/// One turn in a child's retained conversation transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptMessage {
+    pub role: String,
+    pub content: String,
+}
+
+impl TranscriptMessage {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".into(),
+            content: content.into(),
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: "assistant".into(),
+            content: content.into(),
+        }
+    }
+}
+
+/// Steering text queued for a live child. Drain happens at an iteration
+/// boundary; accepted text is never dropped mid-tool-call.
+#[derive(Clone, Debug, Default)]
+pub struct SteerInbox {
+    pending: Arc<Mutex<Vec<String>>>,
+}
+
+impl SteerInbox {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&self, message: impl Into<String>) {
+        lock(&self.pending).push(message.into());
+    }
+
+    pub fn drain(&self) -> Vec<String> {
+        std::mem::take(&mut *lock(&self.pending))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        lock(&self.pending).is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        lock(&self.pending).len()
+    }
+}
+
+/// What `action='continue'` needs to rebuild a finished child: its original
+/// prompt inputs, preserved session, saved transcript, and executor seam.
+#[derive(Clone, Debug)]
+pub struct ResumeSpec {
+    pub goal: String,
+    pub context: String,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub toolsets: ToolsetScope,
+    pub timeout: Option<Duration>,
+    pub artifacts: Vec<String>,
+    pub images: Vec<String>,
+    pub profile_home: PathBuf,
+    pub session_id: String,
+    pub transcript: Vec<TranscriptMessage>,
+}
+
+impl ResumeSpec {
+    fn initial_user_turn(context: &str, goal: &str) -> TranscriptMessage {
+        let context = context.trim();
+        let content = if context.is_empty() {
+            format!("TASK:\n{goal}")
+        } else {
+            format!("CONTEXT:\n{context}\n\nTASK:\n{goal}")
+        };
+        TranscriptMessage::user(content)
+    }
+}
+
+/// A live child registered for control actions. Executors and scheduler tests
+/// can register one directly; the scheduler populates the resume/executor
+/// fields for `action='continue'`.
+pub struct LiveSubagent {
+    pub subagent_id: String,
+    pub parent_id: Option<String>,
+    pub owner_session_id: String,
+    pub ancestor_owner_session_ids: Vec<String>,
+    pub goal: String,
+    pub model: Option<String>,
+    pub status: String,
+    pub accepting_steer: bool,
+    pub live_transcript: Option<String>,
+    pub started_at: Option<f64>,
+    pub cancel: CancelToken,
+    pub inbox: SteerInbox,
+    executor: Option<Arc<dyn SubagentExecutor>>,
+    resume: Option<ResumeSpec>,
+    seq: u64,
+}
+
+impl LiveSubagent {
+    pub fn new(
+        subagent_id: impl Into<String>,
+        owner_session_id: impl Into<String>,
+        goal: impl Into<String>,
+    ) -> Self {
+        Self {
+            subagent_id: subagent_id.into(),
+            parent_id: None,
+            owner_session_id: owner_session_id.into(),
+            ancestor_owner_session_ids: Vec::new(),
+            goal: goal.into(),
+            model: None,
+            status: "running".into(),
+            accepting_steer: true,
+            live_transcript: None,
+            started_at: Some(now_epoch_secs()),
+            cancel: CancelToken::new(),
+            inbox: SteerInbox::new(),
+            executor: None,
+            resume: None,
+            seq: 0,
+        }
+    }
+}
+
+struct RecentSubagent {
+    goal: String,
+    delegation_id: Option<String>,
+    owner_agent_session_id: String,
+    ancestor_owner_session_ids: BTreeSet<String>,
+    state: &'static str,
+    resume: Option<ResumeSpec>,
+    executor: Option<Arc<dyn SubagentExecutor>>,
+    seq: u64,
+}
+
+#[derive(Default)]
+struct SubagentRegistryState {
+    active: BTreeMap<String, LiveSubagent>,
+    recent: BTreeMap<String, RecentSubagent>,
+    lineage: BTreeMap<String, String>,
+    next_seq: u64,
+}
+
+static SUBAGENT_REGISTRY: LazyLock<Mutex<SubagentRegistryState>> =
+    LazyLock::new(|| Mutex::new(SubagentRegistryState::default()));
+
+fn subagent_registry() -> &'static Mutex<SubagentRegistryState> {
+    &SUBAGENT_REGISTRY
+}
+
+fn now_epoch_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Record a parent-session compression rotation so a child dispatched under
+/// the old session id stays owned by the rotated conversation.
+pub fn register_session_lineage(previous_session_id: &str, current_session_id: &str) {
+    if previous_session_id.is_empty() || current_session_id.is_empty() {
+        return;
+    }
+    lock(subagent_registry())
+        .lineage
+        .insert(previous_session_id.to_owned(), current_session_id.to_owned());
+}
+
+fn lineage_tip(state: &SubagentRegistryState, session_id: &str) -> String {
+    let mut current = session_id.to_owned();
+    for _ in 0..32 {
+        let Some(next) = state.lineage.get(&current) else {
+            break;
+        };
+        if next == &current {
+            break;
+        }
+        current = next.clone();
+    }
+    current
+}
+
+fn owners_match(
+    state: &SubagentRegistryState,
+    owner_session_id: &str,
+    ancestor_owner_session_ids: &[String],
+    parent_session_id: &str,
+) -> bool {
+    let mut owners: BTreeSet<String> = ancestor_owner_session_ids
+        .iter()
+        .filter(|owner| !owner.is_empty())
+        .cloned()
+        .collect();
+    if !owner_session_id.is_empty() {
+        owners.insert(owner_session_id.to_owned());
+    }
+    if owners.contains(parent_session_id) {
+        return true;
+    }
+    if parent_session_id.is_empty() || owners.is_empty() {
+        return false;
+    }
+    let parent_tip = lineage_tip(state, parent_session_id);
+    owners.iter().any(|owner| {
+        let tip = lineage_tip(state, owner);
+        tip == parent_session_id || tip == parent_tip
+    })
+}
+
+fn record_owned(state: &SubagentRegistryState, record: &LiveSubagent, parent_session_id: &str) -> bool {
+    owners_match(
+        state,
+        &record.owner_session_id,
+        &record.ancestor_owner_session_ids,
+        parent_session_id,
+    )
+}
+
+fn recent_owned(state: &SubagentRegistryState, record: &RecentSubagent, parent_session_id: &str) -> bool {
+    let ancestors: Vec<String> = record.ancestor_owner_session_ids.iter().cloned().collect();
+    owners_match(
+        state,
+        &record.owner_agent_session_id,
+        &ancestors,
+        parent_session_id,
+    )
+}
+
+/// Register a live child. A re-used id replaces the previous live record.
+pub fn register_live_subagent(mut record: LiveSubagent) {
+    if record.subagent_id.is_empty() {
+        return;
+    }
+    let mut state = lock(subagent_registry());
+    state.next_seq = state.next_seq.wrapping_add(1);
+    record.seq = state.next_seq;
+    state
+        .active
+        .insert(record.subagent_id.clone(), record);
+}
+
+/// Remove a live record without creating a continuable recent record (used
+/// when a child never started).
+pub fn abandon_live_subagent(subagent_id: &str) {
+    lock(subagent_registry()).active.remove(subagent_id);
+}
+
+/// Retain a finished child as resumable (`summary` is appended to the saved
+/// conversation when present).
+pub fn finish_live_subagent(subagent_id: &str, summary: Option<&str>) {
+    let mut state = lock(subagent_registry());
+    let Some(mut record) = state.active.remove(subagent_id) else {
+        return;
+    };
+    if let Some(resume) = record.resume.as_mut() {
+        if let Some(summary) = summary {
+            if !summary.trim().is_empty() {
+                resume.transcript.push(TranscriptMessage::assistant(summary));
+            }
+        }
+    }
+    let mut ancestors: BTreeSet<String> = record
+        .ancestor_owner_session_ids
+        .into_iter()
+        .filter(|owner| !owner.is_empty())
+        .collect();
+    if let Some(previous) = state.recent.get(subagent_id) {
+        ancestors.extend(previous.ancestor_owner_session_ids.iter().cloned());
+        if !previous.owner_agent_session_id.is_empty() {
+            ancestors.insert(previous.owner_agent_session_id.clone());
+        }
+    }
+    state.next_seq = state.next_seq.wrapping_add(1);
+    let recent = RecentSubagent {
+        goal: record.goal,
+        delegation_id: None,
+        owner_agent_session_id: record.owner_session_id,
+        ancestor_owner_session_ids: ancestors,
+        state: "resumable",
+        resume: record.resume,
+        executor: record.executor,
+        seq: state.next_seq,
+    };
+    state.recent.insert(subagent_id.to_owned(), recent);
+    while state.recent.len() > RECENT_SUBAGENTS_CAP {
+        let Some(oldest) = state
+            .recent
+            .iter()
+            .min_by_key(|(_, record)| record.seq)
+            .map(|(id, _)| id.clone())
+        else {
+            break;
+        };
+        state.recent.remove(&oldest);
+    }
+}
+
+/// Test/cleanup helper: forget both live and recent records for one id.
+pub fn remove_subagent_record(subagent_id: &str) {
+    let mut state = lock(subagent_registry());
+    state.active.remove(subagent_id);
+    state.recent.remove(subagent_id);
+}
+
+fn template_note(template: &str, sid: &str) -> String {
+    template.replace("{sid}", sid)
+}
+
+/// `action='list'` payload scoped to the caller's conversation.
+pub fn list_subagents(parent_session_id: &str) -> Value {
+    let state = lock(subagent_registry());
+    let now = now_epoch_secs();
+    let mut active: Vec<&LiveSubagent> = state.active.values().collect();
+    active.sort_by_key(|record| record.seq);
+    let entries: Vec<Value> = active
+        .into_iter()
+        .filter(|record| record_owned(&state, record, parent_session_id))
+        .map(|record| {
+            let running_seconds = record
+                .started_at
+                .map(|started| ((now - started).max(0.0) * 10.0).round() / 10.0);
+            serde_json::json!({
+                "subagent_id": record.subagent_id,
+                "parent_id": record.parent_id,
+                "goal": record.goal,
+                "model": record.model,
+                "status": record.status,
+                "running_seconds": running_seconds,
+                "accepting_steer": record.accepting_steer,
+                "live_transcript": record.live_transcript,
+            })
+        })
+        .collect();
+    let count = entries.len();
+    let mut payload = serde_json::json!({
+        "action": "list",
+        "count": count,
+        "subagents": entries,
+    });
+    if count == 0 {
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("note".into(), Value::String(LIST_EMPTY_NOTE.into()));
+        }
+    }
+    payload
+}
+
+fn normalize_control_action(action: &str) -> String {
+    action.trim().to_ascii_lowercase()
+}
+
+fn require_control_sid(
+    state: &SubagentRegistryState,
+    action: &str,
+    subagent_id: Option<&str>,
+    parent_session_id: &str,
+) -> Result<(String, String), String> {
+    let sid = subagent_id.unwrap_or("").trim();
+    if sid.is_empty() {
+        return Err(format!(
+            "action='{action}' requires subagent_id (from the spawn dispatch response or action='list')."
+        ));
+    }
+    let Some(record) = state.active.get(sid) else {
+        return Err(template_note(NO_LIVE, sid));
+    };
+    if !record_owned(state, record, parent_session_id) {
+        return Err(template_note(NO_LIVE, sid));
+    }
+    Ok((sid.to_owned(), record.owner_session_id.clone()))
+}
+
+/// `action='steer'`: queue text into a live owned child.
+pub fn steer_subagent(
+    parent_session_id: &str,
+    subagent_id: Option<&str>,
+    message: Option<&str>,
+) -> Result<Value, String> {
+    let state = lock(subagent_registry());
+    let (sid, _) = require_control_sid(&state, "steer", subagent_id, parent_session_id)?;
+    let text = message.unwrap_or("").trim();
+    if text.is_empty() {
+        return Err(
+            "action='steer' requires a non-empty 'message' describing the course correction."
+                .into(),
+        );
+    }
+    let record = state
+        .active
+        .get(&sid)
+        .expect("require_control_sid found the live record");
+    if !record.accepting_steer {
+        return Err(template_note(STEER_CLOSED, &sid));
+    }
+    record.inbox.push(text);
+    Ok(serde_json::json!({
+        "action": "steer",
+        "subagent_id": sid,
+        "status": "queued",
+        "note": STEER_NOTE,
+    }))
+}
+
+/// `action='stop'`: request cooperative cancellation of a live owned child.
+pub fn stop_subagent(
+    parent_session_id: &str,
+    subagent_id: Option<&str>,
+) -> Result<Value, String> {
+    let state = lock(subagent_registry());
+    let (sid, _) = require_control_sid(&state, "stop", subagent_id, parent_session_id)?;
+    let record = state
+        .active
+        .get(&sid)
+        .expect("require_control_sid found the live record");
+    record.cancel.cancel();
+    Ok(serde_json::json!({
+        "action": "stop",
+        "subagent_id": sid,
+        "status": "interrupt_requested",
+        "note": STOP_NOTE,
+    }))
+}
+
+/// `action='continue'`: run `message` as the next user turn of a finished
+/// owned child, preserving its subagent id, session id, route inputs and
+/// transcript. Returns the scheduler report for the continued run.
+pub fn continue_subagent(
+    parent_session_id: &str,
+    subagent_id: Option<&str>,
+    message: Option<&str>,
+) -> Result<TaskReport, String> {
+    let sid = subagent_id.unwrap_or("").trim();
+    let text = message.unwrap_or("").trim();
+    if sid.is_empty() || text.is_empty() {
+        return Err(CONTINUE_REQUIRED.into());
+    }
+    let (spec, executor, restored) = {
+        let mut state = lock(subagent_registry());
+        if let Some(live) = state.active.get(sid) {
+            if record_owned(&state, live, parent_session_id) {
+                return Err(template_note(CONTINUE_RUNNING, sid));
+            }
+        }
+        let Some(record) = state.recent.get(sid) else {
+            return Err(template_note(CONTINUE_NOT_FOUND, sid));
+        };
+        if !recent_owned(&state, record, parent_session_id) {
+            return Err(template_note(CONTINUE_NOT_FOUND, sid));
+        }
+        if record.state != "resumable" {
+            return Err(template_note(CONTINUE_STOPPING, sid));
+        }
+        let Some(spec) = record.resume.clone() else {
+            return Err(template_note(CONTINUE_NOT_FOUND, sid));
+        };
+        if spec.transcript.is_empty() {
+            return Err(template_note(CONTINUE_NO_TRANSCRIPT, sid));
+        }
+        let executor = record.executor.clone();
+        // Claim the resume slot so a second concurrent continue sees no spec.
+        if let Some(record) = state.recent.get_mut(sid) {
+            record.state = "stopping";
+            record.resume = None;
+        }
+        (spec, executor, true)
+    };
+    let mut history = spec.transcript.clone();
+    history.push(TranscriptMessage::user(text));
+    let mut task = TaskSpec::new(sid, spec.goal.clone())
+        .with_context(spec.context.clone())
+        .with_toolsets(match &spec.toolsets {
+            ToolsetScope::InheritParent => Vec::new(),
+            ToolsetScope::Only(names) => names.clone(),
+        })
+        .with_artifacts(spec.artifacts.clone())
+        .with_images(spec.images.clone())
+        .with_continuation(spec.session_id.clone(), history)
+        .with_resumed_profile_home(spec.profile_home.clone());
+    if matches!(spec.toolsets, ToolsetScope::InheritParent) {
+        task.toolsets = ToolsetScope::InheritParent;
+    }
+    if let Some(model) = spec.model.clone() {
+        task = task.with_model(model);
+    }
+    if let Some(provider) = spec.provider.clone() {
+        task = task.with_provider(provider);
+    }
+    if let Some(timeout) = spec.timeout {
+        task = task.with_timeout(timeout);
+    }
+    let parent = ParentScope::new(parent_session_id, spec.profile_home.clone())
+        .map_err(|error| format!("Could not continue subagent '{sid}': {error}"))?;
+    let executor = executor.unwrap_or_else(|| Arc::new(Executors::unavailable()));
+    let scheduler = DelegateScheduler::new(parent, executor).with_control_registry();
+    match scheduler.run(vec![task]) {
+        Ok(mut reports) => Ok(reports.remove(0)),
+        Err(error) => {
+            if restored {
+                if let Some(record) = lock(subagent_registry()).recent.get_mut(sid) {
+                    if record.state == "stopping" {
+                        record.state = "resumable";
+                        record.resume = Some(spec);
+                    }
+                }
+            }
+            Err(format!("Could not continue subagent '{sid}': {error}"))
+        }
+    }
+}
+
+fn resolve_control_action(action: &str) -> String {
+    normalize_control_action(action)
+}
+
+/// Dispatch a control action (`list`, `steer`, `stop`, `continue`) for one
+/// parent conversation. Used by the `delegate_task` handler.
+pub fn control_delegate_action(
+    parent_session_id: &str,
+    action: &str,
+    subagent_id: Option<&str>,
+    message: Option<&str>,
+) -> Result<Value, String> {
+    match resolve_control_action(action).as_str() {
+        "list" => Ok(list_subagents(parent_session_id)),
+        "steer" => steer_subagent(parent_session_id, subagent_id, message),
+        "stop" => stop_subagent(parent_session_id, subagent_id),
+        "continue" => continue_subagent(parent_session_id, subagent_id, message).map(|report| {
+            let entry = report_result_entry(0, &report, 0.0);
+            serde_json::json!({
+                "results": [entry],
+                "total_duration_seconds": 0.0,
+            })
+        }),
+        other => Err(format!(
+            "Unknown action '{other}'. Use spawn (default), list, steer, stop, or continue."
+        )),
+    }
+}
+
+/// Convert one scheduler report into the model-facing per-task result entry.
+pub fn report_result_entry(index: usize, report: &TaskReport, duration_seconds: f64) -> Value {
+    serde_json::json!({
+        "task_index": index,
+        "subagent_id": report.id,
+        "status": report.status.as_str(),
+        "summary": report.summary,
+        "artifacts": report.artifacts,
+        "error": report.error,
+        "duration_seconds": duration_seconds,
+    })
 }
 
 /// Validation and executor failures.
@@ -602,6 +1239,7 @@ pub struct DelegateScheduler {
     executor: Arc<dyn SubagentExecutor>,
     cancellation: CancelHandle,
     run_lock: Mutex<()>,
+    control_registry: bool,
 }
 
 impl DelegateScheduler {
@@ -621,7 +1259,16 @@ impl DelegateScheduler {
             executor,
             cancellation: CancelHandle::default(),
             run_lock: Mutex::new(()),
+            control_registry: false,
         })
+    }
+
+    /// Publish live/finished records into the control registry so
+    /// `delegate_task(action='list'|'steer'|'stop'|'continue')` can reach
+    /// this scheduler's children.
+    pub fn with_control_registry(mut self) -> Self {
+        self.control_registry = true;
+        self
     }
 
     pub fn limits(&self) -> &DelegateLimits {
@@ -642,6 +1289,11 @@ impl DelegateScheduler {
     pub fn run(&self, tasks: Vec<TaskSpec>) -> Result<Vec<TaskReport>, DelegateError> {
         let _run = lock(&self.run_lock);
         let prepared = self.validate_and_prepare(tasks)?;
+        if self.control_registry {
+            for item in &prepared {
+                register_prepared_live(&self.parent, &self.executor, item);
+            }
+        }
         let task_count = prepared.len();
         let task_ids: Vec<String> = prepared
             .iter()
@@ -660,6 +1312,7 @@ impl DelegateScheduler {
                 &mut handles,
                 &mut reports,
                 &self.cancellation,
+                self.control_registry,
             );
 
             while active.len() < self.limits.max_concurrency {
@@ -668,6 +1321,9 @@ impl DelegateScheduler {
                 };
                 if item.cancel.is_cancelled() {
                     reports[item.index] = Some(cancelled_before_start(&item.spec.id));
+                    if self.control_registry {
+                        abandon_live_subagent(&item.spec.id);
+                    }
                     self.cancellation.unregister(&item.spec.id);
                     continue;
                 }
@@ -716,6 +1372,9 @@ impl DelegateScheduler {
                     }
                     Err(error) => {
                         reports[index] = Some(worker_start_failure(&id, &error));
+                        if self.control_registry {
+                            abandon_live_subagent(&id);
+                        }
                         self.cancellation.unregister(&id);
                     }
                 }
@@ -746,6 +1405,7 @@ impl DelegateScheduler {
                     &mut handles,
                     &mut reports,
                     &self.cancellation,
+                    self.control_registry,
                 ),
                 Err(_) => {}
             }
@@ -755,14 +1415,26 @@ impl DelegateScheduler {
                 &mut handles,
                 &mut reports,
                 &self.cancellation,
+                self.control_registry,
             );
-            sweep_stops(&mut active, &mut reports, &self.cancellation);
+            sweep_stops(
+                &mut active,
+                &mut reports,
+                &self.cancellation,
+                self.control_registry,
+            );
         }
 
         Ok(reports
             .into_iter()
             .map(|report| report.expect("every report slot is filled before returning"))
             .collect())
+    }
+
+    fn resume_child_session(&self, spec: &TaskSpec) -> Option<ChildSession> {
+        let session_id = spec.resumed_session_id.clone()?;
+        let profile_home = spec.resumed_profile_home.clone()?;
+        Some(ChildSession::resumed(session_id, profile_home))
     }
 
     fn validate_and_prepare(
@@ -861,8 +1533,12 @@ impl DelegateScheduler {
 
         let mut prepared = Vec::with_capacity(checked.len());
         for (index, (mut spec, timeout)) in checked.into_iter().enumerate() {
-            spec.isolation = Some(ChildSession::derive(&self.parent, index, &spec.id));
+            spec.isolation = Some(match self.resume_child_session(&spec) {
+                Some(child) => child,
+                None => ChildSession::derive(&self.parent, index, &spec.id),
+            });
             spec.progress = ProgressSink::new();
+            spec.steer_inbox = SteerInbox::new();
             let cancel = CancelToken::new();
             self.cancellation.register(spec.id.clone(), cancel.clone());
             prepared.push(PreparedTask {
@@ -874,6 +1550,40 @@ impl DelegateScheduler {
         }
         Ok(prepared)
     }
+}
+
+fn register_prepared_live(
+    parent: &ParentScope,
+    executor: &Arc<dyn SubagentExecutor>,
+    item: &PreparedTask,
+) {
+    let spec = &item.spec;
+    let mut live = LiveSubagent::new(spec.id.clone(), parent.session_id.clone(), spec.goal.clone());
+    live.model = spec.model.clone();
+    live.cancel = item.cancel.clone();
+    live.inbox = spec.steer_inbox.clone();
+    live.live_transcript = spec
+        .child_session()
+        .map(|child| child.transcript_path().display().to_string());
+    live.executor = Some(Arc::clone(executor));
+    live.resume = spec.child_session().map(|child| ResumeSpec {
+        goal: spec.goal.clone(),
+        context: spec.context.clone(),
+        model: spec.model.clone(),
+        provider: spec.provider.clone(),
+        toolsets: spec.toolsets.clone(),
+        timeout: spec.timeout,
+        artifacts: spec.artifacts.clone(),
+        images: spec.images.clone(),
+        profile_home: child.profile_home().to_path_buf(),
+        session_id: child.session_id().to_owned(),
+        transcript: if spec.history.is_empty() {
+            vec![ResumeSpec::initial_user_turn(&spec.context, &spec.goal)]
+        } else {
+            spec.history.clone()
+        },
+    });
+    register_live_subagent(live);
 }
 
 struct PreparedTask {
@@ -933,9 +1643,10 @@ fn drain_completions(
     handles: &mut BTreeMap<usize, thread::JoinHandle<()>>,
     reports: &mut [Option<TaskReport>],
     cancellation: &CancelHandle,
+    track_live: bool,
 ) {
     while let Ok(completion) = receiver.try_recv() {
-        finish_completion(completion, active, handles, reports, cancellation);
+        finish_completion(completion, active, handles, reports, cancellation, track_live);
     }
 }
 
@@ -945,6 +1656,7 @@ fn finish_completion(
     handles: &mut BTreeMap<usize, thread::JoinHandle<()>>,
     reports: &mut [Option<TaskReport>],
     cancellation: &CancelHandle,
+    track_live: bool,
 ) {
     let index = completion.index;
     let Some(task) = active.remove(&index) else {
@@ -975,6 +1687,9 @@ fn finish_completion(
     };
 
     cancellation.unregister(&task.id);
+    if track_live {
+        finish_live_subagent(&task.id, Some(&report.summary));
+    }
     reports[index] = Some(report);
     if let Some(handle) = handles.remove(&index) {
         let _ = handle.join();
@@ -985,6 +1700,7 @@ fn sweep_stops(
     active: &mut BTreeMap<usize, ActiveTask>,
     reports: &mut [Option<TaskReport>],
     cancellation: &CancelHandle,
+    track_live: bool,
 ) {
     let now = Instant::now();
     let mut expired: Vec<(usize, StopReason)> = Vec::new();
@@ -1016,6 +1732,13 @@ fn sweep_stops(
             Err(DelegateError::Cancelled(String::new())),
         ));
         cancellation.unregister(&task.id);
+        if track_live {
+            let summary = reports[index]
+                .as_ref()
+                .map(|report| report.summary.clone())
+                .unwrap_or_default();
+            finish_live_subagent(&task.id, Some(&summary));
+        }
         // A cooperative worker has already returned (its completion was
         // drained above) or is unwinding. Do not block the parent on it.
     }

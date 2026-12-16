@@ -25,6 +25,13 @@ use std::sync::{Arc, Mutex};
 pub const MAX_TODO_CONTENT_CHARS: usize = 4000;
 /// Maximum items kept in one store.
 pub const MAX_TODO_ITEMS: usize = 256;
+/// Max single todo tool-result payload accepted during history hydration.
+pub const MAX_TODO_RESULT_CHARS: usize = 512_000;
+/// Persisted header marking a synthetic post-compaction task-list row.
+pub const TODO_INJECTION_HEADER: &str =
+    "[Your active task list was preserved across context compression]";
+/// Closes a folded snapshot block so stale blocks can be stripped cleanly.
+pub const TODO_INJECTION_FOOTER: &str = "[End of preserved task list]";
 const TRUNCATION_MARKER: &str = "… [truncated]";
 
 /// Exact model-facing description from the pinned oracle.
@@ -96,6 +103,87 @@ struct TodoStore {
 impl TodoStore {
     fn read(&self) -> Vec<TodoItem> {
         self.items.clone()
+    }
+
+    fn has_items(&self) -> bool {
+        !self.items.is_empty()
+    }
+
+    fn snapshot(&self) -> Value {
+        json!({
+            "todos": self.read().iter().map(TodoItem::to_json).collect::<Vec<_>>(),
+            "revision": self.revision,
+        })
+    }
+
+    /// Restore a trusted snapshot without manufacturing a new revision.
+    fn restore(&mut self, todos: &[Value], revision: Option<u64>) -> Result<Vec<TodoItem>, String> {
+        self.items = Self::fresh_items(todos)?;
+        self.settle();
+        self.revision = revision.unwrap_or(0);
+        Ok(self.read())
+    }
+
+    /// Render active items for post-compression injection, or `None` when
+    /// nothing is active. Only pending/in_progress items are injected; a
+    /// parent is kept when any descendant is active.
+    fn format_for_injection(&self) -> Option<String> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let mut by_parent: BTreeMap<&str, Vec<&TodoItem>> = BTreeMap::new();
+        for item in &self.items {
+            if let Some(parent) = item.parent.as_deref() {
+                by_parent.entry(parent).or_default().push(item);
+            }
+        }
+        fn marker(status: TodoStatus) -> &'static str {
+            match status {
+                TodoStatus::Completed => "[x]",
+                TodoStatus::InProgress => "[>]",
+                TodoStatus::Pending => "[ ]",
+                TodoStatus::Cancelled => "[~]",
+            }
+        }
+        fn render(
+            item: &TodoItem,
+            depth: usize,
+            by_parent: &BTreeMap<&str, Vec<&TodoItem>>,
+            out: &mut Vec<String>,
+        ) -> bool {
+            let mut kid_lines: Vec<String> = Vec::new();
+            let mut has_active_kid = false;
+            if let Some(kids) = by_parent.get(item.id.as_str()) {
+                for kid in kids {
+                    has_active_kid |= render(kid, depth + 1, by_parent, &mut kid_lines);
+                }
+            }
+            let keep = matches!(item.status, TodoStatus::Pending | TodoStatus::InProgress)
+                || has_active_kid;
+            if keep {
+                out.push(format!(
+                    "{}- {} {}. {} ({})",
+                    "  ".repeat(depth),
+                    marker(item.status),
+                    item.id,
+                    item.content,
+                    item.status.as_str()
+                ));
+                out.extend(kid_lines);
+            }
+            keep
+        }
+        let mut lines = vec![TODO_INJECTION_HEADER.to_owned()];
+        for item in &self.items {
+            if item.parent.is_none() {
+                render(item, 0, &by_parent, &mut lines);
+            }
+        }
+        if lines.len() > 1 {
+            Some(lines.join("\n"))
+        } else {
+            None
+        }
     }
 
     /// Replace the list, or merge by id. A rejected write leaves the previous
@@ -438,7 +526,23 @@ fn todo_handler(
         None => store.read(),
         Some(value) => {
             let Some(todos) = value.as_array() else {
-                return Err(ToolError::handler("todos must be a list"));
+                let type_name = match value {
+                    Value::Null => "NoneType",
+                    Value::Bool(_) => "bool",
+                    Value::Number(number) => {
+                        if number.is_i64() || number.is_u64() {
+                            "int"
+                        } else {
+                            "float"
+                        }
+                    }
+                    Value::String(_) => "str",
+                    Value::Array(_) => "list",
+                    Value::Object(_) => "dict",
+                };
+                return Err(ToolError::handler(format!(
+                    "todos must be a list, got {type_name}"
+                )));
             };
             store.write(todos, merge).map_err(ToolError::handler)?
         }

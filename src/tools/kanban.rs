@@ -1389,6 +1389,17 @@ fn recompute_ready(conn: &mut Connection) -> Result<i64, ToolError> {
     Ok(promoted)
 }
 
+/// Oracle `normalize_profile_name`: trim, then lowercase (the `default`
+/// alias is already lowercase after this).
+fn canonical_assignee(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        trimmed.to_lowercase()
+    }
+}
+
 fn handle_list(context: &ToolContext, args: &Value) -> Result<Value, ToolError> {
     context.check()?;
     let home = bound_home(context)?;
@@ -1401,7 +1412,7 @@ fn handle_list(context: &ToolContext, args: &Value) -> Result<Value, ToolError> 
     if limit > MAX_LIST_LIMIT {
         return Err(invalid(format!("limit must be <= {MAX_LIST_LIMIT}")));
     }
-    let assignee = trimmed_arg(args, "assignee");
+    let assignee = trimmed_arg(args, "assignee").map(|a| canonical_assignee(&a));
     let status = trimmed_arg(args, "status");
     let tenant = trimmed_arg(args, "tenant");
 
@@ -1423,12 +1434,12 @@ fn handle_list(context: &ToolContext, args: &Value) -> Result<Value, ToolError> 
         binds.push(SqlValue::Text(t.clone()));
         sql.push_str(&format!(" AND tenant = ?{}", binds.len()));
     }
-    if !include_archived {
+    if !include_archived && status.as_deref() != Some("archived") {
         sql.push_str(" AND status != 'archived'");
     }
     binds.push(SqlValue::Integer(limit + 1));
     sql.push_str(&format!(
-        " ORDER BY priority DESC, created_at ASC, id ASC LIMIT ?{}",
+        " ORDER BY priority DESC, created_at ASC LIMIT ?{}",
         binds.len()
     ));
 
@@ -2774,12 +2785,14 @@ fn handle_create(context: &ToolContext, args: &Value) -> Result<Value, ToolError
     let home = bound_home(context)?;
     reject_delegated_child_mutation("kanban_create")?;
     let title = require_text(args, "title", "title is required")?;
-    let assignee = trimmed_arg(args, "assignee").ok_or_else(|| {
-        invalid(
-            "assignee is required — name the profile that should execute this \
-             task (the dispatcher will only spawn tasks with an assignee)",
-        )
-    })?;
+    let assignee = trimmed_arg(args, "assignee")
+        .map(|a| canonical_assignee(&a))
+        .ok_or_else(|| {
+            invalid(
+                "assignee is required — name the profile that should execute this \
+                 task (the dispatcher will only spawn tasks with an assignee)",
+            )
+        })?;
     let workspace_kind_in = trimmed_arg(args, "workspace_kind");
     let workspace_path = trimmed_arg(args, "workspace_path");
     let project_id: Option<String> = if args.get("project").is_some() {
@@ -3241,11 +3254,34 @@ pub(super) fn register_kanban_tools(registry: &mut ToolRegistry) -> Result<(), R
          tasks to ready before listing.",
         ToolSchema::new()
             .property("assignee", PropertySchema::plain_string())
-            .property("status", PropertySchema::plain_string())
+            .property(
+                "status",
+                PropertySchema::plain_string_enum(&[
+                    "triage",
+                    "todo",
+                    "scheduled",
+                    "ready",
+                    "running",
+                    "blocked",
+                    "review",
+                    "done",
+                    "archived",
+                ]),
+            )
             .property("tenant", PropertySchema::plain_string())
             .property("board", PropertySchema::plain_string())
-            .property("include_archived", PropertySchema::boolean())
-            .property("limit", PropertySchema::integer(1, MAX_LIST_LIMIT)),
+            .property_default(
+                "include_archived",
+                PropertySchema::boolean(),
+                "Include archived tasks.",
+                json!(false),
+            )
+            .property_default(
+                "limit",
+                PropertySchema::integer(1, MAX_LIST_LIMIT),
+                "Optional maximum rows to return.",
+                json!(DEFAULT_LIST_LIMIT),
+            ),
         scopes,
         handle_list,
     )?;
@@ -3385,20 +3421,32 @@ pub(super) fn register_kanban_tools(registry: &mut ToolRegistry) -> Result<(), R
             .property("parents", PropertySchema::string_array(100, 256))
             .property("workspace_kind", PropertySchema::plain_string_enum(WORKSPACE_KINDS))
             .property("workspace_path", PropertySchema::plain_string())
-            .property("branch_name", PropertySchema::plain_string())
             .property("project", PropertySchema::plain_string())
             .property("project_id", PropertySchema::plain_string())
             .property("idempotency_key", PropertySchema::plain_string())
             .property("max_runtime_seconds", PropertySchema::integer(0, 31_536_000))
-            .property("max_retries", PropertySchema::integer(0, 1000))
             .property("skills", PropertySchema::string_array(100, 256))
             .property("model", PropertySchema::plain_string())
             .property("provider", PropertySchema::plain_string())
-            .property("reasoning_effort", PropertySchema::plain_string())
-            .property("goal_mode", PropertySchema::boolean())
-            .property("goal_max_turns", PropertySchema::integer(0, 10000))
-            .property("completion_contract", PropertySchema::plain_string())
-            .property("initial_status", PropertySchema::plain_string_enum(INITIAL_STATUSES))
+            .property_default(
+                "goal_mode",
+                PropertySchema::boolean(),
+                "Whether this task is judged by a goal-mode loop.",
+                json!(false),
+            )
+            .property("goal_max_turns", PropertySchema::integer(0, i64::MAX))
+            .property_default(
+                "completion_contract",
+                PropertySchema::plain_string(),
+                "Completion contract for goal-mode tasks.",
+                json!("local-only"),
+            )
+            .property_default(
+                "initial_status",
+                PropertySchema::plain_string_enum(INITIAL_STATUSES),
+                "Initial task status.",
+                json!("running"),
+            )
             .property("triage", PropertySchema::boolean())
             .property("session_id", PropertySchema::plain_string())
             .require("title")

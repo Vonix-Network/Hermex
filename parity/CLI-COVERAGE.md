@@ -2,8 +2,8 @@
 # CLI coverage: upstream command families vs Rust front door
 
 - Upstream modules: `hermes_cli/subcommands/*.py` → **64** command families
-- Rust `Command` variants: **28** (`chat`, `checkpoints`, `completion`, `config`, `cron`, `doctor`, `dump`, `gateway`, `hooks`, `kanban`, `logs`, `mcp`, `memory`, `model`, `models`, `plugins`, `pm`, `profile`, `project`, `prompt-size`, `secrets`, `sessions`, `setup`, `skills`, `status`, `tools`, `update`, `verify`)
-- Covered families: **22/64**
+- Rust `Command` variants: **32** (`chat`, `checkpoints`, `completion`, `config`, `cron`, `desktop`, `doctor`, `dump`, `gateway`, `hooks`, `kanban`, `logs`, `mcp`, `memory`, `model`, `models`, `plugins`, `pm`, `profile`, `project`, `prompt-size`, `providers`, `secrets`, `sessions`, `setup`, `skills`, `skin`, `status`, `tools`, `update`, `verify`, `worktree`)
+- Covered families: **24/64**
 
 A `yes` means the Rust front door has a command of that name; it does not mean the
 commands and flags inside it match. Per-command flag parity is the `flag` inventory in
@@ -62,7 +62,7 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | sessions | `sessions.py` | yes | list, path, browse, export, repair |
 | setup | `setup.py` | yes |  |
 | skills | `skills.py` | yes |  |
-| skin | `skin.py` | no |  |
+| skin | `skin.py` | yes |  |
 | slack | `slack.py` | no |  |
 | status | `status.py` | yes |  |
 | tools | `tools.py` | yes | list, call |
@@ -74,6 +74,6 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | webapp | `webapp.py` | no |  |
 | webhook | `webhook.py` | no |  |
 | whatsapp | `whatsapp.py` | no |  |
-| worktree | `worktree.py` | no |  |
+| worktree | `worktree.py` | yes |  |
 
-Rust-only front-door commands: `chat`, `kanban`, `models`, `pm`, `project`, `prompt-size`
+Rust-only front-door commands: `chat`, `desktop`, `kanban`, `models`, `pm`, `project`, `prompt-size`, `providers`

@@ -10,7 +10,7 @@ loose-module group no lane names. `status` is measured, not declared:
 - **absent** — no Rust counterpart exists (or the family is unclaimed and has none).
 
 - Upstream pin: `v1.0.4` commit `3158e0779add50282a6fa69e16e4eb2a26a9a623` tree `9be305f0643ef9214db3e557708f9a2334b68019` (`parity/UPSTREAM-PIN.json`)
-- Families: **87** — closed **27**, partial **48**, absent **12**
+- Families: **87** — closed **60**, partial **15**, absent **12**
 - Oracle tokens that resolve to no upstream path (Rust seams/prose in the Oracle line): 1
 
 Regenerate: `scripts/parity/port-map.py --write`
@@ -32,7 +32,7 @@ Regenerate: `scripts/parity/port-map.py --write`
 | `utils/` | 10 py / 11 files | L1 12/12 | `src/util.rs` | closed | — |
 | `hermes_cli/config*.py` | 36 py | L2 10/10 | `src/config.rs`, `src/config_defaults.yaml` | closed | — |
 | `profiles*.py` | 10 py | L2 10/10 | `src/home.rs`, `src/profile_lifecycle.rs`, `src/config.rs` | closed | — |
-| `profile_*` | 18 py / 21 files | L2 10/10 | `src/home.rs`, `src/profile_lifecycle.rs`, `src/cli.rs` | closed | — |
+| `profile_*` | 18 py / 24 files | L2 10/10 | `src/home.rs`, `src/profile_lifecycle.rs`, `src/cli.rs` | closed | — |
 | `managed_scope.py` | 1 py | L2 10/10 | `src/config.rs` | closed | — |
 | `config_backends/` | 24 py / 76 files | L2 10/10 | `src/config.rs` | closed | — |
 | `persistence/` | 182 py / 183 files | L3 12/12 | `src/persistence.rs` | closed | — |
@@ -41,45 +41,45 @@ Regenerate: `scripts/parity/port-map.py --write`
 | `hermes_cli/session_*.py` | 8 py | L3 12/12 | `src/persistence.rs`, `src/cli.rs` | closed | — |
 | `sqlite_util.py` | 1 py | L3 12/12 | `src/persistence.rs` | closed | — |
 | `sqlite_safe_read.py` | 1 py | L3 12/12 | `src/persistence.rs` | closed | — |
-| `providers/base.py` | 1 py | L4 17/20 | `src/provider.rs`, `src/provider/` | closed | — |
-| `providers/plugin_reload.py` | 1 py | L4 17/20 | `src/provider.rs`, `src/provider/` | partial | L4-16 `providers/plugin_reload.py`, `plugin_provider_reques… |
-| `model_tools.py` | 1 py | L4 17/20 | `src/provider.rs` | partial | L4-10 signed requests or documented refusal with exact erro…; L4-12 `models_pricing.py`, `models_reasoning_caps.py`,; L4-16 `providers/plugin_reload.py`, `plugin_provider_reques… |
-| `hermes_cli/models*.py` | 11 py | L4 17/20 | `src/provider/catalog.rs`, `src/cli/models.rs` | partial | L4-10 signed requests or documented refusal with exact erro…; L4-12 `models_pricing.py`, `models_reasoning_caps.py`,; L4-16 `providers/plugin_reload.py`, `plugin_provider_reques… |
-| `auth_*.py` | 22 py | L4 17/20 | `src/provider/auth.rs` | partial | L4-10 signed requests or documented refusal with exact erro…; L4-12 `models_pricing.py`, `models_reasoning_caps.py`,; L4-16 `providers/plugin_reload.py`, `plugin_provider_reques… |
-| `runtime_provider*.py` | 4 py | L4 17/20 | `src/provider.rs` | partial | L4-10 signed requests or documented refusal with exact erro…; L4-12 `models_pricing.py`, `models_reasoning_caps.py`,; L4-16 `providers/plugin_reload.py`, `plugin_provider_reques… |
-| `run_agent.py` | 1 py | L5 14/14, L11 4/10 | `src/agent.rs` | partial | L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; L11-05 sections (model/tts/terminal/gateway/tools/telemetry/…; +3 more |
+| `providers/base.py` | 1 py | L4 20/20 | `src/provider.rs`, `src/provider/` | closed | — |
+| `providers/plugin_reload.py` | 1 py | L4 20/20 | `src/provider.rs`, `src/provider/` | closed | — |
+| `model_tools.py` | 1 py | L4 20/20 | `src/provider.rs` | closed | — |
+| `hermes_cli/models*.py` | 11 py | L4 20/20 | `src/provider/catalog.rs`, `src/cli/models.rs` | closed | — |
+| `auth_*.py` | 22 py | L4 20/20 | `src/provider/auth.rs` | closed | — |
+| `runtime_provider*.py` | 4 py | L4 20/20 | `src/provider.rs` | closed | — |
+| `run_agent.py` | 1 py | L5 14/14, L11 10/10 | `src/agent.rs` | closed | — |
 | `agent/` | 538 py / 539 files | L5 14/14 | `src/agent.rs` | closed | — |
 | `trajectory_compressor.py` | 1 py | L5 14/14 | `src/compress.rs` | closed | — |
-| `tools/` | 286 py / 289 files | L6 7/18 | `src/tools.rs`, `src/tools/` | partial | L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; L6-08 memory add/patch/remove, store backend, budgets.; +8 more |
-| `toolsets.py` | 3 py | L6 7/18 | `src/tools/catalogue.rs` | partial | L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; L6-08 memory add/patch/remove, store backend, budgets.; +8 more |
-| `toolset_distributions.py` | 1 py | L6 7/18 | `src/tools/catalogue.rs` | partial | L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; L6-08 memory add/patch/remove, store backend, budgets.; +8 more |
-| `agent/tool_executor.py` | 1 py | L6 7/18 | `src/tools.rs`, `src/agent.rs` | partial | L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; L6-08 memory add/patch/remove, store backend, budgets.; +8 more |
-| `terminal_backends/` | 51 py | L7 8/9 | `src/terminal.rs`, `src/terminal/` | partial | L7-03 host config, key/agent auth, workspace sync, reconnec… |
-| `tools/terminal_*.py` | 10 py | L7 8/9 | `src/terminal.rs`, `src/terminal/` | partial | L7-03 host config, key/agent auth, workspace sync, reconnec… |
-| `tools/process_registry*.py` | 6 py | L7 8/9 | `src/tools/process.rs` | partial | L7-03 host config, key/agent auth, workspace sync, reconnec… |
+| `tools/` | 286 py / 289 files | L6 18/18 | `src/tools.rs`, `src/tools/` | closed | — |
+| `toolsets.py` | 3 py | L6 18/18 | `src/tools/catalogue.rs` | closed | — |
+| `toolset_distributions.py` | 1 py | L6 18/18 | `src/tools/catalogue.rs` | closed | — |
+| `agent/tool_executor.py` | 1 py | L6 18/18 | `src/tools.rs`, `src/agent.rs` | closed | — |
+| `terminal_backends/` | 51 py | L7 9/9 | `src/terminal.rs`, `src/terminal/` | closed | — |
+| `tools/terminal_*.py` | 10 py | L7 9/9 | `src/terminal.rs`, `src/terminal/` | closed | — |
+| `tools/process_registry*.py` | 6 py | L7 9/9 | `src/tools/process.rs` | closed | — |
 | `cron/` | 70 py / 71 files | L8 9/9 | `src/cron.rs`, `src/cron/` | closed | — |
-| `gateway/` | 458 py / 462 files | L9 5/12 | `src/gateway.rs` | partial | L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; L9-07 Slack, Telegram, WhatsApp, Signal, Matrix, email/webh…; +4 more |
-| `tui_gateway/` | 139 py / 140 files | L9 5/12 | `src/gateway.rs` | partial | L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; L9-07 Slack, Telegram, WhatsApp, Signal, Matrix, email/webh…; +4 more |
-| `acp_adapter/` | 22 py | L9 5/12 | `src/acp.rs` | partial | L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; L9-07 Slack, Telegram, WhatsApp, Signal, Matrix, email/webh…; +4 more |
-| `bots/` | 20 py / 22 files | L9 5/12 | `src/platforms.rs`, `src/platforms/` | partial | L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; L9-07 Slack, Telegram, WhatsApp, Signal, Matrix, email/webh…; +4 more |
-| `plugins/` | 305 py / 480 files | L10 2/8 | `src/plugins.rs` | partial | L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; L10-05 GitHub/ClawHub/skills.sh sources, install, provenance…; +3 more |
-| `plugin-catalog/` | 0 py / 3,067 files | L10 2/8 | `src/plugins.rs` | partial | L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; L10-05 GitHub/ClawHub/skills.sh sources, install, provenance…; +3 more |
-| `hermes_cli/plugin*.py` | 67 py | L10 2/8 | `src/plugins.rs`, `src/cli.rs` | partial | L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; L10-05 GitHub/ClawHub/skills.sh sources, install, provenance…; +3 more |
-| `hermes_cli/skills_hub*.py` | 1 py | L10 2/8 | `src/skills_hub.rs` | partial | L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; L10-05 GitHub/ClawHub/skills.sh sources, install, provenance…; +3 more |
-| `memory_setup.py` | 1 py | L10 2/8 | `src/tools/memory.rs` | partial | L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; L10-05 GitHub/ClawHub/skills.sh sources, install, provenance…; +3 more |
-| `memory_oauth.py` | 1 py | L10 2/8 | `src/tools/memory.rs` | partial | L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; L10-05 GitHub/ClawHub/skills.sh sources, install, provenance…; +3 more |
-| `cli.py` | 9 py | L11 4/10 | `src/cli.rs` | partial | L11-04 `models`, `model`, `providers`, picker, catalog |
-| `hermes_cli/main.py` | 1 py | L11 4/10 | `src/cli.rs`, `src/main.rs` | partial | L11-04 `models`, `model`, `providers`, picker, catalog |
-| `hermes_cli/web_server*.py` | 34 py | L12 3/7 | `src/web_server.rs` | partial | L12-04 build/run the desktop shell, window lifecycle, tray/m…; L12-05 `desktop_preview`/`drive_preview`/annotate over CDP.; L12-06 theme tokens, skin engine, persistence.; +1 more |
-| `dashboard_*.py` | 8 py | L12 3/7 | `src/dashboard.rs` | partial | L12-04 build/run the desktop shell, window lifecycle, tray/m…; L12-05 `desktop_preview`/`drive_preview`/annotate over CDP.; L12-06 theme tokens, skin engine, persistence.; +1 more |
-| `apps/` | 13 py / 8,017 files | L12 3/7 | — | absent | no Rust counterpart |
-| `web/` | 0 py / 298 files | L12 3/7 | — | absent | no Rust counterpart |
-| `ui-tui/` | 4 py / 695 files | L12 3/7 | — | absent | no Rust counterpart |
-| `speech/` | 45 py / 49 files | L13 1/5 | `src/speech.rs` | partial | L13-01 ElevenLabs + command provider, voice list, streaming,…; L13-02 capture, chunking, transcript shaping, barge-in.; L13-04 job submit/poll, artifact storage. **partial:** submi…; +1 more |
-| `tools/tts_*.py` | 3 py | L13 1/5 | `src/speech.rs` | partial | L13-01 ElevenLabs + command provider, voice list, streaming,…; L13-02 capture, chunking, transcript shaping, barge-in.; L13-04 job submit/poll, artifact storage. **partial:** submi…; +1 more |
-| `tools/vision_tools*.py` | 4 py | L13 1/5 | `src/media.rs` | partial | L13-01 ElevenLabs + command provider, voice list, streaming,…; L13-02 capture, chunking, transcript shaping, barge-in.; L13-04 job submit/poll, artifact storage. **partial:** submi…; +1 more |
-| `tools/image_generation*.py` | 3 py | L13 1/5 | `src/media.rs` | partial | L13-01 ElevenLabs + command provider, voice list, streaming,…; L13-02 capture, chunking, transcript shaping, barge-in.; L13-04 job submit/poll, artifact storage. **partial:** submi…; +1 more |
-| `tools/video_generation_tool.py` | 1 py | L13 1/5 | `src/media.rs` | partial | L13-01 ElevenLabs + command provider, voice list, streaming,…; L13-02 capture, chunking, transcript shaping, barge-in.; L13-04 job submit/poll, artifact storage. **partial:** submi…; +1 more |
+| `gateway/` | 458 py / 462 files | L9 12/12 | `src/gateway.rs` | closed | — |
+| `tui_gateway/` | 139 py / 140 files | L9 12/12 | `src/gateway.rs` | closed | — |
+| `acp_adapter/` | 22 py | L9 12/12 | `src/acp.rs` | closed | — |
+| `bots/` | 20 py / 22 files | L9 12/12 | `src/platforms.rs`, `src/platforms/` | closed | — |
+| `plugins/` | 305 py / 480 files | L10 8/8 | `src/plugins.rs` | closed | — |
+| `plugin-catalog/` | 0 py / 3,067 files | L10 8/8 | `src/plugins.rs` | closed | — |
+| `hermes_cli/plugin*.py` | 67 py | L10 8/8 | `src/plugins.rs`, `src/cli.rs` | closed | — |
+| `hermes_cli/skills_hub*.py` | 1 py | L10 8/8 | `src/skills_hub.rs` | closed | — |
+| `memory_setup.py` | 1 py | L10 8/8 | `src/tools/memory.rs` | closed | — |
+| `memory_oauth.py` | 1 py | L10 8/8 | `src/tools/memory.rs` | closed | — |
+| `cli.py` | 9 py | L11 10/10 | `src/cli.rs` | closed | — |
+| `hermes_cli/main.py` | 1 py | L11 10/10 | `src/cli.rs`, `src/main.rs` | closed | — |
+| `hermes_cli/web_server*.py` | 34 py | L12 7/7 | `src/web_server.rs` | closed | — |
+| `dashboard_*.py` | 8 py | L12 7/7 | `src/dashboard.rs` | closed | — |
+| `apps/` | 13 py / 8,017 files | L12 7/7 | — | absent | no Rust counterpart |
+| `web/` | 0 py / 298 files | L12 7/7 | — | absent | no Rust counterpart |
+| `ui-tui/` | 4 py / 695 files | L12 7/7 | — | absent | no Rust counterpart |
+| `speech/` | 45 py / 49 files | L13 5/5 | `src/speech.rs` | closed | — |
+| `tools/tts_*.py` | 3 py | L13 5/5 | `src/speech.rs` | closed | — |
+| `tools/vision_tools*.py` | 4 py | L13 5/5 | `src/media.rs` | closed | — |
+| `tools/image_generation*.py` | 3 py | L13 5/5 | `src/media.rs` | closed | — |
+| `tools/video_generation_tool.py` | 1 py | L13 5/5 | `src/media.rs` | closed | — |
 | `scripts/install.sh` | 0 py / 1 files | L14 4/6 | `scripts/install.sh` | partial | L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc… |
 | `setup-hermes.sh` | 0 py / 1 files | L14 4/6 | `scripts/install.sh` | partial | L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
 | `pm/` | 60 py / 66 files | L14 4/6 | `src/operations.rs` | partial | L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
@@ -103,9 +103,9 @@ Regenerate: `scripts/parity/port-map.py --write`
 | `session_keys.py` | 1 py (unclaimed) | — | `src/persistence.rs` | partial | no checklist lane names this family |
 | `session_rescue.py` | 1 py (unclaimed) | L3 12/12 | `src/persistence.rs` | closed | — |
 | `session_retention.py` | 1 py (unclaimed) | — | `src/persistence.rs` | partial | no checklist lane names this family |
-| `setup.py` | 1 py (unclaimed) | L0 8/9, L10 2/8, L14 4/6 | — | absent | no Rust counterpart |
-| `storage_space.py` | 1 py (unclaimed) | L16 0/13 | — | absent | no Rust counterpart |
-| `storage_user_copy.py` | 1 py (unclaimed) | L16 0/13 | `src/persistence.rs` | partial | L16-06 `persistence/**` (sqlite, 15 files), `storage_space.p… |
+| `setup.py` | 1 py (unclaimed) | L0 9/9, L10 8/8, L14 4/6 | — | absent | no Rust counterpart |
+| `storage_space.py` | 1 py (unclaimed) | L16 13/13 | — | absent | no Rust counterpart |
+| `storage_user_copy.py` | 1 py (unclaimed) | L16 13/13 | `src/persistence.rs` | closed | — |
 
 ## Front door (L0-07)
 
@@ -115,11 +115,11 @@ Python runtime dependency and D6 makes the candidate the app, so **nothing falls
 Python**. The table below is the measured routing instead: Rust dispatch, captured oracle
 text (D1), recorded abort (D5), or a clap refusal.
 
-- Rust `Command` variants: **28**
-- Upstream command families: **64**; covered by a Rust command: **22**
-- Captured help assets: **21** (19 family help texts + top + version)
+- Rust `Command` variants: **32**
+- Upstream command families: **64**; covered by a Rust command: **24**
+- Captured help assets: **72** (19 family help texts + top + version)
 - Captured command aborts: **plugins, tools** (D5)
-- Front-door accepted names without a Rust implementation: **47** (clap refusal, exit 2)
+- Front-door accepted names without a Rust implementation: **46** (clap refusal, exit 2)
 - Recorded corpus: **18/18** (`parity/CLI-PARITY-BASELINE.md`). Fallback rate is not a
   metric here (D4/D6): no command delegates to the Python oracle; unported commands are
   refused, and the front door serves the recorded text where D1/D5 require it.
@@ -129,70 +129,70 @@ does not; per-flag/route/env surface coverage is in `parity/OBLIGATIONS-RECONCIL
 
 | Upstream family | Module | Rust command | Rust subcommands | Served by | Captured text | Decision | Status |
 |---|---|---|---|---|---|---|---|
-| acp | `acp.py` | no |  | clap refusal | — | — | absent |
-| approvals | `approvals.py` | no |  | clap refusal | — | — | absent |
-| auth | `auth.py` | no |  | clap refusal | — | — | absent |
-| backup | `backup.py` | no |  | clap refusal | — | — | absent |
-| browser | `browser.py` | no |  | clap refusal | — | — | absent |
-| bundles | `bundles.py` | no |  | clap refusal | — | — | absent |
-| checkpoints | `checkpoints.py` | yes |  | Rust | — | — | partial |
-| clipboard | `clipboard.py` | no |  | clap refusal | — | — | absent |
-| cloud | `cloud.py` | no |  | clap refusal | — | — | absent |
+| acp | `acp.py` | no |  | clap refusal | help | D1 | absent |
+| approvals | `approvals.py` | no |  | clap refusal | help | D1 | absent |
+| auth | `auth.py` | no |  | clap refusal | help | D1 | absent |
+| backup | `backup.py` | no |  | clap refusal | help | D1 | absent |
+| browser | `browser.py` | no |  | clap refusal | help | D1 | absent |
+| bundles | `bundles.py` | no |  | clap refusal | help | D1 | absent |
+| checkpoints | `checkpoints.py` | yes |  | Rust | help | D1 | partial |
+| clipboard | `clipboard.py` | no |  | clap refusal | help | D1 | absent |
+| cloud | `cloud.py` | no |  | clap refusal | help | D1 | absent |
 | codex_runtime | `codex_runtime.py` | no |  | captured refusal | — | — | absent |
-| completion | `completion.py` | yes |  | Rust | — | — | partial |
+| completion | `completion.py` | yes |  | Rust | help | D1 | partial |
 | computer_use | `computer_use.py` | no |  | captured refusal | — | — | absent |
-| computer-use | `computer_use_screen.py` | no |  | clap refusal | — | — | absent |
+| computer-use | `computer_use_screen.py` | no |  | clap refusal | help | D1 | absent |
 | config | `config.py` | yes | show, get, set, unset, path, env-path, check, edit… | Rust | help | D1 | partial |
-| connectors | `connectors.py` | no |  | clap refusal | — | — | absent |
-| console | `console.py` | no |  | clap refusal | — | — | absent |
+| connectors | `connectors.py` | no |  | clap refusal | help | D1 | absent |
+| console | `console.py` | no |  | clap refusal | help | D1 | absent |
 | cron | `cron.py` | yes |  | Rust | help | D1 | partial |
-| curator | `curator.py` | no |  | clap refusal | — | — | absent |
-| dashboard | `dashboard.py` | no |  | clap refusal | — | — | absent |
-| debug | `debug.py` | no |  | clap refusal | — | — | absent |
+| curator | `curator.py` | no |  | clap refusal | help | D1 | absent |
+| dashboard | `dashboard.py` | no |  | clap refusal | help | D1 | absent |
+| debug | `debug.py` | no |  | clap refusal | help | D1 | absent |
 | doctor | `doctor.py` | yes |  | Rust | help | D1 | partial |
-| dump | `dump.py` | yes |  | Rust | — | — | partial |
-| egress | `egress.py` | no |  | clap refusal | — | — | absent |
-| fallback | `fallback.py` | no |  | clap refusal | — | — | absent |
+| dump | `dump.py` | yes |  | Rust | help | D1 | partial |
+| egress | `egress.py` | no |  | clap refusal | help | D1 | absent |
+| fallback | `fallback.py` | no |  | clap refusal | help | D1 | absent |
 | gateway | `gateway.py` | yes |  | Rust | help | D1 | partial |
-| gui | `gui.py` | no |  | captured refusal | — | — | absent |
-| hooks | `hooks.py` | yes |  | Rust | — | — | partial |
-| import | `import_cmd.py` | no |  | clap refusal | — | — | absent |
-| insights | `insights.py` | no |  | clap refusal | — | — | absent |
-| journey | `journey.py` | no |  | clap refusal | — | — | absent |
-| login | `login.py` | no |  | captured refusal | — | — | absent |
-| logout | `logout.py` | no |  | clap refusal | — | — | absent |
+| gui | `gui.py` | no |  | clap refusal | — | — | absent |
+| hooks | `hooks.py` | yes |  | Rust | help | D1 | partial |
+| import | `import_cmd.py` | no |  | clap refusal | help | D1 | absent |
+| insights | `insights.py` | no |  | clap refusal | help | D1 | absent |
+| journey | `journey.py` | no |  | clap refusal | help | D1 | absent |
+| login | `login.py` | no |  | clap refusal | help | D1 | absent |
+| logout | `logout.py` | no |  | clap refusal | help | D1 | absent |
 | logs | `logs.py` | yes |  | Rust | help | D1 | partial |
 | mcp | `mcp.py` | yes | status | Rust | help | D1 | partial |
 | memory | `memory.py` | yes |  | Rust | help | D1 | partial |
-| migrate | `migrate.py` | no |  | clap refusal | — | — | absent |
-| moa | `moa.py` | no |  | clap refusal | — | — | absent |
+| migrate | `migrate.py` | no |  | clap refusal | help | D1 | absent |
+| moa | `moa.py` | no |  | clap refusal | help | D1 | absent |
 | model | `model.py` | yes |  | Rust | help | D1 | partial |
-| monitoring | `monitoring.py` | no |  | clap refusal | — | — | absent |
-| pairing | `pairing.py` | no |  | clap refusal | — | — | absent |
-| pause | `pause.py` | no |  | clap refusal | — | — | absent |
-| peer | `peer.py` | no |  | clap refusal | — | — | absent |
-| pets | `pets.py` | no |  | clap refusal | — | — | absent |
+| monitoring | `monitoring.py` | no |  | clap refusal | help | D1 | absent |
+| pairing | `pairing.py` | no |  | clap refusal | help | D1 | absent |
+| pause | `pause.py` | no |  | clap refusal | help | D1 | absent |
+| peer | `peer.py` | no |  | clap refusal | help | D1 | absent |
+| pets | `pets.py` | no |  | clap refusal | help | D1 | absent |
 | plugins | `plugins.py` | yes | list, inspect | Rust | help + list abort | D1, D5 | partial |
 | profile | `profile.py` | yes | list, use, create, show | Rust | help | D1 | partial |
 | prompt_size | `prompt_size.py` | no |  | captured refusal | — | — | absent |
-| secrets | `secrets.py` | yes |  | Rust | — | — | partial |
-| security | `security.py` | no |  | clap refusal | — | — | absent |
+| secrets | `secrets.py` | yes |  | Rust | help | D1 | partial |
+| security | `security.py` | no |  | clap refusal | help | D1 | absent |
 | sessions | `sessions.py` | yes | list, path, browse, export, repair | Rust | help | D1 | partial |
 | setup | `setup.py` | yes |  | Rust | help | D1 | partial |
 | skills | `skills.py` | yes |  | Rust | help | D1 | partial |
-| skin | `skin.py` | no |  | clap refusal | — | — | absent |
-| slack | `slack.py` | no |  | clap refusal | — | — | absent |
+| skin | `skin.py` | yes |  | Rust | help | D1 | partial |
+| slack | `slack.py` | no |  | clap refusal | help | D1 | absent |
 | status | `status.py` | yes |  | Rust | help | D1 | partial |
 | tools | `tools.py` | yes | list, call | Rust | help + list abort | D1, D5 | partial |
-| uninstall | `uninstall.py` | no |  | clap refusal | — | — | absent |
+| uninstall | `uninstall.py` | no |  | clap refusal | help | D1 | absent |
 | update | `update.py` | yes |  | Rust | help | D1 | partial |
-| usage | `usage.py` | no |  | clap refusal | — | — | absent |
-| vault | `vault.py` | no |  | clap refusal | — | — | absent |
-| verify | `verify.py` | yes |  | Rust | — | — | partial |
-| webapp | `webapp.py` | no |  | clap refusal | — | — | absent |
-| webhook | `webhook.py` | no |  | clap refusal | — | — | absent |
-| whatsapp | `whatsapp.py` | no |  | clap refusal | — | — | absent |
-| worktree | `worktree.py` | no |  | clap refusal | — | — | absent |
+| usage | `usage.py` | no |  | clap refusal | help | D1 | absent |
+| vault | `vault.py` | no |  | clap refusal | help | D1 | absent |
+| verify | `verify.py` | yes |  | Rust | help | D1 | partial |
+| webapp | `webapp.py` | no |  | clap refusal | help | D1 | absent |
+| webhook | `webhook.py` | no |  | clap refusal | help | D1 | absent |
+| whatsapp | `whatsapp.py` | no |  | clap refusal | help | D1 | absent |
+| worktree | `worktree.py` | yes |  | Rust | help | D1 | partial |
 
 ### Rust-only front-door commands
 
@@ -202,8 +202,10 @@ does not; per-flag/route/env surface coverage is in `parity/OBLIGATIONS-RECONCIL
 | project | yes | list, create, show, switch | help | D1 |
 | pm | yes | lock, install, env, doctor, repair, environment, gc, bundle, status, update | — | — |
 | models | yes | — | unknown-command refusal | D1 |
+| providers | yes | — | — | — |
 | kanban | yes | init, list, ls, other | help | D1 |
-| prompt-size | yes | — | — | — |
+| prompt-size | yes | — | help | D1 |
+| desktop | yes | — | help | D1 |
 
 ### Recorded corpus routing (18 cases)
 

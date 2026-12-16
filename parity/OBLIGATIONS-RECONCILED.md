@@ -11,7 +11,7 @@ Coverage is a **surface** measure, not behavioral proof:
 
 - Upstream pin: `v1.0.4` `3158e0779add50282a6fa69e16e4eb2a26a9a623` (`parity/UPSTREAM-PIN.json`)
 - CLI families: **64**; Rust front door present: **22**; families with at least one flag present: **14**
-- Totals: command **175/550**, flag **170/2454**, route **16/464**, env **8/568**
+- Totals: command **175/550**, flag **180/2454**, route **24/464**, env **9/568**
 
 Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
@@ -20,78 +20,78 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | Family | Inventory | CLI-family items | Other-site items | Present | Balanced |
 |---|---|---|---|---|---|
 | command | 550 | 291 | 259 | 175/550 | yes |
-| flag | 2,454 | 564 | 1,890 | 170/2,454 | yes |
-| route | 464 | — | 464 | 16/464 | yes |
-| env | 568 | — | 568 | 8/568 | yes |
+| flag | 2,454 | 564 | 1,890 | 180/2,454 | yes |
+| route | 464 | — | 464 | 24/464 | yes |
+| env | 568 | — | 568 | 9/568 | yes |
 
 ## CLI families (command + flag inventory)
 
 | Family | Module | Front door | Commands present | Flags present | Status | Lane | Reason |
 |---|---|---|---|---|---|---|---|
-| `acp` | `acp.py` | no | 0/1 | 0/5 | gap | L9 5/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; +5 more |
-| `approvals` | `approvals.py` | no | 0/3 | 0/7 | gap | L16 0/13, L5 14/14 | front door: no; flags 0/7; commands 0/3; CLI-COVERAGE records the family as absent; lane L16 0/13, L5 14/14 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; +11 more |
-| `auth` | `auth.py` | no | 0/11 | 0/32 | gap | L4 17/20 | front door: no; flags 0/32; commands 0/11; CLI-COVERAGE records the family as absent; lane L4 17/20 open: L4-10 signed requests or documented refusal with exact erro…; L4-12 `models_pricing.py`, `models_reasoning_caps.py`,; +1 more |
+| `acp` | `acp.py` | no | 0/1 | 0/5 | gap | L9 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent |
+| `approvals` | `approvals.py` | no | 0/3 | 0/7 | gap | L16 13/13, L5 14/14 | front door: no; flags 0/7; commands 0/3; CLI-COVERAGE records the family as absent |
+| `auth` | `auth.py` | no | 0/11 | 0/32 | gap | L4 20/20 | front door: no; flags 0/32; commands 0/11; CLI-COVERAGE records the family as absent |
 | `backup` | `backup.py` | no | 0/1 | 0/5 | gap | L2 10/10, L3 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent |
 | `browser` | `browser.py` | no | 0/3 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/3; CLI-COVERAGE records the family as absent |
-| `bundles` | `bundles.py` | no | 0/1 | — | gap | L11 4/10, L14 4/6 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent; lane L11 4/10, L14 4/6 open: L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; +6 more |
-| `checkpoints` | `checkpoints.py` | yes | 1/1 | — | covered | L7 8/9 | front door: yes; commands 1/1; lane L7 8/9 open: L7-03 host config, key/agent auth, workspace sync, reconnec… |
+| `bundles` | `bundles.py` | no | 0/1 | — | gap | L11 10/10, L14 4/6 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent; lane L11 10/10, L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
+| `checkpoints` | `checkpoints.py` | yes | 1/1 | — | covered | L7 9/9 | front door: yes; commands 1/1 |
 | `clipboard` | `clipboard.py` | no | 0/2 | 0/1 | gap | — | front door: no; flags 0/1; commands 0/2; CLI-COVERAGE records the family as absent |
 | `cloud` | `cloud.py` | no | 0/4 | 0/6 | gap | — | front door: no; flags 0/6; commands 0/4; CLI-COVERAGE records the family as absent |
 | `codex_runtime` | `codex_runtime.py` | no | 0/2 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/2; CLI-COVERAGE records the family as absent |
-| `completion` | `completion.py` | yes | 1/1 | 0/1 | partial | L4 17/20 | front door: yes; flags 0/1; commands 1/1; lane L4 17/20 open: L4-10 signed requests or documented refusal with exact erro…; L4-12 `models_pricing.py`, `models_reasoning_caps.py`,; +1 more |
+| `completion` | `completion.py` | yes | 1/1 | 0/1 | partial | L4 20/20 | front door: yes; flags 0/1; commands 1/1 |
 | `computer_use` | `computer_use.py` | no | 0/7 | 0/3 | gap | — | front door: no; flags 0/3; commands 0/7; CLI-COVERAGE records the family as absent |
 | `computer-use` | `computer_use_screen.py` | no | 0/5 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/5; CLI-COVERAGE records the family as absent |
 | `config` | `config.py` | yes | 10/10 | 1/6 | partial | L2 10/10 | front door: yes; flags 1/6; commands 10/10 |
-| `connectors` | `connectors.py` | no | 0/7 | 0/12 | gap | L6 7/18 | front door: no; flags 0/12; commands 0/7; CLI-COVERAGE records the family as absent; lane L6 7/18 open: L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; +9 more |
+| `connectors` | `connectors.py` | no | 0/7 | 0/12 | gap | L6 18/18 | front door: no; flags 0/12; commands 0/7; CLI-COVERAGE records the family as absent |
 | `console` | `console.py` | no | 0/1 | — | gap | — | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
 | `cron` | `cron.py` | yes | 15/15 | 9/66 | partial | L8 9/9 | front door: yes; flags 9/66; commands 15/15 |
 | `curator` | `curator.py` | no | 0/1 | — | gap | — | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
-| `dashboard` | `dashboard.py` | no | 0/4 | 0/19 | gap | L10 2/8, L12 3/7 | front door: no; flags 0/19; commands 0/4; CLI-COVERAGE records the family as absent; lane L10 2/8, L12 3/7 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +8 more |
+| `dashboard` | `dashboard.py` | no | 0/4 | 0/19 | gap | L10 8/8, L12 7/7 | front door: no; flags 0/19; commands 0/4; CLI-COVERAGE records the family as absent |
 | `debug` | `debug.py` | no | 0/3 | 0/7 | gap | L1 12/12 | front door: no; flags 0/7; commands 0/3; CLI-COVERAGE records the family as absent |
-| `doctor` | `doctor.py` | yes | 1/1 | 3/3 | covered | L11 4/10 | front door: yes; flags 3/3; commands 1/1; lane L11 4/10 open: L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; +4 more |
+| `doctor` | `doctor.py` | yes | 1/1 | 3/3 | covered | L11 10/10 | front door: yes; flags 3/3; commands 1/1 |
 | `dump` | `dump.py` | yes | 1/1 | 0/1 | partial | — | front door: yes; flags 0/1; commands 1/1 |
-| `egress` | `egress.py` | no | 0/1 | — | gap | L7 8/9 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent; lane L7 8/9 open: L7-03 host config, key/agent auth, workspace sync, reconnec… |
-| `fallback` | `fallback.py` | no | 0/6 | 0/1 | gap | L4 17/20, L6 7/18 | front door: no; flags 0/1; commands 0/6; CLI-COVERAGE records the family as absent; lane L4 17/20, L6 7/18 open: L4-10 signed requests or documented refusal with exact erro…; L4-12 `models_pricing.py`, `models_reasoning_caps.py`,; +12 more |
-| `gateway` | `gateway.py` | yes | 21/21 | 2/22 | partial | L9 5/12 | front door: yes; flags 2/22; commands 21/21; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; +5 more |
+| `egress` | `egress.py` | no | 0/1 | — | gap | L7 9/9 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
+| `fallback` | `fallback.py` | no | 0/6 | 0/1 | gap | L4 20/20, L6 18/18 | front door: no; flags 0/1; commands 0/6; CLI-COVERAGE records the family as absent |
+| `gateway` | `gateway.py` | yes | 21/21 | 2/22 | partial | L9 12/12 | front door: yes; flags 2/22; commands 21/21 |
 | `gui` | `gui.py` | no | 0/1 | 0/13 | gap | — | front door: no; flags 0/13; commands 0/1; CLI-COVERAGE records the family as absent |
 | `hooks` | `hooks.py` | yes | 5/5 | 1/4 | partial | — | front door: yes; flags 1/4; commands 5/5 |
 | `import` | `import_cmd.py` | no | 0/1 | 0/5 | gap | L3 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent |
 | `insights` | `insights.py` | no | 0/1 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/1; CLI-COVERAGE records the family as absent |
 | `journey` | `journey.py` | no | 0/1 | — | gap | — | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
-| `login` | `login.py` | no | 0/1 | 0/9 | gap | L6 7/18 | front door: no; flags 0/9; commands 0/1; CLI-COVERAGE records the family as absent; lane L6 7/18 open: L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; +9 more |
+| `login` | `login.py` | no | 0/1 | 0/9 | gap | L6 18/18 | front door: no; flags 0/9; commands 0/1; CLI-COVERAGE records the family as absent |
 | `logout` | `logout.py` | no | 0/1 | 0/1 | gap | — | front door: no; flags 0/1; commands 0/1; CLI-COVERAGE records the family as absent |
-| `logs` | `logs.py` | yes | 1/1 | 2/7 | partial | L11 4/10 | front door: yes; flags 2/7; commands 1/1; lane L11 4/10 open: L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; +4 more |
-| `mcp` | `mcp.py` | yes | 11/11 | 1/22 | partial | L6 7/18 | front door: yes; flags 1/22; commands 11/11; lane L6 7/18 open: L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; +9 more |
-| `memory` | `memory.py` | yes | 5/5 | 1/2 | partial | L10 2/8 | front door: yes; flags 1/2; commands 5/5; lane L10 2/8 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +4 more |
-| `migrate` | `migrate.py` | no | 0/3 | 0/11 | gap | L11 4/10 | front door: no; flags 0/11; commands 0/3; CLI-COVERAGE records the family as absent; lane L11 4/10 open: L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; +4 more |
+| `logs` | `logs.py` | yes | 1/1 | 2/7 | partial | L11 10/10 | front door: yes; flags 2/7; commands 1/1 |
+| `mcp` | `mcp.py` | yes | 11/11 | 1/22 | partial | L6 18/18 | front door: yes; flags 1/22; commands 11/11 |
+| `memory` | `memory.py` | yes | 5/5 | 1/2 | partial | L10 8/8 | front door: yes; flags 1/2; commands 5/5 |
+| `migrate` | `migrate.py` | no | 0/3 | 0/11 | gap | L11 10/10 | front door: no; flags 0/11; commands 0/3; CLI-COVERAGE records the family as absent |
 | `moa` | `moa.py` | no | 0/4 | 0/2 | gap | L5 14/14 | front door: no; flags 0/2; commands 0/4; CLI-COVERAGE records the family as absent |
-| `model` | `model.py` | yes | 1/1 | 0/9 | partial | L4 17/20 | front door: yes; flags 0/9; commands 1/1; lane L4 17/20 open: L4-10 signed requests or documented refusal with exact erro…; L4-12 `models_pricing.py`, `models_reasoning_caps.py`,; +1 more |
+| `model` | `model.py` | yes | 1/1 | 0/9 | partial | L4 20/20 | front door: yes; flags 0/9; commands 1/1 |
 | `monitoring` | `monitoring.py` | no | 0/2 | — | gap | — | front door: no; commands 0/2; CLI-COVERAGE records the family as absent |
 | `pairing` | `pairing.py` | no | 0/5 | 0/4 | gap | — | front door: no; flags 0/4; commands 0/5; CLI-COVERAGE records the family as absent |
 | `pause` | `pause.py` | no | 0/2 | 0/1 | gap | L8 9/9 | front door: no; flags 0/1; commands 0/2; CLI-COVERAGE records the family as absent |
 | `peer` | `peer.py` | no | 0/4 | 0/10 | gap | — | front door: no; flags 0/10; commands 0/4; CLI-COVERAGE records the family as absent |
 | `pets` | `pets.py` | no | 0/1 | — | gap | — | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
-| `plugins` | `plugins.py` | yes | 23/23 | 3/41 | partial | L10 2/8 | front door: yes; flags 3/41; commands 23/23; lane L10 2/8 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +4 more |
+| `plugins` | `plugins.py` | yes | 23/23 | 3/41 | partial | L10 8/8 | front door: yes; flags 3/41; commands 23/23 |
 | `profile` | `profile.py` | yes | 16/16 | 4/41 | partial | L2 10/10 | front door: yes; flags 4/41; commands 16/16 |
 | `prompt_size` | `prompt_size.py` | no | 0/1 | 0/1 | gap | — | front door: no; flags 0/1; commands 0/1; CLI-COVERAGE records the family as absent |
 | `secrets` | `secrets.py` | yes | 3/3 | — | covered | L2 10/10 | front door: yes; commands 3/3 |
 | `security` | `security.py` | no | 0/2 | 0/4 | gap | L1 12/12 | front door: no; flags 0/4; commands 0/2; CLI-COVERAGE records the family as absent |
 | `sessions` | `sessions.py` | yes | 24/24 | 10/30 | partial | L3 12/12 | front door: yes; flags 10/30; commands 24/24 |
-| `setup` | `setup.py` | yes | 1/1 | 5/6 | partial | L11 4/10 | front door: yes; flags 5/6; commands 1/1; lane L11 4/10 open: L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; +4 more |
-| `skills` | `skills.py` | yes | 27/27 | 3/27 | partial | L10 2/8 | front door: yes; flags 3/27; commands 27/27; lane L10 2/8 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +4 more |
-| `skin` | `skin.py` | no | 0/4 | 0/4 | gap | L11 4/10, L12 3/7 | front door: no; flags 0/4; commands 0/4; CLI-COVERAGE records the family as absent; lane L11 4/10, L12 3/7 open: L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; +8 more |
-| `slack` | `slack.py` | no | 0/2 | 0/8 | gap | L6 7/18, L9 5/12 | front door: no; flags 0/8; commands 0/2; CLI-COVERAGE records the family as absent; lane L6 7/18, L9 5/12 open: L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; +16 more |
-| `status` | `status.py` | yes | 1/1 | 0/2 | partial | L11 4/10 | front door: yes; flags 0/2; commands 1/1; lane L11 4/10 open: L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; +4 more |
-| `tools` | `tools.py` | yes | 5/5 | 0/7 | partial | L6 7/18 | front door: yes; flags 0/7; commands 5/5; lane L6 7/18 open: L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; +9 more |
-| `uninstall` | `uninstall.py` | no | 0/1 | 0/16 | gap | L11 4/10 | front door: no; flags 0/16; commands 0/1; CLI-COVERAGE records the family as absent; lane L11 4/10 open: L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; +4 more |
+| `setup` | `setup.py` | yes | 1/1 | 6/6 | covered | L11 10/10 | front door: yes; flags 6/6; commands 1/1 |
+| `skills` | `skills.py` | yes | 27/27 | 3/27 | partial | L10 8/8 | front door: yes; flags 3/27; commands 27/27 |
+| `skin` | `skin.py` | no | 0/4 | 0/4 | gap | L11 10/10, L12 7/7 | front door: no; flags 0/4; commands 0/4; CLI-COVERAGE records the family as absent |
+| `slack` | `slack.py` | no | 0/2 | 0/8 | gap | L6 18/18, L9 12/12 | front door: no; flags 0/8; commands 0/2; CLI-COVERAGE records the family as absent |
+| `status` | `status.py` | yes | 1/1 | 0/2 | partial | L11 10/10 | front door: yes; flags 0/2; commands 1/1 |
+| `tools` | `tools.py` | yes | 5/5 | 0/7 | partial | L6 18/18 | front door: yes; flags 0/7; commands 5/5 |
+| `uninstall` | `uninstall.py` | no | 0/1 | 0/16 | gap | L11 10/10 | front door: no; flags 0/16; commands 0/1; CLI-COVERAGE records the family as absent |
 | `update` | `update.py` | yes | 1/1 | 16/16 | covered | L14 4/6 | front door: yes; flags 16/16; commands 1/1; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
 | `usage` | `usage.py` | no | 0/1 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/1; CLI-COVERAGE records the family as absent |
-| `vault` | `vault.py` | no | 0/1 | — | gap | L6 7/18 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent; lane L6 7/18 open: L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; +9 more |
+| `vault` | `vault.py` | no | 0/1 | — | gap | L6 18/18 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
 | `verify` | `verify.py` | yes | 1/1 | 0/8 | partial | — | front door: yes; flags 0/8; commands 1/1 |
 | `webapp` | `webapp.py` | no | 0/3 | 0/15 | gap | — | front door: no; flags 0/15; commands 0/3; CLI-COVERAGE records the family as absent |
-| `webhook` | `webhook.py` | no | 0/5 | 0/17 | gap | L9 5/12 | front door: no; flags 0/17; commands 0/5; CLI-COVERAGE records the family as absent; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; +5 more |
-| `whatsapp` | `whatsapp.py` | no | 0/2 | 0/1 | gap | L6 7/18, L9 5/12 | front door: no; flags 0/1; commands 0/2; CLI-COVERAGE records the family as absent; lane L6 7/18, L9 5/12 open: L6-06 CDP sessions, vault fill, screenshots, dialogs, profi…; L6-07 kernel lifecycle, RPC, sandbox/bwrap, quotas, remote…; +16 more |
-| `worktree` | `worktree.py` | no | 0/4 | 0/13 | gap | L16 0/13, L11 4/10 | front door: no; flags 0/13; commands 0/4; CLI-COVERAGE records the family as absent; lane L16 0/13, L11 4/10 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; +17 more |
+| `webhook` | `webhook.py` | no | 0/5 | 0/17 | gap | L9 12/12 | front door: no; flags 0/17; commands 0/5; CLI-COVERAGE records the family as absent |
+| `whatsapp` | `whatsapp.py` | no | 0/2 | 0/1 | gap | L6 18/18, L9 12/12 | front door: no; flags 0/1; commands 0/2; CLI-COVERAGE records the family as absent |
+| `worktree` | `worktree.py` | no | 0/4 | 0/13 | gap | L16 13/13, L11 10/10 | front door: no; flags 0/13; commands 0/4; CLI-COVERAGE records the family as absent |
 
 ## Command sites outside the front door
 
@@ -99,70 +99,70 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 |---|---|---|---|---|---|
 | `optional-skills/` | 141 | 0 | gap | — | optional-skill script content; the skills hub installs it, it is not a compiled front-door command |
 | `scripts/` | 34 | 0 | gap | L14 4/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
-| `hermes_cli/` | 33 | 0 | gap | L16 0/13 | non-subcommand CLI modules; see the per-family rows; lane L16 0/13 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; +11 more |
-| `skills/` | 29 | 0 | gap | L10 2/8 | bundled skill script content; not a compiled front-door command; lane L10 2/8 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +4 more |
+| `hermes_cli/` | 33 | 0 | gap | L16 13/13 | non-subcommand CLI modules; see the per-family rows |
+| `skills/` | 29 | 0 | gap | L10 8/8 | bundled skill script content; not a compiled front-door command |
 | `pm/` | 10 | 0 | gap | L14 4/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08); lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
 | `evals/` | 7 | 0 | gap | — | upstream evaluation harness; not shipped |
-| `plugins/` | 4 | 0 | gap | L10 2/8 | plugin-provided dashboard routes; plugin host parity is L10-02; lane L10 2/8 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +4 more |
-| `agent/` | 1 | 0 | gap | L16 0/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands; lane L16 0/13 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; +11 more |
+| `plugins/` | 4 | 0 | gap | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02 |
+| `agent/` | 1 | 0 | gap | L16 13/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands |
 
 ## Flag sites outside the front door
 
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
 | `optional-skills/` | 641 | 0 | gap | — | optional-skill script content; the skills hub installs it, it is not a compiled front-door command |
-| `scripts/` | 557 | 2 | partial | L14 4/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
-| `skills/` | 267 | 23 | partial | L10 2/8 | bundled skill script content; not a compiled front-door command; 23/267 present; lane L10 2/8 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +4 more |
+| `scripts/` | 557 | 4 | partial | L14 4/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
+| `skills/` | 267 | 24 | partial | L10 8/8 | bundled skill script content; not a compiled front-door command; 24/267 present |
 | `evals/` | 213 | 0 | gap | — | upstream evaluation harness; not shipped |
-| `hermes_cli/` | 103 | 53 | partial | L16 0/13 | non-subcommand CLI modules; see the per-family rows; 53/103 present; lane L16 0/13 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; +11 more |
+| `hermes_cli/` | 103 | 58 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 58/103 present |
 | `pm/` | 51 | 20 | partial | L14 4/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08); 20/51 present; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
-| `plugins/` | 15 | 1 | partial | L10 2/8 | plugin-provided dashboard routes; plugin host parity is L10-02; 1/15 present; lane L10 2/8 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +4 more |
-| `agent/` | 14 | 2 | partial | L16 0/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands; 2/14 present; lane L16 0/13 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; +11 more |
-| `cron/` | 6 | 0 | gap | L16 0/13, L8 9/9 | 0/6 present in src/cron.rs, src/cron; lane L16 0/13, L8 9/9 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; L16-03 `agent/native_manual_compaction.py` and agent wiring.; +10 more |
-| `speech/` | 6 | 2 | partial | L16 0/13, L13 1/5 | 2/6 present in src/speech.rs; lane L16 0/13, L13 1/5 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; L16-03 `agent/native_manual_compaction.py` and agent wiring.; +14 more |
-| `acp_adapter/` | 5 | 0 | gap | L9 5/12 | ACP adapter scripts; Rust `src/acp.rs` covers the editor protocol (L9-10), not these command surfaces; 0/5 present; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; +5 more |
-| `apps/` | 5 | 0 | gap | L15 5/6 | desktop/mobile launcher assets; no Rust counterpart (L12-04); lane L15 5/6 open: L15-04 every ported unit has a passing `diff` + `gate` with… |
-| `tui_gateway/` | 5 | 4 | partial | L9 5/12 | 4/5 present in src/gateway.rs; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; L9-07 Slack, Telegram, WhatsApp, Signal, Matrix, email/webh…; +4 more |
-| `gateway/` | 2 | 2 | covered | L9 5/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 2/2 present; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; +5 more |
+| `plugins/` | 15 | 1 | partial | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02; 1/15 present |
+| `agent/` | 14 | 2 | partial | L16 13/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands; 2/14 present |
+| `cron/` | 6 | 0 | gap | L16 13/13, L8 9/9 | 0/6 present in src/cron.rs, src/cron; lane L16 13/13, L8 9/9 has no open item |
+| `speech/` | 6 | 3 | partial | L16 13/13, L13 5/5 | 3/6 present in src/speech.rs; lane L16 13/13, L13 5/5 has no open item |
+| `acp_adapter/` | 5 | 0 | gap | L9 12/12 | ACP adapter scripts; Rust `src/acp.rs` covers the editor protocol (L9-10), not these command surfaces; 0/5 present |
+| `apps/` | 5 | 0 | gap | L15 6/6 | desktop/mobile launcher assets; no Rust counterpart (L12-04) |
+| `tui_gateway/` | 5 | 4 | partial | L9 12/12 | 4/5 present in src/gateway.rs; lane L9 12/12 has no open item |
+| `gateway/` | 2 | 2 | covered | L9 12/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 2/2 present |
 
 ## HTTP routes
 
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
-| `hermes_cli/` | 393 | 7 | partial | L16 0/13 | non-subcommand CLI modules; see the per-family rows; 7/393 present; lane L16 0/13 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; +11 more |
-| `plugins/` | 61 | 7 | partial | L10 2/8 | plugin-provided dashboard routes; plugin host parity is L10-02; 7/61 present; lane L10 2/8 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +4 more |
+| `hermes_cli/` | 393 | 15 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 15/393 present |
+| `plugins/` | 61 | 7 | partial | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02; 7/61 present |
 | `evals/` | 5 | 1 | partial | — | upstream evaluation harness; not shipped; 1/5 present |
-| `gateway/` | 5 | 1 | partial | L9 5/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 1/5 present; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; +5 more |
+| `gateway/` | 5 | 1 | partial | L9 12/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 1/5 present |
 
 ## Environment variables
 
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
-| `hermes_cli/` | 141 | 5 | partial | L16 0/13 | non-subcommand CLI modules; see the per-family rows; 5/141 present; lane L16 0/13 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; +11 more |
+| `hermes_cli/` | 141 | 6 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 6/141 present |
 | `scripts/` | 94 | 0 | gap | L14 4/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
 | `evals/` | 84 | 0 | gap | — | upstream evaluation harness; not shipped |
-| `agent/` | 62 | 0 | gap | L16 0/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands; 0/62 present; lane L16 0/13 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; +11 more |
-| `gateway/` | 43 | 0 | gap | L9 5/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 0/43 present; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; +5 more |
-| `plugins/` | 31 | 0 | gap | L10 2/8 | plugin-provided dashboard routes; plugin host parity is L10-02; 0/31 present; lane L10 2/8 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +4 more |
+| `agent/` | 62 | 0 | gap | L16 13/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands; 0/62 present |
+| `gateway/` | 43 | 0 | gap | L9 12/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 0/43 present |
+| `plugins/` | 31 | 0 | gap | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02; 0/31 present |
 | `optional-skills/` | 27 | 0 | gap | — | optional-skill script content; the skills hub installs it, it is not a compiled front-door command |
-| `tools/` | 14 | 2 | partial | L13 1/5 | 2/14 present in src/tools.rs, src/tools; lane L13 1/5 open: L13-01 ElevenLabs + command provider, voice list, streaming,…; L13-02 capture, chunking, transcript shaping, barge-in.; L13-04 job submit/poll, artifact storage. **partial:** submi…; +1 more |
-| `speech/` | 12 | 0 | gap | L16 0/13, L13 1/5 | 0/12 present in src/speech.rs; lane L16 0/13, L13 1/5 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; L16-03 `agent/native_manual_compaction.py` and agent wiring.; +14 more |
-| `tui_gateway/` | 11 | 0 | gap | L9 5/12 | 0/11 present in src/gateway.rs; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; L9-07 Slack, Telegram, WhatsApp, Signal, Matrix, email/webh…; +4 more |
-| `acp_adapter/` | 7 | 0 | gap | L9 5/12 | ACP adapter scripts; Rust `src/acp.rs` covers the editor protocol (L9-10), not these command surfaces; 0/7 present; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; +5 more |
+| `tools/` | 14 | 2 | partial | L13 5/5 | 2/14 present in src/tools.rs, src/tools; lane L13 5/5 has no open item |
+| `speech/` | 12 | 0 | gap | L16 13/13, L13 5/5 | 0/12 present in src/speech.rs; lane L16 13/13, L13 5/5 has no open item |
+| `tui_gateway/` | 11 | 0 | gap | L9 12/12 | 0/11 present in src/gateway.rs; lane L9 12/12 has no open item |
+| `acp_adapter/` | 7 | 0 | gap | L9 12/12 | ACP adapter scripts; Rust `src/acp.rs` covers the editor protocol (L9-10), not these command surfaces; 0/7 present |
 | `pm/` | 5 | 0 | gap | L14 4/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08); 0/5 present; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
-| `cli.py` | 4 | 0 | gap | L11 4/10 | 0/4 present in src/cli.rs, src/cli, src/cli.rs; lane L11 4/10 open: L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; L11-05 sections (model/tts/terminal/gateway/tools/telemetry/…; +3 more |
-| `cron/` | 4 | 0 | gap | L16 0/13, L8 9/9 | 0/4 present in src/cron.rs, src/cron; lane L16 0/13, L8 9/9 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; L16-03 `agent/native_manual_compaction.py` and agent wiring.; +10 more |
+| `cli.py` | 4 | 0 | gap | L11 10/10 | 0/4 present in src/cli.rs, src/cli, src/cli.rs; lane L11 10/10 has no open item |
+| `cron/` | 4 | 0 | gap | L16 13/13, L8 9/9 | 0/4 present in src/cron.rs, src/cron; lane L16 13/13, L8 9/9 has no open item |
 | `hermes_constants.py` | 4 | 0 | gap | L1 12/12 | 0/4 present in src/util.rs; lane L1 12/12 has no open item |
-| `terminal_backends/` | 4 | 0 | gap | L7 8/9 | 0/4 present in src/terminal.rs, src/terminal; lane L7 8/9 open: L7-03 host config, key/agent auth, workspace sync, reconnec… |
-| `approval/` | 3 | 0 | gap | L16 0/13, L5 14/14 | 0/3 present in src/approval.rs; lane L16 0/13, L5 14/14 open: L16-01 `hermes_cli/config_store.py`,; L16-02 `agent/media_input.py`,; L16-03 `agent/native_manual_compaction.py` and agent wiring.; +10 more |
+| `terminal_backends/` | 4 | 0 | gap | L7 9/9 | 0/4 present in src/terminal.rs, src/terminal; lane L7 9/9 has no open item |
+| `approval/` | 3 | 0 | gap | L16 13/13, L5 14/14 | 0/3 present in src/approval.rs; lane L16 13/13, L5 14/14 has no open item |
 | `hermes_bootstrap.py` | 3 | 0 | gap | — | 0/3 present in src/main.rs, src/util.rs; no checklist lane names this unit |
 | `tests/` | 3 | 0 | gap | — | upstream test suite; not shipped |
-| `apps/` | 2 | 0 | gap | L15 5/6 | desktop/mobile launcher assets; no Rust counterpart (L12-04); lane L15 5/6 open: L15-04 every ported unit has a passing `diff` + `gate` with… |
-| `bots/` | 2 | 0 | gap | L9 5/12 | 0/2 present in src/platforms.rs, src/platforms; lane L9 5/12 open: L9-01 every method in the v1.0.3 gateway, exact shapes,; L9-05 profiles, cron, kanban, memory, files, MCP over the g…; L9-07 Slack, Telegram, WhatsApp, Signal, Matrix, email/webh…; +4 more |
-| `skills/` | 2 | 0 | gap | L10 2/8 | bundled skill script content; not a compiled front-door command; 0/2 present; lane L10 2/8 open: L10-02 child process, RPC wire, HTTP auth, profile scoping,…; L10-04 tools, backends, providers, platforms, dashboard auth.; +4 more |
+| `apps/` | 2 | 0 | gap | L15 6/6 | desktop/mobile launcher assets; no Rust counterpart (L12-04) |
+| `bots/` | 2 | 0 | gap | L9 12/12 | 0/2 present in src/platforms.rs, src/platforms; lane L9 12/12 has no open item |
+| `skills/` | 2 | 0 | gap | L10 8/8 | bundled skill script content; not a compiled front-door command; 0/2 present |
 | `batch_runner.py` | 1 | 0 | gap | — | no Rust counterpart for this unit; no checklist lane names this unit |
 | `hermes_time.py` | 1 | 1 | covered | L1 12/12 | all 1/1 present in src/util.rs |
 | `persistence/` | 1 | 0 | gap | L3 12/12 | 0/1 present in src/persistence.rs; lane L3 12/12 has no open item |
-| `run_agent.py` | 1 | 0 | gap | L5 14/14, L11 4/10 | 0/1 present in src/agent.rs; lane L5 14/14, L11 4/10 open: L11-02 prompt, history, slash commands, streaming render,; L11-04 `models`, `model`, `providers`, picker, catalog; L11-05 sections (model/tts/terminal/gateway/tools/telemetry/…; +3 more |
-| `ui-tui/` | 1 | 0 | gap | L12 3/7 | no Rust counterpart for this unit; lane L12 3/7 open: L12-04 build/run the desktop shell, window lifecycle, tray/m…; L12-05 `desktop_preview`/`drive_preview`/annotate over CDP.; L12-06 theme tokens, skin engine, persistence.; +1 more |
+| `run_agent.py` | 1 | 0 | gap | L5 14/14, L11 10/10 | 0/1 present in src/agent.rs; lane L5 14/14, L11 10/10 has no open item |
+| `ui-tui/` | 1 | 0 | gap | L12 7/7 | no Rust counterpart for this unit; lane L12 7/7 has no open item |
 | `utils/` | 1 | 0 | gap | L1 12/12 | 0/1 present in src/util.rs; lane L1 12/12 has no open item |

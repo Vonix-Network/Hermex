@@ -1,10 +1,14 @@
 # Windows portability audit — `x86_64-pc-windows-gnu`
 
-Status: **first-pass audit** (cross-check fails at the library crate; tests and bins
-were not reached). This is the evidence behind L14-04 being **partial**: the Rust
-binary can be cross-compiled toward Windows on this host, but installer, service,
-autostart, tray and desktop packaging are missing. See
-`packaging/windows/README.md` for the installer gap list.
+Status: **compile port landed, runtime port partial.** The first-pass audit below
+recorded 17 library-crate errors; those were fixed (`q11`, commit `538410f`) and the
+crate now cross-compiles for `x86_64-pc-windows-gnu`. `q14` added Windows shell
+selection (`cmd.exe /C` for local terminal and process tools, `taskkill /T /F` tree
+teardown), `USERPROFILE\.hermes` fallback and best-effort `icacls` profile ACLs, and
+per-user `packaging/windows/install.ps1` / `uninstall.ps1`. L14-04 remains **partial**:
+gateway named-pipe control transport, ConPTY/Job Objects, service/tray/desktop UI and
+Windows-host runtime verification are still missing. See
+`packaging/windows/README.md` for the gap list.
 
 ## Method
 

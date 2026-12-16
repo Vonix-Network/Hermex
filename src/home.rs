@@ -31,7 +31,14 @@ pub struct ProfileHome {
 
 impl ProfileHome {
     pub fn resolve(requested: Option<&str>) -> Result<Self, AppError> {
-        Self::resolve_from(requested, env::var_os("HERMES_HOME"), env::var_os("HOME"))
+        let user_home = env::var_os("HOME").or_else(|| {
+            if cfg!(windows) {
+                env::var_os("USERPROFILE")
+            } else {
+                None
+            }
+        });
+        Self::resolve_from(requested, env::var_os("HERMES_HOME"), user_home)
     }
 
     pub fn resolve_from(
@@ -217,10 +224,41 @@ pub(crate) fn ensure_private_tree(
     Ok(())
 }
 
+#[cfg(windows)]
+fn windows_user_name() -> Option<String> {
+    env::var("USERNAME")
+        .ok()
+        .or_else(|| env::var("USER").ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+/// Best-effort owner-only ACL on a Windows profile directory: disable inheritance and grant the
+/// current user full control recursively. Missing `icacls` or a failed invocation is ignored so
+/// profile creation still succeeds on constrained hosts.
+#[cfg(windows)]
+fn restrict_windows_acl(path: &Path) {
+    use std::process::{Command, Stdio};
+
+    let Some(user) = windows_user_name() else {
+        return;
+    };
+    let grant = format!("{user}:(OI)(CI)F");
+    let _ = Command::new("icacls")
+        .arg(path)
+        .arg("/inheritance:r")
+        .arg("/grant:r")
+        .arg(grant)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 #[cfg(not(unix))]
 pub(crate) fn ensure_private_tree(
     path: &Path,
-    _protected_root: Option<&Path>,
+    protected_root: Option<&Path>,
 ) -> Result<(), AppError> {
     use std::fs;
 
@@ -230,6 +268,8 @@ pub(crate) fn ensure_private_tree(
         if current.as_os_str().is_empty() || current.parent().is_none() {
             continue;
         }
+        let protected =
+            current == path || protected_root.is_some_and(|root| current.starts_with(root));
         match fs::symlink_metadata(&current) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -238,10 +278,24 @@ pub(crate) fn ensure_private_tree(
                         current.display()
                     )));
                 }
+                #[cfg(windows)]
+                if protected {
+                    restrict_windows_acl(&current);
+                }
+                #[cfg(not(windows))]
+                let _ = protected;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 fs::create_dir(&current)?;
-                crate::util::fs_permissions::set_mode(&current, 0o700)?;
+                let metadata = fs::symlink_metadata(&current)?;
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(AppError::InvalidInput(format!(
+                        "profile path component changed during creation: {}",
+                        current.display()
+                    )));
+                }
+                #[cfg(windows)]
+                restrict_windows_acl(&current);
             }
             Err(error) => return Err(error.into()),
         }

@@ -63,6 +63,7 @@ use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
     ToolSchema, MAX_TOOL_TIMEOUT,
 };
+use crate::terminal::local::{default_shell_program, shell_args};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -560,7 +561,7 @@ fn remove_home(home: &Path) {
 }
 
 fn sanitized_command(home: &Path) -> Command {
-    sanitized_program("/bin/sh", home)
+    sanitized_program(default_shell_program(cfg!(windows)), home)
 }
 
 fn sanitized_program(program: &str, home: &Path) -> Command {
@@ -568,10 +569,22 @@ fn sanitized_program(program: &str, home: &Path) -> Command {
     command.env_clear();
     let path = std::env::var_os("PATH")
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                r"C:\Windows\System32;C:\Windows".into()
+            } else {
+                "/usr/local/bin:/usr/bin:/bin".into()
+            }
+        });
     command.env("PATH", path);
     command.env("HOME", home);
     command.env("TMPDIR", home);
+    #[cfg(windows)]
+    {
+        command.env("USERPROFILE", home);
+        command.env("TEMP", home);
+        command.env("TMP", home);
+    }
     for key in [
         "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL",
     ] {
@@ -604,7 +617,15 @@ fn resolve_workdir(context: &ToolContext, workdir: Option<&str>) -> Result<PathB
             Err(_) => context
                 .profile_home()
                 .map(|home| home.home.clone())
-                .unwrap_or_else(|| PathBuf::from("/")),
+                .unwrap_or_else(|| {
+                    if cfg!(windows) {
+                        std::env::var_os("USERPROFILE")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| PathBuf::from(r"C:\"))
+                    } else {
+                        PathBuf::from("/")
+                    }
+                }),
         },
     };
     let canonical = fs::canonicalize(&candidate).map_err(|_| {
@@ -637,8 +658,7 @@ struct SpawnOptions {
 fn pipe_command(home: &Path, command_text: &str, cwd: &Path) -> Command {
     let mut command = sanitized_command(home);
     command
-        .arg("-c")
-        .arg(command_text)
+        .args(shell_args(cfg!(windows), command_text))
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1839,13 +1859,18 @@ fn run_foreground(
     let deadline = Instant::now() + requested.min(remaining - FOREGROUND_DEADLINE_MARGIN);
     let home = create_private_home("fg")?;
     let marker = format!("__HERMES_CWD_{:016x}__", rand::random::<u64>());
-    let script = format!(
-        "{command_text}\n__hermes_rc=$?\nprintf '\\n{marker}%s\\n' \"$PWD\"\nexit $__hermes_rc"
-    );
+    let script = if cfg!(windows) {
+        format!(
+            "{command_text}\r\nset \"__hermes_rc=%ERRORLEVEL%\"\r\necho.\r\necho {marker}%CD%\r\nexit /b %__hermes_rc%\r\n"
+        )
+    } else {
+        format!(
+            "{command_text}\n__hermes_rc=$?\nprintf '\\n{marker}%s\\n' \"$PWD\"\nexit $__hermes_rc"
+        )
+    };
     let mut command = sanitized_command(&home);
     command
-        .arg("-c")
-        .arg(script)
+        .args(shell_args(cfg!(windows), &script))
         .current_dir(&cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

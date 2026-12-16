@@ -20,9 +20,10 @@
 # Notes:
 #   - A dedicated target directory is used by default so parallel Linux lanes
 #     are not disturbed; override with --target-dir or HERMES_WIN_TARGET_DIR.
-#   - The current tree does not pass the Windows cross-check (see
-#     docs/WINDOWS-PORT-AUDIT.md); the script exits with cargo's status so the
-#     log can be captured.
+#   - The library and binary compile for x86_64-pc-windows-gnu (see
+#     docs/WINDOWS-PORT-AUDIT.md); the script exits with cargo's status so any
+#     regression log can be captured. Install/uninstall scripts live in
+#     packaging/windows/.
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)

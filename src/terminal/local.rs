@@ -24,7 +24,10 @@ use std::os::unix::process::CommandExt;
 use super::streams::{lock_mutex, spawn_reader, BoundedCapture, StreamStats};
 use super::{BackendKind, TerminalBackend, TerminalError, TerminalOutcome, TerminalSpec};
 
+#[cfg(not(windows))]
 const PATH_FALLBACK: &str = "/usr/local/bin:/usr/bin:/bin";
+#[cfg(windows)]
+const PATH_FALLBACK: &str = r"C:\Windows\System32;C:\Windows";
 const MIN_POLL: Duration = Duration::from_millis(2);
 const MAX_POLL: Duration = Duration::from_millis(100);
 /// Grace between SIGTERM and SIGKILL when a process group is being torn down.
@@ -116,16 +119,55 @@ impl TerminalBackend for LocalBackend {
     }
 }
 
-/// The shell the local backend will use: `$SHELL` when it is an absolute executable file,
-/// otherwise `/bin/sh`.
-pub fn shell_path() -> PathBuf {
-    if let Some(value) = env::var_os("SHELL") {
-        let candidate = PathBuf::from(value);
-        if candidate.is_absolute() && is_executable_file(&candidate) {
-            return candidate;
-        }
+/// Default shell program for an OS family (`windows` is a parameter so both branches are
+/// testable on any host): `cmd.exe` on Windows, `/bin/sh` on Unix.
+pub const fn default_shell_program(windows: bool) -> &'static str {
+    if windows {
+        "cmd.exe"
+    } else {
+        "/bin/sh"
     }
-    PathBuf::from("/bin/sh")
+}
+
+/// Shell arguments (flag plus command text) for an OS family.
+/// Unix: `-c <command>`; Windows: `/C <command>`.
+pub fn shell_args(windows: bool, command: &str) -> Vec<OsString> {
+    let flag = if windows { "/C" } else { "-c" };
+    vec![OsString::from(flag), OsString::from(command)]
+}
+
+/// Program plus shell arguments used to execute `command` for an OS family.
+pub fn shell_command_for(windows: bool, command: &str) -> (PathBuf, Vec<OsString>) {
+    (
+        PathBuf::from(default_shell_program(windows)),
+        shell_args(windows, command),
+    )
+}
+
+/// The shell the local backend will use: on Unix `$SHELL` when it is an absolute executable
+/// file, otherwise `/bin/sh`; on Windows `%COMSPEC%` when it is an absolute executable file,
+/// otherwise `cmd.exe`.
+pub fn shell_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(value) = env::var_os("COMSPEC") {
+            let candidate = PathBuf::from(value);
+            if candidate.is_absolute() && is_executable_file(&candidate) {
+                return candidate;
+            }
+        }
+        return PathBuf::from(default_shell_program(true));
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(value) = env::var_os("SHELL") {
+            let candidate = PathBuf::from(value);
+            if candidate.is_absolute() && is_executable_file(&candidate) {
+                return candidate;
+            }
+        }
+        PathBuf::from(default_shell_program(false))
+    }
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -234,8 +276,7 @@ pub(crate) fn spawn_process(spec: &TerminalSpec) -> Result<SpawnedProcess, Termi
     let shell = shell_path();
     let mut command = Command::new(&shell);
     command
-        .arg("-c")
-        .arg(&spec.command)
+        .args(shell_args(cfg!(windows), &spec.command))
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -342,7 +383,12 @@ pub(crate) fn terminate_group(pid: u32) {
         thread::sleep(TERM_GRACE);
         signal_group(pid, Signal::KILL);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let _ = thread::sleep(TERM_GRACE);
+        taskkill_tree(pid);
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = pid;
 }
 
@@ -350,8 +396,21 @@ pub(crate) fn terminate_group(pid: u32) {
 pub(crate) fn kill_group_now(pid: u32) {
     #[cfg(unix)]
     signal_group(pid, Signal::KILL);
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    taskkill_tree(pid);
+    #[cfg(not(any(unix, windows)))]
     let _ = pid;
+}
+
+/// Terminate a Windows process tree (the closest safe equivalent of a POSIX process group).
+#[cfg(windows)]
+fn taskkill_tree(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 #[cfg(unix)]

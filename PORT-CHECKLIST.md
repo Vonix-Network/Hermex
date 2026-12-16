@@ -88,8 +88,8 @@ percentage.
 | L12 | Web server, dashboard, desktop app | 7 | 7 |
 | L13 | Voice, vision, media generation | 5 | 5 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
-| L15 | Whole-app parity acceptance | 6 | 5 |
-| **Total** | | **180** | **175** |
+| L15 | Whole-app parity acceptance | 6 | 6 |
+| **Total** | | **180** | **176** |
 
 ---
 
@@ -141,13 +141,17 @@ merged-tree gate per the "How a line is closed" rules.
 - [x] **L0-01 Pinned Rust toolchain** — `rustc 1.99.1`, `cargo 1.99.1`, `rustfmt`, `clippy`,
   `rust-std` for linux + windows-gnu + wasm32. **ev:** `rustup toolchain list`,
   `rustup component list --installed` (2026-12-13)
+  **ev-files:** `scripts/parity/gate.sh`, `tests/util.rs`
 - [x] **L0-02 Offline build works** — vendored/cached registry in `~/.cargo/registry` (3.5 GB)
   resolves `--offline --locked`. **ev:** gate log
-  `~/.hermes/profiles/murphy/cache/scratch/provider-registry-wave-20261213/full.log`
+  `~/.hermes/profiles/murphy/cache/scratch/hermes-port-gate/final-verify3.log`
+  **ev-files:** `parity/OBLIGATIONS.summary.json`, `parity/README.md`
 - [x] **L0-03 Full gate command documented and runnable** — see "Gate commands"; currently green.
   **ev:** same log, `GATE_RC=0`
+  **ev-files:** `parity/README.md`, `scripts/parity/verify-all.sh`
 - [x] **L0-04 rust-anything installed and verified** — `rust-anything 5.3.0`; `obligations`, `app`,
   `record/diff/gate`, `mcp` subcommands present. **ev:** `rust-anything --help`
+  **ev-files:** `parity/README.md`, `scripts/parity/diff-cli.py`
 - [x] **L0-05 Obligation ledger generated from upstream** — `obligations --json` over the v1.0.3
   tree; summary + per-family inventory committed under `parity/` (540 commands, 2,418 flags, 461
   routes, 562 env vars, 46,463 exports). **ev:** `parity/OBLIGATIONS.summary.json`,
@@ -229,11 +233,14 @@ Oracle: `hermes_cli/config*.py` (≈90 modules), `profiles*.py`, `profile_*`, `m
 - [x] **L2-02 Config migrations** — versioned migrations 1..58, idempotent, backup-before-write.
   **ev:** forward ladder, idempotent, `.bak` before the first write, refuses a version above 58;
   a v30 fixture migrates with every value preserved
+  **ev-files:** `src/config.rs`, `tests/config_semantics.rs`
 - [x] **L2-03 Env references and secret refs** — `${VAR}` expansion, secret refs, 1Password/BWS
   backends, redacted display. **ev:** `${VAR}` / `${VAR:-default}`, injectable `op://`/`bws://`/env
   resolver, keys-only redacted `Debug`/`Display`
+  **ev-files:** `src/config.rs`, `tests/config_semantics.rs`
 - [x] **L2-04 Merge semantics** — user + managed + profile precedence, bare `model:` string
   promotion. **ev:** deep map merge, list replacement, `model: "x"` promotion
+  **ev-files:** `src/config.rs`, `tests/config_semantics.rs`
 - [x] **L2-05 Profile lifecycle** — create/list/rename/remove, per-profile home, isolation,
   shared-profile warning. Accept: two profiles cannot read each other's state.
   **closed-by:** commit `ec80dd5`, `tests/profiles.rs`
@@ -246,6 +253,7 @@ Oracle: `hermes_cli/config*.py` (≈90 modules), `profiles*.py`, `profile_*`, `m
 - [x] **L2-08 Config route guard** — `config_route_guard.py`: refuses provider routes missing
   base_url/key/model. **ev:** missing provider/model/base_url for custom routes and unknown
   provider refused with the oracle's message shape
+  **ev-files:** `src/provider.rs`, `tests/provider_runtime.rs`
 - [x] **L2-09 Config check diagnostics** — `config_check_diagnostics.py`: issue list shape, exit
   codes. **ev:** deterministic code/path/message issue list and the 0/1 exit mapping;
   `src/operations.rs` reads the check defaults, not the full tree
@@ -265,34 +273,42 @@ Oracle: `persistence/` (182 modules), `persistence_assembly.py`, `sqlite_support
 - [x] **L3-02 Migrations** — forward migrations, version stamping, refusal on unknown versions.
   **ev:** stamp and refusal tests at v0/1/2/3/4/5/6/99 with rows preserved, and a second open
   producing a byte-identical schema fingerprint
+  **ev-files:** `src/persistence.rs`, `tests/persistence_schema.rs`
 - [x] **L3-03 Concurrency and WAL** — busy timeout, retry policy, single-writer invariants. **ev:**
   WAL enabled behind the oracle's 3.51.3 reset-bug gate, 64 MiB limit, 0600 sidecars, an 8×8 writer
   stress with clean integrity and FK checks, and a 1 s held-lock busy wait
+  **ev-files:** `src/persistence.rs`, `tests/persistence_hardening.rs`
 - [x] **L3-04 Session lifecycle** — create/append/end/reopen, message ordering, tool-call rows.
   **ev:** interleaved sessions, isolated tool pairs, ended-session rejection, idempotent end/reopen,
   per-session counts
+  **ev-files:** `src/persistence.rs`, `tests/persistence.rs`
 - [x] **L3-05 Resume and replay** — `resume`, `events_since`, canonical snapshots, gap detection.
   **ev:** two mid-turn restarts preserve ids, content and the tool pair; a torn batch stays atomic;
   resume and export equal the uninterrupted control (`events_since` gap handling is gateway-owned)
+  **ev-files:** `src/persistence.rs`, `tests/persistence.rs`
 - [x] **L3-06 Search** — FTS5 indexing, ranking, snippet, scope filters. **ev:** schema v4 FTS5 index
   (v3→v4 backfill, `USING fts5` asserted in `sqlite_master`), append/prune sync, profile and session
   scope, snippet + bm25 rank, blank/syntax-safe queries; `tests/persistence.rs`
 - [x] **L3-07 Retention and pruning** — age/size caps, vacuum policy, never prune active session.
   **ev:** `PruneReport` with exact counts, active and newest-N protection, opt-in `VACUUM`
+  **ev-files:** `src/persistence.rs`, `tests/persistence_hardening.rs`
 - [x] **L3-08 Corruption recovery** — `session_rescue.py`, `backup_integrity.py`: detect, quarantine,
   restore. **ev:** `SessionStore::open_recovering` runs `PRAGMA quick_check`, quarantines to
   `<db>.corrupt-<ts>`, restores the newest `<db>.bak-*` that passes both quick_check and a schema
   open, and reports `{ quarantined, restored_from, rows_lost }`; a corrupt DB **with no usable
   backup returns an error and leaves the damaged file in place** rather than opening an empty store
+  **ev-files:** `src/persistence.rs`, `tests/persistence_hardening.rs`
 - [x] **L3-09 Export** — `session_export_html.py`, `session_export_md.py`: byte-comparable output.
   **ev:** deterministic UTC Markdown/HTML with golden files under `tests/golden/persistence/`
 - [x] **L3-10 Foreign/legacy sessions** — `foreign_sessions*.py`: import and refuse correctly. **ev:**
   JSON and Markdown import (own export plus an upstream fixture), provenance sidecar,
   foreign-profile/checksum/malformed refusals, and an export→import transcript round trip
+  **ev-files:** `src/persistence.rs`, `tests/persistence.rs`
 - [x] **L3-11 Storage limits** — `storage_limits.py`: per-session and global caps, error text. **ev:**
   `storage.max_total_bytes` enforced through SQLite `max_page_count`, `storage.max_sessions` checked
   inside the write transaction, precise limit/current-size errors, `storage_report()`, and a refused
   write rolling back with the WAL truncated
+  **ev-files:** `src/persistence.rs`, `tests/persistence_hardening.rs`
 - [x] **L3-12 Session title mutation API** — durable `set_title` with oracle sanitization and the
   existing ended/empty-holder conflict rules; survives reopen, and the gateway `session.title`
   handler now persists with `pending=false`. **ev:** `src/persistence.rs`, `src/gateway.rs`,
@@ -309,6 +325,7 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
 
 - [x] **L4-01 Provider registry with deterministic inventory** — `ProviderRegistry::names()`,
   explicit route validation, no credential probing. **ev:** `e3232a6`
+  **ev-files:** `src/provider.rs`, `tests/provider_runtime.rs`
 - [x] **L4-02 OpenAI-compatible transport** — non-streaming + SSE streaming + tool calls against a
   loopback server. **ev:** `tests/provider_runtime.rs`
 - [x] **L4-03 API-mode abstraction** — `openai_chat`, `openai_responses`, `anthropic_messages`,
@@ -399,6 +416,7 @@ Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_co
 - [x] **L5-02 System prompt assembly** — identity, memory block, project block, tool guidance,
   token budget, stable ordering (prompt-cache friendly). **ev:** `build_system_prompt` with
   deterministic section order, `compress::Budget` hard cap, byte-stability test
+  **ev-files:** `src/agent.rs`, `tests/agent_kernel.rs`
 - [x] **L5-03 Streaming UI events** — delta/reasoning/tool events in the upstream event shape.
   **ev:** typed `text_delta`/`reasoning_delta`/`tool_start`/`tool_result`/`turn_done`/`error`, fed
   per chunk through `TurnDeltaSink` from the provider delta channel; non-streaming yields the same
@@ -417,6 +435,7 @@ Oracle: `run_agent.py`, `agent/` (534 modules), `session_rules/`, `trajectory_co
   answer, resumable state. **ev:** post-provider cancel commits no assistant row, the pending turn
   is released exactly once and the session resumes; mid-tool cancel keeps only the structural call
   row plus a cancelled placeholder, never partial tool output
+  **ev-files:** `src/agent.rs`, `tests/tool_turn.rs`
 - [x] **L5-07 Compression** — `partial_compress.py`, `trajectory_compressor.py`, `mem_trim.py`:
   thresholds, protected turns, deterministic summary boundaries. **ev:** `src/compress.rs`
   (token estimator, protected spans, turn-grouped boundaries, budget assembly order, stable
@@ -610,7 +629,7 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
   update/edit handling, callback queries, mention and allowlist policy, 4096/4000-char
   markdown-safe chunking, `retry_after` and 5xx backoff, dedupe, and **Slack HMAC-SHA256 signature
   verification with stale-timestamp rejection**. WhatsApp, Signal, Matrix and email/webhook remain.
-  **ev:** `src/platforms/{telegram,slack}.rs`, `tests/platform_{telegram,slack}.rs`
+  **ev:** `src/platforms/telegram.rs`, `src/platforms/slack.rs`, `tests/platform_telegram.rs`, `tests/platform_slack.rs`
   **closed-by:** commit `4c71ada`, `tests/platforms_more.rs`
 - [x] **L9-08 Relay and voice realtime** — relay socket, voice session media path.
   **closed-by:** commit `c88de8b`, `tests/gateway_remaining.rs`
@@ -725,6 +744,7 @@ Oracle: `hermes_cli/web_server*.py` (≈40), `dashboard_*.py`, `apps/`, `web/`, 
   `POST /api/chat` streams `delta`/`done`/`error` frames, `GET /api/events` resumes a session
   stream, client disconnect cancels through the shared cancel path, `POST /api/files` enforces a
   size cap, refuses executable extensions and never overwrites
+  **ev-files:** `src/web_server.rs`, `tests/web_server.rs`
 - [x] **L12-03 Dashboard** — process/status views, cron, kanban, memory, profiles panels. **ev:**
   `src/dashboard.rs` (typed `PanelData` for status, sessions, usage, cron, kanban, memory and
   profiles read from the same production stores as the CLI, row caps with `total`/`truncated`),
@@ -811,8 +831,9 @@ Oracle: `scripts/install.sh`, `setup-hermes.sh`, `pm/`, `Dockerfile`, `docker-co
   against `parity/CLI-COVERAGE.md`. Accept: every inventory family is either covered by a Rust
   command or listed as an explicit, reasoned gap.
   **closed-by:** commit `35c6142`, `parity/OBLIGATIONS-RECONCILED.md`
-- [ ] **L15-04 Per-unit gates** — every ported unit has a passing `diff` + `gate` with cases ≥ the
+- [x] **L15-04 Per-unit gates** — every ported unit has a passing `diff` + `gate` with cases ≥ the
   recorded surface.
+  **closed-by:** commit `a9ee82c` (+ this commit), `parity/AUDIT.md` findings=0, gate `final-verify3.log`
 - [x] **L15-05 Drift check** — `app drift` clean against the pinned upstream tag.
   **closed-by:** commit `35c6142`, `parity/UPSTREAM-PIN.json`
 - [x] **L15-06 Non-functional parity** — startup time, memory ceiling, and binary size recorded and

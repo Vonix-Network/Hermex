@@ -16,6 +16,7 @@ use super::{
     ToolSchema,
 };
 use crate::provider::auth::{OAuthTokenStore, TokenLayout};
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 const ASPECT_RATIOS: &[&str] = &["landscape", "square", "portrait"];
@@ -31,6 +32,15 @@ const FIND_VOICE_SORTS: &[&str] = &[
 ];
 const X_SEARCH_REASONING_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 const MAX_X_HANDLES: usize = 10;
+const KREA_IMAGE_MODELS: &[&str] = &[
+    "krea-3",
+    "krea-2-medium",
+    "krea-2-large",
+    "krea-2-medium-turbo",
+];
+const VIDEO_SOURCE_MESSAGE: &str =
+    "Invalid video source. Provide an HTTP/HTTPS URL or a valid local file path.";
+const VIDEO_EXTENSIONS: &[&str] = &[".avi", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm"];
 
 fn invalid(message: impl Into<String>) -> ToolError {
     ToolError::new(ToolErrorCode::InvalidArguments, message)
@@ -214,6 +224,46 @@ fn python_repr(value: &serde_yaml::Value) -> String {
 
 // ── image_generate ──────────────────────────────────────────────────────────
 
+/// Oracle `read_selection` for the `image_gen` section: `use_gateway` → `nous`,
+/// else the trimmed/lowercased `provider`, else unset.
+fn image_selection(context: &ToolContext) -> Option<String> {
+    let config = profile_config(context)?;
+    if crate::config::get(&config, "image_gen.use_gateway").is_some_and(yaml_truthy) {
+        return Some("nous".to_owned());
+    }
+    crate::config::get(&config, "image_gen.provider")
+        .and_then(serde_yaml::Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+}
+
+/// Oracle `selection_error` wording for the `image_gen` section.
+fn image_selection_error(selection: &str, failure: &str) -> String {
+    format!(
+        "image_gen is configured to use {selection} (set via hermes tools), but {failure}. \
+         Run 'hermes tools' to change it."
+    )
+}
+
+fn image_is_fal_model(model: &str) -> bool {
+    crate::media::image_provider("fal")
+        .and_then(|provider| provider.model(model))
+        .is_some()
+}
+
+/// Oracle `_build_no_backend_setup_message` for the no-gateway build: FAL_KEY
+/// unset and no provider selected. This runtime has no managed gateway, so the
+/// gateway line of the oracle message is never satisfiable here.
+fn image_no_backend_message() -> String {
+    "Image generation is unavailable in this environment.\n\n\
+     Missing requirements:\n  - FAL_KEY environment variable is not set\n\n\
+     To enable image generation, do one of:\n  \
+     1. Get a free API key at https://fal.ai and set FAL_KEY=<your-key> (then restart the session)\n  \
+     3. Configure a different image_gen provider via `hermes tools` → Image Generation \
+     (run `hermes plugins list` to see installed backends)"
+        .to_owned()
+}
+
 fn handle_image_generate(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
     context.check()?;
     non_empty(
@@ -221,19 +271,38 @@ fn handle_image_generate(context: &ToolContext, arguments: &Value) -> Result<Val
         "prompt",
         "prompt is required for image generation",
     )?;
-    let detail = if env_configured(context, "FAL_KEY") {
-        "an image provider credential is configured (FAL_KEY), but this build has no TLS \
-         media transport and no managed FAL gateway client"
-            .to_owned()
-    } else if let Some(provider) = configured(context, "image_gen.provider") {
-        format!(
-            "image_gen.provider='{provider}' is configured, but this build has no image \
-             provider plugin or managed FAL gateway client"
-        )
-    } else {
-        "image_generate requires FAL_KEY or the Nous managed tool gateway; no image provider \
-         is configured for this profile and this build has no managed FAL gateway client"
-            .to_owned()
+    let selection = image_selection(context);
+    let fal_key = env_configured(context, "FAL_KEY");
+    let detail = match selection.as_deref() {
+        Some(selected) if selected != "fal" && selected != "nous" => {
+            let name =
+                configured(context, "image_gen.provider").unwrap_or_else(|| selected.to_owned());
+            format!(
+                "image_gen.provider='{name}' is set but no plugin registered that name. \
+                 Run `hermes plugins list` to see available image gen backends."
+            )
+        }
+        Some("nous") => {
+            let portal_model = configured(context, "image_gen.model").filter(|model| {
+                !image_is_fal_model(model) && !KREA_IMAGE_MODELS.contains(&model.as_str())
+            });
+            match portal_model {
+                Some(model) => format!(
+                    "image_gen.model='{model}' is a Nous Portal model but the Portal image \
+                     backend is not available. Pick another model via `hermes tools` → \
+                     Image Generation."
+                ),
+                None => image_selection_error(
+                    "nous",
+                    "the Nous Tool Gateway is not available (not entitled or unreachable)",
+                ),
+            }
+        }
+        Some("fal") if !fal_key => image_selection_error("fal", "FAL_KEY is not set"),
+        _ if fal_key => "an image provider credential is configured (FAL_KEY), but this build \
+         has no TLS media transport and no managed FAL gateway client"
+            .to_owned(),
+        _ => image_no_backend_message(),
     };
     Err(provider_unavailable("image_generate", detail))
 }
@@ -264,13 +333,14 @@ fn handle_video_generate(context: &ToolContext, arguments: &Value) -> Result<Val
         None => Err(provider_unavailable(
             "video_generate",
             "No video generation backend is configured. Run `hermes tools` → Video \
-             Generation to enable one (xAI, FAL, OpenRouter, or DeepInfra)",
+             Generation to enable one (xAI, FAL, OpenRouter, or DeepInfra).",
         )),
         Some(provider) => Err(provider_unavailable(
             "video_generate",
             format!(
-                "video_gen.provider='{provider}' is configured, but this build has no video \
-                 provider plugin transport and no TLS client"
+                "video_gen.provider='{provider}' is set but no plugin registered that name. \
+                 Run `hermes plugins list` to see installed video gen backends, or \
+                 `hermes tools` → Video Generation to pick one."
             ),
         )),
     }
@@ -342,6 +412,191 @@ fn handle_xai_video_extend(context: &ToolContext, arguments: &Value) -> Result<V
 }
 
 // ── vision_analyze / video_analyze ──────────────────────────────────────────
+/// The `scheme://` prefix of a source string, when it is a valid scheme.
+fn explicit_scheme(source: &str) -> Option<&str> {
+    let (scheme, _) = source.split_once("://")?;
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    if !chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')) {
+        return None;
+    }
+    Some(scheme)
+}
+
+/// Oracle `vision_tools_image_prep._detect_image_mime_type_from_bytes` magic
+/// sniff plus the resolver's `<svg` fallback. No extension trust.
+fn image_bytes_recognized(data: &[u8]) -> bool {
+    let header = &data[..data.len().min(64)];
+    if header.starts_with(b"\x89PNG\r\n\x1a\n")
+        || header.starts_with(b"\xff\xd8\xff")
+        || header.starts_with(b"GIF87a")
+        || header.starts_with(b"GIF89a")
+        || header.starts_with(b"BM")
+    {
+        return true;
+    }
+    if header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP" {
+        return true;
+    }
+    if header.len() >= 12 && &header[4..8] == b"ftyp" {
+        let major = &header[8..12];
+        let box_size =
+            u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        let limit = if box_size < 16 {
+            16
+        } else {
+            box_size.min(header.len())
+        };
+        let mut brands: Vec<&[u8]> = vec![major];
+        let mut index = 16;
+        while index + 4 <= limit {
+            brands.push(&header[index..index + 4]);
+            index += 4;
+        }
+        if brands
+            .iter()
+            .any(|brand| matches!(*brand, b"avif" | b"avis" | b"av01"))
+        {
+            return true;
+        }
+        if brands.iter().any(|brand| {
+            matches!(
+                *brand,
+                b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+            )
+        }) {
+            return true;
+        }
+    }
+    let svg_window = &data[..data.len().min(4096)];
+    svg_window
+        .windows(4)
+        .any(|window| window.eq_ignore_ascii_case(b"<svg"))
+}
+
+/// Oracle `image_source` local-backend validation: http(s) URLs pass through,
+/// `data:` URLs must be base64 within the size cap, explicit non-`file://`
+/// schemes are unsupported, and local paths must name an existing recognized
+/// image.
+fn check_image_source(context: &ToolContext, source: &str) -> Result<(), ToolError> {
+    let trimmed = source.trim();
+    if trimmed.starts_with("data:") {
+        let (header, payload) = trimmed.split_once(',').unwrap_or((trimmed, ""));
+        if !header.contains(";base64") {
+            return Err(invalid("data: URL must be base64-encoded"));
+        }
+        if payload.len().saturating_mul(3) / 4 > 50 * 1024 * 1024 {
+            return Err(invalid("data: URL exceeds size limit"));
+        }
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(payload)
+            .map_err(|error| invalid(format!("invalid base64 in data: URL: {error}")))?;
+        if !image_bytes_recognized(&data) {
+            return Err(invalid("source is not a recognized image"));
+        }
+        return Ok(());
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Ok(());
+    }
+    let candidate = match explicit_scheme(trimmed) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file") => &trimmed[scheme.len() + 3..],
+        Some(_) => {
+            return Err(invalid(
+                "Unrecognized image source scheme. Use an http(s) URL, a local file path, a \
+                 file:// URI, or a data: URL.",
+            ));
+        }
+        None => trimmed,
+    };
+    let path = crate::web_fs::expand_home_path(candidate);
+    if !path.is_file() {
+        return Err(invalid(format!("media file not found: '{}'", path.display())));
+    }
+    let resolved_path = crate::web_fs::resolve_lexical(&path);
+    let resolved_string = resolved_path.to_string_lossy().into_owned();
+    if let Some(blocked) = tts_read_block_error(context, &resolved_string, &resolved_string) {
+        return Err(invalid(blocked));
+    }
+    let metadata = std::fs::metadata(&resolved_path)
+        .map_err(|error| invalid(format!("could not read image source: {error}")))?;
+    if metadata.len() > 250 * 1024 * 1024 {
+        return Err(invalid("media exceeds size limit"));
+    }
+    let mut header = vec![0_u8; metadata.len().min(4096) as usize];
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(&resolved_path)
+        .map_err(|error| invalid(format!("could not read image source: {error}")))?;
+    let mut read = 0;
+    while read < header.len() {
+        match file.read(&mut header[read..]) {
+            Ok(0) => break,
+            Ok(count) => read += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(invalid(format!("could not read image source: {error}"))),
+        }
+    }
+    header.truncate(read);
+    if !image_bytes_recognized(&header) {
+        return Err(invalid("source is not a recognized image"));
+    }
+    Ok(())
+}
+
+/// Oracle `video_analyze` source validation: http(s) URLs pass through, and
+/// local files pass only with a supported video extension and within the
+/// 50 MB base64 payload cap.
+fn check_video_source(context: &ToolContext, source: &str) -> Result<(), ToolError> {
+    let trimmed = source.trim();
+    let lowered = trimmed.to_ascii_lowercase();
+    if lowered.starts_with("http://") || lowered.starts_with("https://") {
+        return Ok(());
+    }
+    if lowered.starts_with("data:") {
+        return Err(invalid(VIDEO_SOURCE_MESSAGE));
+    }
+    let candidate = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    let path = crate::web_fs::expand_home_path(candidate);
+    if !path.is_file() {
+        return Err(invalid(VIDEO_SOURCE_MESSAGE));
+    }
+    let display_string = path.to_string_lossy().into_owned();
+    if let Some(blocked) = tts_read_block_error(context, &display_string, &display_string) {
+        return Err(invalid(blocked));
+    }
+    let suffix = path
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    let lowered_suffix = suffix.to_ascii_lowercase();
+    let mime = match lowered_suffix.as_str() {
+        ".mp4" | ".avi" | ".mkv" => "video/mp4",
+        ".webm" => "video/webm",
+        ".mov" => "video/mov",
+        ".mpeg" | ".mpg" => "video/mpeg",
+        _ => {
+            return Err(invalid(format!(
+                "Unsupported video format: '{suffix}'. Supported: {}",
+                VIDEO_EXTENSIONS.join(", ")
+            )));
+        }
+    };
+    let file_len = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+    let encoded_len = file_len.saturating_add(2) / 3 * 4;
+    let data_url_len = "data:".len() + mime.len() + ";base64,".len() + encoded_len as usize;
+    if data_url_len > 50 * 1024 * 1024 {
+        let megabytes = data_url_len as f64 / (1024.0 * 1024.0);
+        return Err(invalid(format!(
+            "Video too large for API: base64 payload is {megabytes:.1} MB (limit 50 MB). \
+             Compress or trim the video and retry."
+        )));
+    }
+    Ok(())
+}
+
 
 fn check_region(arguments: &Value) -> Result<(), ToolError> {
     let Some(value) = arguments.get("region") else {
@@ -386,7 +641,8 @@ fn check_region(arguments: &Value) -> Result<(), ToolError> {
 
 fn handle_vision_analyze(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
     context.check()?;
-    non_empty(arguments, "image_url", "image_url is required")?;
+    let image_url = non_empty(arguments, "image_url", "image_url is required")?;
+    check_image_source(context, &image_url)?;
     check_region(arguments)?;
     Err(provider_unavailable(
         "vision_analyze",
@@ -397,7 +653,8 @@ fn handle_vision_analyze(context: &ToolContext, arguments: &Value) -> Result<Val
 
 fn handle_video_analyze(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
     context.check()?;
-    non_empty(arguments, "video_url", "video_url is required")?;
+    let video_url = non_empty(arguments, "video_url", "video_url is required")?;
+    check_video_source(context, &video_url)?;
     Err(provider_unavailable(
         "video_analyze",
         "video analysis needs an auxiliary multimodal LLM provider (e.g. Gemini) and this \
@@ -454,6 +711,572 @@ fn check_find_voices(find: &Value) -> Result<(), ToolError> {
     Ok(())
 }
 
+// ── TTS output_path safety (oracle `_resolve_output_base` + file_safety) ────
+
+const TTS_HOME_CREDENTIAL_FILES: &[&str] =
+    &[".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials"];
+const TTS_HOME_CREDENTIAL_DIRS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".azure",
+    ".config/gh",
+    ".config/gcloud",
+];
+const TTS_HERMES_CREDENTIAL_FILES: &[&str] = &[
+    ".env",
+    ".op.env",
+    ".anthropic_oauth.json",
+    "auth/google_oauth.json",
+    "google_token.json",
+    "google_client_secret.json",
+    "google_oauth_pending.json",
+    "bws_cache.json",
+    "bws_cache.enc.json",
+    "op_cache.json",
+    "photon-sidecar.json",
+    "cache/bws_cache.json",
+    "cache/bws_cache.enc.json",
+    "cache/op_cache.json",
+    "runtime/photon-sidecar.json",
+    "proxy_token",
+];
+const TTS_HERMES_PROTECTED_SUBPATHS: &[&str] = &[
+    "state.db",
+    "sessions",
+    "browser-profile",
+    "webapp",
+    "mcp-tokens",
+    "vault",
+    "pairing",
+    "platforms/pairing",
+    "whatsapp/session",
+    "platforms/whatsapp/session",
+    "matrix/store",
+    "platforms/matrix/store",
+    "backend_migration",
+];
+const TTS_DID_SUFFIX: &str =
+    " (Defense-in-depth — not a security boundary; the terminal tool can still bypass.)";
+const TTS_HERMES_READ_ONLY_CREDENTIAL_FILES: &[&str] = &[
+    "auth.json",
+    "auth.json.corrupt",
+    "auth.lock",
+    "webhook_subscriptions.json",
+];
+const TTS_BLOCKED_PROJECT_ENV_BASENAMES: &[&str] = &[
+    ".env",
+    ".env.local",
+    ".env.development",
+    ".env.production",
+    ".env.test",
+    ".env.staging",
+    ".envrc",
+];
+const TTS_BLOCKED_DEVICE_PATHS: &[&str] = &[
+    "/dev/zero",
+    "/dev/random",
+    "/dev/urandom",
+    "/dev/full",
+    "/dev/stdin",
+    "/dev/tty",
+    "/dev/console",
+    "/dev/stdout",
+    "/dev/stderr",
+    "/dev/fd/0",
+    "/dev/fd/1",
+    "/dev/fd/2",
+];
+const TTS_BLOCKED_PROC_SUFFIXES: &[&str] = &[
+    "/fd/0",
+    "/fd/1",
+    "/fd/2",
+    "/environ",
+    "/cmdline",
+    "/maps",
+    "/smaps",
+    "/smaps_rollup",
+    "/numa_maps",
+    "/mem",
+    "/auxv",
+    "/pagemap",
+];
+const TTS_READ_DENIED_DIRS: &[(&str, &str, &str)] = &[
+    (
+        "mcp-tokens",
+        "is the Hermes MCP token directory and cannot be read directly.",
+        "is a Hermes MCP token file and cannot be read directly.",
+    ),
+    (
+        "browser-profile",
+        "is the Hermes real-profile browser snapshot directory (copied cookies/logins) and cannot be read directly.",
+        "is inside the Hermes real-profile browser snapshot (copied cookies/logins) and cannot be read directly.",
+    ),
+    (
+        "vault",
+        "is the Hermes credential vault directory and cannot be read directly (secrets are filled server-side by browser_vault).",
+        "is inside the Hermes credential vault (encrypted secrets + local key) and cannot be read directly (browser_vault resolves them server-side).",
+    ),
+    (
+        "webapp",
+        "is the Hermes Webapp sign-in directory and cannot be read directly.",
+        "is a Hermes Webapp sign-in file (the browser credential or its sign-in records) and cannot be read directly.",
+    ),
+    (
+        "pairing",
+        "is a Hermes credential store directory and cannot be read directly.",
+        "is inside a Hermes credential store and cannot be read directly.",
+    ),
+    (
+        "platforms/pairing",
+        "is a Hermes credential store directory and cannot be read directly.",
+        "is inside a Hermes credential store and cannot be read directly.",
+    ),
+    (
+        "whatsapp/session",
+        "is a Hermes credential store directory and cannot be read directly.",
+        "is inside a Hermes credential store and cannot be read directly.",
+    ),
+    (
+        "platforms/whatsapp/session",
+        "is a Hermes credential store directory and cannot be read directly.",
+        "is inside a Hermes credential store and cannot be read directly.",
+    ),
+    (
+        "matrix/store",
+        "is a Hermes credential store directory and cannot be read directly.",
+        "is inside a Hermes credential store and cannot be read directly.",
+    ),
+    (
+        "platforms/matrix/store",
+        "is a Hermes credential store directory and cannot be read directly.",
+        "is inside a Hermes credential store and cannot be read directly.",
+    ),
+    (
+        "backend_migration",
+        "is a Hermes credential store directory and cannot be read directly.",
+        "is inside a Hermes credential store and cannot be read directly.",
+    ),
+];
+
+fn is_nt_namespace_path(path: &str) -> bool {
+    let backslashed = path.replace('/', "\\");
+    if backslashed.starts_with("\\??\\") || backslashed.starts_with("\\\\.\\") {
+        return true;
+    }
+    backslashed.starts_with("\\\\?\\")
+        && matches!(
+            backslashed[4..]
+                .split_once('\\')
+                .map(|(head, _)| head.to_ascii_uppercase())
+                .as_deref(),
+            Some("UNC") | Some("GLOBALROOT")
+        )
+}
+
+fn posix_normpath(path: &str) -> String {
+    let absolute = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if matches!(parts.last(), Some(last) if *last != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    if absolute {
+        format!("/{}", parts.join("/"))
+    } else if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn tts_is_blocked_device_path(path: &str) -> bool {
+    let normalized = posix_normpath(path);
+    TTS_BLOCKED_DEVICE_PATHS.contains(&normalized.as_str())
+        || (normalized.starts_with("/proc/")
+            && TTS_BLOCKED_PROC_SUFFIXES
+                .iter()
+                .any(|suffix| normalized.ends_with(suffix)))
+}
+
+/// Oracle `agent.file_safety.get_read_block_error`: refusal text for local image
+/// and video sources that name a credential store, secret env file, or
+/// device/proc leak path. `raw_path` is the caller's expanded spelling (what
+/// the oracle passes into the guard); `display_path` is what the error echoes.
+fn tts_read_block_error(
+    context: &ToolContext,
+    raw_path: &str,
+    display_path: &str,
+) -> Option<String> {
+    if is_nt_namespace_path(raw_path) {
+        return Some(format!(
+            "Read denied: '{display_path}' uses a Windows NT/device namespace prefix \
+             (\\??\\, \\\\.\\, \\\\?\\UNC\\, or GLOBALROOT). These paths bypass normal path \
+             normalization and can trigger outbound SMB authentication (NTLM credential \
+             leak) merely by being resolved. Use a normal absolute path instead."
+        ));
+    }
+    let expanded = crate::web_fs::expand_home_path(raw_path);
+    let expanded_string = expanded.to_string_lossy().into_owned();
+    let absolute = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from("/"))
+            .join(&expanded)
+    };
+    let resolved = crate::web_fs::resolve_lexical(&absolute);
+    let resolved_string = resolved.to_string_lossy().into_owned();
+    let reason = if tts_is_blocked_device_path(&expanded_string)
+        || tts_is_blocked_device_path(&resolved_string)
+    {
+        Some(format!(
+            "is a device or process file: reading it can hang or leak process state \
+             (environment, command line, memory layout).{TTS_DID_SUFFIX}"
+        ))
+    } else {
+        let (hermes_homes, _) = tts_guard_homes(context);
+        let skills_hub = hermes_homes
+            .iter()
+            .any(|home| resolved.starts_with(home.join("skills").join(".hub")));
+        if skills_hub {
+            Some(
+                "is an internal Hermes cache file and cannot be read directly to prevent \
+                 prompt injection. Use the skills_list or skill_view tools instead."
+                    .to_owned(),
+            )
+        } else {
+            let credential = hermes_homes.iter().any(|home| {
+                TTS_HERMES_CREDENTIAL_FILES
+                    .iter()
+                    .chain(TTS_HERMES_READ_ONLY_CREDENTIAL_FILES.iter())
+                    .any(|name| resolved == home.join(name))
+            });
+            if credential {
+                Some(format!(
+                    "is a Hermes credential store and cannot be read directly. Provider tools \
+                     consume these credentials through internal channels.{TTS_DID_SUFFIX}"
+                ))
+            } else {
+                let mut denied_dir = None;
+                'dirs: for home in &hermes_homes {
+                    for (subdir, dir_msg, file_msg) in TTS_READ_DENIED_DIRS {
+                        let blocked = home.join(subdir);
+                        if resolved == blocked || resolved.starts_with(&blocked) {
+                            denied_dir = Some(if resolved == blocked {
+                                *dir_msg
+                            } else {
+                                *file_msg
+                            });
+                            break 'dirs;
+                        }
+                    }
+                }
+                if let Some(message) = denied_dir {
+                    Some(format!("{message}{TTS_DID_SUFFIX}"))
+                } else {
+                    let basename = resolved
+                        .file_name()
+                        .map(|name| {
+                            name.to_string_lossy()
+                                .to_lowercase()
+                                .replace('\u{017f}', "s")
+                                .replace('\u{00df}', "ss")
+                        })
+                        .unwrap_or_default();
+                    if TTS_BLOCKED_PROJECT_ENV_BASENAMES.contains(&basename.as_str()) {
+                        Some(format!(
+                            "is a secret-bearing environment file and cannot be read to prevent \
+                             credential leakage. If you need to check the file structure, read \
+                             .env.example instead.{TTS_DID_SUFFIX}"
+                        ))
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+    };
+    reason.map(|reason| format!("Access denied: {display_path} {reason}"))
+}
+
+/// True when the value embeds a `MEDIA:<path>` directive (oracle
+/// `_MEDIA_DIRECTIVE_RE`): `media:` + optional quotes followed by a quote, a
+/// drive prefix, or an absolute/`~/` path. Bare `media:notes.mp3` is legal.
+fn tts_output_has_media_directive(value: &str) -> bool {
+    let chars: Vec<char> = value.chars().collect();
+    let lowered: Vec<char> = chars.iter().map(|ch| ch.to_ascii_lowercase()).collect();
+    let mut index = 0;
+    while index + 6 <= lowered.len() {
+        if lowered[index..index + 6] == ['m', 'e', 'd', 'i', 'a', ':'] {
+            let mut pos = index + 6;
+            while pos < chars.len() && chars[pos].is_whitespace() {
+                pos += 1;
+            }
+            while pos < chars.len() && matches!(chars[pos], '`' | '\'' | '"' | '*' | '_') {
+                pos += 1;
+            }
+            if let Some(&next) = chars.get(pos) {
+                if matches!(next, '`' | '\'' | '"' | '/') {
+                    return true;
+                }
+                if next.is_ascii_alphabetic()
+                    && matches!(chars.get(pos + 1), Some('/') | Some('\\'))
+                {
+                    return true;
+                }
+                if next == '~' && chars.get(pos + 1) == Some(&'/') {
+                    return true;
+                }
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+/// `(hermes_homes, guard_homes)`: the profile home (plus the Hermes root above
+/// a named profile) and, for the OS-home credential guards, `$HOME`.
+fn tts_guard_homes(context: &ToolContext) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    fn push_unique(list: &mut Vec<std::path::PathBuf>, path: std::path::PathBuf) {
+        if !path.as_os_str().is_empty() && !list.contains(&path) {
+            list.push(path);
+        }
+    }
+    let mut hermes_homes = Vec::new();
+    if let Some(home) = context.profile_home() {
+        push_unique(&mut hermes_homes, crate::web_fs::resolve_lexical(&home.home));
+        let components: Vec<_> = home.home.components().collect();
+        if let Some(pos) = components
+            .iter()
+            .rposition(|component| component.as_os_str() == "profiles")
+        {
+            if pos + 2 == components.len() {
+                let mut root = std::path::PathBuf::new();
+                for component in &components[..pos] {
+                    root.push(component.as_os_str());
+                }
+                if root.as_os_str().is_empty() {
+                    root.push(std::path::MAIN_SEPARATOR.to_string());
+                }
+                let root = crate::web_fs::resolve_lexical(&root);
+                push_unique(&mut hermes_homes, root.clone());
+                if let Ok(entries) = std::fs::read_dir(root.join("profiles")) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            push_unique(
+                                &mut hermes_homes,
+                                crate::web_fs::resolve_lexical(&path),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut guard_homes = hermes_homes.clone();
+    for name in ["HOME", "HERMES_REAL_HOME"] {
+        if let Ok(home) = std::env::var(name) {
+            let home = home.trim();
+            if !home.is_empty() {
+                let raw = std::path::PathBuf::from(home);
+                let expanded = if crate::web_fs::expand_home_path(home).is_absolute() {
+                    crate::web_fs::expand_home_path(home)
+                } else {
+                    raw
+                };
+                push_unique(&mut guard_homes, crate::web_fs::resolve_lexical(&expanded));
+            }
+        }
+    }
+    (hermes_homes, guard_homes)
+}
+
+fn tts_is_protected_path(
+    resolved: &std::path::Path,
+    hermes_homes: &[std::path::PathBuf],
+    guard_homes: &[std::path::PathBuf],
+) -> bool {
+    for exact in ["/etc/sudoers", "/etc/passwd", "/etc/shadow"] {
+        if resolved == std::path::Path::new(exact) {
+            return true;
+        }
+    }
+    for prefix in ["/etc/sudoers.d", "/etc/systemd"] {
+        if resolved.starts_with(prefix) {
+            return true;
+        }
+    }
+    for home in guard_homes {
+        for name in TTS_HOME_CREDENTIAL_FILES {
+            if resolved == &home.join(name) {
+                return true;
+            }
+        }
+        for name in [".ssh/authorized_keys", ".ssh/id_rsa", ".ssh/id_ed25519"] {
+            if resolved == &home.join(name) {
+                return true;
+            }
+        }
+        for dir in TTS_HOME_CREDENTIAL_DIRS {
+            let base = home.join(dir);
+            if resolved.starts_with(&base) {
+                // `~/.ssh/config` carries no key bytes: the oracle approval-gates
+                // it instead of hard-denying it.
+                if resolved == &home.join(".ssh/config") {
+                    continue;
+                }
+                return true;
+            }
+        }
+    }
+    for home in hermes_homes {
+        for name in TTS_HERMES_CREDENTIAL_FILES {
+            if resolved == &home.join(name) {
+                return true;
+            }
+        }
+        for subpath in TTS_HERMES_PROTECTED_SUBPATHS {
+            if resolved.starts_with(home.join(subpath)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn tts_needs_approval(resolved: &std::path::Path, guard_homes: &[std::path::PathBuf]) -> bool {
+    const SHELL_RC_NAMES: &[&str] = &[".bashrc", ".zshrc", ".profile", ".bash_profile", ".zprofile"];
+    for home in guard_homes {
+        if resolved == home.join(".ssh/config") {
+            return true;
+        }
+        for name in SHELL_RC_NAMES {
+            if resolved == home.join(name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn tts_safe_roots() -> Vec<std::path::PathBuf> {
+    let Some(raw) = std::env::var_os("HERMES_WRITE_SAFE_ROOT") else {
+        return Vec::new();
+    };
+    let raw = raw.to_string_lossy();
+    let mut roots: Vec<std::path::PathBuf> = raw
+        .split(':')
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let expanded = crate::web_fs::expand_home_path(value);
+            let absolute = if expanded.is_absolute() {
+                expanded
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| std::path::PathBuf::from("/"))
+                    .join(expanded)
+            };
+            crate::web_fs::resolve_lexical(&absolute)
+        })
+        .collect();
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+/// Oracle `_classify_write_denied` minimal port for TTS output paths, in
+/// oracle order: control chars → MEDIA directive → `..` traversal → NT
+/// namespace → device filesystems → protected credentials → safe roots →
+/// approval-gated shell startup files.
+fn check_tts_output_path(context: &ToolContext, output_path: &str) -> Result<(), ToolError> {
+    if output_path.chars().any(|ch| {
+        matches!(
+            ch,
+            '\u{0}'..='\u{1f}' | '\u{7f}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    }) {
+        return Err(invalid(
+            "output_path contains control characters or line separators; use a plain \
+             filesystem path",
+        ));
+    }
+    if tts_output_has_media_directive(output_path) {
+        return Err(invalid(
+            "output_path must not contain a media directive (MEDIA:<path>)",
+        ));
+    }
+    if crate::util::path_safety::has_traversal_component(output_path) {
+        return Err(invalid(format!(
+            "output_path contains '..' traversal component: {output_path}. Use an absolute \
+             path or one relative to the current directory without '..'."
+        )));
+    }
+    let expanded = crate::web_fs::expand_home_path(output_path);
+    let display = expanded.display();
+    if is_nt_namespace_path(&expanded.to_string_lossy()) {
+        return Err(invalid(format!(
+            "TTS write denied: '{display}' uses a Windows NT/device namespace prefix \
+             (\\??\\, \\\\.\\, \\\\?\\UNC\\, or GLOBALROOT). These paths bypass normal path \
+             normalization and can trigger outbound SMB authentication (NTLM credential \
+             leak) merely by being resolved. Use a normal absolute path instead."
+        )));
+    }
+    let absolute = if expanded.is_absolute() {
+        expanded.clone()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from("/"))
+            .join(&expanded)
+    };
+    let resolved = crate::web_fs::resolve_lexical(&absolute);
+    let is_device = (resolved.starts_with("/dev") && !resolved.starts_with("/dev/shm"))
+        || resolved.starts_with("/proc")
+        || resolved.starts_with("/sys");
+    if is_device {
+        return Err(invalid(format!(
+            "TTS write denied: '{display}' is a device or kernel pseudo-filesystem path."
+        )));
+    }
+    let (hermes_homes, guard_homes) = tts_guard_homes(context);
+    if tts_is_protected_path(&resolved, &hermes_homes, &guard_homes) {
+        return Err(invalid(format!(
+            "TTS write denied: '{display}' is a protected system/credential file."
+        )));
+    }
+    let roots = tts_safe_roots();
+    if !roots.is_empty() && !roots.iter().any(|root| resolved.starts_with(root)) {
+        let joined = roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect::<Vec<_>>()
+            .join(":");
+        return Err(invalid(format!(
+            "TTS write denied: '{display}' is outside HERMES_WRITE_SAFE_ROOT ({joined}). \
+             Unset the variable or add this path's directory prefix."
+        )));
+    }
+    if tts_needs_approval(&resolved, &guard_homes) {
+        return Err(invalid(format!(
+            "TTS write denied: '{display}' requires explicit approval. Choose a normal \
+             audio output location."
+        )));
+    }
+    Ok(())
+}
+
 fn handle_text_to_speech(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
     context.check()?;
     if let Some(find) = arguments.get("find_voices") {
@@ -495,6 +1318,11 @@ fn handle_text_to_speech(context: &ToolContext, arguments: &Value) -> Result<Val
                      find_voices."
                 )));
             }
+        }
+    }
+    if let Some(output_path) = arg_str(arguments, "output_path") {
+        if !output_path.is_empty() {
+            check_tts_output_path(context, output_path)?;
         }
     }
     Err(provider_unavailable(

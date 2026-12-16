@@ -5,10 +5,15 @@ recorded 17 library-crate errors; those were fixed (`q11`, commit `538410f`) and
 crate now cross-compiles for `x86_64-pc-windows-gnu`. `q14` added Windows shell
 selection (`cmd.exe /C` for local terminal and process tools, `taskkill /T /F` tree
 teardown), `USERPROFILE\.hermes` fallback and best-effort `icacls` profile ACLs, and
-per-user `packaging/windows/install.ps1` / `uninstall.ps1`. L14-04 remains **partial**:
-gateway named-pipe control transport, ConPTY/Job Objects, service/tray/desktop UI and
-Windows-host runtime verification are still missing. See
-`packaging/windows/README.md` for the gap list.
+per-user `packaging/windows/install.ps1` / `uninstall.ps1`. `r02` added a
+dependency-free PowerShell tray (`hermes-tray.ps1`: NotifyIcon menu for dashboard, gateway
+start/stop, config edit), `start-hermes.cmd` launcher, Start Menu shortcuts, the
+`HermesGateway` Scheduled Task (`install.ps1 -Autostart` / `-Tray`), cleanup in
+`uninstall.ps1`, and zip staging under `dist/windows/` in `scripts/windows-build.sh`.
+L14-04 remains **partial**: gateway named-pipe control transport, ConPTY/Job Objects,
+native Win32 tray/window and Electron desktop shell, updater/signing, and Windows-host
+runtime verification are still missing. See `packaging/windows/README.md` for the gap
+list.
 
 ## Method
 

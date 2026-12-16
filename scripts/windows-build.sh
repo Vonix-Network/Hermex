@@ -120,4 +120,24 @@ else
     printf 'hermes-windows-build: DLL imports (verify no unexpected runtime DLLs):\n'
     x86_64-w64-mingw32-objdump -p "$ARTIFACT" | awk '/DLL Name:/ {print "  " $3}' || true
   fi
+
+  # Stage the per-user Windows distribution: exe + packaging scripts.
+  DIST_DIR="$ROOT/dist/windows"
+  STAGE_DIR="$DIST_DIR/hermes-agent-rs-windows-x64"
+  ZIP_PATH="$DIST_DIR/hermes-agent-rs-windows-x64.zip"
+  mkdir -p -- "$STAGE_DIR"
+  cp -f -- "$ARTIFACT" "$STAGE_DIR/hermes-agent-rs.exe"
+  cp -f -- "$ROOT/packaging/windows/install.ps1" \
+           "$ROOT/packaging/windows/uninstall.ps1" \
+           "$ROOT/packaging/windows/hermes-tray.ps1" \
+           "$ROOT/packaging/windows/start-hermes.cmd" \
+           "$ROOT/packaging/windows/README.md" \
+           "$STAGE_DIR/"
+  if command -v zip >/dev/null 2>&1; then
+    rm -f -- "$ZIP_PATH"
+    (cd -- "$STAGE_DIR" && zip -r -q "$ZIP_PATH" .)
+    printf 'hermes-windows-build: staged %s\n' "$ZIP_PATH"
+  else
+    printf 'hermes-windows-build: zip not found; stage manually with PowerShell: Compress-Archive -Path "%s\\*" -DestinationPath "%s"\n' "$STAGE_DIR" "$ZIP_PATH" >&2
+  fi
 fi

@@ -1638,16 +1638,15 @@ impl ExternalProcessProfile {
         Ok(profile)
     }
 
-    fn from_fields_object(
-        fields: &serde_json::Map<String, Value>,
-        provider_id: &str,
-    ) -> Self {
+    fn from_fields_object(fields: &serde_json::Map<String, Value>, provider_id: &str) -> Self {
         let mut profile = Self {
             provider_id: provider_id.to_owned(),
             display_name: provider_id.to_owned(),
             ..Self::default()
         };
-        let explicit_auth = value_string(fields.get("auth_type"), "auth_type").ok().flatten();
+        let explicit_auth = value_string(fields.get("auth_type"), "auth_type")
+            .ok()
+            .flatten();
         let process_hint =
             fields.contains_key("process_command") || fields.contains_key("login_args");
         profile.auth_type = explicit_auth.unwrap_or_else(|| {
@@ -1665,9 +1664,11 @@ impl ExternalProcessProfile {
         }
         profile.process_args =
             value_string_list(fields.get("process_args"), "process_args").unwrap_or_default();
-        profile.process_command_env_vars =
-            value_string_list(fields.get("process_command_env_vars"), "process_command_env_vars")
-                .unwrap_or_default();
+        profile.process_command_env_vars = value_string_list(
+            fields.get("process_command_env_vars"),
+            "process_command_env_vars",
+        )
+        .unwrap_or_default();
         profile.process_args_env_var =
             value_string(fields.get("process_args_env_var"), "process_args_env_var")
                 .ok()
@@ -1695,11 +1696,9 @@ impl ExternalProcessProfile {
         profile.serves_cli_logins =
             value_string_list(fields.get("serves_cli_logins"), "serves_cli_logins")
                 .unwrap_or_default();
-        profile.aliases =
-            value_string_list(fields.get("aliases"), "aliases").unwrap_or_default();
+        profile.aliases = value_string_list(fields.get("aliases"), "aliases").unwrap_or_default();
         profile.secret_env_vars =
-            value_string_list(fields.get("secret_env_vars"), "secret_env_vars")
-                .unwrap_or_default();
+            value_string_list(fields.get("secret_env_vars"), "secret_env_vars").unwrap_or_default();
         if let Some(timeout) = numeric_value(fields.get("login_timeout_ms")) {
             profile.login_timeout = Duration::from_millis(timeout);
         }
@@ -1710,7 +1709,10 @@ impl ExternalProcessProfile {
 /// Parse a list (or map) of profile objects into external-process profiles.
 pub fn parse_provider_profiles(value: &Value) -> Result<Vec<ExternalProcessProfile>, String> {
     match value {
-        Value::Array(items) => items.iter().map(ExternalProcessProfile::from_value).collect(),
+        Value::Array(items) => items
+            .iter()
+            .map(ExternalProcessProfile::from_value)
+            .collect(),
         Value::Object(map) => {
             if let Some(Value::Array(items)) = map.get("providers") {
                 return items
@@ -1801,10 +1803,10 @@ pub fn register_external_profile(profile: ExternalProcessProfile) {
         return;
     }
     let provider_id = profile.provider_id.clone();
-    let mut registry = EXTERNAL_PROFILES.write().expect("external profile registry");
-    registry
-        .aliases
-        .retain(|_, target| target != &provider_id);
+    let mut registry = EXTERNAL_PROFILES
+        .write()
+        .expect("external profile registry");
+    registry.aliases.retain(|_, target| target != &provider_id);
     for alias in &profile.aliases {
         let alias = alias.trim();
         if !alias.is_empty() && alias != provider_id {
@@ -1823,16 +1825,18 @@ pub fn register_provider_profile(registration: &ProviderProfileRegistration) {
 
 /// Remove a profile and every alias pointing at it.
 pub fn unregister_external_profile(provider_id: &str) {
-    let mut registry = EXTERNAL_PROFILES.write().expect("external profile registry");
+    let mut registry = EXTERNAL_PROFILES
+        .write()
+        .expect("external profile registry");
     registry.profiles.remove(provider_id);
-    registry
-        .aliases
-        .retain(|_, target| target != provider_id);
+    registry.aliases.retain(|_, target| target != provider_id);
 }
 
 /// Clear the registry (tests and plugin reload teardown).
 pub fn clear_external_profiles() {
-    let mut registry = EXTERNAL_PROFILES.write().expect("external profile registry");
+    let mut registry = EXTERNAL_PROFILES
+        .write()
+        .expect("external profile registry");
     registry.profiles.clear();
     registry.aliases.clear();
 }
@@ -2016,9 +2020,7 @@ pub fn missing_command_message(
         .map(str::to_owned)
         .unwrap_or_else(|| {
             if let Some(first) = profile.process_command_env_vars.first() {
-                format!(
-                    "Install it, or set {first} to its full path, then try again."
-                )
+                format!("Install it, or set {first} to its full path, then try again.")
             } else {
                 "Install it, then try again.".to_owned()
             }
@@ -2058,7 +2060,9 @@ trait PathRelativeTo {
 
 impl PathRelativeTo for Path {
     fn relative_to(&self, base: &Path) -> Result<PathBuf, ()> {
-        self.strip_prefix(base).map(Path::to_path_buf).map_err(|_| ())
+        self.strip_prefix(base)
+            .map(Path::to_path_buf)
+            .map_err(|_| ())
     }
 }
 
@@ -2293,9 +2297,9 @@ pub fn start_cli_login(
         "hermes-cli-login-{}-{sequence}",
         std::process::id()
     ));
-    fs::create_dir_all(&workdir).map_err(|error| CliLoginError::BadRequest(format!(
-        "Could not prepare the sign-in workspace: {error}"
-    )))?;
+    fs::create_dir_all(&workdir).map_err(|error| {
+        CliLoginError::BadRequest(format!("Could not prepare the sign-in workspace: {error}"))
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -2328,7 +2332,10 @@ pub fn start_cli_login(
         }
     }
     if let Some(recorder) = &recorder_path {
-        env.insert("BROWSER".to_owned(), recorder.to_string_lossy().into_owned());
+        env.insert(
+            "BROWSER".to_owned(),
+            recorder.to_string_lossy().into_owned(),
+        );
     }
     let secrets = collect_secret_values(profile, &env);
 
@@ -2376,19 +2383,11 @@ pub fn start_cli_login(
 
     if let Some(stdout) = child.stdout.take() {
         remaining_readers.fetch_add(1, Ordering::SeqCst);
-        spawn_output_reader(
-            stdout,
-            Arc::clone(&state),
-            Arc::clone(&remaining_readers),
-        );
+        spawn_output_reader(stdout, Arc::clone(&state), Arc::clone(&remaining_readers));
     }
     if let Some(stderr) = child.stderr.take() {
         remaining_readers.fetch_add(1, Ordering::SeqCst);
-        spawn_output_reader(
-            stderr,
-            Arc::clone(&state),
-            Arc::clone(&remaining_readers),
-        );
+        spawn_output_reader(stderr, Arc::clone(&state), Arc::clone(&remaining_readers));
     }
 
     let timeout = profile.login_timeout;
@@ -2408,9 +2407,7 @@ pub fn start_cli_login(
             match child.try_wait() {
                 Ok(Some(status)) => {
                     success = status.success();
-                    exit_code = status
-                        .code()
-                        .or_else(|| signal_exit_code(&status));
+                    exit_code = status.code().or_else(|| signal_exit_code(&status));
                     break;
                 }
                 Ok(None) => {}
@@ -2428,9 +2425,7 @@ pub fn start_cli_login(
             let _ = child.wait();
         }
         let reader_deadline = Instant::now() + Duration::from_millis(500);
-        while remaining_readers.load(Ordering::SeqCst) > 0
-            && Instant::now() < reader_deadline
-        {
+        while remaining_readers.load(Ordering::SeqCst) > 0 && Instant::now() < reader_deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         if cancelled_now || timed_out || !success {
@@ -2450,12 +2445,14 @@ pub fn start_cli_login(
             } else if success {
                 state.status = "approved".to_owned();
             } else {
-                let message = last_meaningful_line(&state.output, &waiter_secrets)
-                    .unwrap_or_else(|| match exit_code {
-                        Some(code) => {
-                            format!("The sign-in did not finish (exit code {code}).")
+                let message =
+                    last_meaningful_line(&state.output, &waiter_secrets).unwrap_or_else(|| {
+                        match exit_code {
+                            Some(code) => {
+                                format!("The sign-in did not finish (exit code {code}).")
+                            }
+                            None => "The sign-in did not finish.".to_owned(),
                         }
-                        None => "The sign-in did not finish.".to_owned(),
                     });
                 state.status = "error".to_owned();
                 state.error_message = Some(redact_secrets(&message, &waiter_secrets));
@@ -2517,22 +2514,16 @@ fn login_directory_for_account(
     if account == CLI_LOGIN_NEW {
         let root = hermes_home.join("cli-logins").join(provider_id);
         fs::create_dir_all(&root).map_err(|error| {
-            CliLoginError::BadRequest(format!(
-                "Could not create the login directory: {error}"
-            ))
+            CliLoginError::BadRequest(format!("Could not create the login directory: {error}"))
         })?;
         let sequence = CLI_LOGIN_SEQUENCE.fetch_add(1, Ordering::SeqCst);
-        let directory = root.join(format!(
-            "account-{}-{sequence}",
-            std::process::id()
-        ));
+        let directory = root.join(format!("account-{}-{sequence}", std::process::id()));
         match fs::create_dir(&directory) {
             Ok(()) => {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ =
-                        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700));
+                    let _ = fs::set_permissions(&directory, fs::Permissions::from_mode(0o700));
                 }
                 return Ok((Some(directory.clone()), Some(directory)));
             }
@@ -2559,9 +2550,7 @@ fn prepare_browser_recorder(workdir: &Path) -> (Option<PathBuf>, Option<PathBuf>
         let record = workdir.join("browser-url");
         let script = workdir.join("record-browser-url.sh");
         let quoted = shell_single_quote(&record.to_string_lossy());
-        let body = format!(
-            "#!/bin/sh\nprintf \"%s\\n\" \"$1\" >> {quoted}\n"
-        );
+        let body = format!("#!/bin/sh\nprintf \"%s\\n\" \"$1\" >> {quoted}\n");
         if fs::write(&script, body).is_err() {
             return (None, None);
         }
@@ -2790,9 +2779,7 @@ fn find_url(text: &str) -> Option<(usize, usize)> {
         let mut end = index + scheme_len;
         while end < bytes.len() {
             let byte = bytes[end];
-            if byte.is_ascii_whitespace()
-                || matches!(byte, b'\'' | b'"' | b'<' | b'>')
-            {
+            if byte.is_ascii_whitespace() || matches!(byte, b'\'' | b'"' | b'<' | b'>') {
                 break;
             }
             end += 1;
@@ -2837,7 +2824,9 @@ pub fn last_meaningful_line(text: &str, secrets: &[String]) -> Option<String> {
 fn is_full_url(value: &str) -> bool {
     (value.starts_with("http://") || value.starts_with("https://"))
         && !value.chars().any(char::is_whitespace)
-        && find_url(value).map(|(start, end)| start == 0 && end == value.len()).unwrap_or(false)
+        && find_url(value)
+            .map(|(start, end)| start == 0 && end == value.len())
+            .unwrap_or(false)
 }
 
 fn tail_chars(text: &str, cap: usize) -> String {
@@ -2861,4 +2850,3 @@ fn kill_child(child: &mut std::process::Child, pid: u32) {
     }
     let _ = child.kill();
 }
-

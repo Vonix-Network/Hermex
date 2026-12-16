@@ -7,7 +7,8 @@ use hermes_agent_rs::provider::plugin::{
     last_meaningful_line, missing_command_message, parse_provider_profiles, redact_secrets,
     register_external_profile, register_provider_profile, registered_external_profile,
     resolve_external_process_command, start_cli_login, CliLoginError, ExternalLoginSession,
-    ExternalProcessProfile, LoginPoll, ProviderProfileRegistration, CLI_LOGIN_NEW, CLI_LOGIN_PRIMARY,
+    ExternalProcessProfile, LoginPoll, ProviderProfileRegistration, CLI_LOGIN_NEW,
+    CLI_LOGIN_PRIMARY,
 };
 use hermes_agent_rs::web_server::{ShutdownToken, WebServer, WebServerConfig};
 use serde_json::{json, Value};
@@ -152,8 +153,14 @@ fn profile_parsing_accepts_registration_fields_and_json_value() {
     assert_eq!(parsed.process_args_env_var, "PARSE_CLI_ARGS");
     assert_eq!(parsed.login_args, vec!["login", "--device"]);
     assert_eq!(parsed.login_dir_env_var, "PARSE_LOGIN_DIR");
-    assert_eq!(parsed.login_env.get("PARSE_MODE").map(String::as_str), Some("login"));
-    assert_eq!(parsed.login_env.get("PARSE_EXTRA").map(String::as_str), Some("1"));
+    assert_eq!(
+        parsed.login_env.get("PARSE_MODE").map(String::as_str),
+        Some("login")
+    );
+    assert_eq!(
+        parsed.login_env.get("PARSE_EXTRA").map(String::as_str),
+        Some("1")
+    );
     assert_eq!(
         parsed.missing_command_hint.as_deref(),
         Some("Install parse-cli first.")
@@ -191,8 +198,7 @@ fn profile_parsing_accepts_registration_fields_and_json_value() {
     assert_eq!(from_json.login_timeout, Duration::from_millis(300));
     assert!(from_json.has_cli_login());
 
-    let list = parse_provider_profiles(&json!({"providers": [value]}))
-        .expect("providers list");
+    let list = parse_provider_profiles(&json!({"providers": [value]})).expect("providers list");
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].provider_id, "parse-json-cli");
     let map = parse_provider_profiles(&json!({
@@ -200,7 +206,9 @@ fn profile_parsing_accepts_registration_fields_and_json_value() {
     }))
     .expect("providers map");
     assert_eq!(map[0].provider_id, "parse-map-cli");
-    assert!(ExternalProcessProfile::from_value(&json!({"name": "parse-bad", "login_args": 5})).is_err());
+    assert!(
+        ExternalProcessProfile::from_value(&json!({"name": "parse-bad", "login_args": 5})).is_err()
+    );
 
     register_provider_profile(&registration);
     assert_eq!(
@@ -268,7 +276,10 @@ fn command_resolution_falls_back_from_stale_override_and_messages_explain_the_fi
     let message = missing_command_message(&profile, "resolve-cli", &env, &home);
     assert!(message.contains("RESOLVE_CLI_BIN points at"), "{message}");
     assert!(message.contains("which isn't there"), "{message}");
-    assert!(message.contains(&script.to_string_lossy().to_string()), "{message}");
+    assert!(
+        message.contains(&script.to_string_lossy().to_string()),
+        "{message}"
+    );
     assert!(message.contains("/.env"), "{message}");
     assert!(
         message.contains("Install it, or set RESOLVE_CLI_BIN to its full path, then try again."),
@@ -291,9 +302,8 @@ fn command_resolution_falls_back_from_stale_override_and_messages_explain_the_fi
     let mut hinted = no_override.clone();
     hinted.process_command_env_vars = vec!["RESOLVE_CLI_BIN".to_owned()];
     let hinted_message = missing_command_message(&hinted, "resolve-cli", &empty_env, &home);
-    assert!(hinted_message.contains(
-        "Install it, or set RESOLVE_CLI_BIN to its full path, then try again."
-    ));
+    assert!(hinted_message
+        .contains("Install it, or set RESOLVE_CLI_BIN to its full path, then try again."));
 
     let by_name = temp.path().join("path-only-cli");
     write_script(&by_name, "#!/bin/sh\nexit 0\n");
@@ -316,12 +326,18 @@ fn command_resolution_falls_back_from_stale_override_and_messages_explain_the_fi
         "RESOLVE_ENDPOINT".to_owned(),
         "acp+tcp://127.0.0.1:7000".to_owned(),
     );
-    assert!(external_process_remote_acp_configured(&profile, &endpoint_env));
+    assert!(external_process_remote_acp_configured(
+        &profile,
+        &endpoint_env
+    ));
     endpoint_env.insert(
         "RESOLVE_ENDPOINT".to_owned(),
         "https://not-acp.example".to_owned(),
     );
-    assert!(!external_process_remote_acp_configured(&profile, &endpoint_env));
+    assert!(!external_process_remote_acp_configured(
+        &profile,
+        &endpoint_env
+    ));
 
     assert_eq!(
         last_meaningful_line(
@@ -331,10 +347,7 @@ fn command_resolution_falls_back_from_stale_override_and_messages_explain_the_fi
         Some("first line".to_owned())
     );
     assert_eq!(
-        last_meaningful_line(
-            "prompt> Code received: 123456\n",
-            &["123456".to_owned()]
-        ),
+        last_meaningful_line("prompt> Code received: 123456\n", &["123456".to_owned()]),
         Some("Code received: [REDACTED]".to_owned())
     );
     assert_eq!(
@@ -342,7 +355,10 @@ fn command_resolution_falls_back_from_stale_override_and_messages_explain_the_fi
         "Authorization: Bearer [REDACTED]"
     );
     assert_eq!(
-        redact_secrets("token=super-secret-value", &["super-secret-value".to_owned()]),
+        redact_secrets(
+            "token=super-secret-value",
+            &["super-secret-value".to_owned()]
+        ),
         "token=[REDACTED]"
     );
     assert!(redact_secrets("token=other", &["super-secret-value".to_owned()]).contains("other"));
@@ -389,14 +405,8 @@ exit 0
     }))
     .unwrap();
     let env = test_env();
-    let session = start_cli_login(
-        &profile,
-        "spawn-cli",
-        CLI_LOGIN_NEW,
-        &home.home,
-        Some(&env),
-    )
-    .expect("start session");
+    let session = start_cli_login(&profile, "spawn-cli", CLI_LOGIN_NEW, &home.home, Some(&env))
+        .expect("start session");
     assert_eq!(session.provider(), "spawn-cli");
     assert_eq!(session.account(), CLI_LOGIN_NEW);
     let login_dir = session
@@ -453,7 +463,10 @@ exit 0
 
     let empty = session.submit("   ").err().expect("empty code refused");
     assert_eq!(empty.status_code(), 409);
-    assert_eq!(empty.detail(), "The sign-in is no longer waiting for a code");
+    assert_eq!(
+        empty.detail(),
+        "The sign-in is no longer waiting for a code"
+    );
     session.submit("654321").expect("submit code");
     let approved = wait_for_status(&session, "approved");
     assert_eq!(approved.account, CLI_LOGIN_NEW);
@@ -463,20 +476,20 @@ exit 0
         .unwrap_or("")
         .contains("Code accepted: 654321"));
     assert!(login_dir.is_dir(), "successful new login dir is kept");
-    let after_exit = session.submit("111111").err().expect("exited process refuses");
+    let after_exit = session
+        .submit("111111")
+        .err()
+        .expect("exited process refuses");
     assert_eq!(after_exit.status_code(), 409);
 
-    let unknown = start_cli_login(
-        &profile,
-        "spawn-cli",
-        "row-unknown",
-        &home.home,
-        Some(&env),
-    )
-    .err()
-    .expect("unknown account refused");
+    let unknown = start_cli_login(&profile, "spawn-cli", "row-unknown", &home.home, Some(&env))
+        .err()
+        .expect("unknown account refused");
     assert_eq!(unknown.status_code(), 404);
-    assert_eq!(unknown.detail(), "That account has no sign-in folder Hermes can use");
+    assert_eq!(
+        unknown.detail(),
+        "That account has no sign-in folder Hermes can use"
+    );
 
     let mut no_dir = profile.clone();
     no_dir.login_dir_env_var.clear();
@@ -508,7 +521,9 @@ exit 0
     .expect("missing command refused");
     assert_eq!(missing_error.status_code(), 400);
     assert!(missing_error.detail().contains("Spawn Missing needs the"));
-    assert!(missing_error.detail().contains("Install it, then try again."));
+    assert!(missing_error
+        .detail()
+        .contains("Install it, then try again."));
 }
 
 #[cfg(unix)]
@@ -546,10 +561,7 @@ exit 0
     assert_eq!(early.auth_url, None, "split URL must not publish");
     wait_until("complete split URL", || session.poll().auth_url.is_some());
     let complete = session.poll().auth_url.expect("complete URL");
-    assert_eq!(
-        complete,
-        "https://login.example/partial?state=split123"
-    );
+    assert_eq!(complete, "https://login.example/partial?state=split123");
     assert!(complete.starts_with("https://login.example/partial"));
     wait_for_status(&session, "approved");
 }
@@ -620,7 +632,10 @@ fn timeout_cancel_failure_and_redaction_map_to_session_states() {
     let cancelled = wait_for_status(&cancel_session, "cancelled");
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(cancelled.error_message, None);
-    let late_submit = cancel_session.submit("123456").err().expect("cancelled refuses");
+    let late_submit = cancel_session
+        .submit("123456")
+        .err()
+        .expect("cancelled refuses");
     assert_eq!(late_submit.status_code(), 409);
 
     let fail_script = temp.path().join("fail-cli");
@@ -682,8 +697,10 @@ exit 3
     );
 
     let not_supported = start_cli_login(
-        &ExternalProcessProfile::from_value(&json!({"name": "none", "process_command": "/bin/true"}))
-            .unwrap(),
+        &ExternalProcessProfile::from_value(
+            &json!({"name": "none", "process_command": "/bin/true"}),
+        )
+        .unwrap(),
         "none",
         CLI_LOGIN_PRIMARY,
         &home.home,
@@ -693,10 +710,7 @@ exit 3
     .expect("no login_args refused");
     assert_eq!(not_supported.status_code(), 400);
     assert_eq!(not_supported.detail(), "none has no sign-in Hermes can run");
-    assert_eq!(
-        CliLoginError::Conflict("x".to_owned()).status_code(),
-        409
-    );
+    assert_eq!(CliLoginError::Conflict("x".to_owned()).status_code(), 409);
 }
 
 #[cfg(unix)]
@@ -781,7 +795,10 @@ async fn http_request(
         let mut stream = TcpStream::connect(harness.addr).await.expect("connect");
         stream.write_all(&raw).await.expect("write request");
         let mut response = Vec::new();
-        stream.read_to_end(&mut response).await.expect("read response");
+        stream
+            .read_to_end(&mut response)
+            .await
+            .expect("read response");
         response
     })
     .await
@@ -900,7 +917,12 @@ exit 0
         None,
     )
     .await;
-    assert_eq!(catalog.status, 200, "catalog: {}", String::from_utf8_lossy(&catalog.body));
+    assert_eq!(
+        catalog.status,
+        200,
+        "catalog: {}",
+        String::from_utf8_lossy(&catalog.body)
+    );
     let catalog_json = catalog.json();
     let card = catalog_json["providers"]
         .as_array()
@@ -959,7 +981,10 @@ exit 0
     assert_eq!(start_json["account"], json!("primary"));
     assert_eq!(start_json["expires_in"], json!(900));
     assert_eq!(start_json["poll_interval"], json!(1));
-    let session_id = start_json["session_id"].as_str().expect("session id").to_owned();
+    let session_id = start_json["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
     let poll_path = format!("/api/providers/oauth/seam-route-cli/poll/{session_id}");
     let mut poll_json = json!({});
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
@@ -967,12 +992,14 @@ exit 0
         let (status, body, _) = http_json(&harness, "GET", &poll_path, None).await;
         assert_eq!(status, 200, "poll: {body}");
         poll_json = body;
-        if poll_json["auth_url"].as_str().is_some()
-            && poll_json["callback_url"].as_str().is_some()
+        if poll_json["auth_url"].as_str().is_some() && poll_json["callback_url"].as_str().is_some()
         {
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "poll never published URLs: {poll_json}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "poll never published URLs: {poll_json}"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(poll_json["status"], json!("pending"));
@@ -1003,7 +1030,10 @@ exit 0
         if poll_json["status"] == json!("approved") {
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "session never approved: {poll_json}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "session never approved: {poll_json}"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(poll_json["cli_message"]

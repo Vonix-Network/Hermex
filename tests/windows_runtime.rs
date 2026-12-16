@@ -1,6 +1,4 @@
-use hermes_agent_rs::terminal::local::{
-    default_shell_program, shell_args, shell_command_for,
-};
+use hermes_agent_rs::terminal::local::{default_shell_program, shell_args, shell_command_for};
 use std::ffi::OsString;
 
 fn args_strings(args: Vec<OsString>) -> Vec<String> {
@@ -32,8 +30,5 @@ fn shell_args_preserve_command_text_verbatim() {
         args_strings(shell_args(false, command)),
         vec!["-c", command]
     );
-    assert_eq!(
-        args_strings(shell_args(true, command)),
-        vec!["/C", command]
-    );
+    assert_eq!(args_strings(shell_args(true, command)), vec!["/C", command]);
 }

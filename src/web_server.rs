@@ -1240,15 +1240,10 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
         if profile.auth_type == "external_process"
             && !external_process_remote_acp_configured(&profile, &env)
         {
-            let (_command, resolved, _stale) =
-                external_process_command_and_path(&profile, &env);
+            let (_command, resolved, _stale) = external_process_command_and_path(&profile, &env);
             if resolved.is_none() {
-                card["cli_missing"] = json!(missing_command_message(
-                    &profile,
-                    &provider_id,
-                    &env,
-                    home,
-                ));
+                card["cli_missing"] =
+                    json!(missing_command_message(&profile, &provider_id, &env, home,));
             }
         }
         providers.push(card);
@@ -1299,10 +1294,9 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
         }
         let detail = format!("{provider_id} has no sign-in Hermes can run");
         return match cli_login_profile(provider_id) {
-            Some(_profile) => Response::json(
-                200,
-                &json!({"provider": provider_id, "accounts": []}),
-            ),
+            Some(_profile) => {
+                Response::json(200, &json!({"provider": provider_id, "accounts": []}))
+            }
             None => oauth_detail(400, detail),
         };
     }
@@ -1356,17 +1350,13 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
             Err(error) => return oauth_detail(error.status_code(), error.detail()),
         };
         let session_id = new_oauth_session_id();
-        state
-            .oauth_sessions
-            .lock()
-            .expect("oauth sessions")
-            .insert(
-                session_id.clone(),
-                OAuthSessionEntry {
-                    provider: provider_id.to_owned(),
-                    session,
-                },
-            );
+        state.oauth_sessions.lock().expect("oauth sessions").insert(
+            session_id.clone(),
+            OAuthSessionEntry {
+                provider: provider_id.to_owned(),
+                session,
+            },
+        );
         return Response::json(
             200,
             &json!({

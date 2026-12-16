@@ -21,6 +21,7 @@ use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
     ToolSchema,
 };
+use crate::cron::lifecycle_guard::check_gateway_lifecycle_for_home;
 use crate::cron::store::{read_jobs, save_jobs, store_guard};
 use crate::cron::{
     compute_next_run, parse_iso_instant, parse_stored_iso, profile_zone, zone_for_job,
@@ -471,6 +472,12 @@ fn create_action(home: &ProfileHome, arguments: &Value) -> Result<Value, ToolErr
 
     if !no_agent && prompt.is_empty() && skills.is_empty() && script.is_none() {
         return Ok(cron_error(EMPTY_PAYLOAD_ERROR));
+    }
+
+    if let Err(error) =
+        check_gateway_lifecycle_for_home(Some(&prompt), script.as_deref(), &home.home)
+    {
+        return Ok(cron_error(error.to_string()));
     }
 
     let next_run_at = if paused {
@@ -1033,6 +1040,13 @@ fn update_action(
     }
     if payload_field_updated(arguments) && job_payload_is_empty(&updated) {
         return Ok(cron_error(EMPTY_PAYLOAD_ERROR));
+    }
+    if let Err(error) = check_gateway_lifecycle_for_home(
+        Some(field_str(&updated, "prompt")),
+        field_opt_str(&updated, "script"),
+        &home.home,
+    ) {
+        return Ok(cron_error(error.to_string()));
     }
 
     if let Some(parsed) = &parsed_schedule {

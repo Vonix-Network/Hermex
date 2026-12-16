@@ -37,6 +37,7 @@ use runner::ExecutionOutput;
 
 pub(crate) mod cancel;
 pub mod delivery;
+pub mod lifecycle_guard;
 pub mod missed;
 pub mod monitor;
 pub mod ownership;

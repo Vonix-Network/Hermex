@@ -3221,11 +3221,40 @@ fn random_epoch() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
+#[cfg(windows)]
+const WINDOWS_CONTROL_PEER_ID: u32 = 0;
+
+/// Deterministic profile-scoped Windows named-pipe path derived from the configured control
+/// socket path. Pure string logic so callers can compute the endpoint without touching the
+/// filesystem; distinct control paths map to distinct pipe names.
+pub fn windows_control_pipe_name(control_socket_path: &Path) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(control_socket_path.as_os_str().to_string_lossy().as_bytes());
+    let digest = hasher.finalize();
+    format!(r"\\.\pipe\hermes-{}", URL_SAFE_NO_PAD.encode(&digest[..16]))
+}
+
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileIdentity {
     device: u64,
     inode: u64,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileIdentity;
+
+#[cfg(windows)]
+struct WindowsControlRuntime {
+    task: Option<tokio::task::JoinHandle<()>>,
+    stop: Option<oneshot::Sender<()>>,
+    failure: watch::Receiver<Option<String>>,
+    readiness: Arc<Mutex<Value>>,
+    pointer_path: PathBuf,
+    readiness_path: PathBuf,
+    pointer_identity: FileIdentity,
+    readiness_identity: FileIdentity,
 }
 
 #[cfg(unix)]
@@ -3245,6 +3274,8 @@ struct UnixControlRuntime {
 enum ControlEndpoint {
     #[cfg(unix)]
     Unix(UnixControlRuntime),
+    #[cfg(windows)]
+    Windows(WindowsControlRuntime),
     Disabled,
 }
 
@@ -3279,6 +3310,22 @@ impl ControlRuntime {
                     GatewayError::Protocol(format!("control task join failed: {error}"))
                 })
             }
+            #[cfg(windows)]
+            ControlEndpoint::Windows(mut runtime) => {
+                if let Some(stop) = runtime.stop.take() {
+                    let _ = stop.send(());
+                }
+                let join = runtime
+                    .task
+                    .take()
+                    .expect("control task missing during stop")
+                    .await;
+                remove_owned_file(&runtime.pointer_path, runtime.pointer_identity);
+                remove_owned_file(&runtime.readiness_path, runtime.readiness_identity);
+                join.map_err(|error| {
+                    GatewayError::Protocol(format!("control task join failed: {error}"))
+                })
+            }
             ControlEndpoint::Disabled => Ok(()),
         }
     }
@@ -3287,6 +3334,8 @@ impl ControlRuntime {
         match &self.endpoint {
             #[cfg(unix)]
             ControlEndpoint::Unix(runtime) => Some(runtime.failure.clone()),
+            #[cfg(windows)]
+            ControlEndpoint::Windows(runtime) => Some(runtime.failure.clone()),
             ControlEndpoint::Disabled => None,
         }
     }
@@ -3295,6 +3344,26 @@ impl ControlRuntime {
         match &mut self.endpoint {
             #[cfg(unix)]
             ControlEndpoint::Unix(runtime) => {
+                let mut readiness = runtime
+                    .readiness
+                    .lock()
+                    .map_err(|_| {
+                        GatewayError::Protocol("control readiness unavailable".to_owned())
+                    })?
+                    .clone();
+                readiness["state"] = Value::String(state.to_owned());
+                let bytes = serde_json::to_vec(&readiness)
+                    .map_err(|error| GatewayError::Protocol(error.to_string()))?;
+                let identity = atomic_write_private(&runtime.readiness_path, &bytes)?;
+                remove_owned_file(&runtime.readiness_path, runtime.readiness_identity);
+                runtime.readiness_identity = identity;
+                *runtime.readiness.lock().map_err(|_| {
+                    GatewayError::Protocol("control readiness unavailable".to_owned())
+                })? = readiness;
+                Ok(())
+            }
+            #[cfg(windows)]
+            ControlEndpoint::Windows(runtime) => {
                 let mut readiness = runtime
                     .readiness
                     .lock()
@@ -3331,6 +3400,17 @@ impl Drop for ControlRuntime {
             // Drop is synchronous by design: it must remain effective if the serving future is
             // aborted and there is no async shutdown path available to await.
             remove_owned_socket(&runtime.socket_path, runtime.socket_identity);
+            remove_owned_file(&runtime.pointer_path, runtime.pointer_identity);
+            remove_owned_file(&runtime.readiness_path, runtime.readiness_identity);
+        }
+        #[cfg(windows)]
+        if let ControlEndpoint::Windows(runtime) = &mut self.endpoint {
+            if let Some(stop) = runtime.stop.take() {
+                let _ = stop.send(());
+            }
+            if let Some(task) = runtime.task.take() {
+                task.abort();
+            }
             remove_owned_file(&runtime.pointer_path, runtime.pointer_identity);
             remove_owned_file(&runtime.readiness_path, runtime.readiness_identity);
         }
@@ -3598,7 +3678,184 @@ async fn start_control(
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+async fn start_control(
+    config: &GatewayConfig,
+    tickets: Arc<TicketStore>,
+    local_addr: SocketAddr,
+    authority_epoch: u64,
+    replay_epoch: String,
+) -> Result<ControlRuntime, GatewayError> {
+    use std::fs;
+    use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+
+    if config.control_socket_path == config.control_pointer_path
+        || config.control_socket_path == config.readiness_path
+        || config.control_pointer_path == config.readiness_path
+    {
+        return Err(GatewayError::Protocol(
+            "control socket, pointer, and readiness paths must be distinct".to_owned(),
+        ));
+    }
+
+    fn private_root(root: &Path) -> Result<(), GatewayError> {
+        if !root.is_absolute() {
+            return Err(GatewayError::Protocol(format!(
+                "profile home must be absolute: {}",
+                root.display()
+            )));
+        }
+        if root.parent().is_none() {
+            return Err(GatewayError::Protocol(
+                "trusted control root cannot be the filesystem root".to_owned(),
+            ));
+        }
+        let metadata = fs::symlink_metadata(root).map_err(|error| {
+            GatewayError::Protocol(format!(
+                "trusted control root is unavailable: {} ({error})",
+                root.display()
+            ))
+        })?;
+        if !metadata.file_type().is_dir() {
+            return Err(GatewayError::Protocol(format!(
+                "trusted control root is not a directory: {}",
+                root.display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn private_parent(path: &Path, trusted_root: &Path) -> Result<(), GatewayError> {
+        if !path.is_absolute() {
+            return Err(GatewayError::Protocol(format!(
+                "control path must be absolute: {}",
+                path.display()
+            )));
+        }
+        let parent = path.parent().ok_or_else(|| {
+            GatewayError::Protocol(format!("control path has no parent: {}", path.display()))
+        })?;
+        if !parent.starts_with(trusted_root) {
+            return Err(GatewayError::Protocol(format!(
+                "control path must stay under trusted profile home: {}",
+                path.display()
+            )));
+        }
+        let mut current = trusted_root.to_path_buf();
+        for component in parent
+            .strip_prefix(trusted_root)
+            .map_err(|_| GatewayError::Protocol("control path escaped trusted root".to_owned()))?
+            .components()
+        {
+            current.push(component);
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) => {
+                    if !metadata.file_type().is_dir() {
+                        return Err(GatewayError::Protocol(format!(
+                            "control path parent is not a directory: {}",
+                            current.display()
+                        )));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    fs::create_dir(&current)?;
+                    let metadata = fs::symlink_metadata(&current)?;
+                    if !metadata.file_type().is_dir() {
+                        return Err(GatewayError::Protocol(format!(
+                            "control path parent changed during creation: {}",
+                            current.display()
+                        )));
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    let trusted_root = &config.profile_home;
+    private_root(trusted_root)?;
+    private_parent(&config.control_socket_path, trusted_root)?;
+    private_parent(&config.control_pointer_path, trusted_root)?;
+    private_parent(&config.readiness_path, trusted_root)?;
+
+    let pipe_name = windows_control_pipe_name(&config.control_socket_path);
+    match ClientOptions::new().open(&pipe_name) {
+        Ok(_) => {
+            return Err(GatewayError::Protocol(
+                "control named pipe is already owned by a live runtime".to_owned(),
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => {
+            return Err(GatewayError::Protocol(
+                "existing control named pipe could not be safely probed".to_owned(),
+            ))
+        }
+    }
+    let listener = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(&pipe_name)?;
+
+    let readiness = json!({
+        "protocol": CONTROL_PROTOCOL_VERSION,
+        "runtime_protocol": CONTROL_PROTOCOL_VERSION,
+        "state": "ready",
+        "instance_id": config.instance_id,
+        "profile_id": config.profile_id,
+        "authority_epoch": authority_epoch,
+        "replay_epoch": replay_epoch,
+        "bind": local_addr.to_string(),
+        "api_origin": format!("http://{}", local_addr),
+        "served_profiles": [{"profile_id": config.profile_id, "home": config.profile_home}],
+        "capabilities": ["event-replay-v1", "session-authority-v1", "session-client-v1"],
+        "control_socket": pipe_name.clone(),
+        "supervisor": "none"
+    });
+    let readiness_bytes = serde_json::to_vec(&readiness)
+        .map_err(|error| GatewayError::Protocol(error.to_string()))?;
+    let pointer_identity = match atomic_write_private(
+        &config.control_pointer_path,
+        format!("{pipe_name}\n").as_bytes(),
+    ) {
+        Ok(identity) => identity,
+        Err(error) => return Err(error),
+    };
+    let readiness_identity = match atomic_write_private(&config.readiness_path, &readiness_bytes) {
+        Ok(identity) => identity,
+        Err(error) => {
+            remove_owned_file(&config.control_pointer_path, pointer_identity);
+            return Err(error);
+        }
+    };
+
+    let readiness = Arc::new(Mutex::new(readiness));
+    let protocol = ControlProtocol::with_shared_readiness(
+        config.clone(),
+        tickets,
+        Arc::clone(&readiness),
+        WINDOWS_CONTROL_PEER_ID,
+    );
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let (failure_tx, failure_rx) = watch::channel(None);
+    let task = tokio::spawn(control_loop_windows(
+        listener, pipe_name, protocol, stop_rx, failure_tx,
+    ));
+    Ok(ControlRuntime {
+        endpoint: ControlEndpoint::Windows(WindowsControlRuntime {
+            task: Some(task),
+            stop: Some(stop_tx),
+            failure: failure_rx,
+            readiness,
+            pointer_path: config.control_pointer_path.clone(),
+            readiness_path: config.readiness_path.clone(),
+            pointer_identity,
+            readiness_identity,
+        }),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 async fn start_control(
     _config: &GatewayConfig,
     _tickets: Arc<TicketStore>,
@@ -3607,7 +3864,7 @@ async fn start_control(
     _replay_epoch: String,
 ) -> Result<ControlRuntime, GatewayError> {
     Err(GatewayError::Unsupported(
-        "private control sockets are verified only on Unix in this wave".to_owned(),
+        "private control transport is unavailable on this target".to_owned(),
     ))
 }
 
@@ -3756,6 +4013,122 @@ fn remove_owned_socket(path: &Path, expected: FileIdentity) {
 #[cfg(unix)]
 fn remove_owned_file(path: &Path, expected: FileIdentity) {
     remove_owned_socket(path, expected);
+}
+
+#[cfg(windows)]
+fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<FileIdentity, GatewayError> {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| GatewayError::Protocol(format!("path has no parent: {}", path.display())))?;
+    let parent_metadata = fs::symlink_metadata(parent)?;
+    if !parent_metadata.file_type().is_dir() {
+        return Err(GatewayError::Protocol(format!(
+            "publication parent is not private: {}",
+            parent.display()
+        )));
+    }
+    if fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(GatewayError::Protocol(format!(
+            "publication destination cannot be a symlink: {}",
+            path.display()
+        )));
+    }
+    let temp = parent.join(format!(
+        ".{}.{}",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        random_epoch()
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    drop(file);
+    if let Err(error) = fs::remove_file(path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            let _ = fs::remove_file(&temp);
+            return Err(error.into());
+        }
+    }
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(FileIdentity)
+}
+
+#[cfg(windows)]
+fn remove_owned_file(path: &Path, _expected: FileIdentity) {
+    let _ = fs::remove_file(path);
+}
+
+#[cfg(windows)]
+async fn control_loop_windows(
+    mut listener: tokio::net::windows::named_pipe::NamedPipeServer,
+    pipe_name: String,
+    protocol: ControlProtocol,
+    mut stop: oneshot::Receiver<()>,
+    failure: watch::Sender<Option<String>>,
+) {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let mut children = JoinSet::new();
+    let pending_connections = Arc::new(Semaphore::new(MAX_PENDING_CONTROL_CONNECTIONS));
+    loop {
+        tokio::select! {
+            _ = &mut stop => break,
+            Some(_) = children.join_next() => {},
+            connected = listener.connect() => {
+                match connected {
+                    Ok(()) => {
+                        let next = match ServerOptions::new().create(&pipe_name) {
+                            Ok(next) => next,
+                            Err(error) => {
+                                let _ = failure.send(Some(error.to_string()));
+                                break;
+                            }
+                        };
+                        let connected = std::mem::replace(&mut listener, next);
+                        let Ok(permit) = Arc::clone(&pending_connections).try_acquire_owned() else {
+                            let _ = connected.disconnect();
+                            continue;
+                        };
+                        let protocol = protocol.clone();
+                        children.spawn(async move {
+                            let _permit = permit;
+                            let _ = handle_windows_control_connection(connected, protocol).await;
+                        });
+                    }
+                    Err(error) => {
+                        let _ = failure.send(Some(error.to_string()));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    children.abort_all();
+    while children.join_next().await.is_some() {}
+}
+
+#[cfg(windows)]
+async fn handle_windows_control_connection(
+    stream: tokio::net::windows::named_pipe::NamedPipeServer,
+    protocol: ControlProtocol,
+) -> Result<(), GatewayError> {
+    // Named pipes are created with the current user's default DACL, so pipe access is already
+    // scoped to the creating user; tokio exposes no safe peer-SID lookup, so the protocol seam
+    // uses the fixed Windows peer identity.
+    protocol.serve(stream, Some(WINDOWS_CONTROL_PEER_ID)).await
 }
 
 #[cfg(unix)]

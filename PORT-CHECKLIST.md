@@ -72,14 +72,14 @@ percentage.
 
 | Lane | Scope | Items | Done |
 |---|---|---|---|
-| L16 | v1.0.4 catch-up | 13 | 12 |
+| L16 | v1.0.4 catch-up | 13 | 13 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 9 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
 | L3 | Persistence, sessions, search, export | 12 | 12 |
 | L4 | Providers, auth, model routing, streaming | 20 | 20 |
 | L5 | Agent kernel | 14 | 14 |
-| L6 | Tools and toolsets | 18 | 17 |
+| L6 | Tools and toolsets | 18 | 18 |
 | L7 | Terminal backends and process registry | 9 | 9 |
 | L8 | Cron and scheduler | 9 | 9 |
 | L9 | Gateway wire, platforms, TUI, ACP | 12 | 12 |
@@ -89,7 +89,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 5 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
-| **Total** | | **180** | **176** |
+| **Total** | | **180** | **178** |
 
 ---
 
@@ -128,8 +128,9 @@ merged-tree gate per the "How a line is closed" rules.
 - [x] **L16-11 Session-rules, approval and plugin delta** — `session_rules/**`, `approval/**`,
   `plugins/**` non-cadence changes.
   **closed-by:** commit `01030c0`, `tests/session_rules_remaining.rs`
-- [ ] **L16-12 Desktop/web delta** — `apps/desktop` delta scope decision, `hermes_cli/web_routers/**`
+- [x] **L16-12 Desktop/web delta** — `apps/desktop` delta scope decision, `hermes_cli/web_routers/**`
   (incl. `oauth_cli_login.py`), dashboard, `scripts/desktop_rig` decision record.
+  **closed-by:** commit `a1fd1a9`, `tests/oauth_seam.rs`
 - [x] **L16-13 Pin and corpus moved to v1.0.4** — oracle checkout, re-recorded corpus,
   regenerated obligations/port-map, ADR D8, drift-check green.
 
@@ -497,7 +498,8 @@ capability-dispatchable, 18 host-contract, 24 external-contract, `clarify` seam.
   **closed-by:** commit `a4fe13d`, `tests/tools_mem_parity.rs`
 - [x] **L6-10 Todo/kanban family** — todo list, kanban create/claim/complete, boards, notify.
   **closed-by:** commit `34c15d0`, `tests/tools_kanban_parity.rs`
-- [ ] **L6-11 Delegate family** — delegate_task, steer/stop/continue, artifacts.
+- [x] **L6-11 Delegate family** — delegate_task, steer/stop/continue, artifacts.
+  **closed-by:** commit `1691c71`, `tests/delegate_live.rs`
 - [x] **L6-12 Messaging family** — send_message, discord, slack, telegram, whatsapp tool chains.
   **closed-by:** commit `cec9334`, `tests/tools_msg_parity.rs`
 - [x] **L6-13 A2A/connectors** — a2a call/discover/list, hosted connector tools, MCP tools.

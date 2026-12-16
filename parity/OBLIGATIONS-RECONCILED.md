@@ -10,8 +10,8 @@ Coverage is a **surface** measure, not behavioral proof:
 - **env** — present when the variable name appears in the counterpart sources for its site.
 
 - Upstream pin: `v1.0.4` `3158e0779add50282a6fa69e16e4eb2a26a9a623` (`parity/UPSTREAM-PIN.json`)
-- CLI families: **64**; Rust front door present: **22**; families with at least one flag present: **14**
-- Totals: command **175/550**, flag **180/2454**, route **24/464**, env **9/568**
+- CLI families: **64**; Rust front door present: **24**; families with at least one flag present: **15**
+- Totals: command **183/550**, flag **193/2454**, route **24/464**, env **9/568**
 
 Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
@@ -19,8 +19,8 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
 | Family | Inventory | CLI-family items | Other-site items | Present | Balanced |
 |---|---|---|---|---|---|
-| command | 550 | 291 | 259 | 175/550 | yes |
-| flag | 2,454 | 564 | 1,890 | 180/2,454 | yes |
+| command | 550 | 291 | 259 | 183/550 | yes |
+| flag | 2,454 | 564 | 1,890 | 193/2,454 | yes |
 | route | 464 | — | 464 | 24/464 | yes |
 | env | 568 | — | 568 | 9/568 | yes |
 
@@ -79,7 +79,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `sessions` | `sessions.py` | yes | 24/24 | 10/30 | partial | L3 12/12 | front door: yes; flags 10/30; commands 24/24 |
 | `setup` | `setup.py` | yes | 1/1 | 6/6 | covered | L11 10/10 | front door: yes; flags 6/6; commands 1/1 |
 | `skills` | `skills.py` | yes | 27/27 | 3/27 | partial | L10 8/8 | front door: yes; flags 3/27; commands 27/27 |
-| `skin` | `skin.py` | no | 0/4 | 0/4 | gap | L11 10/10, L12 7/7 | front door: no; flags 0/4; commands 0/4; CLI-COVERAGE records the family as absent |
+| `skin` | `skin.py` | yes | 4/4 | 0/4 | partial | L11 10/10, L12 7/7 | front door: yes; flags 0/4; commands 4/4 |
 | `slack` | `slack.py` | no | 0/2 | 0/8 | gap | L6 18/18, L9 12/12 | front door: no; flags 0/8; commands 0/2; CLI-COVERAGE records the family as absent |
 | `status` | `status.py` | yes | 1/1 | 0/2 | partial | L11 10/10 | front door: yes; flags 0/2; commands 1/1 |
 | `tools` | `tools.py` | yes | 5/5 | 0/7 | partial | L6 18/18 | front door: yes; flags 0/7; commands 5/5 |
@@ -91,7 +91,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `webapp` | `webapp.py` | no | 0/3 | 0/15 | gap | — | front door: no; flags 0/15; commands 0/3; CLI-COVERAGE records the family as absent |
 | `webhook` | `webhook.py` | no | 0/5 | 0/17 | gap | L9 12/12 | front door: no; flags 0/17; commands 0/5; CLI-COVERAGE records the family as absent |
 | `whatsapp` | `whatsapp.py` | no | 0/2 | 0/1 | gap | L6 18/18, L9 12/12 | front door: no; flags 0/1; commands 0/2; CLI-COVERAGE records the family as absent |
-| `worktree` | `worktree.py` | no | 0/4 | 0/13 | gap | L16 13/13, L11 10/10 | front door: no; flags 0/13; commands 0/4; CLI-COVERAGE records the family as absent |
+| `worktree` | `worktree.py` | yes | 4/4 | 13/13 | covered | L16 13/13, L11 10/10 | front door: yes; flags 13/13; commands 4/4 |
 
 ## Command sites outside the front door
 

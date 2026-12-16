@@ -93,6 +93,37 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Hermes\unin
 the install directory from the user `PATH`, deletes the install directory (warns if
 files are still running), and preserves `%USERPROFILE%\.hermes` unless `-Purge` is passed.
 
+## MSIX package (full-trust desktop bridge)
+
+`packaging/windows/AppxManifest.xml` + `packaging/windows/build-msix.ps1` build a
+full-trust MSIX (`Identity Name="Vonix.HermesAgent" Publisher="CN=Vonix"`, version
+patched from `packaging/VERSION`, `rescap:Capability Name="runFullTrust"`,
+`Application Id="Hermes" Executable="hermes-agent-rs.exe"
+EntryPoint="Windows.FullTrustApplication"`). The script stages the exe and helper
+scripts into `dist\msix\`, generates solid-color PNG logos into `dist\msix\Assets\`
+with `System.Drawing`, validates the manifest XML, finds `MakeAppx.exe` (Windows SDK
+or `-MakeAppxPath`), and packs `dist\HermesAgent.msix`. Missing SDK exits 2 with a
+message naming the required component / `-MakeAppxPath`.
+
+```powershell
+# pack (run on Windows with the Windows 10/11 SDK installed)
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\build-msix.ps1 `
+  -Source .\hermes-agent-rs.exe
+# optional Authenticode signing
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\build-msix.ps1 `
+  -Source .\hermes-agent-rs.exe -Sign -CertPath .\vonix.pfx -CertPassword $env:CERT_PASSWORD
+# install the signed package per-user
+Add-AppxPackage -Path .\dist\HermesAgent.msix
+```
+
+For sideloading, the package must be signed by a certificate trusted on the machine
+(or use developer mode / `Add-AppxPackage -Register dist\msix\AppxManifest.xml` after
+signing). For Store submission, replace `Identity Publisher="CN=Vonix"` with the
+Partner Center publisher DN and submit the signed `.msix` through Microsoft Partner
+Center; Store packages still require the matching publisher certificate and
+Windows 10 1809+ (`10.0.17763.0`). Signing certificate and Windows-host install proof
+remain open items.
+
 ## What an installer must ship
 
 | Item | Ship? | Contract |
@@ -109,7 +140,7 @@ files are still running), and preserves `%USERPROFILE%\.hermes` unless `-Purge` 
 | CLI on PATH | Yes | `install.ps1` appends `%LOCALAPPDATA%\Programs\Hermes` to the user `PATH`. `hermes-agent-rs.exe --version`, `status`, `doctor` work from PowerShell and cmd. PowerShell completion is not shipped. |
 | Update / rollback helper | Missing | Linux swaps the binary only (`scripts/install.sh`, `packaging/UPDATE.md`, `packaging/CHANNELS.md`). Windows cannot overwrite a running `.exe`; the updater must rename the running binary or use a helper process, keep a previous copy, verify channel/version stamps and restart the gateway schedule/service. Authenticode signing belongs here. |
 | Uninstaller | Yes | `uninstall.ps1` removes Scheduled Task `HermesGateway`, Startup shortcuts (`Hermes.lnk`, `HermesTray.lnk`), Start Menu `Hermes` shortcuts, binary and launcher files, PATH entry; preserves `%USERPROFILE%\.hermes` by default, `-Purge` deletes it. |
-| Store / MSIX | Out of scope currently | No MSIX manifest, Store identity or signing pipeline exists; revisit only with a Windows CI runner and the pinned upstream `scripts/install.ps1`/`install.cmd` contract. |
+| Store / MSIX | Manifest + build script ship | `AppxManifest.xml` declares the full-trust desktop-bridge identity (`Vonix.HermesAgent`, `runFullTrust`, `Windows.FullTrustApplication`) and `build-msix.ps1` stages/generates logos/packs `dist\HermesAgent.msix` via MakeAppx, with optional `-Sign` via signtool. Missing: Windows-host build/`Add-AppxPackage` proof and a real code-signing certificate / Partner Center publisher DN. |
 
 ## Current blockers to a real Windows desktop replacement
 
@@ -129,6 +160,9 @@ files are still running), and preserves `%USERPROFILE%\.hermes` unless `-Purge` 
    signing; the tray is a PowerShell script rather than a native Win32 binary,
    has no single-instance mutex, and `Start Gateway` passes only `gateway run`
    (so it fails until the gateway transport/argument defaulting lands).
+6. MSIX packaging (`AppxManifest.xml`, `build-msix.ps1`) is committed but has not
+   been packed or installed on a Windows host; code signing certificate and
+   Partner Center publisher identity are still required for distribution.
 
 ## Verification expectations once ported
 

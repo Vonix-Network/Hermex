@@ -20,6 +20,8 @@ fn packaging_files_exist() {
         "packaging/windows/uninstall.ps1",
         "packaging/windows/hermes-tray.ps1",
         "packaging/windows/start-hermes.cmd",
+        "packaging/windows/AppxManifest.xml",
+        "packaging/windows/build-msix.ps1",
         "scripts/windows-build.sh",
     ] {
         assert!(
@@ -117,6 +119,68 @@ fn uninstall_removes_task_shortcuts_and_path_entry() {
         assert!(
             script.contains(needle),
             "uninstall.ps1 must contain {needle:?}"
+        );
+    }
+}
+
+#[test]
+fn msix_manifest_matches_packaging_version_and_full_trust_entrypoint() {
+    let manifest = read_repo_file("packaging/windows/AppxManifest.xml");
+    for needle in [
+        "Name=\"Vonix.HermesAgent\"",
+        "Publisher=\"CN=Vonix\"",
+        "rescap:Capability Name=\"runFullTrust\"",
+        "Id=\"Hermes\"",
+        "Executable=\"hermes-agent-rs.exe\"",
+        "EntryPoint=\"Windows.FullTrustApplication\"",
+        "Square150x150Logo",
+        "Square44x44Logo",
+    ] {
+        assert!(
+            manifest.contains(needle),
+            "AppxManifest.xml must contain {needle:?}"
+        );
+    }
+    let raw_version = read_repo_file("packaging/VERSION");
+    let mut parts: Vec<String> = raw_version
+        .trim()
+        .split('.')
+        .map(|part| part.to_string())
+        .collect();
+    while parts.len() < 4 {
+        parts.push("0".to_string());
+    }
+    let expected = parts[..4].join(".");
+    let expected_attr = format!("Version=\"{expected}\"");
+    assert!(
+        manifest.contains(&expected_attr),
+        "AppxManifest.xml must contain {expected_attr:?} (from packaging/VERSION)"
+    );
+}
+
+#[test]
+fn build_msix_stages_assets_packs_with_makeappx_and_documents_add_appxpackage() {
+    let script = read_repo_file("packaging/windows/build-msix.ps1");
+    for needle in [
+        "AppxManifest.xml",
+        "MakeAppx",
+        "System.Drawing",
+        "Square150x150Logo.png",
+        "Square44x44Logo.png",
+        "HermesAgent.msix",
+        "signtool",
+        "CertPath",
+    ] {
+        assert!(
+            script.contains(needle),
+            "build-msix.ps1 must contain {needle:?}"
+        );
+    }
+    let readme = read_repo_file("packaging/windows/README.md");
+    for needle in ["Add-AppxPackage", "build-msix.ps1", "AppxManifest.xml"] {
+        assert!(
+            readme.contains(needle),
+            "packaging/windows/README.md must contain {needle:?}"
         );
     }
 }

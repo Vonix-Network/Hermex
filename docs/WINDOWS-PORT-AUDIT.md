@@ -10,10 +10,16 @@ dependency-free PowerShell tray (`hermes-tray.ps1`: NotifyIcon menu for dashboar
 start/stop, config edit), `start-hermes.cmd` launcher, Start Menu shortcuts, the
 `HermesGateway` Scheduled Task (`install.ps1 -Autostart` / `-Tray`), cleanup in
 `uninstall.ps1`, and zip staging under `dist/windows/` in `scripts/windows-build.sh`.
+`r05` added the MSIX path: `packaging/windows/AppxManifest.xml` (full-trust desktop
+bridge, `Vonix.HermesAgent`, `runFullTrust`, `Windows.FullTrustApplication`, version
+sourced from `packaging/VERSION`) and `packaging/windows/build-msix.ps1` (stages exe
+and scripts, generates logo PNGs with `System.Drawing`, locates `MakeAppx.exe`, packs
+`dist/HermesAgent.msix`, optional `-Sign` via signtool).
 L14-04 remains **partial**: gateway named-pipe control transport, ConPTY/Job Objects,
-native Win32 tray/window and Electron desktop shell, updater/signing, and Windows-host
-runtime verification are still missing. See `packaging/windows/README.md` for the gap
-list.
+native Win32 tray/window and Electron desktop shell, updater/signing certificate, and
+Windows-host runtime/build/install verification are still missing. The MSIX manifest
+and build script are statically contract-tested but have not been packed or installed
+on a Windows host. See `packaging/windows/README.md` for the gap list.
 
 ## Method
 

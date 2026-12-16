@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **8** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`
+Decisions: **9** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`
 
 ## Index
 
@@ -26,6 +26,7 @@ Decisions: **8** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`
 | `D6` | The rust-anything acceptance pair (`app lift` fallback rate 0, `obligations --check` clean) assumes a proxy front door and a parseable orig… | accepted | L15-02, L15-03 |
 | `D7` | `rust-anything map`, `rules` and `app drift` operate on a `rust/` proxy-unit scaffold; the candidate is one standalone crate (D4, D6). The… | accepted | L0-07, L0-08, L0-09, L15-03, L15-04, L15-05, L15-06 |
 | `D8` |  | accepted (L16, all lanes) | — |
+| `D9` | - **Desktop launcher (L12-04):** `hermes desktop` / alias `hermes gui` port the oracle's launch orchestration, environment bridge, window-s… | accepted | L12-04..07, L16-12 web delta slice |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -188,3 +189,43 @@ upstream tagged v1.0.4 (`3158e0779add50282a6fa69e16e4eb2a26a9a623`, tree
 while the v1.0.3 port was in progress; the owner directed the port to catch up rather than finish
 against a stale oracle. Delta: 481 commits, 1,353 files, +59,788/−14,989 (323 non-test Python files,
 +14,023/−3,963, 44 new modules; desktop TS/TSX 615 files).
+
+## D9 — L12 thin web/desktop surface scope (owner-directed lane)
+
+**Status:** accepted
+
+**Affects:** L12-04..07, L16-12 web delta slice
+
+**Rule**
+
+- **Desktop launcher (L12-04):** `hermes desktop` / alias `hermes gui` port the oracle's launch
+  orchestration, environment bridge, window-state sanitisation, work-area clamping, geometry
+  debouncing and deep-link protocol helpers (`src/desktop.rs`). Building/launching the
+  Electron shell still depends on `apps/desktop/package.json`; a missing source tree fails with
+  the oracle's `Desktop GUI source not found at: <dir>` error. Rebuilding is the default;
+  `--skip-build` reuses a packaged/dist tree. The Electron renderer itself is not rebuilt in
+  Rust (thin parity boundary).
+- **Preview bridge (L12-05):** the existing `desktop_bridge` host-socket seam is retained as
+  the thin transport (`HERMES_DESKTOP_BRIDGE_SOCKET`), with `preview.act` over JSON-RPC still
+  failing closed with `unsupported_host` when no desktop host is reachable (asserted by
+  `tests/gateway_methods.rs` and `tests/desktop_tools.rs`). A live host socket carries the
+  CDP-driving desktop process; the Rust runtime does not embed Chromium/Electron.
+- **Themes/skins (L12-06):** 9 builtin skins load from `src/skins_builtin.json` (verbatim
+  upstream data) with user YAML skins merged ahead of builtins; `hermes skin list|use|set`
+  matches oracle semantics. Web dashboard tokens expose the 8 builtin dashboard themes and
+  `dashboard-themes/*.yaml` user themes, plus the 14 font choices and persistence to the
+  profile config.
+- **File browser/editor and git (L12-07):** `/api/fs/*` covers list/read-text/write-text/
+  stat/git-root/default-cwd/rename with FastAPI `{detail}` errors, sensitive-path denylist
+  (name and resolved-path aware) and atomic no-replace rename (`rustix::fs::renameat_with`
+  on Linux). `/api/git/*` mirrors status, gh-auth, github-pr, worktrees, branches,
+  base-branches, review list/diff/file-diff/commit-context/rev-parse/ship-info/pr-list/
+  stage/unstage/revert/commit/push/create-pr, worktree add/remove and branch switch by
+  shelling out to system `git`/`gh` with non-interactive env and 30 s timeouts.
+  `github-pr` uses `gh api repos/{owner}/{repo}/pulls/{n}` and answers 400 on malformed refs,
+  502 when GitHub/gh is unavailable, 404 for missing/inaccessible PRs.
+- **Simplifications:** worktree low-disk preflight (`worktree_space.py` 507 shape) and the
+  worktree registry are outside this thin web slice (L16-08 tracks `worktree_space.py`); the
+  `create-pr`/`pr-list`/`ship-info` paths require `gh` installed and authenticated, matching
+  the oracle's `ghReady=false` fallback. `oauth_cli_login.py` belongs to L16-12 and is not
+  wired here (provider OAuth routes remain as-is; recorded in L16-12).

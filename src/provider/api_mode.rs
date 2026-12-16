@@ -31,6 +31,10 @@ use std::io::{BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
+pub use azure_foundry::{
+    AZURE_FOUNDRY_API_KEY_REFUSAL, AZURE_FOUNDRY_API_VERSION, AZURE_FOUNDRY_BASE_URL_REFUSAL,
+};
+
 /// Default output budget for modes that require an explicit token limit.
 pub const DEFAULT_MAX_TOKENS: u32 = 4096;
 
@@ -51,6 +55,8 @@ pub enum ApiMode {
     BedrockConverse,
     /// Google Vertex AI's OpenAI-compatible endpoint.
     Vertex,
+    /// Azure AI Foundry / Azure OpenAI API-key deployment route.
+    AzureFoundry,
 }
 
 impl ApiMode {
@@ -75,6 +81,8 @@ impl ApiMode {
             }
             "vertex" | "google-vertex" | "google_vertex" | "vertex-ai" | "gcp-vertex"
             | "vertexai" => Ok(Self::Vertex),
+            "azure_foundry" | "azure-foundry" | "azure_foundry_chat" | "azure" | "azure-ai"
+            | "azure_ai" | "azure-ai-foundry" | "azure_ai_foundry" => Ok(Self::AzureFoundry),
             _ => Err(ProviderError::unsupported(format!(
                 "unsupported provider api mode {:?}",
                 raw.trim()
@@ -91,6 +99,7 @@ impl ApiMode {
             Self::OpenAiResponses => "codex_responses",
             Self::BedrockConverse => "bedrock_converse",
             Self::Vertex => "vertex",
+            Self::AzureFoundry => "azure_foundry",
         }
     }
 
@@ -105,6 +114,7 @@ impl ApiMode {
             Self::OpenAiResponses => "openai-responses",
             Self::BedrockConverse => "bedrock",
             Self::Vertex => "vertex",
+            Self::AzureFoundry => "azure-foundry",
         }
     }
 
@@ -129,6 +139,7 @@ impl ApiMode {
             Self::OpenAiResponses => Ok(openai_responses::RESPONSES_PATH.into()),
             Self::BedrockConverse => bedrock::request_path(model, streaming),
             Self::Vertex => Ok(vertex::CHAT_PATH.into()),
+            Self::AzureFoundry => azure_foundry::request_path(model, streaming),
         }
     }
 
@@ -181,6 +192,13 @@ impl ApiMode {
                     validate_api_key(required_api_key(api_key, self)?, self)?
                 ),
             )]),
+            Self::AzureFoundry => {
+                let key = azure_foundry::require_api_key(api_key)?;
+                Ok(vec![(
+                    "api-key".into(),
+                    validate_api_key(key, self)?.into(),
+                )])
+            }
         }
     }
 
@@ -235,6 +253,16 @@ impl ApiMode {
                 max_tokens: request.max_tokens,
                 stream: request.mode == CompletionMode::Streaming,
             }),
+            Self::AzureFoundry => {
+                azure_foundry::encode_request(&azure_foundry::AzureFoundryRequest {
+                    model: request.model,
+                    messages: request.messages,
+                    tools: request.tools,
+                    system: request.system,
+                    max_tokens: request.max_tokens,
+                    stream: request.mode == CompletionMode::Streaming,
+                })
+            }
         }
     }
 
@@ -258,6 +286,7 @@ impl ApiMode {
                     bedrock::decode_response(body).map(|parsed| parsed.response)
                 }
                 Self::Vertex => vertex::decode_response(body),
+                Self::AzureFoundry => azure_foundry::decode_response(body),
             },
             CompletionMode::Streaming => match self {
                 Self::OpenAiChat => parse_streaming_sse(body),
@@ -271,6 +300,7 @@ impl ApiMode {
                 }
                 Self::BedrockConverse => bedrock::decode_stream(body).map(|parsed| parsed.response),
                 Self::Vertex => vertex::decode_stream(body),
+                Self::AzureFoundry => azure_foundry::decode_stream(body),
             },
         }
     }
@@ -299,6 +329,7 @@ impl ApiMode {
                 bedrock::decode_stream_with_sink(body, sink).map(|parsed| parsed.response)
             }
             Self::Vertex => vertex::decode_stream_with_sink(body, sink),
+            Self::AzureFoundry => azure_foundry::decode_stream_with_sink(body, sink),
         }
     }
 
@@ -327,6 +358,7 @@ impl ApiMode {
                 bedrock::decode_stream_reader(reader, sink).map(|parsed| parsed.response)
             }
             Self::Vertex => vertex::decode_stream_reader(reader, sink),
+            Self::AzureFoundry => azure_foundry::decode_stream_reader(reader, sink),
         }
     }
 }
@@ -385,6 +417,7 @@ pub struct ApiModeProvider {
     bedrock_credentials: Option<BedrockCredentials>,
     bedrock_signing_timestamp: Option<String>,
     virtual_host: Option<String>,
+    api_version: Option<String>,
 }
 
 impl ApiModeProvider {
@@ -402,6 +435,7 @@ impl ApiModeProvider {
             bedrock_credentials: None,
             bedrock_signing_timestamp: None,
             virtual_host: None,
+            api_version: None,
         }
     }
 
@@ -457,6 +491,13 @@ impl ApiModeProvider {
         self
     }
 
+    /// Pin the Azure Foundry `api-version` query value instead of using the
+    /// default or the value embedded in the base URL.
+    pub fn with_api_version(mut self, api_version: impl Into<String>) -> Self {
+        self.api_version = Some(api_version.into());
+        self
+    }
+
     pub fn mode(&self) -> ApiMode {
         self.mode
     }
@@ -470,9 +511,22 @@ impl ApiModeProvider {
         mode: CompletionMode,
         sink: Option<&mut dyn DeltaSink>,
     ) -> Result<ProviderResponse, ProviderError> {
-        let path = self
-            .mode
-            .request_path(model, mode == CompletionMode::Streaming)?;
+        let (endpoint_base_url, base_url_api_version) = if self.mode == ApiMode::AzureFoundry {
+            parse_azure_foundry_base_url(&self.base_url)?
+        } else {
+            (self.base_url.clone(), None)
+        };
+        let path = if self.mode == ApiMode::AzureFoundry {
+            let api_version = self
+                .api_version
+                .as_deref()
+                .or(base_url_api_version.as_deref())
+                .unwrap_or(azure_foundry::API_VERSION);
+            azure_foundry::request_path_with_api_version(model, api_version)?
+        } else {
+            self.mode
+                .request_path(model, mode == CompletionMode::Streaming)?
+        };
         let request = ModeRequest {
             model,
             messages,
@@ -494,7 +548,7 @@ impl ApiModeProvider {
                 "provider request exceeds the bounded request size",
             ));
         }
-        let endpoint = ModeEndpoint::parse(&self.base_url)?;
+        let endpoint = ModeEndpoint::parse(&endpoint_base_url)?;
         let target = endpoint.request_target(&path);
         if let Some(host) = &self.virtual_host {
             if host.is_empty() || !host.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -905,16 +959,19 @@ fn validate_gemini_model_segment(model: &str) -> Result<&str, ProviderError> {
 }
 
 fn required_api_key<'a>(api_key: Option<&'a str>, mode: ApiMode) -> Result<&'a str, ProviderError> {
-    api_key.ok_or_else(|| {
-        if mode == ApiMode::Vertex {
-            ProviderError::invalid_request(vertex::CREDENTIALS_REFUSAL)
-        } else {
+    match mode {
+        ApiMode::Vertex => api_key
+            .ok_or_else(|| ProviderError::invalid_request(vertex::CREDENTIALS_REFUSAL)),
+        ApiMode::AzureFoundry => api_key
+            .filter(|key| !key.trim().is_empty())
+            .ok_or_else(|| ProviderError::invalid_request(azure_foundry::API_KEY_REFUSAL)),
+        _ => api_key.ok_or_else(|| {
             ProviderError::invalid_request(format!(
                 "{} requires a configured API key",
                 mode.as_str()
             ))
-        }
-    })
+        }),
+    }
 }
 
 fn validate_api_key<'a>(api_key: &'a str, mode: ApiMode) -> Result<&'a str, ProviderError> {
@@ -1345,6 +1402,83 @@ pub fn validate_vertex_route(route: &ProviderRoute) -> Result<(), AppError> {
     require_loopback_base_url(route, "vertex")
 }
 
+pub fn validate_azure_foundry_route(route: &ProviderRoute) -> Result<(), AppError> {
+    let base_url = resolve_azure_foundry_base_url(route)?;
+    parse_azure_foundry_base_url(&base_url)
+        .map(|_| ())
+        .map_err(AppError::from)
+}
+
+/// Azure Foundry is an opt-in registry entry: the six-name deterministic
+/// default registry contract is asserted by existing callers, matching Bedrock
+/// and Vertex which also expose validators/builders without joining the
+/// default set. Use this helper to register `azure-foundry` on a custom
+/// registry.
+pub fn build_azure_foundry_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+    validate_azure_foundry_route(route)?;
+    let base_url = resolve_azure_foundry_base_url(route)?;
+    let credential = resolve_mode_credential(route, &["AZURE_FOUNDRY_API_KEY"])?;
+    let api_key = credential
+        .map(|credential| credential.key.expose().to_owned())
+        .ok_or_else(|| AppError::Provider(azure_foundry::API_KEY_REFUSAL.to_owned()))?;
+    Ok(Box::new(
+        ApiModeProvider::new(ApiMode::AzureFoundry, base_url, route.model.clone())
+            .with_api_key(api_key),
+    ))
+}
+
+fn resolve_azure_foundry_base_url(route: &ProviderRoute) -> Result<String, AppError> {
+    route
+        .base_url
+        .clone()
+        .or_else(|| std::env::var("AZURE_FOUNDRY_BASE_URL").ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::Provider(azure_foundry::BASE_URL_REFUSAL.to_owned()))
+}
+
+/// Parse an Azure Foundry base URL, accepting the documented legacy
+/// `?api-version=` form and stripping a v1 suffix before the deployment path is
+/// joined.
+fn parse_azure_foundry_base_url(raw: &str) -> Result<(String, Option<String>), ProviderError> {
+    let raw = raw.trim();
+    if raw.contains('#') {
+        return Err(ProviderError::invalid_request(
+            "azure foundry base URL contains unsupported components",
+        ));
+    }
+    let (base, query) = match raw.split_once('?') {
+        Some((base, query)) => (base, Some(query)),
+        None => (raw, None),
+    };
+    let mut api_version = None;
+    if let Some(query) = query {
+        if query.is_empty() || query.contains('?') {
+            return Err(ProviderError::invalid_request(
+                "azure foundry base URL contains unsupported query parameters",
+            ));
+        }
+        for pair in query.split('&') {
+            let Some((key, value)) = pair.split_once('=') else {
+                return Err(ProviderError::invalid_request(
+                    "azure foundry base URL contains unsupported query parameters",
+                ));
+            };
+            if key != "api-version" || api_version.is_some() {
+                return Err(ProviderError::invalid_request(
+                    "azure foundry base URL contains unsupported query parameters",
+                ));
+            }
+            azure_foundry::validate_api_version(value)?;
+            api_version = Some(value.to_owned());
+        }
+    }
+    let base = base.trim_end_matches('/');
+    let base = base.strip_suffix("/v1").unwrap_or(base);
+    ModeEndpoint::parse(base)?;
+    Ok((base.to_owned(), api_version))
+}
+
 pub fn build_anthropic_provider(route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
     build_mode_provider(
         route,
@@ -1491,4 +1625,140 @@ fn resolve_mode_credential(
             .map(|store| store as &dyn auth::StoredCredentialSource),
     })
     .map_err(AppError::from)
+}
+
+/// Azure AI Foundry / Azure OpenAI deployment route encoders.
+///
+/// API-key mode authenticates with the `api-key` header (not Bearer), targets
+/// `/openai/deployments/<model>/chat/completions?api-version=<version>`, and
+/// speaks the OpenAI chat completions JSON/SSE wire format.
+pub mod azure_foundry {
+    use super::{
+        encode_openai_chat, parse_json_completion, parse_streaming_sse, validate_model,
+        CompletionMode, DeltaSink, ModeRequest, ProviderError, ProviderMessage, ProviderResponse,
+    };
+    use crate::provider::{parse_streaming_sse_reader, parse_streaming_sse_with_sink};
+    use serde_json::Value;
+
+    /// Default Azure OpenAI data-plane API version.
+    pub const API_VERSION: &str = "2025-04-01-preview";
+    pub const AZURE_FOUNDRY_API_VERSION: &str = API_VERSION;
+
+    /// Oracle refusal (`hermes_cli/runtime_provider_backends.py#_azure_foundry_api_key`).
+    pub const API_KEY_REFUSAL: &str = "Azure Foundry requires an API key. Set AZURE_FOUNDRY_API_KEY in ~/.hermes/.env or run 'hermes model' to configure. To use keyless Microsoft Entra ID auth instead, set model.auth_mode: entra_id in config.yaml (or pick 'Microsoft Entra ID' in 'hermes model').";
+    pub const AZURE_FOUNDRY_API_KEY_REFUSAL: &str = API_KEY_REFUSAL;
+
+    /// Oracle refusal (`hermes_cli/runtime_provider_backends.py#_resolve_azure_foundry_runtime`).
+    pub const BASE_URL_REFUSAL: &str = "Azure Foundry requires a base URL. Set it via 'hermes model' or the AZURE_FOUNDRY_BASE_URL environment variable.";
+    pub const AZURE_FOUNDRY_BASE_URL_REFUSAL: &str = BASE_URL_REFUSAL;
+
+    /// Refuse a missing or blank Azure Foundry API key with the exact oracle text.
+    pub fn require_api_key(api_key: Option<&str>) -> Result<&str, ProviderError> {
+        api_key
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .ok_or_else(|| ProviderError::invalid_request(API_KEY_REFUSAL))
+    }
+
+    /// Validate an Azure deployment path segment and API version.
+    pub fn validate_deployment_segment(model: &str) -> Result<&str, ProviderError> {
+        if !model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+        {
+            return Err(ProviderError::invalid_request(
+                "azure foundry model id contains characters that cannot appear in a request path",
+            ));
+        }
+        Ok(model)
+    }
+
+    pub fn validate_api_version(value: &str) -> Result<&str, ProviderError> {
+        if value.is_empty()
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+        {
+            return Err(ProviderError::invalid_request(
+                "azure foundry api-version contains invalid characters",
+            ));
+        }
+        Ok(value)
+    }
+
+    /// Absolute deployment path using the default API version.
+    pub fn request_path(model: &str, _streaming: bool) -> Result<String, ProviderError> {
+        validate_model(model)?;
+        request_path_with_api_version(model, API_VERSION)
+    }
+
+    /// Absolute deployment path with an explicit `api-version` query value.
+    pub fn request_path_with_api_version(
+        model: &str,
+        api_version: &str,
+    ) -> Result<String, ProviderError> {
+        validate_model(model)?;
+        let deployment = validate_deployment_segment(model)?;
+        let api_version = validate_api_version(api_version)?;
+        Ok(format!(
+            "/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
+        ))
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct AzureFoundryRequest<'a> {
+        pub model: &'a str,
+        pub messages: &'a [ProviderMessage],
+        pub tools: &'a [Value],
+        pub system: Option<&'a str>,
+        pub max_tokens: u32,
+        pub stream: bool,
+    }
+
+    /// Azure Foundry speaks the OpenAI chat body; `max_tokens` is explicit when
+    /// the configured budget is non-zero, matching the Vertex encoder.
+    pub fn encode_request(request: &AzureFoundryRequest<'_>) -> Result<Value, ProviderError> {
+        let mut body = encode_openai_chat(&ModeRequest {
+            model: request.model,
+            messages: request.messages,
+            tools: request.tools,
+            system: request.system,
+            max_tokens: request.max_tokens,
+            mode: if request.stream {
+                CompletionMode::Streaming
+            } else {
+                CompletionMode::NonStreaming
+            },
+            prompt_cache: false,
+            num_ctx: None,
+        })?;
+        if request.max_tokens > 0 {
+            if let Value::Object(object) = &mut body {
+                object.insert("max_tokens".into(), Value::from(request.max_tokens));
+            }
+        }
+        Ok(body)
+    }
+
+    pub fn decode_response(body: &[u8]) -> Result<ProviderResponse, ProviderError> {
+        parse_json_completion(body, CompletionMode::NonStreaming)
+    }
+
+    pub fn decode_stream(body: &[u8]) -> Result<ProviderResponse, ProviderError> {
+        parse_streaming_sse(body)
+    }
+
+    pub fn decode_stream_with_sink(
+        body: &[u8],
+        sink: &mut dyn DeltaSink,
+    ) -> Result<ProviderResponse, ProviderError> {
+        parse_streaming_sse_with_sink(body, Some(sink))
+    }
+
+    pub fn decode_stream_reader(
+        reader: &mut dyn std::io::Read,
+        sink: &mut dyn DeltaSink,
+    ) -> Result<ProviderResponse, ProviderError> {
+        parse_streaming_sse_reader(reader, sink)
+    }
 }

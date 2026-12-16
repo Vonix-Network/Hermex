@@ -27,6 +27,12 @@ const PROVIDER_ALIASES: &[(&str, &str)] = &[
     ("google", "gemini"),
     ("google-gemini", "gemini"),
     ("google-ai-studio", "gemini"),
+    ("azure", "azure-foundry"),
+    ("azure-ai", "azure-foundry"),
+    ("azure_ai", "azure-foundry"),
+    ("azure-ai-foundry", "azure-foundry"),
+    ("azure_ai_foundry", "azure-foundry"),
+    ("azure_foundry", "azure-foundry"),
 ];
 
 #[derive(Debug, Deserialize)]
@@ -129,6 +135,27 @@ fn normalize_provider(provider: &str) -> String {
         .find_map(|(alias, canonical)| (*alias == normalized).then_some(*canonical))
         .unwrap_or(normalized.as_str())
         .to_owned()
+}
+
+/// Oracle (`hermes_cli/models_catalog_static.py#_AZURE_FOUNDRY_RESPONSES_PREFIXES`):
+/// GPT-5.x, codex and o1/o3/o4 deployments on Azure Foundry are Responses-API only.
+const AZURE_FOUNDRY_RESPONSES_PREFIXES: &[&str] = &["codex", "gpt-5", "o1", "o3", "o4"];
+
+/// Infer the Azure Foundry wire mode for a deployment/model name.
+///
+/// Returns `Some("codex_responses")` for Responses-only families and `None` for
+/// ordinary chat-completions deployments. Strips a `vendor/` prefix and matches
+/// case-insensitively (`hermes_cli/models.py#azure_foundry_model_api_mode`).
+pub fn azure_foundry_model_api_mode(model: &str) -> Option<&'static str> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw = trimmed.rsplit('/').next().unwrap_or(trimmed).to_ascii_lowercase();
+    AZURE_FOUNDRY_RESPONSES_PREFIXES
+        .iter()
+        .any(|prefix| raw.starts_with(prefix))
+        .then_some("codex_responses")
 }
 
 /// Per-model reasoning and input-modality metadata parsed from an OpenRouter-schema catalog.

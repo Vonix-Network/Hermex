@@ -21,6 +21,12 @@ pub mod plugin;
 pub mod resilience;
 pub mod vertex;
 
+pub use api_mode::azure_foundry;
+pub use api_mode::azure_foundry as azure;
+pub use api_mode::{
+    AZURE_FOUNDRY_API_KEY_REFUSAL, AZURE_FOUNDRY_API_VERSION, AZURE_FOUNDRY_BASE_URL_REFUSAL,
+};
+
 pub use resilience::{
     model_aliases, resolve_alias, AuthorizedChain, ChainAuth, ChainResponse, ChainSkipReason,
     ModelAlias, RetryPolicy, SkippedRoute,
@@ -840,7 +846,11 @@ impl ProviderRegistry {
 }
 
 fn normalize_provider_name(provider: &str) -> String {
-    provider.trim().to_ascii_lowercase()
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "azure" | "azure-ai" | "azure_ai" | "azure-ai-foundry" | "azure_ai_foundry"
+        | "azure_foundry" | "azure_foundry_chat" => "azure-foundry".into(),
+        normalized => normalized.to_owned(),
+    }
 }
 
 fn validate_any_route(_route: &ProviderRoute) -> Result<(), AppError> {
@@ -908,6 +918,22 @@ pub fn default_provider_registry() -> ProviderRegistry {
         )
         .expect("built-in openai-responses provider name is valid");
     registry
+}
+
+/// Register the Azure Foundry provider (and its aliases) on a caller-owned
+/// registry.
+///
+/// `default_provider_registry()` keeps its six deterministic provider names;
+/// Azure Foundry joins Bedrock and Vertex as an opt-in route builder. Callers
+/// resolving persisted `azure-foundry` routes register it explicitly before
+/// [`resolve_route_with_base_url`] or [`ProviderRegistry::resolve`].
+pub fn register_azure_foundry_provider(registry: &mut ProviderRegistry) -> Result<(), AppError> {
+    registry.register_with_validator_and_default(
+        "azure-foundry",
+        catalog::default_model("azure-foundry").unwrap_or("gpt-4o"),
+        api_mode::validate_azure_foundry_route,
+        api_mode::build_azure_foundry_provider,
+    )
 }
 
 pub struct MockProvider;

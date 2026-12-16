@@ -1792,7 +1792,12 @@ fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
         drop(file);
         #[cfg(not(unix))]
         if path.exists() {
-            fs::remove_file(path)?;
+            fs::remove_file(path).map_err(|error| {
+                AuthError::new(format!(
+                    "cannot remove stored credentials at {}: {error}",
+                    path.display()
+                ))
+            })?;
         }
         fs::rename(&temp, path).map_err(|error| {
             AuthError::new(format!(

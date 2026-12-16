@@ -218,10 +218,35 @@ pub(crate) fn ensure_private_tree(
 }
 
 #[cfg(not(unix))]
-fn ensure_private_tree(_path: &Path, _protected_root: Option<&Path>) -> Result<(), AppError> {
-    Err(AppError::InvalidInput(
-        "private profile-home enforcement is unavailable on this platform; Windows named pipes and gateway runtime are unsupported in this candidate".to_owned(),
-    ))
+pub(crate) fn ensure_private_tree(
+    path: &Path,
+    _protected_root: Option<&Path>,
+) -> Result<(), AppError> {
+    use std::fs;
+
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        if current.as_os_str().is_empty() || current.parent().is_none() {
+            continue;
+        }
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(AppError::InvalidInput(format!(
+                        "profile path component is not a private directory: {}",
+                        current.display()
+                    )));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current)?;
+                crate::util::fs_permissions::set_mode(&current, 0o700)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_profile_name(name: &str) -> Result<(), AppError> {

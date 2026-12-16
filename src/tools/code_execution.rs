@@ -840,7 +840,7 @@ fn execute_code_handler(
                 #[cfg(not(unix))]
                 {
                     let _ = status;
-                    None
+                    None::<i32>
                 }
             }) {
                 Some(signal) => format!("Script terminated by signal {signal}"),

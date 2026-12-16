@@ -1106,8 +1106,8 @@ fn copy_export_tree(
                 data
             };
             write_private_new(&child_destination, &data)?;
-            if metadata.permissions().mode() & 0o100 != 0 {
-                fs::set_permissions(&child_destination, fs::Permissions::from_mode(0o700))?;
+            if crate::util::fs_permissions::metadata_mode(&metadata, 0o600) & 0o100 != 0 {
+                crate::util::fs_permissions::set_mode(&child_destination, 0o700)?;
             }
         }
         // Sockets, FIFOs and device nodes are not portable and are skipped.

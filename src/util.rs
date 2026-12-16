@@ -1282,14 +1282,81 @@ pub mod text {
 }
 
 // ---------------------------------------------------------------------------
+// fs_permissions — cfg-split owner-only mode helpers
+// ---------------------------------------------------------------------------
+
+/// Platform split for Unix permission bits. On Unix these set and report the
+/// 0600/0700 mode bits; on non-Unix they fall back to the readonly flag and a
+/// caller-supplied mode, because owner-only enforcement there needs ACLs (see
+/// `docs/WINDOWS-PORT-AUDIT.md`).
+pub mod fs_permissions {
+    use std::fs::{self, DirBuilder, Metadata, OpenOptions};
+    use std::io;
+    use std::path::Path;
+
+    pub fn set_open_options_mode(options: &mut OpenOptions, mode: u32) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(mode);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (options, mode);
+        }
+    }
+
+    pub fn dir_builder(mode: u32) -> DirBuilder {
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(mode);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (&mut builder, mode);
+        }
+        builder
+    }
+
+    pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        }
+        #[cfg(not(unix))]
+        {
+            let mut permissions = fs::metadata(path)?.permissions();
+            permissions.set_readonly(mode & 0o200 == 0);
+            fs::set_permissions(path, permissions)
+        }
+    }
+
+    pub fn metadata_mode(metadata: &Metadata, fallback: u32) -> u32 {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let _ = fallback;
+            metadata.mode() & 0o7777
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = metadata;
+            fallback
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // atomic — L1-05
 // ---------------------------------------------------------------------------
 
 /// Temp-file + fsync + rename publishing, with cleanup on every error path.
 pub mod atomic {
-    use std::fs::{self, File, OpenOptions, Permissions};
+    use std::fs::{self, File, OpenOptions};
     use std::io::{self, Write};
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1395,12 +1462,10 @@ pub mod atomic {
                 ".{stem}.hermes-tmp-{}-{sequence}",
                 std::process::id()
             ));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(mode)
-                .open(&candidate)
-            {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            crate::util::fs_permissions::set_open_options_mode(&mut options, mode);
+            match options.open(&candidate) {
                 Ok(mut file) => {
                     let mut guard = TempGuard {
                         path: candidate.clone(),
@@ -1409,7 +1474,7 @@ pub mod atomic {
                     write(&mut file)?;
                     file.flush()?;
                     file.sync_all()?;
-                    file.set_permissions(Permissions::from_mode(mode))?;
+                    crate::util::fs_permissions::set_mode(&candidate, mode)?;
                     drop(file);
                     guard.armed = false;
                     return Ok(candidate);
@@ -2017,9 +2082,8 @@ pub mod url_safety {
 /// Owner-only directory creation, refusal and repair.
 pub mod dirs {
     use std::fmt;
-    use std::fs::{self, DirBuilder, Permissions};
+    use std::fs;
     use std::io;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
 
     const PRIVATE_MODE: u32 = 0o700;
@@ -2090,7 +2154,7 @@ pub mod dirs {
         if !metadata.is_dir() {
             return Err(DirError::NotADirectory(path.to_path_buf()));
         }
-        Ok(metadata.mode() & 0o7777)
+        Ok(crate::util::fs_permissions::metadata_mode(&metadata, PRIVATE_MODE))
     }
 
     fn ensure(path: &Path, repair: bool) -> Result<DirOutcome, DirError> {
@@ -2105,7 +2169,8 @@ pub mod dirs {
                 if !metadata.is_dir() {
                     return Err(DirError::NotADirectory(path.to_path_buf()));
                 }
-                let mode = metadata.mode() & 0o7777;
+                let mode =
+                    crate::util::fs_permissions::metadata_mode(&metadata, PRIVATE_MODE);
                 if mode & SHARED_BITS != 0 {
                     if !repair {
                         return Err(DirError::WorldAccessible {
@@ -2159,7 +2224,7 @@ pub mod dirs {
                         create_missing(parent)?;
                     }
                 }
-                match DirBuilder::new().mode(PRIVATE_MODE).create(path) {
+                match crate::util::fs_permissions::dir_builder(PRIVATE_MODE).create(path) {
                     Ok(()) => {
                         set_mode(path, PRIVATE_MODE)?;
                         Ok(true)
@@ -2175,7 +2240,7 @@ pub mod dirs {
     }
 
     fn set_mode(path: &Path, mode: u32) -> Result<(), DirError> {
-        fs::set_permissions(path, Permissions::from_mode(mode))
+        crate::util::fs_permissions::set_mode(path, mode)
             .map_err(|error| DirError::Io(format!("{}: {error}", path.display())))
     }
 }
@@ -3628,7 +3693,6 @@ pub mod logging {
     use std::collections::VecDeque;
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, Write};
-    use std::os::unix::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
@@ -3727,11 +3791,10 @@ pub mod logging {
         }
 
         fn open(path: &Path) -> io::Result<File> {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(path)
+            let mut options = OpenOptions::new();
+            options.create(true).append(true);
+            crate::util::fs_permissions::set_open_options_mode(&mut options, 0o600);
+            options.open(path)
         }
 
         fn rotate(&self, writer: &mut Option<File>) {

@@ -1284,13 +1284,10 @@ pub mod pool_claim {
             };
         }
         let started = root.join(".pool_claim_started");
-        if fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&started)
-            .is_err()
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        crate::util::fs_permissions::set_open_options_mode(&mut options, 0o600);
+        if options.open(&started).is_err() {
             return ClaimResponse {
                 status: 409,
                 body: json!({"detail": "This instance has already been claimed."}),

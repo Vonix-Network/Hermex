@@ -1011,7 +1011,12 @@ async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
                 .config
                 .max_upload_bytes
                 .saturating_add(MAX_MULTIPART_OVERHEAD)
-        } else if parsed.method == "POST" && parsed.path == "/api/fs/write-text" {
+        } else if parsed.method == "POST"
+            && matches!(
+                parsed.path.as_str(),
+                "/api/fs/write-text" | "/api/fs/export-report"
+            )
+        {
             state
                 .config
                 .max_body_bytes
@@ -1466,6 +1471,11 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         } else {
             method_not_allowed(&request.method, "GET, HEAD")
         }
+    } else if request.path == "/api/fs/export-report"
+        || request.path == "/api/fs/export-report/preflight"
+    {
+        crate::report_export::handle(request, &state.config.profile)
+            .unwrap_or_else(|| Response::error(404, "not found"))
     } else if request.path.starts_with("/api/fs/") {
         crate::web_fs::handle(request, &state.config.profile)
             .unwrap_or_else(|| Response::error(404, "not found"))

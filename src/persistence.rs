@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 const LEGACY_SCHEMA_VERSION: i64 = 1;
 const PREVIOUS_SCHEMA_VERSION: i64 = 2;
 const TOOL_SCHEMA_VERSION: i64 = 3;
@@ -18,6 +18,15 @@ const TOOL_SCHEMA_VERSION: i64 = 3;
 const USAGE_SCHEMA_VERSION: i64 = 4;
 /// Schema v5: the usage ledger shape before the `sessions.archived` flag (v1.0.4).
 const ARCHIVE_SCHEMA_VERSION: i64 = 5;
+/// Schema v6: the durable archive flag before the sessions-list revision journal (v1.0.5).
+const SESSIONS_REVISION_SCHEMA_VERSION: i64 = 6;
+pub const SESSION_LIST_REVISION_KEY: &str = "sessions_list_revision";
+pub const SESSION_CHANGE_JOURNAL_ROWS: i64 = 4096;
+pub const REPLY_SURFACES: [&str; 3] = ["cli", "gateway", "web"];
+
+pub fn store_schema_version() -> i64 {
+    SCHEMA_VERSION
+}
 /// Oracle `sqlite_support._WAL_SIZE_LIMIT_BYTES`: a checkpointed WAL is reused in place, so
 /// without this the sidecar keeps the high-water mark of the largest transaction ever.
 const WAL_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
@@ -42,6 +51,79 @@ const SEARCH_INDEX_DDL: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS message_fts U
          tool_calls,
          tokenize = 'unicode61 remove_diacritics 2'
      )";
+const SESSION_JOURNAL_TABLES_DDL: &str = "CREATE TABLE IF NOT EXISTS state_meta (
+         key TEXT PRIMARY KEY,
+         value TEXT NOT NULL
+     );
+     CREATE TABLE IF NOT EXISTS sessions_change_journal (
+         revision INTEGER PRIMARY KEY,
+         session_id TEXT NOT NULL
+     );";
+/// The `sessions` columns the Rust schema stores; a change to any bumps the list revision.
+const SESSION_PROJECTION_FIELDS: [&str; 8] = [
+    "id", "profile", "model", "title", "started_at", "ended_at", "end_reason", "archived",
+];
+const SESSION_JOURNAL_TRIGGER_NAMES: [&str; 3] = [
+    "sessions_list_revision_delete",
+    "sessions_list_revision_insert",
+    "sessions_list_revision_update",
+];
+
+fn session_journal_trigger_body(session_expr: &str) -> String {
+    format!(
+        "BEGIN
+    INSERT INTO state_meta(key, value) VALUES ('{SESSION_LIST_REVISION_KEY}', 1)
+    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1;
+    INSERT OR REPLACE INTO sessions_change_journal(revision, session_id) VALUES ((SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSION_LIST_REVISION_KEY}'), {session_expr});
+    DELETE FROM sessions_change_journal
+    WHERE revision <= (SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSION_LIST_REVISION_KEY}') - {SESSION_CHANGE_JOURNAL_ROWS} OR revision > (SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSION_LIST_REVISION_KEY}');
+END;"
+    )
+}
+
+fn session_journal_trigger_sql(name: &str, with_if_not_exists: bool) -> Option<String> {
+    let clause = if with_if_not_exists { "IF NOT EXISTS " } else { "" };
+    match name {
+        "sessions_list_revision_insert" => Some(format!(
+            "CREATE TRIGGER {clause}{name}\nAFTER INSERT ON sessions\n{}",
+            session_journal_trigger_body("NEW.id")
+        )),
+        "sessions_list_revision_delete" => Some(format!(
+            "CREATE TRIGGER {clause}{name}\nAFTER DELETE ON sessions\n{}",
+            session_journal_trigger_body("OLD.id")
+        )),
+        "sessions_list_revision_update" => {
+            let fields = SESSION_PROJECTION_FIELDS.join(", ");
+            let changes = SESSION_PROJECTION_FIELDS
+                .iter()
+                .map(|field| format!("old.{field} IS NOT new.{field}"))
+                .collect::<Vec<_>>()
+                .join("\n  OR ");
+            Some(format!(
+                "CREATE TRIGGER {clause}{name}\nAFTER UPDATE OF {fields} ON sessions\nWHEN {changes}\n{}",
+                session_journal_trigger_body("NEW.id")
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn normalize_sql(sql: &str) -> String {
+    sql.split_whitespace()
+        .collect::<String>()
+        .to_ascii_lowercase()
+        .trim_end_matches(';')
+        .to_owned()
+}
+
+pub fn retry_input(payload: &Value) -> Value {
+    let mut value = payload.clone();
+    if let Some(object) = value.as_object_mut() {
+        object.remove("retry");
+        object.remove("force");
+    }
+    value
+}
 const EXPORTER_VERSION: &str = "hermes-agent-rs session export v1";
 const JSON_EXPORT_FORMAT: &str = "hermes-agent-rs session transcript v1";
 const EXPORT_SHA_PLACEHOLDER: &str = "__SHA256_PLACEHOLDER__";
@@ -1826,6 +1908,94 @@ impl SessionStore {
             }
         }
     }
+
+    /// Returns `(revision, journal_row_count)` when this profile has the sessions-list
+    /// revision state, or `None` for a pre-v7 store that must fall back to scanning.
+    pub fn session_projection_revision(&self) -> Result<Option<(i64, i64)>, AppError> {
+        session_projection_revision(&self.connection)
+    }
+
+    /// Session IDs changed after `since` up to `revision`, or `None` when the caller's
+    /// cursor is older than the bounded journal and needs a full resync.
+    pub fn journaled_session_ids(
+        &self,
+        since: i64,
+        revision: i64,
+    ) -> Result<Option<Vec<String>>, AppError> {
+        journaled_session_ids(&self.connection, since, revision)
+    }
+}
+
+fn session_projection_revision(connection: &Connection) -> Result<Option<(i64, i64)>, AppError> {
+    let tables = user_tables(connection)?;
+    if !table_exists(&tables, "state_meta") || !table_exists(&tables, "sessions_change_journal") {
+        return Ok(None);
+    }
+    // Oracle `_journal_revision`: an older build or interrupted trigger replacement leaves
+    // no trustworthy revision because bumps may go unjournaled.
+    let mut names = vec!["sessions_change_journal".to_owned()];
+    names.extend(SESSION_JOURNAL_TRIGGER_NAMES.iter().map(|name| (*name).to_owned()));
+    let placeholders = vec!["?"; names.len()].join(", ");
+    let found: i64 = connection.query_row(
+        &format!("SELECT COUNT(*) FROM sqlite_master WHERE name IN ({placeholders})"),
+        rusqlite::params_from_iter(names.iter()),
+        |row| row.get(0),
+    )?;
+    if found != names.len() as i64 {
+        return Ok(None);
+    }
+    let revision: i64 = connection
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?1",
+            params![SESSION_LIST_REVISION_KEY],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten()
+        .unwrap_or(0);
+    let changes: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM sessions_change_journal",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(Some((revision, changes)))
+}
+
+fn journaled_session_ids(
+    connection: &Connection,
+    since: i64,
+    revision: i64,
+) -> Result<Option<Vec<String>>, AppError> {
+    let tables = user_tables(connection)?;
+    if !table_exists(&tables, "state_meta") || !table_exists(&tables, "sessions_change_journal") {
+        return Ok(None);
+    }
+    if since < 0 || since > revision {
+        return Ok(None);
+    }
+    let mut statement = connection.prepare(
+        "SELECT session_id FROM sessions_change_journal
+         WHERE revision > ?1 AND revision <= ?2
+         ORDER BY revision",
+    )?;
+    let rows = statement.query_map(params![since, revision], |row| row.get(0))?;
+    let mut ids: Vec<String> = Vec::new();
+    for row in rows {
+        let id: String = row?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    // Oracle `_journaled_ids`: every bump in the span must still have its journal row.
+    let rows = connection.query_row(
+        "SELECT COUNT(*) FROM sessions_change_journal WHERE revision > ?1 AND revision <= ?2",
+        params![since, revision],
+        |row| row.get::<_, i64>(0),
+    )?;
+    if rows != revision - since {
+        return Ok(None);
+    }
+    Ok(Some(ids))
 }
 
 fn sql_count(value: u64) -> i64 {
@@ -3931,10 +4101,16 @@ fn initialize_schema_in_transaction(connection: &Connection) -> Result<(), AppEr
             ARCHIVE_SCHEMA_VERSION => {
                 validate_archive_schema(connection)?;
             }
+            SESSIONS_REVISION_SCHEMA_VERSION => {
+                validate_sessions_revision_schema(connection)?;
+            }
             _ => {}
         }
-        if read_schema_version(connection)? < SCHEMA_VERSION {
+        if read_schema_version(connection)? < SESSIONS_REVISION_SCHEMA_VERSION {
             migrate_archive_schema(connection)?;
+        }
+        if read_schema_version(connection)? < SCHEMA_VERSION {
+            migrate_sessions_revision_schema(connection)?;
         }
         validate_current_schema(connection)?;
         return Ok(());
@@ -3944,6 +4120,7 @@ fn initialize_schema_in_transaction(connection: &Connection) -> Result<(), AppEr
         validate_legacy_schema(connection)?;
         migrate_unversioned_schema(connection)?;
         migrate_archive_schema(connection)?;
+        migrate_sessions_revision_schema(connection)?;
         validate_current_schema(connection)?;
         return Ok(());
     }
@@ -3997,6 +4174,28 @@ fn create_current_schema(connection: &Connection) -> Result<(), AppError> {
          PRAGMA user_version = {SCHEMA_VERSION};"
     );
     connection.execute_batch(&schema)?;
+    create_session_journal(connection)?;
+    Ok(())
+}
+
+fn create_session_journal(connection: &Connection) -> Result<(), AppError> {
+    connection.execute_batch(SESSION_JOURNAL_TABLES_DDL)?;
+    for name in SESSION_JOURNAL_TRIGGER_NAMES {
+        connection.execute_batch(&format!("DROP TRIGGER IF EXISTS {name};"))?;
+        let sql = session_journal_trigger_sql(name, false)
+            .ok_or_else(|| schema_refusal(format!("unknown trigger: {name}")))?;
+        connection.execute_batch(&sql)?;
+    }
+    Ok(())
+}
+
+fn migrate_sessions_revision_schema(connection: &Connection) -> Result<(), AppError> {
+    create_session_journal(connection)?;
+    connection.execute(
+        "UPDATE schema_version SET version = ?1 WHERE version < ?1",
+        params![SCHEMA_VERSION],
+    )?;
+    connection.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     Ok(())
 }
 
@@ -4115,7 +4314,7 @@ fn migrate_usage_schema(connection: &Connection) -> Result<(), AppError> {
 }
 
 /// v5 -> v6: add the durable archive flag. The v1-v4 branch migrations all end at v5;
-/// this final step stamps the current schema version.
+/// the sessions-list revision migration stamps the current schema version.
 fn migrate_archive_schema(connection: &Connection) -> Result<(), AppError> {
     connection.execute(
         "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
@@ -4123,9 +4322,11 @@ fn migrate_archive_schema(connection: &Connection) -> Result<(), AppError> {
     )?;
     connection.execute(
         "UPDATE schema_version SET version = ?1 WHERE version < ?1",
-        params![SCHEMA_VERSION],
+        params![SESSIONS_REVISION_SCHEMA_VERSION],
     )?;
-    connection.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    connection.execute_batch(&format!(
+        "PRAGMA user_version = {SESSIONS_REVISION_SCHEMA_VERSION};"
+    ))?;
     Ok(())
 }
 
@@ -4226,19 +4427,25 @@ fn validate_tool_schema(connection: &Connection) -> Result<(), AppError> {
 }
 
 fn validate_current_schema(connection: &Connection) -> Result<(), AppError> {
-    validate_usage_schema_shape(connection, SCHEMA_VERSION, true)
+    validate_usage_schema_shape(connection, SCHEMA_VERSION, true, true)
 }
 
 /// v5 validation before the archive migration: identical to current except the sessions table
 /// does not yet carry `archived`.
 fn validate_archive_schema(connection: &Connection) -> Result<(), AppError> {
-    validate_usage_schema_shape(connection, ARCHIVE_SCHEMA_VERSION, false)
+    validate_usage_schema_shape(connection, ARCHIVE_SCHEMA_VERSION, false, false)
+}
+
+/// v6 validation before the sessions-list revision migration.
+fn validate_sessions_revision_schema(connection: &Connection) -> Result<(), AppError> {
+    validate_usage_schema_shape(connection, SESSIONS_REVISION_SCHEMA_VERSION, true, false)
 }
 
 fn validate_usage_schema_shape(
     connection: &Connection,
     expected_stamp: i64,
     has_archived: bool,
+    has_journal: bool,
 ) -> Result<(), AppError> {
     let tables = user_tables(connection)?;
     if !tables.iter().any(|table| table == SEARCH_INDEX_NAME) {
@@ -4261,13 +4468,25 @@ fn validate_usage_schema_shape(
         .filter(|table| !table.starts_with("message_fts_"))
         .map(String::as_str)
         .collect();
-    let expected = [
-        "message_fts",
-        "messages",
-        "schema_version",
-        "sessions",
-        "usage",
-    ];
+    let expected: &[&str] = if has_journal {
+        &[
+            "message_fts",
+            "messages",
+            "schema_version",
+            "sessions",
+            "sessions_change_journal",
+            "state_meta",
+            "usage",
+        ]
+    } else {
+        &[
+            "message_fts",
+            "messages",
+            "schema_version",
+            "sessions",
+            "usage",
+        ]
+    };
     if base_tables != expected {
         return Err(schema_refusal(format!(
             "unexpected table set: {base_tables:?}"
@@ -4275,6 +4494,7 @@ fn validate_usage_schema_shape(
     }
     validate_core_schema_with_archive(connection, has_archived)?;
     validate_usage_table(connection)?;
+    validate_session_journal(connection, has_journal)?;
     validate_schema_stamp(connection, expected_stamp)?;
     // Integrity first: a foreign-key or page corruption refusal must win over the derived
     // index's row-count check, which a raw insert by a repair tool would also trip.
@@ -4448,6 +4668,77 @@ fn validate_message_constraints(connection: &Connection, role_check: &str) -> Re
     Ok(())
 }
 
+fn validate_session_journal(connection: &Connection, present: bool) -> Result<(), AppError> {
+    let mut statement = connection.prepare(
+        "SELECT name, sql
+         FROM sqlite_master
+         WHERE type = 'trigger' AND name NOT LIKE 'sqlite_%'
+         ORDER BY name",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?;
+    let triggers = rows
+        .collect::<Result<Vec<(String, Option<String>)>, _>>()
+        .map_err(AppError::from)?;
+    if !present {
+        if !triggers.is_empty() {
+            return Err(schema_refusal(format!(
+                "unexpected triggers on pre-revision schema: {:?}",
+                triggers.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>()
+            )));
+        }
+        return Ok(());
+    }
+    let names: Vec<&str> = triggers.iter().map(|(name, _)| name.as_str()).collect();
+    if names != SESSION_JOURNAL_TRIGGER_NAMES {
+        return Err(schema_refusal(format!(
+            "sessions-list revision triggers are incompatible: {names:?}"
+        )));
+    }
+    for (name, sql) in &triggers {
+        let expected = session_journal_trigger_sql(name, false)
+            .ok_or_else(|| schema_refusal(format!("unknown trigger: {name}")))?;
+        if normalize_sql(sql.as_deref().unwrap_or("")) != normalize_sql(&expected) {
+            return Err(schema_refusal(format!(
+                "sessions-list revision trigger {name} is incompatible"
+            )));
+        }
+    }
+    validate_table_layout(
+        connection,
+        "state_meta",
+        &[
+            ("key", "TEXT", false, true),
+            ("value", "TEXT", true, false),
+        ],
+    )?;
+    validate_table_layout(
+        connection,
+        "sessions_change_journal",
+        &[
+            ("revision", "INTEGER", false, true),
+            ("session_id", "TEXT", true, false),
+        ],
+    )?;
+    let revision_value: Option<String> = connection
+        .query_row(
+            "SELECT value FROM state_meta WHERE key = ?1",
+            params![SESSION_LIST_REVISION_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(revision_value) = revision_value {
+        let parsed: i64 = revision_value
+            .parse()
+            .map_err(|_| schema_refusal("sessions_list_revision state is not an integer"))?;
+        if parsed < 0 {
+            return Err(schema_refusal("sessions_list_revision state is negative"));
+        }
+    }
+    Ok(())
+}
+
 fn validate_common_objects(connection: &Connection) -> Result<(), AppError> {
     for name in ["idx_messages_session", "idx_sessions_started"] {
         let present: i64 = connection.query_row(
@@ -4520,6 +4811,8 @@ fn table_columns(connection: &Connection, table: &str) -> Result<Vec<ColumnInfo>
         "messages" => "PRAGMA table_info(messages)",
         "message_fts" => "PRAGMA table_info(message_fts)",
         "usage" => "PRAGMA table_info(usage)",
+        "state_meta" => "PRAGMA table_info(state_meta)",
+        "sessions_change_journal" => "PRAGMA table_info(sessions_change_journal)",
         _ => return Err(schema_refusal(format!("unknown table: {table}"))),
     };
     let mut statement = connection.prepare(pragma)?;
@@ -4558,15 +4851,23 @@ fn table_exists(tables: &[String], name: &str) -> bool {
 
 fn reject_unexpected_objects(connection: &Connection) -> Result<(), AppError> {
     let mut statement = connection.prepare(
-        "SELECT type, name
+        "SELECT type, name, sql
          FROM sqlite_master
          WHERE name NOT LIKE 'sqlite_%'
            AND type IN ('trigger', 'view')",
     )?;
     let mut rows = statement.query([])?;
-    if let Some(row) = rows.next()? {
+    while let Some(row) = rows.next()? {
         let object_type: String = row.get(0)?;
         let name: String = row.get(1)?;
+        let sql: Option<String> = row.get(2)?;
+        if object_type == "trigger" {
+            if let Some(expected) = session_journal_trigger_sql(&name, false) {
+                if normalize_sql(sql.as_deref().unwrap_or("")) == normalize_sql(&expected) {
+                    continue;
+                }
+            }
+        }
         return Err(schema_refusal(format!(
             "unsupported SQLite object {object_type} {name}"
         )));

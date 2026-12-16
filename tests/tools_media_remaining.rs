@@ -15,8 +15,10 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_home(label: &str) -> ProfileHome {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root =
-        std::env::temp_dir().join(format!("rume-tools-media-{label}-{}-{n}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "rume-tools-media-{label}-{}-{n}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     #[cfg(unix)]
@@ -66,7 +68,11 @@ fn image_generate_reports_configured_provider_failures_and_setup_message() {
     let home = temp_home("image-provider");
     write_config(&home, "image_gen:\n  provider: bogus\n");
     let runtime = runtime_for(home);
-    let (status, code, body) = call(&runtime, "image_generate", json!({"prompt": "a lighthouse"}));
+    let (status, code, body) = call(
+        &runtime,
+        "image_generate",
+        json!({"prompt": "a lighthouse"}),
+    );
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
@@ -79,7 +85,11 @@ fn image_generate_reports_configured_provider_failures_and_setup_message() {
     let home = temp_home("image-fal-missing-key");
     write_config(&home, "image_gen:\n  provider: fal\n");
     let runtime = runtime_for(home);
-    let (status, code, body) = call(&runtime, "image_generate", json!({"prompt": "a lighthouse"}));
+    let (status, code, body) = call(
+        &runtime,
+        "image_generate",
+        json!({"prompt": "a lighthouse"}),
+    );
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
@@ -92,7 +102,11 @@ fn image_generate_reports_configured_provider_failures_and_setup_message() {
     let home = temp_home("image-nous");
     write_config(&home, "image_gen:\n  provider: nous\n");
     let runtime = runtime_for(home);
-    let (status, code, body) = call(&runtime, "image_generate", json!({"prompt": "a lighthouse"}));
+    let (status, code, body) = call(
+        &runtime,
+        "image_generate",
+        json!({"prompt": "a lighthouse"}),
+    );
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
@@ -108,7 +122,11 @@ fn image_generate_reports_configured_provider_failures_and_setup_message() {
         "image_gen:\n  provider: nous\n  model: acme/portal-image\n",
     );
     let runtime = runtime_for(home);
-    let (status, code, body) = call(&runtime, "image_generate", json!({"prompt": "a lighthouse"}));
+    let (status, code, body) = call(
+        &runtime,
+        "image_generate",
+        json!({"prompt": "a lighthouse"}),
+    );
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     assert!(
@@ -120,19 +138,34 @@ fn image_generate_reports_configured_provider_failures_and_setup_message() {
 
     let home = temp_home("image-no-backend");
     let runtime = runtime_for(home);
-    let (status, code, body) = call(&runtime, "image_generate", json!({"prompt": "a lighthouse"}));
+    let (status, code, body) = call(
+        &runtime,
+        "image_generate",
+        json!({"prompt": "a lighthouse"}),
+    );
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
     let text = error_text(&body);
-    assert!(text.contains("Image generation is unavailable in this environment."), "{body}");
-    assert!(text.contains("- FAL_KEY environment variable is not set"), "{body}");
-    assert!(text.contains("1. Get a free API key at https://fal.ai"), "{body}");
+    assert!(
+        text.contains("Image generation is unavailable in this environment."),
+        "{body}"
+    );
+    assert!(
+        text.contains("- FAL_KEY environment variable is not set"),
+        "{body}"
+    );
+    assert!(
+        text.contains("1. Get a free API key at https://fal.ai"),
+        "{body}"
+    );
     assert!(
         !text.contains("2. Sign in to a Nous account"),
         "managed gateway is unavailable in this build: {body}"
     );
     assert!(
-        text.contains("3. Configure a different image_gen provider via `hermes tools` → Image Generation"),
+        text.contains(
+            "3. Configure a different image_gen provider via `hermes tools` → Image Generation"
+        ),
         "{body}"
     );
 
@@ -304,7 +337,10 @@ fn vision_analyze_validates_data_urls_and_local_images() {
     );
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::InvalidArguments), "{body}");
-    assert!(error_text(&body).contains("image_url is required"), "{body}");
+    assert!(
+        error_text(&body).contains("image_url is required"),
+        "{body}"
+    );
 }
 
 #[test]
@@ -341,7 +377,10 @@ fn vision_analyze_refuses_credential_stores_and_secret_env_files() {
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::InvalidArguments), "{body}");
     let text = error_text(&body);
-    assert!(text.contains("is a secret-bearing environment file"), "{body}");
+    assert!(
+        text.contains("is a secret-bearing environment file"),
+        "{body}"
+    );
     assert!(text.contains(".env.example instead"), "{body}");
 
     let unicode_env = project.join(".env.\u{017f}taging");
@@ -480,8 +519,14 @@ fn video_analyze_validates_local_sources_extensions_and_size() {
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::InvalidArguments), "{body}");
     let text = error_text(&body);
-    assert!(text.starts_with("Video too large for API: base64 payload is "), "{body}");
-    assert!(text.ends_with(" MB (limit 50 MB). Compress or trim the video and retry."), "{body}");
+    assert!(
+        text.starts_with("Video too large for API: base64 payload is "),
+        "{body}"
+    );
+    assert!(
+        text.ends_with(" MB (limit 50 MB). Compress or trim the video and retry."),
+        "{body}"
+    );
 }
 
 // ── text_to_speech output_path safety ───────────────────────────────────────
@@ -536,7 +581,11 @@ fn text_to_speech_rejects_unsafe_output_paths() {
             json!({"text": "hello", "output_path": output_path}),
         );
         assert_eq!(status, DispatchStatus::Rejected, "{name}: {body}");
-        assert_eq!(code, Some(ToolErrorCode::InvalidArguments), "{name}: {body}");
+        assert_eq!(
+            code,
+            Some(ToolErrorCode::InvalidArguments),
+            "{name}: {body}"
+        );
         assert!(error_text(&body).contains(expected), "{name}: {body}");
     }
 
@@ -556,7 +605,11 @@ fn text_to_speech_rejects_unsafe_output_paths() {
             json!({"text": "hello", "output_path": path.to_string_lossy()}),
         );
         assert_eq!(status, DispatchStatus::Rejected, "{path:?}: {body}");
-        assert_eq!(code, Some(ToolErrorCode::InvalidArguments), "{path:?}: {body}");
+        assert_eq!(
+            code,
+            Some(ToolErrorCode::InvalidArguments),
+            "{path:?}: {body}"
+        );
         assert!(
             error_text(&body).contains("is a protected system/credential file."),
             "{path:?}: {body}"

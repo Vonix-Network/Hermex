@@ -6,9 +6,7 @@ use hermes_agent_rs::cron::lifecycle_guard::{
     strip_inert_heredoc_bodies, LifecycleScanLimits,
 };
 use hermes_agent_rs::home::ProfileHome;
-use hermes_agent_rs::tools::{
-    DispatchRequest, DispatchStatus, ToolRuntime,
-};
+use hermes_agent_rs::tools::{DispatchRequest, DispatchStatus, ToolRuntime};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,10 +16,8 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "rume-cron-v104-{label}-{}-{n}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("rume-cron-v104-{label}-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     root
@@ -159,10 +155,7 @@ fn data_sink_and_heredoc_mask_parity() {
         "python3 - <<'PY'\nos.system('hermes gateway restart')\nPY"
     ));
     assert_eq!(
-        strip_inert_heredoc_bodies(
-            "python3 - <<'PY'\nos.system('x')\nPY",
-            false
-        ),
+        strip_inert_heredoc_bodies("python3 - <<'PY'\nos.system('x')\nPY", false),
         "python3 - <<'PY'\nos.system('x')\nPY"
     );
 }
@@ -210,7 +203,9 @@ fn referenced_scripts_walk_and_fail_closed() {
     );
     assert!(unsafe_verdict);
     assert!(
-        refusal.unwrap_or_default().contains("is larger than the scan can read"),
+        refusal
+            .unwrap_or_default()
+            .contains("is larger than the scan can read"),
         "unexpected refusal"
     );
 
@@ -270,7 +265,8 @@ fn check_gateway_lifecycle_rejects_prompt_and_refuses_cloud() {
     assert!(error.to_string().contains("gateway lifecycle command"));
     assert!(check_gateway_lifecycle(Some("echo okay"), None).is_ok());
     let cloud = "/Users/me/Library/CloudStorage/iCloud/restart.sh";
-    let error = check_gateway_lifecycle(None, Some(cloud)).expect_err("cloud path must fail closed");
+    let error =
+        check_gateway_lifecycle(None, Some(cloud)).expect_err("cloud path must fail closed");
     assert!(error.to_string().contains("cloud-synced path"));
 }
 
@@ -282,7 +278,10 @@ fn interpreter_mentions_and_profile_parity() {
     let python = dir.join("report.py");
     fs::write(
         &python,
-        format!("#!/usr/bin/env python3\nopen(\"{}\").read()\n", big.display()),
+        format!(
+            "#!/usr/bin/env python3\nopen(\"{}\").read()\n",
+            big.display()
+        ),
     )
     .unwrap();
     assert_eq!(
@@ -298,7 +297,10 @@ fn interpreter_mentions_and_profile_parity() {
         ),
     )
     .unwrap();
-    assert_eq!(scan_gateway_lifecycle(&report.to_string_lossy()), (false, None));
+    assert_eq!(
+        scan_gateway_lifecycle(&report.to_string_lossy()),
+        (false, None)
+    );
 
     let bounce = dir.join("bounce.py");
     fs::write(
@@ -309,11 +311,7 @@ fn interpreter_mentions_and_profile_parity() {
     assert_eq!(scan_gateway_lifecycle(&bounce.to_string_lossy()).0, true);
 
     let shell = dir.join("run.sh");
-    fs::write(
-        &shell,
-        format!("#!/usr/bin/env bash\n{}\n", big.display()),
-    )
-    .unwrap();
+    fs::write(&shell, format!("#!/usr/bin/env bash\n{}\n", big.display())).unwrap();
     let (unsafe_verdict, refusal) = scan_gateway_lifecycle(&shell.to_string_lossy());
     assert!(unsafe_verdict && refusal.is_some());
 
@@ -520,7 +518,10 @@ fn heredoc_walk_ownership_and_inert_mask_parity() {
         "python3() {{ bash; }}; python3 <<'PY'\n{}\nPY",
         big.display()
     )));
-    assert!(guard(&format!("cat > /tmp/x <<EOF\n{}\nEOF", big.display())));
+    assert!(guard(&format!(
+        "cat > /tmp/x <<EOF\n{}\nEOF",
+        big.display()
+    )));
     // Assignments are matched case-insensitively (shell_heredoc compiles the consumer regex
     // with re.IGNORECASE), so `foo=bar` is an allowlisted prefix just like `FOO=bar`.
     assert!(!guard(&format!(
@@ -699,13 +700,8 @@ fn budget_parity_for_text_lines_paths_and_remote_reads() {
         ),
         (false, None)
     );
-    let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
-        "bash a.sh; bash b.sh",
-        Some(&dir),
-        None,
-        None,
-        limits,
-    );
+    let (unsafe_verdict, refusal) =
+        scan_gateway_lifecycle_with("bash a.sh; bash b.sh", Some(&dir), None, None, limits);
     assert!(unsafe_verdict);
     assert!(refusal.unwrap_or_default().contains("(paths at depth"));
     let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
@@ -732,13 +728,8 @@ fn budget_parity_for_text_lines_paths_and_remote_reads() {
         scan_gateway_lifecycle_with("bash a.sh", Some(&dir), None, None, limits.clone()),
         (false, None)
     );
-    let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
-        "bash a.sh;bash b.sh",
-        Some(&dir),
-        None,
-        None,
-        limits,
-    );
+    let (unsafe_verdict, refusal) =
+        scan_gateway_lifecycle_with("bash a.sh;bash b.sh", Some(&dir), None, None, limits);
     assert!(unsafe_verdict);
     assert!(refusal
         .unwrap_or_default()
@@ -776,7 +767,9 @@ fn budget_parity_for_text_lines_paths_and_remote_reads() {
         limits,
     );
     assert!(unsafe_verdict);
-    assert!(refusal.unwrap_or_default().contains("remote reads at depth"));
+    assert!(refusal
+        .unwrap_or_default()
+        .contains("remote reads at depth"));
     let reads = reads.borrow();
     assert_eq!(reads.len(), 1);
     assert!(reads[0].ends_with("/remote/a.sh"));
@@ -938,7 +931,10 @@ fn heredoc_written_script_parity_cases() {
         .0
     };
     for run in [
-        format!("systemd-run --user --unit=gw-restart --collect {}", script.display()),
+        format!(
+            "systemd-run --user --unit=gw-restart --collect {}",
+            script.display()
+        ),
         format!("bash {}", script.display()),
         format!("cd {} && sh ./gw.sh", dir.display()),
         format!("nohup {} >/dev/null 2>&1 &", script.display()),
@@ -985,7 +981,10 @@ fn heredoc_written_script_parity_cases() {
     }
     let nested = write(&script, BODY, ">");
     for run in [
-        format!("systemd-run --user --on-active=300 /bin/bash -c '{}'", script.display()),
+        format!(
+            "systemd-run --user --on-active=300 /bin/bash -c '{}'",
+            script.display()
+        ),
         format!("nohup sh -c 'sleep 300; {}' &", script.display()),
         format!("sh -c 'bash {}'", script.display()),
         format!("su -c 'bash {}'", script.display()),
@@ -996,17 +995,32 @@ fn heredoc_written_script_parity_cases() {
         assert!(guard(&command), "nested payload: {run}");
     }
     let build_write = write(&build, "echo building\n", ">");
-    assert!(!guard(&format!("{build_write}sh -c 'bash {}'", build.display())));
+    assert!(!guard(&format!(
+        "{build_write}sh -c 'bash {}'",
+        build.display()
+    )));
 
     let big = dir.join("big.sh");
     let large_write = write(&big, &"echo line\n".repeat(10_000), ">");
     assert!(!guard(&format!("{large_write}bash {}", big.display())));
 
     for (opener, run) in [
-        (format!("cat > {}<<'EOF'", script.display()), format!("bash {}", script.display())),
-        (format!("cat >{}<<'EOF'", script.display()), format!("bash {}", script.display())),
-        (format!("cat <<'EOF'>{}", script.display()), format!("bash {}", script.display())),
-        (format!("cat <<'EOF' &>{}", script.display()), format!("bash {}", script.display())),
+        (
+            format!("cat > {}<<'EOF'", script.display()),
+            format!("bash {}", script.display()),
+        ),
+        (
+            format!("cat >{}<<'EOF'", script.display()),
+            format!("bash {}", script.display()),
+        ),
+        (
+            format!("cat <<'EOF'>{}", script.display()),
+            format!("bash {}", script.display()),
+        ),
+        (
+            format!("cat <<'EOF' &>{}", script.display()),
+            format!("bash {}", script.display()),
+        ),
         ("cat >1.sh <<'EOF'".to_owned(), "bash 1.sh".to_owned()),
     ] {
         let command = format!("{opener}\n{BODY}EOF\n{run}");
@@ -1040,7 +1054,9 @@ fn heredoc_written_script_parity_cases() {
         (false, None)
     );
 
-    let paths: Vec<String> = (0..5).map(|i| dir.join(format!("s{i}.sh")).display().to_string()).collect();
+    let paths: Vec<String> = (0..5)
+        .map(|i| dir.join(format!("s{i}.sh")).display().to_string())
+        .collect();
     let mut line_limits = LifecycleScanLimits::default();
     line_limits.max_lines = 300;
     let mut tee_command = format!(
@@ -1048,14 +1064,14 @@ fn heredoc_written_script_parity_cases() {
         paths.join(" "),
         "echo line\n".repeat(100)
     );
-    tee_command.push_str(&paths.iter().map(|path| format!("bash {path}\n")).collect::<String>());
-    let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
-        &tee_command,
-        Some(&dir),
-        None,
-        None,
-        line_limits.clone(),
+    tee_command.push_str(
+        &paths
+            .iter()
+            .map(|path| format!("bash {path}\n"))
+            .collect::<String>(),
     );
+    let (unsafe_verdict, refusal) =
+        scan_gateway_lifecycle_with(&tee_command, Some(&dir), None, None, line_limits.clone());
     assert!(unsafe_verdict);
     assert!(refusal.unwrap_or_default().contains("budget"));
 
@@ -1076,13 +1092,8 @@ fn heredoc_written_script_parity_cases() {
             .map(|path| format!("bash {path}\n"))
             .collect::<String>(),
     );
-    let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
-        &join_command,
-        Some(&dir),
-        None,
-        None,
-        join_limits,
-    );
+    let (unsafe_verdict, refusal) =
+        scan_gateway_lifecycle_with(&join_command, Some(&dir), None, None, join_limits);
     assert!(unsafe_verdict);
     assert!(refusal.unwrap_or_default().contains("budget"));
 }
@@ -1104,7 +1115,11 @@ fn interpreter_mention_run_ordering_and_wide_graph_parity() {
     let big = dir.join("big.sh");
     fs::write(&big, vec![b'x'; 1024 * 1024 + 1]).unwrap();
     let report = dir.join("report.py");
-    fs::write(&report, "#!/usr/bin/env python3\nopen(\"./big.sh\").read()\n").unwrap();
+    fs::write(
+        &report,
+        "#!/usr/bin/env python3\nopen(\"./big.sh\").read()\n",
+    )
+    .unwrap();
     let wrapper = dir.join("wrapper");
     fs::write(&wrapper, "#!/usr/bin/env python3\n./big.sh\n").unwrap();
     for command in [
@@ -1121,14 +1136,22 @@ fn interpreter_mention_run_ordering_and_wide_graph_parity() {
     let long = dir.join("long.sh");
     fs::write(&long, format!("{}\n", "x".repeat(65_537))).unwrap();
     let notes = dir.join("notes.py");
-    fs::write(&notes, "#!/usr/bin/env python3\nopen(\"./long.sh\").read()\n").unwrap();
+    fs::write(
+        &notes,
+        "#!/usr/bin/env python3\nopen(\"./long.sh\").read()\n",
+    )
+    .unwrap();
     let (unsafe_verdict, refusal) = both("./notes.py; bash ./long.sh");
     assert!(unsafe_verdict && refusal.is_some());
 
     let many = dir.join("many.sh");
     fs::write(&many, format!("{}echo ok\n", "# note\n".repeat(10_000))).unwrap();
     let notes2 = dir.join("notes2.py");
-    fs::write(&notes2, "#!/usr/bin/env python3\nopen(\"./many.sh\").read()\n").unwrap();
+    fs::write(
+        &notes2,
+        "#!/usr/bin/env python3\nopen(\"./many.sh\").read()\n",
+    )
+    .unwrap();
     assert_eq!(both("./notes2.py; bash ./many.sh"), (false, None));
 
     let large_json = dir.join("large.jsonl");
@@ -1166,7 +1189,10 @@ fn interpreter_mention_run_ordering_and_wide_graph_parity() {
         let path = dir.join(format!("state.db{suffix}"));
         let (unsafe_verdict, refusal) = guard(&format!("bash {}", path.display()), &dir);
         assert!(unsafe_verdict, "suffix {suffix}");
-        assert!(refusal.unwrap_or_default().contains("SQLite"), "suffix {suffix}");
+        assert!(
+            refusal.unwrap_or_default().contains("SQLite"),
+            "suffix {suffix}"
+        );
     }
     drop(held);
 
@@ -1274,7 +1300,11 @@ fn stop_process_whatif_string_runners_and_prefixes_parity() {
     ] {
         assert!(blocked(command), "must block: {command}");
     }
-    for runner in ["eval 'bash k.sh'", "cmd /c 'bash k.sh'", "x=$(eval 'bash k.sh')"] {
+    for runner in [
+        "eval 'bash k.sh'",
+        "cmd /c 'bash k.sh'",
+        "x=$(eval 'bash k.sh')",
+    ] {
         let command = format!("cat > k.sh <<'EOF'\nkill -9 12345\nEOF\n{runner}");
         assert!(blocked(&command), "heredoc payload: {runner}");
     }
@@ -1399,7 +1429,10 @@ fn stop_process_whatif_string_runners_and_prefixes_parity() {
         "kill $(pgrep python3)",
         "pgrep python | xargs kill",
     ] {
-        assert!(contains_host_interpreter_kill(command), "must block: {command}");
+        assert!(
+            contains_host_interpreter_kill(command),
+            "must block: {command}"
+        );
     }
     for command in [
         "pkill -f 'python mt_add.py'",
@@ -1407,6 +1440,9 @@ fn stop_process_whatif_string_runners_and_prefixes_parity() {
         "kill 99999",
         "echo kill 12345",
     ] {
-        assert!(!contains_host_interpreter_kill(command), "must allow: {command}");
+        assert!(
+            !contains_host_interpreter_kill(command),
+            "must allow: {command}"
+        );
     }
 }

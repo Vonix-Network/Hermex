@@ -2154,7 +2154,10 @@ pub mod dirs {
         if !metadata.is_dir() {
             return Err(DirError::NotADirectory(path.to_path_buf()));
         }
-        Ok(crate::util::fs_permissions::metadata_mode(&metadata, PRIVATE_MODE))
+        Ok(crate::util::fs_permissions::metadata_mode(
+            &metadata,
+            PRIVATE_MODE,
+        ))
     }
 
     fn ensure(path: &Path, repair: bool) -> Result<DirOutcome, DirError> {
@@ -2169,8 +2172,7 @@ pub mod dirs {
                 if !metadata.is_dir() {
                     return Err(DirError::NotADirectory(path.to_path_buf()));
                 }
-                let mode =
-                    crate::util::fs_permissions::metadata_mode(&metadata, PRIVATE_MODE);
+                let mode = crate::util::fs_permissions::metadata_mode(&metadata, PRIVATE_MODE);
                 if mode & SHARED_BITS != 0 {
                     if !repair {
                         return Err(DirError::WorldAccessible {

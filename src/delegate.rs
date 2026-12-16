@@ -460,9 +460,11 @@ const STEER_CLOSED: &str = "Subagent '{sid}' is no longer accepting steering (fi
 const STOP_FAILED: &str = "Could not interrupt '{sid}' — it likely finished in the last moment. Its result arrives as a normal completion message.";
 const NO_LIVE: &str = "No live subagent '{sid}' in this conversation's spawn tree. It may have already finished (its result arrives as a normal completion message). Use action='list' to see live children.";
 const CONTINUE_NOT_FOUND: &str = "No finished subagent '{sid}' in this conversation's spawn tree can be continued (unknown id, not yours, or no longer retained). Spawn a new task instead.";
-const CONTINUE_RUNNING: &str = "Subagent '{sid}' is still running: use action='steer' to send it this message.";
+const CONTINUE_RUNNING: &str =
+    "Subagent '{sid}' is still running: use action='steer' to send it this message.";
 const CONTINUE_STOPPING: &str = "Subagent '{sid}' is still stopping: its previous run has not exited yet. Try again shortly; if this persists, spawn a new task.";
-const CONTINUE_NO_TRANSCRIPT: &str = "Subagent '{sid}' has no saved transcript to continue from. Spawn a new task instead.";
+const CONTINUE_NO_TRANSCRIPT: &str =
+    "Subagent '{sid}' has no saved transcript to continue from. Spawn a new task instead.";
 const CONTINUE_REQUIRED: &str = "action='continue' requires subagent_id (a finished child of yours) and a non-empty 'message' (its next instruction).";
 
 /// One turn in a child's retained conversation transcript.
@@ -632,9 +634,10 @@ pub fn register_session_lineage(previous_session_id: &str, current_session_id: &
     if previous_session_id.is_empty() || current_session_id.is_empty() {
         return;
     }
-    lock(subagent_registry())
-        .lineage
-        .insert(previous_session_id.to_owned(), current_session_id.to_owned());
+    lock(subagent_registry()).lineage.insert(
+        previous_session_id.to_owned(),
+        current_session_id.to_owned(),
+    );
 }
 
 fn lineage_tip(state: &SubagentRegistryState, session_id: &str) -> String {
@@ -678,7 +681,11 @@ fn owners_match(
     })
 }
 
-fn record_owned(state: &SubagentRegistryState, record: &LiveSubagent, parent_session_id: &str) -> bool {
+fn record_owned(
+    state: &SubagentRegistryState,
+    record: &LiveSubagent,
+    parent_session_id: &str,
+) -> bool {
     owners_match(
         state,
         &record.owner_session_id,
@@ -687,7 +694,11 @@ fn record_owned(state: &SubagentRegistryState, record: &LiveSubagent, parent_ses
     )
 }
 
-fn recent_owned(state: &SubagentRegistryState, record: &RecentSubagent, parent_session_id: &str) -> bool {
+fn recent_owned(
+    state: &SubagentRegistryState,
+    record: &RecentSubagent,
+    parent_session_id: &str,
+) -> bool {
     let ancestors: Vec<String> = record.ancestor_owner_session_ids.iter().cloned().collect();
     owners_match(
         state,
@@ -705,9 +716,7 @@ pub fn register_live_subagent(mut record: LiveSubagent) {
     let mut state = lock(subagent_registry());
     state.next_seq = state.next_seq.wrapping_add(1);
     record.seq = state.next_seq;
-    state
-        .active
-        .insert(record.subagent_id.clone(), record);
+    state.active.insert(record.subagent_id.clone(), record);
 }
 
 /// Remove a live record without creating a continuable recent record (used
@@ -726,7 +735,9 @@ pub fn finish_live_subagent(subagent_id: &str, summary: Option<&str>) {
     if let Some(resume) = record.resume.as_mut() {
         if let Some(summary) = summary {
             if !summary.trim().is_empty() {
-                resume.transcript.push(TranscriptMessage::assistant(summary));
+                resume
+                    .transcript
+                    .push(TranscriptMessage::assistant(summary));
             }
         }
     }
@@ -873,10 +884,7 @@ pub fn steer_subagent(
 }
 
 /// `action='stop'`: request cooperative cancellation of a live owned child.
-pub fn stop_subagent(
-    parent_session_id: &str,
-    subagent_id: Option<&str>,
-) -> Result<Value, String> {
+pub fn stop_subagent(parent_session_id: &str, subagent_id: Option<&str>) -> Result<Value, String> {
     let state = lock(subagent_registry());
     let (sid, _) = require_control_sid(&state, "stop", subagent_id, parent_session_id)?;
     let record = state
@@ -1558,7 +1566,11 @@ fn register_prepared_live(
     item: &PreparedTask,
 ) {
     let spec = &item.spec;
-    let mut live = LiveSubagent::new(spec.id.clone(), parent.session_id.clone(), spec.goal.clone());
+    let mut live = LiveSubagent::new(
+        spec.id.clone(),
+        parent.session_id.clone(),
+        spec.goal.clone(),
+    );
     live.model = spec.model.clone();
     live.cancel = item.cancel.clone();
     live.inbox = spec.steer_inbox.clone();
@@ -1646,7 +1658,14 @@ fn drain_completions(
     track_live: bool,
 ) {
     while let Ok(completion) = receiver.try_recv() {
-        finish_completion(completion, active, handles, reports, cancellation, track_live);
+        finish_completion(
+            completion,
+            active,
+            handles,
+            reports,
+            cancellation,
+            track_live,
+        );
     }
 }
 

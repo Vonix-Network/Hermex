@@ -195,7 +195,7 @@ fn desktop_window_state_matching_work_area_and_fullscreen_recovery() {
 
 #[test]
 fn desktop_launch_env_and_deep_link_registration_match_contract() {
-    use desktop::{desktop_launch_env, deep_link_registration_args, extract_deep_link};
+    use desktop::{deep_link_registration_args, desktop_launch_env, extract_deep_link};
 
     let mut args = desktop_args();
     args.fake_boot = true;
@@ -212,10 +212,7 @@ fn desktop_launch_env_and_deep_link_registration_match_contract() {
     let base = vec![
         ("PATH".to_owned(), "/usr/bin".to_owned()),
         ("HERMES_DESKTOP_DISABLE_GPU".to_owned(), "0".to_owned()),
-        (
-            "ELECTRON_OZONE_PLATFORM_HINT".to_owned(),
-            "x11".to_owned(),
-        ),
+        ("ELECTRON_OZONE_PLATFORM_HINT".to_owned(), "x11".to_owned()),
     ];
     let env = desktop_launch_env(&args, &config, &base);
     let get = |key: &str| {
@@ -251,17 +248,13 @@ fn desktop_launch_env_and_deep_link_registration_match_contract() {
         .all(|(name, _)| name != "HERMES_DESKTOP_RENDERER_ACCESSIBILITY"));
 
     let schemes = vec!["hermes".to_owned(), "hermes-dev".to_owned()];
-    let argv = vec![
-        "/usr/bin/hermes".to_owned(),
-        "hermes://launch".to_owned(),
-    ];
+    let argv = vec!["/usr/bin/hermes".to_owned(), "hermes://launch".to_owned()];
     assert_eq!(
         extract_deep_link(&argv, &schemes).as_deref(),
         Some("hermes://launch")
     );
-    let registrations = deep_link_registration_args(&schemes, true, &argv, |path| {
-        format!("<resolved:{path}>")
-    });
+    let registrations =
+        deep_link_registration_args(&schemes, true, &argv, |path| format!("<resolved:{path}>"));
     assert_eq!(registrations.len(), 2);
     assert_eq!(registrations[0].0, "hermes");
     assert_eq!(registrations[0].1, vec!["<resolved:hermes://launch>"]);
@@ -645,12 +638,7 @@ async fn get(harness: &Harness, path: &str) -> HttpResponse {
     .await
 }
 
-async fn send_json(
-    harness: &Harness,
-    method: &str,
-    path: &str,
-    value: &Value,
-) -> HttpResponse {
+async fn send_json(harness: &Harness, method: &str, path: &str, value: &Value) -> HttpResponse {
     let body = serde_json::to_vec(value).unwrap();
     send_raw(
         harness.addr,
@@ -730,10 +718,7 @@ async fn web_fs_download_data_url_and_git_surface() {
     );
     assert_eq!(download.header("content-length"), Some("12"));
     assert_eq!(download.header("accept-ranges"), Some("bytes"));
-    let etag = download
-        .header("etag")
-        .expect("etag header")
-        .to_owned();
+    let etag = download.header("etag").expect("etag header").to_owned();
     assert!(etag.starts_with('"') && etag.ends_with('"'), "etag: {etag}");
     assert!(
         download
@@ -782,7 +767,10 @@ async fn web_fs_download_data_url_and_git_surface() {
     assert!(denied.json()["detail"].as_str().is_some());
     let missing = get(
         &harness,
-        &format!("/api/fs/download?path={}", file_query(&workspace.join("nope"))),
+        &format!(
+            "/api/fs/download?path={}",
+            file_query(&workspace.join("nope"))
+        ),
     )
     .await;
     assert_eq!(missing.status, 404);
@@ -864,10 +852,7 @@ async fn web_fs_download_data_url_and_git_surface() {
     )
     .await;
     assert_eq!(too_big.status, 413);
-    assert_eq!(
-        too_big.json()["detail"],
-        json!("File too large")
-    );
+    assert_eq!(too_big.json()["detail"], json!("File too large"));
 
     // File browser list + rename + git root/default cwd.
     let listed = get(
@@ -877,9 +862,7 @@ async fn web_fs_download_data_url_and_git_surface() {
     .await;
     assert_eq!(listed.status, 200);
     let listed_json = listed.json();
-    let entries = listed_json["entries"]
-        .as_array()
-        .expect("entries array");
+    let entries = listed_json["entries"].as_array().expect("entries array");
     let names: Vec<&str> = entries
         .iter()
         .filter_map(|entry| entry["name"].as_str())

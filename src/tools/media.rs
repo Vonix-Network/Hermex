@@ -443,8 +443,7 @@ fn image_bytes_recognized(data: &[u8]) -> bool {
     }
     if header.len() >= 12 && &header[4..8] == b"ftyp" {
         let major = &header[8..12];
-        let box_size =
-            u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        let box_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
         let limit = if box_size < 16 {
             16
         } else {
@@ -514,7 +513,10 @@ fn check_image_source(context: &ToolContext, source: &str) -> Result<(), ToolErr
     };
     let path = crate::web_fs::expand_home_path(candidate);
     if !path.is_file() {
-        return Err(invalid(format!("media file not found: '{}'", path.display())));
+        return Err(invalid(format!(
+            "media file not found: '{}'",
+            path.display()
+        )));
     }
     let resolved_path = crate::web_fs::resolve_lexical(&path);
     let resolved_string = resolved_path.to_string_lossy().into_owned();
@@ -584,7 +586,9 @@ fn check_video_source(context: &ToolContext, source: &str) -> Result<(), ToolErr
             )));
         }
     };
-    let file_len = std::fs::metadata(&path).map(|metadata| metadata.len()).unwrap_or(0);
+    let file_len = std::fs::metadata(&path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
     let encoded_len = file_len.saturating_add(2) / 3 * 4;
     let data_url_len = "data:".len() + mime.len() + ";base64,".len() + encoded_len as usize;
     if data_url_len > 50 * 1024 * 1024 {
@@ -596,7 +600,6 @@ fn check_video_source(context: &ToolContext, source: &str) -> Result<(), ToolErr
     }
     Ok(())
 }
-
 
 fn check_region(arguments: &Value) -> Result<(), ToolError> {
     let Some(value) = arguments.get("region") else {
@@ -713,8 +716,14 @@ fn check_find_voices(find: &Value) -> Result<(), ToolError> {
 
 // ── TTS output_path safety (oracle `_resolve_output_base` + file_safety) ────
 
-const TTS_HOME_CREDENTIAL_FILES: &[&str] =
-    &[".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials"];
+const TTS_HOME_CREDENTIAL_FILES: &[&str] = &[
+    ".netrc",
+    "_netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+];
 const TTS_HOME_CREDENTIAL_DIRS: &[&str] = &[
     ".ssh",
     ".aws",
@@ -1056,7 +1065,10 @@ fn tts_guard_homes(context: &ToolContext) -> (Vec<std::path::PathBuf>, Vec<std::
     }
     let mut hermes_homes = Vec::new();
     if let Some(home) = context.profile_home() {
-        push_unique(&mut hermes_homes, crate::web_fs::resolve_lexical(&home.home));
+        push_unique(
+            &mut hermes_homes,
+            crate::web_fs::resolve_lexical(&home.home),
+        );
         let components: Vec<_> = home.home.components().collect();
         if let Some(pos) = components
             .iter()
@@ -1076,10 +1088,7 @@ fn tts_guard_homes(context: &ToolContext) -> (Vec<std::path::PathBuf>, Vec<std::
                     for entry in entries.flatten() {
                         let path = entry.path();
                         if path.is_dir() {
-                            push_unique(
-                                &mut hermes_homes,
-                                crate::web_fs::resolve_lexical(&path),
-                            );
+                            push_unique(&mut hermes_homes, crate::web_fs::resolve_lexical(&path));
                         }
                     }
                 }
@@ -1158,7 +1167,13 @@ fn tts_is_protected_path(
 }
 
 fn tts_needs_approval(resolved: &std::path::Path, guard_homes: &[std::path::PathBuf]) -> bool {
-    const SHELL_RC_NAMES: &[&str] = &[".bashrc", ".zshrc", ".profile", ".bash_profile", ".zprofile"];
+    const SHELL_RC_NAMES: &[&str] = &[
+        ".bashrc",
+        ".zshrc",
+        ".profile",
+        ".bash_profile",
+        ".zprofile",
+    ];
     for home in guard_homes {
         if resolved == home.join(".ssh/config") {
             return true;

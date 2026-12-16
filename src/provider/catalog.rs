@@ -151,7 +151,11 @@ pub fn azure_foundry_model_api_mode(model: &str) -> Option<&'static str> {
     if trimmed.is_empty() {
         return None;
     }
-    let raw = trimmed.rsplit('/').next().unwrap_or(trimmed).to_ascii_lowercase();
+    let raw = trimmed
+        .rsplit('/')
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
     AZURE_FOUNDRY_RESPONSES_PREFIXES
         .iter()
         .any(|prefix| raw.starts_with(prefix))

@@ -326,11 +326,7 @@ fn git_core(
     })
 }
 
-fn git(
-    cwd: &Path,
-    args: &[&str],
-    timeout_secs: u64,
-) -> Result<GitOutput, String> {
+fn git(cwd: &Path, args: &[&str], timeout_secs: u64) -> Result<GitOutput, String> {
     git_core(cwd, &to_args(args), timeout_secs, None, None, false, false)
 }
 
@@ -360,7 +356,10 @@ fn is_kanban(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("t_") else {
         return false;
     };
-    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    !rest.is_empty()
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
 fn prune_tier_hours(name: &str, max_age_hours: f64) -> f64 {
@@ -514,14 +513,7 @@ fn available_bytes(path: &Path) -> u64 {
 }
 
 fn checkout_bytes(repo_root: &Path, reference: &str) -> u64 {
-    let args = to_args(&[
-        "ls-tree",
-        "-r",
-        "-l",
-        "-z",
-        "--end-of-options",
-        reference,
-    ]);
+    let args = to_args(&["ls-tree", "-r", "-l", "-z", "--end-of-options", reference]);
     let Ok(out) = git_core(repo_root, &args, 60, None, None, false, false) else {
         return 0;
     };
@@ -692,11 +684,7 @@ fn hidden_index_edits(wt: &Path) -> Vec<String> {
 }
 
 fn dirty_split(wt: &Path) -> (bool, Vec<String>) {
-    let args = to_args(&[
-        "status",
-        "--porcelain",
-        "--untracked-files=normal",
-    ]);
+    let args = to_args(&["status", "--porcelain", "--untracked-files=normal"]);
     let Ok(out) = git_core(wt, &args, 10, None, None, false, false) else {
         return (true, Vec::new());
     };
@@ -717,12 +705,7 @@ fn dirty_split(wt: &Path) -> (bool, Vec<String>) {
 }
 
 fn worktree_is_dirty(wt: &Path, repo_root: &Path) -> bool {
-    let args = to_args(&[
-        "status",
-        "--porcelain",
-        "-z",
-        "--untracked-files=normal",
-    ]);
+    let args = to_args(&["status", "--porcelain", "-z", "--untracked-files=normal"]);
     let Ok(out) = git_core(wt, &args, 10, None, None, false, false) else {
         return true;
     };
@@ -776,7 +759,12 @@ fn local_trunk(path: &Path) -> Option<String> {
     for name in ["main", "master"] {
         if gout(
             path,
-            &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")],
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{name}"),
+            ],
             5,
         )
         .is_some()
@@ -803,9 +791,13 @@ fn merge_base_ref(path: &Path) -> Option<String> {
             return Some(cand.to_owned());
         }
     }
-    if gout(path, &["for-each-ref", "--format=%(refname)", "refs/remotes"], 5)
-        .map(|s| s.is_empty())
-        .unwrap_or(false)
+    if gout(
+        path,
+        &["for-each-ref", "--format=%(refname)", "refs/remotes"],
+        5,
+    )
+    .map(|s| s.is_empty())
+    .unwrap_or(false)
     {
         return local_trunk(path);
     }
@@ -813,8 +805,11 @@ fn merge_base_ref(path: &Path) -> Option<String> {
 }
 
 fn worktree_has_unpushed_commits(wt: &Path) -> bool {
-    let Some(remotes) = gout(wt, &["for-each-ref", "--format=%(refname)", "refs/remotes"], 5)
-    else {
+    let Some(remotes) = gout(
+        wt,
+        &["for-each-ref", "--format=%(refname)", "refs/remotes"],
+        5,
+    ) else {
         return true;
     };
     if remotes.trim().is_empty() {
@@ -875,10 +870,7 @@ fn commits_all_merged_upstream(wt: &Path) -> bool {
         return false;
     }
     let stdout = out.stdout_str();
-    let lines: Vec<&str> = stdout
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
     !lines.is_empty() && lines.iter().all(|l| l.starts_with('-'))
 }
 
@@ -1209,12 +1201,7 @@ fn walk_for_embedded(dir: &Path, wt: &Path, limit: &mut usize) -> (Vec<String>, 
             }
             if file_type.is_dir() {
                 if path.join(".git").exists() {
-                    embedded.push(
-                        path.strip_prefix(wt)
-                            .unwrap_or(&path)
-                            .display()
-                            .to_string(),
-                    );
+                    embedded.push(path.strip_prefix(wt).unwrap_or(&path).display().to_string());
                 }
                 stack.push(path);
             }
@@ -1366,14 +1353,20 @@ fn removal_blocker(
     if !refs.is_empty() {
         return Some((
             KEEP_WORKTREE_REFS.to_owned(),
-            format!("per-worktree ref {} holds commits no branch has", named(&refs)),
+            format!(
+                "per-worktree ref {} holds commits no branch has",
+                named(&refs)
+            ),
         ));
     }
     if let Some(skipped) = skipped {
         if !skipped.is_empty() {
             return Some((
                 KEEP_LARGE_UNTRACKED.to_owned(),
-                format!("untracked file(s) over the archive size cap: {}", named(skipped)),
+                format!(
+                    "untracked file(s) over the archive size cap: {}",
+                    named(skipped)
+                ),
             ));
         }
     }
@@ -1443,7 +1436,11 @@ fn classify_tree(
             untracked,
         );
     }
-    ("reap".to_owned(), "clean and fully merged/pushed".to_owned(), Vec::new())
+    (
+        "reap".to_owned(),
+        "clean and fully merged/pushed".to_owned(),
+        Vec::new(),
+    )
 }
 
 fn audit_worktrees(
@@ -1486,8 +1483,10 @@ fn audit_worktrees(
         let (mut verdict, mut reason, mut untracked) =
             classify_tree(repo_root, &entry, &name, remote_heads.as_ref());
         if let Some(days) = older_than_days {
-            if matches!(verdict.as_str(), "reap" | "reap-archive" | "reap-keep-branch")
-                && age_days < days
+            if matches!(
+                verdict.as_str(),
+                "reap" | "reap-archive" | "reap-keep-branch"
+            ) && age_days < days
             {
                 verdict = "keep".to_owned();
                 reason = format!(
@@ -1651,12 +1650,7 @@ fn audit_branches(repo_root: &Path) -> Vec<BranchRecord> {
         .collect();
     let merged: HashSet<String> = gout(
         repo_root,
-        &[
-            "branch",
-            "--merged",
-            &upstream,
-            "--format=%(refname:short)",
-        ],
+        &["branch", "--merged", &upstream, "--format=%(refname:short)"],
         15,
     )
     .unwrap_or_default()
@@ -1793,7 +1787,10 @@ fn archive_untracked(home_dir: &Path, tree: &Path, untracked: &[String]) -> Opti
     let dest = home_dir
         .join("archive")
         .join("worktree-prune")
-        .join(format!("{}-{stamp}", tree.file_name().unwrap_or_default().to_string_lossy()));
+        .join(format!(
+            "{}-{stamp}",
+            tree.file_name().unwrap_or_default().to_string_lossy()
+        ));
     let mut copied_any = false;
     for rel in untracked {
         let src = tree.join(rel);
@@ -2002,12 +1999,7 @@ fn ref_safe(name: &str) -> String {
 }
 
 fn git_dir(wt: &Path) -> Result<PathBuf, String> {
-    git_ok(
-        wt,
-        &["rev-parse", "--absolute-git-dir"],
-        10,
-    )
-    .map(PathBuf::from)
+    git_ok(wt, &["rev-parse", "--absolute-git-dir"], 10).map(PathBuf::from)
 }
 
 fn stage_digest(wt: &Path, index: Option<&Path>) -> Result<String, String> {
@@ -2029,10 +2021,7 @@ fn raw_attrs(
     empty_tree: &str,
     stdin: Option<&[u8]>,
 ) -> Result<String, String> {
-    let mut full = vec![
-        "--attr-source".to_owned(),
-        empty_tree.to_owned(),
-    ];
+    let mut full = vec!["--attr-source".to_owned(), empty_tree.to_owned()];
     full.extend(args.iter().cloned());
     let first = git_core(cwd, &full, 120, stdin, index, true, true)?;
     if first.code != 0 && String::from_utf8_lossy(&first.stderr).contains("attr-source") {
@@ -2104,7 +2093,15 @@ fn rehash_raw(wt: &Path, index: &Path) -> Result<(), String> {
     if !batch.is_empty() {
         let data: String = batch.iter().map(|p| format!("{p}\n")).collect();
         let args = to_args(&["hash-object", "-w", "--no-filters", "--stdin-paths"]);
-        let out = git_core(wt, &args, 120, Some(data.as_bytes()), Some(index), true, true)?;
+        let out = git_core(
+            wt,
+            &args,
+            120,
+            Some(data.as_bytes()),
+            Some(index),
+            true,
+            true,
+        )?;
         if out.code != 0 {
             return Err(out.stderr_trim());
         }
@@ -2161,7 +2158,10 @@ fn write_raw(dest: &Path) -> Result<(), String> {
     if entries.is_empty() {
         return Ok(());
     }
-    let input: String = entries.iter().map(|(_, sha, _)| format!("{sha}\n")).collect();
+    let input: String = entries
+        .iter()
+        .map(|(_, sha, _)| format!("{sha}\n"))
+        .collect();
     let args = to_args(&["cat-file", "--batch"]);
     let out = git_core(dest, &args, 120, Some(input.as_bytes()), None, true, true)?;
     if out.code != 0 {
@@ -2271,12 +2271,7 @@ fn snapshot_worktree(
     }
     let head = git_ok(wt, &["rev-parse", "--verify", "HEAD^{commit}"], 30)?;
     let branch = {
-        let out = git(
-            wt,
-            &["symbolic-ref", "--short", "-q", "HEAD"],
-            10,
-        )
-        .map_err(|e| e)?;
+        let out = git(wt, &["symbolic-ref", "--short", "-q", "HEAD"], 10).map_err(|e| e)?;
         if out.code == 0 {
             let s = out.stdout_trim();
             if s.is_empty() {
@@ -2335,22 +2330,14 @@ fn snapshot_worktree(
                 Err(o.stderr_trim())
             }
         })?;
-        let empty_tree = git_core(
-            wt,
-            &to_args(&["mktree"]),
-            60,
-            Some(b""),
-            None,
-            true,
-            true,
-        )
-        .and_then(|o| {
-            if o.code == 0 {
-                Ok(o.stdout_trim())
-            } else {
-                Err(o.stderr_trim())
-            }
-        })?;
+        let empty_tree = git_core(wt, &to_args(&["mktree"]), 60, Some(b""), None, true, true)
+            .and_then(|o| {
+                if o.code == 0 {
+                    Ok(o.stdout_trim())
+                } else {
+                    Err(o.stderr_trim())
+                }
+            })?;
         let mut specs = vec![":(top)".to_owned()];
         for path in &skipped {
             specs.push(format!(":(top,exclude,literal){path}"));
@@ -2452,17 +2439,20 @@ fn snapshot_worktree(
                 Err(o.stderr_trim())
             }
         })?;
-        Ok((sha, meta, staged, pathspec.display().to_string(), String::new()))
+        Ok((
+            sha,
+            meta,
+            staged,
+            pathspec.display().to_string(),
+            String::new(),
+        ))
     })();
     let _ = fs::remove_file(&tmp_index);
     let _ = fs::remove_file(format!("{}.lock", tmp_index.display()));
     let _ = fs::remove_file(&pathspec);
     let (sha, meta, staged, _, _) = result?;
     let ref_name = create_archive_ref(repo_root, &name, &sha)?;
-    let created = meta
-        .get("created")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
+    let created = meta.get("created").and_then(Value::as_f64).unwrap_or(0.0);
     Ok(Archive {
         ref_name: ref_name.clone(),
         name: ref_name
@@ -2563,7 +2553,12 @@ fn prune_expired_archives(repo_root: &Path, retention_days: f64) -> Vec<String> 
 fn branch_tip(repo_root: &Path, branch: &str) -> Option<String> {
     gout(
         repo_root,
-        &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}^{{commit}}")],
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
         10,
     )
 }
@@ -2633,8 +2628,7 @@ fn restore_archive(
     name: &str,
     target: Option<&str>,
 ) -> Result<RestoreResult, String> {
-    let arc = find_archive(repo_root, name)
-        .ok_or_else(|| format!("no archive named {name}"))?;
+    let arc = find_archive(repo_root, name).ok_or_else(|| format!("no archive named {name}"))?;
     let meta = &arc.meta;
     let head = meta
         .get("head")
@@ -2655,7 +2649,11 @@ fn restore_archive(
         .map(str::to_owned);
     let dest_raw = if let Some(target) = target {
         PathBuf::from(target)
-    } else if let Some(original) = meta.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    } else if let Some(original) = meta
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         PathBuf::from(original)
     } else {
         repo_root.join(".worktrees").join(&arc.name)
@@ -2783,13 +2781,7 @@ fn last_activity(wt: &Path, now: f64) -> f64 {
     let mut candidates = vec![dir.join("HEAD"), dir.join("logs").join("HEAD")];
     if let Ok(out) = git_core(
         wt,
-        &to_args(&[
-            "status",
-            "--porcelain",
-            "-z",
-            "-uall",
-            "--no-renames",
-        ]),
+        &to_args(&["status", "--porcelain", "-z", "-uall", "--no-renames"]),
         30,
         None,
         None,
@@ -2857,15 +2849,15 @@ fn classify_candidate(
         }
         let keep_branch = true;
         let lock = worktree_lock_state(repo_root, wt).map(str::to_owned);
-        return (
-            "pushed".to_owned(),
-            lock,
-            keep_branch,
-        );
+        return ("pushed".to_owned(), lock, keep_branch);
     }
     let lock = worktree_lock_state(repo_root, wt).map(str::to_owned);
     let keep_branch = worktree_has_unpushed_commits(wt) || branch_pushed_exact(wt, remote_heads);
-    let verdict = if keep_branch { "merged-pushed" } else { "merged" };
+    let verdict = if keep_branch {
+        "merged-pushed"
+    } else {
+        "merged"
+    };
     (verdict.to_owned(), lock, keep_branch)
 }
 
@@ -2879,7 +2871,11 @@ fn plan_survivor_action(
     settings: &SweepSettings,
 ) -> (String, String, Option<f64>) {
     if worktree_lock_state(repo_root, wt) == Some("live") {
-        return ("skip-live-lock".to_owned(), "lock owner still running".to_owned(), None);
+        return (
+            "skip-live-lock".to_owned(),
+            "lock owner still running".to_owned(),
+            None,
+        );
     }
     let active = last_activity(wt, now);
     let cutoff = now - tier_hours * 3600.0;
@@ -2892,11 +2888,7 @@ fn plan_survivor_action(
         );
     }
     if !settings.archive_dirty {
-        return (
-            format!("keep-{verdict}"),
-            what.to_owned(),
-            None,
-        );
+        return (format!("keep-{verdict}"), what.to_owned(), None);
     }
     if let Some((action, reason)) = archive_preflight(wt, settings.archive_max_file_mb) {
         return (action, reason, None);
@@ -3020,9 +3012,7 @@ fn plan_sweep(
             action = a;
             reason = r;
             adjusted_age = adj;
-        } else if let Some((blocked_action, blocked_reason)) =
-            removal_blocker(&path, None, false)
-        {
+        } else if let Some((blocked_action, blocked_reason)) = removal_blocker(&path, None, false) {
             action = blocked_action;
             reason = blocked_reason;
         } else if keep_branch {
@@ -3045,7 +3035,13 @@ fn plan_sweep(
             verdict,
             lock_state,
             size_mb: None,
-            tier_hours: prune_tier_hours(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), MAX_AGE_HOURS),
+            tier_hours: prune_tier_hours(
+                &path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                MAX_AGE_HOURS,
+            ),
             planned_at: now,
         });
     }
@@ -3073,9 +3069,11 @@ fn plan_sweep(
             .map(|(i, _)| i)
             .collect();
         let mut total: f64 = 0.0;
-        for (_, d) in planned.iter().enumerate().filter(|(_, d)| {
-            matches!(d.action.as_str(), "keep-dirty" | "keep-unpushed")
-        }) {
+        for (_, d) in planned
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| matches!(d.action.as_str(), "keep-dirty" | "keep-unpushed"))
+        {
             let _ = d;
         }
         let mut sizes: HashMap<usize, f64> = HashMap::new();
@@ -3130,7 +3128,10 @@ struct ArchiveOutcome {
 }
 
 fn branch_published(repo_root: &Path, branch: &str) -> bool {
-    if gout(repo_root, &["remote"], 5).map(|s| s.is_empty()).unwrap_or(true) {
+    if gout(repo_root, &["remote"], 5)
+        .map(|s| s.is_empty())
+        .unwrap_or(true)
+    {
         return false;
     }
     match fetch_remote_branch_heads(repo_root) {
@@ -3195,7 +3196,11 @@ fn archive_then_remove(
         };
     }
     if worktree_lock_state(repo_root, path).is_some() {
-        git_quiet(repo_root, &["worktree", "unlock", &path.display().to_string()], 10);
+        git_quiet(
+            repo_root,
+            &["worktree", "unlock", &path.display().to_string()],
+            10,
+        );
     }
     let remove = git(
         repo_root,
@@ -3254,12 +3259,20 @@ fn archive_then_remove(
     }
 }
 
-fn remove_clean_worktree(repo_root: &Path, path: &Path, keep_branch: bool) -> Result<Option<String>, String> {
+fn remove_clean_worktree(
+    repo_root: &Path,
+    path: &Path,
+    keep_branch: bool,
+) -> Result<Option<String>, String> {
     if let Some((_, blocked)) = removal_blocker(path, None, false) {
         return Err(blocked);
     }
     if worktree_lock_state(repo_root, path) == Some("dead") {
-        git_quiet(repo_root, &["worktree", "unlock", &path.display().to_string()], 10);
+        git_quiet(
+            repo_root,
+            &["worktree", "unlock", &path.display().to_string()],
+            10,
+        );
     }
     let branch = branch_show_current(path);
     let out = git(
@@ -3295,7 +3308,9 @@ fn execute_plan(
         if is_kanban(&d.name) {
             continue;
         }
-        if let Some(pids) = live_process_pids(std::slice::from_ref(&d.path), &[std::process::id()]).get(&d.path) {
+        if let Some(pids) =
+            live_process_pids(std::slice::from_ref(&d.path), &[std::process::id()]).get(&d.path)
+        {
             let shown: Vec<String> = pids.iter().take(5).map(|p| p.to_string()).collect();
             lines.push(format!(
                 "skipped {} (in use by pid {})",
@@ -3314,10 +3329,7 @@ fn execute_plan(
                 let since = d.planned_at.min(now - tier * 3600.0);
                 let active = last_activity(&path, now);
                 if active >= since {
-                    lines.push(format!(
-                        "kept {} (activity since planning)",
-                        d.name
-                    ));
+                    lines.push(format!("kept {} (activity since planning)", d.name));
                     continue;
                 }
                 let outcome = archive_then_remove(
@@ -3462,8 +3474,8 @@ fn record_worktree_repo(home: &ProfileHome, repo_root: &Path) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let body = serde_json::to_string_pretty(&json!({"version": 1, "repos": kept}))
-        .unwrap_or_default();
+    let body =
+        serde_json::to_string_pretty(&json!({"version": 1, "repos": kept})).unwrap_or_default();
     let _ = fs::write(path, format!("{body}\n"));
 }
 
@@ -3591,11 +3603,11 @@ fn format_list_lines(
     out
 }
 
-pub fn worktree_command(
-    home: &ProfileHome,
-    args: WorktreeArgs,
-) -> Result<String, AppError> {
-    let action = args.worktree_action.clone().unwrap_or_else(|| "list".to_owned());
+pub fn worktree_command(home: &ProfileHome, args: WorktreeArgs) -> Result<String, AppError> {
+    let action = args
+        .worktree_action
+        .clone()
+        .unwrap_or_else(|| "list".to_owned());
     let valid_actions = ["list", "ls", "audit", "prune", "restore"];
     if !valid_actions.contains(&action.as_str()) {
         return Err(AppError::OracleFailure(format!(
@@ -3607,11 +3619,7 @@ pub fn worktree_command(
     let discover = || -> Option<PathBuf> {
         if let Some(repo) = &repo_arg {
             let p = PathBuf::from(repo);
-            let abs = if p.is_absolute() {
-                p
-            } else {
-                cwd.join(p)
-            };
+            let abs = if p.is_absolute() { p } else { cwd.join(p) };
             if abs.exists() {
                 Some(canonical_or_original(&abs))
             } else {
@@ -3735,14 +3743,8 @@ pub fn worktree_command(
                     ));
                 }
                 for skipped in result.skipped_untracked {
-                    let path = skipped
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let bytes = skipped
-                        .get("bytes")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
+                    let path = skipped.get("path").and_then(Value::as_str).unwrap_or("");
+                    let bytes = skipped.get("bytes").and_then(Value::as_u64).unwrap_or(0);
                     out.push_str(&format!(
                         "  Not captured (over the size cap): {path} ({} MB)\n",
                         bytes / 1_048_576
@@ -3773,7 +3775,9 @@ pub fn worktree_command(
                 .map_err(|e| AppError::OracleFailure(e.to_string()))?;
             return Ok(format!("{text}\n"));
         }
-        return Ok(format_list_lines(&repo_root, &records, &external, &archives));
+        return Ok(format_list_lines(
+            &repo_root, &records, &external, &archives,
+        ));
     }
     // prune
     let dry_run = args.dry_run;
@@ -3829,19 +3833,11 @@ pub fn worktree_command(
             .filter(|r| !plan_paths.contains(&r.path) && !live.contains_key(&r.path))
             .collect();
         for r in &records {
-            if r.verdict == "keep"
-                && !r.reason.contains("kanban")
-                && !r.reason.contains("in use")
-            {
+            if r.verdict == "keep" && !r.reason.contains("kanban") && !r.reason.contains("in use") {
                 preserved.push(json!({"name": r.name, "reason": r.reason}));
             }
         }
-        actions.extend(reclaim_worktrees(
-            &repo_root,
-            &home.home,
-            dry_run,
-            &records,
-        ));
+        actions.extend(reclaim_worktrees(&repo_root, &home.home, dry_run, &records));
         if !preserved.is_empty() && !args.json {
             out.push_str(&format!(
                 "Preserved {} tree(s) with real work:\n",
@@ -3907,7 +3903,3 @@ pub fn worktree_command(
     }
     Ok(out)
 }
-
-
-
-

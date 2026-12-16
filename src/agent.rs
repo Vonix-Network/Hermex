@@ -534,9 +534,7 @@ impl<F> ClosureNativeCompactionTransport<F> {
 
 impl<F> NativeCompactionTransport for ClosureNativeCompactionTransport<F>
 where
-    F: Fn(&Value, Option<&CancelToken>, Option<Instant>) -> Result<Value, String>
-        + Send
-        + Sync,
+    F: Fn(&Value, Option<&CancelToken>, Option<Instant>) -> Result<Value, String> + Send + Sync,
 {
     fn send_compaction(
         &self,
@@ -1495,11 +1493,7 @@ impl Agent {
     ) -> Result<Vec<Value>, AppError> {
         self.validate_owned_manual_session(session_id)?;
         let durable = self.store.read_messages(session_id)?;
-        let state = self
-            .compaction_runtime()
-            .sessions
-            .get(session_id)
-            .cloned();
+        let state = self.compaction_runtime().sessions.get(session_id).cloned();
         Ok(self.transcript_rows_with_state(&durable, state.as_ref()))
     }
 
@@ -1537,10 +1531,7 @@ impl Agent {
         cancel: Option<&CancelToken>,
         deadline: Option<Instant>,
     ) -> Result<(), AppError> {
-        let pending = self
-            .compaction_runtime()
-            .pending
-            .remove(session_id);
+        let pending = self.compaction_runtime().pending.remove(session_id);
         let Some(pending) = pending else {
             return Ok(());
         };
@@ -1601,9 +1592,8 @@ impl Agent {
             .anchor_message_id
             .and_then(|id| durable.iter().position(|message| message.id == id))
             .or_else(|| {
-                rows.iter().rposition(|row| {
-                    row.get("role").and_then(Value::as_str) == Some("assistant")
-                })
+                rows.iter()
+                    .rposition(|row| row.get("role").and_then(Value::as_str) == Some("assistant"))
             });
         match anchor_idx {
             Some(index) => {
@@ -1634,10 +1624,7 @@ impl Agent {
         let (transport, mode, threshold, snapshot, generation) = {
             let runtime = self.compaction_runtime();
             let snapshot = runtime.sessions.get(session_id).cloned();
-            let generation = snapshot
-                .as_ref()
-                .map(|state| state.generation)
-                .unwrap_or(0);
+            let generation = snapshot.as_ref().map(|state| state.generation).unwrap_or(0);
             (
                 runtime.transport.clone(),
                 runtime.mode,
@@ -1694,11 +1681,8 @@ impl Agent {
                     return Err("native compaction transport is unavailable".to_string());
                 };
                 sent_any = true;
-                match transport.send_compaction(
-                    request,
-                    options.cancel.as_ref(),
-                    options.deadline,
-                ) {
+                match transport.send_compaction(request, options.cancel.as_ref(), options.deadline)
+                {
                     Ok(response) => {
                         transport_responded = true;
                         Ok(response)
@@ -1728,9 +1712,9 @@ impl Agent {
                 reason: ManualCompactionFallback::MissingCheckpoint,
             });
         }
-        let had_assistant = transcript.iter().any(|row| {
-            row.get("role").and_then(Value::as_str) == Some("assistant")
-        });
+        let had_assistant = transcript
+            .iter()
+            .any(|row| row.get("role").and_then(Value::as_str) == Some("assistant"));
         let added_notice = !had_assistant
             && compacted.last().is_some_and(|row| {
                 row.get("role").and_then(Value::as_str) == Some("assistant")
@@ -1783,7 +1767,9 @@ impl Agent {
         state.reasoning_items = reasoning_items;
         state.anchor_message_id = anchor_message_id;
         state.generation = current_generation.saturating_add(1);
-        Ok(ManualCompactionOutcome::Compacted { messages: compacted })
+        Ok(ManualCompactionOutcome::Compacted {
+            messages: compacted,
+        })
     }
 
     /// The agent's launch route. Per-session pins are read through [`Self::effective_turn`].
@@ -2995,9 +2981,7 @@ fn check_turn_deadline(options: &AgentToolOptions) -> Result<(), AppError> {
     Ok(())
 }
 
-fn load_native_compaction_config(
-    home: &ProfileHome,
-) -> (NativeCompactionMode, Option<i64>) {
+fn load_native_compaction_config(home: &ProfileHome) -> (NativeCompactionMode, Option<i64>) {
     let Ok(config) = crate::config::load_unexpanded(home, false) else {
         return native_compaction_settings(&json!({}));
     };
@@ -3019,11 +3003,7 @@ fn responses_api_mode_for_route(route: &ProviderRoute) -> Option<String> {
     let provider = route.provider.trim().to_ascii_lowercase();
     if matches!(
         provider.as_str(),
-        "openai-responses"
-            | "openai_responses"
-            | "codex_responses"
-            | "openai-codex"
-            | "codex"
+        "openai-responses" | "openai_responses" | "codex_responses" | "openai-codex" | "codex"
     ) || route
         .base_url
         .as_deref()

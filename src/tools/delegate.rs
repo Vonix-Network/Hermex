@@ -342,7 +342,10 @@ struct ParsedTask {
 
 fn parse_task_objects(arguments: &Map<String, Value>) -> Result<Vec<ParsedTask>, String> {
     let top_goal = arguments.get("goal").and_then(Value::as_str);
-    let top_context = arguments.get("context").and_then(Value::as_str).unwrap_or("");
+    let top_context = arguments
+        .get("context")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let top_output_schema = arguments.get("output_schema");
     let top_images = arguments.get("images");
 
@@ -502,8 +505,7 @@ fn handle_delegate(context: &ToolContext, arguments: &Value) -> Result<Value, To
     let message = arguments.get("message").and_then(Value::as_str);
     match action.as_str() {
         "list" => Ok(list_subagents(parent_session)),
-        "steer" => steer_subagent(parent_session, subagent_id, message)
-            .map_err(ToolError::handler),
+        "steer" => steer_subagent(parent_session, subagent_id, message).map_err(ToolError::handler),
         "stop" => stop_subagent(parent_session, subagent_id).map_err(ToolError::handler),
         "continue" => {
             let started = Instant::now();

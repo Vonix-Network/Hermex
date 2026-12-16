@@ -158,7 +158,10 @@ fn worktree_help_matches_captured_oracle_text() {
         ("list", include_str!("../src/cli/help/worktree-list.txt")),
         ("ls", include_str!("../src/cli/help/worktree-list.txt")),
         ("audit", include_str!("../src/cli/help/worktree-list.txt")),
-        ("restore", include_str!("../src/cli/help/worktree-restore.txt")),
+        (
+            "restore",
+            include_str!("../src/cli/help/worktree-restore.txt"),
+        ),
     ];
     for (position, expected) in cases {
         let mut args = vec!["worktree"];
@@ -343,27 +346,22 @@ fn worktree_list_prune_flags_and_json() {
     assert!(list_text.contains("reclaimable now via `hermes worktree prune`."));
     assert!(list_text.contains("externally-registered worktree(s)"));
 
-    let dry = json(&sandbox.run(&[
-        "worktree",
-        "prune",
-        "--repo",
-        repo,
-        "--dry-run",
-        "--json",
-    ]));
+    let dry = json(&sandbox.run(&["worktree", "prune", "--repo", repo, "--dry-run", "--json"]));
     assert_eq!(dry["repo"], repo);
     assert_eq!(dry["dry_run"], true);
     let actions = dry["actions"].as_array().unwrap();
     assert!(
-        actions
-            .iter()
-            .any(|action| action.as_str().unwrap().starts_with("would remove clean-merged (")),
+        actions.iter().any(|action| action
+            .as_str()
+            .unwrap()
+            .starts_with("would remove clean-merged (")),
         "actions: {actions:?}"
     );
     assert!(
-        actions
-            .iter()
-            .any(|action| action.as_str().unwrap().starts_with("would delete branch feature/stale (")),
+        actions.iter().any(|action| action
+            .as_str()
+            .unwrap()
+            .starts_with("would delete branch feature/stale (")),
         "actions: {actions:?}"
     );
     assert!(
@@ -385,9 +383,9 @@ fn worktree_list_prune_flags_and_json() {
     assert!(!preserved_names.contains(&"clean-merged"));
     assert!(!preserved_names.contains(&"t_abcdef"));
     let sweep = dry["sweep"].as_array().unwrap();
-    assert!(sweep.iter().any(|decision| {
-        decision["name"] == "t_abcdef" && decision["action"] == "skip-kanban"
-    }));
+    assert!(sweep
+        .iter()
+        .any(|decision| { decision["name"] == "t_abcdef" && decision["action"] == "skip-kanban" }));
     assert!(sweep.iter().any(|decision| {
         decision["name"] == "clean-merged" && decision["action"] == "skip-young"
     }));
@@ -523,7 +521,10 @@ fn worktree_sweep_archives_and_restore_recovers_tree() {
         .unwrap_or_else(|| panic!("archive missing: {listed}"));
     assert_eq!(archive["ref"], "refs/hermes/archive/archived-tree");
     assert_eq!(archive["meta"]["branch"], "feature/archived");
-    assert!(archive["meta"]["path"].as_str().unwrap().ends_with("archived-tree"));
+    assert!(archive["meta"]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("archived-tree"));
 
     let restored = sandbox.root.join("restored-tree");
     let output = sandbox.run(&[
@@ -592,14 +593,7 @@ fn worktree_errors_match_oracle_text() {
         stderr(&missing_name)
     );
 
-    let negative = sandbox.run(&[
-        "worktree",
-        "prune",
-        "--repo",
-        repo,
-        "--older-than",
-        "-1",
-    ]);
+    let negative = sandbox.run(&["worktree", "prune", "--repo", repo, "--older-than", "-1"]);
     assert_eq!(negative.status.code(), Some(1));
     assert!(
         stderr(&negative).contains("--older-than must be a non-negative number of days."),
@@ -641,10 +635,7 @@ fn worktree_emergency_reclaims_dependencies() {
     let sandbox = Sandbox::new("emergency");
     let repo = sandbox.repo_str();
     let tree = sandbox.add_tree("deps-tree", "feature/deps");
-    write(
-        &tree.join("node_modules/pkg/index.js"),
-        &"x".repeat(2048),
-    );
+    write(&tree.join("node_modules/pkg/index.js"), &"x".repeat(2048));
 
     let dry = success(&sandbox.run(&[
         "worktree",
@@ -654,14 +645,23 @@ fn worktree_emergency_reclaims_dependencies() {
         "--emergency",
         "--dry-run",
     ]));
-    assert!(dry.contains("reinstallable dependency folders of idle worktrees"), "{dry}");
-    assert!(dry.contains("would delete deps-tree/node_modules ("), "{dry}");
+    assert!(
+        dry.contains("reinstallable dependency folders of idle worktrees"),
+        "{dry}"
+    );
+    assert!(
+        dry.contains("would delete deps-tree/node_modules ("),
+        "{dry}"
+    );
     assert!(tree.join("node_modules").exists());
 
     let real = success(&sandbox.run(&["worktree", "prune", "--repo", repo, "--emergency"]));
     assert!(real.contains("deleted deps-tree/node_modules"), "{real}");
     assert!(!tree.join("node_modules").exists());
-    assert!((!tree.exists()), "emergency sweep should remove the clean idle tree");
+    assert!(
+        (!tree.exists()),
+        "emergency sweep should remove the clean idle tree"
+    );
 }
 
 #[test]
@@ -672,8 +672,14 @@ fn worktree_space_shortfall_messages() {
         .expect("huge floor must shortfall");
     assert!(shortfall.free_bytes < shortfall.need_bytes);
     let summary = shortfall_summary(&shortfall);
-    assert!(summary.starts_with("Not creating a worktree: "), "{summary}");
-    assert!(summary.contains("free so sessions and tools can still write."), "{summary}");
+    assert!(
+        summary.starts_with("Not creating a worktree: "),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("free so sessions and tools can still write."),
+        "{summary}"
+    );
     let message = shortfall_message(&shortfall, "run hermes without -w");
     assert!(message.contains("To get past this:"), "{message}");
     assert!(
@@ -691,17 +697,11 @@ fn worktree_space_shortfall_messages() {
     assert_eq!(format_size(500 * 1024 * 1024), "500 MB");
     assert_eq!(format_size(1024 * 1024 * 1024), "1 GB");
     assert_eq!(format_size(2 * 1024 * 1024 * 1024), "2 GB");
-    assert_eq!(
-        format_size(3 * 1024 * 1024 * 1024 / 2),
-        "1.5 GB"
-    );
+    assert_eq!(format_size(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");
 
     let home_dir = sandbox.root.join("profile-space");
     fs::create_dir_all(&home_dir).unwrap();
-    write(
-        &home_dir.join("config.yaml"),
-        "worktree_min_free_gb: 0\n",
-    );
+    write(&home_dir.join("config.yaml"), "worktree_min_free_gb: 0\n");
     let home =
         ProfileHome::resolve_from(None, Some(home_dir.clone().into_os_string()), None).unwrap();
     assert_eq!(configured_min_free_bytes(&home, false), 0);

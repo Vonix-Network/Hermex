@@ -269,7 +269,10 @@ fn azure_foundry_non_streaming_uses_api_key_header_and_openai_encoders() {
     assert_eq!(body["max_tokens"], 128);
     assert_eq!(body["messages"][0]["role"], "system");
     assert_eq!(body["messages"][0]["content"], "Be terse.");
-    assert_eq!(body["messages"][1], json!({"role": "user", "content": "weather?"}));
+    assert_eq!(
+        body["messages"][1],
+        json!({"role": "user", "content": "weather?"})
+    );
     assert_eq!(body["tools"], Value::Array(weather_tools()));
 }
 
@@ -353,10 +356,7 @@ fn azure_foundry_missing_api_key_refuses_with_the_exact_oracle_text() {
     let headers = ApiMode::AzureFoundry
         .auth_headers(Some("az-key"))
         .expect("azure auth headers");
-    assert_eq!(
-        headers,
-        vec![("api-key".to_owned(), "az-key".to_owned())]
-    );
+    assert_eq!(headers, vec![("api-key".to_owned(), "az-key".to_owned())]);
 }
 
 #[test]
@@ -369,7 +369,10 @@ fn azure_foundry_base_url_api_version_and_explicit_override_are_honored() {
         "usage": {"prompt_tokens": 1, "completion_tokens": 1},
     })
     .to_string();
-    let server = fixture_server(vec![json_response(&response_body), json_response(&response_body)]);
+    let server = fixture_server(vec![
+        json_response(&response_body),
+        json_response(&response_body),
+    ]);
     let legacy = ApiModeProvider::new(
         ApiMode::AzureFoundry,
         format!("{}/openai?api-version=2024-10-21", server.base_url),
@@ -406,7 +409,10 @@ fn azure_foundry_base_url_api_version_and_explicit_override_are_honored() {
 fn azure_foundry_catalog_aliases_model_modes_and_registry_registration() {
     let entry = catalog::require("azure-foundry").expect("azure catalog row");
     assert_eq!(entry.slug, "azure-foundry");
-    assert_eq!(entry.api_key_env_vars, vec!["AZURE_FOUNDRY_API_KEY".to_owned()]);
+    assert_eq!(
+        entry.api_key_env_vars,
+        vec!["AZURE_FOUNDRY_API_KEY".to_owned()]
+    );
     for alias in ["azure", "azure-ai", "azure-ai-foundry", "azure_foundry"] {
         assert_eq!(
             catalog::find(alias).map(|row| row.slug.as_str()),
@@ -438,15 +444,17 @@ fn azure_foundry_catalog_aliases_model_modes_and_registry_registration() {
     let mut registry = ProviderRegistry::new();
     register_azure_foundry_provider(&mut registry).expect("register azure provider");
     assert_eq!(registry.names(), vec!["azure-foundry".to_owned()]);
-    registry.validate_route(&route).expect("registry azure route");
+    registry
+        .validate_route(&route)
+        .expect("registry azure route");
 
     let missing = ProviderRoute {
         provider: "azure-foundry".into(),
         model: DEPLOYMENT.into(),
         base_url: None,
     };
-    let error = api_mode::validate_azure_foundry_route(&missing)
-        .expect_err("missing base URL must refuse");
+    let error =
+        api_mode::validate_azure_foundry_route(&missing).expect_err("missing base URL must refuse");
     assert_eq!(
         error.to_string(),
         format!(

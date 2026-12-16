@@ -7,9 +7,7 @@ use hermes_agent_rs::agent::{
     Agent, AgentToolOptions, ClosureNativeCompactionTransport, ManualCompactionFallback,
     ManualCompactionOptions, ManualCompactionOutcome, NativeCompactionTransport,
 };
-use hermes_agent_rs::compress::{
-    NativeCompactionMode, NATIVE_COMPACTION_CHECKPOINT_NOTICE,
-};
+use hermes_agent_rs::compress::{NativeCompactionMode, NATIVE_COMPACTION_CHECKPOINT_NOTICE};
 use hermes_agent_rs::error::AppError;
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::persistence::SessionStore;
@@ -42,9 +40,8 @@ fn temp_home(label: &str) -> ProfileHome {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
             .expect("restrict compaction test home");
     }
-    let home =
-        ProfileHome::resolve_from(Some("default"), Some(root.into_os_string()), None)
-            .expect("resolve compaction test home");
+    let home = ProfileHome::resolve_from(Some("default"), Some(root.into_os_string()), None)
+        .expect("resolve compaction test home");
     home.ensure().expect("ensure compaction test home");
     home
 }
@@ -60,7 +57,14 @@ fn route() -> ProviderRoute {
 fn seed_session(home: &ProfileHome, route: &ProviderRoute, rows: &[(&str, &str)]) -> String {
     let store = SessionStore::open(home).expect("open seed store");
     let session = store
-        .create_session(&home.name, &route.model, Some(&format!("compaction test {}", TEMP_COUNTER.fetch_add(1, Ordering::Relaxed))))
+        .create_session(
+            &home.name,
+            &route.model,
+            Some(&format!(
+                "compaction test {}",
+                TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+            )),
+        )
         .expect("create compaction session");
     for (role, content) in rows {
         store
@@ -135,10 +139,7 @@ impl RecordingProvider {
 }
 
 impl Provider for RecordingProvider {
-    fn complete(
-        &self,
-        _request: &CompletionRequest<'_>,
-    ) -> Result<CompletionResponse, AppError> {
+    fn complete(&self, _request: &CompletionRequest<'_>) -> Result<CompletionResponse, AppError> {
         Err(AppError::Provider(
             "text completion is not part of this witness".into(),
         ))
@@ -180,8 +181,7 @@ fn manual_trigger_request_and_checkpoint_commit() {
         ],
     );
     let store = SessionStore::open(&home).expect("open store");
-    let (transport, requests) =
-        queued_transport(vec![Ok(completed_checkpoint("cp-one"))]);
+    let (transport, requests) = queued_transport(vec![Ok(completed_checkpoint("cp-one"))]);
     let agent = compaction_agent(home, route, transport);
 
     let outcome = agent
@@ -198,12 +198,13 @@ fn manual_trigger_request_and_checkpoint_commit() {
     let request = &sent[0];
     assert_eq!(request["stream"], json!(true));
     assert!(request.get("context_management").is_none());
-    let input = request["input"]
-        .as_array()
-        .expect("input must be an array");
+    let input = request["input"].as_array().expect("input must be an array");
     assert_eq!(input.last(), Some(&json!({"type": "compaction_trigger"})));
     assert_eq!(
-        input.iter().filter(|item| item["type"] == json!("compaction_trigger")).count(),
+        input
+            .iter()
+            .filter(|item| item["type"] == json!("compaction_trigger"))
+            .count(),
         1
     );
     let wire_messages = request["messages"]
@@ -247,21 +248,18 @@ fn manual_trigger_request_and_checkpoint_commit() {
     assert!(state.last_summary_error.is_none());
 
     let durable = store.read_messages(&session).expect("read durable");
-    assert_eq!(durable.len(), 4, "native compaction preserves plaintext rows");
+    assert_eq!(
+        durable.len(),
+        4,
+        "native compaction preserves plaintext rows"
+    );
 }
 
 #[test]
 fn second_compaction_preserves_old_checkpoint_for_wire_and_shadows_it_locally() {
     let home = temp_home("checkpoint-preservation");
     let route = route();
-    let session = seed_session(
-        &home,
-        &route,
-        &[
-            ("user", "u1"),
-            ("assistant", "a1"),
-        ],
-    );
+    let session = seed_session(&home, &route, &[("user", "u1"), ("assistant", "a1")]);
     let store = SessionStore::open(&home).expect("open store");
     let (transport, requests) = queued_transport(vec![
         Ok(completed_checkpoint("cp-one")),
@@ -313,7 +311,9 @@ fn second_compaction_preserves_old_checkpoint_for_wire_and_shadows_it_locally() 
 
     let durable = store.read_messages(&session).expect("durable rows");
     assert_eq!(durable.len(), 3, "every plaintext row stays durable");
-    assert!(durable.iter().all(|row| row.content != NATIVE_COMPACTION_CHECKPOINT_NOTICE));
+    assert!(durable
+        .iter()
+        .all(|row| row.content != NATIVE_COMPACTION_CHECKPOINT_NOTICE));
 }
 
 #[test]
@@ -322,8 +322,7 @@ fn checkpoint_without_assistant_appends_notice_row_and_persists_it() {
     let route = route();
     let session = seed_session(&home, &route, &[("user", "only user")]);
     let store = SessionStore::open(&home).expect("open store");
-    let (transport, _requests) =
-        queued_transport(vec![Ok(completed_checkpoint("cp-notice"))]);
+    let (transport, _requests) = queued_transport(vec![Ok(completed_checkpoint("cp-notice"))]);
     let agent = compaction_agent(home, route, transport);
 
     let outcome = agent
@@ -335,7 +334,10 @@ fn checkpoint_without_assistant_appends_notice_row_and_persists_it() {
     };
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[1]["role"], json!("assistant"));
-    assert_eq!(messages[1]["content"], json!(NATIVE_COMPACTION_CHECKPOINT_NOTICE));
+    assert_eq!(
+        messages[1]["content"],
+        json!(NATIVE_COMPACTION_CHECKPOINT_NOTICE)
+    );
     assert_eq!(
         messages[1]["codex_reasoning_items"][0]["encrypted_content"],
         json!("cp-notice")
@@ -362,8 +364,7 @@ fn ineligible_routes_focus_and_force_leave_transcript_unchanged() {
     let route = route();
     let session = seed_session(&home, &route, &[("user", "u"), ("assistant", "a")]);
     let store = SessionStore::open(&home).expect("open store");
-    let (transport, requests) =
-        queued_transport(vec![Ok(completed_checkpoint("cp-never"))]);
+    let (transport, requests) = queued_transport(vec![Ok(completed_checkpoint("cp-never"))]);
     let agent = compaction_agent(home.clone(), route.clone(), transport);
 
     let focused = agent
@@ -390,9 +391,11 @@ fn ineligible_routes_focus_and_force_leave_transcript_unchanged() {
         }
     );
     assert!(requests.lock().expect("requests lock").is_empty());
-    assert!(agent.session_transcript_with_checkpoints(&session).unwrap()[1]
-        .get("codex_reasoning_items")
-        .is_none());
+    assert!(
+        agent.session_transcript_with_checkpoints(&session).unwrap()[1]
+            .get("codex_reasoning_items")
+            .is_none()
+    );
 
     let (mock_transport, mock_requests) =
         queued_transport(vec![Ok(completed_checkpoint("cp-mock"))]);
@@ -436,7 +439,10 @@ fn ineligible_routes_focus_and_force_leave_transcript_unchanged() {
             reason: ManualCompactionFallback::NotEligible
         }
     );
-    assert!(old_model_requests.lock().expect("old model requests lock").is_empty());
+    assert!(old_model_requests
+        .lock()
+        .expect("old model requests lock")
+        .is_empty());
     let durable = store.read_messages(&session).expect("durable rows");
     assert_eq!(durable.len(), 2);
 }
@@ -450,7 +456,9 @@ fn provider_failure_missing_checkpoint_and_empty_transcript_fall_back_cleanly() 
     let (transport, requests) = queued_transport(vec![
         Err("upstream failed".to_string()),
         Ok(json!({"status": "completed", "output": []})),
-        Ok(json!({"status": "failed", "output": [{"type": "compaction", "encrypted_content": "cp"}]})),
+        Ok(
+            json!({"status": "failed", "output": [{"type": "compaction", "encrypted_content": "cp"}]}),
+        ),
     ]);
     let agent = compaction_agent(home, route, transport);
 
@@ -521,8 +529,7 @@ fn pre_cancelled_and_pre_expired_compaction_do_nothing() {
 
     let expired = agent.manual_compact_session(
         &session,
-        &ManualCompactionOptions::manual()
-            .with_deadline(Instant::now() - Duration::from_secs(1)),
+        &ManualCompactionOptions::manual().with_deadline(Instant::now() - Duration::from_secs(1)),
     );
     assert!(matches!(expired, Err(AppError::Deadline(_))));
     assert!(requests.lock().expect("requests lock").is_empty());
@@ -655,9 +662,11 @@ fn armed_manual_compaction_runs_before_the_next_turn_provider_request() {
         json!("cp-turn")
     );
     assert!(transcript[3].get("codex_reasoning_items").is_none());
-    assert!(agent
-        .session_compressor_state(&session)
-        .awaiting_real_usage_after_compression);
+    assert!(
+        agent
+            .session_compressor_state(&session)
+            .awaiting_real_usage_after_compression
+    );
 
     let second_answer = agent
         .chat_existing_with_tools_options_and_provider(
@@ -719,7 +728,10 @@ fn armed_compaction_aborts_turn_without_provider_or_commit_on_pre_cancel_or_dead
     assert!(matches!(expired, Err(AppError::Deadline(_))));
 
     assert!(requests.lock().expect("requests lock").is_empty());
-    assert!(provider_calls.lock().expect("provider calls lock").is_empty());
+    assert!(provider_calls
+        .lock()
+        .expect("provider calls lock")
+        .is_empty());
     assert_eq!(store.read_messages(&session).unwrap().len(), 2);
     let state = agent.session_compressor_state(&session);
     assert!(!state.last_compression_made_progress);
@@ -761,7 +773,10 @@ fn armed_compaction_cancelled_after_response_does_not_call_provider_or_commit() 
         },
     );
     assert!(matches!(outcome, Err(AppError::InvalidInput(_))));
-    assert!(provider_calls.lock().expect("provider calls lock").is_empty());
+    assert!(provider_calls
+        .lock()
+        .expect("provider calls lock")
+        .is_empty());
     assert_eq!(store.read_messages(&session).unwrap().len(), 2);
     let state = agent.session_compressor_state(&session);
     assert!(!state.last_compression_made_progress);
@@ -801,7 +816,10 @@ fn armed_compaction_deadline_expired_after_response_does_not_call_provider_or_co
         },
     );
     assert!(matches!(outcome, Err(AppError::Deadline(_))));
-    assert!(provider_calls.lock().expect("provider calls lock").is_empty());
+    assert!(provider_calls
+        .lock()
+        .expect("provider calls lock")
+        .is_empty());
     assert_eq!(store.read_messages(&session).unwrap().len(), 2);
     let state = agent.session_compressor_state(&session);
     assert!(!state.last_compression_made_progress);
@@ -816,8 +834,7 @@ fn armed_compaction_failure_falls_back_and_still_runs_the_turn() {
     let route = route();
     let session = seed_session(&home, &route, &[("user", "old q"), ("assistant", "old a")]);
     let store = SessionStore::open(&home).expect("open store");
-    let (transport, requests) =
-        queued_transport(vec![Err("compaction endpoint down".to_string())]);
+    let (transport, requests) = queued_transport(vec![Err("compaction endpoint down".to_string())]);
     let agent = compaction_agent(home, route, transport);
     let (provider, provider_calls) = RecordingProvider::new("normal answer");
 

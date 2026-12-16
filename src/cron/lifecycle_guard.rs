@@ -32,12 +32,14 @@ pub const MAX_REFERENCED_SCRIPT_DEPTH: usize = 8;
 /// Reader-process timeout documented by the oracle (the Rust reader runs in-process).
 pub const WORKER_TIMEOUT_S: f64 = 5.0;
 
-const GENERIC_REJECTION: &str = "Blocked: cron job contains a gateway lifecycle command or persistent \
+const GENERIC_REJECTION: &str =
+    "Blocked: cron job contains a gateway lifecycle command or persistent \
 launchctl submit operation. This is blocked to prevent agent-driven SIGTERM-respawn loops under \
 launchd/systemd supervision (#30719). Run `hermes gateway restart` from a shell outside the \
 running gateway instead.";
 
-const REFUSAL_PREFIX: &str = "Blocked: the lifecycle guard could not scan this cron job or referenced script: ";
+const REFUSAL_PREFIX: &str =
+    "Blocked: the lifecycle guard could not scan this cron job or referenced script: ";
 const REFUSAL_SUFFIX: &str = ". Nothing in the job is known to contain a gateway lifecycle command, \
 but a script the job executes must be scannable (a regular text file under 1 MiB) before it can run.";
 
@@ -192,10 +194,7 @@ fn mask_simple_quotes(chars: &[char]) -> String {
 }
 
 /// Parse one `<<` opener -> `(end_index, delimiter, strip_tabs, quoted)`.
-fn parse_heredoc_operator(
-    chars: &[char],
-    index: usize,
-) -> Option<(usize, String, bool, bool)> {
+fn parse_heredoc_operator(chars: &[char], index: usize) -> Option<(usize, String, bool, bool)> {
     if !starts_at(chars, index, &['<', '<']) || starts_at(chars, index, &['<', '<', '<']) {
         return None;
     }
@@ -261,7 +260,11 @@ fn parse_heredoc_operator(
 }
 
 fn is_fd_redirect_ampersand(chars: &[char], index: usize) -> bool {
-    let before = if index > 0 { Some(chars[index - 1]) } else { None };
+    let before = if index > 0 {
+        Some(chars[index - 1])
+    } else {
+        None
+    };
     let after = chars.get(index + 1).copied();
     index == 0 || matches!(before, Some('<' | '>')) || after == Some('>')
 }
@@ -287,10 +290,7 @@ fn scan_heredoc_command_unit(chars: &[char], start: usize) -> CommandUnitScan {
         if ch == '\n' && (comment || quote.is_none()) {
             break;
         }
-        let escaped = ch == '\\'
-            && quote != Some('\'')
-            && !comment
-            && cursor + 1 < chars.len();
+        let escaped = ch == '\\' && quote != Some('\'') && !comment && cursor + 1 < chars.len();
         if comment || quote.is_some() || escaped {
             if Some(ch) == quote {
                 quote = None;
@@ -324,7 +324,9 @@ fn scan_heredoc_command_unit(chars: &[char], start: usize) -> CommandUnitScan {
                 cursor += 2;
             }
         } else if ";|&".contains(ch) && !(ch == '&' && is_fd_redirect_ampersand(chars, cursor)) {
-            let pair: String = chars[cursor..(cursor + 2).min(chars.len())].iter().collect();
+            let pair: String = chars[cursor..(cursor + 2).min(chars.len())]
+                .iter()
+                .collect();
             let operator = if matches!(pair.as_str(), "||" | "|&" | "&&") {
                 pair
             } else {
@@ -455,7 +457,10 @@ fn heredoc_command_basename(token: &str) -> Option<&str> {
 }
 
 fn is_word_dot_value(value: &str) -> bool {
-    !value.is_empty() && value.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
 }
 
 fn is_optional_minus_digits(value: &str) -> bool {
@@ -473,7 +478,9 @@ fn is_stdbuf_value(value: &str) -> bool {
 fn option_letter(token: &str, second: &str) -> bool {
     let mut chars = token.chars();
     chars.next() == Some('-')
-        && chars.next().is_some_and(|c| second.contains(c.to_ascii_lowercase()))
+        && chars
+            .next()
+            .is_some_and(|c| second.contains(c.to_ascii_lowercase()))
 }
 
 fn timeout_option_next(tokens: &[&str], index: usize) -> Vec<usize> {
@@ -502,9 +509,7 @@ fn timeout_option_next(tokens: &[&str], index: usize) -> Vec<usize> {
         }
     }
     // `--?[a-z][-a-z]*`
-    let generic = token
-        .strip_prefix("--")
-        .or_else(|| token.strip_prefix('-'));
+    let generic = token.strip_prefix("--").or_else(|| token.strip_prefix('-'));
     if let Some(rest) = generic {
         let mut chars = rest.chars();
         if matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
@@ -646,12 +651,8 @@ fn heredoc_wrapper_ends(tokens: &[&str], start: usize) -> Vec<usize> {
             "nohup" => vec![position + 1],
             "nice" => nice_wrapper_ends(tokens, position + 1),
             "timeout" => timeout_wrapper_ends(tokens, position + 1),
-            "stdbuf" => {
-                repeat_option_wrapper_ends(tokens, position + 1, stdbuf_option_next)
-            }
-            "ionice" => {
-                repeat_option_wrapper_ends(tokens, position + 1, ionice_option_next)
-            }
+            "stdbuf" => repeat_option_wrapper_ends(tokens, position + 1, stdbuf_option_next),
+            "ionice" => repeat_option_wrapper_ends(tokens, position + 1, ionice_option_next),
             _ => Vec::new(),
         };
         for next in ends {
@@ -689,13 +690,21 @@ fn heredoc_consumer_matches(segment: &str, allow_code: bool) -> bool {
 
 fn pipe_filter_matches(segment: &str) -> bool {
     let trimmed = segment.trim_start();
-    let word: String = trimmed
-        .chars()
-        .take_while(|c| !c.is_whitespace())
-        .collect();
+    let word: String = trimmed.chars().take_while(|c| !c.is_whitespace()).collect();
     matches!(
         word.as_str(),
-        "grep" | "egrep" | "fgrep" | "head" | "tail" | "uniq" | "wc" | "cut" | "tr" | "column" | "jq" | "cat"
+        "grep"
+            | "egrep"
+            | "fgrep"
+            | "head"
+            | "tail"
+            | "uniq"
+            | "wc"
+            | "cut"
+            | "tr"
+            | "column"
+            | "jq"
+            | "cat"
     )
 }
 
@@ -823,7 +832,11 @@ pub fn iter_heredoc_bodies(command: &str) -> Vec<(String, String)> {
                 Some(index) => index + 1,
                 None => 0,
             };
-            bodies.push_str(&substr(&chars, body_cursor, terminator_start.max(body_cursor)));
+            bodies.push_str(&substr(
+                &chars,
+                body_cursor,
+                terminator_start.max(body_cursor),
+            ));
             body_cursor = close_end;
         }
         out.push((substr(&chars, scan.owner_start, scan.end), bodies));
@@ -896,7 +909,12 @@ fn inert_heredoc_body_ranges(chars: &[char], allow_code: bool) -> Vec<(usize, us
     ranges
 }
 
-fn replace_ranges(command: &str, chars: &[char], ranges: &[(usize, usize)], keep_newlines: bool) -> String {
+fn replace_ranges(
+    command: &str,
+    chars: &[char],
+    ranges: &[(usize, usize)],
+    keep_newlines: bool,
+) -> String {
     let mut parts = String::new();
     let mut previous = 0;
     for (start, end) in ranges {
@@ -933,7 +951,9 @@ pub fn mask_heredoc_bodies_for_shell_scan(command: &str, code_consumers: bool) -
     let mut bodies = Vec::new();
     for (start, end) in ranges {
         let terminator_newline = if end > 0 {
-            (start..end.saturating_sub(1)).rev().find(|&i| chars[i] == '\n')
+            (start..end.saturating_sub(1))
+                .rev()
+                .find(|&i| chars[i] == '\n')
         } else {
             None
         };
@@ -951,7 +971,11 @@ pub fn mask_heredoc_bodies_for_shell_scan(command: &str, code_consumers: bool) -
 pub fn heredoc_body_spans(command: &str) -> Option<Vec<(usize, usize)>> {
     let chars = chars_of(command);
     let mut spans = Vec::new();
-    let mut command_start = if command.contains("<<") { 0 } else { chars.len() };
+    let mut command_start = if command.contains("<<") {
+        0
+    } else {
+        chars.len()
+    };
     while command_start < chars.len() {
         let scan = scan_heredoc_command_unit(&chars, command_start);
         if scan.unknown_operator {
@@ -1144,7 +1168,8 @@ fn python_splitlines(text: &str) -> Vec<&str> {
         let (byte, ch) = chars[i];
         let is_break = matches!(
             ch,
-            '\n' | '\r' | '\u{000b}' | '\u{000c}' | '\u{001c}'..='\u{001e}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+            '\n' | '\r' | '\u{000b}' | '\u{000c}' | '\u{001c}'
+                ..='\u{001e}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
         );
         if is_break {
             lines.push(&text[start..byte]);
@@ -1212,14 +1237,33 @@ fn is_env_assignment(token: &str) -> bool {
 }
 
 const TRANSPARENT_COMMAND_PREFIXES: &[&str] = &[
-    "sudo", "doas", "env", "nohup", "setsid", "nice", "ionice", "stdbuf", "timeout", "exec",
-    "command", "builtin", "eatmydata", "pkexec", "su", "runuser", "setpriv", "systemd-run",
-    "nsenter", "unshare",
+    "sudo",
+    "doas",
+    "env",
+    "nohup",
+    "setsid",
+    "nice",
+    "ionice",
+    "stdbuf",
+    "timeout",
+    "exec",
+    "command",
+    "builtin",
+    "eatmydata",
+    "pkexec",
+    "su",
+    "runuser",
+    "setpriv",
+    "systemd-run",
+    "nsenter",
+    "unshare",
 ];
 
 fn transparent_value_options(name: &str) -> &'static [&'static str] {
     match name {
-        "sudo" => &["-u", "-g", "-U", "-C", "-p", "-r", "-t", "-T", "--user", "--group", "--prompt"],
+        "sudo" => &[
+            "-u", "-g", "-U", "-C", "-p", "-r", "-t", "-T", "--user", "--group", "--prompt",
+        ],
         "doas" => &["-u", "-C"],
         "env" => &["-u", "--unset", "-S", "--split-string", "-C", "--chdir"],
         "nice" => &["-n", "--adjustment"],
@@ -1228,20 +1272,51 @@ fn transparent_value_options(name: &str) -> &'static [&'static str] {
         "timeout" => &["-s", "-k", "--signal", "--kill-after"],
         "pkexec" => &["--user"],
         "su" => &["-s", "--shell", "-g", "--group", "-G", "--supp-group"],
-        "runuser" => &["-u", "--user", "-s", "--shell", "-g", "--group", "-G", "--supp-group"],
+        "runuser" => &[
+            "-u",
+            "--user",
+            "-s",
+            "--shell",
+            "-g",
+            "--group",
+            "-G",
+            "--supp-group",
+        ],
         "setpriv" => &[
-            "--reuid", "--regid", "--groups", "--inh-caps", "--ambient-caps", "--bounding-set",
-            "--selinux-label", "--apparmor-profile",
+            "--reuid",
+            "--regid",
+            "--groups",
+            "--inh-caps",
+            "--ambient-caps",
+            "--bounding-set",
+            "--selinux-label",
+            "--apparmor-profile",
         ],
         "systemd-run" => &[
-            "-u", "--unit", "-p", "--property", "-E", "--setenv", "--slice", "--description",
-            "--uid", "--gid", "--on-calendar", "--service-type",
+            "-u",
+            "--unit",
+            "-p",
+            "--property",
+            "-E",
+            "--setenv",
+            "--slice",
+            "--description",
+            "--uid",
+            "--gid",
+            "--on-calendar",
+            "--service-type",
         ],
         "nsenter" => &[
             "-t", "--target", "-S", "--setuid", "-G", "--setgid", "-r", "--root", "-w", "--wd",
         ],
         "unshare" => &[
-            "--map-user", "--map-group", "--setgroups", "-R", "--root", "-w", "--wd",
+            "--map-user",
+            "--map-group",
+            "--setgroups",
+            "-R",
+            "--root",
+            "-w",
+            "--wd",
         ],
         _ => &[],
     }
@@ -1325,7 +1400,11 @@ fn is_word_char(ch: Option<char>) -> bool {
 }
 
 fn word_boundary(chars: &[char], index: usize) -> bool {
-    let before = if index > 0 { chars.get(index - 1).copied() } else { None };
+    let before = if index > 0 {
+        chars.get(index - 1).copied()
+    } else {
+        None
+    };
     let after = chars.get(index).copied();
     is_word_char(before) != is_word_char(after)
 }
@@ -1365,10 +1444,7 @@ fn starts_with_ci(chars: &[char], index: usize, needle: &str) -> bool {
 }
 
 fn skip_whitespace(chars: &[char], mut index: usize, newline: bool) -> usize {
-    while index < chars.len()
-        && chars[index].is_whitespace()
-        && (newline || chars[index] != '\n')
-    {
+    while index < chars.len() && chars[index].is_whitespace() && (newline || chars[index] != '\n') {
         index += 1;
     }
     index
@@ -1491,11 +1567,27 @@ fn match_branch_a(chars: &[char]) -> Option<(usize, usize)> {
 }
 
 const LAUNCHCTL_BRANCH_B_VERBS: &[&str] = &[
-    "kickstart", "unload", "load", "stop", "restart", "submit", "bootstrap", "bootout", "remove",
+    "kickstart",
+    "unload",
+    "load",
+    "stop",
+    "restart",
+    "submit",
+    "bootstrap",
+    "bootout",
+    "remove",
     "disable",
 ];
 const LAUNCHCTL_ORDER_INDEPENDENT_VERBS: &[&str] = &[
-    "kickstart", "unload", "load", "stop", "restart", "bootout", "kill", "disable", "remove",
+    "kickstart",
+    "unload",
+    "load",
+    "stop",
+    "restart",
+    "bootout",
+    "kill",
+    "disable",
+    "remove",
 ];
 
 fn match_launchctl_verb(
@@ -1562,7 +1654,11 @@ fn match_branch_c(chars: &[char]) -> Option<(usize, usize)> {
         p = ws;
         loop {
             // Optional `-\S+\s+` flags
-            if p < chars.len() && chars[p] == '-' && p + 1 < chars.len() && !chars[p + 1].is_whitespace() {
+            if p < chars.len()
+                && chars[p] == '-'
+                && p + 1 < chars.len()
+                && !chars[p + 1].is_whitespace()
+            {
                 let after_flag = skip_nonspace(chars, p);
                 let after_space = skip_whitespace(chars, after_flag, true);
                 if after_space == after_flag {
@@ -1589,12 +1685,7 @@ fn match_branch_c(chars: &[char]) -> Option<(usize, usize)> {
 
 const KILLER_WORDS: &[&str] = &["pkill", "kill", "taskkill", "stop-process"];
 
-fn first_word_after(
-    chars: &[char],
-    needle: &str,
-    from: usize,
-    line_end: usize,
-) -> Option<usize> {
+fn first_word_after(chars: &[char], needle: &str, from: usize, line_end: usize) -> Option<usize> {
     let mut search = from;
     while let Some(position) = find_ci(chars, needle, search, Some(line_end)) {
         let end = position + needle.len();
@@ -1606,12 +1697,7 @@ fn first_word_after(
     None
 }
 
-fn last_word_after(
-    chars: &[char],
-    needle: &str,
-    from: usize,
-    line_end: usize,
-) -> Option<usize> {
+fn last_word_after(chars: &[char], needle: &str, from: usize, line_end: usize) -> Option<usize> {
     let mut found = find_ci(chars, needle, from, Some(line_end));
     let mut last = None;
     while let Some(position) = found {
@@ -1667,7 +1753,12 @@ fn match_branch_d(chars: &[char]) -> Option<(usize, usize)> {
 fn gateway_lifecycle_match_span(normalized: &str) -> Option<(usize, usize, String)> {
     let chars = chars_of(normalized);
     let mut best: Option<(usize, usize)> = None;
-    for candidate in [match_branch_a(&chars), match_branch_b(&chars), match_branch_c(&chars), match_branch_d(&chars)] {
+    for candidate in [
+        match_branch_a(&chars),
+        match_branch_b(&chars),
+        match_branch_c(&chars),
+        match_branch_d(&chars),
+    ] {
         if let Some((start, end)) = candidate {
             match best {
                 Some((best_start, _)) if best_start <= start => {}
@@ -1822,9 +1913,14 @@ fn expand_path_vars(raw: &str) -> String {
                         }
                     }
                 }
-            } else if chars.get(i + 1).map(|c| c.is_ascii_alphanumeric() || *c == '_').unwrap_or(false) {
+            } else if chars
+                .get(i + 1)
+                .map(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .unwrap_or(false)
+            {
                 let mut end = i + 1;
-                while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+                while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_')
+                {
                     end += 1;
                 }
                 let name: String = chars[i + 1..end].iter().collect();
@@ -1954,7 +2050,9 @@ fn expand_hermes_home(raw: &str) -> PathBuf {
 fn platform_default_hermes_home() -> Option<PathBuf> {
     let suffix = std::env::var("HERMES_DATA_DIR_SUFFIX").unwrap_or_default();
     if cfg!(windows) {
-        let local = std::env::var("LOCALAPPDATA").ok().filter(|s| !s.trim().is_empty());
+        let local = std::env::var("LOCALAPPDATA")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
         let base = match local {
             Some(value) => PathBuf::from(value),
             None => home_dir()?.join("AppData").join("Local"),
@@ -1975,12 +2073,20 @@ fn process_hermes_home() -> Option<PathBuf> {
 }
 
 fn profile_layout_root(env_path: &Path) -> PathBuf {
-    let home = if env_path.components().any(|c| matches!(c, Component::ParentDir)) {
+    let home = if env_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
         normalize_path(env_path)
     } else {
         env_path.to_path_buf()
     };
-    if home.parent().and_then(|p| p.file_name()).map(|n| n == "profiles").unwrap_or(false) {
+    if home
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n == "profiles")
+        .unwrap_or(false)
+    {
         if let Some(root) = home.parent().and_then(|p| p.parent()) {
             return root.to_path_buf();
         }
@@ -1996,7 +2102,10 @@ fn default_hermes_root() -> Option<PathBuf> {
         return Some(native);
     }
     let env_path = expand_hermes_home(trimmed);
-    if resolve_lenient(&env_path).strip_prefix(&resolve_lenient(&native)).is_ok() {
+    if resolve_lenient(&env_path)
+        .strip_prefix(&resolve_lenient(&native))
+        .is_ok()
+    {
         return Some(native);
     }
     Some(profile_layout_root(&env_path))
@@ -2005,8 +2114,14 @@ fn default_hermes_root() -> Option<PathBuf> {
 fn profile_id_valid(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
-        && name.chars().next().map(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).unwrap_or(false)
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && name
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            .unwrap_or(false)
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
 fn active_profile_name() -> Option<String> {
@@ -2095,7 +2210,15 @@ fn contains_launchctl_order_independent(normalized: &str) -> bool {
 }
 
 const DATA_SINK_EXECUTABLES: &[&str] = &[
-    "grep", "egrep", "fgrep", "rg", "ag", "ack", "journalctl", "sqlite3", "psql",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "ack",
+    "journalctl",
+    "sqlite3",
+    "psql",
 ];
 const UNSAFE_DATA_ARG_MARKERS: &[&str] = &["`", "$(", "<(", ">(", "\\!"];
 
@@ -2103,7 +2226,11 @@ fn pipe_to_interpreter(line: &str) -> bool {
     // r"\|\s*&?\s*(?:sudo\s+)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
     let chars = chars_of(line);
     let mut search = 0;
-    while let Some(pipe) = chars[search..].iter().position(|c| *c == '|').map(|i| i + search) {
+    while let Some(pipe) = chars[search..]
+        .iter()
+        .position(|c| *c == '|')
+        .map(|i| i + search)
+    {
         search = pipe + 1;
         let mut p = skip_whitespace(&chars, pipe + 1, false);
         if p < chars.len() && chars[p] == '&' {
@@ -2117,7 +2244,9 @@ fn pipe_to_interpreter(line: &str) -> bool {
                 p = ws;
             }
         }
-        for name in ["sh", "bash", "dash", "ksh", "zsh", "xargs", "eval", "source"] {
+        for name in [
+            "sh", "bash", "dash", "ksh", "zsh", "xargs", "eval", "source",
+        ] {
             if starts_with_ci(&chars, p, name) {
                 let end = p + name.len();
                 if word_boundary(&chars, end) {
@@ -2141,11 +2270,7 @@ fn mask_data_sink_arguments(text: &str) -> String {
     let mut lines_out: Vec<String> = Vec::new();
     let mut changed = false;
     let lines = python_splitlines(text);
-    let lines: Vec<&str> = if lines.is_empty() {
-        vec![text]
-    } else {
-        lines
-    };
+    let lines: Vec<&str> = if lines.is_empty() { vec![text] } else { lines };
     for line in lines {
         if pipe_to_interpreter(line) {
             lines_out.push(line.to_owned());
@@ -2232,7 +2357,10 @@ fn host_interpreter_name() -> String {
     }
     std::env::current_exe()
         .ok()
-        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_ascii_lowercase()))
+        .and_then(|p| {
+            p.file_name()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        })
         .unwrap_or_else(|| "python3".to_owned())
 }
 
@@ -2299,7 +2427,8 @@ fn is_ere_metachar(ch: char) -> bool {
 }
 
 fn ere_wildcard_only(rest: &str) -> bool {
-    rest.chars().all(|c| ".*+?$".contains(c) || c.is_whitespace())
+    rest.chars()
+        .all(|c| ".*+?$".contains(c) || c.is_whitespace())
 }
 
 fn contains_gateway_cmdline_token(core: &str) -> bool {
@@ -2378,14 +2507,48 @@ fn pattern_reaches_host_interpreter(pattern: &str, full_cmdline: bool, exact: bo
 fn killer_value_options(name: &str) -> &'static [&'static str] {
     match name {
         "pkill" | "pgrep" => &[
-            "-g", "--pgroup", "-G", "--group", "-P", "--parent", "-s", "--session", "-t",
-            "--terminal", "-u", "--euid", "-U", "--uid", "-F", "--pidfile", "--ns", "--nslist",
-            "-d", "--delimiter", "--signal", "-O", "--older", "-r", "--runstates", "--cgroup",
-            "-A", "--ignore-ancestors",
+            "-g",
+            "--pgroup",
+            "-G",
+            "--group",
+            "-P",
+            "--parent",
+            "-s",
+            "--session",
+            "-t",
+            "--terminal",
+            "-u",
+            "--euid",
+            "-U",
+            "--uid",
+            "-F",
+            "--pidfile",
+            "--ns",
+            "--nslist",
+            "-d",
+            "--delimiter",
+            "--signal",
+            "-O",
+            "--older",
+            "-r",
+            "--runstates",
+            "--cgroup",
+            "-A",
+            "--ignore-ancestors",
         ],
         "killall" => &[
-            "-s", "--signal", "-u", "--user", "-o", "--older-than", "-y", "--younger-than",
-            "-n", "--ns", "-Z", "--context",
+            "-s",
+            "--signal",
+            "-u",
+            "--user",
+            "-o",
+            "--older-than",
+            "-y",
+            "--younger-than",
+            "-n",
+            "--ns",
+            "-Z",
+            "--context",
         ],
         "pidof" => &["-o", "--omit-pid", "-S", "--separator"],
         _ => &[],
@@ -2559,12 +2722,7 @@ pub fn contains_host_interpreter_kill(text: &str) -> bool {
         let stripped = strip_argv_punctuation(&joined);
         let mut token_sets: Vec<Vec<String>> = vec![segment.clone()];
         if stripped != joined {
-            token_sets.push(
-                stripped
-                    .split_whitespace()
-                    .map(|s| s.to_owned())
-                    .collect(),
-            );
+            token_sets.push(stripped.split_whitespace().map(|s| s.to_owned()).collect());
         }
         for tokens in token_sets {
             if segment_names_host_interpreter(&tokens, NAME_KILLERS) {
@@ -2734,11 +2892,7 @@ fn budget_exhausted(budget: &mut LifecycleScanBudget, what: &str, depth: usize) 
     true
 }
 
-fn refuse_unreadable(
-    budget: &mut LifecycleScanBudget,
-    _path: &Path,
-    reason: String,
-) -> bool {
+fn refuse_unreadable(budget: &mut LifecycleScanBudget, _path: &Path, reason: String) -> bool {
     budget.refusal = Some(reason);
     true
 }
@@ -2858,10 +3012,7 @@ fn resolve_script_path_in(script_path: &str, hermes_home: Option<&Path>) -> Opti
     Some(home.join("scripts").join(raw))
 }
 
-fn resolve_script_directory_in(
-    script_path: &str,
-    hermes_home: Option<&Path>,
-) -> Option<PathBuf> {
+fn resolve_script_directory_in(script_path: &str, hermes_home: Option<&Path>) -> Option<PathBuf> {
     let path = resolve_script_path_in(script_path, hermes_home)?;
     if !path.is_absolute() {
         return None;
@@ -2902,7 +3053,10 @@ fn has_binary_magic(data: &[u8]) -> bool {
 
 fn sqlite_main_key(path: &Path) -> PathBuf {
     let raw = path.as_os_str().to_string_lossy();
-    if let Some(base) = raw.strip_suffix("-wal").or_else(|| raw.strip_suffix("-shm")) {
+    if let Some(base) = raw
+        .strip_suffix("-wal")
+        .or_else(|| raw.strip_suffix("-shm"))
+    {
         PathBuf::from(base)
     } else {
         path.to_path_buf()
@@ -3150,11 +3304,7 @@ const SHELL_EXECUTABLES: &[&str] = &["sh", "bash", "dash", "ksh", "zsh"];
 const SHELL_OPTIONS_WITH_VALUES: &[&str] = &["-O", "+O", "-o", "+o"];
 const SHELL_COMMAND_FLAGS: &[&str] = &["-c", "--command"];
 
-fn references_at(
-    segment: &[String],
-    index: usize,
-    cwd: Option<&Path>,
-) -> Vec<(PathBuf, bool)> {
+fn references_at(segment: &[String], index: usize, cwd: Option<&Path>) -> Vec<(PathBuf, bool)> {
     let mut out = Vec::new();
     if index >= segment.len() {
         return out;
@@ -3276,7 +3426,11 @@ const ENV_FLAGS: &[&str] = &[
 ];
 
 fn is_non_shell_interpreter(name: &str) -> bool {
-    if name == "node" || name == "nodejs" || name == "deno" || name == "bun" || name == "tsx"
+    if name == "node"
+        || name == "nodejs"
+        || name == "deno"
+        || name == "bun"
+        || name == "tsx"
         || name == "ts-node"
     {
         return true;
@@ -3315,7 +3469,10 @@ fn interpreter_is_shell(script_text: &str) -> bool {
         return true;
     }
     let first_line = script_text[2..].split('\n').next().unwrap_or("");
-    let words: Vec<String> = first_line.split_whitespace().map(|s| s.to_owned()).collect();
+    let words: Vec<String> = first_line
+        .split_whitespace()
+        .map(|s| s.to_owned())
+        .collect();
     let mut interpreter = words
         .first()
         .map(|word| executable_name(word))
@@ -3328,8 +3485,8 @@ fn interpreter_is_shell(script_text: &str) -> bool {
 
 const SHELL_SUFFIXES: &[&str] = &[".sh", ".bash", ".zsh", ".ksh"];
 const NON_SHELL_SUFFIXES: &[&str] = &[
-    ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".json", ".map", ".py",
-    ".pyi", ".pyw",
+    ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".json", ".map", ".py", ".pyi",
+    ".pyw",
 ];
 
 fn path_suffix_lower(path: &Path) -> String {
@@ -3419,10 +3576,11 @@ fn walk_candidates(
     executed: bool,
     soft: bool,
 ) -> Vec<(PathBuf, bool, bool, bool)> {
-    let mut candidates: Vec<(PathBuf, bool, bool, bool)> = iter_referenced_shell_scripts(walk_command, cwd)
-        .into_iter()
-        .map(|(path, by_shell)| (path, executed, by_shell, soft))
-        .collect();
+    let mut candidates: Vec<(PathBuf, bool, bool, bool)> =
+        iter_referenced_shell_scripts(walk_command, cwd)
+            .into_iter()
+            .map(|(path, by_shell)| (path, executed, by_shell, soft))
+            .collect();
     if walk_command != command {
         candidates.extend(
             iter_referenced_shell_scripts(command, cwd)
@@ -3485,7 +3643,9 @@ fn is_nonlethal_signal(spec: &str) -> bool {
         .strip_prefix("SIG")
         .unwrap_or(upper.as_str())
         .to_owned();
-    nonlethal_signal_specs().iter().any(|item| item == &stripped)
+    nonlethal_signal_specs()
+        .iter()
+        .any(|item| item == &stripped)
 }
 
 fn is_nonlethal_signal_option(arg: &str) -> bool {
@@ -3556,13 +3716,7 @@ fn kill_targets_pid(args: &[String], pid: u32) -> bool {
     false
 }
 
-const STOP_PROCESS_VALUE_PARAMS: &[&str] = &[
-    "-id",
-    "-name",
-    "-n",
-    "-processname",
-    "-inputobject",
-];
+const STOP_PROCESS_VALUE_PARAMS: &[&str] = &["-id", "-name", "-n", "-processname", "-inputobject"];
 const WHATIF_SWITCHES: &[&str] = &["-whatif", "-wi", "-whatif:$true", "-wi:$true"];
 const STOP_PROCESS_SWITCHES: &[&str] = &[
     "-whatif",
@@ -3638,7 +3792,21 @@ fn contains_whatif_disqualifier(word: &str) -> bool {
         }
         if matches!(
             ch,
-            ';' | '|' | '&' | '{' | '}' | '(' | ')' | '@' | '$' | '#' | '`' | ',' | '%' | '\\' | '<' | '>'
+            ';' | '|'
+                | '&'
+                | '{'
+                | '}'
+                | '('
+                | ')'
+                | '@'
+                | '$'
+                | '#'
+                | '`'
+                | ','
+                | '%'
+                | '\\'
+                | '<'
+                | '>'
         ) {
             return true;
         }
@@ -3677,7 +3845,8 @@ fn is_stop_process_whatif_preview(command: &str) -> bool {
         let (word, quoted) = &pair[1];
         let after_value_param = previous.starts_with('-')
             && (previous.ends_with(':')
-                || (!previous.contains(':') && !STOP_PROCESS_SWITCHES.contains(&previous.as_str())));
+                || (!previous.contains(':')
+                    && !STOP_PROCESS_SWITCHES.contains(&previous.as_str())));
         if !quoted
             && WHATIF_SWITCHES.contains(&word.to_ascii_lowercase().as_str())
             && !after_value_param
@@ -3712,12 +3881,7 @@ fn collapse_comma_lists(args: &[String]) -> Vec<String> {
     out.split_whitespace().map(|s| s.to_owned()).collect()
 }
 
-fn windows_killer_targets_pid(
-    name: &str,
-    args: &[String],
-    pid: u32,
-    whatif_preview: bool,
-) -> bool {
+fn windows_killer_targets_pid(name: &str, args: &[String], pid: u32, whatif_preview: bool) -> bool {
     let args = collapse_comma_lists(args);
     let lowered: Vec<String> = args.iter().map(|arg| arg.to_ascii_lowercase()).collect();
     if name == "stop-process" && whatif_preview {
@@ -3902,13 +4066,7 @@ impl<'a> WalkState<'a> {
         let mut pending = Vec::new();
         for body in bodies {
             let key = (resolved.to_path_buf(), body.clone());
-            let covered = self
-                .budget
-                .body_levels
-                .get(&key)
-                .copied()
-                .unwrap_or(-1)
-                >= need;
+            let covered = self.budget.body_levels.get(&key).copied().unwrap_or(-1) >= need;
             if !covered {
                 self.budget.body_levels.insert(key, need);
                 pending.push(body);
@@ -3925,7 +4083,10 @@ impl<'a> WalkState<'a> {
     ) -> (Option<String>, Option<bool>) {
         if !self.budget.charge_path() {
             if candidate_executed {
-                return (None, Some(budget_exhausted(&mut self.budget, "paths", depth)));
+                return (
+                    None,
+                    Some(budget_exhausted(&mut self.budget, "paths", depth)),
+                );
             }
             return (None, Some(false));
         }
@@ -3952,11 +4113,7 @@ impl<'a> WalkState<'a> {
                     if candidate_executed {
                         return (
                             None,
-                            Some(budget_exhausted(
-                                &mut self.budget,
-                                "remote reads",
-                                depth,
-                            )),
+                            Some(budget_exhausted(&mut self.budget, "remote reads", depth)),
                         );
                     }
                     return (None, Some(false));
@@ -3967,8 +4124,7 @@ impl<'a> WalkState<'a> {
                     .budget
                     .bytes_remaining
                     .min(self.budget.limits.max_referenced_script_bytes);
-                let (text, remote_unsafe) =
-                    sanitize_remote_script_text(remote, Some(remote_cap));
+                let (text, remote_unsafe) = sanitize_remote_script_text(remote, Some(remote_cap));
                 if remote_unsafe {
                     if candidate_executed {
                         let reason = format!(
@@ -4001,15 +4157,7 @@ impl<'a> WalkState<'a> {
             }
         }
         for body in &unique {
-            if self.contains_unsafe(
-                body,
-                cwd,
-                depth + 1,
-                executed,
-                false,
-                false,
-                false,
-            ) {
+            if self.contains_unsafe(body, cwd, depth + 1, executed, false, false, false) {
                 return true;
             }
         }
@@ -4046,15 +4194,7 @@ impl<'a> WalkState<'a> {
         if executed {
             if let Some(pid) = self.gateway_pid {
                 if targets_gateway_pid_impl(command, pid, depth, &mut |text| {
-                    self.contains_unsafe(
-                        text,
-                        cwd,
-                        depth + 1,
-                        true,
-                        true,
-                        false,
-                        false,
-                    )
+                    self.contains_unsafe(text, cwd, depth + 1, true, true, false, false)
                 }) {
                     return true;
                 }
@@ -4068,15 +4208,7 @@ impl<'a> WalkState<'a> {
         let walk_command = strip_inert_heredoc_bodies(command, true);
 
         for payload in iter_shell_command_payloads(&walk_command) {
-            if self.contains_unsafe(
-                &payload,
-                cwd,
-                depth + 1,
-                executed,
-                true,
-                false,
-                false,
-            ) {
+            if self.contains_unsafe(&payload, cwd, depth + 1, executed, true, false, false) {
                 return true;
             }
         }
@@ -4146,7 +4278,9 @@ impl<'a> WalkState<'a> {
                     if text.is_empty() {
                         continue;
                     }
-                    self.budget.read_texts.insert(resolved.clone(), text.clone());
+                    self.budget
+                        .read_texts
+                        .insert(resolved.clone(), text.clone());
                     text
                 }
             };
@@ -4308,10 +4442,7 @@ fn check_gateway_lifecycle_in(
             let verdict = budget_exhausted(&mut budget, "text", 0);
             (verdict, budget.refusal.clone())
         } else {
-            (
-                lifecycle_command_scan_with_data_exemption(&combined),
-                None,
-            )
+            (lifecycle_command_scan_with_data_exemption(&combined), None)
         }
     } else {
         let cwd = script
@@ -4337,4 +4468,3 @@ fn check_gateway_lifecycle_in(
     }
     Ok(())
 }
-

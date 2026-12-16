@@ -94,10 +94,7 @@ pub mod supervision {
         }
     }
 
-    pub fn launchd_service_label(
-        env: &BTreeMap<String, String>,
-        platform: &str,
-    ) -> Option<String> {
+    pub fn launchd_service_label(env: &BTreeMap<String, String>, platform: &str) -> Option<String> {
         if platform != "darwin" {
             return None;
         }
@@ -297,12 +294,7 @@ pub mod restart_loop {
         }
     }
 
-    fn save_notice_state(
-        root: &Path,
-        start: Option<f64>,
-        mut boots: Vec<f64>,
-        mut sent: Vec<f64>,
-    ) {
+    fn save_notice_state(root: &Path, start: Option<f64>, mut boots: Vec<f64>, mut sent: Vec<f64>) {
         if boots.len() > MAX_STORED_BOOTS {
             let excess = boots.len() - MAX_STORED_BOOTS;
             boots.drain(0..excess);
@@ -335,11 +327,7 @@ pub mod restart_loop {
         let start = if chain.is_empty() {
             now
         } else {
-            let oldest = state
-                .boots
-                .iter()
-                .copied()
-                .fold(f64::INFINITY, f64::min);
+            let oldest = state.boots.iter().copied().fold(f64::INFINITY, f64::min);
             if state.start.is_some() && chain[0] == oldest {
                 state.start.unwrap_or(chain[0]).min(chain[0])
             } else {
@@ -875,10 +863,9 @@ pub mod media {
         let image_ref = part.get("image_url");
         let detail_fallback = part.get("detail");
         let (url_value, detail) = match image_ref {
-            Some(Value::Object(object)) => (
-                object.get("url"),
-                object.get("detail").or(detail_fallback),
-            ),
+            Some(Value::Object(object)) => {
+                (object.get("url"), object.get("detail").or(detail_fallback))
+            }
             other => (other, detail_fallback),
         };
         let Some(url) = url_value.and_then(Value::as_str) else {
@@ -934,38 +921,40 @@ pub mod media {
         }
         let payload = part.get("input_audio");
         let url = part.get("audio_url").and_then(Value::as_str).map(str::trim);
-        let (data_text, format): (Option<String>, Option<&'static str>) =
-            if let Some(object) = payload.and_then(Value::as_object) {
-                let format = object
-                    .get("format")
+        let (data_text, format): (Option<String>, Option<&'static str>) = if let Some(object) =
+            payload.and_then(Value::as_object)
+        {
+            let format = object
+                .get("format")
+                .and_then(Value::as_str)
+                .and_then(audio_format_for_name);
+            (
+                object
+                    .get("data")
                     .and_then(Value::as_str)
-                    .and_then(audio_format_for_name);
-                (
-                    object.get("data").and_then(Value::as_str).map(str::to_owned),
-                    format,
-                )
-            } else if let Some(url) =
-                url.filter(|url| url.to_ascii_lowercase().starts_with("data:"))
-            {
-                let (header, data) = url.split_once(',').unwrap_or((url, ""));
-                let format = if header.to_ascii_lowercase().contains(";base64") {
-                    let mime = header[5..]
-                        .split(';')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase();
-                    audio_format_for_mime(&mime)
-                } else {
-                    None
-                };
-                (Some(data.to_owned()), format)
+                    .map(str::to_owned),
+                format,
+            )
+        } else if let Some(url) = url.filter(|url| url.to_ascii_lowercase().starts_with("data:")) {
+            let (header, data) = url.split_once(',').unwrap_or((url, ""));
+            let format = if header.to_ascii_lowercase().contains(";base64") {
+                let mime = header[5..]
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                audio_format_for_mime(&mime)
             } else {
-                return Err(err(
-                    "invalid_content_part",
-                    "Audio parts must carry input_audio {data, format} or a base64 audio_url data URL.",
-                ));
+                None
             };
+            (Some(data.to_owned()), format)
+        } else {
+            return Err(err(
+                "invalid_content_part",
+                "Audio parts must carry input_audio {data, format} or a base64 audio_url data URL.",
+            ));
+        };
         let Some(format) = format else {
             return Err(err("unsupported_content_type", "Audio must be wav or mp3."));
         };
@@ -976,7 +965,10 @@ pub mod media {
             ));
         };
         let Some(data) = decode_strict_base64(&data) else {
-            return Err(err("invalid_content_part", "Audio data must be valid base64."));
+            return Err(err(
+                "invalid_content_part",
+                "Audio data must be valid base64.",
+            ));
         };
         Ok(json!({"type": "input_audio", "input_audio": {"data": data, "format": format}}))
     }
@@ -987,9 +979,9 @@ pub mod media {
                 .get("content")
                 .and_then(Value::as_array)
                 .is_some_and(|parts| {
-                    parts.iter().any(|part| {
-                        part.get("type").and_then(Value::as_str) == Some("input_audio")
-                    })
+                    parts
+                        .iter()
+                        .any(|part| part.get("type").and_then(Value::as_str) == Some("input_audio"))
                 })
         })
     }
@@ -1127,11 +1119,7 @@ pub mod pool_claim {
     }
 
     fn flatten_config_keys(map: &serde_json::Map<String, Value>) -> Vec<String> {
-        fn walk(
-            map: &serde_json::Map<String, Value>,
-            prefix: &str,
-            keys: &mut Vec<String>,
-        ) {
+        fn walk(map: &serde_json::Map<String, Value>, prefix: &str, keys: &mut Vec<String>) {
             for (name, value) in map {
                 let dotted = if prefix.is_empty() {
                     name.clone()
@@ -1298,11 +1286,10 @@ pub mod pool_claim {
             store.insert("version".to_owned(), json!(1));
             store.insert(
                 "updated_at".to_owned(),
-                json!(chrono::Utc::now()
-                    .to_rfc3339_opts(chrono::SecondsFormat::Micros, false)),
+                json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, false)),
             );
-            let bytes = serde_json::to_vec_pretty(&Value::Object(store))
-                .unwrap_or_else(|_| b"{}".to_vec());
+            let bytes =
+                serde_json::to_vec_pretty(&Value::Object(store)).unwrap_or_else(|_| b"{}".to_vec());
             if write_private(&root.join("auth.json"), &bytes).is_err() {
                 return ClaimResponse {
                     status: 502,

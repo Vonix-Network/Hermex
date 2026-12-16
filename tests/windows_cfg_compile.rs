@@ -10,10 +10,7 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_path(label: &str) -> std::path::PathBuf {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "hermes-win-cfg-{label}-{}-{n}",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("hermes-win-cfg-{label}-{}-{n}", std::process::id()))
 }
 
 #[test]

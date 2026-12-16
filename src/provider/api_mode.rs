@@ -960,8 +960,9 @@ fn validate_gemini_model_segment(model: &str) -> Result<&str, ProviderError> {
 
 fn required_api_key<'a>(api_key: Option<&'a str>, mode: ApiMode) -> Result<&'a str, ProviderError> {
     match mode {
-        ApiMode::Vertex => api_key
-            .ok_or_else(|| ProviderError::invalid_request(vertex::CREDENTIALS_REFUSAL)),
+        ApiMode::Vertex => {
+            api_key.ok_or_else(|| ProviderError::invalid_request(vertex::CREDENTIALS_REFUSAL))
+        }
         ApiMode::AzureFoundry => api_key
             .filter(|key| !key.trim().is_empty())
             .ok_or_else(|| ProviderError::invalid_request(azure_foundry::API_KEY_REFUSAL)),

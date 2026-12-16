@@ -5,9 +5,9 @@
 //! network.
 
 use hermes_agent_rs::delegate::{
-    register_live_subagent, register_session_lineage, remove_subagent_record,
-    report_result_entry, DelegateError, DelegateLimits, DelegateScheduler, LiveSubagent,
-    ParentScope, SubagentExecutor, TaskOutcome, TaskReport, TaskSpec, TaskStatus, TaskUsage,
+    register_live_subagent, register_session_lineage, remove_subagent_record, report_result_entry,
+    DelegateError, DelegateLimits, DelegateScheduler, LiveSubagent, ParentScope, SubagentExecutor,
+    TaskOutcome, TaskReport, TaskSpec, TaskStatus, TaskUsage,
 };
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::tools::{
@@ -21,10 +21,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_home(label: &str) -> ProfileHome {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "rume-parity-{label}-{}-{n}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("rume-parity-{label}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     #[cfg(unix)]
@@ -141,12 +138,8 @@ fn todo_invalid_top_level_types_are_rejected_before_mutation() {
         (json!(false), "bool"),
         (json!(7), "int"),
     ] {
-        let (status, code, out) = call_with_session(
-            &rt,
-            "todo_list",
-            json!({"todos": value}),
-            None,
-        );
+        let (status, code, out) =
+            call_with_session(&rt, "todo_list", json!({"todos": value}), None);
         assert_eq!(status, DispatchStatus::Rejected, "{out}");
         assert_eq!(code, Some(ToolErrorCode::ArgumentType), "{out}");
         let _ = expected;
@@ -216,7 +209,14 @@ fn kanban_list_schema_matches_v104_defaults_and_status_enum() {
     assert_eq!(
         statuses,
         vec![
-            "triage", "todo", "scheduled", "ready", "running", "blocked", "review", "done",
+            "triage",
+            "todo",
+            "scheduled",
+            "ready",
+            "running",
+            "blocked",
+            "review",
+            "done",
             "archived"
         ]
     );
@@ -317,10 +317,13 @@ fn kanban_list_limit_defaults_truncation_and_range() {
     assert_eq!(out["truncated"], true, "{out}");
     assert_eq!(out["tasks"][0]["id"], high);
     assert_eq!(out["tasks"][1]["id"], mid);
-    assert!(out["tasks"].as_array().unwrap().iter().all(|t| t["id"] != low));
+    assert!(out["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["id"] != low));
 
-    let (status, code, out) =
-        call_with_session(&rt, "kanban_list", json!({"limit": 201}), None);
+    let (status, code, out) = call_with_session(&rt, "kanban_list", json!({"limit": 201}), None);
     assert_eq!(status, DispatchStatus::Rejected, "{out}");
     assert!(
         matches!(code, Some(ToolErrorCode::ArgumentRange)),
@@ -339,7 +342,11 @@ fn kanban_create_rejects_removed_arguments_before_mutation() {
             None,
         );
         assert_eq!(status, DispatchStatus::Rejected, "{removed}: {out}");
-        assert_eq!(code, Some(ToolErrorCode::UnknownArgument), "{removed}: {out}");
+        assert_eq!(
+            code,
+            Some(ToolErrorCode::UnknownArgument),
+            "{removed}: {out}"
+        );
     }
     let (status, out) = call(&rt, "kanban_list", json!({}));
     assert_eq!(status, DispatchStatus::Ok, "{out}");
@@ -539,18 +546,14 @@ fn delegate_spawn_list_continue_keeps_transcript_and_artifacts() {
     let child_home = temp_home("delegate-continue-child");
     let executor = Arc::new(RecordingExecutor::new());
     let parent = ParentScope::new(&session, child_home.home.join("parent-root")).unwrap();
-    let scheduler = DelegateScheduler::with_limits(
-        parent,
-        executor.clone(),
-        DelegateLimits::default(),
-    )
-    .unwrap()
-    .with_control_registry();
+    let scheduler =
+        DelegateScheduler::with_limits(parent, executor.clone(), DelegateLimits::default())
+            .unwrap()
+            .with_control_registry();
 
     let reports = scheduler
         .run(vec![
-            TaskSpec::new(&sid, "Investigate the failing suite")
-                .with_context("repo context"),
+            TaskSpec::new(&sid, "Investigate the failing suite").with_context("repo context")
         ])
         .unwrap();
     assert_eq!(reports.len(), 1);
@@ -558,8 +561,12 @@ fn delegate_spawn_list_continue_keeps_transcript_and_artifacts() {
     assert_eq!(reports[0].status, TaskStatus::Completed);
     assert_eq!(reports[0].artifacts, vec!["artifacts/report.txt"]);
 
-    let (status, _, listed) =
-        call_with_session(&rt, "delegate_task", json!({"action": "list"}), Some(&session));
+    let (status, _, listed) = call_with_session(
+        &rt,
+        "delegate_task",
+        json!({"action": "list"}),
+        Some(&session),
+    );
     assert_eq!(status, DispatchStatus::Ok, "{listed}");
     assert_eq!(listed["count"], 0, "{listed}");
     assert_eq!(
@@ -617,8 +624,12 @@ fn delegate_control_actions_enforce_ownership_and_notes() {
     closed.accepting_steer = false;
     register_live_subagent(closed);
 
-    let (status, _, listed) =
-        call_with_session(&rt, "delegate_task", json!({"action": "list"}), Some(&parent));
+    let (status, _, listed) = call_with_session(
+        &rt,
+        "delegate_task",
+        json!({"action": "list"}),
+        Some(&parent),
+    );
     assert_eq!(status, DispatchStatus::Ok, "{listed}");
     assert_eq!(listed["count"], 2, "{listed}");
     let first = &listed["subagents"][0];
@@ -631,8 +642,12 @@ fn delegate_control_actions_enforce_ownership_and_notes() {
     assert!(first["running_seconds"].as_f64().unwrap() >= 0.0);
 
     // Another parent session cannot see or control these children.
-    let (status, _, foreign_list) =
-        call_with_session(&rt, "delegate_task", json!({"action": "list"}), Some(&foreign));
+    let (status, _, foreign_list) = call_with_session(
+        &rt,
+        "delegate_task",
+        json!({"action": "list"}),
+        Some(&foreign),
+    );
     assert_eq!(status, DispatchStatus::Ok, "{foreign_list}");
     assert_eq!(foreign_list["count"], 0);
     let (status, _, denied) = call_with_session(

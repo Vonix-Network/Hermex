@@ -7,11 +7,11 @@
 //! own session id and profile-home view, runs children through an executor
 //! seam, and returns one [`TaskReport`] per input task in input order.
 //!
-//! Deliberate boundary: there is no provider/agent integration here. The
-//! scheduler runs [`SubagentExecutor`] implementations; [`Executors::unavailable`]
-//! is the fail-closed default that names the missing integration. This keeps
-//! the fan-out, timeout, cancellation and return-contract behaviour testable
-//! with deterministic executors and no network or subprocess.
+//! The scheduler runs [`SubagentExecutor`] implementations. [`Executors::live`]
+//! drives a real in-process child through the [`Agent`] API (resolving the
+//! parent profile's provider route, or an injected provider factory for tests);
+//! [`Executors::unavailable`] remains the fail-closed default for callers with
+//! no runtime. Deterministic tests can still inject their own executor.
 //!
 //! Isolation contract:
 //! - The parent scope exposes only a session id and a profile home; it has no
@@ -27,8 +27,15 @@
 //! detached after the grace window and reported as cancelled/timed out with
 //! whatever progress it published, so a wedged child cannot stall the parent.
 
-use crate::provider::catalog;
-use crate::provider::Usage;
+use crate::agent::{
+    Agent, AgentToolOptions, MAX_TOOL_CALLS_LIMIT, MAX_TOOL_CALLS_PER_ROUND_LIMIT,
+    MAX_TOOL_ROUNDS_LIMIT,
+};
+use crate::error::AppError;
+use crate::home::ProfileHome;
+use crate::persistence::SessionStore;
+use crate::provider::{catalog, default_provider_registry, resolve_route};
+use crate::provider::{Provider, ProviderRoute, Usage};
 use crate::tools::CancelToken;
 use serde::Serialize;
 use serde_json::Value;
@@ -1119,6 +1126,269 @@ impl Executors {
     pub fn unavailable() -> UnavailableExecutor {
         UnavailableExecutor
     }
+
+    /// Production executor: runs each child as an isolated in-process agent
+    /// turn under its own child profile home and session.
+    pub fn live(parent_home: ProfileHome) -> LiveExecutor {
+        LiveExecutor::new(parent_home)
+    }
+}
+
+type ProviderFactory = Arc<dyn Fn() -> Box<dyn Provider> + Send + Sync>;
+
+/// In-process executor that drives a real child agent for each delegated task.
+///
+/// Route resolution follows the parent profile's `model` configuration with
+/// optional `delegation.provider` / `delegation.model` overrides; provider and
+/// model fields on the task spec take precedence. A test can bypass config
+/// resolution with [`LiveExecutor::with_provider_factory`].
+pub struct LiveExecutor {
+    parent_home: ProfileHome,
+    route_override: Option<ProviderRoute>,
+    provider_factory: Option<ProviderFactory>,
+}
+
+impl LiveExecutor {
+    pub fn new(parent_home: ProfileHome) -> Self {
+        Self {
+            parent_home,
+            route_override: None,
+            provider_factory: None,
+        }
+    }
+
+    /// Use a fixed route and provider factory instead of resolving config and
+    /// the default registry. The factory runs on the worker thread.
+    pub fn with_provider_factory<F>(mut self, route: ProviderRoute, factory: F) -> Self
+    where
+        F: Fn() -> Box<dyn Provider> + Send + Sync + 'static,
+    {
+        self.route_override = Some(route);
+        self.provider_factory = Some(Arc::new(factory));
+        self
+    }
+
+    fn resolve_route(&self, spec: &TaskSpec) -> Result<ProviderRoute, DelegateError> {
+        if let Some(route) = &self.route_override {
+            let mut route = route.clone();
+            if let Some(provider) = &spec.provider {
+                route.provider = provider.clone();
+            }
+            if let Some(model) = &spec.model {
+                route.model = model.clone();
+            }
+            return Ok(route);
+        }
+        let config = crate::config::load(&self.parent_home, false)
+            .map_err(|error| DelegateError::Failed(format!("load delegation config: {error}")))?;
+        let delegation_provider = crate::config::get(&config, "delegation.provider")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let delegation_model = crate::config::get(&config, "delegation.model")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let registry = default_provider_registry();
+        resolve_route(
+            &registry,
+            &config,
+            spec.provider.as_deref().or(delegation_provider),
+            spec.model.as_deref().or(delegation_model),
+        )
+        .map_err(|error| DelegateError::Failed(format!("resolve child provider route: {error}")))
+    }
+
+    fn max_rounds(&self) -> u32 {
+        let configured = crate::config::load_unexpanded(&self.parent_home, false)
+            .ok()
+            .and_then(|config| crate::config::get(&config, "delegation.max_iterations").cloned())
+            .and_then(|value| value.as_u64());
+        match configured {
+            Some(iterations) if iterations > 0 => {
+                iterations.min(u64::from(MAX_TOOL_ROUNDS_LIMIT)) as u32
+            }
+            _ => MAX_TOOL_ROUNDS_LIMIT,
+        }
+    }
+
+    fn build_provider(&self, route: &ProviderRoute) -> Result<Box<dyn Provider>, DelegateError> {
+        if let Some(factory) = &self.provider_factory {
+            return Ok(factory());
+        }
+        let registry = default_provider_registry();
+        registry
+            .resolve(route)
+            .map_err(|error| DelegateError::Failed(format!("build child provider: {error}")))
+    }
+}
+
+impl SubagentExecutor for LiveExecutor {
+    fn run(&self, spec: &TaskSpec, cancel: &CancelToken) -> Result<TaskOutcome, DelegateError> {
+        if cancel.is_cancelled() {
+            return Err(DelegateError::Cancelled("cancelled before start".into()));
+        }
+        let child = spec.child_session().ok_or_else(|| {
+            DelegateError::Failed("live executor requires an isolated child session".into())
+        })?;
+        let route = self.resolve_route(spec)?;
+        let child_home = ProfileHome {
+            root: self.parent_home.root.clone(),
+            home: child.profile_home().to_path_buf(),
+            name: self.parent_home.name.clone(),
+        };
+        child_home.ensure().map_err(|error| {
+            DelegateError::Failed(format!("prepare child profile home: {error}"))
+        })?;
+        let store = SessionStore::open(&child_home)
+            .map_err(|error| DelegateError::Failed(format!("open child session store: {error}")))?;
+        let session_id = child.session_id();
+        if store
+            .get(session_id)
+            .map_err(|error| DelegateError::Failed(format!("read child session: {error}")))?
+            .is_none()
+        {
+            let title: String = spec.goal.chars().take(80).collect();
+            let started_at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_secs() as i64)
+                .unwrap_or(0);
+            store
+                .create_session_with_id(
+                    session_id,
+                    &child_home.name,
+                    &route.model,
+                    Some(&title),
+                    started_at,
+                )
+                .map_err(|error| DelegateError::Failed(format!("create child session: {error}")))?;
+            if spec.history.len() > 1 {
+                for message in &spec.history[..spec.history.len() - 1] {
+                    store
+                        .append_message(session_id, &message.role, &message.content)
+                        .map_err(|error| {
+                            DelegateError::Failed(format!("seed child history: {error}"))
+                        })?;
+                }
+            }
+        }
+        let turn_message = if let Some(last) = spec.history.last() {
+            last.content.clone()
+        } else {
+            ResumeSpec::initial_user_turn(&spec.context, &spec.goal).content
+        };
+        let agent = Agent::open(child_home.clone(), route.clone())
+            .map_err(|error| DelegateError::Failed(format!("open child agent: {error}")))?;
+        let provider = self.build_provider(&route)?;
+        let mut options = AgentToolOptions::default();
+        options.cancel = Some(cancel.clone());
+        options.max_rounds = self.max_rounds();
+        options.max_calls = MAX_TOOL_CALLS_LIMIT;
+        options.max_calls_per_round = MAX_TOOL_CALLS_PER_ROUND_LIMIT;
+        options.deadline = spec.timeout.map(|timeout| Instant::now() + timeout);
+
+        let mut pending_message = Some(turn_message);
+        let mut last_summary = String::new();
+        let artifacts = collect_requested_artifacts(spec);
+        let mut usage = TaskUsage::default();
+        loop {
+            let Some(message) = pending_message.take() else {
+                break;
+            };
+            if cancel.is_cancelled() {
+                return Err(DelegateError::Cancelled("cancelled".into()));
+            }
+            match agent.chat_existing_with_tools_options_and_provider(
+                session_id,
+                &message,
+                provider.as_ref(),
+                &options,
+            ) {
+                Ok(content) => {
+                    last_summary = content;
+                    usage = session_task_usage(&store, session_id);
+                    spec.progress().publish_summary(last_summary.clone());
+                    spec.progress().publish_usage(usage);
+                    for artifact in &artifacts {
+                        spec.progress().add_artifact(artifact.clone());
+                    }
+                    write_child_transcript(child, &store, session_id);
+                }
+                Err(error) => {
+                    if cancel.is_cancelled() {
+                        return Err(DelegateError::Cancelled("cancelled".into()));
+                    }
+                    if matches!(error, AppError::Deadline(_)) {
+                        cancel.cancel();
+                        return Err(DelegateError::Cancelled(
+                            "child turn deadline expired".into(),
+                        ));
+                    }
+                    return Err(DelegateError::Failed(format!("child turn failed: {error}")));
+                }
+            }
+            if cancel.is_cancelled() {
+                return Err(DelegateError::Cancelled("cancelled".into()));
+            }
+            let steers = spec.steer_inbox().drain();
+            if !steers.is_empty() {
+                pending_message = Some(steers.join("\n\n"));
+            }
+        }
+        Ok(TaskOutcome {
+            summary: last_summary,
+            artifacts,
+            usage,
+        })
+    }
+}
+
+fn session_task_usage(store: &SessionStore, session_id: &str) -> TaskUsage {
+    let totals = store.usage(session_id).unwrap_or_default();
+    TaskUsage {
+        prompt_tokens: totals.prompt_tokens,
+        completion_tokens: totals.output_tokens,
+        cached_tokens: totals.cached_tokens,
+        cache_creation_tokens: totals.cache_creation_tokens,
+        reasoning_tokens: totals.reasoning_tokens,
+        cost_usd: totals.cost_usd,
+    }
+}
+
+fn collect_requested_artifacts(spec: &TaskSpec) -> Vec<String> {
+    let cwd = std::env::current_dir().ok();
+    spec.artifacts
+        .iter()
+        .filter(|artifact| {
+            let path = Path::new(artifact);
+            let resolved = if path.is_absolute() {
+                path.to_path_buf()
+            } else if let Some(cwd) = &cwd {
+                cwd.join(path)
+            } else {
+                path.to_path_buf()
+            };
+            resolved.exists()
+        })
+        .cloned()
+        .collect()
+}
+
+fn write_child_transcript(child: &ChildSession, store: &SessionStore, session_id: &str) {
+    let Ok(resumed) = store.resume(session_id) else {
+        return;
+    };
+    let mut lines = String::new();
+    for message in &resumed.messages {
+        if let Ok(line) = serde_json::to_string(&serde_json::json!({
+            "role": message.role,
+            "content": message.content,
+        })) {
+            lines.push_str(&line);
+            lines.push('\n');
+        }
+    }
+    let _ = std::fs::write(child.transcript_path(), lines);
 }
 
 /// Executor that always returns [`DelegateError::ExecutorUnavailable`].

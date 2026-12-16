@@ -494,6 +494,11 @@ fn handle_delegate(context: &ToolContext, arguments: &Value) -> Result<Value, To
     let Some(parent_session) = context.session_key() else {
         return Err(ToolError::handler(NO_PARENT));
     };
+    if parent_session.contains(":subagent:") {
+        return Err(ToolError::handler(
+            "delegate_task is not available to subagents.",
+        ));
+    }
     let action = arguments
         .get("action")
         .and_then(Value::as_str)
@@ -536,13 +541,17 @@ fn handle_spawn(
         return Err(ToolError::handler(NO_TASKS));
     };
     let parsed = parse_task_objects(map).map_err(ToolError::handler)?;
-    let profile_home = context
-        .profile_home()
-        .map(|home| home.root.clone())
+    let profile_home = context.profile_home();
+    let parent_profile_home = profile_home
+        .as_ref()
+        .map(|home| home.home.clone())
         .unwrap_or_else(|| std::env::temp_dir().join("hermes-delegation"));
-    let parent = ParentScope::new(parent_session, profile_home)
+    let parent = ParentScope::new(parent_session, parent_profile_home)
         .map_err(|error| ToolError::handler(error.to_string()))?;
-    let executor: Arc<dyn SubagentExecutor> = Arc::new(Executors::unavailable());
+    let executor: Arc<dyn SubagentExecutor> = match profile_home {
+        Some(home) => Arc::new(Executors::live(home.as_ref().clone())),
+        None => Arc::new(Executors::unavailable()),
+    };
     let limits = DelegateLimits {
         max_concurrency: MAX_CONCURRENT_CHILDREN,
         ..DelegateLimits::default()

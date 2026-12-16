@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Re-pinned the oracle to v1.0.4 (`3158e0779add50282a6fa69e16e4eb2a26a9a623`, tree `9be305f0643ef9214db3e557708f9a2334b68019`; D8), re-recorded the 18-case CLI corpus and regenerated parity records; added L16 (13/13).
+- Windows cross-compile (`x86_64-pc-windows-gnu`), named-pipe control transport, ConPTY helper, tray/start-menu installer and MSIX manifest/build script added; container image build remains unverified on this host (see D10/D11).
 - Fixed two pre-existing `execute_code` flakes reproduced at the pinned base: the host RPC
   queue scan now tolerates stub `.tmp` publication entries that vanish under enumeration
   (matching the stub's own queue scan), and the timeout cleanup margin now covers capture

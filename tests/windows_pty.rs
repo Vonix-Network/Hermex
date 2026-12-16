@@ -14,12 +14,9 @@ use hermes_agent_rs::terminal::{PtySize, TerminalError, TerminalSpec};
 fn helper_lookup_prefers_the_environment_override() {
     let override_path = PathBuf::from(r"C:\custom\conpty-helper.ps1");
     let exe_dir = PathBuf::from(r"C:\Program Files\Hermes");
-    let present: HashSet<PathBuf> = [
-        override_path.clone(),
-        exe_dir.join("conpty-helper.ps1"),
-    ]
-    .into_iter()
-    .collect();
+    let present: HashSet<PathBuf> = [override_path.clone(), exe_dir.join("conpty-helper.ps1")]
+        .into_iter()
+        .collect();
     let found = conpty_helper_lookup(Some(&override_path), Some(&exe_dir), |path| {
         present.contains(path)
     });
@@ -52,10 +49,7 @@ fn helper_lookup_ignores_an_empty_override_and_reports_missing_script() {
         path == exe_dir.join("conpty-helper.ps1")
     });
     assert_eq!(found, Some(exe_dir.join("conpty-helper.ps1")));
-    assert_eq!(
-        conpty_helper_lookup(None, Some(&exe_dir), |_| false),
-        None
-    );
+    assert_eq!(conpty_helper_lookup(None, Some(&exe_dir), |_| false), None);
     assert_eq!(conpty_helper_lookup(None, None, |_| true), None);
 }
 
@@ -117,7 +111,9 @@ fn rejects_malformed_helper_json_and_base64() {
         r#"{"stdout_b64":"%%%","stderr_b64":"","exit_code":0,"signal":null,"timed_out":false,"truncated":false}"#,
     )
     .expect_err("must fail");
-    assert!(matches!(invalid_base64, TerminalError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData));
+    assert!(
+        matches!(invalid_base64, TerminalError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData)
+    );
 }
 
 #[test]
@@ -127,7 +123,11 @@ fn spec_json_carries_command_size_timeout_and_isolated_environment() {
         .with_timeout(std::time::Duration::from_millis(1500))
         .with_output_limit(4096)
         .with_env_allowlist(Vec::<String>::new());
-    let json = conpty_spec_json(&spec, PtySize::new(24, 80), Path::new(r"C:\Windows\System32\cmd.exe"));
+    let json = conpty_spec_json(
+        &spec,
+        PtySize::new(24, 80),
+        Path::new(r"C:\Windows\System32\cmd.exe"),
+    );
     let value: serde_json::Value = serde_json::from_str(&json).expect("valid spec JSON");
     assert_eq!(value["command"], "echo hi");
     assert_eq!(value["cwd"], r"C:\work");

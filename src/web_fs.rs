@@ -166,7 +166,7 @@ pub fn resolve_lexical(path: &Path) -> PathBuf {
     }
     let mut unresolved: Vec<std::ffi::OsString> = Vec::new();
     let mut probe = path.to_path_buf();
-    while let Ok(canonical) = std::fs::canonicalize(&probe) {
+    if let Ok(canonical) = std::fs::canonicalize(&probe) {
         let mut result = canonical;
         for part in unresolved.iter().rev() {
             if part == "." {

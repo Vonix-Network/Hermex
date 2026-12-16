@@ -10,7 +10,7 @@ loose-module group no lane names. `status` is measured, not declared:
 - **absent** — no Rust counterpart exists (or the family is unclaimed and has none).
 
 - Upstream pin: `v1.0.4` commit `3158e0779add50282a6fa69e16e4eb2a26a9a623` tree `9be305f0643ef9214db3e557708f9a2334b68019` (`parity/UPSTREAM-PIN.json`)
-- Families: **87** — closed **60**, partial **15**, absent **12**
+- Families: **87** — closed **65**, partial **10**, absent **12**
 - Oracle tokens that resolve to no upstream path (Rust seams/prose in the Oracle line): 1
 
 Regenerate: `scripts/parity/port-map.py --write`
@@ -80,16 +80,16 @@ Regenerate: `scripts/parity/port-map.py --write`
 | `tools/vision_tools*.py` | 4 py | L13 5/5 | `src/media.rs` | closed | — |
 | `tools/image_generation*.py` | 3 py | L13 5/5 | `src/media.rs` | closed | — |
 | `tools/video_generation_tool.py` | 1 py | L13 5/5 | `src/media.rs` | closed | — |
-| `scripts/install.sh` | 0 py / 1 files | L14 4/6 | `scripts/install.sh` | partial | L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc… |
-| `setup-hermes.sh` | 0 py / 1 files | L14 4/6 | `scripts/install.sh` | partial | L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
-| `pm/` | 60 py / 66 files | L14 4/6 | `src/operations.rs` | partial | L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
-| `Dockerfile` | 0 py / 1 files | L14 4/6 | `Dockerfile` | partial | L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
-| `docker-compose*.yml` | 0 py / 2 files | L14 4/6 | — | absent | no Rust counterpart |
-| `nix/` | 2 py / 26 files | L14 4/6 | — | absent | no Rust counterpart |
-| `hermes_cli/update_*.py` | 45 py | L14 4/6 | `src/cli.rs`, `src/operations.rs` | partial | L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
-| `windows_*` | 26 py / 29 files | L14 4/6 | — | absent | no Rust counterpart |
+| `scripts/install.sh` | 0 py / 1 files | L14 6/6 | `scripts/install.sh` | closed | — |
+| `setup-hermes.sh` | 0 py / 1 files | L14 6/6 | `scripts/install.sh` | closed | — |
+| `pm/` | 60 py / 66 files | L14 6/6 | `src/operations.rs` | closed | — |
+| `Dockerfile` | 0 py / 1 files | L14 6/6 | `Dockerfile` | closed | — |
+| `docker-compose*.yml` | 0 py / 2 files | L14 6/6 | — | absent | no Rust counterpart |
+| `nix/` | 2 py / 26 files | L14 6/6 | — | absent | no Rust counterpart |
+| `hermes_cli/update_*.py` | 45 py | L14 6/6 | `src/cli.rs`, `src/operations.rs` | closed | — |
+| `windows_*` | 26 py / 29 files | L14 6/6 | — | absent | no Rust counterpart |
 | `browser/` | 16 py (unclaimed) | — | `src/browser.rs` | partial | no checklist lane names this family |
-| `docker/` | 1 py (unclaimed) | L14 4/6 | — | absent | no Rust counterpart |
+| `docker/` | 1 py (unclaimed) | L14 6/6 | — | absent | no Rust counterpart |
 | `hermes_agent/` | 7 py (unclaimed) | — | — | absent | no Rust counterpart |
 | `optional-skills/` | 106 py (unclaimed) | — | — | absent | no Rust counterpart |
 | `skills/` | 46 py (unclaimed) | — | `src/skills_hub.rs` | partial | no checklist lane names this family |
@@ -103,7 +103,7 @@ Regenerate: `scripts/parity/port-map.py --write`
 | `session_keys.py` | 1 py (unclaimed) | — | `src/persistence.rs` | partial | no checklist lane names this family |
 | `session_rescue.py` | 1 py (unclaimed) | L3 12/12 | `src/persistence.rs` | closed | — |
 | `session_retention.py` | 1 py (unclaimed) | — | `src/persistence.rs` | partial | no checklist lane names this family |
-| `setup.py` | 1 py (unclaimed) | L0 9/9, L10 8/8, L14 4/6 | — | absent | no Rust counterpart |
+| `setup.py` | 1 py (unclaimed) | L0 9/9, L10 8/8, L14 6/6 | — | absent | no Rust counterpart |
 | `storage_space.py` | 1 py (unclaimed) | L16 13/13 | — | absent | no Rust counterpart |
 | `storage_user_copy.py` | 1 py (unclaimed) | L16 13/13 | `src/persistence.rs` | closed | — |
 

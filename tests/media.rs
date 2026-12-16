@@ -576,7 +576,7 @@ fn reference_images_go_in_the_provider_field_and_respect_caps() {
     assert_eq!(image["type"], "image_url");
     let url = image["url"].as_str().expect("data URL");
     assert!(url.starts_with("data:image/png;base64,"), "{url}");
-    assert_body_value(&url, PNG_1X1);
+    assert_body_value(url, PNG_1X1);
     assert!(body.get("images").is_none(), "single ref uses `image`");
 
     let no_network = MediaClient::for_fixtures().with_caps(fixture_caps());

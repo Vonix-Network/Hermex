@@ -1,5 +1,7 @@
 # Hermes Agent native Rust port — full v1.0.3 execution plan
 
+> **Historical:** this plan predates D8. The active oracle is v1.0.4 (`parity/UPSTREAM-PIN.json`); see `PORT-CHECKLIST.md` for current work.
+
 ## Scope correction
 
 The earlier records described a bounded six-item slice and treated v1.0.2 as the active oracle. That is superseded. The active request is the **entire Hermes Agent**, pinned to upstream **v1.0.3**, not a partial CLI, gateway, or runtime slice.

@@ -270,7 +270,7 @@ fn hex_hmac(secret: &str, data: &[u8]) -> String {
     inner.update(data);
     let inner_hash = inner.finalize();
     outer.update(&opad);
-    outer.update(&inner_hash);
+    outer.update(inner_hash);
     outer
         .finalize()
         .iter()

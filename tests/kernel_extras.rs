@@ -464,7 +464,7 @@ presets:
         config.presets.names().collect::<Vec<_>>(),
         vec!["review", "fast"]
     );
-    assert_eq!(config.presets.get("fast").expect("fast").enabled, false);
+    assert!(!config.presets.get("fast").expect("fast").enabled);
 
     let stranger = normalize_moa_config(&yaml("active_preset: absent"));
     assert_eq!(stranger.active_preset, "");

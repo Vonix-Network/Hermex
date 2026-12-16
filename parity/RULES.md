@@ -12,21 +12,24 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **9** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`
+Decisions: **12** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`
 
 ## Index
 
 | ID | Rule | Status | Affects |
 |---|---|---|---|
-| `D1` | `src/cli/frontdoor.rs` serves `--help`, `--version` and unknown-command refusals from 25 text assets in `src/cli/help/` (≈120 KB) captured… | accepted | L15-01, L11-01 |
+| `D1` | `src/cli/frontdoor.rs` serves `--help`, `--version` and unknown-command refusals from `src/cli/help/` (76 files, 201,125 bytes ≈ 196 KB: 72… | accepted | L15-01, L11-01 |
 | `D2` | Two lanes independently claimed schema v4 — FTS5 search (merged first) and the token/cost ledger. Integration kept FTS5 at **v4** and moved… | accepted | L3-06, L4-17 |
 | `D3` | Upstream bounds tools by their own budgets (terminal 600 s, HTTP clients, code execution), not a global cap. The candidate's 2 s default ma… | accepted | L6-* |
 | `D4` | `rust-anything app replay` can only drive a build it scaffolded itself (a proxy crate under `rust/app`). The candidate is the app, so `scri… | accepted | L15-01, L15-02, L15-03 |
 | `D5` | `tools list` and `plugins list` **abort inside the pinned deployment** — the scratch install cannot import `speech.transcription.settings.B… | accepted | L15-01, D1 |
 | `D6` | The rust-anything acceptance pair (`app lift` fallback rate 0, `obligations --check` clean) assumes a proxy front door and a parseable orig… | accepted | L15-02, L15-03 |
 | `D7` | `rust-anything map`, `rules` and `app drift` operate on a `rust/` proxy-unit scaffold; the candidate is one standalone crate (D4, D6). The… | accepted | L0-07, L0-08, L0-09, L15-03, L15-04, L15-05, L15-06 |
-| `D8` |  | accepted (L16, all lanes) | — |
-| `D9` | - **Desktop launcher (L12-04):** `hermes desktop` / alias `hermes gui` port the oracle's launch orchestration, environment bridge, window-s… | accepted | L12-04..07, L16-12 web delta slice |
+| `D8` | The active oracle is v1.0.4 (commit `3158e0779add50282a6fa69e16e4eb2a26a9a623`, tree `9be305f0643ef9214db3e557708f9a2334b68019`); the recor… | accepted (L16, all lanes) | — |
+| `D9` | L12-04..07 and the web delta are accepted at the thin Rust web/desktop boundary recorded below; the Electron renderer stays upstream. - **D… | accepted | L12-04..07, L16-12 web delta slice |
+| `D10` | Windows support is delivered by cross-compiling to `x86_64-pc-windows-gnu` and shipping per-user packaging: `packaging/windows/install.ps1`… | accepted | L14-04 |
+| `D11` | `tests/packaging.rs` asserts the Dockerfile contract (multi-stage Rust builder → distroless nonroot runtime, non-root user, `HEALTHCHECK` r… | accepted | L14-05 |
+| `D12` | The captured CLI help/version/`config show` assets embed the recording host's install directory and scratch paths, because D1 requires byte… | accepted | D1, L0-07, L0-10 |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -36,9 +39,12 @@ Decisions: **9** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`
 
 **Rule**
 
-`src/cli/frontdoor.rs` serves `--help`, `--version` and unknown-command refusals from 25 text
-assets in `src/cli/help/` (≈120 KB) captured from the pinned v1.0.3 oracle. `intercept()` runs
-before clap, so these paths never touch the derived parser.
+`src/cli/frontdoor.rs` serves `--help`, `--version` and unknown-command refusals from
+`src/cli/help/` (76 files, 201,125 bytes ≈ 196 KB: 72 `.txt` help assets, 2 captured abort
+`.stderr`, 2 `.stdout`) captured from the pinned v1.0.4 oracle (D1/D8). `intercept()` runs before
+clap, so these paths never touch the derived parser. The captured version/`config show` text
+retains the recording host's install directory; this is an intentional byte-identity contract
+(D12).
 
 **Why**
 
@@ -180,7 +186,9 @@ a `rust/` proxy layout is reintroduced, or rust-anything gains a standalone-crat
 
 **Rule**
 
-(no behavior statement recorded — add one)
+The active oracle is v1.0.4 (commit `3158e0779add50282a6fa69e16e4eb2a26a9a623`, tree
+`9be305f0643ef9214db3e557708f9a2334b68019`); the recorded CLI corpus and generated parity
+records are pinned to that tree.
 
 **Why**
 
@@ -197,6 +205,9 @@ against a stale oracle. Delta: 481 commits, 1,353 files, +59,788/−14,989 (323 
 **Affects:** L12-04..07, L16-12 web delta slice
 
 **Rule**
+
+L12-04..07 and the web delta are accepted at the thin Rust web/desktop boundary recorded below;
+the Electron renderer stays upstream.
 
 - **Desktop launcher (L12-04):** `hermes desktop` / alias `hermes gui` port the oracle's launch
   orchestration, environment bridge, window-state sanitisation, work-area clamping, geometry
@@ -229,3 +240,86 @@ against a stale oracle. Delta: 481 commits, 1,353 files, +59,788/−14,989 (323 
   `create-pr`/`pr-list`/`ship-info` paths require `gh` installed and authenticated, matching
   the oracle's `ghReady=false` fallback. `oauth_cli_login.py` belongs to L16-12 and is not
   wired here (provider OAuth routes remain as-is; recorded in L16-12).
+
+## D10 — Windows runtime proof deferred to the owner's Windows host (L14-04)
+
+**Status:** accepted
+
+**Affects:** L14-04
+
+**Rule**
+
+Windows support is delivered by cross-compiling to `x86_64-pc-windows-gnu` and shipping per-user
+packaging: `packaging/windows/install.ps1`/`uninstall.ps1`, `hermes-tray.ps1`,
+`start-hermes.cmd`, `AppxManifest.xml` + `build-msix.ps1`, `conpty-helper.ps1`, plus runtime
+`cfg(windows)` branches for the gateway named-pipe control transport, ConPTY pty bridge, shell
+selection and `icacls` profile ACLs.
+
+**Why**
+
+this build host is Linux with no Windows runner or Wine, so the cross-compiled
+`hermes-agent-rs.exe` and the PowerShell installers cannot be executed here. Cross-build,
+static packaging-contract tests and Linux tests of shared helpers are the evidence available;
+claiming a Windows-host result would be unverifiable.
+
+**Cost**
+
+the first install→launch→gateway smoke test must be run by the owner on a Windows
+10/11 laptop; bugs found there are not covered by the Linux gate.
+
+**Revisit when**
+
+a Windows runner is available (run install.ps1, start gateway, open dashboard,
+run the tray/autostart/MSIX paths) — close the loop and remove this caveat if green.
+
+## D11 — Container image verified by Dockerfile contract only (L14-05)
+
+**Status:** accepted
+
+**Affects:** L14-05
+
+**Rule**
+
+`tests/packaging.rs` asserts the Dockerfile contract (multi-stage Rust builder → distroless
+nonroot runtime, non-root user, `HEALTHCHECK` running `hermes status`, entrypoint `hermes`,
+no embedded profile, `.dockerignore`). The image itself was not built or run.
+
+**Why**
+
+this host has no docker/podman/buildah runtime or daemon and no root to install one;
+the only honest evidence is the static contract plus the deterministic offline Rust build that
+the first stage would run.
+
+**Cost**
+
+image-level failures (base image drift, missing runtime libs, layer-size caps) are
+not caught until a container runtime is used.
+
+**Revisit when**
+
+any host with a container runtime runs `docker build` and a smoke
+`docker run --rm <image> --version` / `status`.
+
+## D12 — Captured oracle host paths kept verbatim (D1 clarification)
+
+**Status:** accepted
+
+**Affects:** D1, L0-07, L0-10
+
+**Rule**
+
+The captured CLI help/version/`config show` assets embed the recording host's install directory
+and scratch paths, because D1 requires byte-identical replay of the pinned oracle text; the
+recorded corpus (`parity/app-cases/`) was re-recorded from v1.0.4 with that identity. Scripts
+accept `HERMES_UPSTREAM` to point at a different checkout, and fresh-host replay requires
+re-recording `parity/app-cases/` as documented in `parity/README.md`.
+
+**Why**
+
+normalizing the path would make the captured text diverge from the oracle output the
+corpus records; the alternative (parameterizing the banner) is a separate product change.
+
+**Revisit when**
+
+the port is packaged for general distribution and the version/config banner
+should show the user's own install path rather than the recorder's.

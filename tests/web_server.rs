@@ -1025,7 +1025,7 @@ async fn uploads_are_generated_refused_when_executable_and_never_overwrite() {
             &harness.token,
             "big.txt",
             "text/plain",
-            &vec![b'x'; 65],
+            &[b'x'; 65],
         ),
     )
     .await;

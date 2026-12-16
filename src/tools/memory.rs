@@ -986,7 +986,6 @@ fn memory_handler(context: &ToolContext, arguments: &Value) -> Result<Value, Too
         Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(Value::String(s)) if s.is_empty() => None,
         Some(Value::Number(n)) if n.as_f64() == Some(0.0) => None,
-        Some(Value::Array(_)) => None,
         Some(_) => {
             return Ok(error_payload(
                 "operations must be a list of {action, content?, old_text?} objects.",

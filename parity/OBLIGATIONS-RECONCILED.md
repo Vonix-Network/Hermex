@@ -33,7 +33,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `auth` | `auth.py` | no | 0/11 | 0/32 | gap | L4 20/20 | front door: no; flags 0/32; commands 0/11; CLI-COVERAGE records the family as absent |
 | `backup` | `backup.py` | no | 0/1 | 0/5 | gap | L2 10/10, L3 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent |
 | `browser` | `browser.py` | no | 0/3 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/3; CLI-COVERAGE records the family as absent |
-| `bundles` | `bundles.py` | no | 0/1 | — | gap | L11 10/10, L14 4/6 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent; lane L11 10/10, L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
+| `bundles` | `bundles.py` | no | 0/1 | — | gap | L11 10/10, L14 6/6 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
 | `checkpoints` | `checkpoints.py` | yes | 1/1 | — | covered | L7 9/9 | front door: yes; commands 1/1 |
 | `clipboard` | `clipboard.py` | no | 0/2 | 0/1 | gap | — | front door: no; flags 0/1; commands 0/2; CLI-COVERAGE records the family as absent |
 | `cloud` | `cloud.py` | no | 0/4 | 0/6 | gap | — | front door: no; flags 0/6; commands 0/4; CLI-COVERAGE records the family as absent |
@@ -53,7 +53,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `egress` | `egress.py` | no | 0/1 | — | gap | L7 9/9 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
 | `fallback` | `fallback.py` | no | 0/6 | 0/1 | gap | L4 20/20, L6 18/18 | front door: no; flags 0/1; commands 0/6; CLI-COVERAGE records the family as absent |
 | `gateway` | `gateway.py` | yes | 21/21 | 2/22 | partial | L9 12/12 | front door: yes; flags 2/22; commands 21/21 |
-| `gui` | `gui.py` | no | 0/1 | 0/13 | gap | — | front door: no; flags 0/13; commands 0/1; CLI-COVERAGE records the family as absent |
+| `gui` | `gui.py` | no | 0/1 | 0/13 | gap | L12 7/7 | front door: no; flags 0/13; commands 0/1; CLI-COVERAGE records the family as absent |
 | `hooks` | `hooks.py` | yes | 5/5 | 1/4 | partial | — | front door: yes; flags 1/4; commands 5/5 |
 | `import` | `import_cmd.py` | no | 0/1 | 0/5 | gap | L3 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent |
 | `insights` | `insights.py` | no | 0/1 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/1; CLI-COVERAGE records the family as absent |
@@ -84,7 +84,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `status` | `status.py` | yes | 1/1 | 0/2 | partial | L11 10/10 | front door: yes; flags 0/2; commands 1/1 |
 | `tools` | `tools.py` | yes | 5/5 | 0/7 | partial | L6 18/18 | front door: yes; flags 0/7; commands 5/5 |
 | `uninstall` | `uninstall.py` | no | 0/1 | 0/16 | gap | L11 10/10 | front door: no; flags 0/16; commands 0/1; CLI-COVERAGE records the family as absent |
-| `update` | `update.py` | yes | 1/1 | 16/16 | covered | L14 4/6 | front door: yes; flags 16/16; commands 1/1; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
+| `update` | `update.py` | yes | 1/1 | 16/16 | covered | L14 6/6 | front door: yes; flags 16/16; commands 1/1 |
 | `usage` | `usage.py` | no | 0/1 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/1; CLI-COVERAGE records the family as absent |
 | `vault` | `vault.py` | no | 0/1 | — | gap | L6 18/18 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
 | `verify` | `verify.py` | yes | 1/1 | 0/8 | partial | — | front door: yes; flags 0/8; commands 1/1 |
@@ -98,10 +98,10 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
 | `optional-skills/` | 141 | 0 | gap | — | optional-skill script content; the skills hub installs it, it is not a compiled front-door command |
-| `scripts/` | 34 | 0 | gap | L14 4/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
+| `scripts/` | 34 | 0 | gap | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
 | `hermes_cli/` | 33 | 0 | gap | L16 13/13 | non-subcommand CLI modules; see the per-family rows |
 | `skills/` | 29 | 0 | gap | L10 8/8 | bundled skill script content; not a compiled front-door command |
-| `pm/` | 10 | 0 | gap | L14 4/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08); lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
+| `pm/` | 10 | 0 | gap | L14 6/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08) |
 | `evals/` | 7 | 0 | gap | — | upstream evaluation harness; not shipped |
 | `plugins/` | 4 | 0 | gap | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02 |
 | `agent/` | 1 | 0 | gap | L16 13/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands |
@@ -111,11 +111,11 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
 | `optional-skills/` | 641 | 0 | gap | — | optional-skill script content; the skills hub installs it, it is not a compiled front-door command |
-| `scripts/` | 557 | 4 | partial | L14 4/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
+| `scripts/` | 557 | 4 | partial | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
 | `skills/` | 267 | 24 | partial | L10 8/8 | bundled skill script content; not a compiled front-door command; 24/267 present |
 | `evals/` | 213 | 0 | gap | — | upstream evaluation harness; not shipped |
 | `hermes_cli/` | 103 | 58 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 58/103 present |
-| `pm/` | 51 | 20 | partial | L14 4/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08); 20/51 present; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
+| `pm/` | 51 | 20 | partial | L14 6/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08); 20/51 present |
 | `plugins/` | 15 | 1 | partial | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02; 1/15 present |
 | `agent/` | 14 | 2 | partial | L16 13/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands; 2/14 present |
 | `cron/` | 6 | 0 | gap | L16 13/13, L8 9/9 | 0/6 present in src/cron.rs, src/cron; lane L16 13/13, L8 9/9 has no open item |
@@ -139,7 +139,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
 | `hermes_cli/` | 141 | 6 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 6/141 present |
-| `scripts/` | 94 | 0 | gap | L14 4/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
+| `scripts/` | 94 | 0 | gap | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
 | `evals/` | 84 | 0 | gap | — | upstream evaluation harness; not shipped |
 | `agent/` | 62 | 0 | gap | L16 13/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands; 0/62 present |
 | `gateway/` | 43 | 0 | gap | L9 12/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 0/43 present |
@@ -149,7 +149,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `speech/` | 12 | 0 | gap | L16 13/13, L13 5/5 | 0/12 present in src/speech.rs; lane L16 13/13, L13 5/5 has no open item |
 | `tui_gateway/` | 11 | 0 | gap | L9 12/12 | 0/11 present in src/gateway.rs; lane L9 12/12 has no open item |
 | `acp_adapter/` | 7 | 0 | gap | L9 12/12 | ACP adapter scripts; Rust `src/acp.rs` covers the editor protocol (L9-10), not these command surfaces; 0/7 present |
-| `pm/` | 5 | 0 | gap | L14 4/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08); 0/5 present; lane L14 4/6 open: L14-04 installer, Store/MSIX path, ACL handling. *(Out of sc…; L14-05 Dockerfile parity, non-root, healthcheck. **partial:** |
+| `pm/` | 5 | 0 | gap | L14 6/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08); 0/5 present |
 | `cli.py` | 4 | 0 | gap | L11 10/10 | 0/4 present in src/cli.rs, src/cli, src/cli.rs; lane L11 10/10 has no open item |
 | `cron/` | 4 | 0 | gap | L16 13/13, L8 9/9 | 0/4 present in src/cron.rs, src/cron; lane L16 13/13, L8 9/9 has no open item |
 | `hermes_constants.py` | 4 | 0 | gap | L1 12/12 | 0/4 present in src/util.rs; lane L1 12/12 has no open item |

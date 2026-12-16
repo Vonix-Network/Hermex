@@ -708,12 +708,12 @@ fn audio_eviction_core_shapes_and_markers() {
         json!({"type": "input_audio", "input_audio": {"data": "Yg==", "format": "wav"}}),
         json!({"type": "input_audio", "input_audio": {"data": "Yw==", "format": "wav"}}),
     ]);
-    let (under, n) = retire_outbound_audio(&[msg.clone()], None, 100.0);
+    let (under, n) = retire_outbound_audio(std::slice::from_ref(&msg), None, 100.0);
     assert_eq!(n, 0);
     assert_eq!(under, vec![msg.clone()]);
 
     let mut retired = HashSet::new();
-    let (over, n) = retire_outbound_audio(&[msg.clone()], Some(&mut retired), 15.0);
+    let (over, n) = retire_outbound_audio(std::slice::from_ref(&msg), Some(&mut retired), 15.0);
     assert!(n > 0);
     assert!(!retired.is_empty());
     let parts = over[0]["content"].as_array().unwrap();
@@ -729,7 +729,7 @@ fn audio_eviction_core_shapes_and_markers() {
         .unwrap()
         .contains("[audio omitted:"));
 
-    let (stripped, sn) = strip_audio_parts(&[msg.clone()], UNSUPPORTED);
+    let (stripped, sn) = strip_audio_parts(std::slice::from_ref(&msg), UNSUPPORTED);
     assert_eq!(sn, 3);
     assert!(serde_json::to_string(&stripped)
         .unwrap()
@@ -775,7 +775,7 @@ fn audio_eviction_core_shapes_and_markers() {
         .unwrap()
         .contains("/tmp/b.mp4"));
 
-    assert!(has_audio_or_video(&[msg.clone()]));
+    assert!(has_audio_or_video(std::slice::from_ref(&msg)));
     assert!(!has_audio_or_video(&[
         json!({"role": "user", "content": "hi"})
     ]));
@@ -1173,7 +1173,7 @@ fn compress_settings_capabilities_and_context_management() {
 #[test]
 fn compress_checkpoints_and_compacted_messages() {
     let item = json!({"type": "reasoning", "encrypted_content": "e1"});
-    assert!(!has_compaction_checkpoint(&[item.clone()]));
+    assert!(!has_compaction_checkpoint(std::slice::from_ref(&item)));
     let cp = json!({"type": "compaction", "encrypted_content": "c1"});
     assert!(has_compaction_checkpoint(&[item.clone(), cp.clone()]));
     assert!(!has_compaction_checkpoint(&[

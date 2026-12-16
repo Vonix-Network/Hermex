@@ -1526,7 +1526,7 @@ async fn delayed_tool_round_is_not_persisted_after_cancellation() {
             && message
                 .tool_calls
                 .as_ref()
-                .map_or(true, |calls| calls[0]["id"] != "call_cancelled")
+                .is_none_or(|calls| calls[0]["id"] != "call_cancelled")
     }));
     let requests = server.finish();
     assert_eq!(requests.len(), 3);

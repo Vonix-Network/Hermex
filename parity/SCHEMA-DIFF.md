@@ -1,6 +1,6 @@
-# Persistence schema diff — upstream v1.0.3 vs Rust candidate
+# Persistence schema diff — upstream v1.0.4 vs Rust candidate
 
-Status: **recorded divergence**, not a parity claim. Produced for L3-01 by lane
+Status: **recorded divergence**, not a parity claim. Baseline DDL was dumped from the pinned v1.0.3 oracle at commit `0d1146454c1f98757ec420f14ab480c29dc8367e`; the active oracle is v1.0.4 (`3158e0779add50282a6fa69e16e4eb2a26a9a623`). Re-dump before citing this diff as current v1.0.4 parity. Produced for L3-01 by lane
 `W1-persist-schema`. The candidate schema is intentionally *not* rewritten to match: the
 candidate is a bounded session store, while the oracle is the full state database for gateway,
 cron, workers, compression and desktop sessions. This file records exactly what a schema dump
@@ -8,8 +8,8 @@ would differ on so later reconciliation is a deliberate decision rather than dis
 
 ## Provenance and method
 
-- Oracle: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3`,
-  tag `v1.0.3`, commit `0d1146454c1f98757ec420f14ab480c29dc8367e`.
+- Oracle baseline: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3`, tag `v1.0.3`, commit `0d1146454c1f98757ec420f14ab480c29dc8367e`.
+- Active pin: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4`, tag `v1.0.4`, commit `3158e0779add50282a6fa69e16e4eb2a26a9a623`.
 - Oracle DDL source: `persistence/sqlite/_schema_ddl.py` (`SCHEMA_SQL`,
   `DEFERRED_INDEX_SQL`, `FTS_SQL`, `FTS_TRIGRAM_SQL`), read together with
   `persistence/sqlite/_schema.py` (`SCHEMA_VERSION`, `_init_schema`,
@@ -26,7 +26,7 @@ would differ on so later reconciliation is a deliberate decision rather than dis
 
 ## Bottom line
 
-| Dimension | Oracle v1.0.3 | Candidate v6 |
+| Dimension | Oracle v1.0.3 baseline | Candidate v6 |
 |---|---|---|
 | Base tables | 18 | 4 (`schema_version`, `sessions`, `messages`, `usage`) |
 | FTS tables | 2 (`messages_fts`, `messages_fts_trigram`) | 1 (`message_fts`) |

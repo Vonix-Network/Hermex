@@ -1700,10 +1700,10 @@ pub fn normalize_origin(raw: &str) -> Option<String> {
     };
     let default_port =
         (scheme == "http" && port_num == Some(80)) || (scheme == "https" && port_num == Some(443));
-    if port_num.is_none() || default_port {
-        Some(format!("{scheme}://{host}"))
+    if let Some(port) = port_num.filter(|_| !default_port) {
+        Some(format!("{scheme}://{host}:{port}"))
     } else {
-        Some(format!("{scheme}://{host}:{}", port_num.unwrap()))
+        Some(format!("{scheme}://{host}"))
     }
 }
 

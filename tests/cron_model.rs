@@ -850,7 +850,7 @@ fn monitor_script_gates_on_change_and_persists_state() {
     let job_now = find_job(&home, "cccccccccccc");
     let failed = monitor::check_monitor(&home, job_now.as_object().unwrap());
     assert!(!failed.ok, "{failed:?}");
-    assert!(failed.changed == false);
+    assert!(!failed.changed);
     let error = failed.error.as_deref().unwrap();
     assert!(error.contains("Script exited with code 3"), "{error}");
     assert!(error.contains("boom"), "{error}");

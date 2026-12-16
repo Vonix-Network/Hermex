@@ -3207,7 +3207,7 @@ pub mod redact {
             for _ in 0..2 {
                 if end < bytes.len() && bytes[end] == b'.' {
                     let segment = scan_alnum_dash(bytes, end + 1);
-                    if segment - end - 1 >= 4 {
+                    if segment > end + 4 {
                         end = segment;
                     } else {
                         break;

@@ -1,4 +1,4 @@
-//! Tool-layer `clarify` contract from the pinned Hermes Agent v1.0.2 oracle.
+//! Tool-layer clarify contract carried from the pinned Hermes Agent v1.0.2 oracle (commit 750c82d8c6ea29fe0d431cd71d4baef86692eb64); unchanged by the v1.0.4 pin.
 //!
 //! Ported from `tools/clarify_tool.py` (and the server-request wire shape in
 //! `tui_gateway/contracts/server_requests.py` / `approval/clarify_batch.py`)

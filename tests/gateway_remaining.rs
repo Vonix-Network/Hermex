@@ -490,7 +490,9 @@ fn restart_and_notice_chains_follow_oracle_window_and_gap_rules() {
     assert!(restart_loop::check_and_record(
         &root, 3, 60.0, 1100.0, 300.0
     ));
-    assert!(restart_loop::check_and_record(&root, 0, 60.0, 1101.0, 300.0) == false);
+    assert!(!restart_loop::check_and_record(
+        &root, 0, 60.0, 1101.0, 300.0
+    ));
 
     // Boundary: a gap exactly at the limit stays linked; one second beyond breaks it.
     let root = temp_root("restart-boundary");

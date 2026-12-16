@@ -23,7 +23,7 @@ REPO = Path(__file__).resolve().parents[2]
 DEFAULT_UPSTREAM = Path(
     os.environ.get(
         "HERMES_UPSTREAM",
-        "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4",
+        str(Path.home() / "DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4"),
     )
 )
 PIN_PATH = REPO / "parity" / "UPSTREAM-PIN.json"

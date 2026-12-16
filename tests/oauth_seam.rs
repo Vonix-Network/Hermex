@@ -461,7 +461,7 @@ exit 0
         login_dir.to_string_lossy()
     );
 
-    let empty = session.submit("   ").err().expect("empty code refused");
+    let empty = session.submit("   ").expect_err("empty code refused");
     assert_eq!(empty.status_code(), 409);
     assert_eq!(
         empty.detail(),
@@ -478,8 +478,7 @@ exit 0
     assert!(login_dir.is_dir(), "successful new login dir is kept");
     let after_exit = session
         .submit("111111")
-        .err()
-        .expect("exited process refuses");
+        .expect_err("exited process refuses");
     assert_eq!(after_exit.status_code(), 409);
 
     let unknown = start_cli_login(&profile, "spawn-cli", "row-unknown", &home.home, Some(&env))
@@ -634,8 +633,7 @@ fn timeout_cancel_failure_and_redaction_map_to_session_states() {
     assert_eq!(cancelled.error_message, None);
     let late_submit = cancel_session
         .submit("123456")
-        .err()
-        .expect("cancelled refuses");
+        .expect_err("cancelled refuses");
     assert_eq!(late_submit.status_code(), 409);
 
     let fail_script = temp.path().join("fail-cli");

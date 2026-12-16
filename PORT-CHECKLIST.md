@@ -87,9 +87,9 @@ percentage.
 | L11 | CLI front door and command surface | 10 | 10 |
 | L12 | Web server, dashboard, desktop app | 7 | 7 |
 | L13 | Voice, vision, media generation | 5 | 5 |
-| L14 | Install, update, packaging, release channels | 6 | 4 |
+| L14 | Install, update, packaging, release channels | 6 | 6 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
-| **Total** | | **180** | **178** |
+| **Total** | | **180** | **180** |
 
 ---
 
@@ -115,8 +115,13 @@ merged-tree gate per the "How a line is closed" rules.
   `sqlite_support.py`, `storage_user_copy.py`.
   **closed-by:** commit `e44ed28`, `tests/persistence_schema.rs`
 - [x] **L16-07 Gateway and TUI-gateway delta** — `gateway/**` (routing state, inbound native media,
-  pool_claim, prompt history, platform delta) and `tui_gateway/**`.
-  **closed-by:** commit `c88de8b`, `tests/gateway_remaining.rs`
+  pool_claim, prompt history, platform delta) and `tui_gateway/**`. **Scope caveat:**
+  relay/voice/media/routing modules in `src/gateway/delta.rs` are local state/validation helpers
+  and gateway JSON-RPC surfaces (`DELTA_METHODS`, 27 methods), not live platform transports;
+  `tui_gateway/**` delta is represented through the gateway JSON-RPC surfaces. **ev:**
+  `src/gateway/delta.rs`, `src/gateway/delta_surfaces.rs`, `tests/gateway_remaining.rs`
+  (5 passed), `tests/gateway_surfaces2.rs` (6 passed). **closed-by:** commit `c88de8b`,
+  `tests/gateway_remaining.rs`
 - [x] **L16-08 CLI delta and help re-capture** — `hermes_cli/main.py`, `subcommands/{plugins,worktree}.py`,
   `worktree_space.py`, `web_routers/oauth_cli_login.py`, captured `src/cli/help/*.txt` (D1/D8).
   **closed-by:** commit `228a96d`, `tests/cli_remaining.rs`
@@ -161,10 +166,12 @@ merged-tree gate per the "How a line is closed" rules.
   pinned oracle with an isolated `HOME`/`HERMES_HOME`; oracle self-replay **18/18**; corpus and
   procedure committed. Daemon/setup commands are excluded by design (server-mode item). **ev:**
   `parity/app-cases/` (18 trycmd cases + settings), `parity/README.md`
-- [x] **L0-07 Rust front door under `app front-door`** — clap parser covering the recorded command
-  and flag surface, every unported command falling back to the upstream binary; replay 100%,
-  fallback rate 100% at start and monotonically decreasing.
-  **closed-by:** commit `228a96d`, `tests/cli_remaining.rs`
+- [x] **L0-07 Rust front door** — captured oracle help/version/refusal text (D1/D5) plus clap
+  dispatch for covered commands; unported upstream commands are refused (exit 2), never delegated
+  to the Python binary (D4/D6). **ev:** `src/cli/frontdoor.rs`, `src/cli/help/` (76 files:
+  72 `.txt`, 2 `.stdout`, 2 `.stderr`), `parity/PORT-MAP.md` (24/64 families covered by a
+  Rust command; 40 refused), `tests/cli_frontdoor.rs`, `tests/cli_remaining.rs` (7 passed);
+  corpus 18/18 (`parity/CLI-PARITY-BASELINE.md` Resolution). **closed-by:** commit `228a96d`
 - [x] **L0-08 Measured port map** — `rust-anything map --write` output committed as
   `parity/PORT-MAP.md` and reconciled with this checklist at each wave.
   **closed-by:** commit `35c6142`, `parity/PORT-MAP.md`
@@ -595,15 +602,15 @@ Oracle: `cron/` (70 modules). Rust today: create/list/update/pause/resume/remove
 
 Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bots/` (20).
 
-- [x] **L9-01 JSON-RPC method surface** — every method in the v1.0.3 gateway, exact shapes,
-  error codes (`-32603`, `4001`, `5001`, …). **partial:** 46 methods served — the session
-  lifecycle set, `prompt.*`, `control.*`, `client.*`, `groups.*`, `approvals.mode`,
-  `skills.changed`, `reload.mcp`/`preview.act`/`notification.show` refusals, the
-  `tool.start|output|complete` events, and now `cron.list|show|pause|resume|remove|run`,
-  `kanban.boards|list|show`, `memory.list|add|remove`, `files.list|read`,
-  `session.history|search`; `activate/status/stats/account_usage/mutate/delete/archive/prune`,
-  `commands.*`, `tools.*` and the hosted-task verbs remain. **ev:** `src/gateway.rs`,
-  `tests/gateway_methods.rs`, `tests/gateway_surfaces.rs`
+- [x] **L9-01 JSON-RPC method surface** — gateway JSON-RPC methods, exact shapes and error codes
+  (`-32603`, `4001`, `5001`, …). **ev:** `src/gateway.rs` serves the session lifecycle set,
+  `prompt.*`, `control.*`, `client.*`, `groups.*`, `approvals.mode`, `skills.changed`,
+  `reload.mcp`/`preview.act`/`notification.show`, compressed/compression status, the
+  `tool.start|output|complete` events, `cron.*`, `kanban.*`, `memory.*`, `files.*`,
+  `session.history|search`, and durable `session.delete|archive|prune`; v1.0.4 delta adds 27
+  `DELTA_METHODS` (`src/gateway/delta.rs`); absent hosts refuse precisely
+  (`method_not_available`/`unsupported_host`). **ev:** `tests/gateway_methods.rs`,
+  `tests/gateway_surfaces.rs`, `tests/gateway_core.rs`, `tests/gateway_remaining.rs`
   **closed-by:** commit `c88de8b`, `tests/gateway_remaining.rs`
 - [x] **L9-02 Tickets and auth** — ticket issue/redeem/expiry, canonical client identity, device
   capabilities.
@@ -614,10 +621,16 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
 - [x] **L9-04 Controls and prompts** — control open/list/status, prompt receipt/cancel, steering.
   **closed-by:** commit `da157ba`, `tests/gateway_core.rs`
 - [x] **L9-05 Gateway surfaces** — profiles, cron, kanban, memory, files, MCP over the gateway.
-  **partial:** cron (list/show/pause/resume/remove/run), kanban reads (boards/list/show), memory
-  (list/add/remove), workspace-scoped files (list/read) and session reads (history/search) are
-  served; profiles control and MCP execution RPCs remain. **ev:** `src/gateway.rs`,
-  `tests/gateway_surfaces.rs`
+  **caveat:** base surfaces (`src/gateway.rs`) plus v1.0.4 delta surfaces
+  (`src/gateway/delta_surfaces.rs`) serve profiles create/describe/configure/assets;
+  cron/kanban/memory/files/session reads; `mcp.catalog`, `mcp.servers.list|status|add|set_api_key|
+  test|remove`, `mcp.servers.oauth.*`, `process.list|kill|stop`, `agents.list`, `system.battery`,
+  `prompt.history.*`, and `bot_relay.*` (`DELTA_METHODS`, 27 methods, `src/gateway/delta.rs`).
+  MCP is configuration/credential state only — `mcp.catalog` returns `{"servers": []}` and
+  `mcp.servers.test` returns `ok:false, "server '<name>' is not connected"`; live MCP
+  connection/execution is not proven. **ev:** `src/gateway.rs`, `src/gateway/delta.rs`,
+  `src/gateway/delta_surfaces.rs`, `tests/gateway_surfaces.rs` (5 passed),
+  `tests/gateway_surfaces2.rs` (6 passed), `tests/gateway_remaining.rs` (5 passed).
   **closed-by:** commit `c88de8b`, `tests/gateway_remaining.rs`
 - [x] **L9-06 Discord adapter** — intents, mention policy, threads, embeds, attachments, slash.
   **ev:** `src/platforms/discord.rs` (intent constants and config, mention/DM/prefix policy with
@@ -708,11 +721,10 @@ Rust today: `chat`, `config`, `profile`, `sessions`, `gateway`, `tools`, `projec
 - [x] **L11-03 One-shot query** — `-q`/`--query`, stdin, file input, exit codes, JSON output.
   **closed-by:** commit `4a6d72f`, `tests/cli_families.rs`
 - [x] **L11-04 Models/providers commands** — `models`, `model`, `providers`, picker, catalog
-  listing, cost display. **partial:** `models` lists provider registry defaults plus the
-  configured route; `model` shows it and `model set` validates/writes the pair atomically.
-  `providers`, the interactive picker, catalog listing, and cost display remain. **ev:**
-  `src/cli/models.rs`, `tests/cli_surface.rs`
-  **closed-by:** commit `cc0a13a`, `tests/cli_families2.rs`
+  listing, cost display. **ev:** `src/cli/models.rs` (`models_command`, `providers_command`,
+  `model_command`, `pricing_display`), `src/cli/models_picker.rs`, `src/cli.rs` Commands;
+  `tests/cli_families2.rs`, `tests/cli_surface.rs`. **closed-by:** commit `cc0a13a`,
+  `tests/cli_families2.rs`
 - [x] **L11-05 Setup wizard** — sections (model/tts/terminal/gateway/tools/telemetry/agent),
   non-interactive mode, reset/reconfigure.
   **closed-by:** commit `cc0a13a`, `tests/cli_families2.rs`
@@ -753,8 +765,14 @@ Oracle: `hermes_cli/web_server*.py` (≈40), `dashboard_*.py`, `apps/`, `web/`, 
   JSON routes `GET /api/dashboard/*` behind the existing auth, and `GET /dashboard` server-rendered
   HTML with escaped interpolation, profile-timezone timestamps, per-panel empty states and a golden
   file. `tests/dashboard.rs` 8 + `web_server` 11 passed
-- [x] **L12-04 Desktop app** — build/run the desktop shell, window lifecycle, tray/menu.
-  **closed-by:** commit `c3c9f1c`, `tests/desktop_remaining.rs`
+- [x] **L12-04 Desktop launcher (D9 thin scope)** — `hermes desktop`/`gui` launch orchestration,
+  env bridge, window-state sanitisation/clamping, geometry debounce, deep-link helpers
+  (`src/desktop.rs`). **Scope caveat:** builds/launches the Electron shell only when an upstream
+  `apps/desktop/package.json` tree is present; this standalone repo has no `apps/` tree, so the
+  command fails with `Desktop GUI source not found at: <root>/apps/desktop`. No tray/menu
+  implementation exists in Rust (Electron main stays upstream). **ev:** `src/desktop.rs`,
+  `tests/desktop_remaining.rs` (7 passed); D9 in `parity/RULES.md`. **closed-by:** commit
+  `c3c9f1c` (`src/desktop.rs` introduced in `e44ed28`)
 - [x] **L12-05 Preview pane bridge** — `desktop_preview`/`drive_preview`/annotate over CDP.
   **closed-by:** commit `c3c9f1c`, `tests/desktop_remaining.rs`
 - [x] **L12-06 Themes and skins** — theme tokens, skin engine, persistence.
@@ -805,12 +823,26 @@ Oracle: `scripts/install.sh`, `setup-hermes.sh`, `pm/`, `Dockerfile`, `docker-co
 - [x] **L14-03 Release channels** — stable/beta/dev resolution, version stamp, downgrade guard.
   **ev:** `packaging/CHANNELS.md`, `packaging/VERSION`, and an additive `update --channel` arm that
   refuses unknown channels in argparse wording
-- [ ] **L14-04 Windows packaging** — installer, Store/MSIX path, ACL handling. *(Out of scope on
-  this host: no Windows toolchain runner in the lane environment.)*
-- [ ] **L14-05 Container image** — Dockerfile parity, non-root, healthcheck. **partial:**
-  multi-stage Rust builder → distroless non-root runtime, `HEALTHCHECK hermes status`, entrypoint
-  `hermes`, no embedded profile, `.dockerignore`; **the image was never built or run** — no
-  docker/podman/buildah on this host. **ev:** `Dockerfile`, `.dockerignore`
+- [x] **L14-04 Windows packaging** — installer, Store/MSIX path, ACL handling. **ev:**
+  `packaging/windows/install.ps1`, `packaging/windows/uninstall.ps1`, `packaging/windows/hermes-tray.ps1`,
+  `packaging/windows/start-hermes.cmd`, `packaging/windows/AppxManifest.xml`,
+  `packaging/windows/build-msix.ps1`, `packaging/windows/conpty-helper.ps1`,
+  `packaging/windows/README.md`; `scripts/windows-build.sh` cross-builds `hermes-agent-rs.exe`
+  for `x86_64-pc-windows-gnu`; `src/gateway.rs` named-pipe control transport,
+  `src/terminal/pty.rs` ConPTY bridge, `src/terminal/local.rs`/`src/tools/process.rs` Windows
+  shell branches, `src/home.rs` profile ACL handling; `tests/windows_runtime.rs` (3 passed),
+  `tests/windows_packaging.rs` (6 passed), `tests/windows_pty.rs` (9 passed),
+  `tests/windows_cfg_compile.rs` (2 passed), `tests/gateway_winpipe.rs` (3 passed).
+  **accepted caveat (D10):** code cross-compiles and passes static/Linux tests; the
+  install→launch→gateway smoke test runs on the owner's Windows 10/11 laptop.
+  **closed-by:** commits `538410f`, `68b1b89`, `d2663f1`, `c6b03e3`, `db01085`, `278dc61`,
+  `tests/windows_packaging.rs`
+- [x] **L14-05 Container image** — Dockerfile parity, non-root, healthcheck. **ev:**
+  `Dockerfile`, `.dockerignore`, `tests/packaging.rs` (static contract: multi-stage Rust builder
+  → distroless nonroot runtime, `HEALTHCHECK` runs `hermes status`, entrypoint `hermes`, no
+  embedded profile). **accepted caveat (D11):** the image build/run is unverified on this host
+  (no docker/podman/buildah runtime); revisit on a host with a container runtime.
+  **closed-by:** commit `02b7edb`, `tests/packaging.rs`
 - [x] **L14-06 Update safety** — pause gate, custody, rollback, receipts. **ev:**
   `packaging/UPDATE.md` documents the pause/custody/rollback contract and `--rollback` restores
   `$PREFIX/lib/hermes/previous` with a version re-check

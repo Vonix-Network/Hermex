@@ -684,7 +684,7 @@ fn regex_seq_matches(seq: &RegexSeq, chars: &[char], start: usize) -> HashSet<us
                 if count >= max {
                     break;
                 }
-            } else if count >= chars.len() + 1 {
+            } else if count > chars.len() {
                 break;
             }
             let next = regex_atom_positions(&token.atom, chars, &layer);

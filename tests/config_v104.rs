@@ -694,7 +694,7 @@ fn config_migrations_unversioned_only_legacy_steps_and_due_check() {
     );
 
     let current = yaml("display:\n  background_process_notifications: all\n");
-    let plan_current = plan_migrations(&current, 59, Some(59), false, true, false, true, None);
+    let _plan_current = plan_migrations(&current, 59, Some(59), false, true, false, true, None);
     assert!(STAMP_INDEPENDENT_STEPS.contains(&46));
     assert!(STAMP_INDEPENDENT_STEPS.contains(&50));
     assert!(!STAMP_INDEPENDENT_STEPS.contains(&59));

@@ -301,12 +301,9 @@ fn tools_require_override_permission_and_shadowing_warns() {
          plugins.entries.acme.allow_tool_override: true in config.yaml to allow this plugin to \
          replace built-in tools."
     );
-    assert_eq!(
-        registry
-            .register_tool(&plain, tool("write_file", false))
-            .unwrap(),
-        false
-    );
+    assert!(!registry
+        .register_tool(&plain, tool("write_file", false))
+        .unwrap());
     assert!(registry
         .warnings()
         .iter()

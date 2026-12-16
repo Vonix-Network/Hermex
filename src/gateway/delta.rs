@@ -1080,8 +1080,6 @@ pub mod routing {
 
 pub mod pool_claim {
     use super::*;
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt;
 
     pub const POOL_CLAIM_SECRET_ENV: &str = "HERMES_POOL_CLAIM_SECRET";
     const MAX_BODY_BYTES: usize = 1024 * 1024;

@@ -54,7 +54,7 @@ fn write_exe(path: &Path, body: &str) {
 fn fake_binary(marker: &str) -> String {
     format!(
         "#!/usr/bin/env bash\n\
-         if [ \"${{1:-}}\" = \"--version\" ]; then printf 'hermes 1.0.3\\n'; exit 0; fi\n\
+         if [ \"${{1:-}}\" = \"--version\" ]; then printf 'hermes 1.0.4\\n'; exit 0; fi\n\
          printf '{marker}\\n'\n"
     )
 }
@@ -180,7 +180,7 @@ fn reinstall_upgrades_in_place_preserves_profile_and_uninstalls() {
         !previous.exists(),
         "first install created a previous binary"
     );
-    assert_eq!(fs::read_to_string(&version_file).unwrap(), "1.0.3\n");
+    assert_eq!(fs::read_to_string(&version_file).unwrap(), "1.0.4\n");
     assert_eq!(
         fs::read_to_string(profile.join("config.yaml")).unwrap(),
         "provider: keep\n"
@@ -223,7 +223,7 @@ fn reinstall_upgrades_in_place_preserves_profile_and_uninstalls() {
         .unwrap()
         .contains("marker-v1"));
     assert!(fs::read_to_string(&previous).unwrap().contains("marker-v1"));
-    assert_eq!(fs::read_to_string(&version_file).unwrap(), "1.0.3\n");
+    assert_eq!(fs::read_to_string(&version_file).unwrap(), "1.0.4\n");
 
     let mut uninstall_args = base.to_vec();
     uninstall_args.push("--uninstall");
@@ -311,7 +311,7 @@ fn bundle_is_deterministic_and_self_verifying() {
         .to_owned();
     assert_eq!(digest.len(), 64, "not a sha256: {digest}");
 
-    let name = "hermes-agent-1.0.3-x86_64-unknown-linux-gnu.tar.gz";
+    let name = "hermes-agent-1.0.4-x86_64-unknown-linux-gnu.tar.gz";
     let first_archive = first_out.join(name);
     assert!(first_archive.is_file(), "missing {first_archive:?}");
     assert_eq!(
@@ -344,7 +344,7 @@ fn bundle_is_deterministic_and_self_verifying() {
         .unwrap();
     assert_success(&output);
 
-    let package = extracted.join("hermes-agent-1.0.3-x86_64-unknown-linux-gnu");
+    let package = extracted.join("hermes-agent-1.0.4-x86_64-unknown-linux-gnu");
     for member in [
         "bin/hermes",
         "LICENSE",

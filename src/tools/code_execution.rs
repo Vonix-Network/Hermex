@@ -2783,7 +2783,7 @@ struct RemoteKernelLease {
 impl Drop for RemoteKernelLease {
     fn drop(&mut self) {
         let orphaned = {
-            let mut registry = remote_kernel_registry()
+            let registry = remote_kernel_registry()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             let registered = registry

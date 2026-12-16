@@ -1,5 +1,5 @@
 {
-  "version": "hermes-agent 1.0.3",
+  "version": "hermes-agent 1.0.4",
   "generated_from": [
     "hermes_cli/provider_catalog.py#provider_catalog",
     "hermes_cli/auth.py#_REGISTRY_ROWS",

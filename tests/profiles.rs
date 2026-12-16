@@ -241,7 +241,7 @@ fn shared_profile_warning_requires_another_live_install_on_the_same_home() {
         "boot_start": identity.boot_start,
         "boot_id": identity.boot_id,
     });
-    let warning = shared_profile_warning_for(&work.home, &own, &[other.clone()]);
+    let warning = shared_profile_warning_for(&work.home, &own, std::slice::from_ref(&other));
     assert!(
         warning.contains("Another Hermes installation is using this profile"),
         "{warning}"
@@ -253,7 +253,12 @@ fn shared_profile_warning_requires_another_live_install_on_the_same_home() {
     let mut dead_pid = other.clone();
     dead_pid["pid"] = json!(u32::MAX);
     assert!(shared_profile_warning_for(&work.home, &own, &[dead_pid]).is_empty());
-    assert!(shared_profile_warning_for(&root.join("elsewhere"), &own, &[other.clone()]).is_empty());
+    assert!(shared_profile_warning_for(
+        &root.join("elsewhere"),
+        &own,
+        std::slice::from_ref(&other)
+    )
+    .is_empty());
 
     write_private(&root.join("spawn-ledger.json"), &json!([other]).to_string());
     let warning = shared_profile_warning(&work).unwrap();

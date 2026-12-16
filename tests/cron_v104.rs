@@ -308,7 +308,7 @@ fn interpreter_mentions_and_profile_parity() {
         "#!/usr/bin/env python3\nimport os\nos.system(\"systemctl --user restart hermes-gateway\")\n",
     )
     .unwrap();
-    assert_eq!(scan_gateway_lifecycle(&bounce.to_string_lossy()).0, true);
+    assert!(scan_gateway_lifecycle(&bounce.to_string_lossy()).0);
 
     let shell = dir.join("run.sh");
     fs::write(&shell, format!("#!/usr/bin/env bash\n{}\n", big.display())).unwrap();
@@ -343,7 +343,7 @@ fn interpreter_mentions_and_profile_parity() {
         format!("--profile={current_profile}"),
     ] {
         for placement in [
-            format!("{selector}"),
+            selector.to_string(),
             format!("--usage-file - {selector}"),
             format!("{selector} --usage-file -"),
         ] {
@@ -389,7 +389,7 @@ fn interpreter_mentions_and_profile_parity() {
             "run(\"hermes gateway restart\");\n",
         )
         .unwrap();
-        assert_eq!(
+        assert!(
             scan_gateway_lifecycle_with(
                 "node_modules/.bin/cli --help",
                 Some(&dir),
@@ -397,8 +397,7 @@ fn interpreter_mentions_and_profile_parity() {
                 None,
                 LifecycleScanLimits::default()
             )
-            .0,
-            true
+            .0
         );
     }
 }

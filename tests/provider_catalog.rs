@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 #[test]
 fn catalog_loads_every_builtin_provider_with_a_source() {
     let catalog = catalog::catalog();
-    assert_eq!(catalog.version, "hermes-agent 1.0.3");
+    assert_eq!(catalog.version, "hermes-agent 1.0.4");
     assert!(catalog.providers.len() >= 35);
     assert!(catalog
         .generated_from

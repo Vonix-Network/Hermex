@@ -421,7 +421,7 @@ fn extract_cache_hits_rerun_truncation_and_store_the_full_text() {
     ));
     let first_entry = &first["results"][0];
     assert!(
-        first_entry.get("error").map_or(true, Value::is_null),
+        first_entry.get("error").is_none_or(Value::is_null),
         "{first_entry}"
     );
     let first_content = first_entry["content"].as_str().unwrap();
@@ -537,7 +537,7 @@ fn blocked_page_recovers_through_the_configured_reader() {
     let url = format!("{}/private-page", target.base);
     let value = ok_json(&dispatch(&runtime, "web_extract", json!({"urls": [url]})));
     let entry = &value["results"][0];
-    assert!(entry.get("error").map_or(true, Value::is_null), "{entry}");
+    assert!(entry.get("error").is_none_or(Value::is_null), "{entry}");
     assert!(
         entry["content"]
             .as_str()
@@ -593,7 +593,7 @@ fn blocked_page_recovery_accepts_a_validated_wayback_snapshot() {
     let url = format!("{}/blocked", target.base);
     let value = ok_json(&dispatch(&runtime, "web_extract", json!({"urls": [url]})));
     let entry = &value["results"][0];
-    assert!(entry.get("error").map_or(true, Value::is_null), "{entry}");
+    assert!(entry.get("error").is_none_or(Value::is_null), "{entry}");
     assert!(
         entry["content"].as_str().unwrap().contains("ARCHIVE-BODY"),
         "{entry}"

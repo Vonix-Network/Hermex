@@ -1,5 +1,7 @@
 # CLI parity baseline — recorded oracle cases vs the Rust binary
 
+> Historical note: this baseline was measured against the earlier v1.0.3-recorded corpus; the corpus was re-recorded from v1.0.4 in `901f526` and the Resolution below records `CLI_PARITY 18/18`.
+
 Measured 2026-12-13 with `scripts/parity/diff-cli.py` against `target/debug/hermes-agent-rs`
 (debug build, commit `d5df580`), replaying the 18 cases in `parity/app-cases/`. Each case runs
 both binaries with an isolated `HOME`/`HERMES_HOME` and compares exit code, stdout and stderr

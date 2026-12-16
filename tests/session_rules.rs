@@ -103,7 +103,7 @@ fn minted_ids_carry_the_stamp_and_requested_hex_width() {
     );
     for hex_len in [6usize, 8, 12, 32] {
         let id = mint_session_id_at(now, hex_len);
-        let prefix = format!("20261214_030405_");
+        let prefix = "20261214_030405_".to_string();
         assert!(id.starts_with(&prefix), "{id}");
         let tail = &id[prefix.len()..];
         assert_eq!(tail.len(), hex_len, "{id}");

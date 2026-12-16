@@ -436,7 +436,7 @@ fn ssh_multiplex_argv_is_stable_and_control_lifecycle_works() {
     let check = recorded
         .iter()
         .find(|call| {
-            call.args.get(0).map(String::as_str) == Some("-O")
+            call.args.first().map(String::as_str) == Some("-O")
                 && call.args.get(1).map(String::as_str) == Some("check")
         })
         .expect("-O check call");
@@ -448,7 +448,7 @@ fn ssh_multiplex_argv_is_stable_and_control_lifecycle_works() {
     let exit = recorded
         .iter()
         .find(|call| {
-            call.args.get(0).map(String::as_str) == Some("-O")
+            call.args.first().map(String::as_str) == Some("-O")
                 && call.args.get(1).map(String::as_str) == Some("exit")
         })
         .expect("-O exit call");
@@ -496,7 +496,7 @@ fn ssh_reconnect_closes_stale_master_and_probes_the_host() {
 
     let recorded = calls(&log);
     assert_eq!(recorded.len(), 3, "{recorded:?}");
-    assert_eq!(recorded[1].args.get(0).map(String::as_str), Some("-O"));
+    assert_eq!(recorded[1].args.first().map(String::as_str), Some("-O"));
     assert_eq!(recorded[1].args.get(1).map(String::as_str), Some("exit"));
     let last = recorded[2].args.last().expect("remote command");
     assert!(last.contains("SSH connection established"), "{last}");

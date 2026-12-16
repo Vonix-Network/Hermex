@@ -712,7 +712,7 @@ fn project_show_list_switch_pin_fields_and_errors() {
     assert_eq!(created["success"], true);
     assert_eq!(created["slug"], "repo-one");
     assert_eq!(created["primary_path"], json!(folder.to_string_lossy()));
-    assert_eq!(created["id"].as_str().unwrap().starts_with("p_"), true);
+    assert!(created["id"].as_str().unwrap().starts_with("p_"));
 
     let again = ok_json(&call(
         &runtime,

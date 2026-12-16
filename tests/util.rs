@@ -275,7 +275,7 @@ mod scope {
         for text in ["", "a", "a/b", "a/b/c/d", "a//c", "/b/c", "a/b/.."] {
             assert!(ScopeId::parse(text).is_err(), "{text:?} must be refused");
         }
-        assert!(matches!(ScopeId::parse("a/b/c"), Ok(_)));
+        assert!(ScopeId::parse("a/b/c").is_ok());
         assert!(ScopeId::new("acme", "bot name", "a").is_err());
         assert!(ScopeId::new("-lead", "bot", "a").is_err());
         assert!(ScopeId::new("acme", "bot", "a\0b").is_err());
@@ -352,7 +352,7 @@ mod scope {
 // ---------------------------------------------------------------------------
 
 mod clock {
-    use super::*;
+
     use chrono::{NaiveDate, TimeZone};
     use chrono_tz::{America, Asia};
     use hermes_agent_rs::util::clock::{
@@ -585,7 +585,7 @@ mod atomic {
         write_atomic(&target, b"old").unwrap();
         let error = write_atomic_with(&target, |file| {
             file.write_all(b"new")?;
-            Err(io::Error::new(io::ErrorKind::Other, "simulated crash"))
+            Err(io::Error::other("simulated crash"))
         })
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
@@ -962,12 +962,12 @@ mod dirs {
         assert!(outcome.created);
         assert_eq!(outcome.mode, 0o700);
         assert_eq!(dir_mode(&target).unwrap(), 0o700);
-        assert_eq!(dir_mode(&target.parent().unwrap()).unwrap(), 0o700);
+        assert_eq!(dir_mode(target.parent().unwrap()).unwrap(), 0o700);
         assert_eq!(
-            dir_mode(&target.parent().unwrap().parent().unwrap()).unwrap(),
+            dir_mode(target.parent().unwrap().parent().unwrap()).unwrap(),
             0o700
         );
-        assert!(ensure_private_dir(&target).unwrap().repaired == false);
+        assert!(!ensure_private_dir(&target).unwrap().repaired);
     }
 
     #[test]

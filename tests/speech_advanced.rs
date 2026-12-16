@@ -326,12 +326,12 @@ fn tts_echo_guard_catches_whole_and_fragment_captures() {
 
 #[test]
 fn has_speech_detects_loud_windows_and_ignores_room_tone() {
-    let quiet = vec![0x05u8, 0x00].repeat(16000);
+    let quiet = [0x05u8, 0x00].repeat(16000);
     assert!(!has_speech(&quiet));
     assert!(!has_speech(&[]));
 
     // One second of +-3000 s16le.
-    let loud = vec![0xb8u8, 0x0b, 0x48, 0xf4].repeat(4000);
+    let loud = [0xb8u8, 0x0b, 0x48, 0xf4].repeat(4000);
     assert!(has_speech(&loud));
 
     // Partial window shorter than 100 ms never counts.

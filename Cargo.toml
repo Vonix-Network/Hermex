@@ -4,10 +4,10 @@ resolver = "2"
 
 [package]
 name = "hermes-agent-rs"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2021"
-rust-version = "1.70"
-description = "Candidate-only Rust gateway successor targeting the pinned NousResearch Hermes Agent v1.0.3 oracle"
+rust-version = "1.82"
+description = "Candidate-only Rust gateway successor targeting the pinned NousResearch Hermes Agent v1.0.4 oracle"
 license = "MIT"
 
 [dependencies]

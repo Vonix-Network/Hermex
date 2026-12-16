@@ -872,8 +872,9 @@ impl TerminalBackend for PtyBackend {
             return Err(TerminalError::Unsupported {
                 backend: BackendKind::Local,
                 feature: "tty",
-                reason: "pseudo-terminal allocation is implemented for POSIX and Windows hosts only"
-                    .to_owned(),
+                reason:
+                    "pseudo-terminal allocation is implemented for POSIX and Windows hosts only"
+                        .to_owned(),
             });
         }
         #[cfg(unix)]

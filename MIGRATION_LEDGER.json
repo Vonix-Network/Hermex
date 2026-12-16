@@ -1,11 +1,11 @@
 {
   "schema": "hermes-agent-rust/migration-ledger@2",
-  "scope_state": "FULL_V1.0.3_REQUIRED",
+  "scope_state": "FULL_V1.0.4_REQUIRED",
   "candidate": {
-    "root": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3",
+    "root": "hermes-full-v1.0.3-completion",
     "base_commit": "b87b1a0fe06e56228cf82c84ff184c85544edeee",
     "base_tree": "2925fab1b60ff082126ad8ae2a1b051ea703b1ef",
-    "branch": "port/full-v1.0.3",
+    "branch": "port/full-v1.0.3-completion",
     "status": "CANDIDATE_SCOPE_PINNED_NOT_ACCEPTED"
   },
   "candidate_pin": {
@@ -13,60 +13,199 @@
     "digest": null
   },
   "oracle": {
-    "root": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.3",
-    "tag": "v1.0.3",
-    "tag_object": "be3ead9c1f29aa2236dfcc5f46f33122f15cb95a",
-    "commit": "0d1146454c1f98757ec420f14ab480c29dc8367e",
-    "tree": "e457870982bb1b3092ad159e3d94a2a58d070a46",
+    "root": "hermes-agent-upstream-v1.0.4",
+    "tag": "v1.0.4",
+    "tag_object": "1afa1d5329a971289fd52f00210d4b4b98e85da6",
+    "commit": "3158e0779add50282a6fa69e16e4eb2a26a9a623",
+    "tree": "9be305f0643ef9214db3e557708f9a2334b68019",
     "read_only": true
   },
   "source_inventory": {
-    "tracked_files": 31253,
-    "python_files": 13835,
-    "typescript_javascript_files": 7501,
-    "rust_files": 13,
-    "top_level_tests": 10090,
-    "javascript_tests": 71,
-    "principal_families": {
-      "apps": 7843,
-      "hermes_cli": 1011,
-      "agent": 535,
-      "plugins": 480,
-      "gateway": 456,
-      "skills": 300,
-      "web": 298,
-      "tools": 288,
-      "persistence": 183,
-      "tui_gateway": 140,
-      "cron": 71,
-      "ui_tui": 690,
-      "terminal_backends": 51,
-      "speech": 48,
-      "acp_adapter": 22,
-      "bots": 22
-    }
+    "tracked_files": "see upstream git tree",
+    "python_files": 13936,
+    "recorded_in": "parity/UPSTREAM-PIN.json; family counts in parity/inventory/index.json"
   },
   "release_inventory": [
-    {"id":"cli-front-door","upstream":"cli.py; run_agent.py; hermes_cli/","candidate_source_present":true,"wired":"bounded-cli-local-preflight-config-check-and-ignore-user-config-gate","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
-    {"id":"setup-update-doctor-packaging","upstream":"pm/; scripts/install.sh; scripts/bundles/native.py; pyproject.toml; package.json","candidate_source_present":true,"wired":"bounded-local-preflight","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
-    {"id":"identity-profile-config","upstream":"hermes_constants.py; hermes_scope.py; hermes_cli/config*; profiles","candidate_source_present":true,"wired":"bounded-historical-slice-plus-config-check","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
-    {"id":"persistence-sessions","upstream":"persistence/; persistence_assembly.py; sqlite_support.py; session_*","candidate_source_present":true,"wired":"bounded-store-only","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
-    {"id":"agent-kernel","upstream":"agent/; run_agent.py; session_rules/","candidate_source_present":true,"wired":"mock-seam-only","executed":"bounded-local-only","verified":false,"status":"partial-v1.0.3-unverified"},
-    {"id":"providers-routing","upstream":"providers/; model_tools.py; provider configuration","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"tools-toolsets","upstream":"tools/; toolsets.py; toolset_distributions.py; agent/tool_executor.py","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"terminal-backends","upstream":"terminal_backends/; tools/terminal*","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"filesystem-web-media-process","upstream":"tools/; browser/; speech/","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"approvals-controls","upstream":"approval/; tools/; session control paths","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"mcp-plugins","upstream":"plugins/; plugin-catalog/; MCP integration","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"skills-memory-onboarding","upstream":"skills/; optional-skills/; agent/memory*; onboarding","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"cron-background","upstream":"cron/; automation/session rules","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"delegation-subagents","upstream":"agent/subagents/; delegation tools; provider routing","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"gateway-lifecycle-wire","upstream":"gateway/; tui_gateway/","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"platform-adapters-bots","upstream":"gateway/platforms/; bots/; plugins/platforms/","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"tui-acp","upstream":"ui-tui/; tui_gateway/; acp_adapter/","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"desktop-web","upstream":"apps/desktop/; web/; website/","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"voice-mobile","upstream":"speech/; mobile and platform bridges","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"},
-    {"id":"tests-fixtures-docs-release","upstream":"tests/; tests-js/; docs; LICENSE; release metadata","candidate_source_present":false,"wired":false,"executed":false,"verified":false,"status":"unimplemented"}
+    {
+      "id": "cli-front-door",
+      "upstream": "cli.py; run_agent.py; hermes_cli/",
+      "candidate_source_present": true,
+      "wired": "bounded-cli-local-preflight-config-check-and-ignore-user-config-gate",
+      "executed": "bounded-local-only",
+      "verified": false,
+      "status": "partial-v1.0.3-unverified"
+    },
+    {
+      "id": "setup-update-doctor-packaging",
+      "upstream": "pm/; scripts/install.sh; scripts/bundles/native.py; pyproject.toml; package.json",
+      "candidate_source_present": true,
+      "wired": "bounded-local-preflight",
+      "executed": "bounded-local-only",
+      "verified": false,
+      "status": "partial-v1.0.3-unverified"
+    },
+    {
+      "id": "identity-profile-config",
+      "upstream": "hermes_constants.py; hermes_scope.py; hermes_cli/config*; profiles",
+      "candidate_source_present": true,
+      "wired": "bounded-historical-slice-plus-config-check",
+      "executed": "bounded-local-only",
+      "verified": false,
+      "status": "partial-v1.0.3-unverified"
+    },
+    {
+      "id": "persistence-sessions",
+      "upstream": "persistence/; persistence_assembly.py; sqlite_support.py; session_*",
+      "candidate_source_present": true,
+      "wired": "bounded-store-only",
+      "executed": "bounded-local-only",
+      "verified": false,
+      "status": "partial-v1.0.3-unverified"
+    },
+    {
+      "id": "agent-kernel",
+      "upstream": "agent/; run_agent.py; session_rules/",
+      "candidate_source_present": true,
+      "wired": "mock-seam-only",
+      "executed": "bounded-local-only",
+      "verified": false,
+      "status": "partial-v1.0.3-unverified"
+    },
+    {
+      "id": "providers-routing",
+      "upstream": "providers/; model_tools.py; provider configuration",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "tools-toolsets",
+      "upstream": "tools/; toolsets.py; toolset_distributions.py; agent/tool_executor.py",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "terminal-backends",
+      "upstream": "terminal_backends/; tools/terminal*",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "filesystem-web-media-process",
+      "upstream": "tools/; browser/; speech/",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "approvals-controls",
+      "upstream": "approval/; tools/; session control paths",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "mcp-plugins",
+      "upstream": "plugins/; plugin-catalog/; MCP integration",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "skills-memory-onboarding",
+      "upstream": "skills/; optional-skills/; agent/memory*; onboarding",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "cron-background",
+      "upstream": "cron/; automation/session rules",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "delegation-subagents",
+      "upstream": "agent/subagents/; delegation tools; provider routing",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "gateway-lifecycle-wire",
+      "upstream": "gateway/; tui_gateway/",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "platform-adapters-bots",
+      "upstream": "gateway/platforms/; bots/; plugins/platforms/",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "tui-acp",
+      "upstream": "ui-tui/; tui_gateway/; acp_adapter/",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "desktop-web",
+      "upstream": "apps/desktop/; web/; website/",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "voice-mobile",
+      "upstream": "speech/; mobile and platform bridges",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    },
+    {
+      "id": "tests-fixtures-docs-release",
+      "upstream": "tests/; tests-js/; docs; LICENSE; release metadata",
+      "candidate_source_present": false,
+      "wired": false,
+      "executed": false,
+      "verified": false,
+      "status": "unimplemented"
+    }
   ],
   "baseline": {
     "worktree": "/home/vibegonex/DEV/hermes-agent-rust-worktrees/omp-execute-code-wave19",
@@ -91,14 +230,47 @@
     "owner_effect_authority": "none"
   },
   "evidence": [
-    {"command":"git ls-remote --tags https://github.com/NousResearch/hermes-agent.git refs/tags/v1.0.3","exit_code":0,"result":"be3ead9c1f29aa2236dfcc5f46f33122f15cb95a"},
-    {"command":"git -C hermes-agent-upstream-v1.0.3 rev-parse HEAD HEAD^{tree}","exit_code":0,"result":"0d1146454c1f98757ec420f14ab480c29dc8367e e457870982bb1b3092ad159e3d94a2a58d070a46"},
-    {"command":"git -C hermes-agent-upstream-v1.0.3 ls-files | wc -l","exit_code":0,"result":"31253"},
-    {"command":"two isolated baseline gate runs","exit_code":0,"artifact":"/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-baseline-v1.0.3","notes":"5 tests passed, 0 failed, 0 ignored per run"},
-    {"command":"cargo test --all-targets --offline --locked --no-fail-fast (attempt 1, base b87b1a0 + candidate)","exit_code":101,"notes":"gateway_provider_turn timing failures under host load average 10-13 on 4 cores; execute_code flake reproduced 2/4 runs at the unmodified pinned base and repaired (RPC queue NOENT tolerance, 2s timeout margin)"},
-    {"command":"cargo test --offline --locked --test execute_code (8 consecutive direct-binary runs after repair)","exit_code":0,"notes":"43 passed each run; previously ~50% flake rate at base"},
-    {"command":"cargo test --all-targets --offline --locked --no-fail-fast (attempt 2, candidate)","exit_code":0,"notes":"all 21 test targets passed (308 passed, 1 ignored); see candidate handoff for exact counts"},
-    {"command":"cargo test --offline --locked --test gateway_provider_turn at unmodified base b87b1a0 (4 runs)","exit_code":101,"notes":"2/4 runs failed with the same load-sensitive timing tests (incl. cancelled_clarify_rejects_a_late_answer_and_keeps_one_terminal_outcome, gateway receive timeouts) under host load average 8-13 on 4 cores; pre-existing, not introduced by this candidate"}
+    {
+      "command": "git ls-remote --tags https://github.com/NousResearch/hermes-agent.git refs/tags/v1.0.3",
+      "exit_code": 0,
+      "result": "be3ead9c1f29aa2236dfcc5f46f33122f15cb95a"
+    },
+    {
+      "command": "git -C hermes-agent-upstream-v1.0.3 rev-parse HEAD HEAD^{tree}",
+      "exit_code": 0,
+      "result": "0d1146454c1f98757ec420f14ab480c29dc8367e e457870982bb1b3092ad159e3d94a2a58d070a46"
+    },
+    {
+      "command": "git -C hermes-agent-upstream-v1.0.3 ls-files | wc -l",
+      "exit_code": 0,
+      "result": "31253"
+    },
+    {
+      "command": "two isolated baseline gate runs",
+      "exit_code": 0,
+      "artifact": "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-rust-baseline-v1.0.3",
+      "notes": "5 tests passed, 0 failed, 0 ignored per run"
+    },
+    {
+      "command": "cargo test --all-targets --offline --locked --no-fail-fast (attempt 1, base b87b1a0 + candidate)",
+      "exit_code": 101,
+      "notes": "gateway_provider_turn timing failures under host load average 10-13 on 4 cores; execute_code flake reproduced 2/4 runs at the unmodified pinned base and repaired (RPC queue NOENT tolerance, 2s timeout margin)"
+    },
+    {
+      "command": "cargo test --offline --locked --test execute_code (8 consecutive direct-binary runs after repair)",
+      "exit_code": 0,
+      "notes": "43 passed each run; previously ~50% flake rate at base"
+    },
+    {
+      "command": "cargo test --all-targets --offline --locked --no-fail-fast (attempt 2, candidate)",
+      "exit_code": 0,
+      "notes": "all 21 test targets passed (308 passed, 1 ignored); see candidate handoff for exact counts"
+    },
+    {
+      "command": "cargo test --offline --locked --test gateway_provider_turn at unmodified base b87b1a0 (4 runs)",
+      "exit_code": 101,
+      "notes": "2/4 runs failed with the same load-sensitive timing tests (incl. cancelled_clarify_rejects_a_late_answer_and_keeps_one_terminal_outcome, gateway receive timeouts) under host load average 8-13 on 4 cores; pre-existing, not introduced by this candidate"
+    }
   ],
   "next_wave": "complete the full v1.0.3 CLI contract matrix and expand the remaining release inventory; preserve local preflight effects as fail-closed candidate behavior"
 }

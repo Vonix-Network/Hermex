@@ -1,7 +1,12 @@
 use crate::approval::{
     ApprovalPolicy, ApprovalRequest, ApprovalScope as PolicyApprovalScope, Decision,
 };
-use crate::compress::{elide_to_tokens, estimate_tokens, Budget};
+use crate::compress::{
+    drop_shadowed_checkpoints, elide_to_tokens, estimate_tokens,
+    has_new_native_compaction_checkpoint, native_compaction_settings, newest_checkpoint_carrier,
+    try_native_manual_compaction, Budget, CompressorState, NativeCompactionAgent,
+    NativeCompactionMode, NATIVE_COMPACTION_CHECKPOINT_NOTICE,
+};
 use crate::controls::{
     ApprovalAnswer, ApprovalChoice, ApprovalKind, ApprovalPrompt, ControlOutcome, ControlPlane,
     SessionHandle,
@@ -21,7 +26,7 @@ use crate::tools::{
     DispatchStatus, Scope, ToolCallAuthorizer, ToolError, ToolErrorCode, ToolRuntime,
     ToolSearchConfig, MAX_PARALLEL_TOOL_WORKERS,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -419,6 +424,171 @@ impl AgentToolOptions {
             ));
         }
         Ok(())
+    }
+}
+
+/// Options for one manual `/compress`-style native compaction attempt.
+#[derive(Clone, Debug)]
+pub struct ManualCompactionOptions {
+    /// Manual compaction always forces a compression attempt. Non-forced calls are
+    /// ineligible for the native `compaction_trigger` route and are left unchanged.
+    pub force: bool,
+    /// A focused compression topic disables native manual compaction and falls back
+    /// to the local summarizer.
+    pub focus_topic: Option<String>,
+    /// Optional system message included in the Responses compaction request.
+    pub system_message: Option<String>,
+    /// Cooperative cancellation checked before sending, after the response, and
+    /// again immediately before any transcript/state commit.
+    pub cancel: Option<CancelToken>,
+    /// Absolute deadline checked at the same boundaries as cancellation.
+    pub deadline: Option<Instant>,
+}
+
+impl Default for ManualCompactionOptions {
+    fn default() -> Self {
+        Self {
+            force: true,
+            focus_topic: None,
+            system_message: None,
+            cancel: None,
+            deadline: None,
+        }
+    }
+}
+
+impl ManualCompactionOptions {
+    pub fn manual() -> Self {
+        Self::default()
+    }
+
+    pub fn with_focus(mut self, focus_topic: impl Into<String>) -> Self {
+        self.focus_topic = Some(focus_topic.into());
+        self
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    pub fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    pub fn with_system_message(mut self, system_message: impl Into<String>) -> Self {
+        self.system_message = Some(system_message.into());
+        self
+    }
+}
+
+/// Why a manual native compaction attempt left the transcript unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManualCompactionFallback {
+    /// Route, mode, model, transport, or force/focus gating refused native compaction.
+    NotEligible,
+    /// The session had no messages to compact.
+    EmptyTranscript,
+    /// The Responses transport returned a non-cancel error or non-completed response.
+    ProviderFailed,
+    /// The completed Responses object carried no usable `compaction` checkpoint.
+    MissingCheckpoint,
+    /// Another compaction committed while this attempt was in flight.
+    Stale,
+}
+
+/// Result of one manual manual-compaction attempt.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ManualCompactionOutcome {
+    /// Native compaction succeeded and the checkpointed transcript was committed.
+    Compacted { messages: Vec<Value> },
+    /// Native compaction was not used; the plaintext transcript is unchanged.
+    Unchanged { reason: ManualCompactionFallback },
+}
+
+/// Transport seam for the Responses API manual-compaction request.
+///
+/// The implementation receives the request body with `stream: true`, no
+/// `context_management`, and a terminal `{"type":"compaction_trigger"}` input
+/// item, and returns the final completed Responses JSON object.
+pub trait NativeCompactionTransport: Send + Sync {
+    fn send_compaction(
+        &self,
+        request: &Value,
+        cancel: Option<&CancelToken>,
+        deadline: Option<Instant>,
+    ) -> Result<Value, String>;
+}
+
+/// Closure-backed [`NativeCompactionTransport`] for embedding a host transport.
+pub struct ClosureNativeCompactionTransport<F> {
+    send: F,
+}
+
+impl<F> ClosureNativeCompactionTransport<F> {
+    pub fn new(send: F) -> Self {
+        Self { send }
+    }
+}
+
+impl<F> NativeCompactionTransport for ClosureNativeCompactionTransport<F>
+where
+    F: Fn(&Value, Option<&CancelToken>, Option<Instant>) -> Result<Value, String>
+        + Send
+        + Sync,
+{
+    fn send_compaction(
+        &self,
+        request: &Value,
+        cancel: Option<&CancelToken>,
+        deadline: Option<Instant>,
+    ) -> Result<Value, String> {
+        (self.send)(request, cancel, deadline)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PendingManualCompaction {
+    focus_topic: Option<String>,
+}
+
+#[derive(Clone)]
+struct SessionCompactionState {
+    compressor: CompressorState,
+    reasoning_items: Vec<Value>,
+    anchor_message_id: Option<i64>,
+    generation: u64,
+}
+
+impl Default for SessionCompactionState {
+    fn default() -> Self {
+        Self {
+            compressor: CompressorState::default(),
+            reasoning_items: Vec::new(),
+            anchor_message_id: None,
+            generation: 0,
+        }
+    }
+}
+
+struct CompactionRuntime {
+    transport: Option<Arc<dyn NativeCompactionTransport>>,
+    mode: NativeCompactionMode,
+    threshold: Option<i64>,
+    sessions: BTreeMap<String, SessionCompactionState>,
+    pending: BTreeMap<String, PendingManualCompaction>,
+}
+
+impl Default for CompactionRuntime {
+    fn default() -> Self {
+        Self {
+            transport: None,
+            mode: NativeCompactionMode::Auto,
+            threshold: None,
+            sessions: BTreeMap::new(),
+            pending: BTreeMap::new(),
+        }
     }
 }
 
@@ -1156,6 +1326,7 @@ pub struct Agent {
     approval_grants: Arc<ApprovalGrants>,
     overrides: Mutex<SessionOverrides>,
     tool_search: Option<ToolSearchConfig>,
+    compaction: Mutex<CompactionRuntime>,
 }
 
 impl Agent {
@@ -1191,6 +1362,7 @@ impl Agent {
             .and_then(|raw| serde_json::to_value(&raw).ok())
             .map(|raw| ToolSearchConfig::from_raw(Some(&raw)))
             .unwrap_or_default();
+        let (compaction_mode, compaction_threshold) = load_native_compaction_config(&home);
         let tools = if config.enabled == crate::tools::TriState::Off {
             tools
         } else {
@@ -1207,6 +1379,13 @@ impl Agent {
             approval_grants: Arc::new(ApprovalGrants::new()),
             overrides: Mutex::new(SessionOverrides::default()),
             tool_search,
+            compaction: Mutex::new(CompactionRuntime {
+                transport: None,
+                mode: compaction_mode,
+                threshold: compaction_threshold,
+                sessions: BTreeMap::new(),
+                pending: BTreeMap::new(),
+            }),
         })
     }
 
@@ -1232,6 +1411,379 @@ impl Agent {
 
     pub fn tool_search_config(&self) -> Option<&ToolSearchConfig> {
         self.tool_search.as_ref()
+    }
+
+    /// Install the Responses API transport used for manual native compaction.
+    pub fn with_native_compaction_transport<T>(mut self, transport: T) -> Self
+    where
+        T: NativeCompactionTransport + 'static,
+    {
+        let runtime = match self.compaction.get_mut() {
+            Ok(runtime) => runtime,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        runtime.transport = Some(Arc::new(transport));
+        self
+    }
+
+    /// Override native compaction mode/threshold (defaults are read from profile config).
+    pub fn with_native_compaction_mode(
+        mut self,
+        mode: NativeCompactionMode,
+        threshold: Option<i64>,
+    ) -> Self {
+        let runtime = match self.compaction.get_mut() {
+            Ok(runtime) => runtime,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        runtime.mode = mode;
+        runtime.threshold = threshold;
+        self
+    }
+
+    fn compaction_runtime(&self) -> std::sync::MutexGuard<'_, CompactionRuntime> {
+        self.compaction
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Arm a one-shot manual compaction to run at the start of the session's next turn,
+    /// before the new user message is appended to durable history. A non-cancel fallback
+    /// leaves the transcript unchanged and lets the turn continue; cancellation and turn
+    /// deadline expiry abort the turn before any provider request or commit.
+    pub fn request_manual_compaction(
+        &self,
+        session_id: &str,
+        focus_topic: Option<&str>,
+    ) -> Result<(), AppError> {
+        self.validate_owned_manual_session(session_id)?;
+        self.compaction_runtime().pending.insert(
+            session_id.to_owned(),
+            PendingManualCompaction {
+                focus_topic: focus_topic.map(str::to_owned),
+            },
+        );
+        Ok(())
+    }
+
+    /// Remove any armed manual compaction for a session without running it.
+    pub fn cancel_manual_compaction(&self, session_id: &str) -> bool {
+        self.compaction_runtime()
+            .pending
+            .remove(session_id)
+            .is_some()
+    }
+
+    /// Run manual native compaction (`/compress` without a focus topic) immediately on the
+    /// session transcript. Any non-cancel failure leaves the transcript and compressor state
+    /// untouched; cancellation and deadline expiry return an error without committing.
+    pub fn manual_compact_session(
+        &self,
+        session_id: &str,
+        options: &ManualCompactionOptions,
+    ) -> Result<ManualCompactionOutcome, AppError> {
+        self.validate_owned_manual_session(session_id)?;
+        let turn = self.effective_turn(session_id);
+        self.attempt_manual_compaction(session_id, &turn.route, options)
+    }
+
+    /// Durable transcript plus any active native compaction checkpoint attached to its carrier
+    /// assistant row. Plaintext messages are preserved verbatim.
+    pub fn session_transcript_with_checkpoints(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<Value>, AppError> {
+        self.validate_owned_manual_session(session_id)?;
+        let durable = self.store.read_messages(session_id)?;
+        let state = self
+            .compaction_runtime()
+            .sessions
+            .get(session_id)
+            .cloned();
+        Ok(self.transcript_rows_with_state(&durable, state.as_ref()))
+    }
+
+    /// Snapshot the session's compressor flags (defaults before any successful compaction).
+    pub fn session_compressor_state(&self, session_id: &str) -> CompressorState {
+        self.compaction_runtime()
+            .sessions
+            .get(session_id)
+            .map(|state| state.compressor.clone())
+            .unwrap_or_default()
+    }
+
+    fn validate_owned_manual_session(&self, session_id: &str) -> Result<(), AppError> {
+        if session_id.trim().is_empty() {
+            return Err(AppError::InvalidInput(
+                "session_id must not be empty".into(),
+            ));
+        }
+        let summary = self
+            .store
+            .get(session_id)?
+            .ok_or_else(|| AppError::InvalidInput(format!("session not found: {session_id}")))?;
+        if summary.profile != self.home.name {
+            return Err(AppError::InvalidInput(
+                "durable session belongs to another profile".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn run_pending_manual_compaction(
+        &self,
+        session_id: &str,
+        route: &ProviderRoute,
+        cancel: Option<&CancelToken>,
+        deadline: Option<Instant>,
+    ) -> Result<(), AppError> {
+        let pending = self
+            .compaction_runtime()
+            .pending
+            .remove(session_id);
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+        let options = ManualCompactionOptions {
+            force: true,
+            focus_topic: pending.focus_topic,
+            system_message: None,
+            cancel: cancel.cloned(),
+            deadline,
+        };
+        self.attempt_manual_compaction(session_id, route, &options)?;
+        Ok(())
+    }
+
+    fn native_compaction_agent(
+        &self,
+        route: &ProviderRoute,
+        session_id: &str,
+        compressor: CompressorState,
+        has_transport: bool,
+        mode: NativeCompactionMode,
+        threshold: Option<i64>,
+    ) -> NativeCompactionAgent {
+        NativeCompactionAgent {
+            api_mode: responses_api_mode_for_route(route),
+            provider: Some(route.provider.clone()),
+            model: Some(route.model.clone()),
+            base_url: route.base_url.clone(),
+            compression_enabled: true,
+            compression_checkpoint_required: false,
+            codex_responses_native_compaction: mode,
+            codex_responses_compact_threshold: threshold,
+            context_compressor: Some(compressor),
+            codex_reasoning_replay_enabled: true,
+            tools: None,
+            session_id: Some(session_id.to_owned()),
+            prompt_cache_scope: Some(session_id.to_owned()),
+            timeout: None,
+            cached_system_prompt: None,
+            client_responses_create: has_transport,
+            ..Default::default()
+        }
+    }
+
+    fn transcript_rows_with_state(
+        &self,
+        durable: &[SessionMessage],
+        state: Option<&SessionCompactionState>,
+    ) -> Vec<Value> {
+        let mut rows: Vec<Value> = durable.iter().map(durable_message_value).collect();
+        let Some(state) = state else {
+            return rows;
+        };
+        if state.reasoning_items.is_empty() {
+            return rows;
+        }
+        let anchor_idx = state
+            .anchor_message_id
+            .and_then(|id| durable.iter().position(|message| message.id == id))
+            .or_else(|| {
+                rows.iter().rposition(|row| {
+                    row.get("role").and_then(Value::as_str) == Some("assistant")
+                })
+            });
+        match anchor_idx {
+            Some(index) => {
+                if let Some(object) = rows[index].as_object_mut() {
+                    object.insert(
+                        "codex_reasoning_items".to_string(),
+                        Value::Array(state.reasoning_items.clone()),
+                    );
+                }
+            }
+            None => rows.push(json!({
+                "role": "assistant",
+                "content": NATIVE_COMPACTION_CHECKPOINT_NOTICE,
+                "codex_reasoning_items": state.reasoning_items.clone(),
+            })),
+        }
+        drop_shadowed_checkpoints(&mut rows, "codex_reasoning_items", None);
+        rows
+    }
+
+    fn attempt_manual_compaction(
+        &self,
+        session_id: &str,
+        route: &ProviderRoute,
+        options: &ManualCompactionOptions,
+    ) -> Result<ManualCompactionOutcome, AppError> {
+        check_manual_compaction_control(options)?;
+        let (transport, mode, threshold, snapshot, generation) = {
+            let runtime = self.compaction_runtime();
+            let snapshot = runtime.sessions.get(session_id).cloned();
+            let generation = snapshot
+                .as_ref()
+                .map(|state| state.generation)
+                .unwrap_or(0);
+            (
+                runtime.transport.clone(),
+                runtime.mode,
+                runtime.threshold,
+                snapshot,
+                generation,
+            )
+        };
+        let durable = self.store.read_messages(session_id)?;
+        let transcript = self.transcript_rows_with_state(&durable, snapshot.as_ref());
+        if transcript.is_empty() {
+            return Ok(ManualCompactionOutcome::Unchanged {
+                reason: ManualCompactionFallback::EmptyTranscript,
+            });
+        }
+        if !options.force
+            || options
+                .focus_topic
+                .as_deref()
+                .is_some_and(|topic| !topic.trim().is_empty())
+        {
+            return Ok(ManualCompactionOutcome::Unchanged {
+                reason: ManualCompactionFallback::NotEligible,
+            });
+        }
+        let compressor = snapshot
+            .as_ref()
+            .map(|state| state.compressor.clone())
+            .unwrap_or_default();
+        let mut native = self.native_compaction_agent(
+            route,
+            session_id,
+            compressor,
+            transport.is_some(),
+            mode,
+            threshold,
+        );
+        let mut sent_any = false;
+        let mut transport_failed = false;
+        let mut transport_responded = false;
+        let compacted = try_native_manual_compaction(
+            &mut native,
+            &transcript,
+            options.system_message.as_deref(),
+            options.force,
+            options.focus_topic.as_deref(),
+            None,
+            |request| {
+                if let Err(error) = check_manual_compaction_control(options) {
+                    return Err(error.to_string());
+                }
+                let Some(transport) = transport.as_ref() else {
+                    transport_failed = true;
+                    return Err("native compaction transport is unavailable".to_string());
+                };
+                sent_any = true;
+                match transport.send_compaction(
+                    request,
+                    options.cancel.as_ref(),
+                    options.deadline,
+                ) {
+                    Ok(response) => {
+                        transport_responded = true;
+                        Ok(response)
+                    }
+                    Err(error) => {
+                        transport_failed = true;
+                        Err(error)
+                    }
+                }
+            },
+        );
+        // Cancellation and deadline expiry are explicit aborts, not fallback failures. Check
+        // after the transport returns so a response that straddles the boundary cannot commit.
+        check_manual_compaction_control(options)?;
+        let Some(compacted) = compacted else {
+            let reason = if !sent_any {
+                ManualCompactionFallback::NotEligible
+            } else if transport_failed || !transport_responded {
+                ManualCompactionFallback::ProviderFailed
+            } else {
+                ManualCompactionFallback::MissingCheckpoint
+            };
+            return Ok(ManualCompactionOutcome::Unchanged { reason });
+        };
+        if !has_new_native_compaction_checkpoint(&transcript, &compacted) {
+            return Ok(ManualCompactionOutcome::Unchanged {
+                reason: ManualCompactionFallback::MissingCheckpoint,
+            });
+        }
+        let had_assistant = transcript.iter().any(|row| {
+            row.get("role").and_then(Value::as_str) == Some("assistant")
+        });
+        let added_notice = !had_assistant
+            && compacted.last().is_some_and(|row| {
+                row.get("role").and_then(Value::as_str) == Some("assistant")
+                    && row.get("content").and_then(Value::as_str)
+                        == Some(NATIVE_COMPACTION_CHECKPOINT_NOTICE)
+            });
+        let carrier_idx = newest_checkpoint_carrier(&compacted, "codex_reasoning_items")
+            .unwrap_or_else(|| compacted.len().saturating_sub(1));
+        let reasoning_items = compacted
+            .get(carrier_idx)
+            .and_then(|row| row.get("codex_reasoning_items"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let mut runtime = self.compaction_runtime();
+        let current_generation = runtime
+            .sessions
+            .get(session_id)
+            .map(|state| state.generation)
+            .unwrap_or(0);
+        if current_generation != generation {
+            return Ok(ManualCompactionOutcome::Unchanged {
+                reason: ManualCompactionFallback::Stale,
+            });
+        }
+        check_manual_compaction_control(options)?;
+        let durable_for_anchor = if added_notice {
+            self.store.append_message(
+                session_id,
+                "assistant",
+                NATIVE_COMPACTION_CHECKPOINT_NOTICE,
+            )?;
+            self.store.read_messages(session_id)?
+        } else {
+            durable
+        };
+        let anchor_message_id = durable_for_anchor
+            .get(carrier_idx)
+            .map(|message| message.id)
+            .or_else(|| {
+                durable_for_anchor
+                    .iter()
+                    .rev()
+                    .find(|message| message.role == "assistant")
+                    .map(|message| message.id)
+            });
+        let state = runtime.sessions.entry(session_id.to_owned()).or_default();
+        state.compressor = native.context_compressor.unwrap_or_default();
+        state.reasoning_items = reasoning_items;
+        state.anchor_message_id = anchor_message_id;
+        state.generation = current_generation.saturating_add(1);
+        Ok(ManualCompactionOutcome::Compacted { messages: compacted })
     }
 
     /// The agent's launch route. Per-session pins are read through [`Self::effective_turn`].
@@ -1375,9 +1927,10 @@ impl Agent {
             return Err(AppError::InvalidInput("query must not be empty".into()));
         }
         let session = self.resolve_session(session_id, title)?;
+        let turn = self.begin_turn(&session);
+        self.run_pending_manual_compaction(&session, &turn.route, None, None)?;
         self.store.append_message(&session, "user", message)?;
         let transcript = provider_messages(&self.store.read_messages(&session)?)?;
-        let turn = self.begin_turn(&session);
         let provider = self.registry.resolve(&turn.route)?;
         let request = ProviderConversationRequest {
             model: &turn.route.model,
@@ -1594,8 +2147,14 @@ impl Agent {
         }
         options.validate()?;
         let session = self.resolve_session(session_id, title)?;
-        self.store.append_message(&session, "user", message)?;
         let turn = self.begin_turn(&session);
+        self.run_pending_manual_compaction(
+            &session,
+            &turn.route,
+            options.cancel.as_ref(),
+            options.deadline,
+        )?;
+        self.store.append_message(&session, "user", message)?;
         let provider = self.registry.resolve(&turn.route)?;
         let messages = provider_messages(&self.store.read_messages(&session)?)?;
         let (content, usage) = self.run_tool_turn(
@@ -1651,6 +2210,12 @@ impl Agent {
         emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
     ) -> Result<String, AppError> {
         self.validate_existing_tool_turn(session_id, message, options)?;
+        self.run_pending_manual_compaction(
+            session_id,
+            &self.route,
+            options.cancel.as_ref(),
+            options.deadline,
+        )?;
         self.store.append_message(session_id, "user", message)?;
         let messages = provider_messages(&self.store.read_messages(session_id)?)?;
         let (content, usage) = self.run_tool_turn(
@@ -2426,6 +2991,83 @@ fn check_turn_deadline(options: &AgentToolOptions) -> Result<(), AppError> {
         .is_some_and(|deadline| Instant::now() >= deadline)
     {
         return Err(turn_deadline_expired());
+    }
+    Ok(())
+}
+
+fn load_native_compaction_config(
+    home: &ProfileHome,
+) -> (NativeCompactionMode, Option<i64>) {
+    let Ok(config) = crate::config::load_unexpanded(home, false) else {
+        return native_compaction_settings(&json!({}));
+    };
+    let mut raw = Map::new();
+    for key in [
+        "codex_responses_native",
+        "codex_responses_compact_threshold",
+    ] {
+        if let Some(value) = crate::config::get(&config, key) {
+            if let Ok(value) = serde_json::to_value(value) {
+                raw.insert(key.to_owned(), value);
+            }
+        }
+    }
+    native_compaction_settings(&Value::Object(raw))
+}
+
+fn responses_api_mode_for_route(route: &ProviderRoute) -> Option<String> {
+    let provider = route.provider.trim().to_ascii_lowercase();
+    if matches!(
+        provider.as_str(),
+        "openai-responses"
+            | "openai_responses"
+            | "codex_responses"
+            | "openai-codex"
+            | "codex"
+    ) || route
+        .base_url
+        .as_deref()
+        .is_some_and(|base_url| base_url.contains("chatgpt.com/backend-api/codex"))
+    {
+        Some("codex_responses".to_string())
+    } else {
+        None
+    }
+}
+
+fn durable_message_value(message: &SessionMessage) -> Value {
+    let mut object = Map::new();
+    object.insert("role".to_string(), json!(message.role));
+    object.insert("content".to_string(), json!(message.content));
+    if let Some(tool_calls) = &message.tool_calls {
+        object.insert("tool_calls".to_string(), tool_calls.clone());
+    }
+    if let Some(tool_name) = &message.tool_name {
+        object.insert("name".to_string(), json!(tool_name));
+    }
+    if let Some(tool_call_id) = &message.tool_call_id {
+        object.insert("tool_call_id".to_string(), json!(tool_call_id));
+    }
+    Value::Object(object)
+}
+
+fn check_manual_compaction_control(options: &ManualCompactionOptions) -> Result<(), AppError> {
+    if options
+        .cancel
+        .as_ref()
+        .is_some_and(CancelToken::is_cancelled)
+    {
+        return Err(AppError::InvalidInput(
+            "manual compaction cancelled; transcript unchanged".into(),
+        ));
+    }
+    if options
+        .deadline
+        .is_some_and(|deadline| Instant::now() >= deadline)
+    {
+        return Err(AppError::Deadline(
+            "manual compaction deadline expired; transcript unchanged".into(),
+        ));
     }
     Ok(())
 }

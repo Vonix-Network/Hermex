@@ -72,24 +72,24 @@ percentage.
 
 | Lane | Scope | Items | Done |
 |---|---|---|---|
-| L16 | v1.0.4 catch-up | 13 | 7 |
-| L0 | Evidence harness, toolchain, parity ledger | 9 | 8 |
+| L16 | v1.0.4 catch-up | 13 | 12 |
+| L0 | Evidence harness, toolchain, parity ledger | 9 | 9 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
 | L3 | Persistence, sessions, search, export | 12 | 12 |
-| L4 | Providers, auth, model routing, streaming | 20 | 19 |
+| L4 | Providers, auth, model routing, streaming | 20 | 20 |
 | L5 | Agent kernel | 14 | 14 |
-| L6 | Tools and toolsets | 18 | 15 |
+| L6 | Tools and toolsets | 18 | 17 |
 | L7 | Terminal backends and process registry | 9 | 9 |
 | L8 | Cron and scheduler | 9 | 9 |
-| L9 | Gateway wire, platforms, TUI, ACP | 12 | 6 |
+| L9 | Gateway wire, platforms, TUI, ACP | 12 | 12 |
 | L10 | Plugins, skills hub, memory providers | 8 | 8 |
 | L11 | CLI front door and command surface | 10 | 10 |
-| L12 | Web server, dashboard, desktop app | 7 | 3 |
+| L12 | Web server, dashboard, desktop app | 7 | 7 |
 | L13 | Voice, vision, media generation | 5 | 5 |
 | L14 | Install, update, packaging, release channels | 6 | 4 |
 | L15 | Whole-app parity acceptance | 6 | 5 |
-| **Total** | | **180** | **156** |
+| **Total** | | **180** | **175** |
 
 ---
 
@@ -105,7 +105,8 @@ merged-tree gate per the "How a line is closed" rules.
 - [x] **L16-02 Agent media input and video read/prep** — `agent/media_input.py`,
   `agent/transports/video_read.py`, `tools/vision_tools_video_prep.py`.
   **closed-by:** commit `5442b86`, `tests/agent_media_v104.rs`
-- [ ] **L16-03 Native manual compaction** — `agent/native_manual_compaction.py` and agent wiring.
+- [x] **L16-03 Native manual compaction** — `agent/native_manual_compaction.py` and agent wiring.
+  **closed-by:** commit `015010d`, `tests/agent_compaction_v104.rs`
 - [x] **L16-04 Speech and voice delta** — `speech/voice/**`, `speech/transcription/**`, live auth.
   **closed-by:** commit `26b385b`, `tests/speech_advanced.rs`
 - [x] **L16-05 Audio eviction policy** — `agent/audio_eviction_policy.py`.
@@ -113,16 +114,20 @@ merged-tree gate per the "How a line is closed" rules.
 - [x] **L16-06 Persistence delta** — `persistence/**` (sqlite, 15 files), `storage_space.py`,
   `sqlite_support.py`, `storage_user_copy.py`.
   **closed-by:** commit `e44ed28`, `tests/persistence_schema.rs`
-- [ ] **L16-07 Gateway and TUI-gateway delta** — `gateway/**` (routing state, inbound native media,
+- [x] **L16-07 Gateway and TUI-gateway delta** — `gateway/**` (routing state, inbound native media,
   pool_claim, prompt history, platform delta) and `tui_gateway/**`.
-- [ ] **L16-08 CLI delta and help re-capture** — `hermes_cli/main.py`, `subcommands/{plugins,worktree}.py`,
+  **closed-by:** commit `c88de8b`, `tests/gateway_remaining.rs`
+- [x] **L16-08 CLI delta and help re-capture** — `hermes_cli/main.py`, `subcommands/{plugins,worktree}.py`,
   `worktree_space.py`, `web_routers/oauth_cli_login.py`, captured `src/cli/help/*.txt` (D1/D8).
+  **closed-by:** commit `228a96d`, `tests/cli_remaining.rs`
 - [x] **L16-09 Provider, model catalog and plugin cadence delta** — `hermes_cli/model_catalog.py`,
   `providers/**`, `agent/codex_responses_adapter.py`, `plugins_cadence.py`, `default_plugins_ensure.py`.
   **closed-by:** commit `e44ed28`, `tests/provider_responses_multimodal.rs`
-- [ ] **L16-10 Cron lifecycle delta** — `cron/lifecycle_guard.py` and cron scheduler changes.
-- [ ] **L16-11 Session-rules, approval and plugin delta** — `session_rules/**`, `approval/**`,
+- [x] **L16-10 Cron lifecycle delta** — `cron/lifecycle_guard.py` and cron scheduler changes.
+  **closed-by:** commit `8b9c3aa`, `tests/cron_v104.rs`
+- [x] **L16-11 Session-rules, approval and plugin delta** — `session_rules/**`, `approval/**`,
   `plugins/**` non-cadence changes.
+  **closed-by:** commit `01030c0`, `tests/session_rules_remaining.rs`
 - [ ] **L16-12 Desktop/web delta** — `apps/desktop` delta scope decision, `hermes_cli/web_routers/**`
   (incl. `oauth_cli_login.py`), dashboard, `scripts/desktop_rig` decision record.
 - [x] **L16-13 Pin and corpus moved to v1.0.4** — oracle checkout, re-recorded corpus,
@@ -151,9 +156,10 @@ merged-tree gate per the "How a line is closed" rules.
   pinned oracle with an isolated `HOME`/`HERMES_HOME`; oracle self-replay **18/18**; corpus and
   procedure committed. Daemon/setup commands are excluded by design (server-mode item). **ev:**
   `parity/app-cases/` (18 trycmd cases + settings), `parity/README.md`
-- [ ] **L0-07 Rust front door under `app front-door`** — clap parser covering the recorded command
+- [x] **L0-07 Rust front door under `app front-door`** — clap parser covering the recorded command
   and flag surface, every unported command falling back to the upstream binary; replay 100%,
   fallback rate 100% at start and monotonically decreasing.
+  **closed-by:** commit `228a96d`, `tests/cli_remaining.rs`
 - [x] **L0-08 Measured port map** — `rust-anything map --write` output committed as
   `parity/PORT-MAP.md` and reconciled with this checklist at each wave.
   **closed-by:** commit `35c6142`, `parity/PORT-MAP.md`
@@ -331,7 +337,8 @@ Current Rust: `mock` + one generic loopback OpenAI-compatible transport. Everyth
   **closed-by:** commit `4b025b0`, `tests/provider_modes.rs`
 - [x] **L4-09 Google Gemini** — `generateContent`, functionCall parts, streaming, safety blocks.
   **ev:** `src/provider/gemini.rs`, `tests/provider_gemini.rs`
-- [ ] **L4-10 Bedrock/Vertex/Azure** — signed requests or documented refusal with exact error.
+- [x] **L4-10 Bedrock/Vertex/Azure** — signed requests or documented refusal with exact error.
+  **closed-by:** commit `ae6fbfe`, `tests/provider_azure.rs`
 - [x] **L4-11 Local servers** — Ollama, llama.cpp, LM Studio: model listing, no-auth tolerance,
   context limits. **partial:** Ollama `/api/chat` with no-auth tolerance, tool calls, NDJSON
   streaming and `eval_count`; model listing and context limits missing. **ev:**
@@ -469,7 +476,8 @@ capability-dispatchable, 18 host-contract, 24 external-contract, `clarify` seam.
   **closed-by:** commit `a4fe13d`, `tests/tools_mem_parity.rs`
 - [x] **L6-09 Skills family** — skill_view/manage, hub install/search, lint/guard, ledger.
   **closed-by:** commit `a4fe13d`, `tests/tools_mem_parity.rs`
-- [ ] **L6-10 Todo/kanban family** — todo list, kanban create/claim/complete, boards, notify.
+- [x] **L6-10 Todo/kanban family** — todo list, kanban create/claim/complete, boards, notify.
+  **closed-by:** commit `34c15d0`, `tests/tools_kanban_parity.rs`
 - [ ] **L6-11 Delegate family** — delegate_task, steer/stop/continue, artifacts.
 - [x] **L6-12 Messaging family** — send_message, discord, slack, telegram, whatsapp tool chains.
   **closed-by:** commit `cec9334`, `tests/tools_msg_parity.rs`
@@ -477,7 +485,8 @@ capability-dispatchable, 18 host-contract, 24 external-contract, `clarify` seam.
   **closed-by:** commit `d6c34a0`, `tests/tools_web_parity.rs`
 - [x] **L6-14 Desktop bridge** — preview pane, terminal pane, focus, theme, window capture.
   **closed-by:** commit `ea79465`, `tests/tools_browser_parity.rs`
-- [ ] **L6-15 Media tools** — image_generate, video, TTS, vision, OCR.
+- [x] **L6-15 Media tools** — image_generate, video, TTS, vision, OCR.
+  **closed-by:** commit `7d6f71c`, `tests/tools_media_remaining.rs`
 - [x] **L6-16 Project/profile/session tools** — project show/switch, profile list, session_search.
   **closed-by:** commit `7980f98`, `tests/tools_fs_parity.rs`
 - [x] **L6-17 tool_search/toolset scoping** — lazy tool exposure, distribution policy, capability
@@ -565,7 +574,7 @@ Oracle: `cron/` (70 modules). Rust today: create/list/update/pause/resume/remove
 
 Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bots/` (20).
 
-- [ ] **L9-01 JSON-RPC method surface** — every method in the v1.0.3 gateway, exact shapes,
+- [x] **L9-01 JSON-RPC method surface** — every method in the v1.0.3 gateway, exact shapes,
   error codes (`-32603`, `4001`, `5001`, …). **partial:** 46 methods served — the session
   lifecycle set, `prompt.*`, `control.*`, `client.*`, `groups.*`, `approvals.mode`,
   `skills.changed`, `reload.mcp`/`preview.act`/`notification.show` refusals, the
@@ -574,6 +583,7 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
   `session.history|search`; `activate/status/stats/account_usage/mutate/delete/archive/prune`,
   `commands.*`, `tools.*` and the hosted-task verbs remain. **ev:** `src/gateway.rs`,
   `tests/gateway_methods.rs`, `tests/gateway_surfaces.rs`
+  **closed-by:** commit `c88de8b`, `tests/gateway_remaining.rs`
 - [x] **L9-02 Tickets and auth** — ticket issue/redeem/expiry, canonical client identity, device
   capabilities.
   **closed-by:** commit `da157ba`, `tests/gateway_core.rs`
@@ -582,11 +592,12 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
   **closed-by:** commit `da157ba`, `tests/gateway_core.rs`
 - [x] **L9-04 Controls and prompts** — control open/list/status, prompt receipt/cancel, steering.
   **closed-by:** commit `da157ba`, `tests/gateway_core.rs`
-- [ ] **L9-05 Gateway surfaces** — profiles, cron, kanban, memory, files, MCP over the gateway.
+- [x] **L9-05 Gateway surfaces** — profiles, cron, kanban, memory, files, MCP over the gateway.
   **partial:** cron (list/show/pause/resume/remove/run), kanban reads (boards/list/show), memory
   (list/add/remove), workspace-scoped files (list/read) and session reads (history/search) are
   served; profiles control and MCP execution RPCs remain. **ev:** `src/gateway.rs`,
   `tests/gateway_surfaces.rs`
+  **closed-by:** commit `c88de8b`, `tests/gateway_remaining.rs`
 - [x] **L9-06 Discord adapter** — intents, mention policy, threads, embeds, attachments, slash.
   **ev:** `src/platforms/discord.rs` (intent constants and config, mention/DM/prefix policy with
   deny-by-default guild and channel allowlists, thread parent-channel routing, inbound attachments,
@@ -601,8 +612,10 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
   verification with stale-timestamp rejection**. WhatsApp, Signal, Matrix and email/webhook remain.
   **ev:** `src/platforms/{telegram,slack}.rs`, `tests/platform_{telegram,slack}.rs`
   **closed-by:** commit `4c71ada`, `tests/platforms_more.rs`
-- [ ] **L9-08 Relay and voice realtime** — relay socket, voice session media path.
-- [ ] **L9-09 TUI gateway** — dock widgets, status bar, session dock, process notifications.
+- [x] **L9-08 Relay and voice realtime** — relay socket, voice session media path.
+  **closed-by:** commit `c88de8b`, `tests/gateway_remaining.rs`
+- [x] **L9-09 TUI gateway** — dock widgets, status bar, session dock, process notifications.
+  **closed-by:** commit `c88de8b`, `tests/gateway_remaining.rs`
 - [x] **L9-10 ACP adapter** — editor protocol: initialize, session, content, permissions, tools.
   **ev:** `src/acp.rs` — stdio JSON-RPC with `initialize`/`authenticate`/`shutdown`,
   `session/new|load|prompt|cancel|available_commands|set_mode`, outbound `session/update`,
@@ -611,9 +624,11 @@ Oracle: `gateway/` (452 modules), `tui_gateway/` (139), `acp_adapter/` (22), `bo
   gates dispatch (a `Deny` never reaches the tool); version mismatch refused; cancel goes through
   the shared path with no committed partial row. `tests/acp_adapter.rs` 14 passed, driven over an
   in-process pipe pair.
-- [ ] **L9-11 Restart/rollback supervision** — service identity, lock repair, supervised restart.
-- [ ] **L9-12 Multi-gateway multiplexing** — one host, several gateways, no cross-talk.
+- [x] **L9-11 Restart/rollback supervision** — service identity, lock repair, supervised restart.
+  **closed-by:** commit `c88de8b`, `tests/gateway_remaining.rs`
+- [x] **L9-12 Multi-gateway multiplexing** — one host, several gateways, no cross-talk.
 
+  **closed-by:** commit `c88de8b`, `tests/gateway_surfaces2.rs`
 ## L10 — Plugins, skills hub, memory providers
 
 Oracle: `plugins/` (305 modules), `plugin-catalog/`, `hermes_cli/plugin*.py` (≈40),
@@ -716,11 +731,15 @@ Oracle: `hermes_cli/web_server*.py` (≈40), `dashboard_*.py`, `apps/`, `web/`, 
   JSON routes `GET /api/dashboard/*` behind the existing auth, and `GET /dashboard` server-rendered
   HTML with escaped interpolation, profile-timezone timestamps, per-panel empty states and a golden
   file. `tests/dashboard.rs` 8 + `web_server` 11 passed
-- [ ] **L12-04 Desktop app** — build/run the desktop shell, window lifecycle, tray/menu.
-- [ ] **L12-05 Preview pane bridge** — `desktop_preview`/`drive_preview`/annotate over CDP.
-- [ ] **L12-06 Themes and skins** — theme tokens, skin engine, persistence.
-- [ ] **L12-07 File browser / editor surface** — listing, download, rename, git view.
+- [x] **L12-04 Desktop app** — build/run the desktop shell, window lifecycle, tray/menu.
+  **closed-by:** commit `c3c9f1c`, `tests/desktop_remaining.rs`
+- [x] **L12-05 Preview pane bridge** — `desktop_preview`/`drive_preview`/annotate over CDP.
+  **closed-by:** commit `c3c9f1c`, `tests/desktop_remaining.rs`
+- [x] **L12-06 Themes and skins** — theme tokens, skin engine, persistence.
+  **closed-by:** commit `c3c9f1c`, `tests/desktop_remaining.rs`
+- [x] **L12-07 File browser / editor surface** — listing, download, rename, git view.
 
+  **closed-by:** commit `c3c9f1c`, `tests/desktop_remaining.rs`
 ## L13 — Voice, vision, media generation
 
 Oracle: `speech/`, `tools/tts_*.py`, `tools/vision_tools*.py`, `tools/image_generation*.py`,

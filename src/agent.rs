@@ -1325,6 +1325,7 @@ pub struct Agent {
     overrides: Mutex<SessionOverrides>,
     tool_search: Option<ToolSearchConfig>,
     compaction: Mutex<CompactionRuntime>,
+    api_timing: crate::stream_diag::ApiTimingState,
 }
 
 impl Agent {
@@ -1384,6 +1385,7 @@ impl Agent {
                 sessions: BTreeMap::new(),
                 pending: BTreeMap::new(),
             }),
+            api_timing: crate::stream_diag::ApiTimingState::new(),
         })
     }
 
@@ -2360,6 +2362,8 @@ impl Agent {
                 tools: &definitions,
                 system,
             };
+            let timing_guard = self.api_timing.start();
+            crate::stream_diag::turn_trace_begin("http_send", session);
             let (mut response, saw_text_delta) = if mode == CompletionMode::Streaming {
                 let mut sink = TurnDeltaSink::new(emit, Some(options));
                 let response = provider
@@ -2370,15 +2374,25 @@ impl Agent {
                 }
                 let saw = sink.text;
                 drop(sink);
+                drop(timing_guard);
                 (response, saw)
             } else {
-                (
-                    provider
-                        .execute_tool_calling(&request)
-                        .map_err(AppError::from)?,
-                    false,
-                )
+                let response = provider
+                    .execute_tool_calling(&request)
+                    .map_err(AppError::from)?;
+                drop(timing_guard);
+                (response, false)
             };
+            self.api_timing.mark("headers");
+            crate::stream_diag::turn_trace_begin("received", session);
+            if saw_text_delta {
+                self.api_timing.mark_first_output("text");
+            }
+            if let Some(stop) = response.finish_reason.as_deref() {
+                if crate::stream_diag::note_refusal(&self.api_timing, Some(stop)) {
+                    crate::stream_diag::turn_trace_mark("refusal_stop");
+                }
+            }
             // A provider call that straddled the turn cancellation/deadline must not commit
             // any row or emit text it produced after the boundary.
             if options

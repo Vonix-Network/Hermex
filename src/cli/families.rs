@@ -330,12 +330,7 @@ pub const FAMILIES: &[Family] = &[
         "WhatsApp integration setup",
         "usage: hermes whatsapp [-h] [--passkey-browser EXECUTABLE]",
     ),
-    refused(
-        "worktree.py",
-        "worktree",
-        "git worktree audit/prune/restore",
-        "usage: hermes worktree [-h] {list,ls,audit,prune,restore} ...",
-    ),
+    wired("worktree.py", "worktree"),
 ];
 
 struct ExtraCommand {

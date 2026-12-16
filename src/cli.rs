@@ -31,6 +31,7 @@ mod repl;
 mod setup;
 mod skills;
 mod update;
+pub mod worktree;
 
 pub use cron::CronArgs;
 pub use logs::LogsArgs;
@@ -147,6 +148,8 @@ pub enum Command {
     /// Build and launch the native desktop app
     #[command(alias = "gui")]
     Desktop(DesktopArgs),
+    /// Audit, reclaim and restore accumulated git worktrees
+    Worktree(worktree::WorktreeArgs),
 }
 
 #[derive(Debug, Args)]
@@ -855,6 +858,7 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
             crate::skin::skin_command(&home, ignore_user_config, command)
         }
         Some(Command::Desktop(args)) => crate::desktop::desktop_command(&home, &args),
+        Some(Command::Worktree(args)) => worktree::worktree_command(&home, args),
     }
 }
 

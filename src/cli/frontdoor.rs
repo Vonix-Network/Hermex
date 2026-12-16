@@ -11,6 +11,10 @@
 //!
 //! Everything else still goes through clap, with the display name pinned to
 //! `hermes` so no usage line leaks the crate's binary name.
+//!
+//! OAuth CLI-login HTTP route wiring (`web_routers/oauth_cli_login.py` →
+//! `/api/oauth/*`) remains deferred to L16-12 (see PORT-DECISIONS.md); the CLI
+//! front door only carries the provider OAuth command surface it already had.
 
 use std::ffi::OsString;
 
@@ -54,6 +58,52 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "update" => include_str!("help/update.txt"),
         "worktree" => include_str!("help/worktree.txt"),
         "kanban" => kanban_help(),
+        "acp" => include_str!("help/acp.txt"),
+        "approvals" => include_str!("help/approvals.txt"),
+        "auth" => include_str!("help/auth.txt"),
+        "backup" => include_str!("help/backup.txt"),
+        "browser" => include_str!("help/browser.txt"),
+        "bundles" => include_str!("help/bundles.txt"),
+        "checkpoints" => include_str!("help/checkpoints.txt"),
+        "clipboard" => include_str!("help/clipboard.txt"),
+        "cloud" => include_str!("help/cloud.txt"),
+        "codex-runtime" => include_str!("help/codex-runtime.txt"),
+        "completion" => include_str!("help/completion.txt"),
+        "computer-use" => include_str!("help/computer-use.txt"),
+        "connectors" => include_str!("help/connectors.txt"),
+        "console" => include_str!("help/console.txt"),
+        "curator" => include_str!("help/curator.txt"),
+        "dashboard" => include_str!("help/dashboard.txt"),
+        "debug" => include_str!("help/debug.txt"),
+        "desktop" => include_str!("help/desktop.txt"),
+        "dump" => include_str!("help/dump.txt"),
+        "egress" => include_str!("help/egress.txt"),
+        "fallback" => include_str!("help/fallback.txt"),
+        "hooks" => include_str!("help/hooks.txt"),
+        "import" => include_str!("help/import.txt"),
+        "insights" => include_str!("help/insights.txt"),
+        "journey" => include_str!("help/journey.txt"),
+        "login" => include_str!("help/login.txt"),
+        "logout" => include_str!("help/logout.txt"),
+        "migrate" => include_str!("help/migrate.txt"),
+        "moa" => include_str!("help/moa.txt"),
+        "monitoring" => include_str!("help/monitoring.txt"),
+        "pairing" => include_str!("help/pairing.txt"),
+        "pause" => include_str!("help/pause.txt"),
+        "peer" => include_str!("help/peer.txt"),
+        "pets" => include_str!("help/pets.txt"),
+        "prompt-size" => include_str!("help/prompt-size.txt"),
+        "secrets" => include_str!("help/secrets.txt"),
+        "security" => include_str!("help/security.txt"),
+        "skin" => include_str!("help/skin.txt"),
+        "slack" => include_str!("help/slack.txt"),
+        "uninstall" => include_str!("help/uninstall.txt"),
+        "usage" => include_str!("help/usage.txt"),
+        "vault" => include_str!("help/vault.txt"),
+        "verify" => include_str!("help/verify.txt"),
+        "webapp" => include_str!("help/webapp.txt"),
+        "webhook" => include_str!("help/webhook.txt"),
+        "whatsapp" => include_str!("help/whatsapp.txt"),
         _ => return None,
     })
 }
@@ -325,6 +375,12 @@ fn subcommand_help(command: &str, prefix: &[String]) -> Option<&'static str> {
         }
         ("worktree", [action]) if action.as_str() == "prune" => {
             Some(include_str!("help/worktree-prune.txt"))
+        }
+        ("worktree", [action]) if matches!(action.as_str(), "list" | "ls" | "audit") => {
+            Some(include_str!("help/worktree-list.txt"))
+        }
+        ("worktree", [action]) if action.as_str() == "restore" => {
+            Some(include_str!("help/worktree-restore.txt"))
         }
         _ => None,
     }

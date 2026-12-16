@@ -12,8 +12,8 @@ record; this ledger states where the candidate currently stands.
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
 - Branch: `port/full-v1.0.3-completion`
-- Active candidate HEAD: `62ed586d4312692bf9f54fa181ca690359271b6f`
-- Active candidate tree: `b9ce105d8291c2b4f61746ca8c7a5286192d1397`
+- Active candidate HEAD: `dfb93117e3b5c04fb5c33d2268816dffd8c5b67a`
+- Active candidate tree: `b0aca51fbd677f079421d403af63c3f7e24a80c2`
 - Candidate base: `b87b1a0fe06e56228cf82c84ff184c85544edeee`
 - Candidate base tree: `2925fab1b60ff082126ad8ae2a1b051ea703b1ef`
 - Candidate base label: interrupted-worker handoff checkpoint; not accepted (see the

@@ -154,6 +154,11 @@ impl ShutdownToken {
     }
 }
 
+struct OAuthSessionEntry {
+    provider: String,
+    session: Arc<crate::provider::plugin::ExternalLoginSession>,
+}
+
 struct ServerState {
     config: WebServerConfig,
     token: String,
@@ -161,6 +166,7 @@ struct ServerState {
     started: Instant,
     bus: EventBus,
     factory: ProviderFactory,
+    oauth_sessions: Mutex<HashMap<String, OAuthSessionEntry>>,
 }
 
 /// Bound but not-yet-running server.
@@ -296,6 +302,7 @@ impl WebServer {
             started: Instant::now(),
             bus: EventBus::default(),
             factory,
+            oauth_sessions: Mutex::new(HashMap::new()),
         });
         let (shutdown_sender, shutdown_receiver) = watch::channel(false);
         // One startup line: the operator needs the credential, and it must never be logged again.
@@ -1178,36 +1185,266 @@ impl Request {
     }
 }
 
-/// `/api/providers/oauth/{provider}/accounts[/{entry}]` (L16-12). The provider layer currently
-/// exposes no external-CLI sign-in profile (`login_args` / `external_process`), so the oracle's
-/// deterministic "no sign-in Hermes can run" 400 is the only truthful response; no accounts are
-/// invented and no process is spawned.
-fn oauth_cli_accounts_route(request: &Request, rest: &str) -> Response {
-    let Some((provider_id, suffix)) = rest.split_once("/accounts") else {
+fn oauth_detail(status: u16, detail: impl Into<String>) -> Response {
+    Response::json(status, &json!({"detail": detail.into()}))
+}
+
+fn oauth_json_body(request: &Request) -> Result<Value, Response> {
+    if request.body.iter().all(|byte| byte.is_ascii_whitespace()) {
+        return Ok(json!({}));
+    }
+    match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => Ok(Value::Object(map)),
+        Ok(_) => Err(oauth_detail(400, "request body must be a JSON object")),
+        Err(_) => Err(oauth_detail(400, "invalid JSON body")),
+    }
+}
+
+fn new_oauth_session_id() -> String {
+    let mut bytes = [0_u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// `GET /api/providers/oauth` (L16-12): the provider card catalog with the `cli_login`/`cli_missing`
+/// extras derived from registered external-process profiles.
+fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    use crate::provider::plugin::{
+        external_process_command_and_path, external_process_remote_acp_configured,
+        missing_command_message, registered_external_profiles,
+    };
+    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let home = &state.config.profile.home;
+    let mut providers = Vec::new();
+    for profile in registered_external_profiles() {
+        let provider_id = profile.provider_id.clone();
+        let name = if profile.display_name.trim().is_empty() {
+            provider_id.clone()
+        } else {
+            profile.display_name.clone()
+        };
+        let mut card = json!({
+            "id": provider_id.clone(),
+            "name": name,
+            "flow": "external",
+            "cli_command": format!("hermes auth add {provider_id}"),
+        });
+        if profile.has_cli_login() {
+            card["cli_login"] = json!({
+                "accounts": !profile.login_dir_env_var.trim().is_empty(),
+            });
+        }
+        if profile.auth_type == "external_process"
+            && !external_process_remote_acp_configured(&profile, &env)
+        {
+            let (_command, resolved, _stale) =
+                external_process_command_and_path(&profile, &env);
+            if resolved.is_none() {
+                card["cli_missing"] = json!(missing_command_message(
+                    &profile,
+                    &provider_id,
+                    &env,
+                    home,
+                ));
+            }
+        }
+        providers.push(card);
+    }
+    Response::json(200, &json!({"providers": providers}))
+}
+
+/// `/api/providers/oauth/{provider}/...` and `/api/providers/oauth/sessions/{id}` (L16-12).
+///
+/// A provider without a registered `external_process` + `login_args` profile keeps the
+/// deterministic "has no sign-in Hermes can run" 400 for accounts, so the existing contract is
+/// unchanged when the seam is unused.
+fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> Response {
+    use crate::provider::plugin::{
+        cli_login_profile, registered_external_profile, start_cli_login, CLI_LOGIN_FLOW,
+        CLI_LOGIN_PRIMARY,
+    };
+
+    if let Some(session_id) = rest.strip_prefix("sessions/") {
+        if request.method != "DELETE" {
+            return method_not_allowed(&request.method, "DELETE");
+        }
+        if session_id.is_empty() || session_id.contains('/') {
+            return Response::error(404, "not found");
+        }
+        let removed = state
+            .oauth_sessions
+            .lock()
+            .expect("oauth sessions")
+            .remove(session_id);
+        if let Some(entry) = removed {
+            entry.session.cancel();
+            return Response::json(200, &json!({"ok": true, "session_id": session_id}));
+        }
+        return Response::json(200, &json!({"ok": false, "message": "session not found"}));
+    }
+
+    let Some((provider_id, suffix)) = rest.split_once('/') else {
         return Response::error(404, "not found");
     };
     if provider_id.is_empty() || provider_id.contains('/') {
         return Response::error(404, "not found");
     }
-    let detail = format!("{provider_id} has no sign-in Hermes can run");
-    if suffix.is_empty() {
-        return if request.method == "GET" {
-            Response::json(400, &json!({"detail": detail}))
-        } else {
-            method_not_allowed(&request.method, "GET")
+
+    if suffix == "accounts" {
+        if request.method != "GET" {
+            return method_not_allowed(&request.method, "GET");
+        }
+        let detail = format!("{provider_id} has no sign-in Hermes can run");
+        return match cli_login_profile(provider_id) {
+            Some(_profile) => Response::json(
+                200,
+                &json!({"provider": provider_id, "accounts": []}),
+            ),
+            None => oauth_detail(400, detail),
         };
     }
-    let Some(entry_id) = suffix.strip_prefix('/') else {
-        return Response::error(404, "not found");
-    };
-    if entry_id.is_empty() || entry_id.contains('/') {
-        return Response::error(404, "not found");
+
+    if let Some(entry_id) = suffix.strip_prefix("accounts/") {
+        if entry_id.is_empty() || entry_id.contains('/') {
+            return Response::error(404, "not found");
+        }
+        if request.method != "DELETE" {
+            return method_not_allowed(&request.method, "DELETE");
+        }
+        let detail = format!("{provider_id} has no sign-in Hermes can run");
+        if cli_login_profile(provider_id).is_none() {
+            return oauth_detail(400, detail);
+        }
+        return oauth_detail(404, "No such account");
     }
-    if request.method == "DELETE" {
-        Response::json(400, &json!({"detail": detail}))
-    } else {
-        method_not_allowed(&request.method, "DELETE")
+
+    if suffix == "start" {
+        if request.method != "POST" {
+            return method_not_allowed(&request.method, "POST");
+        }
+        let body = match oauth_json_body(request) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let account = match body.get("account") {
+            None | Some(Value::Null) => CLI_LOGIN_PRIMARY,
+            Some(Value::String(value)) if !value.trim().is_empty() => value.trim(),
+            Some(Value::String(_)) => CLI_LOGIN_PRIMARY,
+            Some(_) => return oauth_detail(400, "account must be a string"),
+        };
+        let Some(profile) = cli_login_profile(provider_id) else {
+            let detail = if registered_external_profile(provider_id).is_some() {
+                format!(
+                    "{provider_id} uses an external CLI; run `hermes auth add {provider_id}` manually"
+                )
+            } else {
+                format!("Unknown provider {provider_id}")
+            };
+            return oauth_detail(400, detail);
+        };
+        let session = match start_cli_login(
+            &profile,
+            provider_id,
+            account,
+            &state.config.profile.home,
+            None,
+        ) {
+            Ok(session) => session,
+            Err(error) => return oauth_detail(error.status_code(), error.detail()),
+        };
+        let session_id = new_oauth_session_id();
+        state
+            .oauth_sessions
+            .lock()
+            .expect("oauth sessions")
+            .insert(
+                session_id.clone(),
+                OAuthSessionEntry {
+                    provider: provider_id.to_owned(),
+                    session,
+                },
+            );
+        return Response::json(
+            200,
+            &json!({
+                "session_id": session_id,
+                "flow": CLI_LOGIN_FLOW,
+                "account": account,
+                "expires_in": crate::provider::plugin::CLI_LOGIN_EXPIRES_IN,
+                "poll_interval": 1,
+            }),
+        );
     }
+
+    if suffix == "submit" {
+        if request.method != "POST" {
+            return method_not_allowed(&request.method, "POST");
+        }
+        let body = match oauth_json_body(request) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let Some(session_id) = body.get("session_id").and_then(Value::as_str) else {
+            return oauth_detail(400, "session_id and code are required");
+        };
+        let Some(code) = body.get("code").and_then(Value::as_str) else {
+            return oauth_detail(400, "session_id and code are required");
+        };
+        let entry = state
+            .oauth_sessions
+            .lock()
+            .expect("oauth sessions")
+            .get(session_id)
+            .map(|entry| (entry.provider.clone(), Arc::clone(&entry.session)));
+        let Some((session_provider, session)) = entry else {
+            return oauth_detail(404, "Session not found or expired");
+        };
+        if session_provider != provider_id {
+            return oauth_detail(400, "OAuth session mismatch");
+        }
+        return match session.submit(code) {
+            Ok(()) => Response::json(200, &json!({"ok": true, "status": "pending"})),
+            Err(error) => oauth_detail(error.status_code(), error.detail()),
+        };
+    }
+
+    if let Some(session_id) = suffix.strip_prefix("poll/") {
+        if request.method != "GET" {
+            return method_not_allowed(&request.method, "GET");
+        }
+        if session_id.is_empty() || session_id.contains('/') {
+            return Response::error(404, "not found");
+        }
+        let entry = state
+            .oauth_sessions
+            .lock()
+            .expect("oauth sessions")
+            .get(session_id)
+            .map(|entry| (entry.provider.clone(), Arc::clone(&entry.session)));
+        let Some((session_provider, session)) = entry else {
+            return oauth_detail(404, "Session not found or expired");
+        };
+        if session_provider != provider_id {
+            return oauth_detail(400, "OAuth session mismatch");
+        }
+        let poll = session.poll();
+        return Response::json(
+            200,
+            &json!({
+                "status": poll.status,
+                "account": poll.account,
+                "auth_url": poll.auth_url,
+                "callback_url": poll.callback_url,
+                "cli_message": poll.cli_message,
+                "error_message": poll.error_message,
+            }),
+        );
+    }
+
+    Response::error(404, "not found")
 }
 
 async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -> Response {
@@ -1247,8 +1484,10 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
             .unwrap_or_else(|| Response::error(404, "not found"))
     } else if request.path == "/api/ui-preferences" {
         crate::ui_preferences::handle(request, &state.config.profile)
+    } else if request.path == "/api/providers/oauth" {
+        oauth_catalog_route(state, request)
     } else if let Some(rest) = request.path.strip_prefix("/api/providers/oauth/") {
-        oauth_cli_accounts_route(request, rest)
+        oauth_cli_route(state, request, rest)
     } else if request.path == "/api/files" {
         upload_file(state, request).await
     } else if request.path == "/api" || request.path.starts_with("/api/") {

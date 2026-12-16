@@ -1,7 +1,7 @@
 //! Provider plugins (oracle: `providers/plugin_reload.py` and
 //! `hermes_cli/plugin_provider_requests.py`).
 //!
-//! Two seams live here:
+//! Three seams live here:
 //!
 //! 1. Reloadable provider trees: every Python plugin tree is fingerprinted, copied to a frozen
 //!    snapshot and imported under a versioned module name. A complete import publishes into a home
@@ -11,6 +11,11 @@
 //!    store or sees the token. Hermes resolves the credential itself, attaches the auth headers,
 //!    sends only to the provider's origin allowlist, never follows redirects and returns status,
 //!    headers and body.
+//! 3. External-process provider logins: the `login_args` profile seam that resolves a provider's
+//!    CLI, builds its scrubbed login environment, runs it under a timeout/cancel contract, parses
+//!    its sign-in URL without publishing split reads, and maps exit codes and failures into the
+//!    OAuth web routes' session poll shape. Secret values from the login environment are redacted
+//!    from output and error messages.
 //!
 //! Unlike the Python module this port models imports as explicit data (`ProviderStagingLayer`) so
 //! the publish/retain rules are testable without an interpreter. The on-disk tree fingerprint is a
@@ -32,8 +37,9 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const SKIP_DIRS: &[&str] = &[
     "__pycache__",
@@ -1439,3 +1445,1420 @@ fn decode_chunked_provider_body(mut body: &[u8]) -> Result<Vec<u8>, ProviderRequ
         body = &body[size + 2..];
     }
 }
+
+// ---------------------------------------------------------------------------
+// External-process provider profiles and the `login_args` CLI seam
+// ---------------------------------------------------------------------------
+
+/// OAuth session flow name for an external-process provider sign-in.
+pub const CLI_LOGIN_FLOW: &str = "cli_login";
+/// Default account id: the profile's own login.
+pub const CLI_LOGIN_PRIMARY: &str = "primary";
+/// Account id that mints a fresh login directory under `cli-logins/<provider>/`.
+pub const CLI_LOGIN_NEW: &str = "new";
+/// Poll response fields shared with the dashboard URL flow.
+pub const CLI_LOGIN_EXPIRES_IN: u64 = 15 * 60;
+/// Dashboard poll cadence in seconds.
+pub const CLI_LOGIN_POLL_INTERVAL: f64 = 1.0;
+/// Output retained from the sign-in process (characters).
+pub const CLI_LOGIN_OUTPUT_CAP: usize = 16_384;
+/// Raw output retained before ANSI stripping so escape sequences split across reads still parse.
+const RAW_OUTPUT_CAP: usize = 65_536;
+/// Default time a sign-in process may run before it is killed.
+pub const CLI_LOGIN_DEFAULT_TIMEOUT_MS: u64 = CLI_LOGIN_EXPIRES_IN * 1000;
+
+/// External-process fields of a provider profile, parsed from plugin/profile data.
+///
+/// The existing [`ProviderProfileRegistration`] already carries the auth-independent fields
+/// (`login_dir_env_var`, `serves_cli_logins`, `missing_command_hint`, `login_env`); its extensible
+/// `fields` map carries the process/login keys (`auth_type`, `process_command`, `process_args`,
+/// `process_command_env_vars`, `process_args_env_var`, `login_args`, `base_url`,
+/// `base_url_env_var`, ...). Keeping this as its own value avoids changing that public struct's
+/// literal shape while giving the web routes one typed view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalProcessProfile {
+    pub provider_id: String,
+    pub display_name: String,
+    pub auth_type: String,
+    pub process_command: String,
+    pub process_args: Vec<String>,
+    pub process_command_env_vars: Vec<String>,
+    pub process_args_env_var: String,
+    pub login_args: Vec<String>,
+    pub login_dir_env_var: String,
+    pub login_env: BTreeMap<String, String>,
+    pub missing_command_hint: Option<String>,
+    pub base_url: String,
+    pub base_url_env_var: String,
+    pub serves_cli_logins: Vec<String>,
+    pub aliases: Vec<String>,
+    pub secret_env_vars: Vec<String>,
+    pub login_timeout: Duration,
+}
+
+impl Default for ExternalProcessProfile {
+    fn default() -> Self {
+        Self {
+            provider_id: String::new(),
+            display_name: String::new(),
+            auth_type: "api_key".to_owned(),
+            process_command: String::new(),
+            process_args: Vec::new(),
+            process_command_env_vars: Vec::new(),
+            process_args_env_var: String::new(),
+            login_args: Vec::new(),
+            login_dir_env_var: String::new(),
+            login_env: BTreeMap::new(),
+            missing_command_hint: None,
+            base_url: String::new(),
+            base_url_env_var: String::new(),
+            serves_cli_logins: Vec::new(),
+            aliases: Vec::new(),
+            secret_env_vars: Vec::new(),
+            login_timeout: Duration::from_millis(CLI_LOGIN_DEFAULT_TIMEOUT_MS),
+        }
+    }
+}
+
+impl ExternalProcessProfile {
+    /// True when this profile declares the external-process sign-in CLI Hermes can run.
+    pub fn has_cli_login(&self) -> bool {
+        self.auth_type == "external_process" && !self.login_args.is_empty()
+    }
+
+    /// Build the typed external-process view from an existing registration.
+    pub fn from_registration(registration: &ProviderProfileRegistration) -> Self {
+        let fields: serde_json::Map<String, Value> = registration
+            .fields
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let field_str = |key: &str| value_string(fields.get(key), key).ok().flatten();
+        let mut profile = Self::from_fields_object(&fields, &registration.name);
+        if let Some(display_name) = field_str("display_name") {
+            profile.display_name = display_name;
+        }
+        if let Some(login_dir_env_var) = &registration.login_dir_env_var {
+            let trimmed = login_dir_env_var.trim();
+            if !trimmed.is_empty() {
+                profile.login_dir_env_var = trimmed.to_owned();
+            }
+        }
+        if !registration.serves_cli_logins.is_empty() {
+            profile.serves_cli_logins = registration.serves_cli_logins.clone();
+        }
+        if registration.missing_command_hint.is_some() {
+            profile.missing_command_hint = registration.missing_command_hint.clone();
+        }
+        if !registration.login_env.is_empty() {
+            profile.login_env = registration.login_env.clone();
+        }
+        if let Some(Value::Object(extra)) = fields.get("login_env") {
+            for (key, value) in extra {
+                if let Some(value) = value.as_str() {
+                    profile.login_env.insert(key.clone(), value.to_owned());
+                }
+            }
+        }
+        profile
+    }
+
+    /// Parse a profile from a JSON object, accepting fields either at the top level or nested under
+    /// `fields` (the plugin profile layout).
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "provider profile must be a JSON object".to_owned())?;
+        let mut merged = serde_json::Map::new();
+        if let Some(Value::Object(fields)) = object.get("fields") {
+            for (key, value) in fields {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+        for (key, value) in object {
+            if key != "fields" {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+        let merged = Value::Object(merged);
+        let provider_id = merged
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| merged.get("id").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| "provider profile requires a non-empty name".to_owned())?
+            .to_owned();
+        let fields = merged
+            .as_object()
+            .ok_or_else(|| "provider profile must be a JSON object".to_owned())?;
+        for key in [
+            "process_args",
+            "process_command_env_vars",
+            "login_args",
+            "serves_cli_logins",
+            "aliases",
+            "secret_env_vars",
+        ] {
+            value_string_list(fields.get(key), key)?;
+        }
+        for key in [
+            "auth_type",
+            "process_command",
+            "process_args_env_var",
+            "base_url",
+            "base_url_env_var",
+        ] {
+            value_string(fields.get(key), key)?;
+        }
+        let mut profile = Self::from_fields_object(fields, &provider_id);
+        if let Some(name) = value_string(fields.get("display_name"), "display_name")? {
+            profile.display_name = name;
+        }
+        for key in ["missing_command_hint", "login_dir_env_var"] {
+            if let Some(value) = value_string(fields.get(key), key)? {
+                if key == "missing_command_hint" {
+                    profile.missing_command_hint = Some(value);
+                } else {
+                    profile.login_dir_env_var = value;
+                }
+            }
+        }
+        if let Some(Value::Object(env)) = fields.get("login_env") {
+            for (key, value) in env {
+                let value = value
+                    .as_str()
+                    .ok_or_else(|| format!("login_env.{key} must be a string"))?;
+                profile.login_env.insert(key.clone(), value.to_owned());
+            }
+        }
+        if let Some(timeout) = numeric_value(fields.get("login_timeout_ms")) {
+            profile.login_timeout = Duration::from_millis(timeout);
+        }
+        Ok(profile)
+    }
+
+    fn from_fields_object(
+        fields: &serde_json::Map<String, Value>,
+        provider_id: &str,
+    ) -> Self {
+        let mut profile = Self {
+            provider_id: provider_id.to_owned(),
+            display_name: provider_id.to_owned(),
+            ..Self::default()
+        };
+        let explicit_auth = value_string(fields.get("auth_type"), "auth_type").ok().flatten();
+        let process_hint =
+            fields.contains_key("process_command") || fields.contains_key("login_args");
+        profile.auth_type = explicit_auth.unwrap_or_else(|| {
+            if process_hint {
+                "external_process".to_owned()
+            } else {
+                "api_key".to_owned()
+            }
+        });
+        if let Some(command) = value_string(fields.get("process_command"), "process_command")
+            .ok()
+            .flatten()
+        {
+            profile.process_command = command;
+        }
+        profile.process_args =
+            value_string_list(fields.get("process_args"), "process_args").unwrap_or_default();
+        profile.process_command_env_vars =
+            value_string_list(fields.get("process_command_env_vars"), "process_command_env_vars")
+                .unwrap_or_default();
+        profile.process_args_env_var =
+            value_string(fields.get("process_args_env_var"), "process_args_env_var")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+        profile.login_args =
+            value_string_list(fields.get("login_args"), "login_args").unwrap_or_default();
+        profile.login_dir_env_var =
+            value_string(fields.get("login_dir_env_var"), "login_dir_env_var")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+        profile.missing_command_hint =
+            value_string(fields.get("missing_command_hint"), "missing_command_hint")
+                .ok()
+                .flatten();
+        profile.base_url = value_string(fields.get("base_url"), "base_url")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        profile.base_url_env_var = value_string(fields.get("base_url_env_var"), "base_url_env_var")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        profile.serves_cli_logins =
+            value_string_list(fields.get("serves_cli_logins"), "serves_cli_logins")
+                .unwrap_or_default();
+        profile.aliases =
+            value_string_list(fields.get("aliases"), "aliases").unwrap_or_default();
+        profile.secret_env_vars =
+            value_string_list(fields.get("secret_env_vars"), "secret_env_vars")
+                .unwrap_or_default();
+        if let Some(timeout) = numeric_value(fields.get("login_timeout_ms")) {
+            profile.login_timeout = Duration::from_millis(timeout);
+        }
+        profile
+    }
+}
+
+/// Parse a list (or map) of profile objects into external-process profiles.
+pub fn parse_provider_profiles(value: &Value) -> Result<Vec<ExternalProcessProfile>, String> {
+    match value {
+        Value::Array(items) => items.iter().map(ExternalProcessProfile::from_value).collect(),
+        Value::Object(map) => {
+            if let Some(Value::Array(items)) = map.get("providers") {
+                return items
+                    .iter()
+                    .map(ExternalProcessProfile::from_value)
+                    .collect();
+            }
+            if map.contains_key("name") || map.contains_key("id") || map.contains_key("fields") {
+                return Ok(vec![ExternalProcessProfile::from_value(value)?]);
+            }
+            let mut profiles = Vec::new();
+            for (name, entry) in map {
+                let mut entry = entry.clone();
+                let Some(object) = entry.as_object_mut() else {
+                    return Err(format!("provider profile {name} must be an object"));
+                };
+                if !object.contains_key("name") && !object.contains_key("id") {
+                    object.insert("name".to_owned(), Value::String(name.clone()));
+                }
+                profiles.push(ExternalProcessProfile::from_value(&entry)?);
+            }
+            Ok(profiles)
+        }
+        _ => Err("provider profiles must be an array or object".to_owned()),
+    }
+}
+
+fn value_string(value: Option<&Value>, key: &str) -> Result<Option<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Some(_) => Err(format!("{key} must be a string")),
+    }
+}
+
+fn value_string_list(value: Option<&Value>, key: &str) -> Result<Vec<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(text)) => {
+            if text.trim().is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![text.clone()])
+            }
+        }
+        Some(Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                item.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("{key}[{index}] must be a string"))
+            })
+            .collect(),
+        Some(_) => Err(format!("{key} must be a string or array of strings")),
+    }
+}
+
+fn numeric_value(value: Option<&Value>) -> Option<u64> {
+    match value? {
+        Value::Number(number) => number.as_u64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+// --- Registered external-process profiles -----------------------------------
+
+#[derive(Default)]
+struct ExternalProfileRegistry {
+    profiles: BTreeMap<String, ExternalProcessProfile>,
+    aliases: BTreeMap<String, String>,
+}
+
+static EXTERNAL_PROFILES: LazyLock<RwLock<ExternalProfileRegistry>> =
+    LazyLock::new(|| RwLock::new(ExternalProfileRegistry::default()));
+
+/// Register an external-process profile and its aliases.
+pub fn register_external_profile(profile: ExternalProcessProfile) {
+    if profile.provider_id.trim().is_empty() {
+        return;
+    }
+    let provider_id = profile.provider_id.clone();
+    let mut registry = EXTERNAL_PROFILES.write().expect("external profile registry");
+    registry
+        .aliases
+        .retain(|_, target| target != &provider_id);
+    for alias in &profile.aliases {
+        let alias = alias.trim();
+        if !alias.is_empty() && alias != provider_id {
+            registry
+                .aliases
+                .insert(alias.to_owned(), provider_id.clone());
+        }
+    }
+    registry.profiles.insert(provider_id, profile);
+}
+
+/// Register the external-process view of an existing provider profile registration.
+pub fn register_provider_profile(registration: &ProviderProfileRegistration) {
+    register_external_profile(ExternalProcessProfile::from_registration(registration));
+}
+
+/// Remove a profile and every alias pointing at it.
+pub fn unregister_external_profile(provider_id: &str) {
+    let mut registry = EXTERNAL_PROFILES.write().expect("external profile registry");
+    registry.profiles.remove(provider_id);
+    registry
+        .aliases
+        .retain(|_, target| target != provider_id);
+}
+
+/// Clear the registry (tests and plugin reload teardown).
+pub fn clear_external_profiles() {
+    let mut registry = EXTERNAL_PROFILES.write().expect("external profile registry");
+    registry.profiles.clear();
+    registry.aliases.clear();
+}
+
+/// Look up any registered external-process profile by id or alias.
+pub fn registered_external_profile(provider_id: &str) -> Option<ExternalProcessProfile> {
+    let registry = EXTERNAL_PROFILES.read().expect("external profile registry");
+    if let Some(profile) = registry.profiles.get(provider_id) {
+        return Some(profile.clone());
+    }
+    let canonical = registry.aliases.get(provider_id)?;
+    registry.profiles.get(canonical).cloned()
+}
+
+/// Look up the profile only when it declares a runnable CLI login.
+pub fn cli_login_profile(provider_id: &str) -> Option<ExternalProcessProfile> {
+    registered_external_profile(provider_id).filter(ExternalProcessProfile::has_cli_login)
+}
+
+/// All registered external-process profiles in deterministic id order.
+pub fn registered_external_profiles() -> Vec<ExternalProcessProfile> {
+    EXTERNAL_PROFILES
+        .read()
+        .expect("external profile registry")
+        .profiles
+        .values()
+        .cloned()
+        .collect()
+}
+
+// --- Command resolution and login errors -----------------------------------
+
+/// Resolve the configured command from its profile/env overrides, falling back to the profile's
+/// default when a pinned override is stale.
+pub fn external_process_command(
+    profile: &ExternalProcessProfile,
+    env: &BTreeMap<String, String>,
+) -> String {
+    for name in &profile.process_command_env_vars {
+        if let Some(value) = env.get(name).map(|value| value.trim()) {
+            if !value.is_empty() {
+                return value.to_owned();
+            }
+        }
+    }
+    profile.process_command.clone()
+}
+
+/// Resolve an executable path: explicit paths are checked directly, bare names are searched on
+/// `PATH` and the user-local bin directory.
+pub fn resolve_external_process_command(
+    command: &str,
+    env: &BTreeMap<String, String>,
+) -> Option<PathBuf> {
+    let command = command.trim();
+    if command.is_empty() {
+        return None;
+    }
+    let expanded = expand_command_path(command, env);
+    if expanded.components().count() > 1 || expanded.is_absolute() {
+        let path = if expanded.is_absolute() {
+            expanded
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(expanded)
+        };
+        return is_executable_file(&path).then_some(path);
+    }
+    let mut directories: Vec<PathBuf> = Vec::new();
+    if let Some(path_var) = env.get("PATH") {
+        for entry in std::env::split_paths(path_var) {
+            if !entry.as_os_str().is_empty() {
+                directories.push(entry);
+            }
+        }
+    } else if let Ok(path_var) = std::env::var("PATH") {
+        directories.extend(std::env::split_paths(&path_var));
+    }
+    if let Some(home) = env
+        .get("HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+    {
+        let local_bin = home.join(".local").join("bin");
+        if !directories.contains(&local_bin) {
+            directories.push(local_bin);
+        }
+    }
+    directories
+        .into_iter()
+        .map(|directory| directory.join(&expanded))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+fn expand_command_path(command: &str, env: &BTreeMap<String, String>) -> PathBuf {
+    let mut text = command.to_owned();
+    if let Some(rest) = text.strip_prefix("~/") {
+        if let Some(home) = env.get("HOME") {
+            text = format!("{home}/{rest}");
+        }
+    }
+    if let Some(rest) = text.strip_prefix('$') {
+        if let Some((name, suffix)) = rest.split_once('/') {
+            if let Some(value) = env.get(name) {
+                text = format!("{value}/{suffix}");
+            }
+        } else if let Some(value) = env.get(rest) {
+            text = value.clone();
+        }
+    }
+    PathBuf::from(text)
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Resolve the effective execution command and its path. Returns the selected command, resolved
+/// executable, and stale override `(var, value)` when a pinned override fell back.
+pub fn external_process_command_and_path(
+    profile: &ExternalProcessProfile,
+    env: &BTreeMap<String, String>,
+) -> (String, Option<PathBuf>, Option<(String, String)>) {
+    let command = external_process_command(profile, env);
+    if let Some(path) = resolve_external_process_command(&command, env) {
+        return (command, Some(path), None);
+    }
+    let default = profile.process_command.trim();
+    if default.is_empty() || default == command {
+        return (command, None, None);
+    }
+    if let Some(path) = resolve_external_process_command(default, env) {
+        let stale = profile.process_command_env_vars.iter().find_map(|name| {
+            env.get(name)
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .map(|value| (name.clone(), value.to_owned()))
+        });
+        return (default.to_owned(), Some(path), stale);
+    }
+    (command, None, None)
+}
+
+/// Oracle-compatible refusal text when the sign-in CLI cannot be found.
+pub fn missing_command_message(
+    profile: &ExternalProcessProfile,
+    provider_id: &str,
+    env: &BTreeMap<String, String>,
+    hermes_home: &Path,
+) -> String {
+    let label = if profile.display_name.trim().is_empty() {
+        provider_id
+    } else {
+        profile.display_name.trim()
+    };
+    let default = if profile.process_command.trim().is_empty() {
+        "(none configured)".to_owned()
+    } else {
+        profile.process_command.trim().to_owned()
+    };
+    let hint = profile
+        .missing_command_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|hint| !hint.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if let Some(first) = profile.process_command_env_vars.first() {
+                format!(
+                    "Install it, or set {first} to its full path, then try again."
+                )
+            } else {
+                "Install it, then try again.".to_owned()
+            }
+        });
+    let stale = profile.process_command_env_vars.iter().find_map(|name| {
+        env.get(name)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .map(|value| (name.clone(), value.to_owned()))
+    });
+    if let Some((name, value)) = stale {
+        let home = display_hermes_home(hermes_home);
+        format!(
+            "{name} points at {value}, which isn't there, and Hermes can't find `{default}` either. Remove {name} from {home}/.env (or point it at the new path). {hint}"
+        )
+    } else {
+        format!("{label} needs the `{default}` command, and Hermes can't find it. {hint}")
+    }
+}
+
+fn display_hermes_home(home: &Path) -> String {
+    if let Some(home_dir) = std::env::var_os("HOME") {
+        let home_dir = PathBuf::from(home_dir);
+        if let Ok(relative) = home.relative_to(&home_dir) {
+            if relative.as_os_str().is_empty() {
+                return "~".to_owned();
+            }
+            return format!("~/{}", relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    home.display().to_string()
+}
+
+trait PathRelativeTo {
+    fn relative_to(&self, base: &Path) -> Result<PathBuf, ()>;
+}
+
+impl PathRelativeTo for Path {
+    fn relative_to(&self, base: &Path) -> Result<PathBuf, ()> {
+        self.strip_prefix(base).map(Path::to_path_buf).map_err(|_| ())
+    }
+}
+
+/// True when the profile configures a remote `acp+tcp://` endpoint through `base_url_env_var`; such
+/// a provider is configured and must not be reported `cli_missing`.
+pub fn external_process_remote_acp_configured(
+    profile: &ExternalProcessProfile,
+    env: &BTreeMap<String, String>,
+) -> bool {
+    !profile.base_url_env_var.trim().is_empty()
+        && env
+            .get(profile.base_url_env_var.trim())
+            .map(|value| value.trim().starts_with("acp+tcp://"))
+            .unwrap_or(false)
+}
+
+/// Status-bearing login seam errors, mapped to HTTP status codes by the web routes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliLoginError {
+    BadRequest(String),
+    NotFound(String),
+    Conflict(String),
+    MissingCommand(String),
+    NotSupported(String),
+    Spawn { command: String, message: String },
+}
+
+impl CliLoginError {
+    pub fn status_code(&self) -> u16 {
+        match self {
+            Self::NotFound(_) => 404,
+            Self::Conflict(_) => 409,
+            Self::BadRequest(_)
+            | Self::MissingCommand(_)
+            | Self::NotSupported(_)
+            | Self::Spawn { .. } => 400,
+        }
+    }
+
+    pub fn detail(&self) -> String {
+        match self {
+            Self::BadRequest(message)
+            | Self::NotFound(message)
+            | Self::Conflict(message)
+            | Self::MissingCommand(message)
+            | Self::NotSupported(message) => message.clone(),
+            Self::Spawn { command, message } => {
+                format!("Could not start `{command}`: {message}")
+            }
+        }
+    }
+}
+
+// --- Login session state and output parsing --------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginPoll {
+    pub status: String,
+    pub account: String,
+    pub auth_url: Option<String>,
+    pub callback_url: Option<String>,
+    pub cli_message: Option<String>,
+    pub error_message: Option<String>,
+}
+
+struct LoginRuntimeState {
+    raw_output: String,
+    output: String,
+    reply: Option<String>,
+    ended: bool,
+    auth_url: Option<String>,
+    callback_url: Option<String>,
+    status: String,
+    error_message: Option<String>,
+}
+
+/// One running external-process sign-in. The process runs in its own group, is read on background
+/// threads, and is killed on timeout or [`Self::cancel`].
+pub struct ExternalLoginSession {
+    provider: String,
+    account: String,
+    login_dir: Option<PathBuf>,
+    workdir: PathBuf,
+    record_path: Option<PathBuf>,
+    state: Arc<Mutex<LoginRuntimeState>>,
+    stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
+    cancelled: Arc<AtomicBool>,
+    secrets: Vec<String>,
+}
+
+impl ExternalLoginSession {
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    pub fn login_dir(&self) -> Option<&Path> {
+        self.login_dir.as_deref()
+    }
+
+    /// Snapshot the poll fields, first refreshing the `BROWSER` callback recorder.
+    pub fn poll(&self) -> LoginPoll {
+        self.refresh_callback_url();
+        let state = self.state.lock().expect("login state");
+        let cli_message = state
+            .reply
+            .as_deref()
+            .and_then(|reply| last_meaningful_line(reply, &self.secrets));
+        let error_message = state
+            .error_message
+            .as_deref()
+            .map(|message| redact_secrets(message, &self.secrets));
+        LoginPoll {
+            status: state.status.clone(),
+            account: self.account.clone(),
+            auth_url: state.auth_url.clone(),
+            callback_url: state.callback_url.clone(),
+            cli_message,
+            error_message,
+        }
+    }
+
+    /// Feed a verification code to the waiting process' stdin and reset its reply buffer.
+    pub fn submit(&self, code: &str) -> Result<(), CliLoginError> {
+        let code = code.trim();
+        if code.is_empty() {
+            return Err(CliLoginError::Conflict(
+                "The sign-in is no longer waiting for a code".to_owned(),
+            ));
+        }
+        let mut stdin = self.stdin.lock().expect("login stdin");
+        {
+            let state = self.state.lock().expect("login state");
+            if state.status != "pending" {
+                return Err(CliLoginError::Conflict(
+                    "The sign-in is no longer waiting for a code".to_owned(),
+                ));
+            }
+        }
+        let Some(pipe) = stdin.as_mut() else {
+            return Err(CliLoginError::Conflict(
+                "The sign-in is no longer waiting for a code".to_owned(),
+            ));
+        };
+        {
+            let mut state = self.state.lock().expect("login state");
+            state.reply = Some(String::new());
+        }
+        if pipe.write_all(code.as_bytes()).is_err()
+            || pipe.write_all(b"\n").is_err()
+            || pipe.flush().is_err()
+        {
+            return Err(CliLoginError::Conflict(
+                "The sign-in is no longer waiting for a code".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Cancel the sign-in; the process group is killed and the session becomes `cancelled`.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    fn refresh_callback_url(&self) {
+        let Some(path) = &self.record_path else {
+            return;
+        };
+        let Ok(contents) = fs::read_to_string(path) else {
+            return;
+        };
+        let contents = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
+        let Some(line) = contents.lines().next() else {
+            return;
+        };
+        let line = line.trim();
+        if is_full_url(line) {
+            let mut state = self.state.lock().expect("login state");
+            if state.callback_url.is_none() {
+                state.callback_url = Some(line.to_owned());
+            }
+        }
+    }
+}
+
+impl Drop for ExternalLoginSession {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.workdir);
+    }
+}
+
+/// Start a running CLI login session for `provider_id`/`account`.
+pub fn start_cli_login(
+    profile: &ExternalProcessProfile,
+    provider_id: &str,
+    account: &str,
+    hermes_home: &Path,
+    base_env: Option<&BTreeMap<String, String>>,
+) -> Result<Arc<ExternalLoginSession>, CliLoginError> {
+    if !profile.has_cli_login() {
+        return Err(CliLoginError::NotSupported(format!(
+            "{provider_id} has no sign-in Hermes can run"
+        )));
+    }
+    let account = {
+        let trimmed = account.trim();
+        if trimmed.is_empty() {
+            CLI_LOGIN_PRIMARY
+        } else {
+            trimmed
+        }
+    };
+    let base = match base_env {
+        Some(env) => env.clone(),
+        None => std::env::vars().collect(),
+    };
+    let (command, resolved, _stale) = external_process_command_and_path(profile, &base);
+    let Some(binary) = resolved else {
+        return Err(CliLoginError::MissingCommand(missing_command_message(
+            profile,
+            provider_id,
+            &base,
+            hermes_home,
+        )));
+    };
+
+    let sequence = CLI_LOGIN_SEQUENCE.fetch_add(1, Ordering::SeqCst);
+    let workdir = std::env::temp_dir().join(format!(
+        "hermes-cli-login-{}-{sequence}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&workdir).map_err(|error| CliLoginError::BadRequest(format!(
+        "Could not prepare the sign-in workspace: {error}"
+    )))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&workdir, fs::Permissions::from_mode(0o700));
+    }
+
+    let mut cleanup_dirs = vec![workdir.clone()];
+    let login_dir = match login_directory_for_account(profile, provider_id, account, hermes_home) {
+        Ok((login_dir, created)) => {
+            if let Some(created) = &created {
+                cleanup_dirs.push(created.clone());
+            }
+            (login_dir, created)
+        }
+        Err(error) => {
+            remove_all(&cleanup_dirs);
+            return Err(error);
+        }
+    };
+    let (login_dir, created_login_dir) = login_dir;
+
+    let (record_path, recorder_path) = prepare_browser_recorder(&workdir);
+    let mut env = base.clone();
+    for (key, value) in &profile.login_env {
+        env.insert(key.clone(), value.clone());
+    }
+    if let (Some(login_dir), var) = (&login_dir, profile.login_dir_env_var.trim()) {
+        if !var.is_empty() {
+            env.insert(var.to_owned(), login_dir.to_string_lossy().into_owned());
+        }
+    }
+    if let Some(recorder) = &recorder_path {
+        env.insert("BROWSER".to_owned(), recorder.to_string_lossy().into_owned());
+    }
+    let secrets = collect_secret_values(profile, &env);
+
+    let mut command_builder = std::process::Command::new(&binary);
+    command_builder
+        .args(&profile.login_args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .current_dir(&workdir)
+        .env_clear();
+    for (key, value) in &env {
+        command_builder.env(key, value);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command_builder.process_group(0);
+    }
+    let mut child = match command_builder.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            remove_all(&cleanup_dirs);
+            return Err(CliLoginError::Spawn {
+                command: display_command(&binary, &command),
+                message: error.to_string(),
+            });
+        }
+    };
+    let pid = child.id();
+
+    let state = Arc::new(Mutex::new(LoginRuntimeState {
+        raw_output: String::new(),
+        output: String::new(),
+        reply: None,
+        ended: false,
+        auth_url: None,
+        callback_url: None,
+        status: "pending".to_owned(),
+        error_message: None,
+    }));
+    let stdin = Arc::new(Mutex::new(child.stdin.take()));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let remaining_readers = Arc::new(AtomicUsize::new(0));
+
+    if let Some(stdout) = child.stdout.take() {
+        remaining_readers.fetch_add(1, Ordering::SeqCst);
+        spawn_output_reader(
+            stdout,
+            Arc::clone(&state),
+            Arc::clone(&remaining_readers),
+        );
+    }
+    if let Some(stderr) = child.stderr.take() {
+        remaining_readers.fetch_add(1, Ordering::SeqCst);
+        spawn_output_reader(
+            stderr,
+            Arc::clone(&state),
+            Arc::clone(&remaining_readers),
+        );
+    }
+
+    let timeout = profile.login_timeout;
+    let started = Instant::now();
+    let waiter_state = Arc::clone(&state);
+    let waiter_cancelled = Arc::clone(&cancelled);
+    let waiter_secrets = secrets.clone();
+    let waiter_created_dir = created_login_dir.clone();
+    std::thread::spawn(move || {
+        let mut timed_out = false;
+        let mut exit_code: Option<i32> = None;
+        let mut success = false;
+        loop {
+            if waiter_cancelled.load(Ordering::SeqCst) {
+                break;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    success = status.success();
+                    exit_code = status
+                        .code()
+                        .or_else(|| signal_exit_code(&status));
+                    break;
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+            if started.elapsed() >= timeout {
+                timed_out = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let cancelled_now = waiter_cancelled.load(Ordering::SeqCst);
+        if cancelled_now || timed_out {
+            kill_child(&mut child, pid);
+            let _ = child.wait();
+        }
+        let reader_deadline = Instant::now() + Duration::from_millis(500);
+        while remaining_readers.load(Ordering::SeqCst) > 0
+            && Instant::now() < reader_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if cancelled_now || timed_out || !success {
+            if let Some(created) = waiter_created_dir {
+                let _ = fs::remove_dir_all(created);
+            }
+        }
+        {
+            let mut state = waiter_state.lock().expect("login state");
+            state.ended = true;
+            update_auth_url(&mut state, true);
+            if cancelled_now {
+                state.status = "cancelled".to_owned();
+            } else if timed_out {
+                state.status = "error".to_owned();
+                state.error_message = Some("The sign-in timed out. Start it again.".to_owned());
+            } else if success {
+                state.status = "approved".to_owned();
+            } else {
+                let message = last_meaningful_line(&state.output, &waiter_secrets)
+                    .unwrap_or_else(|| match exit_code {
+                        Some(code) => {
+                            format!("The sign-in did not finish (exit code {code}).")
+                        }
+                        None => "The sign-in did not finish.".to_owned(),
+                    });
+                state.status = "error".to_owned();
+                state.error_message = Some(redact_secrets(&message, &waiter_secrets));
+            }
+        }
+    });
+
+    Ok(Arc::new(ExternalLoginSession {
+        provider: provider_id.to_owned(),
+        account: account.to_owned(),
+        login_dir,
+        workdir,
+        record_path,
+        state,
+        stdin,
+        cancelled,
+        secrets,
+    }))
+}
+
+static CLI_LOGIN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+fn signal_exit_code(status: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        return status.signal().map(|signal| -signal);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
+fn display_command(binary: &Path, configured: &str) -> String {
+    let binary_text = binary.to_string_lossy();
+    if binary_text.as_ref() == configured.trim() {
+        binary_text.into_owned()
+    } else {
+        format!("{binary_text} ({configured})")
+    }
+}
+
+fn login_directory_for_account(
+    profile: &ExternalProcessProfile,
+    provider_id: &str,
+    account: &str,
+    hermes_home: &Path,
+) -> Result<(Option<PathBuf>, Option<PathBuf>), CliLoginError> {
+    if account == CLI_LOGIN_PRIMARY {
+        return Ok((None, None));
+    }
+    if profile.login_dir_env_var.trim().is_empty() {
+        return Err(CliLoginError::NotSupported(format!(
+            "{provider_id} keeps one login per profile; it cannot add accounts"
+        )));
+    }
+    if account == CLI_LOGIN_NEW {
+        let root = hermes_home.join("cli-logins").join(provider_id);
+        fs::create_dir_all(&root).map_err(|error| {
+            CliLoginError::BadRequest(format!(
+                "Could not create the login directory: {error}"
+            ))
+        })?;
+        let sequence = CLI_LOGIN_SEQUENCE.fetch_add(1, Ordering::SeqCst);
+        let directory = root.join(format!(
+            "account-{}-{sequence}",
+            std::process::id()
+        ));
+        match fs::create_dir(&directory) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ =
+                        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700));
+                }
+                return Ok((Some(directory.clone()), Some(directory)));
+            }
+            Err(error) => {
+                return Err(CliLoginError::BadRequest(format!(
+                    "Could not create the login directory: {error}"
+                )));
+            }
+        }
+    }
+    Err(CliLoginError::NotFound(
+        "That account has no sign-in folder Hermes can use".to_owned(),
+    ))
+}
+
+fn prepare_browser_recorder(workdir: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    #[cfg(windows)]
+    {
+        let _ = workdir;
+        (None, None)
+    }
+    #[cfg(not(windows))]
+    {
+        let record = workdir.join("browser-url");
+        let script = workdir.join("record-browser-url.sh");
+        let quoted = shell_single_quote(&record.to_string_lossy());
+        let body = format!(
+            "#!/bin/sh\nprintf \"%s\\n\" \"$1\" >> {quoted}\n"
+        );
+        if fs::write(&script, body).is_err() {
+            return (None, None);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).is_err() {
+                return (None, None);
+            }
+        }
+        (Some(record), Some(script))
+    }
+}
+
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn remove_all(paths: &[PathBuf]) {
+    for path in paths {
+        let _ = fs::remove_dir_all(path);
+    }
+}
+
+fn looks_secret_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    [
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "API_KEY",
+        "APIKEY",
+        "ACCESS_KEY",
+        "PRIVATE_KEY",
+        "CREDENTIAL",
+        "AUTH",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
+}
+
+fn collect_secret_values(
+    profile: &ExternalProcessProfile,
+    env: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut secrets: Vec<String> = Vec::new();
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    for key in profile.login_env.keys() {
+        keys.insert(key.as_str());
+    }
+    for key in &profile.secret_env_vars {
+        keys.insert(key.as_str());
+    }
+    for key in keys {
+        let explicit = profile.secret_env_vars.iter().any(|name| name == key);
+        if explicit || looks_secret_key(key) {
+            if let Some(value) = env.get(key) {
+                if value.len() >= 3 {
+                    secrets.push(value.clone());
+                }
+            }
+        }
+    }
+    secrets.sort_by(|left, right| right.len().cmp(&left.len()).then(left.cmp(right)));
+    secrets.dedup();
+    secrets
+}
+
+/// Replace every configured secret value and any `Bearer <token>` payload in `text`.
+pub fn redact_secrets(text: &str, secrets: &[String]) -> String {
+    let mut output = text.to_owned();
+    for secret in secrets {
+        if secret.len() >= 3 {
+            output = output.replace(secret, "[REDACTED]");
+        }
+    }
+    redact_bearer_tokens(&output)
+}
+
+fn redact_bearer_tokens(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = find_ignore_ascii_case(rest, "bearer ") {
+        output.push_str(&rest[..index + "bearer ".len()]);
+        let after = &rest[index + "bearer ".len()..];
+        let token_len = after
+            .char_indices()
+            .find(|(_, ch)| ch.is_whitespace())
+            .map(|(index, _)| index)
+            .unwrap_or(after.len());
+        if token_len > 0 {
+            output.push_str("[REDACTED]");
+        }
+        rest = &after[token_len..];
+    }
+    output.push_str(rest);
+    output
+}
+
+fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
+    let needle = needle.as_bytes();
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    let bytes = haystack.as_bytes();
+    (0..=bytes.len().saturating_sub(needle.len())).find(|&index| {
+        bytes[index..index + needle.len()]
+            .iter()
+            .zip(needle)
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+    })
+}
+
+fn spawn_output_reader<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+    state: Arc<Mutex<LoginRuntimeState>>,
+    remaining: Arc<AtomicUsize>,
+) {
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    let chunk = String::from_utf8_lossy(&buffer[..count]);
+                    let mut state = state.lock().expect("login state");
+                    append_output(&mut state, &chunk);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        if remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
+            let mut state = state.lock().expect("login state");
+            state.ended = true;
+            update_auth_url(&mut state, true);
+        }
+    });
+}
+
+fn append_output(state: &mut LoginRuntimeState, chunk: &str) {
+    state.raw_output.push_str(chunk);
+    if state.raw_output.len() > RAW_OUTPUT_CAP {
+        state.raw_output = tail_chars(&state.raw_output, RAW_OUTPUT_CAP);
+    }
+    let clean = strip_ansi(&state.raw_output);
+    state.output = tail_chars(&clean, CLI_LOGIN_OUTPUT_CAP);
+    if let Some(reply) = state.reply.as_mut() {
+        reply.push_str(chunk);
+        if reply.len() > RAW_OUTPUT_CAP {
+            *reply = tail_chars(reply, RAW_OUTPUT_CAP);
+        }
+    }
+    let ended = state.ended;
+    update_auth_url(state, ended);
+}
+
+/// Strip ANSI OSC/CSI sequences, including escapes split across output chunks (re-run over the
+/// retained raw buffer).
+pub fn strip_ansi(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\x1b' {
+            output.push(ch);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('[') => {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '\x07' {
+                        break;
+                    }
+                    if next == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            Some(_) => {
+                chars.next();
+            }
+            None => {}
+        }
+    }
+    output
+}
+
+fn update_auth_url(state: &mut LoginRuntimeState, ended: bool) {
+    if state.auth_url.is_some() {
+        return;
+    }
+    let Some((start, end)) = find_url(&state.output) else {
+        return;
+    };
+    if !ended && end >= state.output.len() {
+        return;
+    }
+    state.auth_url = Some(state.output[start..end].to_owned());
+}
+
+fn find_url(text: &str) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let rest = &bytes[index..];
+        let scheme_len = if rest.starts_with(b"https://") {
+            8
+        } else if rest.starts_with(b"http://") {
+            7
+        } else {
+            index += 1;
+            continue;
+        };
+        let start = index;
+        let mut end = index + scheme_len;
+        while end < bytes.len() {
+            let byte = bytes[end];
+            if byte.is_ascii_whitespace()
+                || matches!(byte, b'\'' | b'"' | b'<' | b'>')
+            {
+                break;
+            }
+            end += 1;
+        }
+        if end > start + scheme_len {
+            return Some((start, end));
+        }
+        index += 1;
+    }
+    None
+}
+
+fn strip_urls(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((start, end)) = find_url(rest) {
+        output.push_str(&rest[..start]);
+        rest = &rest[end..];
+    }
+    output.push_str(rest);
+    output
+}
+
+/// Last meaningful reply line: URLs removed, reverse scan, prompt prefix stripped, trailing `:` and
+/// `…` lines ignored, capped at 300 chars, secrets redacted.
+pub fn last_meaningful_line(text: &str, secrets: &[String]) -> Option<String> {
+    let without_urls = strip_urls(text);
+    for raw_line in without_urls.lines().rev() {
+        let mut line = raw_line.trim();
+        if let Some((_, after)) = line.split_once('>') {
+            line = after.trim();
+        }
+        if line.is_empty() || line.ends_with(':') || line.ends_with('…') {
+            continue;
+        }
+        let capped: String = line.chars().take(300).collect();
+        return Some(redact_secrets(&capped, secrets));
+    }
+    None
+}
+
+fn is_full_url(value: &str) -> bool {
+    (value.starts_with("http://") || value.starts_with("https://"))
+        && !value.chars().any(char::is_whitespace)
+        && find_url(value).map(|(start, end)| start == 0 && end == value.len()).unwrap_or(false)
+}
+
+fn tail_chars(text: &str, cap: usize) -> String {
+    if text.len() <= cap {
+        return text.to_owned();
+    }
+    let mut start = text.len() - cap;
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
+}
+
+fn kill_child(child: &mut std::process::Child, pid: u32) {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{kill_process_group, Pid, Signal};
+        if let Some(group) = Pid::from_raw(pid as i32) {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+    }
+    let _ = child.kill();
+}
+

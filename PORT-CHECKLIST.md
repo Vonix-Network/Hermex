@@ -73,8 +73,8 @@ percentage.
 | Lane | Scope | Items | Done |
 |---|---|---|---|
 | L16 | v1.0.4 catch-up | 13 | 13 |
-| L17 | v1.0.5 catch-up | 8 | 7 |
-| L18 | v1.0.6 catch-up | 6 | 0 |
+| L17 | v1.0.5 catch-up | 8 | 8 |
+| L18 | v1.0.6 catch-up | 6 | 1 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 9 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
@@ -91,7 +91,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 5 |
 | L14 | Install, update, packaging, release channels | 6 | 6 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
-| **Total** | | **194** | **187** |
+| **Total** | | **194** | **189** |
 
 ---
 
@@ -185,7 +185,7 @@ merged-tree gate per the "How a line is closed" rules.
   `plugins/video_gen/fal/media_ops.py`, `plugins/video_gen/fal/references.py`,
   `plugins/image_gen/fal/__init__.py`.
   **closed-by:** commit `338286b`, `tests/video_generation.rs`
-- [ ] **L17-06 Skills and optional-skills script deltas** —
+- [x] **L17-06 Skills and optional-skills script deltas** —
   `skills/productivity/microsoft-office/scripts/report_export.py`,
   `skills/productivity/microsoft-office/scripts/report_md.py`,
   `skills/research/grounded-citations/scripts/citation_ledger.py`,
@@ -193,6 +193,7 @@ merged-tree gate per the "How a line is closed" rules.
   `skills/research/grounded-citations/scripts/citation_reports.py`,
   `skills/research/grounded-citations/scripts/sources.py`,
   `optional-skills/research/parallel-cli/scripts/cohort_table.py`.
+  **closed-by:** commit `f59c5bd`, `tests/skills_v105.rs`
 - [x] **L17-07 v1.0.5 identity and version assets** — `src/cli/help/version.txt`,
   `src/cli/frontdoor.rs`, `src/cli/help/top.txt`, `src/cli/help/machines.txt` re-pinned in this
   wave; `packaging/VERSION`, `packaging/windows/AppxManifest.xml` and release tag `v1.0.5-rs`
@@ -256,11 +257,12 @@ merged-tree gate per the "How a line is closed" rules.
   `cron/scheduler_delivery.py`, `cron/scheduler_delivery_standalone.py`,
   `hermes_cli/backup_keep_host/policy.py`. (No upstream `speech/**` files changed between
   v1.0.5 and v1.0.6; this item closes on the persistence/terminal/cron delta.)
-- [ ] **L18-06 v1.0.6 identity and version assets** — `src/cli/help/version.txt`,
+- [x] **L18-06 v1.0.6 identity and version assets** — `src/cli/help/version.txt`,
   `src/cli/frontdoor.rs`, `src/cli/help/top.txt` re-captured from the v1.0.6 oracle;
   `packaging/VERSION` and `packaging/windows/AppxManifest.xml` bumped to 1.0.6; release tag
   `v1.0.6-rs`.
 
+  **closed-by:** commit `9bcd773`, `tests/version_v106.rs`
 ---
 
 ## L0 — Evidence harness, toolchain, parity ledger

@@ -55,13 +55,13 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `gateway` | `gateway.py` | yes | 21/21 | 2/22 | partial | L9 12/12 | front door: yes; flags 2/22; commands 21/21 |
 | `gui` | `gui.py` | no | 0/1 | 0/13 | gap | L12 7/7 | front door: no; flags 0/13; commands 0/1; CLI-COVERAGE records the family as absent |
 | `hooks` | `hooks.py` | yes | 5/5 | 1/4 | partial | — | front door: yes; flags 1/4; commands 5/5 |
-| `import` | `import_cmd.py` | no | 0/1 | 0/5 | gap | L18 0/6, L3 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent; lane L18 0/6, L3 12/12 open: L18-01 `agent/anchors.py`, `agent/codex_persistent_turn.py`,; L18-02 `hermes_cli/import_record.py`,; +4 more |
+| `import` | `import_cmd.py` | no | 0/1 | 0/5 | gap | L18 1/6, L3 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent; lane L18 1/6, L3 12/12 open: L18-01 `agent/anchors.py`, `agent/codex_persistent_turn.py`,; L18-02 `hermes_cli/import_record.py`,; +3 more |
 | `insights` | `insights.py` | no | 0/1 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/1; CLI-COVERAGE records the family as absent |
 | `journey` | `journey.py` | no | 0/1 | — | gap | — | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
 | `login` | `login.py` | no | 0/1 | 0/9 | gap | L6 18/18 | front door: no; flags 0/9; commands 0/1; CLI-COVERAGE records the family as absent |
 | `logout` | `logout.py` | no | 0/1 | 0/1 | gap | — | front door: no; flags 0/1; commands 0/1; CLI-COVERAGE records the family as absent |
 | `logs` | `logs.py` | yes | 1/1 | 2/7 | partial | L11 10/10 | front door: yes; flags 2/7; commands 1/1 |
-| `machines` | `machines.py` | yes | 1/1 | — | covered | L17 7/8 | front door: yes; commands 1/1; lane L17 7/8 open: L17-06 |
+| `machines` | `machines.py` | yes | 1/1 | — | covered | L17 8/8 | front door: yes; commands 1/1 |
 | `mcp` | `mcp.py` | yes | 11/11 | 1/22 | partial | L6 18/18 | front door: yes; flags 1/22; commands 11/11 |
 | `memory` | `memory.py` | yes | 5/5 | 1/2 | partial | L10 8/8 | front door: yes; flags 1/2; commands 5/5 |
 | `migrate` | `migrate.py` | no | 0/3 | 0/11 | gap | L11 10/10 | front door: no; flags 0/11; commands 0/3; CLI-COVERAGE records the family as absent |

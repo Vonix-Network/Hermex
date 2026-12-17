@@ -423,3 +423,24 @@ lightweight coding agent (OMP preferred over a Hermes agent run/fan-out).
 
 **Revisit when:** GitHub API rate/availability changes, OMP auth/model route changes, or the
 owner wants a different delivery target/schedule.
+
+## D22 — Upstream automation uses Hermes direct, not an OMP subprocess
+
+**Status:** accepted (automation; supersedes the OMP-launch part of D21)
+
+The hourly upstream watcher is a Hermes cron job (`hermes-upstream-watch`, id `b922decffc7d`)
+using `--monitor-script hermes-upstream-watch.sh` with hash-suppressed output (prints only
+`latest_upstream_release=<vX.Y.Z>` + repo; unchanged output = no agent run, zero tokens).
+When a new stable upstream release tag appears, the Hermes gateway wakes **one** single-lane
+Hermes agent with the update-stream prompt (no delegation, no parallel workers, no worktrees).
+The OMP subprocess launcher/script from D21 is disabled/removed (`hermes-upstream-omp-update.sh.disabled`)
+because OMP runs could bog the shared host randomly. Local cycles run fmt + targeted tests only;
+GitHub CI workflow jobs `gate` + `build` + `release` (release needs both) run the full all-targets
+gate and publish `v<upstream>-rs` assets. Local patch tags `v<upstream>-pN-rs` never trigger the
+watcher; upstream-only tags `^v\d+\.\d+\.\d+$` do.
+
+**Why:** owner asked to switch away from automated OMP due to host-load spikes; Hermes direct is
+already running in the gateway scheduler and the script itself is deterministic/cheap.
+
+**Revisit when:** a truly lightweight hosted agent runner is available (e.g. GitHub-hosted or a
+non-OMP harness), or the owner chooses a different schedule/delivery.

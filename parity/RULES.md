@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **21** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`
+Decisions: **22** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`
 
 ## Index
 
@@ -39,6 +39,7 @@ Decisions: **21** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D19` | `hermex dashboard` is wired to the existing `WebServer` (server-rendered `/dashboard` + `/api/*` with loopback token auth): flags `--port`… | accepted | L12-01..07, Windows packaging |
 | `D20` | Remaining shared-path reads found during the local-install audit were moved to Hermex-scoped defaults: `config_store` fallback, `util::Path… | accepted (D14/D16/D18 follow-up) | — |
 | `D21` | A Hermes cron job (`hermes-upstream-omp-watch`, hourly, `--no-agent --script hermes-upstream-omp-update.sh` under the murphy profile) deter… | accepted (automation) | — |
+| `D22` | The hourly upstream watcher is a Hermes cron job (`hermes-upstream-watch`, id `b922decffc7d`) using `--monitor-script hermes-upstream-watch… | accepted (automation; supersedes the OMP-launch part of D21) | — |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -561,3 +562,30 @@ lightweight coding agent (OMP preferred over a Hermes agent run/fan-out).
 
 GitHub API rate/availability changes, OMP auth/model route changes, or the
 owner wants a different delivery target/schedule.
+
+## D22 — Upstream automation uses Hermes direct, not an OMP subprocess
+
+**Status:** accepted (automation; supersedes the OMP-launch part of D21)
+
+**Rule**
+
+The hourly upstream watcher is a Hermes cron job (`hermes-upstream-watch`, id `b922decffc7d`)
+using `--monitor-script hermes-upstream-watch.sh` with hash-suppressed output (prints only
+`latest_upstream_release=<vX.Y.Z>` + repo; unchanged output = no agent run, zero tokens).
+When a new stable upstream release tag appears, the Hermes gateway wakes **one** single-lane
+Hermes agent with the update-stream prompt (no delegation, no parallel workers, no worktrees).
+The OMP subprocess launcher/script from D21 is disabled/removed (`hermes-upstream-omp-update.sh.disabled`)
+because OMP runs could bog the shared host randomly. Local cycles run fmt + targeted tests only;
+GitHub CI workflow jobs `gate` + `build` + `release` (release needs both) run the full all-targets
+gate and publish `v<upstream>-rs` assets. Local patch tags `v<upstream>-pN-rs` never trigger the
+watcher; upstream-only tags `^v\d+\.\d+\.\d+$` do.
+
+**Why**
+
+owner asked to switch away from automated OMP due to host-load spikes; Hermes direct is
+already running in the gateway scheduler and the script itself is deterministic/cheap.
+
+**Revisit when**
+
+a truly lightweight hosted agent runner is available (e.g. GitHub-hosted or a
+non-OMP harness), or the owner chooses a different schedule/delivery.

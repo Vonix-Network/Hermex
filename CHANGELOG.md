@@ -42,6 +42,7 @@
   (D14) and the Hermex naming is carried forward.
 
 ## Unreleased
+- **Automation switched to Hermes direct (D22):** the hourly upstream trigger is now a Hermes cron job with monitor-script hash suppression (`hermes-upstream-watch`, `hermes-upstream-watch.sh`); unchanged output suppresses the agent entirely (zero LLM tokens idle). The OMP subprocess launcher was removed/disabled because OMP runs could bog the host; on a new stable upstream `vX.Y.Z` release one single-lane Hermes agent run (no delegation, no workers, no worktrees) performs the catch-up and relies on GitHub CI gate+build+release. Repo script: `scripts/upstream-watch.sh`.
 - Hermex now honors `HERMEX_HOME` first and ignores Hermes' global `HERMES_HOME` on Windows (D18); launchers pin `HERMEX_HOME=%USERPROFILE%\.hermex` so Hermex cannot be redirected into an existing `.hermes` profile.
 - Identity: Hermes now presents itself as an Agent by **Zeryn Agents** — a full 1:1+ (same and improved) version of Hermes Agent — across the system prompt, default SOUL, bundled Hermex skills and project docs (D16); oracle-captured CLI text remains verbatim for parity.
 

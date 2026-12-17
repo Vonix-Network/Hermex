@@ -13974,7 +13974,7 @@
    "id": "flag:scripts/ci/catalog_dead_repos.py#--catalog",
    "family": "flag",
    "name": "--catalog",
-   "site": "scripts/ci/catalog_dead_repos.py:162",
+   "site": "scripts/ci/catalog_dead_repos.py:167",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13982,7 +13982,7 @@
    "id": "flag:scripts/ci/catalog_dead_repos.py#--delete",
    "family": "flag",
    "name": "--delete",
-   "site": "scripts/ci/catalog_dead_repos.py:164",
+   "site": "scripts/ci/catalog_dead_repos.py:169",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13990,7 +13990,7 @@
    "id": "flag:scripts/ci/catalog_dead_repos.py#--max-dead",
    "family": "flag",
    "name": "--max-dead",
-   "site": "scripts/ci/catalog_dead_repos.py:163",
+   "site": "scripts/ci/catalog_dead_repos.py:168",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13998,7 +13998,7 @@
    "id": "flag:scripts/ci/catalog_dead_repos.py#--report",
    "family": "flag",
    "name": "--report",
-   "site": "scripts/ci/catalog_dead_repos.py:165",
+   "site": "scripts/ci/catalog_dead_repos.py:170",
    "unit": "acp_adapter/",
    "detail": null
   },

@@ -9,7 +9,7 @@ Coverage is a **surface** measure, not behavioral proof:
 - **route** — present when the path (or a static two-segment prefix) appears in a Rust server module.
 - **env** — present when the variable name appears in the counterpart sources for its site.
 
-- Upstream pin: `v1.0.5` `e84079c39520fd83a678a41cbeaab2c01dc4c114` (`parity/UPSTREAM-PIN.json`)
+- Upstream pin: `v1.0.6` `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0` (`parity/UPSTREAM-PIN.json`)
 - CLI families: **65**; Rust front door present: **25**; families with at least one flag present: **15**
 - Totals: command **184/565**, flag **201/2514**, route **26/468**, env **9/572**
 
@@ -55,7 +55,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `gateway` | `gateway.py` | yes | 21/21 | 2/22 | partial | L9 12/12 | front door: yes; flags 2/22; commands 21/21 |
 | `gui` | `gui.py` | no | 0/1 | 0/13 | gap | L12 7/7 | front door: no; flags 0/13; commands 0/1; CLI-COVERAGE records the family as absent |
 | `hooks` | `hooks.py` | yes | 5/5 | 1/4 | partial | — | front door: yes; flags 1/4; commands 5/5 |
-| `import` | `import_cmd.py` | no | 0/1 | 0/5 | gap | L3 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent |
+| `import` | `import_cmd.py` | no | 0/1 | 0/5 | gap | L18 0/6, L3 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent; lane L18 0/6, L3 12/12 open: L18-01 `agent/anchors.py`, `agent/codex_persistent_turn.py`,; L18-02 `hermes_cli/import_record.py`,; +4 more |
 | `insights` | `insights.py` | no | 0/1 | 0/2 | gap | — | front door: no; flags 0/2; commands 0/1; CLI-COVERAGE records the family as absent |
 | `journey` | `journey.py` | no | 0/1 | — | gap | — | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
 | `login` | `login.py` | no | 0/1 | 0/9 | gap | L6 18/18 | front door: no; flags 0/9; commands 0/1; CLI-COVERAGE records the family as absent |

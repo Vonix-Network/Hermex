@@ -1,5 +1,5 @@
 {
- "result_id": "v1.0.5-inline-obligations",
+ "result_id": "v1.0.6-inline-obligations",
  "families": {
   "command": {
    "total": 565,
@@ -48,7 +48,7 @@
    ]
   },
   "export": {
-   "total": 47735,
+   "total": 47903,
    "completeness": "partial",
    "detectors": [
     "tree-sitter-exports"

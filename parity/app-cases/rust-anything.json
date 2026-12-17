@@ -3,9 +3,9 @@
   "name": "hermes",
   "run": [
     "env",
-    "HOME=/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v105/home",
-    "HERMES_HOME=/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v105/home/.hermes",
-    "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v105/bin/hermes-oracle"
+    "HOME=/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v106/home",
+    "HERMES_HOME=/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v106/home/.hermes",
+    "/home/vibegonex/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v106/bin/hermes-oracle"
   ],
   "normalize": [
     "timestamps",

@@ -1,13 +1,13 @@
-# Hermes Agent v1.0.5 → Rust: Remaining-Work Checklist
+# Hermes Agent v1.0.6 → Rust: Remaining-Work Checklist
 
-This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.5 (upstream Python)
-to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta. It is the plan of record: work is claimed here, crossed off
+This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.6 (upstream Python)
+to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta; L18 carries the v1.0.6 delta. It is the plan of record: work is claimed here, crossed off
 here, and each line names the evidence that closes it. `PORT_STATUS.md` stays the candidate
 ledger; this file is the ordered work.
 
-- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5`
-  (tag `v1.0.5` → commit `e84079c39520fd83a678a41cbeaab2c01dc4c114`, tree
-  `274e3f1e92fbe0fe0ab11886eb4cbe7d7143e156`)
+- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.6`
+  (tag `v1.0.6` → commit `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`, tree
+  `e8145dde2980e6d533749f70f68a604360907b76`)
 - **Candidate:** `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
   (branch `port/full-v1.0.3-completion`)
 - **Parity oracle tool:** `rust-anything` 5.3.0 (`npm i -g rust-anything`), workflow skill at
@@ -74,6 +74,7 @@ percentage.
 |---|---|---|---|
 | L16 | v1.0.4 catch-up | 13 | 13 |
 | L17 | v1.0.5 catch-up | 8 | 7 |
+| L18 | v1.0.6 catch-up | 6 | 0 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 9 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
@@ -90,7 +91,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 5 |
 | L14 | Install, update, packaging, release channels | 6 | 6 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
-| **Total** | | **188** | **187** |
+| **Total** | | **194** | **187** |
 
 ---
 
@@ -205,6 +206,61 @@ merged-tree gate per the "How a line is closed" rules.
   `utils/booleans.py`, `utils/path_containment.py`, `pm/cli.py`.
 
   **closed-by:** commit `ee23042`, `tests/sweep_v105.rs`
+---
+
+## L18 — v1.0.6 catch-up
+
+Oracle: the v1.0.6 checkout at `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.6`
+(commit `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`, tree
+`e8145dde2980e6d533749f70f68a604360907b76`). Every item below closes only on a passing
+merged-tree gate per the "How a line is closed" rules.
+
+- [ ] **L18-01 Agent runtime delta** — `agent/anchors.py`, `agent/codex_persistent_turn.py`,
+  `agent/codex_responses_adapter.py`, `agent/codex_service_tiers.py`, `agent/transports/codex.py`,
+  `agent/conversation_compression_image_shrink.py`,
+  `agent/conversation_compression_deadline.py`, `agent/native_compaction.py`,
+  `agent/turn_overflow.py`, `agent/auxiliary_client.py`, `agent/prompt_builder.py`,
+  `agent/system_prompt.py`, `agent/reasoning_effort.py`, `agent/markdown_tables.py`,
+  `agent/subagents/auto_resume.py`, `agent/subagents/background.py`, `agent/subagents/spawn.py`.
+- [ ] **L18-02 CLI/hermes_cli delta** — `hermes_cli/import_record.py`,
+  `hermes_cli/reasoning_persistent.py`, `hermes_cli/web_routers/import_ops.py`,
+  `hermes_cli/web_routers/actions.py`, `hermes_cli/web_routers/ops.py`,
+  `hermes_cli/web_routers/tools.py`, `hermes_cli/web_routers/mcp.py`,
+  `hermes_cli/backup.py`, `hermes_cli/backup_restore.py`, `hermes_cli/cloud_agents/transfer.py`,
+  `hermes_cli/gateway_connections_oauth.py`, `hermes_cli/gateway_connections_ssh.py`,
+  `hermes_cli/plugin_host.py`, `hermes_cli/secret_snapshot.py`, `hermes_cli/ssh_workspace_fs.py`,
+  `hermes_cli/config_migrations_browser.py`, `hermes_cli/env_loader.py`,
+  `hermes_cli/local_runtime/bootstrap.py`.
+- [ ] **L18-03 Gateway/tui_gateway delta** — `gateway/action_handoff.py`,
+  `gateway/session_authority.py`, `gateway/session_policy.py`, `gateway/run_goals.py`,
+  `gateway/run_inbound.py`, `gateway/run_startup.py`, `gateway/session_settlement_recovery.py`,
+  `gateway/slash_commands_model.py`, `gateway/platforms/webhook_ingress.py`,
+  `gateway/platforms/base.py`, `gateway/platforms/docker_media_paths.py`,
+  `tui_gateway/methods_config_set.py`, `tui_gateway/rpc_dispatch.py`,
+  `tui_gateway/model_switch.py`, `tui_gateway/methods_session.py`.
+- [ ] **L18-04 Tools/plugins/skills delta** — `tools/gateway_skills.py`,
+  `tools/builtin/files/fuzzy.py`, `tools/builtin/files/models.py`,
+  `tools/builtin/files/operations.py`, `tools/builtin/files/tool.py`,
+  `tools/builtin/files/v4a.py`, `tools/code_kernel.py`, `tools/code_kernel_remote.py`,
+  `tools/connectors/gateway/bridge.py`, `tools/connectors/gateway/file_paths.py`,
+  `tools/connectors/gateway/files.py`, `tools/connectors/gateway/wire.py`,
+  `tools/skill_ledger.py`, `tools/skills_tool.py`, `tools/tool_search_catalog.py`,
+  `tools/user_device/routes.py`, `plugins/platforms/discord/adapter.py`,
+  `plugins/platforms/line/adapter.py`, `plugins/platforms/photon/adapter.py`,
+  `plugins/platforms/telegram/adapter.py`,
+  `skills/autonomous-ai-agents/hermes-agent/SKILL.md`, `plugin-catalog/linkbunny-exchange.yaml`.
+- [ ] **L18-05 Persistence, terminal, cron and speech delta** — `persistence/sqlite/_holder.py`,
+  `persistence/sqlite/authority/subagents.py`, `persistence/authority/subagents.py`,
+  `terminal_backends/docker_ownership.py`, `terminal_backends/local.py`,
+  `terminal_backends/process_registry.py`, `cron/delivery_queue.py`,
+  `cron/scheduler_delivery.py`, `cron/scheduler_delivery_standalone.py`,
+  `hermes_cli/backup_keep_host/policy.py`. (No upstream `speech/**` files changed between
+  v1.0.5 and v1.0.6; this item closes on the persistence/terminal/cron delta.)
+- [ ] **L18-06 v1.0.6 identity and version assets** — `src/cli/help/version.txt`,
+  `src/cli/frontdoor.rs`, `src/cli/help/top.txt` re-captured from the v1.0.6 oracle;
+  `packaging/VERSION` and `packaging/windows/AppxManifest.xml` bumped to 1.0.6; release tag
+  `v1.0.6-rs`.
+
 ---
 
 ## L0 — Evidence harness, toolchain, parity ledger

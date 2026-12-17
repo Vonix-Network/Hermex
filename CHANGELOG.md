@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.0.6-rs (upstream v1.0.6, commit bfc3c81caa2837c53baa6930c3c9a458b1c0acc0)
+- Re-pinned oracle/corpus/obligations/parity records to upstream v1.0.6 (tag object
+  `adeacc77faed724d112379f8326e1b2f22915a6b`, commit
+  `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`, tree
+  `e8145dde2980e6d533749f70f68a604360907b76`; D17) and opened L18 (6 delta items) for the
+  v1.0.6 catch-up: agent runtime, CLI/hermes_cli, gateway/tui_gateway, tools/plugins/skills,
+  persistence/terminal/cron, and version identity/release tag `v1.0.6-rs`. Recorded CLI corpus
+  re-recorded from the v1.0.6 oracle (18/18).
+- Identity (D16): **Hermes, an Agent by Zeryn Agents — a full 1:1+ (same and improved) version of
+  Hermes Agent** — system prompt identity, default profile SOUL, docs and skill pack; oracle-captured
+  CLI text stays verbatim for parity.
+- Skills: bundled upstream v1.0.5 skills (43 skills) seeded into `.hermex/skills`, with SOUL.md and
+  skills-index prompt parity; added the `skills/hermex/` pack (`hermex-agent` hub,
+  `hermes-plugin-to-rust`, `hermes-plugin-build`, `hermex-self-upgrade`) for autonomous
+  plugin/skill building and plugin conversion.
+- Includes L17/v1.0.5-rs items (allowance/budget routes, credential pool, gateway redial/secret
+  port, CLI machines/shared metrics/report export, tool-search/video generation, 1.0.5 identity),
+  with L17-06 skill script deltas carried as open. Windows artifacts remain **Hermex**-branded
+  (D14) and the Hermex naming is carried forward.
+
 ## Unreleased
 - Identity: Hermes now presents itself as an Agent by **Zeryn Agents** — a full 1:1+ (same and improved) version of Hermes Agent — across the system prompt, default SOUL, bundled Hermex skills and project docs (D16); oracle-captured CLI text remains verbatim for parity.
 

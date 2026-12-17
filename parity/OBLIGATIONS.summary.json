@@ -6,7 +6,7 @@
   {
    "family": "export",
    "completeness": "partial",
-   "count": 47735,
+   "count": 47903,
    "reason": "265 sites could not be enumerated (first at activate.ps1:1)",
    "detectors": [
     "tree-sitter-exports"
@@ -16,7 +16,7 @@
    "family": "command",
    "completeness": "partial",
    "count": 565,
-   "reason": "1195 sites could not be enumerated (first at acp_adapter/auth.py:37)",
+   "reason": "1196 sites could not be enumerated (first at acp_adapter/auth.py:37)",
    "detectors": [
     "tree-sitter-surface",
     "argparse"
@@ -26,7 +26,7 @@
    "family": "flag",
    "completeness": "partial",
    "count": 2514,
-   "reason": "1110 sites could not be enumerated (first at acp_adapter/auth.py:37)",
+   "reason": "1111 sites could not be enumerated (first at acp_adapter/auth.py:37)",
    "detectors": [
     "tree-sitter-surface",
     "argparse"
@@ -61,12 +61,12 @@
   {
    "family": "error-path",
    "completeness": "partial",
-   "count": 12087,
+   "count": 12126,
    "reason": "232 sites could not be scanned, so error paths may be missing (first at activate.ps1:1)",
    "detectors": [
     "tree-sitter-raise"
    ]
   }
  ],
- "note": "Generated from the v1.0.5 obligations run; per-family item exports are in parity/inventory/."
+ "note": "Generated from the v1.0.6 obligations run; per-family item exports are in parity/inventory/."
 }

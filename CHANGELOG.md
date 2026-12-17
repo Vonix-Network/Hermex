@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Identity: Hermes now presents itself as an Agent by **Zeryn Agents** — a full 1:1+ (same and improved) version of Hermes Agent — across the system prompt, default SOUL, bundled Hermex skills and project docs (D16); oracle-captured CLI text remains verbatim for parity.
 
 ## v1.0.5-rs (upstream v1.0.5, commit e84079c39520fd83a678a41cbeaab2c01dc4c114)
 - Re-pinned oracle/corpus/obligations to v1.0.5 (D13) and opened L17 (8 delta items; L17-06 skills

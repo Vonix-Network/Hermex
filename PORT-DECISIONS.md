@@ -292,3 +292,21 @@ behavior. Windows artifacts in the `-rs` release are Hermex-branded (D14).
 section (L16 for v1.0.4, L17 for v1.0.5) so delta evidence stays attributable.
 
 **Revisit when:** an upstream tag is superseded before its `-rs` release ships, or L17-06 closes.
+
+## D16 — Zeryn Agents identity and 1:1+ positioning
+
+**Status:** accepted (identity, skills, software)
+
+Hermes runs as **Hermes, an Agent by Zeryn Agents — a full 1:1+ (same and improved) version of
+Hermes Agent**. The system-prompt identity/default profile `SOUL.md`, the bundled Hermex skill pack
+(hub, plugin-port, plugin-build, self-upgrade) and project docs present this framing. Machine-facing
+oracle parity is preserved: captured CLI help/version text stays byte-identical to the pinned
+upstream (D1/D12), and the Windows distribution remains named **Hermex** to avoid clobbering an
+existing Hermes install (D14). "1:1+" means upstream behavior is matched 1:1 and improvements are
+tracked as deltas through L16/L17 and the `v<upstream>-rs` release tags.
+
+**Why:** the owner wants Hermes to operate as Zeryn Agents' agent while keeping upstream oracle
+parity measurable by the corpus and gate.
+
+**Revisit when:** upstream identity/personality text changes (re-apply this override after a re-pin)
+or the Windows package name is unified with the product name.

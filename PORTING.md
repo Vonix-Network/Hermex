@@ -1,6 +1,6 @@
 # Hermes Agent Rust Port — Candidate Contract
 
-This repository is a clean-room Rust port candidate for the exact Hermes Agent **v1.0.5** release.
+This repository is a clean-room Rust port candidate for the exact Hermes Agent **v1.0.5** release. Hermes is an Agent by **Zeryn Agents** — a full 1:1+ (same and improved) version of Hermes Agent.
 The pinned Python/TypeScript release remains the behavioral oracle; no functionality is considered
 complete from source presence or compilation alone.
 

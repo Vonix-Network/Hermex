@@ -5,8 +5,9 @@ Uninstall the Hermex (Hermes Agent Rust candidate) distribution for the current 
 .DESCRIPTION
 Removes the Scheduled Task HermexGateway, Startup-folder shortcuts, Start Menu
 shortcuts, removes %LOCALAPPDATA%\Programs\Hermex from the user PATH, deletes
-the install directory, and leaves %USERPROFILE%\.hermex intact unless -Purge
-is supplied.
+the install directory (including its bundled skills copy), and leaves
+%USERPROFILE%\.hermex intact unless -Purge is supplied — that profile home
+holds the seeded `.hermex\skills` tree and every user-edited skill.
 
 .PARAMETER Purge
 Also delete the profile home %USERPROFILE%\.hermex (configuration, state,
@@ -100,5 +101,5 @@ if ($Purge) {
         Write-Host "Purged profile home $ProfileDir"
     }
 } elseif (Test-Path -LiteralPath $ProfileDir) {
-    Write-Host "Preserved profile home $ProfileDir (rerun with -Purge to delete it)"
+    Write-Host "Preserved profile home $ProfileDir (including seeded and user-edited skills; rerun with -Purge to delete it)"
 }

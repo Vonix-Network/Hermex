@@ -106,6 +106,7 @@ impl SystemSection {
 #[derive(Clone, Copy, Debug)]
 pub struct SystemPromptInput<'a> {
     pub identity: &'a str,
+    pub skills: &'a str,
     pub memory: &'a str,
     pub project: &'a str,
     pub tool_guidance: &'a str,
@@ -122,11 +123,19 @@ impl<'a> SystemPromptInput<'a> {
     ) -> Self {
         Self {
             identity,
+            skills: "",
             memory,
             project,
             tool_guidance,
             output_rules,
         }
+    }
+
+    /// Attach the profile's `## Skills` / `<available_skills>` index. It renders in the
+    /// volatile tier immediately before the memory blocks, as in the oracle prompt.
+    pub fn with_skills(mut self, skills: &'a str) -> Self {
+        self.skills = skills;
+        self
     }
 }
 
@@ -1980,18 +1989,33 @@ impl Agent {
     }
 
     /// Build the deterministic system prompt for this agent's profile. The caller supplies
-    /// the project/context block; identity, memory, tool guidance and output rules are fixed.
+    /// the project/context block; identity comes from the profile's `SOUL.md` when present
+    /// (falling back to [`HERMES_AGENT_IDENTITY`]), memory blocks, skills index, tool
+    /// guidance and output rules follow.
     pub fn system_prompt(&self, project: &str, budget: &Budget) -> SystemPrompt {
         let memory = self.memory_injection();
         let memory_text = memory.text();
+        let soul = crate::bundled_skills::load_soul_identity(&self.home);
+        let identity = soul.as_deref().unwrap_or(HERMES_AGENT_IDENTITY);
+        let available_tools: BTreeSet<String> = self
+            .tools
+            .registry()
+            .names()
+            .map(str::to_owned)
+            .collect();
+        let skills = crate::bundled_skills::skills_index_prompt(
+            &self.home.skills_dir(),
+            Some(&available_tools),
+        );
         build_system_prompt(
             &SystemPromptInput::new(
-                HERMES_AGENT_IDENTITY,
+                identity,
                 &memory_text,
                 project,
                 HERMES_TOOL_GUIDANCE,
                 HERMES_OUTPUT_RULES,
-            ),
+            )
+            .with_skills(&skills),
             budget,
         )
     }
@@ -2685,9 +2709,23 @@ fn group_digits(value: usize) -> String {
 /// block cannot consume the memory/project/tool/output sections. Oversized sections are elided
 /// with the oracle marker; the exact same inputs and [`Budget`] always produce the same bytes.
 pub fn build_system_prompt(input: &SystemPromptInput<'_>, budget: &Budget) -> SystemPrompt {
+    // The oracle renders the skills index immediately before the memory blocks in the
+    // volatile tier; keep both inside the existing Memory section so the section order
+    // contract (`SYSTEM_PROMPT_ORDER`) is unchanged.
+    let skills = input.skills.trim();
+    let memory = input.memory.trim();
+    let combined_memory;
+    let memory_section = if skills.is_empty() {
+        memory
+    } else if memory.is_empty() {
+        skills
+    } else {
+        combined_memory = format!("{skills}{SYSTEM_PROMPT_SEPARATOR}{memory}");
+        combined_memory.as_str()
+    };
     let raw = [
         (SystemSection::Identity, input.identity),
-        (SystemSection::Memory, input.memory),
+        (SystemSection::Memory, memory_section),
         (SystemSection::Project, input.project),
         (SystemSection::ToolGuidance, input.tool_guidance),
         (SystemSection::OutputRules, input.output_rules),

@@ -3,10 +3,10 @@
 Install the Hermex (Hermes Agent Rust candidate) distribution for the current Windows user.
 
 .DESCRIPTION
-Copies hermex.exe (renamed from the built hermes-agent-rs.exe) and the Windows
-launcher scripts into %LOCALAPPDATA%\Programs\Hermex, adds that directory to the
-user PATH, creates %USERPROFILE%\.hermex with a best-effort current-user-only
-ACL, and creates Start Menu shortcuts (Hermex launcher and Hermex Tray). With
+Copies hermex.exe (renamed from the built hermes-agent-rs.exe), the Windows
+launcher scripts and the bundled skills tree into %LOCALAPPDATA%\Programs\Hermex,
+adds that directory to the user PATH, creates %USERPROFILE%\.hermex with a
+best-effort current-user-only ACL, and creates Start Menu shortcuts (Hermex launcher and Hermex Tray). With
 -Autostart a per-user Scheduled Task (HermexGateway) starts `gateway run` at
 logon; with -Tray a Startup shortcut runs the tray app at logon.
 
@@ -94,6 +94,26 @@ foreach ($name in @("hermex-tray.ps1", "start-hermex.cmd", "uninstall.ps1")) {
         Copy-Item -LiteralPath $from -Destination $to -Force
     }
     Write-Host "Installed $to"
+}
+
+# Bundled skills ship beside hermex.exe: the seeded copy in the profile is refreshed
+# from here on profile ensure, preserving user-edited skills.
+$InstallSkills = Join-Path $InstallDir "skills"
+$bundledSkills = @(
+    (Join-Path $PSScriptRoot "skills"),
+    (Join-Path $PSScriptRoot "..\..\skills")
+) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
+if ($bundledSkills) {
+    $resolvedSkills = (Resolve-Path -LiteralPath $bundledSkills).Path
+    if ($resolvedSkills.TrimEnd('\').ToLowerInvariant() -ne $InstallSkills.TrimEnd('\').ToLowerInvariant()) {
+        if (Test-Path -LiteralPath $InstallSkills) {
+            Remove-Item -LiteralPath $InstallSkills -Recurse -Force
+        }
+        Copy-Item -LiteralPath $resolvedSkills -Destination $InstallSkills -Recurse -Force
+    }
+    Write-Host "Installed bundled skills $InstallSkills"
+} else {
+    Write-Warning "Bundled skills directory not found next to install.ps1; profile will start without seeded skills."
 }
 
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")

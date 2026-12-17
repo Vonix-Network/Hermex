@@ -121,12 +121,14 @@ else
     x86_64-w64-mingw32-objdump -p "$ARTIFACT" | awk '/DLL Name:/ {print "  " $3}' || true
   fi
 
-  # Stage the per-user Hermex Windows distribution: exe + packaging scripts.
+  # Stage the per-user Hermex Windows distribution: exe + packaging scripts + bundled skills.
   DIST_DIR="$ROOT/dist/windows"
   STAGE_DIR="$DIST_DIR/hermex-windows-x64"
   ZIP_PATH="$DIST_DIR/hermex-windows-x64.zip"
   mkdir -p -- "$STAGE_DIR"
   cp -f -- "$ARTIFACT" "$STAGE_DIR/hermex.exe"
+  rm -rf -- "$STAGE_DIR/skills"
+  cp -R -- "$ROOT/skills" "$STAGE_DIR/skills"
   cp -f -- "$ROOT/packaging/windows/install.ps1" \
            "$ROOT/packaging/windows/uninstall.ps1" \
            "$ROOT/packaging/windows/hermex-tray.ps1" \

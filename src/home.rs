@@ -121,6 +121,9 @@ impl ProfileHome {
         ensure_private_tree(&self.root, None)?;
         ensure_private_tree(&self.home, Some(&self.root))?;
         ensure_private_tree(&self.home.join("sessions"), Some(&self.root))?;
+        // Best-effort bundled-skills seeding: copies missing skills only and preserves
+        // user-edited skills; never fails profile setup.
+        let _ = crate::bundled_skills::seed_profile_skills(self);
         Ok(())
     }
 
@@ -158,6 +161,16 @@ impl ProfileHome {
 
     pub fn state_path(&self) -> PathBuf {
         self.home.join("state.db")
+    }
+
+    /// Profile `SOUL.md` path (identity block loaded into the system prompt).
+    pub fn soul_file(&self) -> PathBuf {
+        self.home.join("SOUL.md")
+    }
+
+    /// Profile `skills/` root (seeded bundled skills and user-authored skills).
+    pub fn skills_dir(&self) -> PathBuf {
+        self.home.join("skills")
     }
 }
 

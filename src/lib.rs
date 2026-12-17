@@ -9,6 +9,7 @@ pub mod audio_eviction;
 pub mod backup_keep_host;
 pub mod browser;
 pub mod bundle_migration;
+pub mod bundled_skills;
 pub mod clarify;
 pub mod cli;
 pub mod compress;

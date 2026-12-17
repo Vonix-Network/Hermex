@@ -61,7 +61,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `login` | `login.py` | no | 0/1 | 0/9 | gap | L6 18/18 | front door: no; flags 0/9; commands 0/1; CLI-COVERAGE records the family as absent |
 | `logout` | `logout.py` | no | 0/1 | 0/1 | gap | — | front door: no; flags 0/1; commands 0/1; CLI-COVERAGE records the family as absent |
 | `logs` | `logs.py` | yes | 1/1 | 2/7 | partial | L11 10/10 | front door: yes; flags 2/7; commands 1/1 |
-| `machines` | `machines.py` | yes | 1/1 | — | covered | L17 0/8 | front door: yes; commands 1/1; lane L17 0/8 open: L17-01 `agent/allowance/__init__.py`,; L17-02 ; +6 more |
+| `machines` | `machines.py` | yes | 1/1 | — | covered | L17 7/8 | front door: yes; commands 1/1; lane L17 7/8 open: L17-06 |
 | `mcp` | `mcp.py` | yes | 11/11 | 1/22 | partial | L6 18/18 | front door: yes; flags 1/22; commands 11/11 |
 | `memory` | `memory.py` | yes | 5/5 | 1/2 | partial | L10 8/8 | front door: yes; flags 1/2; commands 5/5 |
 | `migrate` | `migrate.py` | no | 0/3 | 0/11 | gap | L11 10/10 | front door: no; flags 0/11; commands 0/3; CLI-COVERAGE records the family as absent |

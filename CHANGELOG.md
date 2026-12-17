@@ -1,6 +1,22 @@
 # Changelog
 
 ## Unreleased
+
+## v1.0.5-rs (upstream v1.0.5, commit e84079c39520fd83a678a41cbeaab2c01dc4c114)
+- Re-pinned oracle/corpus/obligations to v1.0.5 (D13) and opened L17 (8 delta items; L17-06 skills
+  scripts still open).
+- Agent: allowance/budget routes, credential pool, stream diagnostics, turn observer lifecycle,
+  account usage cache (L17-01/02).
+- Gateway: relay redial backoff, approval remote-power detection, secret-port module + plugin
+  surfaces (L17-03).
+- CLI/web/persistence: `machines`, shared metrics, backup_keep_host split, report-export route,
+  bundle-migration git safety, persistence change-journal schema v7 (L17-04/08).
+- Tools: tool-search catalog, video generation + FAL plugin parity (L17-05).
+- Packaging: Windows distribution rebranded **Hermex** (`hermex.exe`, Hermex install dir,
+  shortcuts, `HermexGateway` task, MSIX `Vonix.Hermex`, `hermex-windows-x64.zip`) with isolated
+  `%USERPROFILE%\.hermex` profile home (D14); version identity 1.0.5 everywhere (D15).
+- Gate: `GATE_OK suites=123 passed=1632 failed=0`; CLI corpus 18/18 (v1.0.5 oracle).
+
 - Re-pinned the oracle to v1.0.4 (`3158e0779add50282a6fa69e16e4eb2a26a9a623`, tree `9be305f0643ef9214db3e557708f9a2334b68019`; D8), re-recorded the 18-case CLI corpus and regenerated parity records; added L16 (13/13).
 - Windows cross-compile (`x86_64-pc-windows-gnu`), named-pipe control transport, ConPTY helper, tray/start-menu installer and MSIX manifest/build script added; container image build remains unverified on this host (see D10/D11).
 - Fixed two pre-existing `execute_code` flakes reproduced at the pinned base: the host RPC

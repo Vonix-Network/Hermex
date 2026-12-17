@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **13** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`
+Decisions: **15** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`
 
 ## Index
 
@@ -31,6 +31,8 @@ Decisions: **13** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D11` | `tests/packaging.rs` asserts the Dockerfile contract (multi-stage Rust builder → distroless nonroot runtime, non-root user, `HEALTHCHECK` r… | accepted | L14-05 |
 | `D12` | The captured CLI help/version/`config show` assets embed the recording host's install directory and scratch paths, because D1 requires byte… | accepted | D1, L0-07, L0-10 |
 | `D13` | The active oracle is v1.0.5 (tag object `3e1b7cdd6070f1f74bc3d054edee666d1527e9cb`, commit `e84079c39520fd83a678a41cbeaab2c01dc4c114`, tree… | accepted | L17-01..08, all lanes |
+| `D14` | The Windows distribution is branded **Hermex** (`hermes` + `Vonix` + `Rust`) so it installs beside a normal Hermes installation without col… | accepted | L17-07, Windows packaging |
+| `D15` | Crate/package/MSIX identity bumped to 1.0.5 (Cargo.toml/Cargo.lock/packaging/VERSION/AppxManifest `1.0.5.0`/clap/ACP/operations/provider ca… | accepted | L17-07, v1.0.5-rs |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -347,3 +349,51 @@ port to re-pin rather than finish against a stale oracle. Delta v1.0.4→v1.0.5:
 +67,467/−12,060; non-test Python 398 files, +19,172/−5,224, 44 new modules. Top areas:
 `hermes_cli` 132 files, `agent` 69, `gateway` 43, `tools` 41, `tui_gateway` 21, `plugins` 19,
 `persistence` 15, `terminal_backends` 9.
+
+## D14 — Windows distribution rebranded as Hermex with isolated .hermex home
+
+**Status:** accepted
+
+**Affects:** L17-07, Windows packaging
+
+**Rule**
+
+The Windows distribution is branded **Hermex** (`hermes` + `Vonix` + `Rust`) so it installs beside a
+normal Hermes installation without collisions: `hermex.exe`, `%LOCALAPPDATA%\Programs\Hermex`,
+`Hermex` Start Menu shortcuts, `HermexGateway` task, `HermexTray.lnk`, MSIX `Vonix.Hermex`,
+`hermex-windows-x64.zip`, and the Windows default profile root is `%USERPROFILE%\.hermex`
+(Unix keeps `.hermes`; `HERMES_HOME` override still wins). The CLI's captured oracle text keeps
+the upstream `hermes` strings (D1/D12); only packaging and the Windows profile default change.
+
+**Why**
+
+the owner's laptop already runs Hermes with `%USERPROFILE%\.hermes`; sharing PATH,
+install dir or profile risked clobbering the working install during the smoke test.
+
+**Revisit when**
+
+the Rust port is adopted as the primary install and the profile split is
+collapsed or migrated.
+
+## D15 — v1.0.5 identity and L17 release boundary
+
+**Status:** accepted
+
+**Affects:** L17-07, v1.0.5-rs
+
+**Rule**
+
+Crate/package/MSIX identity bumped to 1.0.5 (Cargo.toml/Cargo.lock/packaging/VERSION/AppxManifest
+`1.0.5.0`/clap/ACP/operations/provider catalog) and the release tag convention is
+`v<upstream>-rs` (v1.0.4-rs shipped the 180/180 v1.0.4 scope; v1.0.5-rs ships L17-01..05,07,08).
+L17-06 (skill script deltas) remains open for a follow-up release; it does not change engine
+behavior. Windows artifacts in the `-rs` release are Hermex-branded (D14).
+
+**Why**
+
+upstream moves near-daily; each upstream tag gets a `-rs` release with its own checklist
+section (L16 for v1.0.4, L17 for v1.0.5) so delta evidence stays attributable.
+
+**Revisit when**
+
+an upstream tag is superseded before its `-rs` release ships, or L17-06 closes.

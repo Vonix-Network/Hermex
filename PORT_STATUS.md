@@ -1,6 +1,6 @@
 # Hermes Agent Rust Port — Candidate Ledger
 
-The active target is the **entire Hermes Agent v1.0.4 release** (successor to v1.0.3; D8).
+The active target is the **entire Hermes Agent v1.0.5 release** (successor to v1.0.4; D13).
 This document is a live ledger of the candidate, not a claim of owner acceptance.
 
 **Ordered work lives in [`PORT-CHECKLIST.md`](PORT-CHECKLIST.md)** — 16 lanes, 180 items, each
@@ -13,25 +13,25 @@ record; this ledger states where the candidate stands.
 - Branch: `port/full-v1.0.3-completion`
 - Active candidate HEAD: `PENDING_FINAL_HEAD`
 - Active candidate tree: `PENDING_FINAL_TREE`
-- Upstream tag: `v1.0.4` (tag object `1afa1d5329a971289fd52f00210d4b4b98e85da6`)
-- Upstream commit: `3158e0779add50282a6fa69e16e4eb2a26a9a623`
-- Upstream tree: `9be305f0643ef9214db3e557708f9a2334b68019`
-- Read-only upstream snapshot: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4/`
+- Upstream tag: `v1.0.5` (tag object `3e1b7cdd6070f1f74bc3d054edee666d1527e9cb`)
+- Upstream commit: `e84079c39520fd83a678a41cbeaab2c01dc4c114`
+- Upstream tree: `274e3f1e92fbe0fe0ab11886eb4cbe7d7143e156`
+- Read-only upstream snapshot: `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5/`
 - Historical candidates: v1.0.3 (`0d1146454c1f98757ec420f14ab480c29dc8367e`) and earlier slices;
   their pins and evidence remain in git history and `candidate-pins/`.
 
 ## Oracle inventory (v1.0.4)
 
-Source: `parity/inventory/index.json` (inline obligations run `v1.0.4-inline-obligations`) and
-`parity/UPSTREAM-PIN.json` (13,936 tracked Python files; the snapshot stays read-only):
+Source: `parity/inventory/index.json` (inline obligations run `v1.0.5-inline-obligations`) and
+`parity/UPSTREAM-PIN.json` (v1.0.5 snapshot; read-only):
 
 | Family | Count |
 |---|---:|
-| exports | 47,088 |
-| commands | 550 |
-| flags | 2,454 |
-| HTTP routes | 464 |
-| environment variables | 568 |
+| exports | 47,735 |
+| commands | 565 |
+| flags | 2,514 |
+| HTTP routes | 468 |
+| environment variables | 572 |
 
 CLI family coverage: **24 of 64** upstream subcommand families have a Rust front-door command
 (`parity/CLI-COVERAGE.md`). The 18-case recorded v1.0.4 CLI corpus replays **18/18**
@@ -71,7 +71,7 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 
 | Surface | State |
 |---|---|
-| Gate (fmt, check, all-target tests) | green at last recorded gate — see `parity/AUDIT.md` |
+| Gate (fmt, check, all-target tests) | `GATE_OK suites=123 passed=1632 failed=0` (`v105-gate2.log`) |
 | Recorded CLI corpus | 18/18 (`parity/cli-parity.json`) |
 | Standalone binary (no Python) | `NO_PYTHON_OK` |
 | Parity audit | PASS (`parity/AUDIT.md`, `parity/NON-FUNCTIONAL.json`) |

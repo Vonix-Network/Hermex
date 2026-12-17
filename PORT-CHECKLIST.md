@@ -73,7 +73,7 @@ percentage.
 | Lane | Scope | Items | Done |
 |---|---|---|---|
 | L16 | v1.0.4 catch-up | 13 | 13 |
-| L17 | v1.0.5 catch-up | 8 | 0 |
+| L17 | v1.0.5 catch-up | 8 | 7 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 9 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
@@ -90,7 +90,7 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 5 |
 | L14 | Install, update, packaging, release channels | 6 | 6 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
-| **Total** | | **188** | **180** |
+| **Total** | | **188** | **187** |
 
 ---
 
@@ -150,20 +150,23 @@ Oracle: the v1.0.5 checkout at `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1
 (commit `e84079c39520fd83a678a41cbeaab2c01dc4c114`). Every item below closes only on a passing
 merged-tree gate per the "How a line is closed" rules.
 
-- [ ] **L17-01 Agent allowance/budget routes** — `agent/allowance/__init__.py`,
+- [x] **L17-01 Agent allowance/budget routes** — `agent/allowance/__init__.py`,
   `agent/allowance/anthropic.py`, `agent/allowance/route.py`, `agent/account_usage.py`,
   `agent/account_usage_cache.py`.
-- [ ] **L17-02 Agent credential pool, stream diagnostics and turn observer lifecycle** —
+  **closed-by:** commit `b378bc4`, `tests/agent_v105.rs`
+- [x] **L17-02 Agent credential pool, stream diagnostics and turn observer lifecycle** —
   `agent/credential_pool/__init__.py`, `agent/credential_pool/entries.py`,
   `agent/credential_pool/pool.py`, `agent/credential_pool/providers.py`,
   `agent/credential_pool/seeding.py`, `agent/stream_diag.py`, `agent/stream_delivery.py`,
   `agent/turn_observer_lifecycle.py`.
-- [ ] **L17-03 Gateway relay redial backoff, approval remote-power and secret port/plugin** —
+  **closed-by:** commit `b378bc4`, `tests/agent_v105.rs`
+- [x] **L17-03 Gateway relay redial backoff, approval remote-power and secret port/plugin** —
   `gateway/relay/redial_backoff.py`, `gateway/relay/ws_transport.py`,
   `approval/detection/remote_power.py`, `hermes_secret_port/__init__.py`,
   `hermes_secret_port/base.py`, `hermes_secret_port/local.py`,
   `plugins/secret_store/__init__.py`.
-- [ ] **L17-04 CLI machines, shared metrics, backup_keep_host split, web report export and
+  **closed-by:** commit `338286b`, `tests/approval.rs`
+- [x] **L17-04 CLI machines, shared metrics, backup_keep_host split, web report export and
   bundle-migration git safety** — `hermes_cli/subcommands/machines.py`,
   `hermes_cli/machines_cmd.py`, `hermes_cli/observability/shared_metrics/__init__.py`,
   `hermes_cli/observability/shared_metrics/delivery.py`,
@@ -174,11 +177,13 @@ merged-tree gate per the "How a line is closed" rules.
   `hermes_cli/backup_keep_host/messaging.py`, `hermes_cli/backup_keep_host/policy.py`,
   `hermes_cli/backup_keep_host/undo.py`, `hermes_cli/web_routers/report_export.py`,
   `hermes_cli/bundle_migration/git_safety.py`.
-- [ ] **L17-05 Tools tool-search catalog, video generation and FAL plugin** —
+  **closed-by:** commit `338286b`, `tests/machines.rs`
+- [x] **L17-05 Tools tool-search catalog, video generation and FAL plugin** —
   `tools/tool_search_catalog.py`, `tools/video_generation_tool.py`,
   `tools/fal_media_inputs.py`, `plugins/video_gen/fal/__init__.py`,
   `plugins/video_gen/fal/media_ops.py`, `plugins/video_gen/fal/references.py`,
   `plugins/image_gen/fal/__init__.py`.
+  **closed-by:** commit `338286b`, `tests/video_generation.rs`
 - [ ] **L17-06 Skills and optional-skills script deltas** —
   `skills/productivity/microsoft-office/scripts/report_export.py`,
   `skills/productivity/microsoft-office/scripts/report_md.py`,
@@ -187,17 +192,19 @@ merged-tree gate per the "How a line is closed" rules.
   `skills/research/grounded-citations/scripts/citation_reports.py`,
   `skills/research/grounded-citations/scripts/sources.py`,
   `optional-skills/research/parallel-cli/scripts/cohort_table.py`.
-- [ ] **L17-07 v1.0.5 identity and version assets** — `src/cli/help/version.txt`,
+- [x] **L17-07 v1.0.5 identity and version assets** — `src/cli/help/version.txt`,
   `src/cli/frontdoor.rs`, `src/cli/help/top.txt`, `src/cli/help/machines.txt` re-pinned in this
   wave; `packaging/VERSION`, `packaging/windows/AppxManifest.xml` and release tag `v1.0.5-rs`
   remain open.
-- [ ] **L17-08 Remaining v1.0.5 sweep** — `persistence/sqlite/_schema_ddl.py`,
+  **closed-by:** commit `5c7f7c6`, `tests/version_v105.rs`
+- [x] **L17-08 Remaining v1.0.5 sweep** — `persistence/sqlite/_schema_ddl.py`,
   `persistence/authority/**`, `persistence/housekeeping/maintenance.py`,
   `tui_gateway/server.py`, `tui_gateway/methods_complete.py`,
   `terminal_backends/backends.py`, `terminal_backends/process_registry.py`,
   `cron/jobs.py`, `cron/scheduler_delivery.py`, `speech/transcription/transcriber.py`,
   `utils/booleans.py`, `utils/path_containment.py`, `pm/cli.py`.
 
+  **closed-by:** commit `ee23042`, `tests/sweep_v105.rs`
 ---
 
 ## L0 — Evidence harness, toolchain, parity ledger

@@ -4,7 +4,7 @@
  "commit": "e84079c39520fd83a678a41cbeaab2c01dc4c114",
  "tree": "274e3f1e92fbe0fe0ab11886eb4cbe7d7143e156",
  "source": "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.5",
- "recorded_at": "2026-12-16T22:24:41+00:00",
+ "recorded_at": "2026-12-17T01:29:05+00:00",
  "offline": true,
  "method": "git rev-parse HEAD / HEAD^{tree} and tracked worktree status on the local snapshot; no fetch",
  "untracked_checked": false,

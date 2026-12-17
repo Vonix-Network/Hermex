@@ -91,9 +91,9 @@ Regenerate: `scripts/parity/port-map.py --write`
 | `browser/` | 16 py (unclaimed) | — | `src/browser.rs` | partial | no checklist lane names this family |
 | `docker/` | 1 py (unclaimed) | L14 6/6 | — | absent | no Rust counterpart |
 | `hermes_agent/` | 7 py (unclaimed) | — | — | absent | no Rust counterpart |
-| `hermes_secret_port/` | 3 py (unclaimed) | L17 0/8 | — | absent | no Rust counterpart |
-| `optional-skills/` | 107 py (unclaimed) | L17 0/8 | — | absent | no Rust counterpart |
-| `skills/` | 52 py (unclaimed) | L17 0/8 | `src/skills_hub.rs` | partial | L17-01 `agent/allowance/__init__.py`,; L17-02 ; L17-03 ; +5 more |
+| `hermes_secret_port/` | 3 py (unclaimed) | L17 7/8 | — | absent | no Rust counterpart |
+| `optional-skills/` | 107 py (unclaimed) | L17 7/8 | — | absent | no Rust counterpart |
+| `skills/` | 52 py (unclaimed) | L17 7/8 | `src/skills_hub.rs` | partial | L17-06 |
 | `batch_runner.py` | 1 py (unclaimed) | — | — | absent | no Rust counterpart |
 | `hermes_bootstrap.py` | 1 py (unclaimed) | — | `src/main.rs`, `src/util.rs` | partial | no checklist lane names this family |
 | `hermes_constants*` | 3 py (unclaimed) | — | `src/util.rs` | partial | no checklist lane names this family |

@@ -22,10 +22,11 @@ use super::{
     ToolSchema,
 };
 use crate::cron::lifecycle_guard::check_gateway_lifecycle_for_home;
-use crate::cron::store::{read_jobs, save_jobs, store_guard};
+use crate::cron::store::{cron_dir, read_jobs, retire_paused_drafts, save_jobs, store_guard};
 use crate::cron::{
-    compute_next_run, parse_iso_instant, parse_stored_iso, profile_zone, zone_for_job,
-    ParsedInstant, RunStatus, Scheduler, Zone, ONESHOT_GRACE_SECONDS,
+    compute_next_run, immutable_update_field, parse_iso_instant, parse_stored_iso, profile_zone,
+    validate_pause_options, zone_for_job, ParsedInstant, RunStatus, Scheduler, Zone,
+    ONESHOT_GRACE_SECONDS,
 };
 use crate::home::ProfileHome;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -417,17 +418,13 @@ fn create_action(home: &ProfileHome, arguments: &Value) -> Result<Value, ToolErr
         ));
     }
 
-    let paused = arguments
-        .get("paused")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let paused_reason = arguments
-        .get("paused_reason")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    if paused_reason.is_some() && !paused {
-        return Ok(cron_error("paused_reason requires paused=True."));
-    }
+    let (paused, paused_reason) = match validate_pause_options(
+        arguments.get("paused"),
+        arguments.get("paused_reason"),
+    ) {
+        Ok(values) => values,
+        Err(error) => return Ok(cron_error(error)),
+    };
 
     let timezone_raw = arguments
         .get("timezone")
@@ -674,6 +671,13 @@ fn remove_action(
     index: usize,
 ) -> Result<Value, ToolError> {
     let removed = jobs.remove(index);
+    let removed_id = field_str(&removed, "id").to_owned();
+    retire_paused_drafts(
+        &cron_dir(home),
+        std::slice::from_ref(&Value::Object(removed.clone())),
+        std::slice::from_ref(&removed_id),
+    )
+    .map_err(ToolError::handler)?;
     save_jobs(home, jobs)?;
     Ok(json!({
         "success": true,
@@ -800,6 +804,11 @@ fn update_action(
     index: usize,
     arguments: &Value,
 ) -> Result<Value, ToolError> {
+    if let Some(field) = immutable_update_field(arguments) {
+        return Ok(cron_error(format!(
+            "Cron job field(s) cannot be updated: {field}"
+        )));
+    }
     let original = jobs[index].clone();
     let mut updated = original.clone();
     let mut changed = false;

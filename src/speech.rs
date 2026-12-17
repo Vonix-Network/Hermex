@@ -2572,3 +2572,23 @@ pub fn stt_segment_target(
     }
     target
 }
+
+
+/// A speech-to-text provider pair already checked by the caller (v1.0.5
+/// `speech.transcription.transcriber`: `_transcribe_prepared_audio(..., route=...)`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinnedSttRoute {
+    pub provider: String,
+    pub stt_config: serde_json::Value,
+}
+
+/// Use the caller's pinned route when present; load profile configuration only on a miss.
+pub fn resolve_stt_route<F>(pinned: Option<&PinnedSttRoute>, load: F) -> PinnedSttRoute
+where
+    F: FnOnce() -> PinnedSttRoute,
+{
+    match pinned {
+        Some(route) => route.clone(),
+        None => load(),
+    }
+}

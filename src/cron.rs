@@ -43,7 +43,7 @@ pub mod monitor;
 pub mod ownership;
 pub mod retry;
 pub(crate) mod runner;
-pub(crate) mod store;
+pub mod store;
 pub mod worker;
 
 pub use delivery::{
@@ -1684,6 +1684,46 @@ pub fn validate_pause_request(
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| PAUSED_REASON_DEFAULT.to_owned()),
     ))
+}
+
+/// Oracle `cron.jobs_invariants.validate_pause_options`: strict create/update pause inputs.
+/// A paused job without an explicit reason gets the operator-approval default.
+pub fn validate_pause_options(
+    paused: Option<&Value>,
+    paused_reason: Option<&Value>,
+) -> Result<(bool, Option<String>), String> {
+    let paused = match paused {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return Err("paused must be a boolean.".to_owned()),
+    };
+    let reason = match paused_reason {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.trim().to_owned()),
+        Some(_) => return Err("paused_reason must be a string.".to_owned()),
+    };
+    if reason.is_some() && !paused {
+        return Err("paused_reason requires paused=True.".to_owned());
+    }
+    if !paused {
+        return Ok((false, None));
+    }
+    Ok((
+        true,
+        Some(
+            reason
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| PAUSED_REASON_DEFAULT.to_owned()),
+        ),
+    ))
+}
+
+/// Oracle `cron.jobs._IMMUTABLE_JOB_FIELDS`: the first supplied immutable field, if any.
+pub fn immutable_update_field(arguments: &Value) -> Option<&'static str> {
+    let object = arguments.as_object()?;
+    ["id", "paused_draft"]
+        .into_iter()
+        .find(|field| object.contains_key(*field))
 }
 
 /// Refusal for pausing a job with nothing scheduled.

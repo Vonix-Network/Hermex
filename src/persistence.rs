@@ -22,7 +22,15 @@ const ARCHIVE_SCHEMA_VERSION: i64 = 5;
 const SESSIONS_REVISION_SCHEMA_VERSION: i64 = 6;
 pub const SESSION_LIST_REVISION_KEY: &str = "sessions_list_revision";
 pub const SESSION_CHANGE_JOURNAL_ROWS: i64 = 4096;
-pub const REPLY_SURFACES: [&str; 3] = ["cli", "gateway", "web"];
+pub const REPLY_SURFACES: [&str; 3] = ["cli", "desktop", "tui"];
+/// Oracle `persistence.housekeeping.maintenance.SESSION_CHANGE_JOURNAL`.
+pub const SESSION_CHANGE_JOURNAL: &str = "sessions_change_journal";
+/// Oracle `SESSIONS_LIST_REVISION_TRIGGERS`: every trigger a trustworthy store carries.
+pub const SESSIONS_LIST_REVISION_TRIGGERS: [&str; 3] = [
+    "sessions_list_revision_insert",
+    "sessions_list_revision_delete",
+    "sessions_list_revision_update",
+];
 
 pub fn store_schema_version() -> i64 {
     SCHEMA_VERSION
@@ -116,13 +124,96 @@ fn normalize_sql(sql: &str) -> String {
         .to_owned()
 }
 
+/// Oracle `persistence.authority.vocabulary.retry_input`: exact-retry identity omits the
+/// owner's client stamp and negotiated reply surface, while HUD/live voice still distinguish
+/// user intent and participate in the comparison.
 pub fn retry_input(payload: &Value) -> Value {
-    let mut value = payload.clone();
-    if let Some(object) = value.as_object_mut() {
-        object.remove("retry");
-        object.remove("force");
+    let Some(object) = payload.as_object() else {
+        return payload.clone();
+    };
+    let Some(surface) = object.get("surface_v1").and_then(Value::as_object) else {
+        return payload.clone();
+    };
+    if surface.is_empty() {
+        return payload.clone();
     }
-    value
+    let mut rest = surface.clone();
+    rest.remove("client");
+    if rest
+        .get("surface")
+        .and_then(Value::as_str)
+        .is_some_and(|value| REPLY_SURFACES.contains(&value))
+    {
+        rest.remove("surface");
+    }
+    let mut cleaned = object.clone();
+    if rest.is_empty() {
+        cleaned.remove("surface_v1");
+    } else {
+        cleaned.insert("surface_v1".to_owned(), Value::Object(rest));
+    }
+    Value::Object(cleaned)
+}
+
+/// Pure helpers from `persistence.authority.coordination` (v1.0.5). The database-backed
+/// repository lives outside this offline candidate; these preserve the payload contract.
+pub mod authority {
+    use serde_json::Value;
+
+    fn without_retry_one(payload: &Value) -> Value {
+        let Some(object) = payload.as_object() else {
+            return payload.clone();
+        };
+        let mut saved = object.clone();
+        saved.remove("auto_resume");
+        saved.remove("auto_gave_up");
+        saved.remove("waiting_to_resume");
+        saved.remove("resumable_subagent_ids");
+        if let Some(children) = saved.get("results").and_then(Value::as_array) {
+            saved.insert(
+                "results".to_owned(),
+                Value::Array(children.iter().map(without_retry_one).collect()),
+            );
+        }
+        Value::Object(saved)
+    }
+
+    /// Retain outcomes, not retry promises.
+    pub fn without_retry_payload(payload: &Value) -> Value {
+        without_retry_one(payload)
+    }
+
+    /// Oracle `cancelled_delegation_payload`: strip retry promises from both payloads,
+    /// apply the caller-redacted cancellation error, and keep the result's original outcomes
+    /// in the event instead of the notice's waiting labels.
+    pub fn cancelled_delegation_payload(
+        event: &Value,
+        result: &Value,
+        cancelled_error: Option<&str>,
+    ) -> (Value, Value) {
+        let mut event = without_retry_one(event);
+        let mut result = without_retry_one(result);
+        if let Some(error) = cancelled_error {
+            for payload in [&mut event, &mut result] {
+                if let Some(object) = payload.as_object_mut() {
+                    object.insert("error".to_owned(), Value::String(error.to_owned()));
+                }
+            }
+        }
+        if let (Some(event_object), Some(result_object)) =
+            (event.as_object_mut(), result.as_object())
+        {
+            if let (Some(event_results), Some(result_results)) = (
+                event_object.get("results"),
+                result_object.get("results"),
+            ) {
+                if !event_results.is_null() && !result_results.is_null() {
+                    event_object.insert("results".to_owned(), result_results.clone());
+                }
+            }
+        }
+        (event, result)
+    }
 }
 const EXPORTER_VERSION: &str = "hermes-agent-rs session export v1";
 const JSON_EXPORT_FORMAT: &str = "hermes-agent-rs session transcript v1";
@@ -373,6 +464,8 @@ pub struct PruneReport {
     pub removed_messages: i64,
     pub reclaimed_bytes: i64,
     pub vacuumed: bool,
+    /// A later cleanup batch was deferred by SQLite lock contention; the next pass must retry.
+    pub incomplete: bool,
 }
 
 /// Outcome of [`SessionStore::delete_sessions`]. Missing or empty ids are reported in
@@ -1419,8 +1512,14 @@ impl SessionStore {
         let mut report =
             self.write_transaction(|connection| prune_in_transaction(connection, retention, now))?;
         if retention.vacuum {
-            self.connection.execute_batch("VACUUM")?;
-            report.vacuumed = true;
+            match self.connection.execute_batch("VACUUM") {
+                Ok(()) => report.vacuumed = true,
+                Err(error) if sqlite_lock_error(&error) && !report.removed_ids.is_empty() => {
+                    // Committed deletions stay committed; the next pass retries final cleanup.
+                    report.incomplete = true;
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         Ok(report)
     }
@@ -2300,6 +2399,17 @@ struct PruneSessionRow {
     messages: i64,
 }
 
+fn sqlite_lock_error(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
 fn prune_in_transaction(
     connection: &Connection,
     retention: RetentionPolicy,
@@ -2389,6 +2499,7 @@ fn prune_in_transaction(
         removed_messages,
         reclaimed_bytes,
         vacuumed: false,
+        incomplete: false,
     })
 }
 

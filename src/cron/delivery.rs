@@ -11,6 +11,7 @@
 //! [`DeliveryError::Unavailable`] rather than dropping the output.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -207,4 +208,32 @@ fn media_kind(path: &Path) -> MediaKind {
     } else {
         MediaKind::Document
     }
+}
+
+
+/// Oracle `cron.scheduler_delivery`: relay jobs on shared routes stamp the active profile
+/// beside the origin discriminators on both the route and media metadata.
+pub fn stamp_relay_profile(
+    route_metadata: &mut Map<String, Value>,
+    media_metadata: &mut Map<String, Value>,
+    is_relay: bool,
+    shared_routes: bool,
+    active_profile: &str,
+) {
+    if is_relay && shared_routes {
+        route_metadata.insert("profile".to_owned(), Value::String(active_profile.to_owned()));
+        media_metadata.insert("profile".to_owned(), Value::String(active_profile.to_owned()));
+    }
+}
+
+/// Exact route matches borrow the native adapter; on a miss every relay adapter is tried.
+pub fn resolve_shared_route_adapters(
+    platform: &str,
+    exact: Option<&str>,
+    relay_adapters: &[(String, String)],
+) -> Vec<(String, String)> {
+    if let Some(adapter) = exact {
+        return vec![(platform.to_owned(), adapter.to_owned())];
+    }
+    relay_adapters.to_vec()
 }

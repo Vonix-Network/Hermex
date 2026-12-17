@@ -43,7 +43,7 @@ pub use local::LocalBackend;
 pub use modal::{SandboxBackend, SandboxConfig, SandboxLimits, SandboxProvider};
 pub use pty::{PtyBackend, PtyExit, PtyQueryResponder, PtySession, PtySize};
 pub use registry::{global_registry, ProcessRegistry, ProcessSnapshot, WaitOutcome};
-pub use ssh::{SshAuth, SshBackend, SshConfig};
+pub use ssh::{SshAuth, SshBackend, SshConfig, SshEnvironmentOptions};
 pub use streams::{BoundedCapture, StreamStats, DEFAULT_OUTPUT_LIMIT_BYTES};
 pub use sudo::{SudoConfig, SudoError, SudoPlan, SudoSecret};
 pub use sync::{
@@ -51,6 +51,37 @@ pub use sync::{
     sanitize_task_id_for_path, unique_parent_dirs, FileSync, LocalDirTransport, LocalFile, Mapping,
     RemoteFile, SyncAction, SyncDecision, SyncError, SyncOperation, SyncReport, SyncTransport,
 };
+
+/// Bound backend a task's overrides pin (`terminal_backends.backends.bound_env_type`).
+pub fn bound_env_type(overrides: &serde_json::Value) -> Option<&'static str> {
+    let env_type = overrides.get("env_type").and_then(serde_json::Value::as_str);
+    if env_type == Some("device") {
+        return Some("device");
+    }
+    if env_type == Some("ssh")
+        && overrides
+            .get("ssh_host")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|host| !host.trim().is_empty())
+    {
+        return Some("ssh");
+    }
+    None
+}
+
+/// Backend a task runs on: its bound override, else the configured backend.
+pub fn task_env_type(
+    config: &serde_json::Value,
+    overrides: &serde_json::Value,
+) -> Option<String> {
+    if let Some(bound) = bound_env_type(overrides) {
+        return Some(bound.to_owned());
+    }
+    config
+        .get("env_type")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+}
 
 /// Default foreground deadline when a spec does not choose one.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);

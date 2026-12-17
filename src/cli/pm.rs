@@ -19,6 +19,49 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Oracle `pm.environments.named_install_state_dir`: a launcher-named absolute state folder.
+pub fn named_install_state_dir_from(value: Option<&str>) -> Option<PathBuf> {
+    let value = value?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(value);
+    path.is_absolute().then_some(path)
+}
+
+/// Oracle `pm.cli._CHANGES_DEPENDENCY_ENVIRONMENT`: commands that sync the install's venv.
+pub fn command_changes_dependency_environment(command: &PmCommand) -> bool {
+    match command {
+        PmCommand::Install(args) => {
+            args.target.is_none()
+                && (args.names.iter().any(|name| name == "venv")
+                    || (!args.tools_only && (!args.extra.is_empty() || args.names.is_empty())))
+        }
+        PmCommand::Repair => true,
+        PmCommand::Update(args) => !(args.check || args.termux),
+        _ => false,
+    }
+}
+
+/// Oracle `pm.environments.refuse_dependency_change`: a process whose launcher named its
+/// state folder must not build a dependency environment no process would ever select.
+pub fn dependency_change_refusal(
+    state_dir_value: Option<&str>,
+    command: &PmCommand,
+) -> Option<String> {
+    if !command_changes_dependency_environment(command)
+        || named_install_state_dir_from(state_dir_value).is_none()
+    {
+        return None;
+    }
+    Some(
+        "this Hermes runs on the Python environment its launcher chose \
+         (HERMES_INSTALL_STATE_DIR is set), and an environment built from here would \
+         never be used. run the command from Hermes started outside that launcher."
+            .to_owned(),
+    )
+}
+
 pub fn pm_command(
     home: &ProfileHome,
     ignore_user_config: bool,
@@ -26,6 +69,10 @@ pub fn pm_command(
 ) -> Result<String, AppError> {
     if ignore_user_config {
         return Err(config_ignored_error());
+    }
+    let state_dir = std::env::var("HERMES_INSTALL_STATE_DIR").ok();
+    if let Some(message) = dependency_change_refusal(state_dir.as_deref(), &args.command) {
+        return Err(AppError::InvalidInput(message));
     }
     match args.command {
         PmCommand::Lock(args) => lock(home, args),

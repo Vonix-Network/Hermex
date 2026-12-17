@@ -299,7 +299,74 @@ pub(crate) fn read_jobs(home: &ProfileHome) -> Result<Vec<Map<String, Value>>, T
     Ok(result)
 }
 
-pub(crate) fn save_jobs(home: &ProfileHome, jobs: &[Map<String, Value>]) -> Result<(), ToolError> {
+pub fn retired_draft_marker_path(dir: &Path, draft_id: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(draft_id.as_bytes());
+    let mut name = String::from(".retired-draft-");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(name, "{byte:02x}");
+    }
+    dir.join(name)
+}
+
+/// Spend paused-draft receipt keys permanently before deleting their jobs.
+pub fn retire_paused_drafts(
+    dir: &Path,
+    jobs: &[Value],
+    removed_ids: &[String],
+) -> Result<(), String> {
+    ensure_private_dir(dir)?;
+    for job in jobs {
+        let Some(object) = job.as_object() else {
+            continue;
+        };
+        let Some(id) = object.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !removed_ids.iter().any(|removed| removed == id) {
+            continue;
+        }
+        let Some(draft_id) = object
+            .get("paused_draft")
+            .and_then(Value::as_object)
+            .and_then(|receipt| receipt.get("id"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let marker = retired_draft_marker_path(dir, draft_id);
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&marker).map_err(|error| {
+            format!("cannot write paused draft retirement marker {}: {error}", marker.display())
+        })?;
+        file.write_all(b"").map_err(|error| {
+            format!("cannot write paused draft retirement marker {}: {error}", marker.display())
+        })?;
+        file.sync_all().map_err(|error| {
+            format!("cannot sync paused draft retirement marker {}: {error}", marker.display())
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).map_err(|error| {
+                format!("cannot set paused draft marker permissions: {error}")
+            })?;
+            if let Ok(directory) = File::open(dir) {
+                let _ = directory.sync_all();
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn save_jobs(home: &ProfileHome, jobs: &[Map<String, Value>]) -> Result<(), ToolError> {
     let dir = cron_dir(home);
     let payload = json!({
         "jobs": jobs,

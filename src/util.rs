@@ -4371,3 +4371,133 @@ pub mod yaml {
         Value::Mapping(Mapping::new())
     }
 }
+
+// ---------------------------------------------------------------------------
+// booleans — utils.booleans (v1.0.5)
+// ---------------------------------------------------------------------------
+
+/// `utils.booleans`: strict token parsing and lenient JSON/config coercion.
+pub mod booleans {
+    use serde_json::Value;
+
+    pub const TRUTHY_STRINGS: [&str; 4] = ["1", "true", "yes", "on"];
+    pub const FALSY_STRINGS: [&str; 4] = ["0", "false", "no", "off"];
+
+    /// Parse one string token. Unknown tokens return `None` so callers keep their default.
+    pub fn parse_bool_token(raw: &str) -> Option<bool> {
+        let token = raw.trim().to_ascii_lowercase();
+        if TRUTHY_STRINGS.contains(&token.as_str()) {
+            Some(true)
+        } else if FALSY_STRINGS.contains(&token.as_str()) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Parse a JSON value: booleans identity, numbers nonzero (NaN keeps default),
+    /// recognized strings via tokens, everything else the caller's default.
+    pub fn parse_bool(value: &Value, default: bool) -> bool {
+        match value {
+            Value::Bool(flag) => *flag,
+            Value::Number(number) => number
+                .as_f64()
+                .map(|float| {
+                    if float.is_nan() {
+                        default
+                    } else {
+                        float != 0.0
+                    }
+                })
+                .unwrap_or(default),
+            Value::String(text) => parse_bool_token(text).unwrap_or(default),
+            _ => default,
+        }
+    }
+
+    /// Parse an optional raw string, preserving `None` for absent values.
+    pub fn parse_bool_opt(value: Option<&str>) -> Option<bool> {
+        value.and_then(parse_bool_token)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// path_containment — utils.path_containment (v1.0.5)
+// ---------------------------------------------------------------------------
+
+/// `utils.path_containment`: lexical or canonical containment checks.
+pub mod path_containment {
+    use std::path::{Component, Path};
+
+    /// True when `path` equals `root` or lies below it.
+    ///
+    /// Empty inputs are false. `resolve=false` normalizes lexically (`..`, `.` collapsed)
+    /// without touching the filesystem; `resolve=true` canonicalizes both sides and fails
+    /// closed on errors or missing targets.
+    pub fn is_within(path: impl AsRef<Path>, root: impl AsRef<Path>, resolve: bool) -> bool {
+        let path = path.as_ref();
+        let root = root.as_ref();
+        if path.as_os_str().is_empty() || root.as_os_str().is_empty() {
+            return false;
+        }
+        if resolve {
+            let (Ok(path), Ok(root)) = (path.canonicalize(), root.canonicalize()) else {
+                return false;
+            };
+            return lexical_within(&path, &root);
+        }
+        lexical_within(path, root)
+    }
+
+    fn lexical_within(path: &Path, root: &Path) -> bool {
+        let path = normalize(path);
+        let root = normalize(root);
+        if path.absolute != root.absolute || path.prefix != root.prefix {
+            return false;
+        }
+        path.parts.len() >= root.parts.len()
+            && path.parts[..root.parts.len()]
+                .iter()
+                .zip(root.parts.iter())
+                .all(|(left, right)| left == right)
+            && path.parts[root.parts.len()..]
+                .iter()
+                .all(|part| part != "..")
+    }
+
+    struct Normalized {
+        prefix: Option<String>,
+        absolute: bool,
+        parts: Vec<String>,
+    }
+
+    fn normalize(path: &Path) -> Normalized {
+        let mut prefix = None;
+        let mut absolute = false;
+        let mut parts: Vec<String> = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::Prefix(value) => {
+                    prefix = Some(value.as_os_str().to_string_lossy().into_owned())
+                }
+                Component::RootDir => absolute = true,
+                Component::CurDir => {}
+                Component::ParentDir => match parts.last() {
+                    Some(last) if last != ".." => {
+                        parts.pop();
+                    }
+                    Some(_) if absolute => {}
+                    Some(_) => parts.push("..".to_owned()),
+                    None if !absolute => parts.push("..".to_owned()),
+                    None => {}
+                },
+                Component::Normal(value) => parts.push(value.to_string_lossy().into_owned()),
+            }
+        }
+        Normalized {
+            prefix,
+            absolute,
+            parts,
+        }
+    }
+}

@@ -149,6 +149,82 @@ impl SshConfig {
     }
 }
 
+/// SSH environment knobs parsed from `terminal_backends.backends._build_ssh_env` (v1.0.5).
+/// Separate from [`SshConfig`] so existing direct config literals stay source compatible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshEnvironmentOptions {
+    pub host: String,
+    pub user: String,
+    pub allow_empty_user: bool,
+    pub sync_files: bool,
+    pub passthrough_env: bool,
+}
+
+impl Default for SshEnvironmentOptions {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            user: String::new(),
+            allow_empty_user: false,
+            sync_files: true,
+            passthrough_env: true,
+        }
+    }
+}
+
+impl SshEnvironmentOptions {
+    /// Parse a JSON SSH backend block; absent boolean keys keep the oracle defaults.
+    pub fn from_json(config: &serde_json::Value) -> Self {
+        let string = |key: &str| {
+            config
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        };
+        let boolean = |key: &str, default: bool| {
+            config
+                .get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(default)
+        };
+        let host = {
+            let value = string("host");
+            if value.trim().is_empty() {
+                string("ssh_host")
+            } else {
+                value
+            }
+        };
+        let user = {
+            let value = string("user");
+            if value.trim().is_empty() {
+                string("ssh_user")
+            } else {
+                value
+            }
+        };
+        Self {
+            host,
+            user,
+            allow_empty_user: boolean("allow_empty_user", false),
+            sync_files: boolean("sync_files", true),
+            passthrough_env: boolean("passthrough_env", true),
+        }
+    }
+
+    /// Oracle gate: SSH requires a host and either a user or `allow_empty_user`.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.host.trim().is_empty() {
+            return Err("SSH environment requires ssh_host and ssh_user to be configured".to_owned());
+        }
+        if self.user.trim().is_empty() && !self.allow_empty_user {
+            return Err("SSH environment requires ssh_host and ssh_user to be configured".to_owned());
+        }
+        Ok(())
+    }
+}
+
 /// A private ControlMaster socket directory for one SSH configuration.
 ///
 /// Shared by every command for the same destination so TCP and authentication setup happen once;

@@ -76,6 +76,7 @@ struct ProcessSession {
     stdout: Arc<Mutex<BoundedCapture>>,
     stderr: Arc<Mutex<BoundedCapture>>,
     kill_requested: AtomicBool,
+    completion_notices: Arc<Mutex<HashMap<String, Vec<ProcessSnapshot>>>>,
 }
 
 struct SessionState {
@@ -85,6 +86,8 @@ struct SessionState {
     killed: bool,
     error: Option<String>,
     finished_at: Option<Instant>,
+    completion_armed: bool,
+    completion_queued: bool,
 }
 
 impl ProcessSession {
@@ -94,6 +97,10 @@ impl ProcessSession {
 
     fn snapshot(&self) -> ProcessSnapshot {
         let state = lock_mutex(&self.state);
+        self.snapshot_locked(&state)
+    }
+
+    fn snapshot_locked(&self, state: &SessionState) -> ProcessSnapshot {
         let (stdout, stdout_stats) = {
             let capture = lock_mutex(&self.stdout);
             (capture.render(), capture.stats())
@@ -129,6 +136,7 @@ impl ProcessSession {
 
 struct RegistryInner {
     sessions: Mutex<HashMap<String, Arc<ProcessSession>>>,
+    completion_notices: Arc<Mutex<HashMap<String, Vec<ProcessSnapshot>>>>,
 }
 
 /// Owner-scoped registry of background processes.
@@ -151,6 +159,7 @@ impl ProcessRegistry {
         Self {
             inner: Arc::new(RegistryInner {
                 sessions: Mutex::new(HashMap::new()),
+                completion_notices: Arc::new(Mutex::new(HashMap::new())),
             }),
         }
     }
@@ -197,11 +206,14 @@ impl ProcessRegistry {
                     killed: false,
                     error: None,
                     finished_at: None,
+                    completion_armed: false,
+                    completion_queued: false,
                 }),
                 changed: Condvar::new(),
                 stdout: Arc::clone(&spawned.stdout),
                 stderr: Arc::clone(&spawned.stderr),
                 kill_requested: AtomicBool::new(false),
+                completion_notices: Arc::clone(&self.inner.completion_notices),
             });
 
             let mut sessions = lock_mutex(&self.inner.sessions);
@@ -310,6 +322,33 @@ impl ProcessRegistry {
             }
         }
         Ok(session.snapshot())
+    }
+
+    /// Arm one completion notice for `owner`. Calling again for the same process is a no-op
+    /// (including against the stored finished snapshot, so a caller cannot replay a notice).
+    pub fn arm_completion_notice(&self, owner: &str, id: &str) -> Result<(), TerminalError> {
+        let session = self.lookup(owner, id)?;
+        let mut state = lock_mutex(&session.state);
+        if state.completion_armed {
+            return Ok(());
+        }
+        state.completion_armed = true;
+        if !state.running && !state.completion_queued {
+            state.completion_queued = true;
+            let snapshot = session.snapshot_locked(&state);
+            lock_mutex(&session.completion_notices)
+                .entry(session.owner.clone())
+                .or_default()
+                .push(snapshot);
+        }
+        Ok(())
+    }
+
+    /// Drain completion notices queued for `owner`; another owner's queue is untouched.
+    pub fn take_completion_notices(&self, owner: &str) -> Vec<ProcessSnapshot> {
+        lock_mutex(&self.inner.completion_notices)
+            .remove(owner)
+            .unwrap_or_default()
     }
 
     /// Drop a finished record so its output buffer is released.
@@ -442,6 +481,14 @@ fn finish_session(
     state.killed = session.kill_requested.load(Ordering::SeqCst);
     state.error = error;
     state.finished_at = Some(Instant::now());
+    if state.completion_armed && !state.completion_queued {
+        state.completion_queued = true;
+        let snapshot = session.snapshot_locked(&state);
+        lock_mutex(&session.completion_notices)
+            .entry(session.owner.clone())
+            .or_default()
+            .push(snapshot);
+    }
     session.changed.notify_all();
 }
 

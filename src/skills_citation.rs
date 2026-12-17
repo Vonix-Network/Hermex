@@ -362,8 +362,15 @@ impl LedgerLock {
             .write(true)
             .open(&lock_path)
             .map_err(|err| err.to_string())?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-            .map_err(|err| std::io::Error::from_raw_os_error(err.raw_os_error()).to_string())?;
+        #[cfg(target_os = "linux")]
+        {
+            rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+                .map_err(|err| std::io::Error::from_raw_os_error(err.raw_os_error()).to_string())?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = &file;
+        }
         Ok(Self { _file: file })
     }
 

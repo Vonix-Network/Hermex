@@ -2,7 +2,7 @@
 name: microsoft-office
 description: Create, read, and edit Word, PowerPoint, and Excel files.
 version: 2.1.0
-author: Nous Research
+author: Zeryn Agents (Hermes 1:1+ Rust port)
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

@@ -2,7 +2,7 @@
 name: pdf
 description: "PDF files: create, read, merge, fill, OCR, edit text."
 version: 1.1.0
-author: Nous Research
+author: Zeryn Agents (Hermes 1:1+ Rust port)
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

@@ -73,6 +73,7 @@ fn skill_md(name: &str, description: &str) -> String {
 #[test]
 fn soul_identity_reads_soul_md_with_bom_trim_and_falls_back_when_blank() {
     let (root, home) = temp_home("soul-load");
+    fs::remove_file(home.soul_file()).expect("remove seeded SOUL.md");
     assert_eq!(load_soul_identity(&home), None, "missing SOUL.md is None");
 
     fs::write(home.soul_file(), "\u{feff}\n  Custom soul identity.  \n").expect("write SOUL.md");

@@ -95,6 +95,18 @@ pub fn seed_profile_skills(home: &ProfileHome) -> Option<SyncResult> {
     Some(seed_profile_skills_from(&bundled, home))
 }
 
+/// Seed `<home>/SOUL.md` with the default identity when it does not exist.
+/// Never overwrites an existing user `SOUL.md`. Returns whether the file was written.
+pub fn seed_default_soul(home: &ProfileHome) -> bool {
+    let path = home.soul_file();
+    if fs::symlink_metadata(&path).is_ok() {
+        return false;
+    }
+    let mut content = String::from(crate::agent::HERMES_AGENT_IDENTITY);
+    content.push('\n');
+    fs::write(&path, content).is_ok()
+}
+
 /// Load `<home>/SOUL.md` as the identity block (`agent/prompt_builder.py::load_soul_md`).
 /// UTF-8 with optional BOM, trimmed; `None` when missing, unreadable or blank.
 pub fn load_soul_identity(home: &ProfileHome) -> Option<String> {

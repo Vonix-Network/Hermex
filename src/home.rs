@@ -124,6 +124,9 @@ impl ProfileHome {
         // Best-effort bundled-skills seeding: copies missing skills only and preserves
         // user-edited skills; never fails profile setup.
         let _ = crate::bundled_skills::seed_profile_skills(self);
+        // Seed the default Zeryn Agents identity when the profile has no SOUL.md yet;
+        // an existing user-authored SOUL.md is never overwritten.
+        let _ = crate::bundled_skills::seed_default_soul(self);
         Ok(())
     }
 

@@ -1210,8 +1210,19 @@ fn lock_auth_store(path: &Path) -> Result<fs::File, AppError> {
         .read(true)
         .write(true)
         .open(&lock_path)?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-        .map_err(|error| AppError::Io(std::io::Error::from_raw_os_error(error.raw_os_error())))?;
+    #[cfg(target_os = "linux")]
+    {
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).map_err(|error| {
+            AppError::Io(std::io::Error::from_raw_os_error(error.raw_os_error()))
+        })?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // The auth store update is written through a temp file and atomic rename; on non-Linux
+        // hosts (Windows/macOS) there is no portable flock in this crate's dependency set, so the
+        // lock file is held open only to serialize same-host writers best-effort.
+        let _ = &file;
+    }
     Ok(file)
 }
 

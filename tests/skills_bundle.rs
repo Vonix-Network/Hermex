@@ -1,9 +1,7 @@
 //! Profile SOUL.md identity parity, the upstream-shaped skills index, and bundled
 //! skills seeding (copy missing, preserve user edits, executable-relative lookup).
 
-use hermes_agent_rs::agent::{
-    Agent, SystemPromptInput, SystemSection, HERMES_AGENT_IDENTITY,
-};
+use hermes_agent_rs::agent::{Agent, SystemPromptInput, SystemSection, HERMES_AGENT_IDENTITY};
 use hermes_agent_rs::bundled_skills::{
     clip_skill_description, load_soul_identity, resolve_bundled_skills_dir,
     seed_profile_skills_from, skills_index_prompt, SKILL_PROMPT_DESC_LIMIT,
@@ -29,16 +27,16 @@ fn temp_root(label: &str) -> PathBuf {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
-            .expect("restrict test root");
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("restrict test root");
     }
     root
 }
 
 fn temp_home(label: &str) -> (PathBuf, ProfileHome) {
     let root = temp_root(label);
-    let home = ProfileHome::resolve_from(Some("default"), Some(root.clone().into_os_string()), None)
-        .expect("resolve test profile home");
+    let home =
+        ProfileHome::resolve_from(Some("default"), Some(root.clone().into_os_string()), None)
+            .expect("resolve test profile home");
     home.ensure().expect("ensure test profile home");
     (root, home)
 }
@@ -92,8 +90,7 @@ fn soul_identity_reads_soul_md_with_bom_trim_and_falls_back_when_blank() {
 #[test]
 fn agent_system_prompt_uses_soul_md_identity_and_falls_back_to_oracle_identity() {
     let (root, home) = temp_home("soul-agent");
-    fs::write(home.soul_file(), "\u{feff}\n  I am the profile soul.  \n")
-        .expect("write SOUL.md");
+    fs::write(home.soul_file(), "\u{feff}\n  I am the profile soul.  \n").expect("write SOUL.md");
     let agent = mock_agent(home.clone());
 
     let prompt = agent.system_prompt("PROJECT-CONTEXT", &Budget::new(10_000, 0));
@@ -236,7 +233,10 @@ fn skills_index_matches_upstream_shape_clipping_platform_filter_and_pruning() {
 #[test]
 fn skill_description_clipping_is_char_aware_and_word_bounded() {
     let exact = "x".repeat(SKILL_PROMPT_DESC_LIMIT);
-    assert_eq!(clip_skill_description(&exact, SKILL_PROMPT_DESC_LIMIT), exact);
+    assert_eq!(
+        clip_skill_description(&exact, SKILL_PROMPT_DESC_LIMIT),
+        exact
+    );
 
     let long = "A very long description that should be clipped cleanly at a word boundary for the skills index.";
     let clipped = clip_skill_description(long, SKILL_PROMPT_DESC_LIMIT);
@@ -342,10 +342,7 @@ fn bundled_skills_lookup_prefers_executable_sibling_then_env() {
         Some(env_skills.clone()),
         "env override applies when no skills/ ships beside the executable"
     );
-    assert_eq!(
-        resolve_bundled_skills_dir(Some(&exe), Some("   ")),
-        None
-    );
+    assert_eq!(resolve_bundled_skills_dir(Some(&exe), Some("   ")), None);
     assert_eq!(resolve_bundled_skills_dir(Some(&exe), None), None);
     assert_eq!(
         resolve_bundled_skills_dir(Some(&exe), Some(root.join("absent").to_str().unwrap())),
@@ -383,10 +380,12 @@ fn seed_profile_skills_copies_missing_skills_and_preserves_user_edits() {
     assert!(home.skills_dir().join("cat/gadget/SKILL.md").is_file());
 
     // User edits a seeded skill; upstream also updates that skill and adds a new one.
-    fs::write(&widget_skill, "---\nname: widget\ndescription: My edited widget.\n---\n")
-        .expect("edit widget skill");
-    fs::write(home.skills_dir().join("cat/widget/notes.md"), "my notes\n")
-        .expect("add user note");
+    fs::write(
+        &widget_skill,
+        "---\nname: widget\ndescription: My edited widget.\n---\n",
+    )
+    .expect("edit widget skill");
+    fs::write(home.skills_dir().join("cat/widget/notes.md"), "my notes\n").expect("add user note");
     fs::write(
         &bundled.join("cat/widget/SKILL.md"),
         &skill_md("widget", "Upstream widget skill v2."),

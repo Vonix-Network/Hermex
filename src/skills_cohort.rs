@@ -97,8 +97,7 @@ fn is_combining_mark(ch: char) -> bool {
 pub fn normalize(name: &str) -> String {
     let mut key: Vec<char> = Vec::new();
     for ch in name.to_lowercase().chars() {
-        let attach_mark = is_combining_mark(ch)
-            && key.last().is_some_and(|last| *last != ' ');
+        let attach_mark = is_combining_mark(ch) && key.last().is_some_and(|last| *last != ' ');
         if ch.is_alphanumeric() || attach_mark {
             key.push(ch);
         } else if key.last().is_some_and(|last| *last != ' ') {
@@ -171,12 +170,16 @@ pub fn load_cohort_value(raw: &Value) -> Result<Cohort, String> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for item in entity_items {
         let Some(item) = item.as_object() else {
-            return Err(format!("cohort entity needs a stable id and a name: {item}"));
+            return Err(format!(
+                "cohort entity needs a stable id and a name: {item}"
+            ));
         };
         let id = item.get("id").and_then(Value::as_str).unwrap_or("");
         let name = item.get("name").and_then(Value::as_str).unwrap_or("");
         if id.is_empty() || name.is_empty() {
-            return Err(format!("cohort entity needs a stable id and a name: {item:?}"));
+            return Err(format!(
+                "cohort entity needs a stable id and a name: {item:?}"
+            ));
         }
         if !seen.insert(id.to_owned()) {
             return Err(format!(
@@ -285,7 +288,9 @@ pub fn parse_results_text(text: &str) -> Result<Vec<Value>, String> {
         }
         if let Some(sources) = record.get("sources") {
             if !sources.is_array() {
-                return Err(format!("sources for result {number} must be a list of URLs"));
+                return Err(format!(
+                    "sources for result {number} must be a list of URLs"
+                ));
             }
         }
     }
@@ -505,10 +510,7 @@ fn merge_sources(row: &mut Row, record: &Value) -> Result<(), String> {
 }
 
 fn rated(maturity: &str, cohort: &Cohort) -> bool {
-    cohort.maturity_levels.is_empty()
-        || cohort
-            .maturity_levels
-            .contains(&normalize(maturity))
+    cohort.maturity_levels.is_empty() || cohort.maturity_levels.contains(&normalize(maturity))
 }
 
 fn merge_ok(row: &mut Row, record: &Value, cohort: &Cohort) -> Result<(), String> {
@@ -541,8 +543,7 @@ fn merge_ok(row: &mut Row, record: &Value, cohort: &Cohort) -> Result<(), String
         _ => String::new(),
     };
     if !maturity.is_empty()
-        && (row.maturity.is_empty()
-            || (rated(&maturity, cohort) && !rated(&row.maturity, cohort)))
+        && (row.maturity.is_empty() || (rated(&maturity, cohort) && !rated(&row.maturity, cohort)))
     {
         row.maturity = maturity;
     }
@@ -604,9 +605,9 @@ pub fn reconcile(cohort: &Cohort, records: &[Value]) -> Result<(Vec<Row>, Vec<Va
                 .get("error")
                 .filter(|value| !value.is_null() && !value.as_str().is_some_and(str::is_empty))
                 .or_else(|| {
-                    record
-                        .get("status")
-                        .filter(|value| !value.is_null() && !value.as_str().is_some_and(str::is_empty))
+                    record.get("status").filter(|value| {
+                        !value.is_null() && !value.as_str().is_some_and(str::is_empty)
+                    })
                 })
                 .map(value_as_text)
                 .unwrap_or_else(|| "failed".to_owned());
@@ -663,7 +664,11 @@ fn note(row: &Row, cohort: &Cohort) -> String {
         notes.push(format!("error: {}", unique.join("; ")));
     }
     if row.status == "below-evidence-floor" {
-        notes.push(format!("{}/{} sources", row.sources.len(), cohort.evidence_floor));
+        notes.push(format!(
+            "{}/{} sources",
+            row.sources.len(),
+            cohort.evidence_floor
+        ));
     }
     if row.status == "unrated" {
         let label = if row.maturity.is_empty() {
@@ -698,7 +703,12 @@ fn unmatched_labels(unmatched: &[Value]) -> Vec<String> {
     labels.into_iter().collect()
 }
 
-pub fn render_markdown(rows: &[Row], summary: &Value, cohort: &Cohort, unmatched: &[Value]) -> String {
+pub fn render_markdown(
+    rows: &[Row],
+    summary: &Value,
+    cohort: &Cohort,
+    unmatched: &[Value],
+) -> String {
     let reasons = summary
         .get("by_reason")
         .and_then(Value::as_object)
@@ -823,7 +833,11 @@ pub fn retry_hint(retry: &Value, retry_path: &Path, cohort: &Cohort) -> String {
         format!(
             "Targeted retry: {} {} → {}",
             names.len(),
-            if names.len() == 1 { "entity" } else { "entities" },
+            if names.len() == 1 {
+                "entity"
+            } else {
+                "entities"
+            },
             retry_path.display()
         ),
     ];
@@ -851,7 +865,11 @@ pub fn retry_hint(retry: &Value, retry_path: &Path, cohort: &Cohort) -> String {
 fn shell_quote(text: &str) -> String {
     if !text.is_empty()
         && text.chars().all(|ch| {
-            ch.is_ascii_alphanumeric() || matches!(ch, '_' | '@' | '%' | '+' | '=' | ':' | ',' | '-' | '.' | '/')
+            ch.is_ascii_alphanumeric()
+                || matches!(
+                    ch,
+                    '_' | '@' | '%' | '+' | '=' | ':' | ',' | '-' | '.' | '/'
+                )
         })
     {
         text.to_owned()

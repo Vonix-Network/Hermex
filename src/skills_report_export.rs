@@ -300,7 +300,8 @@ fn match_inline_at(text: &str, i: usize, citations: bool) -> Option<(usize, Vec<
                     if !handled {
                         r = save;
                     }
-                    while r < text.len() && text[r..].chars().next().is_some_and(char::is_whitespace)
+                    while r < text.len()
+                        && text[r..].chars().next().is_some_and(char::is_whitespace)
                     {
                         r = next_char_boundary(text, r);
                     }
@@ -328,23 +329,36 @@ fn match_inline_at(text: &str, i: usize, citations: bool) -> Option<(usize, Vec<
 
     // 3. unsupported
     if text[i..].starts_with("![") {
-        return Some((i + 2, vec![Run {
-            text: "![".to_owned(),
-            problem: Some(
-                "unsupported Markdown image or link; use an inline image or web link".to_owned(),
-            ),
-            ..Run::default()
-        }]));
+        return Some((
+            i + 2,
+            vec![Run {
+                text: "![".to_owned(),
+                problem: Some(
+                    "unsupported Markdown image or link; use an inline image or web link"
+                        .to_owned(),
+                ),
+                ..Run::default()
+            }],
+        ));
     }
-    if text[i..].starts_with("<img") || text[i..].starts_with("<IMG") || text[i..].starts_with("<Img") {
+    if text[i..].starts_with("<img")
+        || text[i..].starts_with("<IMG")
+        || text[i..].starts_with("<Img")
+    {
         if let Some(c) = char_after(text, i + 4) {
             if c.is_whitespace() {
                 let piece = &text[i..i + 4 + c.len_utf8()];
-                return Some((i + piece.len(), vec![Run {
-                    text: piece.to_owned(),
-                    problem: Some("unsupported Markdown image or link; use an inline image or web link".to_owned()),
-                    ..Run::default()
-                }]));
+                return Some((
+                    i + piece.len(),
+                    vec![Run {
+                        text: piece.to_owned(),
+                        problem: Some(
+                            "unsupported Markdown image or link; use an inline image or web link"
+                                .to_owned(),
+                        ),
+                        ..Run::default()
+                    }],
+                ));
             }
         }
     }
@@ -402,11 +416,17 @@ fn match_inline_at(text: &str, i: usize, citations: bool) -> Option<(usize, Vec<
                 false
             };
             if is_link_like {
-                return Some((j + 1, vec![Run {
-                    text: text[i..j + 1].to_owned(),
-                    problem: Some("unsupported Markdown image or link; use an inline image or web link".to_owned()),
-                    ..Run::default()
-                }]));
+                return Some((
+                    j + 1,
+                    vec![Run {
+                        text: text[i..j + 1].to_owned(),
+                        problem: Some(
+                            "unsupported Markdown image or link; use an inline image or web link"
+                                .to_owned(),
+                        ),
+                        ..Run::default()
+                    }],
+                ));
             }
         }
     }
@@ -479,11 +499,14 @@ fn match_inline_at(text: &str, i: usize, citations: bool) -> Option<(usize, Vec<
             if b == b'>' || b == b'<' || (b as char).is_ascii_whitespace() || b >= 0x80 {
                 if b == b'>' {
                     let url = text[start..j].to_owned();
-                    return Some((j + 1, vec![Run {
-                        text: url.clone(),
-                        link: Some(url),
-                        ..Run::default()
-                    }]));
+                    return Some((
+                        j + 1,
+                        vec![Run {
+                            text: url.clone(),
+                            link: Some(url),
+                            ..Run::default()
+                        }],
+                    ));
                 }
                 break;
             }
@@ -502,7 +525,9 @@ fn match_inline_at(text: &str, i: usize, citations: bool) -> Option<(usize, Vec<
             j += c.len_utf8();
         }
         let raw = &text[i..j];
-        let mut url = raw.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '”']).to_owned();
+        let mut url = raw
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '”'])
+            .to_owned();
         if url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
             url.pop();
         }
@@ -647,7 +672,10 @@ fn source_entry(line: &str) -> Option<(u64, Source)> {
             return None;
         }
         let mut end = start;
-        while end < bytes.len() && !trimmed[end..].chars().next().unwrap().is_whitespace() && bytes[end] != b'>' {
+        while end < bytes.len()
+            && !trimmed[end..].chars().next().unwrap().is_whitespace()
+            && bytes[end] != b'>'
+        {
             end = next_char_boundary(trimmed, end);
         }
         if end == start {
@@ -670,7 +698,11 @@ fn source_entry(line: &str) -> Option<(u64, Source)> {
             }
             end += c.len_utf8();
         }
-        let scheme_len = if trimmed[p..].starts_with("https://") { 8 } else { 7 };
+        let scheme_len = if trimmed[p..].starts_with("https://") {
+            8
+        } else {
+            7
+        };
         if end < p + scheme_len || end == p + scheme_len {
             return None;
         }
@@ -681,7 +713,14 @@ fn source_entry(line: &str) -> Option<(u64, Source)> {
         q = next_char_boundary(trimmed, q);
     }
     if q == bytes.len() {
-        return Some((sid, Source { url, title: String::new(), quotes: Vec::new() }));
+        return Some((
+            sid,
+            Source {
+                url,
+                title: String::new(),
+                quotes: Vec::new(),
+            },
+        ));
     }
     let dash = trimmed[q..].chars().next()?;
     if !matches!(dash, '—' | '–' | '-') {
@@ -692,7 +731,14 @@ fn source_entry(line: &str) -> Option<(u64, Source)> {
         q = next_char_boundary(trimmed, q);
     }
     let title = trimmed[q..].trim().to_owned();
-    Some((sid, Source { url, title, quotes: Vec::new() }))
+    Some((
+        sid,
+        Source {
+            url,
+            title,
+            quotes: Vec::new(),
+        },
+    ))
 }
 
 fn heading(line: &str) -> Option<(usize, String)> {
@@ -793,7 +839,10 @@ fn table_candidate(line: &str) -> bool {
         return false;
     }
     let lstripped = line.trim_start();
-    if lstripped.starts_with('>') || lstripped.starts_with("<!--hermes-evidence") || lstripped.starts_with("<!--/hermes-evidence") {
+    if lstripped.starts_with('>')
+        || lstripped.starts_with("<!--hermes-evidence")
+        || lstripped.starts_with("<!--/hermes-evidence")
+    {
         return false;
     }
     if heading(line).is_some() || bullet(line).is_some() || numbered(line).is_some() {
@@ -1003,11 +1052,14 @@ pub fn raw_link_targets(text: &str) -> Vec<String> {
 }
 
 fn source_block(sid: u64, source: &Source) -> Block {
-    let mut runs = vec![Run::plain(format!("[{sid}] ")), Run {
-        text: source.url.clone(),
-        link: Some(source.url.clone()),
-        ..Run::default()
-    }];
+    let mut runs = vec![
+        Run::plain(format!("[{sid}] ")),
+        Run {
+            text: source.url.clone(),
+            link: Some(source.url.clone()),
+            ..Run::default()
+        },
+    ];
     if !source.title.is_empty() {
         runs.push(Run::plain(" — "));
         runs.extend(parse_inline(&source.title, false));
@@ -1093,12 +1145,20 @@ fn take_evidence(
         let frame_end = frame.unwrap().1;
         let mut parts: Vec<String> = vec![line[frame_end..].to_owned()];
         for item in &lines[i + 1..end] {
-            parts.push(item.strip_prefix(EVIDENCE_CONTINUATION).unwrap_or(item).to_owned());
+            parts.push(
+                item.strip_prefix(EVIDENCE_CONTINUATION)
+                    .unwrap_or(item)
+                    .to_owned(),
+            );
         }
         quote = parts.join("\n").trim_end().to_owned();
     } else {
         quote = {
-            let q = line.strip_prefix("    > ").unwrap_or(line).trim_end().to_owned();
+            let q = line
+                .strip_prefix("    > ")
+                .unwrap_or(line)
+                .trim_end()
+                .to_owned();
             q
         };
         for n in (i + 1)..lines.len() {
@@ -1361,7 +1421,9 @@ fn reason(code: &str) -> &'static str {
     match code {
         "python_docx_missing" => "python-docx is not importable in this interpreter",
         "needs_word" => "PDF is converted from the Word file, which needs python-docx",
-        "documents_env_missing" => "the documents environment with python-docx and pypdf is required",
+        "documents_env_missing" => {
+            "the documents environment with python-docx and pypdf is required"
+        }
         "libreoffice_missing" => "LibreOffice (soffice) is not installed",
         other => Box::leak(other.to_owned().into_boxed_str()),
     }
@@ -1458,12 +1520,18 @@ pub fn image_problems(report: &Report, base_dir: Option<&Path>) -> Vec<String> {
                 "{target}: only images in the report's folder are exported (no URLs or ../)"
             ));
         } else if target.contains('\\') || parts.iter().any(|part| part.contains(':')) {
-            problems.push(format!("{target}: use a relative path with forward slashes"));
+            problems.push(format!(
+                "{target}: use a relative path with forward slashes"
+            ));
         } else {
             let ext = file_ext(&rel);
             let lower = ext.to_lowercase();
             if !IMAGE_TYPES.contains(&lower.as_str()) {
-                let shown = if ext.is_empty() { "no extension".to_owned() } else { ext };
+                let shown = if ext.is_empty() {
+                    "no extension".to_owned()
+                } else {
+                    ext
+                };
                 problems.push(format!("{target}: {shown} is not one of {image_types}"));
             } else if let Some(base) = base_dir {
                 if let Some(problem) = image_file_problem(base, &parts) {
@@ -1556,10 +1624,8 @@ pub fn plan(source: &Path, formats: &[String], without_documents: bool) -> Value
     } else {
         json!([])
     };
-    let unavailable_codes: Map<String, Value> = codes
-        .iter()
-        .map(|(k, v)| (k.clone(), json!(v)))
-        .collect();
+    let unavailable_codes: Map<String, Value> =
+        codes.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     let mut out = Map::new();
     out.insert("ok".to_owned(), json!(error.is_none()));
     if let Some(error) = &error {
@@ -1567,7 +1633,10 @@ pub fn plan(source: &Path, formats: &[String], without_documents: bool) -> Value
     }
     out.insert("writes".to_owned(), writes);
     out.insert("reads".to_owned(), reads);
-    out.insert("unavailable_codes".to_owned(), Value::Object(unavailable_codes));
+    out.insert(
+        "unavailable_codes".to_owned(),
+        Value::Object(unavailable_codes),
+    );
     Value::Object(out)
 }
 
@@ -1593,14 +1662,21 @@ fn check_chart_end(path: &Path, kind: &str, size: u64) -> Result<(), String> {
         "PNG" => tail.ends_with(b"IEND\xae\x42\x60\x82"),
         "GIF" => tail.ends_with(b";"),
         "JPG" | "JPEG" => tail.windows(2).any(|pair| pair == [0xff, 0xd9]),
-        "BMP" => head.len() >= 6
-            && u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as u64 == size,
+        "BMP" => {
+            head.len() >= 6
+                && u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as u64 == size
+        }
         _ => false,
     };
     if ok {
         Ok(())
     } else {
-        Err(format!("{}: incomplete {kind} image", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()))
+        Err(format!(
+            "{}: incomplete {kind} image",
+            path.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
+        ))
     }
 }
 
@@ -1715,7 +1791,11 @@ fn publish(
             .iter()
             .map(|(name, output)| {
                 let mut copy = output.as_object().cloned().unwrap_or_default();
-                let rel = output.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
+                let rel = output
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
                 copy.insert(
                     "path".to_owned(),
                     json!(target.join(rel).to_string_lossy().to_string()),

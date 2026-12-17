@@ -62,7 +62,10 @@ fn current_os_platform() -> &'static str {
 /// Resolve the bundled skills directory: `<exe_dir>/skills` when it exists, else
 /// `HERMEX_BUNDLED_SKILLS` when set to an existing directory.
 pub fn resolve_bundled_skills_dir(exe: Option<&Path>, env_value: Option<&str>) -> Option<PathBuf> {
-    if let Some(dir) = exe.and_then(Path::parent).map(|parent| parent.join("skills")) {
+    if let Some(dir) = exe
+        .and_then(Path::parent)
+        .map(|parent| parent.join("skills"))
+    {
         if dir.is_dir() {
             return Some(dir);
         }

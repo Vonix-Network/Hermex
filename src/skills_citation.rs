@@ -288,8 +288,12 @@ pub fn load_ledger(path: &Path) -> Result<Value, String> {
     if !path.exists() {
         return Ok(json!({"version": SCHEMA_VERSION, "sources": []}));
     }
-    let text = fs::read_to_string(path)
-        .map_err(|_| format!("error: ledger at {} is unreadable; run `reset` to start over", path.display()))?;
+    let text = fs::read_to_string(path).map_err(|_| {
+        format!(
+            "error: ledger at {} is unreadable; run `reset` to start over",
+            path.display()
+        )
+    })?;
     let data: Value = serde_json::from_str(&text).map_err(|_| {
         format!(
             "error: ledger at {} is unreadable; run `reset` to start over",
@@ -317,7 +321,8 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_file_name(format!(".{file_name}.tmp{}", std::process::id()));
     let result = (|| -> Result<(), String> {
         let mut file = fs::File::create(&tmp).map_err(|err| err.to_string())?;
-        file.write_all(text.as_bytes()).map_err(|err| err.to_string())?;
+        file.write_all(text.as_bytes())
+            .map_err(|err| err.to_string())?;
         file.sync_all().ok();
         fs::rename(&tmp, path).map_err(|err| err.to_string())
     })();
@@ -406,16 +411,15 @@ pub fn add_sources(
     let mut changed = false;
     for raw in urls {
         let key = normalize_url(&raw);
-        let existing_idx = data["sources"]
-            .as_array()
-            .and_then(|sources| sources.iter().position(|s| s["url"].as_str() == Some(key.as_str())));
+        let existing_idx = data["sources"].as_array().and_then(|sources| {
+            sources
+                .iter()
+                .position(|s| s["url"].as_str() == Some(key.as_str()))
+        });
         if let Some(idx) = existing_idx {
             if let Some(title) = title.filter(|t| !t.is_empty()) {
                 let entry = &mut sources_array_mut(&mut data)[idx];
-                let missing = entry
-                    .get("title")
-                    .map(|v| !py_truthy(v))
-                    .unwrap_or(true);
+                let missing = entry.get("title").map(|v| !py_truthy(v)).unwrap_or(true);
                 if missing {
                     entry["title"] = json!(title);
                     changed = true;
@@ -579,7 +583,11 @@ pub fn render_sources(sources: &[Value], style: &str, only: Option<&BTreeSet<u64
     let mut picked: Vec<&Value> = sources
         .iter()
         .filter(|s| {
-            only.is_none_or(|set| s.get("id").and_then(Value::as_u64).is_some_and(|id| set.contains(&id)))
+            only.is_none_or(|set| {
+                s.get("id")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|id| set.contains(&id))
+            })
         })
         .collect();
     picked.sort_by_key(|s| s.get("id").and_then(Value::as_u64).unwrap_or(0));
@@ -605,13 +613,25 @@ pub fn render_sources(sources: &[Value], style: &str, only: Option<&BTreeSet<u64
     }
     if style == "footnotes" {
         for s in picked {
-            let title = s.get("title").and_then(Value::as_str).filter(|t| !t.is_empty());
+            let title = s
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty());
             let suffix = title.map(|t| format!(" — {t}")).unwrap_or_default();
-            lines.push(format!("[^{}]: {}{}", s["id"], s["url"].as_str().unwrap_or(""), suffix));
+            lines.push(format!(
+                "[^{}]: {}{}",
+                s["id"],
+                s["url"].as_str().unwrap_or(""),
+                suffix
+            ));
         }
         return lines.join("\n");
     }
-    lines.push(if style == "plain" { "Sources:".to_owned() } else { "## Sources".to_owned() });
+    lines.push(if style == "plain" {
+        "Sources:".to_owned()
+    } else {
+        "## Sources".to_owned()
+    });
     if style != "plain" {
         lines.push(String::new());
     }
@@ -636,7 +656,11 @@ pub fn render_sources(sources: &[Value], style: &str, only: Option<&BTreeSet<u64
                 for q in quotes {
                     let raw = q.get("text").map(py_str).unwrap_or_default();
                     let excerpt: Vec<&str> = raw.split('\n').collect();
-                    let excerpt = if excerpt.is_empty() { vec![""] } else { excerpt };
+                    let excerpt = if excerpt.is_empty() {
+                        vec![""]
+                    } else {
+                        excerpt
+                    };
                     let framed = excerpt
                         .iter()
                         .map(|line| line.trim_end_matches('\r'))
@@ -671,7 +695,9 @@ pub fn draft_lines(lines: &[String]) -> Vec<(String, bool)> {
             if depth == fence_depth {
                 if let Some((run, end)) = &marker {
                     if run.starts_with(&fence)
-                        && content[*end..].trim_matches(|ch| matches!(ch, ' ' | '\t' | '\r' | '\n')).is_empty()
+                        && content[*end..]
+                            .trim_matches(|ch| matches!(ch, ' ' | '\t' | '\r' | '\n'))
+                            .is_empty()
                     {
                         fence.clear();
                     }
@@ -770,7 +796,10 @@ pub fn strip_sources_block(text: &str) -> String {
 
 pub fn cited_ids(text: &str) -> BTreeSet<u64> {
     let (prose, _) = split_draft(text);
-    find_citations(&prose).into_iter().map(|(_, _, id)| id).collect()
+    find_citations(&prose)
+        .into_iter()
+        .map(|(_, _, id)| id)
+        .collect()
 }
 
 fn split_sentences_line(stripped: &str) -> Vec<String> {
@@ -779,7 +808,10 @@ fn split_sentences_line(stripped: &str) -> Vec<String> {
     let mut start = 0;
     let mut i = 0;
     while i < chars.len() {
-        if matches!(chars[i], '.' | '!' | '?') && i + 1 < chars.len() && chars[i + 1].is_whitespace() {
+        if matches!(chars[i], '.' | '!' | '?')
+            && i + 1 < chars.len()
+            && chars[i + 1].is_whitespace()
+        {
             out.push(chars[start..=i].iter().collect::<String>());
             i += 1;
             while i < chars.len() && chars[i].is_whitespace() {
@@ -828,7 +860,11 @@ fn block_errors(
     by_id: &BTreeMap<u64, &Value>,
 ) -> Vec<String> {
     let mut errors = Vec::new();
-    let unknown: Vec<u64> = cited.iter().copied().filter(|id| !by_id.contains_key(id)).collect();
+    let unknown: Vec<u64> = cited
+        .iter()
+        .copied()
+        .filter(|id| !by_id.contains_key(id))
+        .collect();
     if !unknown.is_empty() {
         errors.push(format!(
             "citations not in the ledger (hallucinated or renumbered): {}",
@@ -855,7 +891,9 @@ fn block_errors(
     }
     for (sid, url) in listed {
         let Some(entry) = by_id.get(sid) else {
-            errors.push(format!("Sources block lists [{sid}], which is not in the ledger"));
+            errors.push(format!(
+                "Sources block lists [{sid}], which is not in the ledger"
+            ));
             continue;
         };
         let ledger_url = entry["url"].as_str().unwrap_or("");
@@ -983,7 +1021,9 @@ pub fn verify_text(
         ));
     }
     if over_cited > 0 {
-        warnings.push(format!("{over_cited} sentence(s) carry more than 3 citations"));
+        warnings.push(format!(
+            "{over_cited} sentence(s) carry more than 3 citations"
+        ));
     }
     let quoted = sources
         .iter()
@@ -1109,11 +1149,14 @@ fn citation_at(text: &str) -> Option<usize> {
 fn host_re_match(text: &str, idx: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut j = idx;
-    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'.') {
+    while j < bytes.len()
+        && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'.')
+    {
         j += 1;
     }
     let token = &text[idx..j];
-    if token.is_empty() || token.contains("..") || token.starts_with('.') || token.starts_with('-') {
+    if token.is_empty() || token.contains("..") || token.starts_with('.') || token.starts_with('-')
+    {
         return None;
     }
     let labels: Vec<&str> = token.split('.').collect();
@@ -1125,7 +1168,11 @@ fn host_re_match(text: &str, idx: usize) -> Option<usize> {
         return None;
     }
     for label in &labels[..labels.len() - 1] {
-        if label.is_empty() || !label.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-') {
+        if label.is_empty()
+            || !label
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+        {
             return None;
         }
     }
@@ -1167,16 +1214,14 @@ fn find_url_start(text: &str, from: usize) -> Option<usize> {
         if lower.starts_with("http://") || lower.starts_with("https://") {
             let scheme_len = if lower.starts_with("https://") { 8 } else { 7 };
             // Case folding can change byte length for exotic chars, but ASCII scheme keeps length.
-            let prev_ok = prev
-                .is_none_or(|ch| !is_word_char(ch) && !matches!(ch, '.' | '+' | '-'));
+            let prev_ok = prev.is_none_or(|ch| !is_word_char(ch) && !matches!(ch, '.' | '+' | '-'));
             if prev_ok && rest.len() >= scheme_len && rest.is_char_boundary(scheme_len) {
                 return Some(idx);
             }
         }
         if rest.starts_with("//") {
-            let prev_ok = prev.is_none_or(|ch| {
-                !is_word_char(ch) && !matches!(ch, ':' | '/' | '\\')
-            });
+            let prev_ok =
+                prev.is_none_or(|ch| !is_word_char(ch) && !matches!(ch, ':' | '/' | '\\'));
             if prev_ok && host_re_match(text, idx + 2).is_some() {
                 return Some(idx);
             }
@@ -1194,7 +1239,11 @@ fn public_target_at(text: &str) -> bool {
 }
 
 fn is_path_char(ch: char) -> bool {
-    !ch.is_whitespace() && !matches!(ch, '\'' | '"' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | '|' | '*')
+    !ch.is_whitespace()
+        && !matches!(
+            ch,
+            '\'' | '"' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | '|' | '*'
+        )
 }
 
 /// `_PATH_TAIL` after `start`: path chars with trailing `.,;:!?` trimmed.
@@ -1248,7 +1297,12 @@ fn match_local_at(text: &str, idx: usize, include_file: bool) -> Option<usize> {
     if rest.starts_with("\\\\") {
         let mut j = idx + 2;
         for ch in text[j..].chars() {
-            if ch.is_whitespace() || matches!(ch, '\\' | '\'' | '"' | '`' | '<' | '>' | '(' | ')' | '[' | ']') {
+            if ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '\\' | '\'' | '"' | '`' | '<' | '>' | '(' | ')' | '[' | ']'
+                )
+            {
                 break;
             }
             j += ch.len_utf8();
@@ -1261,7 +1315,12 @@ fn match_local_at(text: &str, idx: usize, include_file: bool) -> Option<usize> {
     if rest.starts_with("//") && prev != Some(':') {
         let mut j = idx + 2;
         for ch in text[j..].chars() {
-            if ch.is_whitespace() || matches!(ch, '/' | '\'' | '"' | '`' | '<' | '>' | '(' | ')' | '[' | ']') {
+            if ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '/' | '\'' | '"' | '`' | '<' | '>' | '(' | ')' | '[' | ']'
+                )
+            {
                 break;
             }
             j += ch.len_utf8();
@@ -1275,7 +1334,12 @@ fn match_local_at(text: &str, idx: usize, include_file: bool) -> Option<usize> {
         let mut j = idx + 1;
         let mut count = 0;
         for ch in text[j..].chars() {
-            if ch.is_whitespace() || matches!(ch, '/' | '\'' | '"' | '`' | '<' | '>' | '(' | ')' | '[' | ']') {
+            if ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '/' | '\'' | '"' | '`' | '<' | '>' | '(' | ')' | '[' | ']'
+                )
+            {
                 break;
             }
             j += ch.len_utf8();
@@ -1288,7 +1352,12 @@ fn match_local_at(text: &str, idx: usize, include_file: bool) -> Option<usize> {
     None
 }
 
-fn find_local_matches(text: &str, start: usize, end: usize, include_file: bool) -> Vec<(usize, usize)> {
+fn find_local_matches(
+    text: &str,
+    start: usize,
+    end: usize,
+    include_file: bool,
+) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = start;
     while i < end {
@@ -1348,10 +1417,14 @@ pub fn authored_note(event: &Value) -> bool {
 fn read_identity(event: &Value) -> Value {
     let obj = event.as_object();
     let get = |key: &str| -> Value {
-        obj.and_then(|o| o.get(key)).cloned().unwrap_or_else(|| json!(""))
+        obj.and_then(|o| o.get(key))
+            .cloned()
+            .unwrap_or_else(|| json!(""))
     };
     json!([
-        obj.and_then(|o| o.get("state")).cloned().unwrap_or(Value::Null),
+        obj.and_then(|o| o.get("state"))
+            .cloned()
+            .unwrap_or(Value::Null),
         get("via"),
         get("note"),
         authored_note(event),
@@ -1416,7 +1489,10 @@ pub fn classify_tool_entry(node: &Value) -> (String, String) {
     }
     if let Some(content) = node.get("content").and_then(Value::as_str) {
         if !content.trim().is_empty() {
-            if TRUNCATION_MARKERS.iter().any(|marker| content.contains(marker)) {
+            if TRUNCATION_MARKERS
+                .iter()
+                .any(|marker| content.contains(marker))
+            {
                 return (
                     "partial".to_owned(),
                     "page truncated at extraction".to_owned(),
@@ -1435,7 +1511,11 @@ pub fn read_badge(entry: &Value) -> String {
         .map(|items| items.iter().collect())
         .unwrap_or_default();
     let private = entry.get("kind").and_then(Value::as_str) == Some("private");
-    let labels = if private { &PRIVATE_LABELS } else { &PUBLIC_LABELS };
+    let labels = if private {
+        &PRIVATE_LABELS
+    } else {
+        &PUBLIC_LABELS
+    };
     let rank = |state: &str| match state {
         "discovered" => Some(1),
         "partial" => Some(2),
@@ -1488,7 +1568,11 @@ pub fn fully_read(entry: &Value) -> bool {
     entry
         .get("reads")
         .and_then(Value::as_array)
-        .is_some_and(|reads| reads.iter().any(|r| r.get("state").and_then(Value::as_str) == Some("retrieved")))
+        .is_some_and(|reads| {
+            reads
+                .iter()
+                .any(|r| r.get("state").and_then(Value::as_str) == Some("retrieved"))
+        })
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
@@ -1626,11 +1710,15 @@ pub fn add_claim(
         return Err("error: an open claim links at least two accounts (--accounts 2,5)".to_owned());
     }
     let why = require_reason(reason, "an open claim")?;
-    let obj = data.as_object_mut().ok_or("error: ledger is not an object")?;
+    let obj = data
+        .as_object_mut()
+        .ok_or("error: ledger is not an object")?;
     let claims = obj
         .entry("claims".to_owned())
         .or_insert_with(|| Value::Array(Vec::new()));
-    let list = claims.as_array_mut().ok_or("error: ledger claims is not a list")?;
+    let list = claims
+        .as_array_mut()
+        .ok_or("error: ledger claims is not a list")?;
     let claim = json!({
         "id": format!("C{}", list.len() + 1),
         "text": collapse_ws(text),
@@ -1761,7 +1849,11 @@ fn mask_pairs(raw: &str) -> Option<String> {
     let encoded: Vec<String> = pairs
         .iter()
         .map(|(key, value)| {
-            let masked = if secret_key(key) { "REDACTED" } else { value.as_str() };
+            let masked = if secret_key(key) {
+                "REDACTED"
+            } else {
+                value.as_str()
+            };
             format!("{}={}", quote_plus(key), quote_plus(masked))
         })
         .collect();
@@ -1782,7 +1874,10 @@ fn split_url(url: &str) -> UrlParts {
     if let Some(colon) = url.find(':') {
         let candidate = &url[..colon];
         let valid_scheme = !candidate.is_empty()
-            && candidate.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic())
+            && candidate
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic())
             && candidate
                 .chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'));
@@ -1977,14 +2072,17 @@ fn link_at(
         return None;
     }
     let label = redact_text(label_raw);
-    let starts_local = target.starts_with('~')
-        || target.starts_with('/')
-        || target.starts_with('\\');
+    let starts_local =
+        target.starts_with('~') || target.starts_with('/') || target.starts_with('\\');
     if !public_target_at(target) && (match_local_at(target, 0, true).is_some() || starts_local) {
         return Some((close_end, label));
     }
     let target = redact_url(target);
-    let bang = if bytes.get(link_start) == Some(&b'!') { "!" } else { "" };
+    let bang = if bytes.get(link_start) == Some(&b'!') {
+        "!"
+    } else {
+        ""
+    };
     let suffix = redact_text(&text[j..close_end]);
     Some((
         close_end,
@@ -2009,7 +2107,11 @@ pub fn redact_text(text: &str) -> String {
             match link_at(text, link_start, m_end, &label) {
                 Some((end, safe)) => (link_start, end, safe),
                 None => {
-                    let ch = text[link_start..].chars().next().map(char::len_utf8).unwrap_or(1);
+                    let ch = text[link_start..]
+                        .chars()
+                        .next()
+                        .map(char::len_utf8)
+                        .unwrap_or(1);
                     i = link_start + ch;
                     continue;
                 }
@@ -2192,7 +2294,10 @@ fn class_lines(
     let mut groups: BTreeMap<u64, Vec<&Value>> = BTreeMap::new();
     for source in picked {
         let id = source["id"].as_u64().unwrap_or(0);
-        groups.entry(origin_root(by_id, id)).or_default().push(source);
+        groups
+            .entry(origin_root(by_id, id))
+            .or_default()
+            .push(source);
     }
     let mut origins_by_class: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
     let mut unclassified: Vec<u64> = Vec::new();
@@ -2212,7 +2317,9 @@ fn class_lines(
             .collect();
         lines.push(format!("Evidence classes: {}.", parts.join("; ")));
         if origins_by_class.keys().all(|name| name == "vendor") {
-            lines.push("- All classified evidence comes from vendors; no independent account.".to_owned());
+            lines.push(
+                "- All classified evidence comes from vendors; no independent account.".to_owned(),
+            );
         }
     }
     if !unclassified.is_empty() {
@@ -2231,7 +2338,11 @@ fn read_lines(picked: &[&Value], refs: &mut AppendixRefs) -> Vec<String> {
         let mut notes = Vec::new();
         if let Some(reads) = source.get("reads").and_then(Value::as_array) {
             for event in reads {
-                let Some(note) = event.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()) else {
+                let Some(note) = event
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .filter(|n| !n.is_empty())
+                else {
                     continue;
                 };
                 if authored_note(event) {
@@ -2541,7 +2652,9 @@ fn finish_reset(report: &Path, manifest: &mut Value) -> Result<(), String> {
         None => {
             if let Some(names) = pending.get("fragments").and_then(Value::as_array) {
                 for name in names {
-                    let name = name.as_str().ok_or("error: invalid pending fragment list")?;
+                    let name = name
+                        .as_str()
+                        .ok_or("error: invalid pending fragment list")?;
                     paths.push(report_ledger_path(report, Some(name))?);
                 }
             }
@@ -2773,7 +2886,8 @@ fn merge_claims(
         let key = (text, accounts);
         if let Some(&idx) = seen.get(&key) {
             let current = &mut existing[idx];
-            let currently_unresolved = current.get("status").and_then(Value::as_str) == Some("unresolved");
+            let currently_unresolved =
+                current.get("status").and_then(Value::as_str) == Some("unresolved");
             let incoming_resolved = claim.get("status").and_then(Value::as_str) == Some("resolved");
             if currently_unresolved && incoming_resolved {
                 current["status"] = json!("resolved");
@@ -2811,10 +2925,7 @@ pub fn merge_fragments(report: &Path) -> Result<BTreeMap<String, BTreeMap<u64, u
     for (worker, frag) in fragments {
         let fdata = load_ledger(&frag)?;
         let frag_sources: Vec<Value> = {
-            let mut list: Vec<Value> = fdata["sources"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
+            let mut list: Vec<Value> = fdata["sources"].as_array().cloned().unwrap_or_default();
             list.sort_by_key(|s| s.get("id").and_then(Value::as_u64).unwrap_or(0));
             list
         };
@@ -2823,15 +2934,21 @@ pub fn merge_fragments(report: &Path) -> Result<BTreeMap<String, BTreeMap<u64, u
         }
         let mut local_map: BTreeMap<u64, u64> = BTreeMap::new();
         for source in &frag_sources {
-            let local_id = source["id"].as_u64().ok_or("error: fragment source has no id")?;
-            let url = source["url"].as_str().ok_or("error: fragment source has no url")?;
+            let local_id = source["id"]
+                .as_u64()
+                .ok_or("error: fragment source has no id")?;
+            let url = source["url"]
+                .as_str()
+                .ok_or("error: fragment source has no url")?;
             let title = source
                 .get("title")
                 .and_then(Value::as_str)
                 .filter(|text| !text.is_empty());
             let accessed = source.get("accessed").and_then(Value::as_str);
             let added = add_sources(&canonical, &[url.to_owned()], title, accessed)?;
-            let report_id = added[0]["id"].as_u64().ok_or("error: added source has no id")?;
+            let report_id = added[0]["id"]
+                .as_u64()
+                .ok_or("error: added source has no id")?;
             local_map.insert(local_id, report_id);
         }
         let fclaims: Vec<Value> = fdata
@@ -2846,7 +2963,11 @@ pub fn merge_fragments(report: &Path) -> Result<BTreeMap<String, BTreeMap<u64, u
                 .map(|sources| {
                     sources
                         .iter()
-                        .filter_map(|s| s.get("id").and_then(Value::as_u64).map(|id| (id, s.clone())))
+                        .filter_map(|s| {
+                            s.get("id")
+                                .and_then(Value::as_u64)
+                                .map(|id| (id, s.clone()))
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
@@ -3018,7 +3139,11 @@ fn reader_safe(source: &Value) -> Value {
     safe.insert("url".to_owned(), json!(redact_url(url)));
     let title = source.get("title").and_then(Value::as_str).unwrap_or("");
     safe.insert("title".to_owned(), json!(redact_text(title)));
-    if let Some(alias) = source.get("alias").and_then(Value::as_str).filter(|a| !a.is_empty()) {
+    if let Some(alias) = source
+        .get("alias")
+        .and_then(Value::as_str)
+        .filter(|a| !a.is_empty())
+    {
         safe.insert("alias".to_owned(), json!(redact_text(alias)));
     }
     let quotes: Vec<Value> = source
@@ -3166,7 +3291,9 @@ fn node_url(node: &Map<String, Value>) -> Option<String> {
         .iter()
         .find_map(|key| node.get(*key).filter(|value| py_truthy(value)))?;
     match value.as_str() {
-        Some(url) if url.starts_with("http://") || url.starts_with("https://") => Some(url.to_owned()),
+        Some(url) if url.starts_with("http://") || url.starts_with("https://") => {
+            Some(url.to_owned())
+        }
         _ => None,
     }
 }
@@ -3174,11 +3301,7 @@ fn node_url(node: &Map<String, Value>) -> Option<String> {
 pub fn urls_from_json(payload: &Value) -> Vec<(String, String)> {
     let mut found = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    fn walk(
-        node: &Value,
-        found: &mut Vec<(String, String)>,
-        seen: &mut BTreeSet<String>,
-    ) {
+    fn walk(node: &Value, found: &mut Vec<(String, String)>, seen: &mut BTreeSet<String>) {
         match node {
             Value::Object(map) => {
                 if let Some(url) = node_url(map) {
@@ -3252,7 +3375,9 @@ pub fn add_private_input(
     }
     let key = private_key(file_path);
     let entries = add_sources(path, &[key], Some(&alias), None)?;
-    let source_id = entries[0]["id"].as_u64().ok_or("error: added source has no id")?;
+    let source_id = entries[0]["id"]
+        .as_u64()
+        .ok_or("error: added source has no id")?;
     update_entries(path, |data| {
         let resolved = resolve_path(&expanduser(file_path));
         let stored = entry_by_id(data, source_id)?;
@@ -3310,9 +3435,9 @@ pub fn attach_quote(
         let existing = entry["quotes"]
             .as_array()
             .map(|quotes| {
-                quotes.iter().any(|q| {
-                    match_key(q.get("text").and_then(Value::as_str).unwrap_or("")) == norm
-                })
+                quotes
+                    .iter()
+                    .any(|q| match_key(q.get("text").and_then(Value::as_str).unwrap_or("")) == norm)
             })
             .unwrap_or(false);
         let mut changed = false;

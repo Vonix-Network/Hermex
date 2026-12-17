@@ -24,16 +24,16 @@ fn temp_root(label: &str) -> PathBuf {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
-            .expect("restrict test root");
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("restrict test root");
     }
     root
 }
 
 fn temp_home(label: &str) -> (PathBuf, ProfileHome) {
     let root = temp_root(label);
-    let home = ProfileHome::resolve_from(Some("default"), Some(root.clone().into_os_string()), None)
-        .expect("resolve test profile home");
+    let home =
+        ProfileHome::resolve_from(Some("default"), Some(root.clone().into_os_string()), None)
+            .expect("resolve test profile home");
     home.ensure().expect("ensure test profile home");
     (root, home)
 }
@@ -44,10 +44,10 @@ fn hermex_skills_dir() -> PathBuf {
 
 fn frontmatter(content: &str) -> Vec<(String, String)> {
     let body = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let rest = body.strip_prefix("---").expect("frontmatter opens with ---");
-    let end = rest
-        .find("\n---")
-        .expect("frontmatter closes with ---");
+    let rest = body
+        .strip_prefix("---")
+        .expect("frontmatter opens with ---");
+    let end = rest.find("\n---").expect("frontmatter closes with ---");
     rest[..end]
         .lines()
         .filter_map(|line| {
@@ -121,8 +121,8 @@ fn hermex_skill_pack_has_four_skills_with_required_frontmatter() {
         "hermex-self-upgrade",
     ] {
         let path = dir.join(name).join("SKILL.md");
-        let content = fs::read_to_string(&path)
-            .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        let content =
+            fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
         let fields = frontmatter(&content);
         assert_eq!(field(&fields, "name"), Some(name), "{}", path.display());
         for required in ["description", "version", "author", "license", "platforms"] {
@@ -131,8 +131,7 @@ fn hermex_skill_pack_has_four_skills_with_required_frontmatter() {
             assert!(!value.is_empty(), "{} has empty {required}", path.display());
         }
         assert!(
-            field(&fields, "author")
-                .is_some_and(|author| author.contains("Zeryn Agents")),
+            field(&fields, "author").is_some_and(|author| author.contains("Zeryn Agents")),
             "{} author must contain Zeryn Agents",
             path.display()
         );
@@ -145,14 +144,18 @@ fn hermex_skill_pack_content_and_legacy_dir_removal() {
     let dir = hermex_skills_dir();
     let plugin_port =
         fs::read_to_string(dir.join("hermes-plugin-to-rust/SKILL.md")).expect("read plugin port");
-    for needle in ["manifest_version", "src/plugins.rs", "src/provider/plugin.rs"] {
+    for needle in [
+        "manifest_version",
+        "src/plugins.rs",
+        "src/provider/plugin.rs",
+    ] {
         assert!(
             plugin_port.contains(needle),
             "hermes-plugin-to-rust/SKILL.md must mention {needle}"
         );
     }
-    let self_upgrade = fs::read_to_string(dir.join("hermex-self-upgrade/SKILL.md"))
-        .expect("read self-upgrade");
+    let self_upgrade =
+        fs::read_to_string(dir.join("hermex-self-upgrade/SKILL.md")).expect("read self-upgrade");
     for needle in ["v*-rs", "gate.sh", "verify-all.sh"] {
         assert!(
             self_upgrade.contains(needle),
@@ -160,5 +163,8 @@ fn hermex_skill_pack_content_and_legacy_dir_removal() {
         );
     }
     let legacy = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/external-plugin-ports");
-    assert!(!legacy.exists(), "skills/external-plugin-ports must be removed");
+    assert!(
+        !legacy.exists(),
+        "skills/external-plugin-ports must be removed"
+    );
 }

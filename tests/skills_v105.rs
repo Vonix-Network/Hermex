@@ -44,7 +44,10 @@ fn cohort_normalize_cells_and_resource_keys() {
     let b = cohort::resource_key("https://EXAMPLE.com/page/#top").unwrap();
     assert_eq!(a, b);
     let c = cohort::resource_key("https://example.com/page").unwrap();
-    assert_ne!(a, c, "trailing slash is significant in RFC 3986 resource keys");
+    assert_ne!(
+        a, c,
+        "trailing slash is significant in RFC 3986 resource keys"
+    );
 }
 
 #[test]
@@ -141,8 +144,16 @@ fn citation_ledger_sources_reads_and_verification() {
     cite::record_reads(
         &ledger,
         &[
-            ("https://example.com/a".to_owned(), "retrieved".to_owned(), String::new()),
-            ("https://missing.test/".to_owned(), "retrieved".to_owned(), String::new()),
+            (
+                "https://example.com/a".to_owned(),
+                "retrieved".to_owned(),
+                String::new(),
+            ),
+            (
+                "https://missing.test/".to_owned(),
+                "retrieved".to_owned(),
+                String::new(),
+            ),
         ],
         "fetch",
     )
@@ -151,7 +162,10 @@ fn citation_ledger_sources_reads_and_verification() {
     assert_eq!(data["sources"][0]["reads"][0]["state"], json!("retrieved"));
     assert!(cite::fully_read(&data["sources"][0]));
     assert!(!cite::fully_read(&data["sources"][1]));
-    assert_eq!(cite::read_badge(&data["sources"][1]), "read state not recorded");
+    assert_eq!(
+        cite::read_badge(&data["sources"][1]),
+        "read state not recorded"
+    );
     assert_eq!(cite::read_badge(&data["sources"][0]), "retrieved");
 
     let sources = data["sources"].as_array().unwrap().clone();
@@ -163,7 +177,8 @@ fn citation_ledger_sources_reads_and_verification() {
         cite::render_sources(&sources, "plain", Some(&only)),
         "Sources:\n[2] https://example.com/b — Example title"
     );
-    assert!(cite::render_sources(&sources, "footnotes", None).contains("[^1]: https://example.com/a — Example title"));
+    assert!(cite::render_sources(&sources, "footnotes", None)
+        .contains("[^1]: https://example.com/a — Example title"));
     let bib = cite::render_sources(&sources, "bibtex", None);
     assert!(bib.contains("@misc{source1,"));
     assert!(bib.contains("note = {Accessed 2026-01-02}"));
@@ -171,7 +186,10 @@ fn citation_ledger_sources_reads_and_verification() {
     let draft = "A claim [1].\n\n## Sources\n\n[1] https://example.com/a — Example title\n";
     let (prose, listed) = cite::split_draft(draft);
     assert_eq!(prose, "A claim [1].\n");
-    assert_eq!(listed.get(&1).map(String::as_str), Some("https://example.com/a"));
+    assert_eq!(
+        listed.get(&1).map(String::as_str),
+        Some("https://example.com/a")
+    );
     assert_eq!(cite::cited_ids(draft), [1u64].into_iter().collect());
     assert_eq!(cite::strip_sources_block(draft), "A claim [1].\n");
 
@@ -179,7 +197,9 @@ fn citation_ledger_sources_reads_and_verification() {
     assert_eq!(code, 0, "errors: {errors:?}");
     assert!(errors.is_empty());
     assert!(warnings[0].starts_with("stats:"));
-    assert!(warnings.iter().any(|w| w.contains("registered in the ledger but not cited")));
+    assert!(warnings
+        .iter()
+        .any(|w| w.contains("registered in the ledger but not cited")));
 
     let bad = "A claim [3].\n";
     let (code, errors, _) = cite::verify_text(bad, &sources, false, None, false);
@@ -209,7 +229,10 @@ fn citation_provenance_classes_origins_claims_and_redaction() {
     assert!(err.contains("at least two words"));
     cite::set_origin(&mut entries, &[2], 1, Some("same underlying report")).unwrap();
     assert_eq!(cite::origin_root(&entries, 2), 1);
-    assert_eq!(entries[&2]["origin_reason"], json!("same underlying report"));
+    assert_eq!(
+        entries[&2]["origin_reason"],
+        json!("same underlying report")
+    );
 
     let mut first = entries[&1].clone();
     let err = cite::set_class(&mut first, "primary", Some("short")).unwrap_err();
@@ -234,7 +257,8 @@ fn citation_provenance_classes_origins_claims_and_redaction() {
     assert_eq!(claim["accounts"], json!([1, 2]));
     let err = cite::resolve_claim(&mut data, "C1", 3, Some("not an account here")).unwrap_err();
     assert!(err.contains("not one of C1's accounts"));
-    let resolved = cite::resolve_claim(&mut data, "c1", 2, Some("primary source settles it")).unwrap();
+    let resolved =
+        cite::resolve_claim(&mut data, "c1", 2, Some("primary source settles it")).unwrap();
     assert_eq!(resolved["status"], json!("resolved"));
 
     let limitations = cite::render_limitations(&data, None, None);
@@ -253,9 +277,14 @@ fn citation_provenance_classes_origins_claims_and_redaction() {
         "https://example.com/p?token=REDACTED&x=1#sig=REDACTED"
     );
     assert_eq!(cite::redact_url("/home/me/secret.txt"), "[local path]");
-    assert_eq!(cite::redact_text("see [doc](/home/me/a.txt) now"), "see doc now");
     assert_eq!(
-        cite::display_name(&json!({"kind": "private", "alias": "notes at /home/me/x", "url": "/home/me/x"})),
+        cite::redact_text("see [doc](/home/me/a.txt) now"),
+        "see doc now"
+    );
+    assert_eq!(
+        cite::display_name(
+            &json!({"kind": "private", "alias": "notes at /home/me/x", "url": "/home/me/x"})
+        ),
         "notes at [local path]"
     );
     assert!(cite::require_reason(Some("  two words "), "x").is_ok());
@@ -268,7 +297,10 @@ fn citation_report_fragments_merge_rewrite_and_publish() {
     let report = dir.join("report");
     fs::create_dir_all(&report).unwrap();
     let worker_path = cite::report_ledger_path(&report, Some("worker-a")).unwrap();
-    assert_eq!(worker_path, report.join(".citations/fragments/worker-a.json"));
+    assert_eq!(
+        worker_path,
+        report.join(".citations/fragments/worker-a.json")
+    );
     assert!(cite::report_ledger_path(&report, Some("bad/name")).is_err());
     cite::add_sources(
         &worker_path,
@@ -281,7 +313,10 @@ fn citation_report_fragments_merge_rewrite_and_publish() {
     assert_eq!(mapping["worker-a"][&1], 1);
 
     let canonical = cite::load_ledger(&cite::report_ledger_path(&report, None).unwrap()).unwrap();
-    assert_eq!(canonical["sources"][0]["url"], json!("https://example.com/report"));
+    assert_eq!(
+        canonical["sources"][0]["url"],
+        json!("https://example.com/report")
+    );
 
     let draft_path = dir.join("draft.md");
     fs::write(&draft_path, "A finding [1].\n").unwrap();
@@ -340,7 +375,13 @@ fn citation_report_fragments_merge_rewrite_and_publish() {
 fn citation_sources_helpers_attach_quote_and_events() {
     let dir = temp_dir("sources");
     let ledger = dir.join("ledger.json");
-    cite::add_sources(&ledger, &["https://example.com/page".to_owned()], Some("Page"), None).unwrap();
+    cite::add_sources(
+        &ledger,
+        &["https://example.com/page".to_owned()],
+        Some("Page"),
+        None,
+    )
+    .unwrap();
     let updated = cite::attach_quote(
         &ledger,
         1,
@@ -348,9 +389,15 @@ fn citation_sources_helpers_attach_quote_and_events() {
         "Intro. Quoted sentence here. Outro.",
     )
     .unwrap();
-    assert_eq!(updated["quotes"][0]["text"], json!("Quoted   sentence here."));
+    assert_eq!(
+        updated["quotes"][0]["text"],
+        json!("Quoted   sentence here.")
+    );
     assert!(cite::attach_quote(&ledger, 1, "not present", "Intro only.").is_err());
-    assert!(cite::quote_in_evidence("Quoted sentence", "Intro. Quoted\nsentence."));
+    assert!(cite::quote_in_evidence(
+        "Quoted sentence",
+        "Intro. Quoted\nsentence."
+    ));
 
     let urls = cite::urls_from_json(&json!([
         {"url": "https://a.test/x", "title": " A ", "id": 1},
@@ -364,9 +411,14 @@ fn citation_sources_helpers_attach_quote_and_events() {
         {"url": "https://a.test/x", "content": "page text", "state": "retrieved", "note": "ok"},
         {"url": "https://b.test/y", "fetch_state": "partial", "title": "ignored"}
     ]));
-    assert!(events.iter().any(|(url, state, _)| url == "https://a.test/x" && state == "retrieved"));
+    assert!(events
+        .iter()
+        .any(|(url, state, _)| url == "https://a.test/x" && state == "retrieved"));
     assert!(cite::resolve_ledger_path(None, None, Some("w")).is_err());
-    assert_eq!(cite::parse_only(Some("2, 4")), Some([2u64, 4].into_iter().collect()));
+    assert_eq!(
+        cite::parse_only(Some("2, 4")),
+        Some([2u64, 4].into_iter().collect())
+    );
     assert_eq!(cite::parse_only(None), None);
 
     fs::remove_dir_all(dir).ok();
@@ -410,7 +462,11 @@ fn report_parse_sources_evidence_and_problems() {
 fn report_export_plan_preflight_and_refusals() {
     let dir = temp_dir("export-plan");
     let source = dir.join("brief.md");
-    fs::write(&source, "# Brief\n\nA claim [1].\n\n## Sources\n\n[1] https://example.com — Example\n").unwrap();
+    fs::write(
+        &source,
+        "# Brief\n\nA claim [1].\n\n## Sources\n\n[1] https://example.com — Example\n",
+    )
+    .unwrap();
 
     let (codes, _) = export::preflight_codes(&["md".to_owned()], false);
     assert!(codes.is_empty());
@@ -426,14 +482,25 @@ fn report_export_plan_preflight_and_refusals() {
 
     let docx_plan = export::plan(&source, &["docx".to_owned()], false);
     assert_eq!(docx_plan["ok"], json!(false));
-    assert_eq!(docx_plan["unavailable_codes"]["docx"], json!("documents_env_missing"));
+    assert_eq!(
+        docx_plan["unavailable_codes"]["docx"],
+        json!("documents_env_missing")
+    );
 
     let missing_plan = export::plan(&dir.join("nope.md"), &["md".to_owned()], false);
     assert_eq!(missing_plan["ok"], json!(false));
 
     let broken = dir.join("broken.md");
     fs::write(&broken, "A claim [4].\n").unwrap();
-    let (value, code) = export::export(&broken, &dir.join("out-broken"), &["md".to_owned()], false, None, false, false);
+    let (value, code) = export::export(
+        &broken,
+        &dir.join("out-broken"),
+        &["md".to_owned()],
+        false,
+        None,
+        false,
+        false,
+    );
     assert_eq!(code, 2);
     assert_eq!(value["ok"], json!(false));
     assert!(value["error"].as_str().unwrap().contains("[4]"));
@@ -446,10 +513,26 @@ fn report_export_plan_preflight_and_refusals() {
 
     let escaping = export::parse_report("![chart](../chart.png)\n");
     assert!(escaping.problems.is_empty(), "{:?}", escaping.problems);
-    let (value, code) = export::export(&source, &dir.join("out-esc"), &["md".to_owned()], false, None, false, false);
+    let (value, code) = export::export(
+        &source,
+        &dir.join("out-esc"),
+        &["md".to_owned()],
+        false,
+        None,
+        false,
+        false,
+    );
     assert_eq!(code, 0);
     assert_eq!(value["outputs"]["md"]["verified"], json!(true));
-    let (value, code) = export::export(&escaping_src(&dir), &dir.join("out-escape"), &["md".to_owned()], false, None, false, false);
+    let (value, code) = export::export(
+        &escaping_src(&dir),
+        &dir.join("out-escape"),
+        &["md".to_owned()],
+        false,
+        None,
+        false,
+        false,
+    );
     assert_eq!(code, 2, "{value}");
     assert!(!dir.join("out-escape").exists());
 
@@ -473,8 +556,8 @@ fn report_export_markdown_outputs_manifest_images_and_unavailable() {
     .unwrap();
     // Minimal PNG: signature followed by an IEND chunk.
     let png: Vec<u8> = vec![
-        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42,
-        0x60, 0x82,
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae,
+        0x42, 0x60, 0x82,
     ];
     fs::write(dir.join("chart.png"), &png).unwrap();
 
@@ -493,7 +576,10 @@ fn report_export_markdown_outputs_manifest_images_and_unavailable() {
     assert_eq!(value["outputs"]["md"]["verified"], json!(true));
     assert!(out.join("brief.md").is_file());
     assert!(out.join("brief.export.json").is_file());
-    assert_eq!(fs::read(out.join("brief.md")).unwrap(), fs::read(&source).unwrap());
+    assert_eq!(
+        fs::read(out.join("brief.md")).unwrap(),
+        fs::read(&source).unwrap()
+    );
     assert_eq!(fs::read(out.join("chart.png")).unwrap(), png);
     let manifest: Value =
         serde_json::from_str(&fs::read_to_string(out.join("brief.export.json")).unwrap()).unwrap();
@@ -540,7 +626,10 @@ fn report_export_markdown_outputs_manifest_images_and_unavailable() {
         false,
     );
     assert_eq!(code, 3);
-    assert_eq!(value["unavailable_codes"]["docx"], json!("documents_env_missing"));
+    assert_eq!(
+        value["unavailable_codes"]["docx"],
+        json!("documents_env_missing")
+    );
     assert!(!refusal_target.exists());
 
     // md + docx without require_all exports md and reports docx unavailable.
@@ -555,7 +644,10 @@ fn report_export_markdown_outputs_manifest_images_and_unavailable() {
         false,
     );
     assert_eq!(code, 0, "{value}");
-    assert!(value["unavailable"]["docx"].as_str().unwrap().contains("python-docx"));
+    assert!(value["unavailable"]["docx"]
+        .as_str()
+        .unwrap()
+        .contains("python-docx"));
     assert!(mixed.join("brief.md").is_file());
 
     // A corrupt PNG is refused before publishing.

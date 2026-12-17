@@ -1997,12 +1997,8 @@ impl Agent {
         let memory_text = memory.text();
         let soul = crate::bundled_skills::load_soul_identity(&self.home);
         let identity = soul.as_deref().unwrap_or(HERMES_AGENT_IDENTITY);
-        let available_tools: BTreeSet<String> = self
-            .tools
-            .registry()
-            .names()
-            .map(str::to_owned)
-            .collect();
+        let available_tools: BTreeSet<String> =
+            self.tools.registry().names().map(str::to_owned).collect();
         let skills = crate::bundled_skills::skills_index_prompt(
             &self.home.skills_dir(),
             Some(&available_tools),

@@ -213,9 +213,21 @@ fn video_generate_reports_provider_configuration_and_refuses_edit_shaped_args() 
         json!({"prompt": "waves", "video_url": "https://example.com/a.mp4"}),
     );
     assert_eq!(status, DispatchStatus::Rejected, "{body}");
+    assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
+    assert!(
+        error_text(&body).contains("No video generation backend is configured"),
+        "{body}"
+    );
+
+    let (status, code, body) = call(
+        &runtime,
+        "video_generate",
+        json!({"prompt": "waves", "end_image_url": "   "}),
+    );
+    assert_eq!(status, DispatchStatus::Rejected, "{body}");
     assert_eq!(code, Some(ToolErrorCode::InvalidArguments), "{body}");
     assert!(
-        error_text(&body).contains("provider-specific tool"),
+        error_text(&body).contains("end_image_url must be a non-empty string"),
         "{body}"
     );
 
@@ -226,6 +238,36 @@ fn video_generate_reports_provider_configuration_and_refuses_edit_shaped_args() 
         error_text(&body).contains("prompt is required for video generation"),
         "{body}"
     );
+}
+
+#[test]
+fn video_generate_refuses_operation_and_undeclared_capabilities_for_a_known_provider() {
+    let home = temp_home("video-fal");
+    write_config(&home, "video_gen:\n  provider: fal\n  model: pixverse-v6\n");
+    let runtime = runtime_for(home);
+    let (_, code, body) = call(
+        &runtime,
+        "video_generate",
+        json!({"prompt": "waves", "operation": "edit"}),
+    );
+    assert_eq!(code, Some(ToolErrorCode::InvalidArguments), "{body}");
+    assert!(
+        error_text(&body).contains("`operation` is not a video_generate parameter"),
+        "{body}"
+    );
+    let (_, code, body) = call(
+        &runtime,
+        "video_generate",
+        json!({"prompt": "waves", "camera_motion": "orbit"}),
+    );
+    assert_eq!(code, Some(ToolErrorCode::InvalidArguments), "{body}");
+    assert!(
+        error_text(&body).contains("has no camera controls"),
+        "{body}"
+    );
+    let (_, code, body) = call(&runtime, "video_generate", json!({"prompt": "waves"}));
+    assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
+    assert!(error_text(&body).contains("no TLS media transport"), "{body}");
 }
 
 // ── vision_analyze ──────────────────────────────────────────────────────────

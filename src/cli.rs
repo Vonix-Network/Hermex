@@ -143,6 +143,8 @@ pub enum Command {
     Secrets(families::SecretsArgs),
     /// Detect a project's run recipe and smoke-test it
     Verify(families::VerifyArgs),
+    /// Manage saved machines in the shared gateway-connections registry
+    Machines(crate::machines::MachinesArgs),
     /// List, switch, and tweak skins
     Skin(SkinArgs),
     /// Build and launch the native desktop app
@@ -859,6 +861,7 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         }
         Some(Command::Desktop(args)) => crate::desktop::desktop_command(&home, &args),
         Some(Command::Worktree(args)) => worktree::worktree_command(&home, args),
+        Some(Command::Machines(args)) => crate::machines::run(&home, args),
     }
 }
 
@@ -2148,6 +2151,6 @@ fn profile_names(home: &ProfileHome) -> Result<Vec<String>, AppError> {
 }
 
 fn help_text() -> String {
-    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, project, mcp, plugins, setup, update, pm, doctor, status, cron, memory, skills, models, model, logs, checkpoints, completion, dump, hooks, prompt-size, secrets, verify\n"
+    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, project, mcp, plugins, setup, update, pm, doctor, status, cron, memory, skills, models, model, logs, checkpoints, completion, dump, hooks, prompt-size, secrets, verify, machines\n"
         .into()
 }

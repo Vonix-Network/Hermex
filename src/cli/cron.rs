@@ -46,7 +46,7 @@ pub enum CronCommand {
         /// Job ID or name
         job: String,
     },
-    /// Run a job on the next scheduler tick
+    /// Request a real run now, including delivery
     Run {
         /// Job ID or name
         job: String,

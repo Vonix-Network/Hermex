@@ -311,39 +311,124 @@ fn handle_image_generate(context: &ToolContext, arguments: &Value) -> Result<Val
 
 fn handle_video_generate(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
     context.check()?;
+    // Reference media is validated before prompting or provider resolution so a blank or
+    // malformed entry is refused rather than silently dropped into a text job.
+    for key in ["reference_image_urls", "reference_video_urls", "reference_audio_urls"] {
+        crate::video_generation::checked_media_list(key, arguments.get(key)).map_err(invalid)?;
+    }
+    crate::video_generation::checked_media_str("end_image_url", arguments.get("end_image_url"))
+        .map_err(invalid)?;
+    let camera_motion =
+        crate::video_generation::checked_media_str("camera_motion", arguments.get("camera_motion"))
+            .map_err(invalid)?;
     let prompt = arguments
         .get("prompt")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim();
-    // Ordering parity: the oracle coerces optional values before the prompt check,
-    // then refuses edit/extend-shaped calls before resolving a provider.
-    if !prompt.is_empty()
-        && (arguments.get("operation").is_some() || arguments.get("video_url").is_some())
-    {
-        return Err(invalid(
-            "video_generate only supports text-to-video, image-to-video, and \
-             reference-to-video; use a provider-specific tool for video edit/extend",
-        ));
-    }
+    let configured_provider = configured(context, "video_gen.provider");
+    // No backend configured: prompt validation still runs first, matching the oracle.
     if prompt.is_empty() {
         return Err(invalid("prompt is required for video generation"));
     }
-    match configured(context, "video_gen.provider") {
-        None => Err(provider_unavailable(
+    let Some(provider) = configured_provider else {
+        return Err(provider_unavailable(
             "video_generate",
             "No video generation backend is configured. Run `hermes tools` → Video \
              Generation to enable one (xAI, FAL, OpenRouter, or DeepInfra).",
-        )),
-        Some(provider) => Err(provider_unavailable(
+        ));
+    };
+    if provider != "fal" && provider != "nous" {
+        return Err(provider_unavailable(
             "video_generate",
             format!(
                 "video_gen.provider='{provider}' is set but no plugin registered that name. \
                  Run `hermes plugins list` to see installed video gen backends, or \
                  `hermes tools` → Video Generation to pick one."
             ),
-        )),
+        ));
     }
+    let model = configured(context, "video_gen.model")
+        .unwrap_or_else(|| "pixverse-v6".to_owned());
+    let managed = provider == "nous";
+    let rollout = crate::video_generation::RolloutState::default();
+    let caps = crate::video_generation::capabilities(&model, managed, &rollout);
+    if arguments.get("operation").is_some() {
+        return Err(invalid(
+            "`operation` is not a video_generate parameter: pass video_url to edit a clip or \
+             audio_url to drive a talking avatar, when the configured model supports it",
+        ));
+    }
+    crate::video_generation::check_media_request(&caps, arguments).map_err(|error| {
+        invalid(error.replace(
+            "the configured video model",
+            &format!("the configured video model ({provider}/{model})"),
+        ))
+    })?;
+    // Judge declared reference/end-frame/camera capabilities before any media is touched.
+    let reasons = caps
+        .get("unsupported_reasons")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (key, cap) in [
+        ("reference_image_urls", "max_reference_images"),
+        ("reference_video_urls", "max_reference_videos"),
+        ("reference_audio_urls", "max_reference_audios"),
+    ] {
+        let count = crate::video_generation::checked_media_list(key, arguments.get(key))
+            .map_err(invalid)?
+            .map(|items| items.len())
+            .unwrap_or(0);
+        let allowed = caps.get(cap).and_then(Value::as_u64).unwrap_or(0) as usize;
+        if count > allowed {
+            let message = if allowed > 0 {
+                format!(
+                    "{key} takes at most {allowed} items with the configured video model; got {count}. Pass fewer."
+                )
+            } else if let Some(reason) = reasons.get(key).and_then(Value::as_str) {
+                format!("{key}: {reason}.")
+            } else {
+                format!(
+                    "The configured video model does not take {key}. Leave it out, or pick a model that does in `hermes tools` → Video Generation."
+                )
+            };
+            return Err(invalid(message));
+        }
+    }
+    let end_image = crate::video_generation::checked_media_str("end_image_url", arguments.get("end_image_url"))
+        .map_err(invalid)?;
+    if end_image.is_some() && caps.get("supports_end_image") != Some(&Value::Bool(true)) {
+        let message = match reasons.get("end_image_url").and_then(Value::as_str) {
+            Some(reason) => format!("end_image_url: {reason}."),
+            None => "The configured video model does not take an end frame (end_image_url). Leave it out.".to_owned(),
+        };
+        return Err(invalid(message));
+    }
+    if let Some(motion) = camera_motion {
+        let motions: Vec<String> = caps
+            .get("camera_motions")
+            .and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        if !motions.iter().any(|allowed| allowed == &motion) {
+            let message = if motions.is_empty() {
+                "The configured video model has no camera controls (camera_motion).".to_owned()
+            } else {
+                format!(
+                    "camera_motion '{motion}' is not one of the configured model's: {}.",
+                    motions.join(", ")
+                )
+            };
+            return Err(invalid(message));
+        }
+    }
+    Err(provider_unavailable(
+        "video_generate",
+        format!(
+            "video_gen.provider='{provider}' is configured, but this build has no TLS media transport and no managed FAL gateway client"
+        ),
+    ))
 }
 
 fn clean_string(arguments: &Value, name: &str) -> Option<String> {
@@ -1495,7 +1580,7 @@ pub(super) fn register_media_tools(registry: &mut ToolRegistry) -> Result<(), Re
 
     registry.register(
         "video_generate",
-        "Generate video from text, a still image or reference images (configured model). Pass `image_url` to animate an image or `reference_image_urls` for reference-to-video. Video edit/extend workflows are not part of this unified surface; use a dedicated provider-specific tool when one is available. The backend and model family are user-configured via `hermes tools` → Video Generation; the agent does not pick them. Long-running generations may take 30 seconds to several minutes — the call blocks until the video is ready. Returns the result in the `video` field — either an HTTP URL or an absolute file path.",
+        "Generate video from text, a still image or reference images (configured model). Pass `image_url` to animate an image or `reference_image_urls` for reference-to-video. Source-video edits and audio-driven avatars are available only when listed below for the configured model. The backend and model family are user-configured via `hermes tools` → Video Generation; the agent does not pick them. Long-running generations may take 30 seconds to several minutes — the call blocks until the video is ready. Returns the result in the `video` field — either an HTTP URL or an absolute file path; reference it in your response using the current platform's file-delivery convention.",
         ToolSchema::new()
             .property_documented(
                 "prompt",
@@ -1552,12 +1637,42 @@ pub(super) fn register_media_tools(registry: &mut ToolRegistry) -> Result<(), Re
             .property_documented(
                 "operation",
                 PropertySchema::plain_string(),
-                "Accepted for replay compatibility only; edit/extend are refused by video_generate.",
+                "Not a video_generate parameter; pass video_url or audio_url when the configured model supports it.",
             )
             .property_documented(
                 "video_url",
                 PropertySchema::plain_string(),
-                "Accepted for replay compatibility only; edit/extend are refused by video_generate.",
+                "Source clip to edit: an HTTPS URL, a local file path, or the `video` of an earlier video_generate result (then also pass its `request_id` as source_request_id).",
+            )
+            .property_documented(
+                "source_request_id",
+                PropertySchema::plain_string(),
+                "`request_id` of the earlier video_generate result whose `video` you pass as video_url (proves the clip is yours on the managed route). Omit for other clips.",
+            )
+            .property_documented(
+                "audio_url",
+                PropertySchema::plain_string(),
+                "Speech that drives the avatar's lips: an HTTPS URL or a local audio file path.",
+            )
+            .property_documented(
+                "reference_video_urls",
+                PropertySchema::string_array(8, 4096),
+                "Reference videos, as public HTTPS URLs or local file paths.",
+            )
+            .property_documented(
+                "reference_audio_urls",
+                PropertySchema::string_array(8, 4096),
+                "Reference audio clips, as public HTTPS URLs or local file paths.",
+            )
+            .property_documented(
+                "end_image_url",
+                PropertySchema::plain_string(),
+                "End frame for image-to-video: a public HTTPS URL or local file path.",
+            )
+            .property_documented(
+                "camera_motion",
+                PropertySchema::plain_string(),
+                "Camera movement preset honoured by models that declare camera controls.",
             )
             .require("prompt"),
         scopes,

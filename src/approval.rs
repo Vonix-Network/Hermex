@@ -481,11 +481,13 @@ pub enum ThreatPattern {
     CredentialRead,
     /// A `curl`/`wget` stage carrying a secret-named environment variable.
     SecretExfil,
+    /// `ssh <host> …` whose remote command shuts down or reboots the host.
+    SshRemotePower,
 }
 
 impl ThreatPattern {
     /// Every pattern the engine recognizes, in detection order.
-    pub const ALL: [ThreatPattern; 9] = [
+    pub const ALL: [ThreatPattern; 10] = [
         ThreatPattern::RecursiveDelete,
         ThreatPattern::ForkBomb,
         ThreatPattern::PipeRemoteToShell,
@@ -495,6 +497,7 @@ impl ThreatPattern {
         ThreatPattern::SystemConfigWrite,
         ThreatPattern::CredentialRead,
         ThreatPattern::SecretExfil,
+        ThreatPattern::SshRemotePower,
     ];
 
     /// Stable machine-readable id.
@@ -510,6 +513,7 @@ impl ThreatPattern {
             ThreatPattern::SystemConfigWrite => "system_config_write",
             ThreatPattern::CredentialRead => "credential_read",
             ThreatPattern::SecretExfil => "secret_exfil",
+            ThreatPattern::SshRemotePower => "ssh_remote_power",
         }
     }
 
@@ -530,6 +534,7 @@ impl ThreatPattern {
             ThreatPattern::SecretExfil => {
                 "send a secret-named variable to a remote endpoint (possible exfiltration)"
             }
+            ThreatPattern::SshRemotePower => crate::remote_power::DESCRIPTION,
         }
     }
 
@@ -565,6 +570,7 @@ impl ThreatPattern {
                 stage_command(stage).is_some_and(|c| c == "curl" || c == "wget")
                     && stage.iter().any(|word| references_secret_variable(word))
             }),
+            ThreatPattern::SshRemotePower => crate::remote_power::matches(command),
         }
     }
 }
@@ -1389,6 +1395,12 @@ fn carrier_script(words: &[String], command_index: usize) -> Option<String> {
     None
 }
 
+/// Power-rule verdict over the command ssh sends to the remote host (wrappers peeled, carriers
+/// unwrapped), exposed to [`crate::remote_power`].
+pub(crate) fn power_floor_script_for_remote(script: &str) -> Option<&'static str> {
+    power_floor_script(script, 0)
+}
+
 fn power_floor_script(script: &str, depth: usize) -> Option<&'static str> {
     if depth > 4 {
         return None;
@@ -1973,4 +1985,134 @@ fn collapse_whitespace(text: &str) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+// ---------------------------------------------------------------------------
+// Slash-command confirmation (v1.0.5 `approval/slash_confirm.py`)
+// ---------------------------------------------------------------------------
+
+/// Config key under `approvals` that gates `/reload mcp`.
+pub const MCP_RELOAD_GATE: &str = "mcp_reload_confirm";
+/// Prompt shown when `/reload mcp` has no typed consent and the gate is on.
+pub const MCP_RELOAD_CONFIRM_MESSAGE: &str = "⚠️  /reload mcp invalidates the prompt cache (next message re-sends full input tokens). Reply `/reload mcp now` to proceed, or `/reload mcp always` to proceed and silence this prompt permanently.";
+/// Reply when the typed consent cancels the reload.
+pub const MCP_RELOAD_CANCELLED_MESSAGE: &str = "🟡 /reload mcp cancelled. MCP tools unchanged.";
+/// Reply line after `always` saved the opt-out.
+pub const MCP_RELOAD_ALWAYS_FOLLOWUP: &str = "ℹ️ Future `/reload mcp` calls will run without confirmation. Re-enable via `approvals.mcp_reload_confirm: true` in config.yaml.";
+/// Reply line after `always` could not save the opt-out.
+pub const MCP_RELOAD_ALWAYS_SAVE_FAILED: &str = "⚠️ Could not save that preference, so `/reload mcp` will ask again next time. To silence it permanently, set `approvals.mcp_reload_confirm: false` in config.yaml.";
+
+/// Typed-reply synonyms for `approval.inputs.<input_key>` (English list).
+#[must_use]
+pub fn approval_input_words(input_key: &str) -> &'static [&'static str] {
+    match input_key {
+        "confirm_once" => &["approve", "approve once", "once", "yes", "y", "ok", "confirm"],
+        "confirm_always" => &["always", "always approve", "remember"],
+        "confirm_cancel" => &["cancel", "nevermind", "no", "n", "deny"],
+        _ => &[],
+    }
+}
+
+fn normalized_answer(raw: Option<&str>) -> String {
+    raw.map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default()
+}
+
+fn word_choice(answer: &str) -> Option<&'static str> {
+    for choice in ["once", "always", "cancel"] {
+        let key = format!("confirm_{choice}");
+        if approval_input_words(&key).contains(&answer) {
+            return Some(choice);
+        }
+    }
+    None
+}
+
+/// The choice a typed answer names. With `allowed` (numbered modal ids), also an id itself or a
+/// 1-based row number; an id wins over a row number.
+#[must_use]
+pub fn typed_choice(raw: Option<&str>, allowed: Option<&[String]>) -> Option<String> {
+    let answer = normalized_answer(raw);
+    let Some(allowed) = allowed else {
+        return word_choice(&answer).map(str::to_owned);
+    };
+    if allowed.iter().any(|id| id == &answer) {
+        return Some(answer);
+    }
+    if !answer.is_empty() && answer.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(number) = answer.parse::<usize>() {
+            if number > 0 && number <= allowed.len() {
+                return Some(allowed[number - 1].clone());
+            }
+        }
+    }
+    word_choice(&answer)
+        .filter(|choice| allowed.iter().any(|id| id == choice))
+        .map(str::to_owned)
+}
+
+/// `approvals.<key>` from a loaded config mapping (default on; null/0/empty false as Python
+/// truthiness; an unreadable/missing mapping keeps the prompt).
+#[must_use]
+pub fn gate_on(config: Option<&JsonValue>, key: &str) -> bool {
+    let Some(approvals) = config.and_then(|value| value.get("approvals")) else {
+        return true;
+    };
+    let Some(mapping) = approvals.as_object() else {
+        return true;
+    };
+    match mapping.get(key) {
+        None => true,
+        Some(JsonValue::Null) => false,
+        Some(JsonValue::Bool(value)) => *value,
+        Some(JsonValue::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
+        Some(JsonValue::String(value)) => !value.is_empty(),
+        Some(JsonValue::Array(value)) => !value.is_empty(),
+        Some(JsonValue::Object(value)) => !value.is_empty(),
+    }
+}
+
+/// Consent parsed from a `reload.mcp` params object (`always`, `confirm`, typed `answer`).
+#[must_use]
+pub fn mcp_reload_choice(params: &JsonValue) -> Option<String> {
+    let always = params.get("always").and_then(JsonValue::as_bool) == Some(true);
+    let confirm = params.get("confirm").and_then(JsonValue::as_bool) == Some(true);
+    mcp_reload_choice_fields(always, confirm, params.get("answer").and_then(JsonValue::as_str))
+}
+
+/// Typed variant used by the Rust gateway's strongly typed params.
+#[must_use]
+pub fn mcp_reload_choice_fields(
+    always: bool,
+    confirm: bool,
+    answer: Option<&str>,
+) -> Option<String> {
+    if always {
+        return Some("always".to_owned());
+    }
+    if confirm {
+        return Some("once".to_owned());
+    }
+    let answer = normalized_answer(answer);
+    if answer == "now" {
+        return Some("once".to_owned());
+    }
+    word_choice(&answer).map(str::to_owned)
+}
+
+/// Whether a parsed consent stops the reload: `cancelled` for a typed cancel, `confirm_required`
+/// when the gate is on, or no refusal for an explicit consent / gate off.
+#[must_use]
+pub fn mcp_reload_refusal(choice: Option<&str>, config: Option<&JsonValue>) -> Option<JsonValue> {
+    match choice {
+        Some("cancel") => Some(serde_json::json!({
+            "status": "cancelled",
+            "message": MCP_RELOAD_CANCELLED_MESSAGE,
+        })),
+        Some("once") | Some("always") => None,
+        _ if gate_on(config, MCP_RELOAD_GATE) => Some(serde_json::json!({
+            "status": "confirm_required",
+            "message": MCP_RELOAD_CONFIRM_MESSAGE,
+        })),
+        _ => None,
+    }
 }

@@ -518,11 +518,11 @@ fn media_tools_validate_then_fail_closed_without_touching_a_provider() {
             "No video generation backend is configured",
         ),
         (
-            "video edit refusal",
+            "video edit needs a configured provider",
             "video_generate",
             json!({"prompt": "extend", "video_url": "https://example.com/a.mp4"}),
-            ToolErrorCode::InvalidArguments,
-            "provider-specific tool",
+            ToolErrorCode::ProviderUnavailable,
+            "No video generation backend is configured",
         ),
         (
             "vision provider",

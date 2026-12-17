@@ -1396,6 +1396,9 @@ pub struct ReloadMcpParams {
     pub confirm: bool,
     #[serde(default)]
     pub always: bool,
+    /// Word typed after `/reload mcp` (`now`, `always`, `cancel`, …).
+    #[serde(default)]
+    pub answer: Option<String>,
     #[serde(default)]
     pub rev: Option<String>,
 }
@@ -7942,42 +7945,57 @@ impl GatewayState {
             })?;
             self.check_session_access(connection, session, &id)?;
         }
-        if !params.confirm {
-            return Ok((
-                success_response(
-                    id,
-                    json!({
-                        "status": "confirm_required",
-                        "message": "Reloading MCP refreshes every chat of this profile.",
-                    }),
-                ),
-                Vec::new(),
-            ));
-        }
         let home = ProfileHome {
             root: self.config.profile_home.clone(),
             home: self.config.profile_home.clone(),
             name: self.config.profile_id.clone(),
         };
-        let configured = crate::config::load_explicit(&home, false)
-            .ok()
+        let loaded = crate::config::load_explicit(&home, false).ok();
+        let choice = crate::approval::mcp_reload_choice_fields(
+            params.always,
+            params.confirm,
+            params.answer.as_deref(),
+        );
+        let config_json = loaded
+            .as_ref()
+            .and_then(|value| serde_json::to_value(value).ok());
+        if let Some(refusal) =
+            crate::approval::mcp_reload_refusal(choice.as_deref(), config_json.as_ref())
+        {
+            return Ok((success_response(id, refusal), Vec::new()));
+        }
+        let configured = loaded
+            .as_ref()
             .and_then(|value| {
-                crate::config::get(&value, "mcp_servers")
+                crate::config::get(value, "mcp_servers")
                     .and_then(serde_yaml::Value::as_mapping)
                     .map(|servers| servers.len())
             })
             .unwrap_or(0);
-        Ok((
-            success_response(
-                id,
-                json!({
-                    "status": "reloaded",
-                    "message": format!("MCP servers reconciled ({configured} configured)."),
-                    "configured": configured,
-                }),
-            ),
-            Vec::new(),
-        ))
+        let mut message = format!("MCP servers reconciled ({configured} configured)");
+        let mut opted_out = false;
+        if choice.as_deref() == Some("always") {
+            match crate::config::set(&home, "approvals.mcp_reload_confirm", "false") {
+                Ok(_) => {
+                    opted_out = true;
+                    message.push('\n');
+                    message.push_str(crate::approval::MCP_RELOAD_ALWAYS_FOLLOWUP);
+                }
+                Err(_) => {
+                    message.push('\n');
+                    message.push_str(crate::approval::MCP_RELOAD_ALWAYS_SAVE_FAILED);
+                }
+            }
+        }
+        let mut result = json!({
+            "status": "reloaded",
+            "message": message,
+            "configured": configured,
+        });
+        if opted_out {
+            result["opted_out"] = json!(true);
+        }
+        Ok((success_response(id, result), Vec::new()))
     }
 
     fn preview_act(

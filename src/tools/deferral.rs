@@ -1,5 +1,5 @@
 //! Progressive tool disclosure (`tools.tool_search`, v1.0.4): deferral classification,
-//! the budgeted deferred-catalog listing, the BM25 search index, the three bridge tools
+//! the budgeted deferred-catalog listing, the service-aware coverage ranker, the three bridge tools
 //! (`tool_search`, `tool_describe`, `tool_call`), and toolset selection/scoping.
 //!
 //! The upstream implementation lives in `tools/deferral.py`, `tools/tool_search_catalog.py`
@@ -17,8 +17,6 @@ pub const TOOL_CALL_NAME: &str = "tool_call";
 pub const BRIDGE_TOOL_NAMES: &[&str] = &[TOOL_SEARCH_NAME, TOOL_DESCRIBE_NAME, TOOL_CALL_NAME];
 /// Chars-per-token rule of thumb; 4.0 slightly underestimates (fewer false activations).
 pub const CHARS_PER_TOKEN: f64 = 4.0;
-pub const MIN_QUERY_TERM_COVERAGE: f64 = 0.5;
-pub const MIN_ANSWERABLE_TERMS_FOR_COVERAGE: usize = 4;
 pub const CATALOG_SUMMARY_MAX_CHARS: usize = 80;
 pub const MAX_QUERIES_PER_CALL: usize = 7;
 pub const MAX_DESCRIBE_NAMES_PER_CALL: usize = 10;
@@ -565,7 +563,7 @@ pub fn assemble_tool_defs(
     }
 }
 
-// ── Deferred catalog: BM25 ──────────────────────────────────────────────────
+// ── Deferred catalog: service-aware coverage ranking ───────────────────────
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CatalogEntry {
@@ -577,36 +575,80 @@ pub struct CatalogEntry {
     /// Toolset name, e.g. `mcp-github`.
     pub source_name: String,
     tokens: Vec<String>,
+    pub search_hint: String,
+    pub display_name: String,
+    pub semantic: bool,
 }
 
-fn tokenize(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
+fn split_camel(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    for (index, ch) in chars.iter().copied().enumerate() {
+        if index > 0 {
+            let prev = chars[index - 1];
+            let next = chars.get(index + 1).copied();
+            let lower_to_upper = (prev.is_ascii_lowercase() || prev.is_ascii_digit())
+                && ch.is_ascii_uppercase();
+            let acronym_break = prev.is_ascii_uppercase()
+                && ch.is_ascii_uppercase()
+                && next.is_some_and(|next| next.is_ascii_lowercase());
+            if lower_to_upper || acronym_break {
+                out.push(' ');
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn words(text: &str) -> Vec<String> {
+    let mut result = Vec::new();
     let mut current = String::new();
-    for ch in text.chars() {
+    for ch in split_camel(text).chars() {
         if ch.is_ascii_alphanumeric() {
             current.push(ch.to_ascii_lowercase());
         } else if !current.is_empty() {
-            tokens.push(stem(&current));
-            current.clear();
+            result.push(std::mem::take(&mut current));
         }
     }
     if !current.is_empty() {
-        tokens.push(stem(&current));
+        result.push(current);
     }
-    tokens
+    result
 }
 
-/// Small English normalizer: enough for the shared query/index vocabulary (plurals and
-/// common verb suffixes) without a stemmer dependency.
-fn stem(token: &str) -> String {
-    let lower = token.to_ascii_lowercase();
-    if lower.len() > 4 && lower.ends_with("ies") {
-        return format!("{}y", &lower[..lower.len() - 3]);
+fn tokenize(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
     }
-    for suffix in ["ing", "ed", "es", "s"] {
-        if lower.len() > suffix.len() + 2 && lower.ends_with(suffix) {
-            return lower[..lower.len() - suffix.len()].to_owned();
+    words(text).iter().map(|word| stem(word)).collect()
+}
+
+/// Small English normalizer: enough for the shared query/index vocabulary.
+fn stem(token: &str) -> String {
+    let mut lower = token.to_ascii_lowercase();
+    if lower.len() > 4 && lower.ends_with("ies") {
+        lower = format!("{}y", &lower[..lower.len() - 3]);
+    } else if lower.len() > 3 && lower.ends_with("sses") {
+        lower.truncate(lower.len() - 2);
+    } else if lower.len() > 3 && lower.ends_with('s') && !lower.ends_with("ss") {
+        lower.pop();
+    }
+    if lower.len() > 4 && lower.ends_with("ing") {
+        lower.truncate(lower.len() - 3);
+    } else if lower.len() > 3 && lower.ends_with("ed") {
+        lower.truncate(lower.len() - 2);
+    }
+    if lower.len() > 3 {
+        let bytes = lower.as_bytes();
+        if bytes.len() >= 2 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
+            && !matches!(bytes[bytes.len() - 1], b'l' | b's' | b'z')
+        {
+            lower.pop();
         }
+    }
+    if lower.len() > 3 && lower.ends_with('e') && !lower.ends_with("ee") {
+        lower.pop();
     }
     lower
 }
@@ -679,7 +721,10 @@ pub fn build_catalog(tool_defs: &[Value]) -> Vec<CatalogEntry> {
         } else {
             listing_group_label(&source_name)
         };
-        let tokens = tokenize(&entry_search_text(def, source_label));
+        let mut text = entry_search_text(def, source_label);
+        // The entry's display name participates in the search text.
+        text = format!("{text} ");
+        let tokens = tokenize(&text);
         catalog.push(CatalogEntry {
             name: name.to_owned(),
             description: tool_def_description(def).to_owned(),
@@ -687,129 +732,581 @@ pub fn build_catalog(tool_defs: &[Value]) -> Vec<CatalogEntry> {
             source,
             source_name,
             tokens,
+            search_hint: String::new(),
+            display_name: String::new(),
+            semantic: false,
         });
     }
     catalog
 }
 
-struct CorpusStats {
-    doc_lengths: Vec<usize>,
-    avg_dl: f64,
-    doc_freq: BTreeMap<String, usize>,
-    n_docs: usize,
+const TEXT_WEIGHT: f64 = 1.0;
+const HINT_WEIGHT: f64 = 2.0;
+const NAME_WEIGHT: f64 = 3.0;
+const PARTIAL_COVERAGE: f64 = 0.34;
+const STRONG_COVERAGE: f64 = 0.60;
+const SHORT_QUERY_TERMS: usize = 3;
+
+fn stop_words() -> BTreeSet<&'static str> {
+    "a an the my our your this that these those to of for in on at with from by and or me i it is are \
+     be please can how what which into about some via using use need want do does mcp tool tools"
+        .split_whitespace()
+        .collect()
 }
 
-fn corpus_stats(catalog: &[CatalogEntry]) -> CorpusStats {
-    let doc_lengths: Vec<usize> = catalog.iter().map(|e| e.tokens.len()).collect();
-    let avg_dl = doc_lengths.iter().sum::<usize>() as f64 / doc_lengths.len().max(1) as f64;
-    let mut doc_freq = BTreeMap::new();
-    for entry in catalog {
-        let unique: BTreeSet<&String> = entry.tokens.iter().collect();
-        for token in unique {
-            *doc_freq.entry(token.clone()).or_insert(0) += 1;
+fn action_groups() -> Vec<&'static str> {
+    vec![
+        "list show enumerate browse",
+        "get fetch read retrieve view open info details",
+        "find search query lookup",
+        "create add new make insert generate compose",
+        "update edit modify change patch rename",
+        "delete remove trash",
+        "send post deliver",
+        "run execute exec invoke",
+        "download pull export save",
+        "upload push import attach",
+        "publish host deploy share",
+    ]
+}
+
+/// Stem -> the action group's stems (`_ACTIONS` in the oracle).
+fn action_map() -> BTreeMap<String, Vec<String>> {
+    let mut map = BTreeMap::new();
+    for group in action_groups() {
+        let stems: Vec<String> = tokenize(group);
+        for word in group.split_whitespace() {
+            map.insert(stem(word), stems.clone());
         }
     }
-    CorpusStats {
-        doc_lengths,
-        avg_dl,
-        doc_freq,
-        n_docs: catalog.len(),
+    map
+}
+
+fn is_stop(word: &str, stop: &BTreeSet<&str>) -> bool {
+    stop.contains(word)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Service {
+    pub name: String,
+    pub display_name: String,
+    pub connected: Option<bool>,
+}
+
+impl Service {
+    pub fn aliases(&self, stop: &BTreeSet<&str>, actions: &BTreeMap<String, Vec<String>>) -> Vec<Vec<String>> {
+        let mut aliases: Vec<Vec<String>> = Vec::new();
+        for label in [self.name.as_str(), self.display_name.as_str()] {
+            let parts: Vec<String> = words(label)
+                .into_iter()
+                .filter(|word| !matches!(word.as_str(), "mcp" | "bot" | "official" | "server" | "api"))
+                .collect();
+            let joined: String = parts.concat();
+            if joined.is_empty() || stop.contains(joined.as_str()) {
+                continue;
+            }
+            if actions.contains_key(&stem(&joined)) {
+                continue;
+            }
+            if !parts.is_empty() && !aliases.contains(&parts) {
+                aliases.push(parts.clone());
+            }
+            let one = vec![joined.clone()];
+            if !aliases.contains(&one) {
+                aliases.push(one);
+            }
+            if joined.ends_with("bot") && joined.len() > 4 {
+                let trimmed = vec![joined[..joined.len() - 3].to_owned()];
+                if !aliases.contains(&trimmed) {
+                    aliases.push(trimmed);
+                }
+            }
+        }
+        aliases
     }
 }
 
-fn bm25_score(
-    query_tokens: &[String],
-    doc_tokens: &[String],
-    stats: &CorpusStats,
-    index: usize,
-) -> f64 {
-    let doc_len = stats.doc_lengths[index] as f64;
-    let mut tf: BTreeMap<&str, usize> = BTreeMap::new();
-    for token in doc_tokens {
-        *tf.entry(token.as_str()).or_insert(0) += 1;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Match {
+    pub entry: CatalogEntry,
+    pub tier: String,
+    pub missing: Vec<String>,
+    pub coverage: f64,
+    pub relevance: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolution {
+    pub outcome: String,
+    pub hits: Vec<Match>,
+    pub loaded: Vec<String>,
+    pub apps: Vec<String>,
+    pub unmatched: Vec<String>,
+}
+
+fn anchors(words_set: &mut BTreeSet<String>, services: &[Service], stop: &BTreeSet<&str>, actions: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
+    let mut aliases: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
+    for service in services {
+        for parts in service.aliases(stop, actions) {
+            aliases.entry(parts).or_default().insert(service.name.clone());
+        }
     }
-    let k1 = 1.5;
-    let b = 0.75;
+    let candidates: BTreeSet<String> = words_set
+        .iter()
+        .filter(|w| !is_stop(w, stop) && w.len() >= 3 && !actions.contains_key(&stem(w)))
+        .cloned()
+        .collect();
+    let base: Vec<Vec<String>> = aliases.keys().cloned().collect();
+    for parts in base {
+        if parts.len() == 1 {
+            for first in &candidates {
+                if let Some(second) = parts[0].strip_prefix(first.as_str()) {
+                    if !second.is_empty() && candidates.contains(second) {
+                        let labels = aliases[&parts].clone();
+                        aliases
+                            .entry(vec![first.clone(), second.to_owned()])
+                            .or_default()
+                            .extend(labels);
+                    }
+                }
+            }
+        }
+    }
+    let mut keys: Vec<Vec<String>> = aliases.keys().cloned().collect();
+    keys.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    let mut names = BTreeSet::new();
+    for parts in keys {
+        if parts.iter().all(|part| words_set.contains(part)) {
+            names.extend(aliases[&parts].iter().cloned());
+            for part in parts {
+                words_set.remove(&part);
+            }
+        }
+    }
+    names
+}
+
+#[derive(Clone, Debug)]
+struct Term {
+    word: String,
+    stem: String,
+    alternatives: Vec<String>,
+    weight: f64,
+    known: bool,
+}
+
+fn terms(
+    words_set: &BTreeSet<String>,
+    frequencies: &BTreeMap<String, usize>,
+    size: usize,
+    stop: &BTreeSet<&str>,
+    actions: &BTreeMap<String, Vec<String>>,
+) -> Vec<Term> {
+    let mut result: Vec<Term> = Vec::new();
+    let mut seen: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut sorted: Vec<String> = words_set
+        .iter()
+        .filter(|word| !is_stop(word, stop))
+        .cloned()
+        .collect();
+    sorted.sort();
+    for word in sorted {
+        let stemmed = stem(&word);
+        let options: Vec<String> = actions
+            .get(&stemmed)
+            .cloned()
+            .unwrap_or_else(|| vec![stemmed.clone()]);
+        if !seen.insert(options.clone()) {
+            continue;
+        }
+        let count = options
+            .iter()
+            .map(|option| frequencies.get(option).copied().unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        let weight = if count > 0 && size > 1 {
+            let ratio = ((size as f64 + 1.0) / (count as f64 + 0.5)).ln()
+                / ((size as f64 + 1.0) / 1.5).ln();
+            ratio.max(0.25)
+        } else {
+            1.0
+        };
+        result.push(Term {
+            word,
+            stem: stemmed,
+            alternatives: options,
+            weight,
+            known: count > 0,
+        });
+    }
+    result
+}
+
+fn entry_fields(entry: &CatalogEntry) -> BTreeMap<String, f64> {
+    let mut fields: BTreeMap<String, f64> = BTreeMap::new();
+    for token in &entry.tokens {
+        fields.insert(token.clone(), TEXT_WEIGHT);
+    }
+    for token in tokenize(&entry.search_hint) {
+        fields.insert(token, HINT_WEIGHT);
+    }
+    let tail = entry.name.rsplit("__").next().unwrap_or(&entry.name);
+    for token in tokenize(tail) {
+        fields.insert(token, NAME_WEIGHT);
+    }
+    fields
+}
+
+fn entry_actions(fields: &BTreeMap<String, f64>, actions: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
+    fields
+        .iter()
+        .filter(|(token, weight)| **weight > TEXT_WEIGHT && actions.contains_key(*token))
+        .map(|(token, _)| token.clone())
+        .collect()
+}
+
+fn score_entry(
+    entry: &CatalogEntry,
+    terms: &[Term],
+    anchored: bool,
+    personal: bool,
+    actions: &BTreeMap<String, Vec<String>>,
+) -> Option<Match> {
+    let fields = entry_fields(entry);
+    let entry_actions = entry_actions(&fields, actions);
     let mut score = 0.0;
-    for q in query_tokens {
-        let df = stats.doc_freq.get(q).copied().unwrap_or(0);
-        let freq = tf.get(q.as_str()).copied().unwrap_or(0);
-        if df > 0 && freq > 0 {
-            let idf = (1.0 + (stats.n_docs as f64 - df as f64 + 0.5) / (df as f64 + 0.5)).ln();
-            let freq = freq as f64;
-            score += idf * freq * (k1 + 1.0)
-                / (freq + k1 * (1.0 - b + b * doc_len / stats.avg_dl.max(1.0)));
+    let mut relevance = 0.0;
+    let mut missing = Vec::new();
+    let mut content = false;
+    let mut hint_matches = 0usize;
+    for term in terms {
+        let weight = term
+            .alternatives
+            .iter()
+            .filter_map(|alternative| fields.get(alternative))
+            .copied()
+            .fold(0.0, f64::max);
+        let in_actions = actions.contains_key(&term.stem);
+        let action_mismatch = in_actions
+            && weight == TEXT_WEIGHT
+            && !entry_actions.is_empty()
+            && !term.alternatives.iter().any(|alternative| entry_actions.contains(alternative));
+        if weight == 0.0 || action_mismatch {
+            missing.push(term.word.clone());
+            continue;
+        }
+        if !in_actions {
+            content = true;
+        }
+        if fields.get(&term.stem) == Some(&HINT_WEIGHT) {
+            hint_matches += 1;
+        }
+        score += term.weight;
+        relevance += term.weight
+            * weight
+            * if fields.contains_key(&term.stem) { 1.0 } else { 0.7 };
+    }
+    let total: f64 = terms.iter().map(|term| term.weight).sum();
+    let coverage = if terms.is_empty() { 1.0 } else { score / total };
+    let any_content_term = terms.iter().any(|term| !actions.contains_key(&term.stem));
+    if !anchored
+        && (coverage < PARTIAL_COVERAGE || (!content && any_content_term))
+    {
+        return None;
+    }
+    let mut strong = coverage >= STRONG_COVERAGE && terms.iter().all(|term| term.known);
+    if hint_matches >= 2 && missing.len() == 1 && content {
+        strong = true;
+    }
+    if missing.iter().any(|word| actions.contains_key(&stem(word))) {
+        strong = false;
+    }
+    if !anchored && entry.source == "mcp" {
+        if personal
+            && !["my", "mine", "own", "your"]
+                .iter()
+                .any(|word| fields.contains_key(&stem(word)))
+        {
+            missing.push("my".to_owned());
+        }
+        if !missing.is_empty() {
+            strong = false;
         }
     }
-    score
+    Some(Match {
+        entry: entry.clone(),
+        tier: if strong { "strong" } else { "partial" }.to_owned(),
+        missing,
+        coverage,
+        relevance,
+    })
 }
 
-fn required_term_coverage(answerable_term_count: usize) -> usize {
-    if answerable_term_count < MIN_ANSWERABLE_TERMS_FOR_COVERAGE {
-        1
+fn corpus_stats(catalog: &[CatalogEntry]) -> BTreeMap<String, usize> {
+    let mut stats = BTreeMap::new();
+    for entry in catalog {
+        for token in entry_fields(entry).keys() {
+            *stats.entry(token.clone()).or_insert(0) += 1;
+        }
+    }
+    stats
+}
+
+fn rank(
+    pool: &[CatalogEntry],
+    words_set: &BTreeSet<String>,
+    anchored: bool,
+    stats: Option<&BTreeMap<String, usize>>,
+    stop: &BTreeSet<&str>,
+    actions: &BTreeMap<String, Vec<String>>,
+) -> Vec<Match> {
+    let owned;
+    let stats = match stats {
+        Some(stats) => stats,
+        None => {
+            owned = corpus_stats(pool);
+            &owned
+        }
+    };
+    let term_list = terms(words_set, stats, pool.len(), stop, actions);
+    if term_list.is_empty() && !anchored {
+        return Vec::new();
+    }
+    let personal = words_set.contains("my")
+        && actions
+            .get("list")
+            .is_some_and(|list| term_list.iter().any(|term| list.contains(&term.stem)));
+    let mut hits: Vec<Match> = pool
+        .iter()
+        .filter_map(|entry| score_entry(entry, &term_list, anchored, personal, actions))
+        .collect();
+    hits.sort_by(|a, b| {
+        (a.tier != "strong")
+            .cmp(&(b.tier != "strong"))
+            .then_with(|| b.coverage.partial_cmp(&a.coverage).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| b.relevance.partial_cmp(&a.relevance).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.entry.name.len().cmp(&b.entry.name.len()))
+            .then_with(|| a.entry.name.cmp(&b.entry.name))
+    });
+    hits
+}
+
+fn exact<'a>(entries: &'a [CatalogEntry], query: &str) -> Option<&'a CatalogEntry> {
+    let wanted = query.trim().to_lowercase();
+    let mut tails = Vec::new();
+    for entry in entries {
+        if entry.name.to_lowercase() == wanted {
+            return Some(entry);
+        }
+        if entry.name.rsplit("__").next().unwrap_or(&entry.name).to_lowercase() == wanted {
+            tails.push(entry);
+        }
+    }
+    if tails.len() == 1 {
+        tails.pop()
     } else {
-        (answerable_term_count as f64 * MIN_QUERY_TERM_COVERAGE).ceil() as usize
+        None
+    }
+}
+
+fn service_of(entry: &CatalogEntry) -> String {
+    if entry.source == "mcp" || entry.source == "connectors" {
+        entry.source_name.strip_prefix("mcp-").unwrap_or(&entry.source_name).to_owned()
+    } else {
+        String::new()
+    }
+}
+
+pub fn resolve_search(
+    catalog: &[CatalogEntry],
+    query: &str,
+    limit: usize,
+    loaded: &[CatalogEntry],
+    services: &[Service],
+    degraded: bool,
+    stats: Option<&BTreeMap<String, usize>>,
+) -> Resolution {
+    let stop = stop_words();
+    let actions = action_map();
+    let exact_match = exact(catalog, query).cloned();
+    if exact_match.is_none() {
+        let joined = query.split_whitespace().collect::<Vec<_>>().join("_");
+        if let Some(direct) = exact(loaded, &joined) {
+            return Resolution {
+                outcome: "loaded".to_owned(),
+                hits: Vec::new(),
+                loaded: vec![direct.name.clone()],
+                apps: Vec::new(),
+                unmatched: Vec::new(),
+            };
+        }
+    }
+    let mut words_set: BTreeSet<String> = words(query).into_iter().collect();
+    let mut all_services: Vec<Service> = services.to_vec();
+    for entry in catalog {
+        let service = service_of(entry);
+        if !service.is_empty() && !all_services.iter().any(|known| known.name == service) {
+            all_services.push(Service {
+                name: service,
+                display_name: String::new(),
+                connected: None,
+            });
+        }
+    }
+    let anchored_names = anchors(&mut words_set, &all_services, &stop, &actions);
+    let anchored = !anchored_names.is_empty();
+    let pool: Vec<CatalogEntry> = catalog
+        .iter()
+        .filter(|entry| !anchored || anchored_names.contains(&service_of(entry)))
+        .cloned()
+        .collect();
+    let mut exact_match = exact_match;
+    if anchored && exact_match.is_none() {
+        let tail: Vec<String> = words(query)
+            .into_iter()
+            .filter(|word| words_set.contains(word))
+            .collect();
+        exact_match = exact(&pool, &tail.join("_")).cloned();
+    }
+    if exact_match.is_none() && anchored && pool.is_empty() && !degraded {
+        let offline: BTreeSet<String> = all_services
+            .iter()
+            .filter(|service| service.connected == Some(false))
+            .filter(|service| !all_services.iter().any(|other| other.name == service.name && other.connected != Some(false)))
+            .map(|service| service.name.clone())
+            .collect();
+        if anchored_names.is_subset(&offline) {
+            return Resolution {
+                outcome: "not_connected".to_owned(),
+                hits: Vec::new(),
+                loaded: Vec::new(),
+                apps: anchored_names.into_iter().collect(),
+                unmatched: Vec::new(),
+            };
+        }
+    }
+    let vendor: Vec<Match> = pool
+        .iter()
+        .filter(|entry| entry.semantic)
+        .map(|entry| Match {
+            entry: entry.clone(),
+            tier: "strong".to_owned(),
+            missing: Vec::new(),
+            coverage: 1.0,
+            relevance: 0.0,
+        })
+        .collect();
+    let local: Vec<CatalogEntry> = pool
+        .iter()
+        .filter(|entry| !entry.semantic)
+        .cloned()
+        .collect();
+    let ranked = rank(&local, &words_set, anchored, if anchored { None } else { stats }, &stop, &actions);
+    let strong: Vec<Match> = ranked.iter().filter(|hit| hit.tier == "strong").cloned().collect();
+    let partial: Vec<Match> = ranked.iter().filter(|hit| hit.tier == "partial").take(3).cloned().collect();
+    if exact_match.is_none() && strong.is_empty() && vendor.is_empty() && !anchored {
+        let query_tokens: BTreeSet<String> = tokenize(query).into_iter().collect();
+        let direct_hits: Vec<String> = rank(loaded, &words_set, false, None, &stop, &actions)
+            .into_iter()
+            .filter(|hit| {
+                hit.tier == "strong"
+                    || tokenize(&hit.entry.name)
+                        .into_iter()
+                        .collect::<BTreeSet<_>>()
+                        .is_subset(&query_tokens)
+            })
+            .map(|hit| hit.entry.name)
+            .take(2)
+            .collect();
+        if !direct_hits.is_empty() {
+            return Resolution {
+                outcome: "loaded".to_owned(),
+                hits: Vec::new(),
+                loaded: direct_hits,
+                apps: Vec::new(),
+                unmatched: Vec::new(),
+            };
+        }
+    }
+    let mut merged: Vec<Match> = Vec::new();
+    let longest = strong.len().max(vendor.len());
+    for index in 0..longest {
+        if let Some(hit) = strong.get(index) {
+            merged.push(hit.clone());
+        }
+        if let Some(hit) = vendor.get(index) {
+            merged.push(hit.clone());
+        }
+    }
+    let mut hits: Vec<Match> = Vec::new();
+    if let Some(entry) = &exact_match {
+        hits.push(Match {
+            entry: entry.clone(),
+            tier: "strong".to_owned(),
+            missing: Vec::new(),
+            coverage: 1.0,
+            relevance: 0.0,
+        });
+    }
+    for hit in merged.iter().chain(partial.iter()) {
+        if !hits.iter().any(|existing| existing.entry.name == hit.entry.name) {
+            hits.push(hit.clone());
+        }
+    }
+    hits.truncate(limit);
+    let outcome = if exact_match.is_some() || !merged.is_empty() {
+        "found"
+    } else if !partial.is_empty() || degraded {
+        "partial"
+    } else {
+        "none"
+    };
+    Resolution {
+        outcome: outcome.to_owned(),
+        unmatched: if outcome == "partial" {
+            partial.first().map(|hit| hit.missing.clone()).unwrap_or_default()
+        } else if outcome == "none" {
+            words_set
+                .iter()
+                .filter(|word| !is_stop(word, &stop))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        },
+        hits,
+        loaded: Vec::new(),
+        apps: Vec::new(),
     }
 }
 
 pub fn search_catalog(catalog: &[CatalogEntry], query: &str, limit: usize) -> Vec<CatalogEntry> {
-    if catalog.is_empty() || limit == 0 {
+    if limit == 0 {
         return Vec::new();
     }
-    let query_tokens = tokenize(query);
-    if query_tokens.is_empty() {
-        return Vec::new();
+    let result = resolve_search(catalog, query, limit, &[], &[], false, None);
+    if result.outcome == "found" {
+        return result
+            .hits
+            .into_iter()
+            .filter(|hit| hit.tier == "strong")
+            .map(|hit| hit.entry)
+            .collect();
     }
+    let tokens: BTreeSet<String> = tokenize(query).into_iter().collect();
     let stats = corpus_stats(catalog);
-    let rarest = query_tokens
-        .iter()
-        .map(|token| stats.doc_freq.get(token).copied().unwrap_or(0))
-        .min()
-        .unwrap_or(0);
-    let gates: BTreeSet<&String> = query_tokens
-        .iter()
-        .filter(|token| stats.doc_freq.get(*token).copied().unwrap_or(0) == rarest)
-        .collect();
-    let answerable: BTreeSet<&String> = query_tokens
-        .iter()
-        .filter(|token| stats.doc_freq.get(*token).copied().unwrap_or(0) > 0)
-        .collect();
-    let required_terms = required_term_coverage(answerable.len());
-    let exact_name = query.trim().to_ascii_lowercase();
-
-    let mut scored: Vec<(f64, usize)> = catalog
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| {
-            if entry.name.to_ascii_lowercase() == exact_name {
-                return true;
-            }
-            let tokens: BTreeSet<&str> = entry.tokens.iter().map(String::as_str).collect();
-            let has_gate = gates.iter().any(|gate| tokens.contains(gate.as_str()));
-            let matched = answerable
-                .iter()
-                .filter(|term| tokens.contains(term.as_str()))
-                .count();
-            has_gate && matched >= required_terms
-        })
-        .map(|(index, entry)| {
-            let score = if entry.name.to_ascii_lowercase() == exact_name {
-                f64::INFINITY
-            } else {
-                bm25_score(&query_tokens, &entry.tokens, &stats, index)
-            };
-            (score, index)
-        })
-        .collect();
-    scored.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| catalog[a.1].name.cmp(&catalog[b.1].name))
-    });
-    scored
+    if !tokens.iter().all(|token| stats.contains_key(token)) || tokens.len() > SHORT_QUERY_TERMS {
+        return Vec::new();
+    }
+    let Some(first) = result.hits.first() else {
+        return Vec::new();
+    };
+    let coverage = first.coverage;
+    result
+        .hits
         .into_iter()
-        .take(limit)
-        .map(|(_, index)| catalog[index].clone())
+        .filter(|hit| (hit.coverage - coverage).abs() < 1e-12)
+        .map(|hit| hit.entry)
         .collect()
 }
 

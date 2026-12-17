@@ -150,7 +150,7 @@ pub const FAMILIES: &[Family] = &[
         "connectors.py",
         "connectors",
         "connector account registry and OAuth connect flows",
-        "usage: hermes connectors [-h] {list,ls,accounts,connect,rename,disconnect} ...",
+        "usage: hermes connectors [-h] {list,ls,accounts,connect,rename,disconnect,enable,disable} ...",
     ),
     refused(
         "console.py",

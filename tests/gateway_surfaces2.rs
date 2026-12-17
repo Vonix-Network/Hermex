@@ -439,8 +439,38 @@ async fn mcp_surfaces_manage_servers_and_reload_requires_confirm() {
     assert_eq!(reload_unconfirmed["status"], "confirm_required");
     assert_eq!(
         reload_unconfirmed["message"],
-        "Reloading MCP refreshes every chat of this profile."
+        "⚠️  /reload mcp invalidates the prompt cache (next message re-sends full input tokens). Reply `/reload mcp now` to proceed, or `/reload mcp always` to proceed and silence this prompt permanently."
     );
+
+    let reload_cancelled = call_ok(
+        &mut socket,
+        12,
+        "reload.mcp",
+        json!({"answer": "nevermind"}),
+    )
+    .await;
+    assert_eq!(reload_cancelled["status"], "cancelled");
+    assert_eq!(
+        reload_cancelled["message"],
+        "🟡 /reload mcp cancelled. MCP tools unchanged."
+    );
+
+    let reload_always = call_ok(
+        &mut socket,
+        13,
+        "reload.mcp",
+        json!({"answer": "always"}),
+    )
+    .await;
+    assert_eq!(reload_always["status"], "reloaded");
+    assert_eq!(reload_always["opted_out"], true);
+    assert!(reload_always["message"]
+        .as_str()
+        .unwrap()
+        .contains("Future `/reload mcp` calls will run without confirmation"));
+
+    let reload_silenced = call_ok(&mut socket, 14, "reload.mcp", json!({})).await;
+    assert_eq!(reload_silenced["status"], "reloaded");
 
     let reloaded = call_ok(&mut socket, 10, "reload.mcp", json!({"confirm": true})).await;
     assert_eq!(reloaded["status"], "reloaded");
@@ -527,7 +557,7 @@ async fn process_agents_battery_and_prompt_history_surfaces() {
         json!({"text": "first prompt"}),
     )
     .await;
-    assert_eq!(added, json!({"ok": true}));
+    assert_eq!(added, json!({"ok": true, "remembered": true}));
     call_ok(
         &mut socket,
         8,

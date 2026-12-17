@@ -1429,12 +1429,36 @@ fn history_entries(path: &Path) -> Vec<String> {
     entries
 }
 
+fn carries_credential(text: &str) -> bool {
+    crate::util::redact::redact_shapes(text) != text
+}
+
+fn ensure_owner_only(path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let _ = fs::OpenOptions::new().create(true).append(true).open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
+
 fn read_history(path: &Path) -> Vec<String> {
     let entries = history_entries(path);
     let mut out = Vec::new();
     for raw in entries.into_iter().rev() {
         let trimmed = raw.trim().to_owned();
-        if trimmed.is_empty() || trimmed.chars().count() > 2000 || out.contains(&trimmed) {
+        if trimmed.is_empty()
+            || trimmed.chars().count() > 2000
+            || out.contains(&trimmed)
+            || carries_credential(&trimmed)
+        {
             continue;
         }
         out.push(trimmed);
@@ -1475,10 +1499,12 @@ fn prompt_history_add(
         .trim()
         .to_owned();
     let home = history_profile_home(config, map, &id)?;
-    if text.is_empty() {
-        return ok(id, json!({"ok": true}));
+    if text.is_empty() || carries_credential(&text) {
+        return ok(id, json!({"ok": true, "remembered": false}));
     }
     let path = history_path(&home);
+    let _ = ensure_owner_only(&path);
+    let mut remembered = true;
     let newest = history_entries(&path).pop();
     if newest.as_deref() != Some(text.as_str()) {
         let mut body = fs::read_to_string(&path).unwrap_or_default();
@@ -1491,9 +1517,9 @@ fn prompt_history_add(
             body.push_str(line);
             body.push('\n');
         }
-        let _ = write_private(&path, body.as_bytes());
+        remembered = write_private(&path, body.as_bytes()).is_ok();
     }
-    ok(id, json!({"ok": true}))
+    ok(id, json!({"ok": true, "remembered": remembered}))
 }
 
 fn valid_profile_target(target: &str) -> bool {

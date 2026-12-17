@@ -224,7 +224,7 @@ async fn prompt_history_uses_prompt_toolkit_file_format_and_strict_params() {
             json!({"text": "line one\nline two\n\nline four"}),
         )
         .await,
-        json!({"ok": true})
+        json!({"ok": true, "remembered": true})
     );
     let stored = fs::read_to_string(&history_file).unwrap();
     assert!(stored.starts_with("# "), "{stored:?}");

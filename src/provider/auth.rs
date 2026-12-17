@@ -1707,7 +1707,7 @@ fn jwt_expiry(access_token: &str) -> Option<i64> {
         .and_then(|value| value.as_i64().or_else(|| value.as_f64().map(|v| v as i64)))
 }
 
-fn read_auth_json(path: &Path) -> Result<Option<serde_json::Value>, AuthError> {
+pub(crate) fn read_auth_json(path: &Path) -> Result<Option<serde_json::Value>, AuthError> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1724,7 +1724,7 @@ fn read_auth_json(path: &Path) -> Result<Option<serde_json::Value>, AuthError> {
     }
 }
 
-fn read_auth_json_for_update(
+pub(crate) fn read_auth_json_for_update(
     path: &Path,
 ) -> Result<Option<Map<String, serde_json::Value>>, AuthError> {
     let text = match fs::read_to_string(path) {
@@ -1754,7 +1754,7 @@ fn read_auth_json_for_update(
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
+pub(crate) fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
     let parent = path
         .parent()
         .ok_or_else(|| AuthError::new("stored credential path has no parent directory"))?;

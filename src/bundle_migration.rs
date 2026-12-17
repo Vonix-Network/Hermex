@@ -81,13 +81,15 @@ impl DowngradeRisk {
             return None;
         }
         if self.schema_newer {
-            return Some(
-                self.warning
-                    .clone()
-                    .unwrap_or_else(|| "existing database schema is newer than this bundle".to_owned()),
-            );
+            return Some(self.warning.clone().unwrap_or_else(|| {
+                "existing database schema is newer than this bundle".to_owned()
+            }));
         }
-        if self.reasons.iter().any(|reason| reason == "state_db_schema_unavailable") {
+        if self
+            .reasons
+            .iter()
+            .any(|reason| reason == "state_db_schema_unavailable")
+        {
             return Some(
                 "existing database schema could not be inspected; refusing to switch".to_owned(),
             );
@@ -162,13 +164,19 @@ fn parse_semver(raw: Option<&str>) -> Option<(i64, i64, i64, Vec<PreIdent>)> {
 }
 
 fn valid_dotted_ident(value: &str) -> bool {
-    value
-        .split('.')
-        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'))
+    value.split('.').all(|part| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    })
 }
 
 fn parse_version_number(part: &str) -> Option<i64> {
-    if part.is_empty() || (part.len() > 1 && part.starts_with('0')) || !part.bytes().all(|b| b.is_ascii_digit()) {
+    if part.is_empty()
+        || (part.len() > 1 && part.starts_with('0'))
+        || !part.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     part.parse().ok()
@@ -472,11 +480,16 @@ fn is_disposable_ignored_path(rel_path: &str) -> bool {
     if cleaned.is_empty() {
         return true;
     }
-    cleaned.split('/').filter(|part| !part.is_empty()).any(|part| {
-        let lower = part.to_ascii_lowercase();
-        DISPOSABLE_IGNORED_NAMES.contains(&lower.as_str())
-            || DISPOSABLE_IGNORED_SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
-    })
+    cleaned
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .any(|part| {
+            let lower = part.to_ascii_lowercase();
+            DISPOSABLE_IGNORED_NAMES.contains(&lower.as_str())
+                || DISPOSABLE_IGNORED_SUFFIXES
+                    .iter()
+                    .any(|suffix| lower.ends_with(suffix))
+        })
 }
 
 fn parse_porcelain_status(status: &str) -> (bool, bool) {
@@ -652,7 +665,12 @@ fn launcher_script(name: &str, root: &Path) -> Option<String> {
     };
     let root = absolute_root(root);
     let root_repr = py_repr(&root);
-    let repair = format!("{}{}{}", closure_repair(&root), MODULE_EVICTION, CLOSURE_REPAIR_TAIL);
+    let repair = format!(
+        "{}{}{}",
+        closure_repair(&root),
+        MODULE_EVICTION,
+        CLOSURE_REPAIR_TAIL
+    );
     let script = format!(
         "import os, re, sys\n\
          import contextlib, hashlib, io, pathlib, shutil, subprocess\n\
@@ -718,7 +736,11 @@ fn store_python(root: &Path) -> Option<PathBuf> {
     if entry.is_empty() {
         return None;
     }
-    let rel = if cfg!(windows) { "python.exe" } else { "bin/python3" };
+    let rel = if cfg!(windows) {
+        "python.exe"
+    } else {
+        "bin/python3"
+    };
     let candidate = runtime.join(entry).join(rel);
     candidate.is_file().then_some(candidate)
 }
@@ -787,7 +809,8 @@ fn zip_main_py(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
     }
     let name_len = read_u16(&bytes, local_offset + 26)?;
     let extra_len = read_u16(&bytes, local_offset + 28)?;
-    if name_len < 2 || bytes.get(local_offset + 30..local_offset + 30 + name_len)? != b"__main__.py" {
+    if name_len < 2 || bytes.get(local_offset + 30..local_offset + 30 + name_len)? != b"__main__.py"
+    {
         return None;
     }
     let data_start = local_offset + 30 + name_len + extra_len;
@@ -864,7 +887,9 @@ pub fn generated_launcher(path: &Path, root: &Path, python: &Path) -> bool {
             return false;
         };
         return exe_launcher_python(path).as_deref() == Some(python)
-            && scripts.iter().any(|candidate| main.as_slice() == candidate.as_bytes());
+            && scripts
+                .iter()
+                .any(|candidate| main.as_slice() == candidate.as_bytes());
     }
     if suffix == ".cmd" {
         let Ok(bytes) = fs::read(path) else {
@@ -999,10 +1024,9 @@ pub fn installer_desktop_output(root: &Path, release: &Path, commit: &str) -> bo
                 contents.join("Resources"),
             )
         }
-        "win-unpacked" | "win-ia32-unpacked" | "win-arm64-unpacked" => (
-            vec![app.join("Hermes.exe")],
-            app.join("resources"),
-        ),
+        "win-unpacked" | "win-ia32-unpacked" | "win-arm64-unpacked" => {
+            (vec![app.join("Hermes.exe")], app.join("resources"))
+        }
         "linux-unpacked" | "linux-arm64-unpacked" => (
             vec![app.join("hermes"), app.join("Hermes")],
             app.join("resources"),
@@ -1132,7 +1156,9 @@ fn idle_web_build_lock(root: &Path) -> bool {
     if !regular_output(root, &path) {
         return false;
     }
-    fs::metadata(&path).map(|meta| meta.len() == 0).unwrap_or(false)
+    fs::metadata(&path)
+        .map(|meta| meta.len() == 0)
+        .unwrap_or(false)
 }
 
 fn only_installer_outputs(
@@ -1172,14 +1198,18 @@ fn only_installer_outputs(
     let Ok(local_entries) = fs::read_dir(&local) else {
         return false;
     };
-    let local_entries: Vec<PathBuf> = local_entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    let local_entries: Vec<PathBuf> = local_entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
     if local_entries != [commands.clone()] {
         return false;
     }
     let Ok(command_entries) = fs::read_dir(&commands) else {
         return false;
     };
-    let files: Vec<PathBuf> = command_entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    let files: Vec<PathBuf> = command_entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
     if !are_generated_launchers(root, &files) {
         return false;
     }
@@ -1216,7 +1246,9 @@ fn only_installer_outputs(
         if !regular_output(root, &fingerprint) {
             return false;
         }
-        if read_utf8_bom_strip(&fingerprint).as_deref() != Some(format!("git:{reference}:{commit}").as_str()) {
+        if read_utf8_bom_strip(&fingerprint).as_deref()
+            != Some(format!("git:{reference}:{commit}").as_str())
+        {
             return false;
         }
     }
@@ -1298,7 +1330,12 @@ pub fn inspect_git_state(
     }
     let (rc_status, status_out) = run_git(
         source_root,
-        &["status", "--porcelain", "--ignored=matching", "--untracked-files=normal"],
+        &[
+            "status",
+            "--porcelain",
+            "--ignored=matching",
+            "--untracked-files=normal",
+        ],
         git_cmd,
     );
     let mut is_clean;
@@ -1332,8 +1369,10 @@ pub fn inspect_git_state(
     if let Some(reason) = unpushed_reason {
         keep_reasons.push(reason);
     }
-    let (rc_branch, branch_out) = run_git(source_root, &["rev-parse", "--abbrev-ref", "HEAD"], git_cmd);
-    let branch = (rc_branch == 0 && !branch_out.is_empty() && branch_out != "HEAD").then_some(branch_out);
+    let (rc_branch, branch_out) =
+        run_git(source_root, &["rev-parse", "--abbrev-ref", "HEAD"], git_cmd);
+    let branch =
+        (rc_branch == 0 && !branch_out.is_empty() && branch_out != "HEAD").then_some(branch_out);
     let (rc_head, head_out) = run_git(source_root, &["rev-parse", "HEAD"], git_cmd);
     let commit = (rc_head == 0
         && head_out.len() == 40
@@ -1424,7 +1463,8 @@ pub fn read_state_db_schema_version(db_path: &Path) -> Result<Option<i64>, Strin
 fn profile_has_identity(home: &Path) -> bool {
     PROFILE_IDENTITY_MARKERS.iter().any(|marker| {
         let path = home.join(marker);
-        path.is_file() || fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
+        path.is_file()
+            || fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
     })
 }
 
@@ -1488,8 +1528,8 @@ pub fn assess_downgrade_risk(
     if let (Some(source_root), Some(source_git), Some(bundle_commit)) =
         (source_root, source_git, bundle_commit)
     {
-        let bundle_valid = bundle_commit.len() == 40
-            && bundle_commit.bytes().all(|b| b.is_ascii_hexdigit());
+        let bundle_valid =
+            bundle_commit.len() == 40 && bundle_commit.bytes().all(|b| b.is_ascii_hexdigit());
         if source_git.is_git_repo
             && source_git.commit.is_some()
             && bundle_valid
@@ -1523,7 +1563,8 @@ pub fn assess_downgrade_risk(
             }
         }
     }
-    let bundle_schema = bundle_schema_version.or_else(|| Some(crate::persistence::store_schema_version()));
+    let bundle_schema =
+        bundle_schema_version.or_else(|| Some(crate::persistence::store_schema_version()));
     let mut max_db_schema: Option<i64> = None;
     for (_, home) in profile_homes(hermes_home) {
         match read_state_db_schema_version(&home.join("state.db")) {
@@ -1539,7 +1580,8 @@ pub fn assess_downgrade_risk(
     if max_db_schema.is_some() && bundle_schema.is_none() {
         reasons.push("state_db_schema_unavailable".to_owned());
     }
-    let schema_newer = matches!((bundle_schema, max_db_schema), (Some(bundle), Some(max)) if max > bundle);
+    let schema_newer =
+        matches!((bundle_schema, max_db_schema), (Some(bundle), Some(max)) if max > bundle);
     if schema_newer {
         reasons.push("state_db_schema_newer".to_owned());
     }
@@ -1592,7 +1634,10 @@ mod tests {
     #[test]
     fn semver_orders_prereleases_before_releases() {
         assert_eq!(compare_versions(Some("1.0.5"), Some("1.0.4")), Some(1));
-        assert_eq!(compare_versions(Some("1.0.5-rc.1"), Some("1.0.5")), Some(-1));
+        assert_eq!(
+            compare_versions(Some("1.0.5-rc.1"), Some("1.0.5")),
+            Some(-1)
+        );
         assert_eq!(compare_versions(Some("v1.0.5"), Some("1.0.5")), Some(0));
         assert_eq!(compare_versions(Some("nope"), Some("1.0.5")), None);
     }

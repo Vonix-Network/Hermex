@@ -140,13 +140,7 @@ mod tests {
 
     fn deterministic(now: &Arc<Mutex<f64>>) -> RedialBackoff {
         let clock_now = Arc::clone(now);
-        RedialBackoff::with_settings(
-            5.0,
-            60.0,
-            60.0,
-            || 0.5,
-            move || *clock_now.lock().unwrap(),
-        )
+        RedialBackoff::with_settings(5.0, 60.0, 60.0, || 0.5, move || *clock_now.lock().unwrap())
     }
 
     fn set_now(now: &Arc<Mutex<f64>>, value: f64) {

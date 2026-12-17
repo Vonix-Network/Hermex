@@ -38,7 +38,10 @@ pub enum SecretError {
     /// Validation / policy refusal (`ValueError` in the oracle).
     Refusal(String),
     Lookup(String),
-    WriteFailed { operation: &'static str, key: String },
+    WriteFailed {
+        operation: &'static str,
+        key: String,
+    },
 }
 
 impl SecretError {
@@ -163,8 +166,7 @@ fn ambient_home() -> PathBuf {
 /// Bind a full profile scope with the ambient home pinned to `home`.
 pub fn with_profile_scope<R>(home: &Path, f: impl FnOnce() -> R) -> R {
     let previous_scope = SCOPE.with(|cell| cell.replace(Some(Scope::for_profile(home))));
-    let previous_home =
-        AMBIENT_HOME_OVERRIDE.with(|cell| cell.replace(Some(home.to_path_buf())));
+    let previous_home = AMBIENT_HOME_OVERRIDE.with(|cell| cell.replace(Some(home.to_path_buf())));
     let result = f();
     SCOPE.with(|cell| *cell.borrow_mut() = previous_scope);
     AMBIENT_HOME_OVERRIDE.with(|cell| *cell.borrow_mut() = previous_home);
@@ -175,9 +177,8 @@ pub fn with_profile_scope<R>(home: &Path, f: impl FnOnce() -> R) -> R {
 /// agent; without it, the ambient home stays where it was (a partial bind).
 pub fn with_scope<R>(scope: Scope, home_override: bool, f: impl FnOnce() -> R) -> R {
     let previous_scope = SCOPE.with(|cell| cell.replace(Some(scope.clone())));
-    let previous_home = home_override.then(|| {
-        AMBIENT_HOME_OVERRIDE.with(|cell| cell.replace(Some(scope.agent.clone())))
-    });
+    let previous_home = home_override
+        .then(|| AMBIENT_HOME_OVERRIDE.with(|cell| cell.replace(Some(scope.agent.clone()))));
     let result = f();
     SCOPE.with(|cell| *cell.borrow_mut() = previous_scope);
     if let Some(previous_home) = previous_home {
@@ -214,8 +215,7 @@ fn resolved_path(path: &Path) -> PathBuf {
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(path)
     };
-    let resolved = fs::canonicalize(&absolute)
-        .unwrap_or_else(|_| lexical_normalize(&absolute));
+    let resolved = fs::canonicalize(&absolute).unwrap_or_else(|_| lexical_normalize(&absolute));
     #[cfg(windows)]
     {
         PathBuf::from(resolved.to_string_lossy().to_lowercase())
@@ -340,7 +340,9 @@ fn dotenv_keys(path: &Path) -> Vec<String> {
 }
 
 fn is_env_managed_in(dir: &Path, key: &str) -> bool {
-    dotenv_keys(&dir.join(".env")).iter().any(|name| name == key)
+    dotenv_keys(&dir.join(".env"))
+        .iter()
+        .any(|name| name == key)
 }
 
 fn env_write_refusal(
@@ -389,14 +391,14 @@ fn owner_secret_scope(home: &Path) -> std::collections::BTreeMap<String, String>
 
 fn env_line_defines_key(line: &str, key: &str) -> bool {
     let trimmed = line.trim_start();
-    let trimmed = trimmed.strip_prefix("export").map(str::trim_start).unwrap_or(trimmed);
+    let trimmed = trimmed
+        .strip_prefix("export")
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
     let Some(rest) = trimmed.strip_prefix(key) else {
         return false;
     };
-    rest.trim_start()
-        .starts_with('=')
-        || rest.is_empty()
-        || rest.trim_start().starts_with('#')
+    rest.trim_start().starts_with('=') || rest.is_empty() || rest.trim_start().starts_with('#')
 }
 
 fn quote_state_change(text: &str, mut quote: Option<char>) -> Option<char> {
@@ -598,20 +600,18 @@ fn write_handoff_record(path: &Path, anon_token: &str, home: &str) -> std::io::R
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid records"))?;
     let key = token_key(anon_token);
     let now = now_stamp();
-    let record = records
-        .entry(key)
-        .or_insert_with(|| {
-            let mut record = Map::new();
-            record.insert("state".to_owned(), Value::String("pending".to_owned()));
-            record.insert(
-                "anon_token".to_owned(),
-                Value::String(anon_token.to_owned()),
-            );
-            record.insert("attempts".to_owned(), Value::from(0));
-            record.insert("profiles".to_owned(), Value::Array(Vec::new()));
-            record.insert("created_at".to_owned(), Value::String(now.clone()));
-            Value::Object(record)
-        });
+    let record = records.entry(key).or_insert_with(|| {
+        let mut record = Map::new();
+        record.insert("state".to_owned(), Value::String("pending".to_owned()));
+        record.insert(
+            "anon_token".to_owned(),
+            Value::String(anon_token.to_owned()),
+        );
+        record.insert("attempts".to_owned(), Value::from(0));
+        record.insert("profiles".to_owned(), Value::Array(Vec::new()));
+        record.insert("created_at".to_owned(), Value::String(now.clone()));
+        Value::Object(record)
+    });
     let record = record
         .as_object_mut()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid record"))?;
@@ -662,9 +662,7 @@ fn public_handoff_view(record: &Value) -> Value {
 pub fn guest_handoff_record_status_at(path: &Path, anon_token: &str) -> Option<Value> {
     let text = fs::read_to_string(path).ok()?;
     let data: Value = serde_json::from_str(&text).ok()?;
-    let record = data
-        .get("records")?
-        .get(token_key(anon_token))?;
+    let record = data.get("records")?.get(token_key(anon_token))?;
     Some(public_handoff_view(record))
 }
 
@@ -783,8 +781,8 @@ impl LocalSecretStore {
     pub fn get_auth(&self, provider: &str) -> Result<Option<Map<String, Value>>, SecretError> {
         self.pin(false)?;
         let path = self.home.join("auth.json");
-        let store = read_auth_json(&path)
-            .map_err(|error| SecretError::Refusal(error.to_string()))?;
+        let store =
+            read_auth_json(&path).map_err(|error| SecretError::Refusal(error.to_string()))?;
         Ok(store
             .as_ref()
             .and_then(Value::as_object)
@@ -827,8 +825,7 @@ impl LocalSecretStore {
             .insert(provider.to_owned(), Value::Object(record));
         let bytes = serde_json::to_vec(&Value::Object(store))
             .map_err(|_| write_failure("set_auth", provider))?;
-        atomic_write_private(&path, &bytes)
-            .map_err(|_| write_failure("set_auth", provider))
+        atomic_write_private(&path, &bytes).map_err(|_| write_failure("set_auth", provider))
     }
 }
 
@@ -895,11 +892,14 @@ mod tests {
             store.set(KEY, "second", "agent").unwrap();
             assert_eq!(store.get(KEY).unwrap().as_deref(), Some("second"));
             store.set("A_KEY", "a", "agent").unwrap();
-            assert_eq!(store.names().unwrap(), vec![KEY.to_owned(), "A_KEY".to_owned()]
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>());
+            assert_eq!(
+                store.names().unwrap(),
+                vec![KEY.to_owned(), "A_KEY".to_owned()]
+                    .into_iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
             assert!(store.delete(KEY, "agent").unwrap());
             assert_eq!(store.get(KEY).unwrap(), None);
             assert!(!store.delete(KEY, "agent").unwrap());
@@ -927,7 +927,12 @@ mod tests {
         with_profile_scope(&home, || {
             assert_eq!(store.get_auth("nous").unwrap(), None);
             store
-                .set_auth("other", [("id".to_owned(), Value::from("kept"))].into_iter().collect())
+                .set_auth(
+                    "other",
+                    [("id".to_owned(), Value::from("kept"))]
+                        .into_iter()
+                        .collect(),
+                )
                 .unwrap();
             let handoff = handoff_path_for(&home);
             let _ = fs::remove_file(&handoff);
@@ -940,7 +945,11 @@ mod tests {
             assert_eq!(store.get_auth("nous").unwrap(), Some(account()));
             assert_eq!(
                 store.get_auth("other").unwrap(),
-                Some([("id".to_owned(), Value::from("kept"))].into_iter().collect())
+                Some(
+                    [("id".to_owned(), Value::from("kept"))]
+                        .into_iter()
+                        .collect()
+                )
             );
         });
     }
@@ -957,7 +966,10 @@ mod tests {
             with_scope(scope, true, || {
                 assert!(matches!(store.get(KEY), Err(SecretError::PinRefused(_))));
                 assert!(matches!(store.names(), Err(SecretError::PinRefused(_))));
-                assert!(matches!(store.get_auth("other"), Err(SecretError::PinRefused(_))));
+                assert!(matches!(
+                    store.get_auth("other"),
+                    Err(SecretError::PinRefused(_))
+                ));
                 assert!(matches!(
                     store.set(KEY, MARKER, "agent"),
                     Err(SecretError::PinRefused(_))
@@ -1052,10 +1064,7 @@ mod tests {
         assert!(!error.to_string().contains(MARKER));
         let delete_error = env_write_refusal(Some(&dir), KEY, "remove").unwrap_err();
         assert!(matches!(delete_error, SecretError::Refusal(_)));
-        assert_eq!(
-            env_write_refusal(Some(&dir), "OTHER_KEY", "set"),
-            Ok(())
-        );
+        assert_eq!(env_write_refusal(Some(&dir), "OTHER_KEY", "set"), Ok(()));
     }
 
     #[test]
@@ -1077,7 +1086,9 @@ mod tests {
     #[test]
     fn resolve_local_and_named_never_falls_back() {
         assert_eq!(
-            LEVELS.into_iter().collect::<std::collections::BTreeSet<_>>(),
+            LEVELS
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
             ["agent", "owner", "tenant"].into_iter().collect()
         );
         for name in ["", "local"] {

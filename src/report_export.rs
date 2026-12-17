@@ -181,7 +181,9 @@ fn fence_closes(line: &str, ch: char, count: usize) -> bool {
     if chars < count {
         return false;
     }
-    rest.chars().skip(chars).all(|current| current.is_whitespace())
+    rest.chars()
+        .skip(chars)
+        .all(|current| current.is_whitespace())
 }
 
 fn is_atx_heading(line: &str) -> bool {
@@ -194,7 +196,9 @@ fn is_atx_heading(line: &str) -> bool {
     if hashes == 0 || hashes > 6 {
         return false;
     }
-    rest.chars().nth(hashes).is_some_and(|ch| ch.is_whitespace())
+    rest.chars()
+        .nth(hashes)
+        .is_some_and(|ch| ch.is_whitespace())
 }
 
 fn bracket_is_citation(chars: &[char], open: usize) -> bool {
@@ -212,11 +216,7 @@ fn bracket_is_citation(chars: &[char], open: usize) -> bool {
     cursor > start && chars.get(cursor) == Some(&']')
 }
 
-fn parse_inline_segments(
-    text: &str,
-    report: &mut ParsedReport,
-    allow_citations: bool,
-) {
+fn parse_inline_segments(text: &str, report: &mut ParsedReport, allow_citations: bool) {
     let chars: Vec<char> = text.chars().collect();
     let mut index = 0;
     while index < chars.len() {
@@ -273,14 +273,16 @@ fn parse_inline_segments(
             }
             if tag.starts_with("img") && chars.get(index + 3).is_some_and(|ch| ch.is_whitespace()) {
                 report.inline_problems.push(
-                    "unsupported Markdown image or link; use an inline image or web link".to_owned(),
+                    "unsupported Markdown image or link; use an inline image or web link"
+                        .to_owned(),
                 );
                 index += 1;
                 continue;
             }
             if tag.starts_with("a") && chars.get(index + 2).is_some_and(|ch| ch.is_whitespace()) {
                 report.inline_problems.push(
-                    "unsupported Markdown image or link; use an inline image or web link".to_owned(),
+                    "unsupported Markdown image or link; use an inline image or web link"
+                        .to_owned(),
                 );
                 index += 1;
                 continue;
@@ -407,7 +409,10 @@ fn parse_inline_segments(
 
 fn valid_http_link(target: &str) -> bool {
     let lower = target.to_ascii_lowercase();
-    let rest = match lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) {
+    let rest = match lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
         Some(rest) => rest,
         None => return false,
     };
@@ -523,9 +528,8 @@ fn parse_link_like(chars: &[char], open: usize) -> Option<(String, String, usize
                 + 1;
             cursor_after = end + 1;
         } else if chars.get(cursor_after) == Some(&'(') {
-            let end = chars[cursor_after + 1..].iter().position(|ch| *ch == ')')?
-                + cursor_after
-                + 1;
+            let end =
+                chars[cursor_after + 1..].iter().position(|ch| *ch == ')')? + cursor_after + 1;
             if chars[cursor_after + 1..end].iter().any(|ch| *ch == '(') {
                 return None;
             }
@@ -556,8 +560,7 @@ fn count_only_marker(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("    > ") else {
         return false;
     };
-    rest.starts_with("[evidence:")
-        || (rest.starts_with('|') && !rest[1..].starts_with(' '))
+    rest.starts_with("[evidence:") || (rest.starts_with('|') && !rest[1..].starts_with(' '))
 }
 
 fn parse_report(text: &str) -> ParsedReport {
@@ -603,7 +606,8 @@ fn parse_report(text: &str) -> ParsedReport {
             if line.starts_with("    <!--hermes-evidence:") {
                 let frame = parse_evidence_frame(line);
                 let mut end = index + 1;
-                while end < lines.len() && lines[end].starts_with("    <!--hermes-evidence-line-->") {
+                while end < lines.len() && lines[end].starts_with("    <!--hermes-evidence-line-->")
+                {
                     end += 1;
                 }
                 let valid_frame = frame.is_some_and(|(count, _)| {
@@ -713,7 +717,9 @@ fn parse_report(text: &str) -> ParsedReport {
         parse_inline_segments(line, &mut report, true);
         index += 1;
     }
-    report.problems.extend(std::mem::take(&mut report.inline_problems));
+    report
+        .problems
+        .extend(std::mem::take(&mut report.inline_problems));
     report
 }
 
@@ -721,7 +727,10 @@ fn parse_report(text: &str) -> ParsedReport {
 /// and byte offset of the opening quote. Mirrors `_EVIDENCE_FRAME` in report_md.py.
 fn parse_evidence_frame(line: &str) -> Option<(usize, usize)> {
     let rest = line.strip_prefix("    <!--hermes-evidence:")?;
-    let digits = rest.bytes().take_while(|byte| byte.is_ascii_digit()).count();
+    let digits = rest
+        .bytes()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
     if digits == 0 || digits > 9 {
         return None;
     }
@@ -762,9 +771,7 @@ fn has_unsafe_image_target(target: &str) -> bool {
     let rel = target.replace('\\', "/");
     if let Some((scheme, _)) = rel.split_once(':') {
         let mut chars = scheme.chars();
-        if chars
-            .next()
-            .is_some_and(|ch| ch.is_ascii_alphabetic())
+        if chars.next().is_some_and(|ch| ch.is_ascii_alphabetic())
             && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '+' | '.' | '-'))
         {
             return true;
@@ -793,13 +800,19 @@ fn image_format_error(target: &str) -> Option<String> {
         ));
     }
     if target.contains('\\') || parts.iter().any(|part| part.contains(':')) {
-        return Some(format!("{target}: use a relative path with forward slashes"));
+        return Some(format!(
+            "{target}: use a relative path with forward slashes"
+        ));
     }
     let extension = python_splitext_extension(&rel);
     if !IMAGE_EXTENSIONS.contains(&extension.as_str()) {
         return Some(format!(
             "{target}: {} is not one of .png, .jpg, .jpeg, .gif, .bmp",
-            if extension.is_empty() { "no extension" } else { &extension }
+            if extension.is_empty() {
+                "no extension"
+            } else {
+                &extension
+            }
         ));
     }
     None
@@ -843,18 +856,15 @@ fn image_problems(base_dir: Option<&Path>, images: &[String]) -> Vec<String> {
 fn python_string_list(items: &[String]) -> String {
     let quoted: Vec<String> = items
         .iter()
-        .map(|item| {
-            format!(
-                "'{}'",
-                item.replace('\\', "\\\\").replace('\'', "\\'")
-            )
-        })
+        .map(|item| format!("'{}'", item.replace('\\', "\\\\").replace('\'', "\\'")))
         .collect();
     format!("[{}]", quoted.join(", "))
 }
 
 fn be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 fn image_basename(target: &str) -> &str {
@@ -1032,7 +1042,10 @@ fn validate_jpeg(name: &str, kind: &str, bytes: &[u8]) -> Result<(), String> {
     if !saw_sos || width == 0 || height == 0 {
         return Err(corrupt());
     }
-    if !tail_last_12(bytes).windows(2).any(|pair| pair == [0xFF, 0xD9]) {
+    if !tail_last_12(bytes)
+        .windows(2)
+        .any(|pair| pair == [0xFF, 0xD9])
+    {
         return Err(incomplete_image(name, kind));
     }
     if width.saturating_mul(height) > IMAGE_PIXELS_MAX {
@@ -1088,9 +1101,7 @@ fn validate_gif(name: &str, kind: &str, bytes: &[u8]) -> Result<(), String> {
                 offset = skip_sub_blocks(offset + 1).ok_or_else(corrupt)?;
             }
             0x2C => {
-                let descriptor = bytes
-                    .get(offset..offset + 9)
-                    .ok_or_else(corrupt)?;
+                let descriptor = bytes.get(offset..offset + 9).ok_or_else(corrupt)?;
                 let frame_w = u16::from_le_bytes([descriptor[4], descriptor[5]]) as u64;
                 let frame_h = u16::from_le_bytes([descriptor[6], descriptor[7]]) as u64;
                 let flags = descriptor[8];
@@ -1166,8 +1177,8 @@ fn validate_bmp(name: &str, kind: &str, bytes: &[u8]) -> Result<(), String> {
 
 fn validate_image_file(base_dir: &Path, target: &str) -> Result<Vec<u8>, String> {
     let name = image_basename(target);
-    let metadata = fs::symlink_metadata(base_dir.join(target))
-        .map_err(|error| format!("{name}: {error}"))?;
+    let metadata =
+        fs::symlink_metadata(base_dir.join(target)).map_err(|error| format!("{name}: {error}"))?;
     if !metadata.file_type().is_file() {
         return Err(format!("{name}: image changed while opening"));
     }
@@ -1199,7 +1210,8 @@ fn path_is_suspicious_link(path: &Path) -> bool {
 }
 
 fn relative_image_is_safe(path: &Path) -> bool {
-    path.components().all(|component| matches!(component, Component::Normal(_)))
+    path.components()
+        .all(|component| matches!(component, Component::Normal(_)))
 }
 
 fn guard_target(target: &Path, base: &Path, home: &ProfileHome) -> Result<(), String> {
@@ -1250,7 +1262,9 @@ fn guard_delivery_folder(
     for name in names {
         let target = base.join(name);
         let parent = target.parent().unwrap_or(&base);
-        if parent != base && fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        if parent != base
+            && fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
             return Err("Export destination is not a plain folder".to_owned());
         }
         guard_target(&target, &base, home)?;
@@ -1294,7 +1308,9 @@ fn write_file_verified(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|error| error.to_string())?;
     let read_back = fs::read(path).map_err(|error| error.to_string())?;
     if read_back != bytes {
-        return Err("Export verification failed: written file differs from the snapshot".to_owned());
+        return Err(
+            "Export verification failed: written file differs from the snapshot".to_owned(),
+        );
     }
     Ok(())
 }
@@ -1418,7 +1434,9 @@ fn export_route(request: &Request, home: &ProfileHome) -> Response {
         let message = reasons
             .iter()
             .map(|reason| match *reason {
-                DOCUMENTS_MISSING => "the documents environment with python-docx and pypdf is required",
+                DOCUMENTS_MISSING => {
+                    "the documents environment with python-docx and pypdf is required"
+                }
                 "python_docx_missing" => "python-docx is not importable in this interpreter",
                 "needs_word" => "PDF is converted from the Word file, which needs python-docx",
                 "libreoffice_missing" => "LibreOffice (soffice) is not installed",
@@ -1582,7 +1600,8 @@ fn export_route(request: &Request, home: &ProfileHome) -> Response {
         write_file_verified(&manifest_path, &manifest_bytes)?;
         if fs::read(&md_path).ok().as_deref() != Some(content_bytes) {
             return Err(
-                "Export verification failed: reopened Markdown differs from the snapshot".to_owned(),
+                "Export verification failed: reopened Markdown differs from the snapshot"
+                    .to_owned(),
             );
         }
         fs::rename(&delivery, &out_dir).map_err(|error| error.to_string())?;

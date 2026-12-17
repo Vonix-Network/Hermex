@@ -67,9 +67,9 @@ impl ProfileHome {
         let base_home = match configured.clone() {
             Some(path) => path,
             None => default_profile_root(
-                &user_home
-                    .map(PathBuf::from)
-                    .ok_or_else(|| AppError::InvalidInput("HERMES_HOME or HOME is required".into()))?,
+                &user_home.map(PathBuf::from).ok_or_else(|| {
+                    AppError::InvalidInput("HERMES_HOME or HOME is required".into())
+                })?,
                 cfg!(windows),
             ),
         };

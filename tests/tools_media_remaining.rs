@@ -267,7 +267,10 @@ fn video_generate_refuses_operation_and_undeclared_capabilities_for_a_known_prov
     );
     let (_, code, body) = call(&runtime, "video_generate", json!({"prompt": "waves"}));
     assert_eq!(code, Some(ToolErrorCode::ProviderUnavailable), "{body}");
-    assert!(error_text(&body).contains("no TLS media transport"), "{body}");
+    assert!(
+        error_text(&body).contains("no TLS media transport"),
+        "{body}"
+    );
 }
 
 // ── vision_analyze ──────────────────────────────────────────────────────────

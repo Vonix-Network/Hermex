@@ -210,7 +210,6 @@ fn media_kind(path: &Path) -> MediaKind {
     }
 }
 
-
 /// Oracle `cron.scheduler_delivery`: relay jobs on shared routes stamp the active profile
 /// beside the origin discriminators on both the route and media metadata.
 pub fn stamp_relay_profile(
@@ -221,8 +220,14 @@ pub fn stamp_relay_profile(
     active_profile: &str,
 ) {
     if is_relay && shared_routes {
-        route_metadata.insert("profile".to_owned(), Value::String(active_profile.to_owned()));
-        media_metadata.insert("profile".to_owned(), Value::String(active_profile.to_owned()));
+        route_metadata.insert(
+            "profile".to_owned(),
+            Value::String(active_profile.to_owned()),
+        );
+        media_metadata.insert(
+            "profile".to_owned(),
+            Value::String(active_profile.to_owned()),
+        );
     }
 }
 

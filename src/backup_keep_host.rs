@@ -42,16 +42,28 @@ pub const BUILTIN_BOT_PLATFORMS: &[(&str, &str, &[&str])] = &[
     (
         "whatsapp_cloud",
         "WhatsApp Cloud",
-        &["WHATSAPP_CLOUD_PHONE_NUMBER_ID", "WHATSAPP_CLOUD_ACCESS_TOKEN"],
+        &[
+            "WHATSAPP_CLOUD_PHONE_NUMBER_ID",
+            "WHATSAPP_CLOUD_ACCESS_TOKEN",
+        ],
     ),
     ("slack", "Slack", &["SLACK_BOT_TOKEN"]),
     ("signal", "Signal", &["SIGNAL_HTTP_URL"]),
     ("mattermost", "Mattermost", &["MATTERMOST_TOKEN"]),
-    ("matrix", "Matrix", &["MATRIX_ACCESS_TOKEN", "MATRIX_PASSWORD"]),
+    (
+        "matrix",
+        "Matrix",
+        &["MATRIX_ACCESS_TOKEN", "MATRIX_PASSWORD"],
+    ),
     (
         "email",
         "Email",
-        &["EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_IMAP_HOST", "EMAIL_SMTP_HOST"],
+        &[
+            "EMAIL_ADDRESS",
+            "EMAIL_PASSWORD",
+            "EMAIL_IMAP_HOST",
+            "EMAIL_SMTP_HOST",
+        ],
     ),
     ("sms", "SMS", &["TWILIO_ACCOUNT_SID"]),
     (
@@ -60,7 +72,11 @@ pub const BUILTIN_BOT_PLATFORMS: &[(&str, &str, &[&str])] = &[
         &["BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD"],
     ),
     ("relay", "Relay", &["GATEWAY_RELAY_URL"]),
-    ("google_chat", "Google Chat", &["GOOGLE_CHAT_SERVICE_ACCOUNT"]),
+    (
+        "google_chat",
+        "Google Chat",
+        &["GOOGLE_CHAT_SERVICE_ACCOUNT"],
+    ),
     ("teams", "Teams", &["TEAMS_APP_ID", "TEAMS_APP_PASSWORD"]),
     ("irc", "IRC", &["IRC_SERVER"]),
     ("line", "Line", &["LINE_CHANNEL_ACCESS_TOKEN"]),
@@ -118,11 +134,17 @@ const KNOWN_TOP_LEVEL_SECTIONS: &[&str] = &[
 ];
 
 fn platform_value(raw: &str) -> String {
-    raw.trim().to_lowercase().replace('-', "_").replace(' ', "_")
+    raw.trim()
+        .to_lowercase()
+        .replace('-', "_")
+        .replace(' ', "_")
 }
 
 pub fn host_env_key(name: &str) -> bool {
-    HOST_ENV_NAMES.contains(&name) || HOST_ENV_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+    HOST_ENV_NAMES.contains(&name)
+        || HOST_ENV_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 fn env_name(line: &str) -> String {
@@ -149,7 +171,9 @@ fn host_lines(text: &str) -> Vec<String> {
 /// Archive `.env` with every host-owned name set to the destination's line (in place),
 /// dropped when the destination lacks it, and destination-only host lines appended.
 pub fn merge_env(archive_text: &str, host_text: &str) -> String {
-    let archive = archive_text.strip_prefix('\u{feff}').unwrap_or(archive_text);
+    let archive = archive_text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(archive_text);
     let host = host_lines(host_text.strip_prefix('\u{feff}').unwrap_or(host_text));
     if host_lines(archive) == host {
         return archive_text.to_owned();
@@ -159,7 +183,10 @@ pub fn merge_env(archive_text: &str, host_text: &str) -> String {
         remaining.insert(env_name(line), line.clone());
     }
     let mut out: Vec<String> = Vec::new();
-    for line in archive.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)) {
+    for line in archive
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+    {
         let name = env_name(line);
         if host_env_key(&name) {
             if let Some(replacement) = remaining.remove(&name) {
@@ -181,7 +208,10 @@ pub fn merge_env(archive_text: &str, host_text: &str) -> String {
 
 fn is_truthy_value(value: &str) -> bool {
     let lower = value.trim().to_lowercase();
-    !matches!(lower.as_str(), "" | "0" | "false" | "no" | "off" | "none" | "null")
+    !matches!(
+        lower.as_str(),
+        "" | "0" | "false" | "no" | "off" | "none" | "null"
+    )
 }
 
 /// Parse physical dotenv lines; resolves `${VAR}` and `${env:VAR}` from file assignments
@@ -220,13 +250,18 @@ fn dotenv_values(text: &str) -> BTreeMap<String, Option<String>> {
     for (name, value) in &raw {
         resolved.insert(name.clone(), value.clone());
     }
-    let lookup = |name: &str, current: &BTreeMap<String, Option<String>>, visiting: &mut BTreeSet<String>| -> Option<String> {
+    let lookup = |name: &str,
+                  current: &BTreeMap<String, Option<String>>,
+                  visiting: &mut BTreeSet<String>|
+     -> Option<String> {
         if !visiting.insert(name.to_owned()) {
             return None;
         }
-        let result = current.get(name).cloned().flatten().map(|value| {
-            resolve_refs(&value, current, visiting)
-        });
+        let result = current
+            .get(name)
+            .cloned()
+            .flatten()
+            .map(|value| resolve_refs(&value, current, visiting));
         visiting.remove(name);
         result
     };
@@ -238,7 +273,10 @@ fn dotenv_values(text: &str) -> BTreeMap<String, Option<String>> {
         };
         let mut visiting = BTreeSet::new();
         visiting.insert(name.clone());
-        out.insert(name.clone(), Some(resolve_refs(value, &resolved, &mut visiting)));
+        out.insert(
+            name.clone(),
+            Some(resolve_refs(value, &resolved, &mut visiting)),
+        );
     }
     let _ = lookup;
     out
@@ -284,7 +322,9 @@ fn resolve_refs(
 fn env_on(values: &BTreeMap<String, Option<String>>) -> BTreeSet<String> {
     let mut on = BTreeSet::new();
     for (name, value) in values {
-        let Some(value) = value.as_deref() else { continue };
+        let Some(value) = value.as_deref() else {
+            continue;
+        };
         if !value.is_empty() && (!name.ends_with("_ENABLED") || is_truthy_value(value)) {
             on.insert(name.clone());
         }
@@ -332,8 +372,14 @@ pub fn legacy_flags(raw: &[u8]) -> BTreeMap<String, JsonValue> {
         .collect()
 }
 
-fn declared_platforms(cfg: &YamlValue, legacy: Option<&BTreeMap<String, JsonValue>>) -> BTreeSet<String> {
-    let mut ids: BTreeSet<String> = legacy.into_iter().flat_map(|map| map.keys().cloned()).collect();
+fn declared_platforms(
+    cfg: &YamlValue,
+    legacy: Option<&BTreeMap<String, JsonValue>>,
+) -> BTreeSet<String> {
+    let mut ids: BTreeSet<String> = legacy
+        .into_iter()
+        .flat_map(|map| map.keys().cloned())
+        .collect();
     for section in [cfg, cfg.get("gateway").unwrap_or(&YamlValue::Null)] {
         if let Some(platforms) = section.get("platforms").and_then(YamlValue::as_mapping) {
             for key in platforms.keys() {
@@ -352,7 +398,9 @@ fn declared_platforms(cfg: &YamlValue, legacy: Option<&BTreeMap<String, JsonValu
 }
 
 fn mapping_get_mut<'a>(value: &'a mut YamlValue, key: &str) -> Option<&'a mut YamlValue> {
-    value.as_mapping_mut()?.get_mut(YamlValue::String(key.to_owned()))
+    value
+        .as_mapping_mut()?
+        .get_mut(YamlValue::String(key.to_owned()))
 }
 
 fn blocks<'a>(cfg: &'a YamlValue, pid: &str) -> Vec<&'a YamlValue> {
@@ -360,8 +408,7 @@ fn blocks<'a>(cfg: &'a YamlValue, pid: &str) -> Vec<&'a YamlValue> {
     let mut push_holder = |holder: Option<&'a YamlValue>| {
         if let Some(holder) = holder.and_then(YamlValue::as_mapping) {
             for (key, block) in holder {
-                if key.as_str().is_some_and(|key| platform_value(key) == pid)
-                    && block.is_mapping()
+                if key.as_str().is_some_and(|key| platform_value(key) == pid) && block.is_mapping()
                 {
                     out.push(block);
                 }

@@ -60,7 +60,11 @@ pub struct AccountUsageSnapshot {
 }
 
 impl AccountUsageSnapshot {
-    pub fn new(provider: impl Into<String>, fetched_at: f64, windows: Vec<AccountUsageWindow>) -> Self {
+    pub fn new(
+        provider: impl Into<String>,
+        fetched_at: f64,
+        windows: Vec<AccountUsageWindow>,
+    ) -> Self {
         Self {
             provider: provider.into(),
             source: String::new(),
@@ -76,7 +80,11 @@ impl AccountUsageSnapshot {
         }
     }
 
-    pub fn unavailable(provider: impl Into<String>, fetched_at: f64, reason: impl Into<String>) -> Self {
+    pub fn unavailable(
+        provider: impl Into<String>,
+        fetched_at: f64,
+        reason: impl Into<String>,
+    ) -> Self {
         Self {
             provider: provider.into(),
             source: String::new(),
@@ -115,7 +123,9 @@ struct CacheState {
 static CACHE: LazyLock<Mutex<CacheState>> = LazyLock::new(|| Mutex::new(CacheState::default()));
 
 fn cache() -> std::sync::MutexGuard<'static, CacheState> {
-    CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Clear all slots (tests / profile teardown).
@@ -220,7 +230,9 @@ fn env_prefer(home: &crate::home::ProfileHome, name: &str) -> Option<String> {
     if let Ok(text) = std::fs::read_to_string(home.env_path()) {
         for line in text.lines() {
             let line = line.trim();
-            let Some((key, value)) = line.split_once('=') else { continue };
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
             if key.trim() == name {
                 let value = value.trim().trim_matches('"').trim_matches('\'');
                 if !value.is_empty() {
@@ -243,15 +255,20 @@ pub fn reading_key(
     if identity_id.is_some() {
         return key(&home_key, provider, identity_id, base_url);
     }
-    let endpoint = base_url
-        .map(str::to_string)
-        .or_else(|| crate::allowance::ambient_endpoint(home, provider).ok().flatten());
+    let endpoint = base_url.map(str::to_string).or_else(|| {
+        crate::allowance::ambient_endpoint(home, provider)
+            .ok()
+            .flatten()
+    });
     match login_id(home, provider) {
         Some(login) => key(&home_key, provider, Some(&login), endpoint.as_deref()),
         None if matches!(
             provider.trim().to_ascii_lowercase().as_str(),
             "openrouter" | "openai-codex"
-        ) => key(&home_key, provider, Some(AMBIGUOUS), endpoint.as_deref()),
+        ) =>
+        {
+            key(&home_key, provider, Some(AMBIGUOUS), endpoint.as_deref())
+        }
         None => key(&home_key, provider, None, endpoint.as_deref()),
     }
 }
@@ -269,7 +286,9 @@ pub fn remember_account_usage(
     let Some(provider) = provider.filter(|p| !p.trim().is_empty()) else {
         return false;
     };
-    let Some(snapshot) = snapshot else { return false };
+    let Some(snapshot) = snapshot else {
+        return false;
+    };
     if !snapshot.available || snapshot.windows.is_empty() {
         return false;
     }
@@ -297,7 +316,11 @@ pub fn remember_account_usage(
     }
     state.snapshots.insert(slot.clone(), snapshot.clone());
     state.started.insert(slot.clone(), started);
-    if state.failed.get(&slot).is_some_and(|failed| *failed <= started) {
+    if state
+        .failed
+        .get(&slot)
+        .is_some_and(|failed| *failed <= started)
+    {
         state.failed.remove(&slot);
     }
     true
@@ -348,9 +371,16 @@ pub fn last_known_account_usage(
         if failed <= *state.started.get(&slot).unwrap_or(&f64::NEG_INFINITY) {
             return None;
         }
-        let limited_until = *state.rate_limited_until.get(&slot).unwrap_or(&f64::NEG_INFINITY);
+        let limited_until = *state
+            .rate_limited_until
+            .get(&slot)
+            .unwrap_or(&f64::NEG_INFINITY);
         let last_try = *state.last_try.get(&slot).unwrap_or(&f64::NEG_INFINITY);
-        (failed, limited_until, (last_try + REFRESH_AFTER_S).max(limited_until))
+        (
+            failed,
+            limited_until,
+            (last_try + REFRESH_AFTER_S).max(limited_until),
+        )
     };
     let age = now - snapshot.fetched_at;
     if !age.is_finite() || age < 0.0 || age > LAST_KNOWN_MAX_AGE_S {
@@ -358,7 +388,12 @@ pub fn last_known_account_usage(
     }
     Some(LastKnownUsage {
         snapshot: snapshot.clone(),
-        reason: if limited_until >= failed { "throttled" } else { "failed" }.to_string(),
+        reason: if limited_until >= failed {
+            "throttled"
+        } else {
+            "failed"
+        }
+        .to_string(),
         retry_at: now + (retry_mono - now).max(0.0),
     })
 }
@@ -397,7 +432,12 @@ pub fn claim_refresh(slot: &UsageKey, now: f64) -> bool {
     if now - *state.last_try.get(slot).unwrap_or(&f64::NEG_INFINITY) < REFRESH_AFTER_S {
         return false;
     }
-    if now < *state.rate_limited_until.get(slot).unwrap_or(&f64::NEG_INFINITY) {
+    if now
+        < *state
+            .rate_limited_until
+            .get(slot)
+            .unwrap_or(&f64::NEG_INFINITY)
+    {
         return false;
     }
     state.inflight.insert(slot.clone());
@@ -454,7 +494,11 @@ pub fn note_refresh_failed(slot: &UsageKey, started: f64) {
 /// Record the start of a fetch; returns false when a later fetch already landed.
 pub fn begin_fetch(slot: &UsageKey, started: f64) -> bool {
     let mut state = cache();
-    if state.started.get(slot).is_some_and(|existing| *existing > started) {
+    if state
+        .started
+        .get(slot)
+        .is_some_and(|existing| *existing > started)
+    {
         return false;
     }
     state.last_try.insert(slot.clone(), started);

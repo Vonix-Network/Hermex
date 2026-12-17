@@ -1437,7 +1437,10 @@ fn ensure_owner_only(path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let _ = fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let _ = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

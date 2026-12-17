@@ -6,7 +6,7 @@ use hermes_agent_rs::allowance::{
 use hermes_agent_rs::credential_pool::*;
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::stream_diag::{
-    note_refusal, ApiTimingState, StreamDiag, TurnTrace, TURN_HOPS, REFUSAL_STOPS,
+    note_refusal, ApiTimingState, StreamDiag, TurnTrace, REFUSAL_STOPS, TURN_HOPS,
 };
 use hermes_agent_rs::turn_observer::{
     mark_turn_started, observe_turn_completion, observe_turn_result, set_turn_result,
@@ -88,8 +88,16 @@ fn stream_diag_captures_headers_and_counts_chunks() {
     diag.record_chunk(25);
     diag.note_finish_reason();
     assert_eq!(diag.http_status, Some(200));
-    assert_eq!(diag.headers.get("cf-ray").map(String::as_str), Some("ray-123"));
-    assert_eq!(diag.headers.get("x-openrouter-provider").map(String::as_str), Some("anthropic"));
+    assert_eq!(
+        diag.headers.get("cf-ray").map(String::as_str),
+        Some("ray-123")
+    );
+    assert_eq!(
+        diag.headers
+            .get("x-openrouter-provider")
+            .map(String::as_str),
+        Some("anthropic")
+    );
     assert!(!diag.headers.contains_key("set-cookie"));
     assert_eq!(diag.chunks, 2);
     assert_eq!(diag.bytes, 35);
@@ -140,10 +148,16 @@ fn turn_failure_fields_filter_to_closed_failover_set() {
     assert_eq!(fields.failure_attempts, Some(3));
 
     let unknown = TurnResult::failed("something_local");
-    assert!(turn_failure_fields(Some(&unknown), false).failure_class.is_none());
+    assert!(turn_failure_fields(Some(&unknown), false)
+        .failure_class
+        .is_none());
     // Interrupted turns never report failure fields.
-    assert!(turn_failure_fields(Some(&result), true).failure_class.is_none());
-    assert!(turn_failure_fields(Some(&TurnResult::completed()), false).failure_class.is_none());
+    assert!(turn_failure_fields(Some(&result), true)
+        .failure_class
+        .is_none());
+    assert!(turn_failure_fields(Some(&TurnResult::completed()), false)
+        .failure_class
+        .is_none());
 }
 
 #[test]
@@ -192,15 +206,32 @@ fn observe_turn_guard_balances_early_return_and_error() {
 #[test]
 fn endpoint_id_hashes_noncanonical_and_defaults_empty() {
     assert_eq!(endpoint_id("openrouter", Some(OPENROUTER_BASE_URL)), "");
-    assert_eq!(endpoint_id("openrouter", Some("https://openrouter.ai/api/v1/")), "");
-    assert_eq!(endpoint_id("anthropic", Some("https://api.anthropic.com")), "");
-    assert_eq!(endpoint_id("anthropic", Some("https://api.anthropic.com/v1")), "");
-    assert_eq!(endpoint_id("openai-codex", Some(DEFAULT_CODEX_BASE_URL)), "");
+    assert_eq!(
+        endpoint_id("openrouter", Some("https://openrouter.ai/api/v1/")),
+        ""
+    );
+    assert_eq!(
+        endpoint_id("anthropic", Some("https://api.anthropic.com")),
+        ""
+    );
+    assert_eq!(
+        endpoint_id("anthropic", Some("https://api.anthropic.com/v1")),
+        ""
+    );
+    assert_eq!(
+        endpoint_id("openai-codex", Some(DEFAULT_CODEX_BASE_URL)),
+        ""
+    );
     let hashed = endpoint_id("openrouter", Some("https://proxy.example.com/v1"));
     assert_eq!(hashed.len(), 64);
     assert!(hashed.chars().all(|c| c.is_ascii_hexdigit()));
-    assert_eq!(hashed, endpoint_id("anthropic", Some("https://proxy.example.com/v1")));
-    assert!(is_native_anthropic_host(Some("https://api.anthropic.com/v1")));
+    assert_eq!(
+        hashed,
+        endpoint_id("anthropic", Some("https://proxy.example.com/v1"))
+    );
+    assert!(is_native_anthropic_host(Some(
+        "https://api.anthropic.com/v1"
+    )));
     assert!(!is_native_anthropic_host(Some("https://proxy.example.com")));
 }
 
@@ -214,9 +245,19 @@ fn session_usage_route_requires_bound_destination_and_redacts_repr() {
         false,
     );
     assert!(route.proven(&home));
-    let default_query = SessionUsageRoute::capture("anthropic", Some("https://api.anthropic.com"), Some("tok"), true);
+    let default_query = SessionUsageRoute::capture(
+        "anthropic",
+        Some("https://api.anthropic.com"),
+        Some("tok"),
+        true,
+    );
     assert!(!default_query.proven(&home));
-    let api_key = SessionUsageRoute::capture("anthropic", Some("https://api.anthropic.com"), Some("sk-ant-api-key"), false);
+    let api_key = SessionUsageRoute::capture(
+        "anthropic",
+        Some("https://api.anthropic.com"),
+        Some("sk-ant-api-key"),
+        false,
+    );
     assert!(!api_key.proven(&home));
     let with_query = SessionUsageRoute::capture(
         "anthropic",
@@ -249,10 +290,21 @@ fn session_usage_route_requires_bound_destination_and_redacts_repr() {
     );
     let route = SessionUsageRoute::capture("openrouter", Some(custom), Some("or-token"), false);
     assert!(route.proven(&home));
-    let wrong_token = SessionUsageRoute::capture("openrouter", Some(custom), Some("other-token"), false);
+    let wrong_token =
+        SessionUsageRoute::capture("openrouter", Some(custom), Some("other-token"), false);
     assert!(!wrong_token.proven(&home));
-    assert!(destination_bound(&home, "openrouter", Some(custom), "or-token"));
-    assert!(!destination_bound(&home, "openrouter", Some("http://gateway.example.test/v1"), "or-token"));
+    assert!(destination_bound(
+        &home,
+        "openrouter",
+        Some(custom),
+        "or-token"
+    ));
+    assert!(!destination_bound(
+        &home,
+        "openrouter",
+        Some("http://gateway.example.test/v1"),
+        "or-token"
+    ));
     assert!(!native_ambient_route(&home, "anthropic"));
 }
 
@@ -274,7 +326,10 @@ fn ambient_endpoint_singleton_openrouter_route() {
             }
         }),
     );
-    assert_eq!(ambient_endpoint(&home, "openrouter").unwrap().as_deref(), Some(OPENROUTER_BASE_URL));
+    assert_eq!(
+        ambient_endpoint(&home, "openrouter").unwrap().as_deref(),
+        Some(OPENROUTER_BASE_URL)
+    );
     assert!(native_ambient_route(&home, "openrouter"));
     assert_eq!(ambient_endpoint(&home, "anthropic").unwrap(), None);
 }
@@ -298,8 +353,14 @@ fn pooled_credential_roundtrip_and_borrowed_sanitization() {
     assert_eq!(entry.source, "env:OPENROUTER_API_KEY");
     assert_eq!(entry.extra.get("custom_note"), Some(&json!("keep")));
     let dict = entry.to_dict();
-    assert!(dict.get("access_token").is_none(), "borrowed secret must not persist");
-    let fp = dict.get("secret_fingerprint").and_then(Value::as_str).unwrap();
+    assert!(
+        dict.get("access_token").is_none(),
+        "borrowed secret must not persist"
+    );
+    let fp = dict
+        .get("secret_fingerprint")
+        .and_then(Value::as_str)
+        .unwrap();
     assert!(fp.starts_with("sha256:"));
     assert_eq!(fp.len(), 23);
     assert_eq!(dict.get("label"), Some(&json!("work")));
@@ -308,7 +369,10 @@ fn pooled_credential_roundtrip_and_borrowed_sanitization() {
     let manual = PayloadManual::build();
     let roundtrip = PooledCredential::from_dict("openrouter", &manual.to_dict());
     let manual_dict = roundtrip.to_dict();
-    assert_eq!(manual_dict.get("access_token"), Some(&json!("sk-or-manual-token")));
+    assert_eq!(
+        manual_dict.get("access_token"),
+        Some(&json!("sk-or-manual-token"))
+    );
     assert_eq!(roundtrip.failure_reason(), Some("rate_limit"));
 }
 
@@ -317,7 +381,9 @@ impl PayloadManual {
     fn build() -> Self {
         let mut entry = PooledCredential::new("openrouter", "manual-1", "sk-or-manual-token");
         entry.label = "manual".into();
-        entry.extra.insert("failure_reason".into(), json!("rate_limit"));
+        entry
+            .extra
+            .insert("failure_reason".into(), json!("rate_limit"));
         Self(entry)
     }
     fn to_dict(&self) -> Map<String, Value> {
@@ -342,20 +408,36 @@ fn bench_kind_precedence_and_fields() {
     let empty = BTreeMap::new();
     let mut ctx = Map::new();
     ctx.insert("reset_at".into(), json!(2_000_000_000.0));
-    assert_eq!(bench_kind(Some(429), &Map::new(), Some("rate_limit")), Some("transient"));
+    assert_eq!(
+        bench_kind(Some(429), &Map::new(), Some("rate_limit")),
+        Some("transient")
+    );
     let mut quota_ctx = Map::new();
-    quota_ctx.insert("message".into(), json!("insufficient_quota: usage limit reached"));
-    assert_eq!(bench_kind(Some(429), &quota_ctx, Some("rate_limit")), Some("quota"));
+    quota_ctx.insert(
+        "message".into(),
+        json!("insufficient_quota: usage limit reached"),
+    );
+    assert_eq!(
+        bench_kind(Some(429), &quota_ctx, Some("rate_limit")),
+        Some("quota")
+    );
     assert_eq!(bench_kind(Some(402), &Map::new(), None), Some("quota"));
     assert_eq!(bench_kind(Some(400), &ctx, None), Some("window"));
     assert_eq!(bench_kind(Some(401), &Map::new(), None), None);
     assert_eq!(
-        bench_kind(Some(402), &Map::new(), Some(FAILURE_REASON_BILLING_UNVERIFIED)),
+        bench_kind(
+            Some(402),
+            &Map::new(),
+            Some(FAILURE_REASON_BILLING_UNVERIFIED)
+        ),
         None
     );
     let mut window_open = Map::new();
     window_open.insert("account_window_open".into(), json!(true));
-    assert_eq!(bench_kind(Some(429), &window_open, Some("rate_limit")), Some("transient"));
+    assert_eq!(
+        bench_kind(Some(429), &window_open, Some("rate_limit")),
+        Some("transient")
+    );
 
     let (kind, reset_at, extra) = bench_fields(&empty, Some(429), &Map::new(), Some("rate_limit"));
     assert_eq!(kind.as_deref(), Some("transient"));
@@ -380,13 +462,46 @@ fn bench_kind_precedence_and_fields() {
 #[test]
 fn exhausted_ttl_table_and_sole_credential_cap() {
     assert_eq!(exhausted_ttl(Some(401), false, None, None, None), 300);
-    assert_eq!(exhausted_ttl(Some(429), false, Some("rate_limit"), Some("quota"), None), 3600);
-    assert_eq!(exhausted_ttl(Some(429), true, Some("rate_limit"), Some("quota"), None), 60);
-    assert_eq!(exhausted_ttl(Some(429), true, Some("billing"), Some("quota"), None), 3600);
-    assert_eq!(exhausted_ttl(Some(429), false, Some("rate_limit"), Some("transient"), Some(2)), 120);
-    assert_eq!(exhausted_ttl(Some(429), true, Some("rate_limit"), Some("transient"), Some(2)), 60);
     assert_eq!(
-        exhausted_ttl(Some(429), true, Some(FAILURE_REASON_BILLING_UNVERIFIED), Some("quota"), None),
+        exhausted_ttl(Some(429), false, Some("rate_limit"), Some("quota"), None),
+        3600
+    );
+    assert_eq!(
+        exhausted_ttl(Some(429), true, Some("rate_limit"), Some("quota"), None),
+        60
+    );
+    assert_eq!(
+        exhausted_ttl(Some(429), true, Some("billing"), Some("quota"), None),
+        3600
+    );
+    assert_eq!(
+        exhausted_ttl(
+            Some(429),
+            false,
+            Some("rate_limit"),
+            Some("transient"),
+            Some(2)
+        ),
+        120
+    );
+    assert_eq!(
+        exhausted_ttl(
+            Some(429),
+            true,
+            Some("rate_limit"),
+            Some("transient"),
+            Some(2)
+        ),
+        60
+    );
+    assert_eq!(
+        exhausted_ttl(
+            Some(429),
+            true,
+            Some(FAILURE_REASON_BILLING_UNVERIFIED),
+            Some("quota"),
+            None
+        ),
         60
     );
 }
@@ -397,7 +512,10 @@ fn active_pool(tokens: &[(&str, &str)]) -> CredentialPool {
 
 #[test]
 fn eligible_and_pick_strategies() {
-    let mut entries = entries_with_tokens("openrouter", &[("a", "tok-a"), ("b", "tok-b"), ("c", "tok-c")]);
+    let mut entries = entries_with_tokens(
+        "openrouter",
+        &[("a", "tok-a"), ("b", "tok-b"), ("c", "tok-c")],
+    );
     entries[1].request_count = 5;
     let all = eligible_pool_entries(&entries, None, None);
     assert_eq!(all.len(), 3);
@@ -461,7 +579,15 @@ fn model_cooldown_scope_and_entitlement_bench() {
     let mut ctx = Map::new();
     ctx.insert("reason".into(), json!("model_entitlement"));
     let (skip, model) = pool
-        .mark_failed_entry(Some(429), Some(&ctx), Some("tok-a"), None, Some("model_entitlement"), Some("claude-opus"), false)
+        .mark_failed_entry(
+            Some(429),
+            Some(&ctx),
+            Some("tok-a"),
+            None,
+            Some("model_entitlement"),
+            Some("claude-opus"),
+            false,
+        )
         .unwrap();
     assert!(skip.is_empty());
     assert_eq!(model.as_deref(), Some("claude-opus"));
@@ -470,8 +596,14 @@ fn model_cooldown_scope_and_entitlement_bench() {
     assert!(cooldown > now_seconds() + 3600.0);
     // The same entry remains eligible for a model-less caller.
     assert_eq!(model_cooldown_until(entry, None), None);
-    assert_eq!(eligible_pool_entries(pool.entries(), Some("claude-opus"), None).len(), 1);
-    assert_eq!(eligible_pool_entries(pool.entries(), Some("claude-sonnet"), None).len(), 2);
+    assert_eq!(
+        eligible_pool_entries(pool.entries(), Some("claude-opus"), None).len(),
+        1
+    );
+    assert_eq!(
+        eligible_pool_entries(pool.entries(), Some("claude-sonnet"), None).len(),
+        2
+    );
 }
 
 #[test]
@@ -491,10 +623,14 @@ fn pool_persistence_roundtrip_atomic_and_symlink_refusal() {
     let rows = vec![manual_row("openrouter", "m1", "sk-or-one")];
     let written = persist_pool_entries(&home, "openrouter", &rows, &[], &[]).unwrap();
     assert_eq!(written.len(), 1);
-    let store: Value = serde_json::from_str(&fs::read_to_string(auth_json_path(&home)).unwrap()).unwrap();
+    let store: Value =
+        serde_json::from_str(&fs::read_to_string(auth_json_path(&home)).unwrap()).unwrap();
     assert_eq!(store["custom_top_key"], json!({"keep": true}));
     assert_eq!(store["credential_pool"]["anthropic"][0]["id"], "other");
-    assert_eq!(store["credential_pool"]["openrouter"][0]["access_token"], "sk-or-one");
+    assert_eq!(
+        store["credential_pool"]["openrouter"][0]["access_token"],
+        "sk-or-one"
+    );
 
     // Peer-added row survives; local removal removes only the named id.
     let mut peer = manual_row("openrouter", "peer2", "sk-or-peer");
@@ -502,7 +638,8 @@ fn pool_persistence_roundtrip_atomic_and_symlink_refusal() {
     let mut rows2 = rows.clone();
     rows2.push(peer);
     persist_pool_entries(&home, "openrouter", &rows2, &[], &[]).unwrap();
-    let written = persist_pool_entries(&home, "openrouter", &rows, &["peer2".to_string()], &[]).unwrap();
+    let written =
+        persist_pool_entries(&home, "openrouter", &rows, &["peer2".to_string()], &[]).unwrap();
     assert_eq!(written.len(), 1);
 
     // Symlink auth.json is refused.
@@ -536,7 +673,15 @@ fn pool_persistence_roundtrip_atomic_and_symlink_refusal() {
 fn admin_reset_remove_move_and_resolve_target() {
     let mut pool = active_pool(&[("alpha", "tok-a"), ("beta", "tok-b")]);
     assert!(pool
-        .mark_failed_entry(Some(429), None, None, Some("alpha"), Some("rate_limit"), None, false)
+        .mark_failed_entry(
+            Some(429),
+            None,
+            None,
+            Some("alpha"),
+            Some("rate_limit"),
+            None,
+            false
+        )
         .is_some());
     let failed = pool.entries().iter().find(|e| e.id == "alpha").unwrap();
     assert_eq!(failed.last_status.as_deref(), Some(STATUS_EXHAUSTED));
@@ -569,7 +714,10 @@ fn admin_reset_remove_move_and_resolve_target() {
     assert_eq!(pool.entries()[0].id, "beta");
     let mut extras = BTreeMap::new();
     extras.insert("note".to_string(), json!("hi"));
-    assert_eq!(pool.set_extra("beta", &extras).unwrap().extra["note"], json!("hi"));
+    assert_eq!(
+        pool.set_extra("beta", &extras).unwrap().extra["note"],
+        json!("hi")
+    );
     let removed = pool.remove_index(1).unwrap();
     assert_eq!(removed.id, "beta");
     assert_eq!(pool.entries().len(), 1);
@@ -595,12 +743,30 @@ fn pool_reads_live_env_binding_and_hydrates_rows() {
             }
         }),
     );
-    fs::write(home.env_path(), "HERMES_V105_TEST_OPENROUTER_KEY=sk-or-live-value\n").unwrap();
+    fs::write(
+        home.env_path(),
+        "HERMES_V105_TEST_OPENROUTER_KEY=sk-or-live-value\n",
+    )
+    .unwrap();
     let rows = hydrate_stored_rows(&home, "openrouter").unwrap();
     assert_eq!(rows[0].access_token, "sk-or-live-value");
-    assert!(!current_env_binding("env:HERMES_V105_TEST_OPENROUTER_KEY", "sk-or-live-value"));
-    assert_eq!(env_source_var("env:HERMES_V105_TEST_OPENROUTER_KEY"), Some("HERMES_V105_TEST_OPENROUTER_KEY"));
-    assert_eq!(provider_state_token(&serde_json::json!({"tokens": {"access_token": "nested"}}).as_object().unwrap().clone()), Some("nested".to_string()));
+    assert!(!current_env_binding(
+        "env:HERMES_V105_TEST_OPENROUTER_KEY",
+        "sk-or-live-value"
+    ));
+    assert_eq!(
+        env_source_var("env:HERMES_V105_TEST_OPENROUTER_KEY"),
+        Some("HERMES_V105_TEST_OPENROUTER_KEY")
+    );
+    assert_eq!(
+        provider_state_token(
+            &serde_json::json!({"tokens": {"access_token": "nested"}})
+                .as_object()
+                .unwrap()
+                .clone()
+        ),
+        Some("nested".to_string())
+    );
 }
 
 #[test]
@@ -611,10 +777,25 @@ fn account_usage_cache_slots_claims_and_rate_limits() {
     assert!(!cache::has_account_usage("unknown-provider"));
     assert!(cache::snapshot_is_stale(None));
 
-    let mut key_a = cache::key(&cache::hermes_home_key(&home), "openrouter", Some("fp:aaaa"), Some(OPENROUTER_BASE_URL));
-    let key_b = cache::key(&cache::hermes_home_key(&home), "openrouter", Some("fp:bbbb"), Some(OPENROUTER_BASE_URL));
+    let mut key_a = cache::key(
+        &cache::hermes_home_key(&home),
+        "openrouter",
+        Some("fp:aaaa"),
+        Some(OPENROUTER_BASE_URL),
+    );
+    let key_b = cache::key(
+        &cache::hermes_home_key(&home),
+        "openrouter",
+        Some("fp:bbbb"),
+        Some(OPENROUTER_BASE_URL),
+    );
     assert_ne!(key_a, key_b);
-    let key_custom = cache::key(&cache::hermes_home_key(&home), "openrouter", Some("fp:aaaa"), Some("https://proxy.example/v1"));
+    let key_custom = cache::key(
+        &cache::hermes_home_key(&home),
+        "openrouter",
+        Some("fp:aaaa"),
+        Some("https://proxy.example/v1"),
+    );
     assert_ne!(key_a, key_custom);
 
     let snapshot = cache::AccountUsageSnapshot::new(
@@ -631,9 +812,23 @@ fn account_usage_cache_slots_claims_and_rate_limits() {
         None,
         Some("fp:aaaa"),
     ));
-    let cached = cache::cached_account_usage(&home, "openrouter", Some("fp:aaaa"), Some(OPENROUTER_BASE_URL), true).unwrap();
+    let cached = cache::cached_account_usage(
+        &home,
+        "openrouter",
+        Some("fp:aaaa"),
+        Some(OPENROUTER_BASE_URL),
+        true,
+    )
+    .unwrap();
     assert_eq!(cached.windows.len(), 1);
-    assert!(cache::cached_account_usage(&home, "openrouter", Some("fp:bbbb"), Some(OPENROUTER_BASE_URL), false).is_none());
+    assert!(cache::cached_account_usage(
+        &home,
+        "openrouter",
+        Some("fp:bbbb"),
+        Some(OPENROUTER_BASE_URL),
+        false
+    )
+    .is_none());
     assert!(!cache::snapshot_is_stale(Some(&cached)));
     let mut old = snapshot.clone();
     old.fetched_at = now_seconds() - cache::SNAPSHOT_STALE_AFTER_S - 5.0;
@@ -645,18 +840,50 @@ fn account_usage_cache_slots_claims_and_rate_limits() {
     assert!(cache::claim_refresh(&key_a, now));
     assert!(!cache::claim_refresh(&key_a, now + 1.0));
     cache::release_refresh(&key_a);
-    let fresh_slot = cache::key(&cache::hermes_home_key(&home), "openrouter", Some("fp:claim"), Some(OPENROUTER_BASE_URL));
+    let fresh_slot = cache::key(
+        &cache::hermes_home_key(&home),
+        "openrouter",
+        Some("fp:claim"),
+        Some(OPENROUTER_BASE_URL),
+    );
     assert!(cache::claim_refresh(&fresh_slot, now));
     assert!(!cache::claim_refresh(&fresh_slot, now + 1.0));
     cache::release_refresh(&fresh_slot);
-    assert!(cache::claim_refresh(&fresh_slot, now + cache::REFRESH_AFTER_S + 1.0));
+    assert!(cache::claim_refresh(
+        &fresh_slot,
+        now + cache::REFRESH_AFTER_S + 1.0
+    ));
 
     // Rate limit blocks the account slot and records the failed attempt for last-known.
-    cache::note_rate_limited(&home, "openrouter", 30.0, Some("fp:aaaa"), None, Some(OPENROUTER_BASE_URL));
-    let blocked = cache::key(&cache::hermes_home_key(&home), "openrouter", Some("fp:aaaa"), Some(OPENROUTER_BASE_URL));
+    cache::note_rate_limited(
+        &home,
+        "openrouter",
+        30.0,
+        Some("fp:aaaa"),
+        None,
+        Some(OPENROUTER_BASE_URL),
+    );
+    let blocked = cache::key(
+        &cache::hermes_home_key(&home),
+        "openrouter",
+        Some("fp:aaaa"),
+        Some(OPENROUTER_BASE_URL),
+    );
     assert!(!cache::claim_refresh(&blocked, now_seconds()));
-    assert!(cache::cached_account_usage(&home, "openrouter", Some("fp:aaaa"), Some(OPENROUTER_BASE_URL), false).is_none());
-    assert!(cache::account_usage_refresh_failed(&home, "openrouter", Some("fp:aaaa"), Some(OPENROUTER_BASE_URL)));
+    assert!(cache::cached_account_usage(
+        &home,
+        "openrouter",
+        Some("fp:aaaa"),
+        Some(OPENROUTER_BASE_URL),
+        false
+    )
+    .is_none());
+    assert!(cache::account_usage_refresh_failed(
+        &home,
+        "openrouter",
+        Some("fp:aaaa"),
+        Some(OPENROUTER_BASE_URL)
+    ));
     let last = cache::last_known_account_usage(
         &home,
         "openrouter",
@@ -671,17 +898,29 @@ fn account_usage_cache_slots_claims_and_rate_limits() {
     let json = cache::snapshot_to_json(&snapshot);
     assert_eq!(json["windows"][0]["label"], "5h");
     assert_eq!(cache::token_identity("openrouter", "abc").len(), 3 + 16);
-    let id = cache::identity_id_for("openrouter", &PooledCredential::new("openrouter", "e", "tok"));
+    let id = cache::identity_id_for(
+        "openrouter",
+        &PooledCredential::new("openrouter", "e", "tok"),
+    );
     assert!(id.starts_with("fp:"));
 }
 
 #[test]
 fn provider_state_helpers_and_strategy_config() {
     let config = json!({"credential_pool_strategies": {"openrouter": "least_used"}});
-    assert_eq!(get_pool_strategy_from_config(Some(&config), "openrouter"), "least_used");
-    assert_eq!(get_pool_strategy_from_config(Some(&config), "anthropic"), "fill_first");
+    assert_eq!(
+        get_pool_strategy_from_config(Some(&config), "openrouter"),
+        "least_used"
+    );
+    assert_eq!(
+        get_pool_strategy_from_config(Some(&config), "anthropic"),
+        "fill_first"
+    );
     let bad = json!({"credential_pool_strategies": {"anthropic": "nonsense"}});
-    assert_eq!(get_pool_strategy_from_config(Some(&bad), "anthropic"), "fill_first");
+    assert_eq!(
+        get_pool_strategy_from_config(Some(&bad), "anthropic"),
+        "fill_first"
+    );
     assert_eq!(norm_url(Some("https://x.test/v1/")), "https://x.test/v1");
     assert_eq!(normalize_custom_pool_name("  My Pool "), "my-pool");
     assert!(is_openrouter_env_source("env:OPENROUTER_API_KEY"));
@@ -693,5 +932,8 @@ fn provider_state_helpers_and_strategy_config() {
     entry.agent_key = Some("agent-key".into());
     entry.inference_base_url = Some("https://inference.example".into());
     assert_eq!(entry.runtime_api_key(), "agent-key");
-    assert_eq!(entry.runtime_base_url().as_deref(), Some("https://inference.example"));
+    assert_eq!(
+        entry.runtime_base_url().as_deref(),
+        Some("https://inference.example")
+    );
 }

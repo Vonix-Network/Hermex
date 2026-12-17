@@ -216,10 +216,14 @@ impl SshEnvironmentOptions {
     /// Oracle gate: SSH requires a host and either a user or `allow_empty_user`.
     pub fn validate(&self) -> Result<(), String> {
         if self.host.trim().is_empty() {
-            return Err("SSH environment requires ssh_host and ssh_user to be configured".to_owned());
+            return Err(
+                "SSH environment requires ssh_host and ssh_user to be configured".to_owned(),
+            );
         }
         if self.user.trim().is_empty() && !self.allow_empty_user {
-            return Err("SSH environment requires ssh_host and ssh_user to be configured".to_owned());
+            return Err(
+                "SSH environment requires ssh_host and ssh_user to be configured".to_owned(),
+            );
         }
         Ok(())
     }

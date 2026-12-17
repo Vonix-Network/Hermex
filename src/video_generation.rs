@@ -117,108 +117,238 @@ fn spec(family_id: &str) -> Option<RefSpec> {
             keys: IMAGE_URLS,
             direct: &[("image", 7)],
             managed: &[("image", 7)],
-            min_images: 0, min_videos: 0, max_total: None, audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            min_images: 0,
+            min_videos: 0,
+            max_total: None,
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "wan-3.0" => RefSpec {
-            endpoint: "alibaba/wan-3.0/reference-to-video", keys: WAN_KEYS,
-            direct: &[("image", 10), ("video", 5), ("audio", 5)], managed: &[("image", 10)],
-            min_images: 0, min_videos: 0, max_total: None, audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "alibaba/wan-3.0/reference-to-video",
+            keys: WAN_KEYS,
+            direct: &[("image", 10), ("video", 5), ("audio", 5)],
+            managed: &[("image", 10)],
+            min_images: 0,
+            min_videos: 0,
+            max_total: None,
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "wan-3.0-prime" => RefSpec {
-            endpoint: "alibaba/wan-3.0-prime/reference-to-video", keys: WAN_KEYS,
-            direct: &[("image", 10), ("video", 5), ("audio", 5)], managed: &[("image", 10)],
-            min_images: 0, min_videos: 0, max_total: None, audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "alibaba/wan-3.0-prime/reference-to-video",
+            keys: WAN_KEYS,
+            direct: &[("image", 10), ("video", 5), ("audio", 5)],
+            managed: &[("image", 10)],
+            min_images: 0,
+            min_videos: 0,
+            max_total: None,
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "wan-2.6" => RefSpec {
-            endpoint: "wan/v2.6/reference-to-video", keys: &[("video", "video_urls")],
-            direct: &[("video", 3)], managed: &[],
-            min_images: 0, min_videos: 1, max_total: None, audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: Some((5, 10)),
+            endpoint: "wan/v2.6/reference-to-video",
+            keys: &[("video", "video_urls")],
+            direct: &[("video", 3)],
+            managed: &[],
+            min_images: 0,
+            min_videos: 1,
+            max_total: None,
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: Some((5, 10)),
             overrides_duration_enum: Some(WAN26_DUR),
         },
         "happy-wan" => RefSpec {
-            endpoint: "alibaba/happy-wan/reference-to-video", keys: WAN_KEYS,
-            direct: HAPPY_WAN_DIRECT, managed: HAPPY_WAN_MANAGED,
-            min_images: 0, min_videos: 0, max_total: None, audio_needs_visual: false,
-            managed_rollout: HAPPY_WAN_ROLLOUT, overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "alibaba/happy-wan/reference-to-video",
+            keys: WAN_KEYS,
+            direct: HAPPY_WAN_DIRECT,
+            managed: HAPPY_WAN_MANAGED,
+            min_images: 0,
+            min_videos: 0,
+            max_total: None,
+            audio_needs_visual: false,
+            managed_rollout: HAPPY_WAN_ROLLOUT,
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "happy-wan-prime" => RefSpec {
-            endpoint: "alibaba/happy-wan/prime/reference-to-video", keys: WAN_KEYS,
-            direct: HAPPY_WAN_DIRECT, managed: HAPPY_WAN_MANAGED,
-            min_images: 0, min_videos: 0, max_total: None, audio_needs_visual: false,
-            managed_rollout: HAPPY_WAN_ROLLOUT, overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "alibaba/happy-wan/prime/reference-to-video",
+            keys: WAN_KEYS,
+            direct: HAPPY_WAN_DIRECT,
+            managed: HAPPY_WAN_MANAGED,
+            min_images: 0,
+            min_videos: 0,
+            max_total: None,
+            audio_needs_visual: false,
+            managed_rollout: HAPPY_WAN_ROLLOUT,
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "minimax-h3" => RefSpec {
-            endpoint: "minimax/h3/reference-to-video", keys: WAN_KEYS,
-            direct: &[("image", 9), ("video", 3), ("audio", 3)], managed: &[("image", 9)],
-            min_images: 0, min_videos: 0, max_total: Some(12), audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "minimax/h3/reference-to-video",
+            keys: WAN_KEYS,
+            direct: &[("image", 9), ("video", 3), ("audio", 3)],
+            managed: &[("image", 9)],
+            min_images: 0,
+            min_videos: 0,
+            max_total: Some(12),
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "minimax-h3-max" => RefSpec {
-            endpoint: "minimax/h3-max/reference-to-video", keys: WAN_KEYS,
-            direct: H3_MAX_DIRECT, managed: &[],
-            min_images: 0, min_videos: 0, max_total: Some(12), audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "minimax/h3-max/reference-to-video",
+            keys: WAN_KEYS,
+            direct: H3_MAX_DIRECT,
+            managed: &[],
+            min_images: 0,
+            min_videos: 0,
+            max_total: Some(12),
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "minimax-h3-max-turbo" => RefSpec {
-            endpoint: "minimax/h3-max-turbo/reference-to-video", keys: WAN_KEYS,
-            direct: H3_MAX_DIRECT, managed: &[],
-            min_images: 0, min_videos: 0, max_total: Some(12), audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "minimax/h3-max-turbo/reference-to-video",
+            keys: WAN_KEYS,
+            direct: H3_MAX_DIRECT,
+            managed: &[],
+            min_images: 0,
+            min_videos: 0,
+            max_total: Some(12),
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "grok-imagine-1.5" => RefSpec {
-            endpoint: "xai/grok-imagine-video/v1.5/reference-to-video", keys: REFERENCE_IMAGE_URLS,
-            direct: &[("image", 7)], managed: &[("image", 7)],
-            min_images: 1, min_videos: 0, max_total: None, audio_needs_visual: false,
+            endpoint: "xai/grok-imagine-video/v1.5/reference-to-video",
+            keys: REFERENCE_IMAGE_URLS,
+            direct: &[("image", 7)],
+            managed: &[("image", 7)],
+            min_images: 1,
+            min_videos: 0,
+            max_total: None,
+            audio_needs_visual: false,
             managed_rollout: &[("*", ROLLOUT_GROK_15_REFERENCE_BILLING)],
-            overrides_resolutions: Some(GROK_RES), overrides_durations: None, overrides_duration_enum: None,
+            overrides_resolutions: Some(GROK_RES),
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "grok-imagine" => RefSpec {
-            endpoint: "xai/grok-imagine-video/reference-to-video", keys: REFERENCE_IMAGE_URLS,
-            direct: &[("image", 7)], managed: &[("image", 7)],
-            min_images: 1, min_videos: 0, max_total: None, audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: Some(GROK_RES), overrides_durations: Some((1, 10)),
+            endpoint: "xai/grok-imagine-video/reference-to-video",
+            keys: REFERENCE_IMAGE_URLS,
+            direct: &[("image", 7)],
+            managed: &[("image", 7)],
+            min_images: 1,
+            min_videos: 0,
+            max_total: None,
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: Some(GROK_RES),
+            overrides_durations: Some((1, 10)),
             overrides_duration_enum: None,
         },
         "gemini-omni-flash" => RefSpec {
             endpoint: "google/gemini-omni-flash/v1.1/reference-to-video",
             keys: &[("image", "image_urls"), ("video", "reference_video_urls")],
-            direct: &[("image", 10), ("video", 3)], managed: &[("image", 10)],
-            min_images: 0, min_videos: 0, max_total: None, audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            direct: &[("image", 10), ("video", 3)],
+            managed: &[("image", 10)],
+            min_images: 0,
+            min_videos: 0,
+            max_total: None,
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "happy-horse" => RefSpec {
-            endpoint: "alibaba/happy-horse/v1.1/reference-to-video", keys: IMAGE_URLS,
-            direct: &[("image", 9)], managed: &[("image", 9)],
-            min_images: 1, min_videos: 0, max_total: None, audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "alibaba/happy-horse/v1.1/reference-to-video",
+            keys: IMAGE_URLS,
+            direct: &[("image", 9)],
+            managed: &[("image", 9)],
+            min_images: 1,
+            min_videos: 0,
+            max_total: None,
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "seedance-2.0" => RefSpec {
-            endpoint: "bytedance/seedance-2.0/reference-to-video", keys: SEEDANCE_KEYS,
-            direct: SEEDANCE_DIRECT, managed: &[],
-            min_images: 0, min_videos: 0, max_total: Some(12), audio_needs_visual: true,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "bytedance/seedance-2.0/reference-to-video",
+            keys: SEEDANCE_KEYS,
+            direct: SEEDANCE_DIRECT,
+            managed: &[],
+            min_images: 0,
+            min_videos: 0,
+            max_total: Some(12),
+            audio_needs_visual: true,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "seedance-2.0-mini" => RefSpec {
-            endpoint: "bytedance/seedance-2.0/mini/reference-to-video", keys: SEEDANCE_KEYS,
-            direct: SEEDANCE_DIRECT, managed: &[],
-            min_images: 0, min_videos: 0, max_total: Some(12), audio_needs_visual: true,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "bytedance/seedance-2.0/mini/reference-to-video",
+            keys: SEEDANCE_KEYS,
+            direct: SEEDANCE_DIRECT,
+            managed: &[],
+            min_images: 0,
+            min_videos: 0,
+            max_total: Some(12),
+            audio_needs_visual: true,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "seedance-2.0-fast" => RefSpec {
-            endpoint: "bytedance/seedance-2.0/fast/reference-to-video", keys: SEEDANCE_KEYS,
-            direct: SEEDANCE_DIRECT, managed: &[],
-            min_images: 0, min_videos: 0, max_total: Some(12), audio_needs_visual: true,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "bytedance/seedance-2.0/fast/reference-to-video",
+            keys: SEEDANCE_KEYS,
+            direct: SEEDANCE_DIRECT,
+            managed: &[],
+            min_images: 0,
+            min_videos: 0,
+            max_total: Some(12),
+            audio_needs_visual: true,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         "seedance-2.5" => RefSpec {
-            endpoint: "bytedance/seedance-2.5/reference-to-video", keys: SEEDANCE_KEYS,
-            direct: &[("image", 30), ("video", 10), ("audio", 10)], managed: &[],
-            min_images: 0, min_videos: 0, max_total: Some(50), audio_needs_visual: false,
-            managed_rollout: &[], overrides_resolutions: None, overrides_durations: None, overrides_duration_enum: None,
+            endpoint: "bytedance/seedance-2.5/reference-to-video",
+            keys: SEEDANCE_KEYS,
+            direct: &[("image", 30), ("video", 10), ("audio", 10)],
+            managed: &[],
+            min_images: 0,
+            min_videos: 0,
+            max_total: Some(50),
+            audio_needs_visual: false,
+            managed_rollout: &[],
+            overrides_resolutions: None,
+            overrides_durations: None,
+            overrides_duration_enum: None,
         },
         _ => return None,
     };
@@ -268,7 +398,12 @@ pub fn limits(family_id: &str, managed: bool, rollout: &RolloutState) -> BTreeMa
     out
 }
 
-pub fn pending_reason(family_id: &str, kind: &str, managed: bool, rollout: &RolloutState) -> Option<String> {
+pub fn pending_reason(
+    family_id: &str,
+    kind: &str,
+    managed: bool,
+    rollout: &RolloutState,
+) -> Option<String> {
     let s = spec(family_id)?;
     if !managed || limit_of(s.managed, kind).is_none() {
         return None;
@@ -281,11 +416,18 @@ pub fn pending_reason(family_id: &str, kind: &str, managed: bool, rollout: &Roll
     }
 }
 
-pub fn capability_fields(family_id: &str, managed: bool, rollout: &RolloutState) -> Map<String, Value> {
+pub fn capability_fields(
+    family_id: &str,
+    managed: bool,
+    rollout: &RolloutState,
+) -> Map<String, Value> {
     let caps = limits(family_id, managed, rollout);
     let mut out = Map::new();
     for kind in KINDS {
-        out.insert(capability_key(kind).to_owned(), json!(caps.get(kind).copied().unwrap_or(0)));
+        out.insert(
+            capability_key(kind).to_owned(),
+            json!(caps.get(kind).copied().unwrap_or(0)),
+        );
     }
     if managed && caps.get("audio").copied().unwrap_or(0) > 0 {
         out.insert("reference_audio_requires_pcm_wav".to_owned(), json!(true));
@@ -293,11 +435,19 @@ pub fn capability_fields(family_id: &str, managed: bool, rollout: &RolloutState)
     let spec = spec(family_id);
     out.insert(
         "min_reference_images".to_owned(),
-        json!(if caps.contains_key("image") { spec.as_ref().map(|s| s.min_images).unwrap_or(0) } else { 0 }),
+        json!(if caps.contains_key("image") {
+            spec.as_ref().map(|s| s.min_images).unwrap_or(0)
+        } else {
+            0
+        }),
     );
     out.insert(
         "min_reference_videos".to_owned(),
-        json!(if caps.contains_key("video") { spec.as_ref().map(|s| s.min_videos).unwrap_or(0) } else { 0 }),
+        json!(if caps.contains_key("video") {
+            spec.as_ref().map(|s| s.min_videos).unwrap_or(0)
+        } else {
+            0
+        }),
     );
     let mut reasons = Map::new();
     for kind in KINDS {
@@ -311,11 +461,30 @@ pub fn capability_fields(family_id: &str, managed: bool, rollout: &RolloutState)
     out
 }
 
-pub fn families_taking(kind: &str, managed: bool, rollout: &RolloutState, catalog: Option<&[&str]>) -> Vec<String> {
+pub fn families_taking(
+    kind: &str,
+    managed: bool,
+    rollout: &RolloutState,
+    catalog: Option<&[&str]>,
+) -> Vec<String> {
     const ALL: [&str; 18] = [
-        "kling-o3", "wan-3.0", "wan-3.0-prime", "wan-2.6", "happy-wan", "happy-wan-prime", "minimax-h3",
-        "minimax-h3-max", "minimax-h3-max-turbo", "grok-imagine-1.5", "grok-imagine", "gemini-omni-flash",
-        "happy-horse", "seedance-2.0", "seedance-2.0-mini", "seedance-2.0-fast", "seedance-2.5",
+        "kling-o3",
+        "wan-3.0",
+        "wan-3.0-prime",
+        "wan-2.6",
+        "happy-wan",
+        "happy-wan-prime",
+        "minimax-h3",
+        "minimax-h3-max",
+        "minimax-h3-max-turbo",
+        "grok-imagine-1.5",
+        "grok-imagine",
+        "gemini-omni-flash",
+        "happy-horse",
+        "seedance-2.0",
+        "seedance-2.0-mini",
+        "seedance-2.0-fast",
+        "seedance-2.5",
         "kling-o3",
     ];
     let mut out = Vec::new();
@@ -326,7 +495,12 @@ pub fn families_taking(kind: &str, managed: bool, rollout: &RolloutState, catalo
         if catalog.map(|c| !c.contains(&fid)).unwrap_or(false) {
             continue;
         }
-        if limits(fid, managed, rollout).get(kind).copied().unwrap_or(0) > 0 {
+        if limits(fid, managed, rollout)
+            .get(kind)
+            .copied()
+            .unwrap_or(0)
+            > 0
+        {
             out.push(fid.to_owned());
         }
     }
@@ -363,7 +537,11 @@ pub fn refusal(
     if refs.is_empty() {
         return None;
     }
-    let route = if managed { "the Nous managed FAL route" } else { "direct FAL (FAL_KEY)" };
+    let route = if managed {
+        "the Nous managed FAL route"
+    } else {
+        "direct FAL (FAL_KEY)"
+    };
     let caps = limits(family_id, managed, rollout);
     for kind in KINDS {
         let items = refs.get(kind).map(|v| v.as_slice()).unwrap_or(&[]);
@@ -379,7 +557,11 @@ pub fn refusal(
                 ));
             }
             let takes = families_taking(kind, managed, rollout, catalog);
-            let takes = if takes.is_empty() { "none".to_owned() } else { takes.join(", ") };
+            let takes = if takes.is_empty() {
+                "none".to_owned()
+            } else {
+                takes.join(", ")
+            };
             return Some((
                 format!(
                     "FAL family {family_id} does not take {} on {route}. Leave it out, or pick a family that does in `hermes tools` → Video Generation: {takes}.",
@@ -473,7 +655,10 @@ pub fn refusal(
     None
 }
 
-pub fn payload_field_names(family_id: &str, managed: bool) -> Option<&'static [(&'static str, &'static str)]> {
+pub fn payload_field_names(
+    family_id: &str,
+    managed: bool,
+) -> Option<&'static [(&'static str, &'static str)]> {
     if managed {
         Some(WAN_KEYS)
     } else {
@@ -481,7 +666,11 @@ pub fn payload_field_names(family_id: &str, managed: bool) -> Option<&'static [(
     }
 }
 
-pub fn payload_fields(family_id: &str, refs: &BTreeMap<String, Vec<String>>, managed: bool) -> BTreeMap<String, Vec<String>> {
+pub fn payload_fields(
+    family_id: &str,
+    refs: &BTreeMap<String, Vec<String>>,
+    managed: bool,
+) -> BTreeMap<String, Vec<String>> {
     let keys = payload_field_names(family_id, managed).unwrap_or(WAN_KEYS);
     let mut out = BTreeMap::new();
     for (kind, items) in refs {
@@ -512,7 +701,10 @@ fn le_u32(b: &[u8]) -> u32 {
 
 pub fn pcm_wav_seconds(data: &[u8]) -> Result<f64, String> {
     if data.len() > WAV_MAX_BYTES {
-        return Err(format!("is {} bytes, over the 15 MB per-file limit; trim or downmix it", data.len()));
+        return Err(format!(
+            "is {} bytes, over the 15 MB per-file limit; trim or downmix it",
+            data.len()
+        ));
     }
     if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
         return Err(format!("is not a WAV file; {WAV_FIX}"));
@@ -528,14 +720,27 @@ pub fn pcm_wav_seconds(data: &[u8]) -> Result<f64, String> {
         let full_end = body_start.checked_add(padded);
         if chunk_id == b"fmt " {
             if fmt.is_some() || size < 16 || body_end.map(|e| e > data.len()).unwrap_or(true) {
-                return Err(format!("has a duplicate or malformed WAV fmt chunk; {WAV_FIX}"));
+                return Err(format!(
+                    "has a duplicate or malformed WAV fmt chunk; {WAV_FIX}"
+                ));
             }
             let b = &data[body_start..body_start + 16];
-            fmt = Some((le_u16(&b[0..2]), le_u16(&b[2..4]), le_u32(&b[4..8]), le_u32(&b[8..12]), le_u16(&b[12..14]), le_u16(&b[14..16])));
+            fmt = Some((
+                le_u16(&b[0..2]),
+                le_u16(&b[2..4]),
+                le_u32(&b[4..8]),
+                le_u32(&b[8..12]),
+                le_u16(&b[12..14]),
+                le_u16(&b[14..16]),
+            ));
         } else if chunk_id == b"data" {
             let (tag, channels, rate, byte_rate, block_align, bits) = match fmt {
                 Some(f) if body_end.map(|e| e <= data.len()).unwrap_or(false) => f,
-                _ => return Err(format!("has an incomplete WAV header or data chunk; {WAV_FIX}")),
+                _ => {
+                    return Err(format!(
+                        "has an incomplete WAV header or data chunk; {WAV_FIX}"
+                    ))
+                }
             };
             if tag != 1
                 || bits != 16
@@ -556,7 +761,9 @@ pub fn pcm_wav_seconds(data: &[u8]) -> Result<f64, String> {
             _ => break,
         }
     }
-    Err(format!("is not a complete PCM WAV file (no fmt/data chunks); {WAV_FIX}"))
+    Err(format!(
+        "is not a complete PCM WAV file (no fmt/data chunks); {WAV_FIX}"
+    ))
 }
 
 pub fn check_managed_audio(staged: &[(usize, &str, &str, Vec<u8>)]) -> Result<(), String> {
@@ -566,7 +773,8 @@ pub fn check_managed_audio(staged: &[(usize, &str, &str, Vec<u8>)]) -> Result<()
         if *kind != "audio" {
             continue;
         }
-        let seconds = pcm_wav_seconds(data).map_err(|e| format!("reference_audio_urls[{index}] {e}"))?;
+        let seconds =
+            pcm_wav_seconds(data).map_err(|e| format!("reference_audio_urls[{index}] {e}"))?;
         if seconds < WAV_CLIP_SECONDS.0 || seconds > WAV_CLIP_SECONDS.1 {
             return Err(format!(
                 "reference_audio_urls[{index}] is {seconds:.1} s; each clip must be 2-45 s. Trim or replace it."
@@ -630,12 +838,20 @@ fn sniff_image(data: &[u8]) -> Option<&'static str> {
 fn sniff_video(data: &[u8]) -> Option<&'static str> {
     if data.len() >= 12 && &data[4..8] == b"ftyp" {
         let brand = &data[8..12];
-        return if brand == b"qt  " { Some("video/quicktime") } else { Some("video/mp4") };
+        return if brand == b"qt  " {
+            Some("video/quicktime")
+        } else {
+            Some("video/mp4")
+        };
     }
     if data.len() >= 4 && data[0..4] == [0x1a, 0x45, 0xdf, 0xa3] {
         // EBML: webm carries a "webm" DocType, matroska carries "matroska".
         let head = &data[..data.len().min(4096)];
-        return if head.windows(4).any(|w| w == b"webm") { Some("video/webm") } else { Some("video/x-matroska") };
+        return if head.windows(4).any(|w| w == b"webm") {
+            Some("video/webm")
+        } else {
+            Some("video/x-matroska")
+        };
     }
     if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"AVI " {
         return Some("video/x-msvideo");
@@ -691,7 +907,9 @@ pub fn valid_remote_url(url: &str) -> bool {
         return false;
     }
     if let Some(host_port) = authority.rsplit_once(':') {
-        if !host_port.1.is_empty() && (host_port.1.len() > 5 || !host_port.1.chars().all(|c| c.is_ascii_digit())) {
+        if !host_port.1.is_empty()
+            && (host_port.1.len() > 5 || !host_port.1.chars().all(|c| c.is_ascii_digit()))
+        {
             return false;
         }
     }
@@ -711,12 +929,19 @@ fn decode_data_url(url: &str) -> Result<(String, Vec<u8>), String> {
         .next()
         .map(|m| m.trim().eq_ignore_ascii_case("base64"))
         .unwrap_or(false);
-    let mime = meta.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let mime = meta
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     let bytes = if is_base64 {
         let cleaned: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
         base64::engine::general_purpose::STANDARD
             .decode(cleaned.as_bytes())
-            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(cleaned.as_bytes()))
+            .or_else(|_| {
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(cleaned.as_bytes())
+            })
             .map_err(|_| "is not valid base64 in its data: URL".to_owned())?
     } else {
         let mut out = Vec::with_capacity(payload.len());
@@ -724,8 +949,12 @@ fn decode_data_url(url: &str) -> Result<(String, Vec<u8>), String> {
         let mut i = 0;
         while i < bytes.len() {
             if bytes[i] == b'%' && i + 2 < bytes.len() {
-                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|_| "has an invalid percent escape".to_owned())?;
-                out.push(u8::from_str_radix(hex, 16).map_err(|_| "has an invalid percent escape".to_owned())?);
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    .map_err(|_| "has an invalid percent escape".to_owned())?;
+                out.push(
+                    u8::from_str_radix(hex, 16)
+                        .map_err(|_| "has an invalid percent escape".to_owned())?,
+                );
                 i += 3;
             } else {
                 out.push(bytes[i]);
@@ -751,14 +980,22 @@ fn read_local_source(value: &str, kind: &str) -> Result<(String, Vec<u8>), Strin
             return Err(format!("{kind} input must be local when staged"));
         }
         let path = Path::new(value);
-        let meta = std::fs::metadata(path).map_err(|e| format!("{kind} file '{}' cannot be read: {e}", path.display()))?;
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("{kind} file '{}' cannot be read: {e}", path.display()))?;
         if !meta.is_file() {
-            return Err(format!("{kind} path '{}' is not a regular file", path.display()));
+            return Err(format!(
+                "{kind} path '{}' is not a regular file",
+                path.display()
+            ));
         }
         if meta.len() as usize > MAX_MEDIA_BYTES {
-            return Err(format!("{kind} file '{}' is over the 200 MB input limit", path.display()));
+            return Err(format!(
+                "{kind} file '{}' is over the 200 MB input limit",
+                path.display()
+            ));
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("{kind} file '{}' cannot be read: {e}", path.display()))?;
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("{kind} file '{}' cannot be read: {e}", path.display()))?;
         if bytes.is_empty() {
             return Err(format!("{kind} file '{}' is empty", path.display()));
         }
@@ -779,23 +1016,40 @@ fn read_local_source(value: &str, kind: &str) -> Result<(String, Vec<u8>), Strin
 
 /// Read and validate every local/data input of one job before any upload. Remote inputs pass through.
 /// Returned items preserve input order; `index` is the item's position among local items.
-pub fn stage_media_batch(items: &[(String, String)], _task_id: Option<&str>) -> Result<Vec<StagedItem>, String> {
+pub fn stage_media_batch(
+    items: &[(String, String)],
+    _task_id: Option<&str>,
+) -> Result<Vec<StagedItem>, String> {
     let mut out = Vec::with_capacity(items.len());
     let mut local_index = 0usize;
     for (value, kind) in items {
         let trimmed = value.trim();
         if trimmed.is_empty() {
-            return Err(format!("a {kind} input is empty; pass a URL or local file path"));
+            return Err(format!(
+                "a {kind} input is empty; pass a URL or local file path"
+            ));
         }
         let low = trimmed.to_ascii_lowercase();
         if low.starts_with("http://") || low.starts_with("https://") {
             if !valid_remote_url(trimmed) {
                 return Err(format!("{kind} URL '{trimmed}' is not a valid http(s) URL"));
             }
-            out.push(StagedItem { index: local_index, kind: kind.clone(), remote: Some(trimmed.to_owned()), mime: String::new(), data: Vec::new() });
+            out.push(StagedItem {
+                index: local_index,
+                kind: kind.clone(),
+                remote: Some(trimmed.to_owned()),
+                mime: String::new(),
+                data: Vec::new(),
+            });
         } else {
             let (mime, data) = read_local_source(trimmed, kind)?;
-            out.push(StagedItem { index: local_index, kind: kind.clone(), remote: None, mime, data });
+            out.push(StagedItem {
+                index: local_index,
+                kind: kind.clone(),
+                remote: None,
+                mime,
+                data,
+            });
             local_index += 1;
         }
     }
@@ -810,12 +1064,19 @@ fn inline_data_url(mime: &str, data: &[u8]) -> Result<String, String> {
             INLINE_IMAGE_MAX_BYTES
         ));
     }
-    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data)))
+    Ok(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(data)
+    ))
 }
 
 /// Publish every staged local input (all were validated before the first upload). Remote inputs pass through.
 /// Managed image uploads that hit the free-credit cap fall back to an inline data: URL.
-pub fn deliver_staged_media(batch: &[StagedItem], managed: bool, uploader: &mut dyn MediaUploader) -> Result<Vec<String>, String> {
+pub fn deliver_staged_media(
+    batch: &[StagedItem],
+    managed: bool,
+    uploader: &mut dyn MediaUploader,
+) -> Result<Vec<String>, String> {
     let mut out = Vec::with_capacity(batch.len());
     for item in batch {
         if let Some(url) = &item.remote {
@@ -949,7 +1210,10 @@ pub fn spec_summary(spec: &MediaSpec) -> Map<String, Value> {
     out.insert("operation".to_owned(), json!(spec.operation));
     out.insert("params".to_owned(), json!(spec.params));
     out.insert("resolutions".to_owned(), json!(spec.resolutions));
-    out.insert("default_resolution".to_owned(), json!(spec.default_resolution));
+    out.insert(
+        "default_resolution".to_owned(),
+        json!(spec.default_resolution),
+    );
     out.insert("note".to_owned(), json!(spec.note));
     if let Some((min, max)) = spec.durations {
         out.insert("min_duration".to_owned(), json!(min));
@@ -976,17 +1240,29 @@ pub fn capabilities(family_id: &str, managed: bool, rollout: &RolloutState) -> M
     let mut caps = capability_fields(family_id, managed, rollout);
     for kind in ["video", "audio"] {
         if let Some(spec) = media_spec(family_id, kind) {
-            let cap = if kind == "video" { "video_input" } else { "audio_input" };
+            let cap = if kind == "video" {
+                "video_input"
+            } else {
+                "audio_input"
+            };
             caps.insert(cap.to_owned(), Value::Object(spec_summary(spec)));
         }
     }
     let end_image = family_supports_end_image(family_id);
-    let pending = if managed && end_image && family_end_rollout(family_id).map(|k| !rollout.enabled(Some(k))).unwrap_or(false) {
+    let pending = if managed
+        && end_image
+        && family_end_rollout(family_id)
+            .map(|k| !rollout.enabled(Some(k)))
+            .unwrap_or(false)
+    {
         family_end_rollout(family_id).map(rollout_reason)
     } else {
         None
     };
-    caps.insert("supports_end_image".to_owned(), json!(end_image && pending.is_none()));
+    caps.insert(
+        "supports_end_image".to_owned(),
+        json!(end_image && pending.is_none()),
+    );
     if let Some(reason) = pending {
         let mut reasons = caps
             .get("unsupported_reasons")
@@ -997,7 +1273,10 @@ pub fn capabilities(family_id: &str, managed: bool, rollout: &RolloutState) -> M
         caps.insert("unsupported_reasons".to_owned(), Value::Object(reasons));
     }
     if let Some(spec) = media_spec(family_id, "audio") {
-        caps.insert("default_resolution".to_owned(), json!(spec.default_resolution));
+        caps.insert(
+            "default_resolution".to_owned(),
+            json!(spec.default_resolution),
+        );
     }
     caps
 }
@@ -1005,22 +1284,66 @@ pub fn capabilities(family_id: &str, managed: bool, rollout: &RolloutState) -> M
 pub fn family_supports_end_image(family_id: &str) -> bool {
     matches!(
         family_id,
-        "ltx-2.3" | "ltx-2.5" | "ltx-2.3-fast" | "ltx-2.5-pro" | "seedance-2.0-mini" | "seedance-2.0" | "seedance-2.5"
-            | "minimax-h3" | "minimax-h3-max" | "minimax-h3-max-turbo" | "gemini-omni-flash" | "hailuo-02"
-            | "hailuo-02-pro" | "luma-ray-3.2" | "kling-v3" | "kling-v3-pro" | "kling-v3-4k" | "kling-o3"
-            | "kling-v4.5-preview" | "wan-3.0" | "wan-3.0-prime" | "wan-2.7" | "happy-wan" | "happy-wan-prime"
+        "ltx-2.3"
+            | "ltx-2.5"
+            | "ltx-2.3-fast"
+            | "ltx-2.5-pro"
+            | "seedance-2.0-mini"
+            | "seedance-2.0"
+            | "seedance-2.5"
+            | "minimax-h3"
+            | "minimax-h3-max"
+            | "minimax-h3-max-turbo"
+            | "gemini-omni-flash"
+            | "hailuo-02"
+            | "hailuo-02-pro"
+            | "luma-ray-3.2"
+            | "kling-v3"
+            | "kling-v3-pro"
+            | "kling-v3-4k"
+            | "kling-o3"
+            | "kling-v4.5-preview"
+            | "wan-3.0"
+            | "wan-3.0-prime"
+            | "wan-2.7"
+            | "happy-wan"
+            | "happy-wan-prime"
     )
 }
 
 pub fn family_end_rollout(family_id: &str) -> Option<&'static str> {
-    if family_id == "kling-v4.5-preview" { Some(ROLLOUT_KLING_45_END_FRAME) } else { None }
+    if family_id == "kling-v4.5-preview" {
+        Some(ROLLOUT_KLING_45_END_FRAME)
+    } else {
+        None
+    }
 }
 
 pub fn family_camera_motions(family_id: &str) -> &'static [&'static str] {
-    const LTX: &[&str] = &["dolly_in", "dolly_out", "dolly_left", "dolly_right", "jib_up", "jib_down", "static", "focus_shift"];
+    const LTX: &[&str] = &[
+        "dolly_in",
+        "dolly_out",
+        "dolly_left",
+        "dolly_right",
+        "jib_up",
+        "jib_down",
+        "static",
+        "focus_shift",
+    ];
     const H3: &[&str] = &[
-        "truck_right", "truck_left", "pedestal_up", "pedestal_down", "dolly_in", "dolly_out", "pan_right", "pan_left",
-        "tilt_up", "tilt_down", "roll_right", "roll_left", "s_curve_forward",
+        "truck_right",
+        "truck_left",
+        "pedestal_up",
+        "pedestal_down",
+        "dolly_in",
+        "dolly_out",
+        "pan_right",
+        "pan_left",
+        "tilt_up",
+        "tilt_down",
+        "roll_right",
+        "roll_left",
+        "s_curve_forward",
     ];
     match family_id {
         "ltx-2.5" | "ltx-2.5-pro" => LTX,
@@ -1033,19 +1356,22 @@ pub fn family_camera_motions(family_id: &str) -> &'static [&'static str] {
 // Argument validation (`agent/video_gen_provider.py`)
 // ---------------------------------------------------------------------------
 
-pub fn checked_media_list(name: &str, value: Option<&Value>) -> Result<Option<Vec<String>>, String> {
+pub fn checked_media_list(
+    name: &str,
+    value: Option<&Value>,
+) -> Result<Option<Vec<String>>, String> {
     let Some(value) = value else { return Ok(None) };
     if value.is_null() {
         return Ok(None);
     }
     let items: Vec<&Value> = if let Some(s) = value.as_str() {
         vec![value]
-        .into_iter()
-        .map(|_| {
-            let _ = s;
-            value
-        })
-        .collect()
+            .into_iter()
+            .map(|_| {
+                let _ = s;
+                value
+            })
+            .collect()
     } else if let Some(arr) = value.as_array() {
         arr.iter().collect()
     } else {
@@ -1055,7 +1381,9 @@ pub fn checked_media_list(name: &str, value: Option<&Value>) -> Result<Option<Ve
             Value::Object(_) => "object",
             _ => "value",
         };
-        return Err(format!("{name} must be a list of URL or file-path strings, not {type_name}."));
+        return Err(format!(
+            "{name} must be a list of URL or file-path strings, not {type_name}."
+        ));
     };
     let mut out = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
@@ -1082,7 +1410,9 @@ pub fn checked_media_str(name: &str, value: Option<&Value>) -> Result<Option<Str
     }
     match value.as_str() {
         Some(s) if !s.trim().is_empty() => Ok(Some(s.trim().to_owned())),
-        _ => Err(format!("{name} must be a non-empty string; omit it instead of passing an empty value.")),
+        _ => Err(format!(
+            "{name} must be a non-empty string; omit it instead of passing an empty value."
+        )),
     }
 }
 
@@ -1093,12 +1423,23 @@ fn given(args: &Value, key: &str) -> bool {
 fn nonblank_value(value: Option<&Value>) -> bool {
     match value {
         Some(Value::String(s)) => !s.trim().is_empty(),
-        Some(Value::Array(items)) => items.iter().any(|v| v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)),
+        Some(Value::Array(items)) => items
+            .iter()
+            .any(|v| v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)),
         _ => false,
     }
 }
 
-pub const MEDIA_TUNABLES: [&str; 8] = ["duration", "aspect_ratio", "resolution", "negative_prompt", "audio", "seed", "upscale", "prompt"];
+pub const MEDIA_TUNABLES: [&str; 8] = [
+    "duration",
+    "aspect_ratio",
+    "resolution",
+    "negative_prompt",
+    "audio",
+    "seed",
+    "upscale",
+    "prompt",
+];
 pub const MEDIA_EXCLUSIVE: [&str; 5] = [
     "reference_image_urls",
     "reference_video_urls",
@@ -1110,14 +1451,17 @@ pub const MEDIA_EXCLUSIVE: [&str; 5] = [
 fn bounded_int(name: &str, value: &Value, lo: Option<i64>, hi: Option<i64>) -> Result<i64, String> {
     let parsed = match value {
         Value::Bool(_) => return Err(format!("{name} must be a whole number")),
-        Value::Number(n) => n.as_i64().ok_or_else(|| format!("{name} must be a whole number"))?,
+        Value::Number(n) => n
+            .as_i64()
+            .ok_or_else(|| format!("{name} must be a whole number"))?,
         Value::String(s) => {
             let t = s.trim();
             let digits = t.strip_prefix('-').unwrap_or(t);
             if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
                 return Err(format!("{name} must be a whole number"));
             }
-            t.parse::<i64>().map_err(|_| format!("{name} must be a whole number"))?
+            t.parse::<i64>()
+                .map_err(|_| format!("{name} must be a whole number"))?
         }
         _ => return Err(format!("{name} must be a whole number")),
     };
@@ -1140,7 +1484,10 @@ pub fn check_media_request(
     args: &Value,
 ) -> Result<Map<String, Value>, String> {
     let mut present: Vec<(&str, &str, &str)> = Vec::new();
-    for (arg, cap, kind) in [("video_url", "video_input", "video"), ("audio_url", "audio_input", "audio")] {
+    for (arg, cap, kind) in [
+        ("video_url", "video_input", "video"),
+        ("audio_url", "audio_input", "audio"),
+    ] {
         if given(args, arg) {
             match args.get(arg).and_then(|v| v.as_str()) {
                 Some(s) if !s.trim().is_empty() => present.push((arg, cap, kind)),
@@ -1155,7 +1502,12 @@ pub fn check_media_request(
     if given(args, "source_request_id") {
         match args.get("source_request_id").and_then(|v| v.as_str()) {
             Some(s) if !s.trim().is_empty() => {}
-            _ => return Err("source_request_id must be the non-empty `request_id` of an earlier result".to_owned()),
+            _ => {
+                return Err(
+                    "source_request_id must be the non-empty `request_id` of an earlier result"
+                        .to_owned(),
+                )
+            }
         }
     }
     if present.is_empty() {
@@ -1165,7 +1517,10 @@ pub fn check_media_request(
         return Ok(Map::new());
     }
     if present.len() > 1 {
-        return Err("pass either video_url (edit a clip) or audio_url (talking avatar), not both".to_owned());
+        return Err(
+            "pass either video_url (edit a clip) or audio_url (talking avatar), not both"
+                .to_owned(),
+        );
     }
     let (arg, cap, kind) = present[0];
     let Some(spec) = caps.get(cap).and_then(|v| v.as_object()) else {
@@ -1185,12 +1540,20 @@ pub fn check_media_request(
         mixed.push("image_url");
     }
     if !mixed.is_empty() {
-        return Err(format!("{} cannot be combined with {arg}", mixed.join(", ")));
+        return Err(format!(
+            "{} cannot be combined with {arg}",
+            mixed.join(", ")
+        ));
     }
-    if spec.get("requires_image").and_then(|v| v.as_bool()).unwrap_or(false)
+    if spec
+        .get("requires_image")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
         && !nonblank_value(args.get("image_url"))
     {
-        return Err(format!("image_url (the face to animate) is required with {arg}"));
+        return Err(format!(
+            "image_url (the face to animate) is required with {arg}"
+        ));
     }
     let allowed: Vec<&str> = spec
         .get("params")
@@ -1217,7 +1580,11 @@ pub fn check_media_request(
     if !refused.is_empty() {
         let mut sorted = allowed.clone();
         sorted.sort_unstable();
-        let supported = if sorted.is_empty() { "prompt only".to_owned() } else { sorted.join(", ") };
+        let supported = if sorted.is_empty() {
+            "prompt only".to_owned()
+        } else {
+            sorted.join(", ")
+        };
         return Err(format!(
             "{} not supported with {arg} on this model (supported: {supported})",
             refused.join(", ")
@@ -1279,10 +1646,24 @@ pub fn build_media_payload(
 ) -> Result<Map<String, Value>, String> {
     let params: Vec<&str> = spec.params.to_vec();
     let media: Vec<(String, String)> = if spec.kind == "video" {
-        vec![(checked.get("video_url").and_then(|v| v.as_str()).unwrap_or("").to_owned(), "video".to_owned())]
+        vec![(
+            checked
+                .get("video_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned(),
+            "video".to_owned(),
+        )]
     } else {
         vec![
-            (checked.get("audio_url").and_then(|v| v.as_str()).unwrap_or("").to_owned(), "audio".to_owned()),
+            (
+                checked
+                    .get("audio_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned(),
+                "audio".to_owned(),
+            ),
             ((image_url.unwrap_or("")).to_owned(), "image".to_owned()),
         ]
     };
@@ -1302,7 +1683,9 @@ pub fn build_media_payload(
         payload.insert("audio_url".to_owned(), json!(urls[0]));
         payload.insert("image_url".to_owned(), json!(urls[1]));
         if params.contains(&"duration") {
-            if let Some(frames) = frames_for_duration(checked.get("duration").and_then(|v| v.as_i64())) {
+            if let Some(frames) =
+                frames_for_duration(checked.get("duration").and_then(|v| v.as_i64()))
+            {
                 payload.insert("num_frames".to_owned(), json!(frames));
             }
         }
@@ -1318,7 +1701,11 @@ pub fn build_media_payload(
     Ok(payload)
 }
 
-pub fn output_seconds(spec: &MediaSpec, payload: &Map<String, Value>, video: &Value) -> Option<f64> {
+pub fn output_seconds(
+    spec: &MediaSpec,
+    payload: &Map<String, Value>,
+    video: &Value,
+) -> Option<f64> {
     if let Some(reported) = video.get("duration").and_then(|v| v.as_f64()) {
         if reported.is_finite() && reported > 0.0 {
             return Some(reported);
@@ -1383,40 +1770,620 @@ const SIX_ASPECTS: &[&str] = &["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
 
 pub fn family(family_id: &str) -> Option<Family> {
     let f = match family_id {
-        "ltx-2.3" => Family { id: "ltx-2.3", text_endpoint: Some("fal-ai/ltx-2.3-22b/text-to-video"), image_endpoint: Some("fal-ai/ltx-2.3-22b/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &[], resolutions: &[], durations: None, duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: true, supports_seed: true, audio_key: Some("generate_audio"), camera_param_key: None },
-        "ltx-2.5" => Family { id: "ltx-2.5", text_endpoint: Some("lightricks/ltx-2.5/text-to-video/fast"), image_endpoint: Some("lightricks/ltx-2.5/image-to-video/fast"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &["16:9", "9:16"], resolutions: &["720p", "1080p", "1440p", "2160p"], durations: Some((6, 20)), duration_enum: &[6, 8, 10, 12, 14, 16, 18, 20], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: Some("generate_audio"), camera_param_key: Some("camera_motion") },
-        "ltx-2.3-fast" => Family { id: "ltx-2.3-fast", text_endpoint: Some("fal-ai/ltx-2.3/text-to-video/fast"), image_endpoint: Some("fal-ai/ltx-2.3/image-to-video/fast"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &["16:9", "9:16"], resolutions: &["1080p", "1440p", "2160p"], durations: Some((6, 20)), duration_enum: &[6, 8, 10, 12, 14, 16, 18, 20], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: Some("generate_audio"), camera_param_key: None },
-        "ltx-2.5-pro" => Family { id: "ltx-2.5-pro", text_endpoint: Some("lightricks/ltx-2.5/text-to-video/pro"), image_endpoint: Some("lightricks/ltx-2.5/image-to-video/pro"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &["16:9", "9:16"], resolutions: &["720p", "1080p"], durations: Some((6, 10)), duration_enum: &[6, 8, 10], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: Some("generate_audio"), camera_param_key: Some("camera_motion") },
-        "pixverse-v6" => Family { id: "pixverse-v6", text_endpoint: Some("fal-ai/pixverse/v6/text-to-video"), image_endpoint: Some("fal-ai/pixverse/v6/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &[], resolutions: &["360p", "540p", "720p", "1080p"], durations: Some((1, 15)), duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: true, supports_seed: true, audio_key: Some("generate_audio"), camera_param_key: None },
-        "seedance-2.0-mini" => Family { id: "seedance-2.0-mini", text_endpoint: Some("bytedance/seedance-2.0/mini/text-to-video"), image_endpoint: Some("bytedance/seedance-2.0/mini/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: SIX_ASPECTS, resolutions: &["480p", "720p"], durations: Some((4, 15)), duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: Some("generate_audio"), camera_param_key: None },
-        "veo3.1" => Family { id: "veo3.1", text_endpoint: Some("fal-ai/veo3.1"), image_endpoint: Some("fal-ai/veo3.1/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &["16:9", "9:16"], resolutions: &["720p", "1080p", "4k"], durations: Some((4, 8)), duration_enum: &[4, 6, 8], duration_int: false, duration_suffix: "s", default_duration: None, supports_negative: true, supports_seed: true, audio_key: Some("generate_audio"), camera_param_key: None },
-        "seedance-2.0" => Family { id: "seedance-2.0", text_endpoint: Some("bytedance/seedance-2.0/text-to-video"), image_endpoint: Some("bytedance/seedance-2.0/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: SIX_ASPECTS, resolutions: &["480p", "720p", "1080p"], durations: Some((4, 15)), duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: Some("generate_audio"), camera_param_key: None },
-        "seedance-2.5" => Family { id: "seedance-2.5", text_endpoint: Some("bytedance/seedance-2.5/text-to-video"), image_endpoint: Some("bytedance/seedance-2.5/image-to-video"), image_param_key: "image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: SIX_ASPECTS, resolutions: &["480p", "720p"], durations: Some((4, 30)), duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: Some("generate_audio"), camera_param_key: None },
-        "minimax-h3" => Family { id: "minimax-h3", text_endpoint: Some("minimax/h3/text-to-video"), image_endpoint: Some("minimax/h3/image-to-video"), image_param_key: "image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: SIX_ASPECTS, resolutions: &["768P", "2K", "4K"], durations: Some((5, 15)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: None, camera_param_key: None },
-        "minimax-h3-max" => Family { id: "minimax-h3-max", text_endpoint: Some("minimax/h3-max/text-to-video"), image_endpoint: Some("minimax/h3-max/image-to-video"), image_param_key: "image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: SIX_ASPECTS, resolutions: &["480P", "768P"], durations: Some((5, 15)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: true, audio_key: None, camera_param_key: None },
-        "minimax-h3-max-turbo" => Family { id: "minimax-h3-max-turbo", text_endpoint: Some("minimax/h3-max-turbo/text-to-video"), image_endpoint: Some("minimax/h3-max-turbo/image-to-video"), image_param_key: "image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: SIX_ASPECTS, resolutions: &["480P", "768P", "1080P"], durations: Some((5, 15)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: true, audio_key: None, camera_param_key: None },
-        "minimax-h3-max-camera" => Family { id: "minimax-h3-max-camera", text_endpoint: None, image_endpoint: Some("minimax/h3-max/camera-controls"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &[], resolutions: &["480P", "768P", "1080P"], durations: Some((1, 15)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: true, audio_key: None, camera_param_key: Some("free_camera_preset") },
-        "flux-3" => Family { id: "flux-3", text_endpoint: Some("blackforestlabs/flux-3/text-to-video"), image_endpoint: Some("blackforestlabs/flux-3/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &["21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"], resolutions: &["720p", "1080p"], durations: Some((5, 20)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: Some("generate_audio"), camera_param_key: None },
-        "grok-imagine-1.5" => Family { id: "grok-imagine-1.5", text_endpoint: Some("xai/grok-imagine-video/v1.5/text-to-video"), image_endpoint: Some("xai/grok-imagine-video/v1.5/image-to-video"), image_param_key: "image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: &["16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"], resolutions: &["480p", "720p", "1080p"], durations: Some((1, 15)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: None, camera_param_key: None },
-        "gemini-omni-flash" => Family { id: "gemini-omni-flash", text_endpoint: Some("google/gemini-omni-flash/v1.1/text-to-video"), image_endpoint: Some("google/gemini-omni-flash/v1.1/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &["16:9", "9:16"], resolutions: &["360p", "720p", "1080p", "4k"], durations: Some((3, 10)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: None, camera_param_key: None },
-        "hailuo-2.3-pro" => Family { id: "hailuo-2.3-pro", text_endpoint: Some("fal-ai/minimax/hailuo-2.3/pro/text-to-video"), image_endpoint: Some("fal-ai/minimax/hailuo-2.3/pro/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &[], resolutions: &[], durations: None, duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: None, camera_param_key: None },
-        "hailuo-02" => Family { id: "hailuo-02", text_endpoint: Some("fal-ai/minimax/hailuo-02/standard/text-to-video"), image_endpoint: Some("fal-ai/minimax/hailuo-02/standard/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &[], resolutions: &[], durations: Some((6, 10)), duration_enum: &[6, 10], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: None, camera_param_key: None },
-        "hailuo-02-pro" => Family { id: "hailuo-02-pro", text_endpoint: Some("fal-ai/minimax/hailuo-02/pro/text-to-video"), image_endpoint: Some("fal-ai/minimax/hailuo-02/pro/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &[], resolutions: &[], durations: None, duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: None, camera_param_key: None },
-        "grok-imagine" => Family { id: "grok-imagine", text_endpoint: Some("xai/grok-imagine-video/text-to-video"), image_endpoint: Some("xai/grok-imagine-video/image-to-video"), image_param_key: "image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: &["16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"], resolutions: &["480p", "720p"], durations: Some((1, 15)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: None, camera_param_key: None },
-        "luma-ray-3.2" => Family { id: "luma-ray-3.2", text_endpoint: Some("luma/agent/ray/v3.2/text-to-video"), image_endpoint: Some("luma/agent/ray/v3.2/image-to-video"), image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: SIX_ASPECTS, resolutions: &["540p", "720p", "1080p"], durations: Some((5, 10)), duration_enum: &[5, 10], duration_int: false, duration_suffix: "s", default_duration: None, supports_negative: false, supports_seed: false, audio_key: None, camera_param_key: None },
-        "kling-v3" => Family { id: "kling-v3", text_endpoint: Some("fal-ai/kling-video/v3/standard/text-to-video"), image_endpoint: Some("fal-ai/kling-video/v3/standard/image-to-video"), image_param_key: "start_image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: &["16:9", "9:16", "1:1"], resolutions: &[], durations: Some((3, 15)), duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: true, supports_seed: false, audio_key: Some("generate_audio"), camera_param_key: None },
-        "kling-v3-pro" => Family { id: "kling-v3-pro", text_endpoint: Some("fal-ai/kling-video/v3/pro/text-to-video"), image_endpoint: Some("fal-ai/kling-video/v3/pro/image-to-video"), image_param_key: "start_image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: &["16:9", "9:16", "1:1"], resolutions: &[], durations: Some((3, 15)), duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: true, supports_seed: false, audio_key: Some("generate_audio"), camera_param_key: None },
-        "kling-v3-4k" => Family { id: "kling-v3-4k", text_endpoint: Some("fal-ai/kling-video/v3/4k/text-to-video"), image_endpoint: Some("fal-ai/kling-video/v3/4k/image-to-video"), image_param_key: "start_image_url", image_drop_keys: &[], aspect_ratios: &["16:9", "9:16", "1:1"], resolutions: &[], durations: Some((3, 15)), duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: true, supports_seed: true, audio_key: Some("generate_audio"), camera_param_key: None },
-        "kling-o3" => Family { id: "kling-o3", text_endpoint: Some("fal-ai/kling-video/o3/standard/text-to-video"), image_endpoint: Some("fal-ai/kling-video/o3/standard/image-to-video"), image_param_key: "start_image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: &["16:9", "9:16", "1:1"], resolutions: &[], durations: Some((3, 15)), duration_enum: &[], duration_int: false, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: Some("generate_audio"), camera_param_key: None },
-        "kling-v4.5-preview" => Family { id: "kling-v4.5-preview", text_endpoint: Some("kling/v4.5-preview/text-to-video"), image_endpoint: Some("kling/v4.5-preview/image-to-video"), image_param_key: "start_image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: &["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"], resolutions: &["480p", "1080p"], durations: Some((3, 45)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: Some(10), supports_negative: false, supports_seed: false, audio_key: None, camera_param_key: None },
-        "wan-3.0" => Family { id: "wan-3.0", text_endpoint: Some("alibaba/wan-3.0/text-to-video"), image_endpoint: Some("alibaba/wan-3.0/image-to-video"), image_param_key: "start_image_url", image_drop_keys: &[], aspect_ratios: &["16:9", "4:3", "1:1", "3:4", "9:16"], resolutions: &["480p", "720p", "1080p"], durations: Some((2, 30)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: true, audio_key: Some("audio"), camera_param_key: None },
-        "wan-3.0-prime" => Family { id: "wan-3.0-prime", text_endpoint: Some("alibaba/wan-3.0-prime/text-to-video"), image_endpoint: Some("alibaba/wan-3.0-prime/image-to-video"), image_param_key: "start_image_url", image_drop_keys: &[], aspect_ratios: &["16:9", "4:3", "1:1", "3:4", "9:16"], resolutions: &["480p", "720p", "1080p"], durations: Some((2, 30)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: true, audio_key: Some("audio"), camera_param_key: None },
-        "wan-2.7" => Family { id: "wan-2.7", text_endpoint: Some("fal-ai/wan/v2.7/text-to-video"), image_endpoint: Some("fal-ai/wan/v2.7/image-to-video"), image_param_key: "image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: &["16:9", "9:16", "1:1", "4:3", "3:4"], resolutions: &["720p", "1080p"], durations: Some((2, 15)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: true, supports_seed: true, audio_key: None, camera_param_key: None },
-        "wan-2.6" => Family { id: "wan-2.6", text_endpoint: None, image_endpoint: None, image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &[], resolutions: &[], durations: Some((5, 10)), duration_enum: &[5, 10], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: None, camera_param_key: None },
-        "happy-horse" => Family { id: "happy-horse", text_endpoint: Some("alibaba/happy-horse/v1.1/text-to-video"), image_endpoint: Some("alibaba/happy-horse/v1.1/image-to-video"), image_param_key: "image_url", image_drop_keys: &["aspect_ratio"], aspect_ratios: &["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "9:21", "5:4", "4:5"], resolutions: &["720p", "1080p"], durations: Some((3, 15)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: true, audio_key: None, camera_param_key: None },
-        "happy-wan" => Family { id: "happy-wan", text_endpoint: Some("alibaba/happy-wan/text-to-video"), image_endpoint: Some("alibaba/happy-wan/image-to-video"), image_param_key: "start_image_url", image_drop_keys: &[], aspect_ratios: SIX_ASPECTS, resolutions: &["480p", "720p", "1080p"], durations: Some((2, 45)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: Some("audio"), camera_param_key: None },
-        "happy-wan-prime" => Family { id: "happy-wan-prime", text_endpoint: Some("alibaba/happy-wan/prime/text-to-video"), image_endpoint: Some("alibaba/happy-wan/prime/image-to-video"), image_param_key: "start_image_url", image_drop_keys: &[], aspect_ratios: SIX_ASPECTS, resolutions: &["480p", "720p", "1080p"], durations: Some((2, 45)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: false, audio_key: Some("audio"), camera_param_key: None },
-        "infinitalk" => Family { id: "infinitalk", text_endpoint: None, image_endpoint: None, image_param_key: "image_url", image_drop_keys: &[], aspect_ratios: &[], resolutions: &["480p", "720p"], durations: Some((2, 28)), duration_enum: &[], duration_int: true, duration_suffix: "", default_duration: None, supports_negative: false, supports_seed: true, audio_key: None, camera_param_key: None },
+        "ltx-2.3" => Family {
+            id: "ltx-2.3",
+            text_endpoint: Some("fal-ai/ltx-2.3-22b/text-to-video"),
+            image_endpoint: Some("fal-ai/ltx-2.3-22b/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &[],
+            resolutions: &[],
+            durations: None,
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: true,
+            supports_seed: true,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "ltx-2.5" => Family {
+            id: "ltx-2.5",
+            text_endpoint: Some("lightricks/ltx-2.5/text-to-video/fast"),
+            image_endpoint: Some("lightricks/ltx-2.5/image-to-video/fast"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &["16:9", "9:16"],
+            resolutions: &["720p", "1080p", "1440p", "2160p"],
+            durations: Some((6, 20)),
+            duration_enum: &[6, 8, 10, 12, 14, 16, 18, 20],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: Some("generate_audio"),
+            camera_param_key: Some("camera_motion"),
+        },
+        "ltx-2.3-fast" => Family {
+            id: "ltx-2.3-fast",
+            text_endpoint: Some("fal-ai/ltx-2.3/text-to-video/fast"),
+            image_endpoint: Some("fal-ai/ltx-2.3/image-to-video/fast"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &["16:9", "9:16"],
+            resolutions: &["1080p", "1440p", "2160p"],
+            durations: Some((6, 20)),
+            duration_enum: &[6, 8, 10, 12, 14, 16, 18, 20],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "ltx-2.5-pro" => Family {
+            id: "ltx-2.5-pro",
+            text_endpoint: Some("lightricks/ltx-2.5/text-to-video/pro"),
+            image_endpoint: Some("lightricks/ltx-2.5/image-to-video/pro"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &["16:9", "9:16"],
+            resolutions: &["720p", "1080p"],
+            durations: Some((6, 10)),
+            duration_enum: &[6, 8, 10],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: Some("generate_audio"),
+            camera_param_key: Some("camera_motion"),
+        },
+        "pixverse-v6" => Family {
+            id: "pixverse-v6",
+            text_endpoint: Some("fal-ai/pixverse/v6/text-to-video"),
+            image_endpoint: Some("fal-ai/pixverse/v6/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &[],
+            resolutions: &["360p", "540p", "720p", "1080p"],
+            durations: Some((1, 15)),
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: true,
+            supports_seed: true,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "seedance-2.0-mini" => Family {
+            id: "seedance-2.0-mini",
+            text_endpoint: Some("bytedance/seedance-2.0/mini/text-to-video"),
+            image_endpoint: Some("bytedance/seedance-2.0/mini/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: SIX_ASPECTS,
+            resolutions: &["480p", "720p"],
+            durations: Some((4, 15)),
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "veo3.1" => Family {
+            id: "veo3.1",
+            text_endpoint: Some("fal-ai/veo3.1"),
+            image_endpoint: Some("fal-ai/veo3.1/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &["16:9", "9:16"],
+            resolutions: &["720p", "1080p", "4k"],
+            durations: Some((4, 8)),
+            duration_enum: &[4, 6, 8],
+            duration_int: false,
+            duration_suffix: "s",
+            default_duration: None,
+            supports_negative: true,
+            supports_seed: true,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "seedance-2.0" => Family {
+            id: "seedance-2.0",
+            text_endpoint: Some("bytedance/seedance-2.0/text-to-video"),
+            image_endpoint: Some("bytedance/seedance-2.0/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: SIX_ASPECTS,
+            resolutions: &["480p", "720p", "1080p"],
+            durations: Some((4, 15)),
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "seedance-2.5" => Family {
+            id: "seedance-2.5",
+            text_endpoint: Some("bytedance/seedance-2.5/text-to-video"),
+            image_endpoint: Some("bytedance/seedance-2.5/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: SIX_ASPECTS,
+            resolutions: &["480p", "720p"],
+            durations: Some((4, 30)),
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "minimax-h3" => Family {
+            id: "minimax-h3",
+            text_endpoint: Some("minimax/h3/text-to-video"),
+            image_endpoint: Some("minimax/h3/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: SIX_ASPECTS,
+            resolutions: &["768P", "2K", "4K"],
+            durations: Some((5, 15)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "minimax-h3-max" => Family {
+            id: "minimax-h3-max",
+            text_endpoint: Some("minimax/h3-max/text-to-video"),
+            image_endpoint: Some("minimax/h3-max/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: SIX_ASPECTS,
+            resolutions: &["480P", "768P"],
+            durations: Some((5, 15)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: true,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "minimax-h3-max-turbo" => Family {
+            id: "minimax-h3-max-turbo",
+            text_endpoint: Some("minimax/h3-max-turbo/text-to-video"),
+            image_endpoint: Some("minimax/h3-max-turbo/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: SIX_ASPECTS,
+            resolutions: &["480P", "768P", "1080P"],
+            durations: Some((5, 15)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: true,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "minimax-h3-max-camera" => Family {
+            id: "minimax-h3-max-camera",
+            text_endpoint: None,
+            image_endpoint: Some("minimax/h3-max/camera-controls"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &[],
+            resolutions: &["480P", "768P", "1080P"],
+            durations: Some((1, 15)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: true,
+            audio_key: None,
+            camera_param_key: Some("free_camera_preset"),
+        },
+        "flux-3" => Family {
+            id: "flux-3",
+            text_endpoint: Some("blackforestlabs/flux-3/text-to-video"),
+            image_endpoint: Some("blackforestlabs/flux-3/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &["21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            resolutions: &["720p", "1080p"],
+            durations: Some((5, 20)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "grok-imagine-1.5" => Family {
+            id: "grok-imagine-1.5",
+            text_endpoint: Some("xai/grok-imagine-video/v1.5/text-to-video"),
+            image_endpoint: Some("xai/grok-imagine-video/v1.5/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: &["16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"],
+            resolutions: &["480p", "720p", "1080p"],
+            durations: Some((1, 15)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "gemini-omni-flash" => Family {
+            id: "gemini-omni-flash",
+            text_endpoint: Some("google/gemini-omni-flash/v1.1/text-to-video"),
+            image_endpoint: Some("google/gemini-omni-flash/v1.1/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &["16:9", "9:16"],
+            resolutions: &["360p", "720p", "1080p", "4k"],
+            durations: Some((3, 10)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "hailuo-2.3-pro" => Family {
+            id: "hailuo-2.3-pro",
+            text_endpoint: Some("fal-ai/minimax/hailuo-2.3/pro/text-to-video"),
+            image_endpoint: Some("fal-ai/minimax/hailuo-2.3/pro/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &[],
+            resolutions: &[],
+            durations: None,
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "hailuo-02" => Family {
+            id: "hailuo-02",
+            text_endpoint: Some("fal-ai/minimax/hailuo-02/standard/text-to-video"),
+            image_endpoint: Some("fal-ai/minimax/hailuo-02/standard/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &[],
+            resolutions: &[],
+            durations: Some((6, 10)),
+            duration_enum: &[6, 10],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "hailuo-02-pro" => Family {
+            id: "hailuo-02-pro",
+            text_endpoint: Some("fal-ai/minimax/hailuo-02/pro/text-to-video"),
+            image_endpoint: Some("fal-ai/minimax/hailuo-02/pro/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &[],
+            resolutions: &[],
+            durations: None,
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "grok-imagine" => Family {
+            id: "grok-imagine",
+            text_endpoint: Some("xai/grok-imagine-video/text-to-video"),
+            image_endpoint: Some("xai/grok-imagine-video/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: &["16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"],
+            resolutions: &["480p", "720p"],
+            durations: Some((1, 15)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "luma-ray-3.2" => Family {
+            id: "luma-ray-3.2",
+            text_endpoint: Some("luma/agent/ray/v3.2/text-to-video"),
+            image_endpoint: Some("luma/agent/ray/v3.2/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: SIX_ASPECTS,
+            resolutions: &["540p", "720p", "1080p"],
+            durations: Some((5, 10)),
+            duration_enum: &[5, 10],
+            duration_int: false,
+            duration_suffix: "s",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "kling-v3" => Family {
+            id: "kling-v3",
+            text_endpoint: Some("fal-ai/kling-video/v3/standard/text-to-video"),
+            image_endpoint: Some("fal-ai/kling-video/v3/standard/image-to-video"),
+            image_param_key: "start_image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: &["16:9", "9:16", "1:1"],
+            resolutions: &[],
+            durations: Some((3, 15)),
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: true,
+            supports_seed: false,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "kling-v3-pro" => Family {
+            id: "kling-v3-pro",
+            text_endpoint: Some("fal-ai/kling-video/v3/pro/text-to-video"),
+            image_endpoint: Some("fal-ai/kling-video/v3/pro/image-to-video"),
+            image_param_key: "start_image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: &["16:9", "9:16", "1:1"],
+            resolutions: &[],
+            durations: Some((3, 15)),
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: true,
+            supports_seed: false,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "kling-v3-4k" => Family {
+            id: "kling-v3-4k",
+            text_endpoint: Some("fal-ai/kling-video/v3/4k/text-to-video"),
+            image_endpoint: Some("fal-ai/kling-video/v3/4k/image-to-video"),
+            image_param_key: "start_image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &["16:9", "9:16", "1:1"],
+            resolutions: &[],
+            durations: Some((3, 15)),
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: true,
+            supports_seed: true,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "kling-o3" => Family {
+            id: "kling-o3",
+            text_endpoint: Some("fal-ai/kling-video/o3/standard/text-to-video"),
+            image_endpoint: Some("fal-ai/kling-video/o3/standard/image-to-video"),
+            image_param_key: "start_image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: &["16:9", "9:16", "1:1"],
+            resolutions: &[],
+            durations: Some((3, 15)),
+            duration_enum: &[],
+            duration_int: false,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: Some("generate_audio"),
+            camera_param_key: None,
+        },
+        "kling-v4.5-preview" => Family {
+            id: "kling-v4.5-preview",
+            text_endpoint: Some("kling/v4.5-preview/text-to-video"),
+            image_endpoint: Some("kling/v4.5-preview/image-to-video"),
+            image_param_key: "start_image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: &["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            resolutions: &["480p", "1080p"],
+            durations: Some((3, 45)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: Some(10),
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "wan-3.0" => Family {
+            id: "wan-3.0",
+            text_endpoint: Some("alibaba/wan-3.0/text-to-video"),
+            image_endpoint: Some("alibaba/wan-3.0/image-to-video"),
+            image_param_key: "start_image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &["16:9", "4:3", "1:1", "3:4", "9:16"],
+            resolutions: &["480p", "720p", "1080p"],
+            durations: Some((2, 30)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: true,
+            audio_key: Some("audio"),
+            camera_param_key: None,
+        },
+        "wan-3.0-prime" => Family {
+            id: "wan-3.0-prime",
+            text_endpoint: Some("alibaba/wan-3.0-prime/text-to-video"),
+            image_endpoint: Some("alibaba/wan-3.0-prime/image-to-video"),
+            image_param_key: "start_image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &["16:9", "4:3", "1:1", "3:4", "9:16"],
+            resolutions: &["480p", "720p", "1080p"],
+            durations: Some((2, 30)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: true,
+            audio_key: Some("audio"),
+            camera_param_key: None,
+        },
+        "wan-2.7" => Family {
+            id: "wan-2.7",
+            text_endpoint: Some("fal-ai/wan/v2.7/text-to-video"),
+            image_endpoint: Some("fal-ai/wan/v2.7/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: &["16:9", "9:16", "1:1", "4:3", "3:4"],
+            resolutions: &["720p", "1080p"],
+            durations: Some((2, 15)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: true,
+            supports_seed: true,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "wan-2.6" => Family {
+            id: "wan-2.6",
+            text_endpoint: None,
+            image_endpoint: None,
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &[],
+            resolutions: &[],
+            durations: Some((5, 10)),
+            duration_enum: &[5, 10],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "happy-horse" => Family {
+            id: "happy-horse",
+            text_endpoint: Some("alibaba/happy-horse/v1.1/text-to-video"),
+            image_endpoint: Some("alibaba/happy-horse/v1.1/image-to-video"),
+            image_param_key: "image_url",
+            image_drop_keys: &["aspect_ratio"],
+            aspect_ratios: &[
+                "16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "9:21", "5:4", "4:5",
+            ],
+            resolutions: &["720p", "1080p"],
+            durations: Some((3, 15)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: true,
+            audio_key: None,
+            camera_param_key: None,
+        },
+        "happy-wan" => Family {
+            id: "happy-wan",
+            text_endpoint: Some("alibaba/happy-wan/text-to-video"),
+            image_endpoint: Some("alibaba/happy-wan/image-to-video"),
+            image_param_key: "start_image_url",
+            image_drop_keys: &[],
+            aspect_ratios: SIX_ASPECTS,
+            resolutions: &["480p", "720p", "1080p"],
+            durations: Some((2, 45)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: Some("audio"),
+            camera_param_key: None,
+        },
+        "happy-wan-prime" => Family {
+            id: "happy-wan-prime",
+            text_endpoint: Some("alibaba/happy-wan/prime/text-to-video"),
+            image_endpoint: Some("alibaba/happy-wan/prime/image-to-video"),
+            image_param_key: "start_image_url",
+            image_drop_keys: &[],
+            aspect_ratios: SIX_ASPECTS,
+            resolutions: &["480p", "720p", "1080p"],
+            durations: Some((2, 45)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: false,
+            audio_key: Some("audio"),
+            camera_param_key: None,
+        },
+        "infinitalk" => Family {
+            id: "infinitalk",
+            text_endpoint: None,
+            image_endpoint: None,
+            image_param_key: "image_url",
+            image_drop_keys: &[],
+            aspect_ratios: &[],
+            resolutions: &["480p", "720p"],
+            durations: Some((2, 28)),
+            duration_enum: &[],
+            duration_int: true,
+            duration_suffix: "",
+            default_duration: None,
+            supports_negative: false,
+            supports_seed: true,
+            audio_key: None,
+            camera_param_key: None,
+        },
         _ => return None,
     };
     Some(f)
@@ -1424,11 +2391,40 @@ pub fn family(family_id: &str) -> Option<Family> {
 
 pub fn all_family_ids() -> Vec<&'static str> {
     vec![
-        "ltx-2.3", "ltx-2.5", "ltx-2.3-fast", "ltx-2.5-pro", "pixverse-v6", "seedance-2.0-mini", "veo3.1",
-        "seedance-2.0", "seedance-2.5", "minimax-h3", "minimax-h3-max", "minimax-h3-max-turbo", "minimax-h3-max-camera",
-        "flux-3", "grok-imagine-1.5", "gemini-omni-flash", "hailuo-2.3-pro", "hailuo-02", "hailuo-02-pro",
-        "grok-imagine", "luma-ray-3.2", "kling-v3", "kling-v3-pro", "kling-v3-4k", "kling-o3", "kling-v4.5-preview",
-        "wan-3.0", "wan-3.0-prime", "wan-2.7", "wan-2.6", "happy-horse", "happy-wan", "happy-wan-prime", "infinitalk",
+        "ltx-2.3",
+        "ltx-2.5",
+        "ltx-2.3-fast",
+        "ltx-2.5-pro",
+        "pixverse-v6",
+        "seedance-2.0-mini",
+        "veo3.1",
+        "seedance-2.0",
+        "seedance-2.5",
+        "minimax-h3",
+        "minimax-h3-max",
+        "minimax-h3-max-turbo",
+        "minimax-h3-max-camera",
+        "flux-3",
+        "grok-imagine-1.5",
+        "gemini-omni-flash",
+        "hailuo-2.3-pro",
+        "hailuo-02",
+        "hailuo-02-pro",
+        "grok-imagine",
+        "luma-ray-3.2",
+        "kling-v3",
+        "kling-v3-pro",
+        "kling-v3-4k",
+        "kling-o3",
+        "kling-v4.5-preview",
+        "wan-3.0",
+        "wan-3.0-prime",
+        "wan-2.7",
+        "wan-2.6",
+        "happy-horse",
+        "happy-wan",
+        "happy-wan-prime",
+        "infinitalk",
     ]
 }
 
@@ -1475,7 +2471,11 @@ fn build_payload(
         _ => r,
     });
     if let Some(d) = clamp_duration(fam, duration, resolved_res) {
-        let value = if fam.duration_int { json!(d) } else { json!(format!("{d}{}", fam.duration_suffix)) };
+        let value = if fam.duration_int {
+            json!(d)
+        } else {
+            json!(format!("{d}{}", fam.duration_suffix))
+        };
         payload.insert("duration".to_owned(), value);
     } else if let Some(def) = fam.default_duration {
         if fam.duration_int {
@@ -1483,7 +2483,9 @@ fn build_payload(
         }
     }
     if let Some(aspect) = aspect_ratio {
-        if !image_url.map(|_| fam.image_drop_keys.contains(&"aspect_ratio")).unwrap_or(false)
+        if !image_url
+            .map(|_| fam.image_drop_keys.contains(&"aspect_ratio"))
+            .unwrap_or(false)
             && !fam.aspect_ratios.is_empty()
             && fam.aspect_ratios.contains(&aspect)
         {
@@ -1536,7 +2538,10 @@ fn input_refusal(
             if let Some(key) = family_end_rollout(family_id) {
                 if !rollout.enabled(Some(key)) {
                     return Some((
-                        format!("FAL family {family_id}: end_image_url — {}.", rollout_reason(key)),
+                        format!(
+                            "FAL family {family_id}: end_image_url — {}.",
+                            rollout_reason(key)
+                        ),
                         "end_image_pending_rollout",
                     ));
                 }
@@ -1582,7 +2587,10 @@ fn input_refusal(
         }
         if !motions.contains(&m) {
             return Some((
-                format!("camera_motion '{m}' is not one of {family_id}'s: {}.", motions.join(", ")),
+                format!(
+                    "camera_motion '{m}' is not one of {family_id}'s: {}.",
+                    motions.join(", ")
+                ),
                 "invalid_camera_motion",
             ));
         }
@@ -1602,7 +2610,9 @@ fn parse_optional_int(value: Option<&Value>) -> Result<Option<i64>, String> {
             if t.is_empty() {
                 return Ok(None);
             }
-            t.parse::<i64>().map(Some).map_err(|_| "must be a whole number".to_owned())
+            t.parse::<i64>()
+                .map(Some)
+                .map_err(|_| "must be a whole number".to_owned())
         }
         _ => Err("must be a whole number".to_owned()),
     }
@@ -1664,7 +2674,9 @@ pub fn generate_fal(
         checked_media_str("camera_motion", args.get("camera_motion")),
     ) {
         (Ok(e), Ok(c)) => (e, c),
-        (Err(e), _) | (_, Err(e)) => return video_failure(family_id, prompt, e, "invalid_media_argument"),
+        (Err(e), _) | (_, Err(e)) => {
+            return video_failure(family_id, prompt, e, "invalid_media_argument")
+        }
     };
     let mut refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for kind in KINDS {
@@ -1677,7 +2689,15 @@ pub fn generate_fal(
         }
     }
     if family_id == "infinitalk" {
-        if let Some((e, t)) = input_refusal(family_id, &fus, image_url_norm.as_deref(), end_image_norm.as_deref(), camera_norm.as_deref(), managed, rollout) {
+        if let Some((e, t)) = input_refusal(
+            family_id,
+            &fus,
+            image_url_norm.as_deref(),
+            end_image_norm.as_deref(),
+            camera_norm.as_deref(),
+            managed,
+            rollout,
+        ) {
             return video_failure(family_id, prompt, e, t);
         }
         return video_failure(
@@ -1689,7 +2709,14 @@ pub fn generate_fal(
     }
     let duration = match parse_optional_int(args.get("duration")) {
         Ok(d) => d,
-        Err(e) => return video_failure(family_id, prompt, format!("duration {e}"), "invalid_request"),
+        Err(e) => {
+            return video_failure(
+                family_id,
+                prompt,
+                format!("duration {e}"),
+                "invalid_request",
+            )
+        }
     };
     let resolution = args
         .get("resolution")
@@ -1740,9 +2767,22 @@ pub fn generate_fal(
         );
     }
     if prompt.is_empty() {
-        return video_failure(family_id, prompt, "prompt is required.".to_owned(), "missing_prompt");
+        return video_failure(
+            family_id,
+            prompt,
+            "prompt is required.".to_owned(),
+            "missing_prompt",
+        );
     }
-    if let Some((e, t)) = input_refusal(family_id, &fus, image_url_norm.as_deref(), end_image_norm.as_deref(), camera_norm.as_deref(), managed, rollout) {
+    if let Some((e, t)) = input_refusal(
+        family_id,
+        &fus,
+        image_url_norm.as_deref(),
+        end_image_norm.as_deref(),
+        camera_norm.as_deref(),
+        managed,
+        rollout,
+    ) {
         return video_failure(family_id, prompt, e, t);
     }
     let refs = if !refs.is_empty() {
@@ -1760,7 +2800,11 @@ pub fn generate_fal(
         }
         match prepare_media_batch(&media, managed, None, uploader) {
             Ok(mut urls) => {
-                let end = if urls.len() > 1 { Some(urls.remove(1)) } else { None };
+                let end = if urls.len() > 1 {
+                    Some(urls.remove(1))
+                } else {
+                    None
+                };
                 (Some(urls.remove(0)), end)
             }
             Err(e) => return video_failure(family_id, prompt, e, "invalid_input_image"),
@@ -1792,18 +2836,41 @@ pub fn generate_fal(
     }
     let handle = match submit(endpoint, &Value::Object(payload.clone())) {
         Ok(h) => h,
-        Err(e) => return video_failure(family_id, prompt, format!("FAL video generation failed: {e}"), "api_error"),
+        Err(e) => {
+            return video_failure(
+                family_id,
+                prompt,
+                format!("FAL video generation failed: {e}"),
+                "api_error",
+            )
+        }
     };
     let request_id = handle.request_id.clone();
     let result = match wait(&handle) {
         Ok(r) => r,
-        Err(e) => return video_failure(family_id, prompt, format!("FAL video generation failed: {e}"), "api_error"),
+        Err(e) => {
+            return video_failure(
+                family_id,
+                prompt,
+                format!("FAL video generation failed: {e}"),
+                "api_error",
+            )
+        }
     };
     let (video, url) = extract_video_url(&result);
     let Some(url) = url else {
-        return video_failure(family_id, prompt, "FAL returned no video URL in response".to_owned(), "empty_response");
+        return video_failure(
+            family_id,
+            prompt,
+            "FAL returned no video URL in response".to_owned(),
+            "empty_response",
+        );
     };
-    let aspect_out: &str = if payload.contains_key("aspect_ratio") { aspect_ratio.as_str() } else { "" };
+    let aspect_out: &str = if payload.contains_key("aspect_ratio") {
+        aspect_ratio.as_str()
+    } else {
+        ""
+    };
     let mut out = Map::new();
     out.insert("success".to_owned(), json!(true));
     out.insert("video".to_owned(), json!(url));
@@ -1815,7 +2882,12 @@ pub fn generate_fal(
         .get("duration")
         .and_then(|v| match v {
             Value::Number(n) => n.as_i64(),
-            Value::String(s) => s.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse::<i64>().ok(),
+            Value::String(s) => s
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<i64>()
+                .ok(),
             _ => None,
         })
         .unwrap_or(0);
@@ -1852,13 +2924,21 @@ fn generate_fal_media(
     let checked = match check_media_request(&caps, args) {
         Ok(c) => c,
         Err(error) => {
-            let kind = if given(args, "video_url") { "video" } else { "audio" };
+            let kind = if given(args, "video_url") {
+                "video"
+            } else {
+                "audio"
+            };
             if error.starts_with("the configured video model cannot") {
                 let able: Vec<&str> = all_family_ids()
                     .into_iter()
                     .filter(|fid| media_spec(fid, kind).is_some())
                     .collect();
-                let what = if kind == "video" { "edit a source video (video_url)" } else { "take driving audio (audio_url)" };
+                let what = if kind == "video" {
+                    "edit a source video (video_url)"
+                } else {
+                    "take driving audio (audio_url)"
+                };
                 return video_failure(
                     family_id,
                     prompt,
@@ -1869,32 +2949,71 @@ fn generate_fal_media(
                     "modality_unsupported",
                 );
             }
-            return video_failure(family_id, prompt, format!("FAL family {family_id}: {error}."), "invalid_request");
+            return video_failure(
+                family_id,
+                prompt,
+                format!("FAL family {family_id}: {error}."),
+                "invalid_request",
+            );
         }
     };
-    let kind = if checked.contains_key("video_url") { "video" } else { "audio" };
+    let kind = if checked.contains_key("video_url") {
+        "video"
+    } else {
+        "audio"
+    };
     let Some(spec) = media_spec(family_id, kind) else {
-        return video_failure(family_id, prompt, format!("FAL family {family_id} declares no spec for this input."), "invalid_request");
+        return video_failure(
+            family_id,
+            prompt,
+            format!("FAL family {family_id} declares no spec for this input."),
+            "invalid_request",
+        );
     };
     if prompt.is_empty() {
-        return video_failure(family_id, prompt, "prompt is required.".to_owned(), "missing_prompt");
+        return video_failure(
+            family_id,
+            prompt,
+            "prompt is required.".to_owned(),
+            "missing_prompt",
+        );
     }
     let image_url = args
         .get("image_url")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let payload = match build_media_payload(spec, &checked, prompt, image_url.as_deref(), managed, None, uploader) {
+    let payload = match build_media_payload(
+        spec,
+        &checked,
+        prompt,
+        image_url.as_deref(),
+        managed,
+        None,
+        uploader,
+    ) {
         Ok(p) => p,
         Err(e) => return video_failure(family_id, prompt, e, "invalid_input_media"),
     };
     let op = match run_media_op(spec, &payload, submit, wait) {
         Ok(o) => o,
-        Err(e) => return video_failure(family_id, prompt, format!("FAL video generation failed: {e}"), "api_error"),
+        Err(e) => {
+            return video_failure(
+                family_id,
+                prompt,
+                format!("FAL video generation failed: {e}"),
+                "api_error",
+            )
+        }
     };
     let (video, url) = extract_video_url(&op.result);
     let Some(url) = url else {
-        return video_failure(family_id, prompt, "FAL returned no video URL in response".to_owned(), "empty_response");
+        return video_failure(
+            family_id,
+            prompt,
+            "FAL returned no video URL in response".to_owned(),
+            "empty_response",
+        );
     };
     let seconds = output_seconds(spec, &payload, &video);
     let mut out = Map::new();
@@ -1904,7 +3023,10 @@ fn generate_fal_media(
     out.insert("prompt".to_owned(), json!(prompt));
     out.insert("modality".to_owned(), json!(spec.kind));
     out.insert("aspect_ratio".to_owned(), json!(""));
-    out.insert("duration".to_owned(), json!(seconds.map(|s| s.round() as i64).unwrap_or(0)));
+    out.insert(
+        "duration".to_owned(),
+        json!(seconds.map(|s| s.round() as i64).unwrap_or(0)),
+    );
     out.insert("provider".to_owned(), json!("fal"));
     out.insert("endpoint".to_owned(), json!(spec.endpoint));
     out.insert("operation".to_owned(), json!(spec.operation));

@@ -54,7 +54,9 @@ pub use sync::{
 
 /// Bound backend a task's overrides pin (`terminal_backends.backends.bound_env_type`).
 pub fn bound_env_type(overrides: &serde_json::Value) -> Option<&'static str> {
-    let env_type = overrides.get("env_type").and_then(serde_json::Value::as_str);
+    let env_type = overrides
+        .get("env_type")
+        .and_then(serde_json::Value::as_str);
     if env_type == Some("device") {
         return Some("device");
     }
@@ -70,10 +72,7 @@ pub fn bound_env_type(overrides: &serde_json::Value) -> Option<&'static str> {
 }
 
 /// Backend a task runs on: its bound override, else the configured backend.
-pub fn task_env_type(
-    config: &serde_json::Value,
-    overrides: &serde_json::Value,
-) -> Option<String> {
+pub fn task_env_type(config: &serde_json::Value, overrides: &serde_json::Value) -> Option<String> {
     if let Some(bound) = bound_env_type(overrides) {
         return Some(bound.to_owned());
     }

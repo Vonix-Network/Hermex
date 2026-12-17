@@ -3,8 +3,8 @@
 
 use crate::credential_pool::{
     credential_pool_entry_serves_endpoint, eligible_pool_entries, get_pool_strategy_from_config,
-    hydrate_stored_rows, norm_url, pick_pool_entry, PooledCredential,
-    DEFAULT_CODEX_BASE_URL, OPENROUTER_BASE_URL, STRATEGY_FILL_FIRST,
+    hydrate_stored_rows, norm_url, pick_pool_entry, PooledCredential, DEFAULT_CODEX_BASE_URL,
+    OPENROUTER_BASE_URL, STRATEGY_FILL_FIRST,
 };
 use crate::home::ProfileHome;
 use serde_json::Value;
@@ -15,7 +15,11 @@ pub const DEFAULT_NOUS_INFERENCE_URL: &str = "https://inference-api.nousresearch
 
 /// Canonical defaults share the legacy slot. Hash other endpoints (URLs can contain secrets).
 pub fn endpoint_id(provider: &str, base_url: Option<&str>) -> String {
-    let mut url = base_url.unwrap_or("").trim().trim_end_matches('/').to_string();
+    let mut url = base_url
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
     if url.is_empty() || (provider == "openrouter" && url == OPENROUTER_BASE_URL) {
         return String::new();
     }
@@ -25,7 +29,9 @@ pub fn endpoint_id(provider: &str, base_url: Option<&str>) -> String {
             return String::new();
         }
     }
-    if provider == "anthropic" && (url == ANTHROPIC_API_BASE || url == format!("{ANTHROPIC_API_BASE}/v1")) {
+    if provider == "anthropic"
+        && (url == ANTHROPIC_API_BASE || url == format!("{ANTHROPIC_API_BASE}/v1"))
+    {
         return String::new();
     }
     let digest = Sha256::digest(url.as_bytes());
@@ -57,7 +63,9 @@ fn env_prefer(home: Option<&ProfileHome>, name: &str) -> Option<String> {
         if let Ok(text) = std::fs::read_to_string(home.env_path()) {
             for line in text.lines() {
                 let line = line.trim();
-                let Some((key, value)) = line.split_once('=') else { continue };
+                let Some((key, value)) = line.split_once('=') else {
+                    continue;
+                };
                 if key.trim() == name {
                     let value = value.trim().trim_matches('"').trim_matches('\'');
                     if !value.is_empty() {
@@ -70,7 +78,10 @@ fn env_prefer(home: Option<&ProfileHome>, name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-fn stored_singleton_state(home: &ProfileHome, provider: &str) -> Option<serde_json::Map<String, Value>> {
+fn stored_singleton_state(
+    home: &ProfileHome,
+    provider: &str,
+) -> Option<serde_json::Map<String, Value>> {
     let store = crate::credential_pool::read_auth_store(home).ok()?;
     store
         .get("providers")
@@ -166,8 +177,7 @@ fn native_grant(home: &ProfileHome, provider: &str, token: &str) -> bool {
             return false;
         };
         let base = state.get("base_url").and_then(Value::as_str);
-        return state_access_token(&state) == Some(token)
-            && endpoint_id(provider, base).is_empty();
+        return state_access_token(&state) == Some(token) && endpoint_id(provider, base).is_empty();
     }
     false
 }
@@ -196,9 +206,7 @@ fn pool_grant(
             && row.get("auth_type").and_then(Value::as_str) == Some("oauth")
             && row.get("access_token").and_then(Value::as_str) == Some(token);
     }
-    if provider != "openrouter"
-        || row.get("auth_type").and_then(Value::as_str) != Some("api_key")
-    {
+    if provider != "openrouter" || row.get("auth_type").and_then(Value::as_str) != Some("api_key") {
         return false;
     }
     if !is_openrouter_env_source(source) {
@@ -240,8 +248,17 @@ fn is_https_no_secret(url: &str) -> bool {
 }
 
 /// A resumed route can override either endpoint. Prove the pair in both directions.
-pub fn destination_bound(home: &ProfileHome, provider: &str, base_url: Option<&str>, token: &str) -> bool {
-    let url = base_url.unwrap_or("").trim().trim_end_matches('/').to_string();
+pub fn destination_bound(
+    home: &ProfileHome,
+    provider: &str,
+    base_url: Option<&str>,
+    token: &str,
+) -> bool {
+    let url = base_url
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
     if token.is_empty() || !is_https_no_secret(&url) {
         return false;
     }
@@ -282,12 +299,16 @@ pub fn row_is_expiring(row: &PooledCredential, unreadable: bool) -> bool {
         return secs - now <= 300.0;
     }
     if let Some(raw) = row.expires_at.as_deref() {
-        if let Some(ts) = crate::credential_pool::parse_absolute_timestamp(Some(&Value::String(raw.to_string()))) {
+        if let Some(ts) =
+            crate::credential_pool::parse_absolute_timestamp(Some(&Value::String(raw.to_string())))
+        {
             return ts - now <= 300.0;
         }
     }
     if let Some(last) = row.last_refresh.as_deref() {
-        if let Some(ts) = crate::credential_pool::parse_absolute_timestamp(Some(&Value::String(last.to_string()))) {
+        if let Some(ts) =
+            crate::credential_pool::parse_absolute_timestamp(Some(&Value::String(last.to_string())))
+        {
             // Claude Code OAuth tokens last ~8h; treat older than 7.5h as expiring.
             return now - ts > 7.5 * 3600.0;
         }
@@ -301,7 +322,9 @@ pub fn entry_rotation_is_spent(row: &PooledCredential) -> bool {
         let Some(last) = row.last_refresh.as_deref() else {
             return false;
         };
-        let Some(ts) = crate::credential_pool::parse_absolute_timestamp(Some(&Value::String(last.to_string()))) else {
+        let Some(ts) = crate::credential_pool::parse_absolute_timestamp(Some(&Value::String(
+            last.to_string(),
+        ))) else {
             return false;
         };
         return crate::credential_pool::now_seconds() - ts > 8.0 * 3600.0;
@@ -432,7 +455,9 @@ impl SessionUsageRoute {
         if self.credential.is_empty() || self.base_url.is_empty() {
             return false;
         }
-        let Some((scheme, host, port, has_userinfo, has_query, has_fragment)) = split_url(&self.base_url) else {
+        let Some((scheme, host, port, has_userinfo, has_query, has_fragment)) =
+            split_url(&self.base_url)
+        else {
             return false;
         };
         if host.is_empty()
@@ -466,7 +491,8 @@ impl SessionUsageRoute {
             .unwrap_or(DEFAULT_NOUS_INFERENCE_URL)
             .trim_end_matches('/')
             .to_string();
-        let matches_key = state.get("agent_key").and_then(Value::as_str) == Some(self.credential.as_str())
+        let matches_key = state.get("agent_key").and_then(Value::as_str)
+            == Some(self.credential.as_str())
             || state.get("access_token").and_then(Value::as_str) == Some(self.credential.as_str());
         !self.credential.is_empty() && matches_key && self.base_url == endpoint
     }
@@ -520,7 +546,14 @@ mod tests {
     fn split_url_basics() {
         assert_eq!(
             split_url("https://example.com:8443/v1?q=1"),
-            Some(("https".into(), "example.com".into(), Some(8443), false, true, false))
+            Some((
+                "https".into(),
+                "example.com".into(),
+                Some(8443),
+                false,
+                true,
+                false
+            ))
         );
         assert!(split_url("https://user:pw@example.com").unwrap().3);
         assert!(split_url("https://example.com?x").unwrap().4);

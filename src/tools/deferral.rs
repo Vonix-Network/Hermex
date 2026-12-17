@@ -587,8 +587,8 @@ fn split_camel(text: &str) -> String {
         if index > 0 {
             let prev = chars[index - 1];
             let next = chars.get(index + 1).copied();
-            let lower_to_upper = (prev.is_ascii_lowercase() || prev.is_ascii_digit())
-                && ch.is_ascii_uppercase();
+            let lower_to_upper =
+                (prev.is_ascii_lowercase() || prev.is_ascii_digit()) && ch.is_ascii_uppercase();
             let acronym_break = prev.is_ascii_uppercase()
                 && ch.is_ascii_uppercase()
                 && next.is_some_and(|next| next.is_ascii_lowercase());
@@ -641,7 +641,8 @@ fn stem(token: &str) -> String {
     }
     if lower.len() > 3 {
         let bytes = lower.as_bytes();
-        if bytes.len() >= 2 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
+        if bytes.len() >= 2
+            && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
             && !matches!(bytes[bytes.len() - 1], b'l' | b's' | b'z')
         {
             lower.pop();
@@ -794,12 +795,18 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn aliases(&self, stop: &BTreeSet<&str>, actions: &BTreeMap<String, Vec<String>>) -> Vec<Vec<String>> {
+    pub fn aliases(
+        &self,
+        stop: &BTreeSet<&str>,
+        actions: &BTreeMap<String, Vec<String>>,
+    ) -> Vec<Vec<String>> {
         let mut aliases: Vec<Vec<String>> = Vec::new();
         for label in [self.name.as_str(), self.display_name.as_str()] {
             let parts: Vec<String> = words(label)
                 .into_iter()
-                .filter(|word| !matches!(word.as_str(), "mcp" | "bot" | "official" | "server" | "api"))
+                .filter(|word| {
+                    !matches!(word.as_str(), "mcp" | "bot" | "official" | "server" | "api")
+                })
                 .collect();
             let joined: String = parts.concat();
             if joined.is_empty() || stop.contains(joined.as_str()) {
@@ -844,11 +851,19 @@ pub struct Resolution {
     pub unmatched: Vec<String>,
 }
 
-fn anchors(words_set: &mut BTreeSet<String>, services: &[Service], stop: &BTreeSet<&str>, actions: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
+fn anchors(
+    words_set: &mut BTreeSet<String>,
+    services: &[Service],
+    stop: &BTreeSet<&str>,
+    actions: &BTreeMap<String, Vec<String>>,
+) -> BTreeSet<String> {
     let mut aliases: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
     for service in services {
         for parts in service.aliases(stop, actions) {
-            aliases.entry(parts).or_default().insert(service.name.clone());
+            aliases
+                .entry(parts)
+                .or_default()
+                .insert(service.name.clone());
         }
     }
     let candidates: BTreeSet<String> = words_set
@@ -957,7 +972,10 @@ fn entry_fields(entry: &CatalogEntry) -> BTreeMap<String, f64> {
     fields
 }
 
-fn entry_actions(fields: &BTreeMap<String, f64>, actions: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
+fn entry_actions(
+    fields: &BTreeMap<String, f64>,
+    actions: &BTreeMap<String, Vec<String>>,
+) -> BTreeSet<String> {
     fields
         .iter()
         .filter(|(token, weight)| **weight > TEXT_WEIGHT && actions.contains_key(*token))
@@ -990,7 +1008,10 @@ fn score_entry(
         let action_mismatch = in_actions
             && weight == TEXT_WEIGHT
             && !entry_actions.is_empty()
-            && !term.alternatives.iter().any(|alternative| entry_actions.contains(alternative));
+            && !term
+                .alternatives
+                .iter()
+                .any(|alternative| entry_actions.contains(alternative));
         if weight == 0.0 || action_mismatch {
             missing.push(term.word.clone());
             continue;
@@ -1004,14 +1025,16 @@ fn score_entry(
         score += term.weight;
         relevance += term.weight
             * weight
-            * if fields.contains_key(&term.stem) { 1.0 } else { 0.7 };
+            * if fields.contains_key(&term.stem) {
+                1.0
+            } else {
+                0.7
+            };
     }
     let total: f64 = terms.iter().map(|term| term.weight).sum();
     let coverage = if terms.is_empty() { 1.0 } else { score / total };
     let any_content_term = terms.iter().any(|term| !actions.contains_key(&term.stem));
-    if !anchored
-        && (coverage < PARTIAL_COVERAGE || (!content && any_content_term))
-    {
+    if !anchored && (coverage < PARTIAL_COVERAGE || (!content && any_content_term)) {
         return None;
     }
     let mut strong = coverage >= STRONG_COVERAGE && terms.iter().all(|term| term.known);
@@ -1083,8 +1106,16 @@ fn rank(
     hits.sort_by(|a, b| {
         (a.tier != "strong")
             .cmp(&(b.tier != "strong"))
-            .then_with(|| b.coverage.partial_cmp(&a.coverage).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| b.relevance.partial_cmp(&a.relevance).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                b.coverage
+                    .partial_cmp(&a.coverage)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| {
+                b.relevance
+                    .partial_cmp(&a.relevance)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then_with(|| a.entry.name.len().cmp(&b.entry.name.len()))
             .then_with(|| a.entry.name.cmp(&b.entry.name))
     });
@@ -1098,7 +1129,14 @@ fn exact<'a>(entries: &'a [CatalogEntry], query: &str) -> Option<&'a CatalogEntr
         if entry.name.to_lowercase() == wanted {
             return Some(entry);
         }
-        if entry.name.rsplit("__").next().unwrap_or(&entry.name).to_lowercase() == wanted {
+        if entry
+            .name
+            .rsplit("__")
+            .next()
+            .unwrap_or(&entry.name)
+            .to_lowercase()
+            == wanted
+        {
             tails.push(entry);
         }
     }
@@ -1111,7 +1149,11 @@ fn exact<'a>(entries: &'a [CatalogEntry], query: &str) -> Option<&'a CatalogEntr
 
 fn service_of(entry: &CatalogEntry) -> String {
     if entry.source == "mcp" || entry.source == "connectors" {
-        entry.source_name.strip_prefix("mcp-").unwrap_or(&entry.source_name).to_owned()
+        entry
+            .source_name
+            .strip_prefix("mcp-")
+            .unwrap_or(&entry.source_name)
+            .to_owned()
     } else {
         String::new()
     }
@@ -1172,7 +1214,11 @@ pub fn resolve_search(
         let offline: BTreeSet<String> = all_services
             .iter()
             .filter(|service| service.connected == Some(false))
-            .filter(|service| !all_services.iter().any(|other| other.name == service.name && other.connected != Some(false)))
+            .filter(|service| {
+                !all_services
+                    .iter()
+                    .any(|other| other.name == service.name && other.connected != Some(false))
+            })
             .map(|service| service.name.clone())
             .collect();
         if anchored_names.is_subset(&offline) {
@@ -1201,9 +1247,25 @@ pub fn resolve_search(
         .filter(|entry| !entry.semantic)
         .cloned()
         .collect();
-    let ranked = rank(&local, &words_set, anchored, if anchored { None } else { stats }, &stop, &actions);
-    let strong: Vec<Match> = ranked.iter().filter(|hit| hit.tier == "strong").cloned().collect();
-    let partial: Vec<Match> = ranked.iter().filter(|hit| hit.tier == "partial").take(3).cloned().collect();
+    let ranked = rank(
+        &local,
+        &words_set,
+        anchored,
+        if anchored { None } else { stats },
+        &stop,
+        &actions,
+    );
+    let strong: Vec<Match> = ranked
+        .iter()
+        .filter(|hit| hit.tier == "strong")
+        .cloned()
+        .collect();
+    let partial: Vec<Match> = ranked
+        .iter()
+        .filter(|hit| hit.tier == "partial")
+        .take(3)
+        .cloned()
+        .collect();
     if exact_match.is_none() && strong.is_empty() && vendor.is_empty() && !anchored {
         let query_tokens: BTreeSet<String> = tokenize(query).into_iter().collect();
         let direct_hits: Vec<String> = rank(loaded, &words_set, false, None, &stop, &actions)
@@ -1249,7 +1311,10 @@ pub fn resolve_search(
         });
     }
     for hit in merged.iter().chain(partial.iter()) {
-        if !hits.iter().any(|existing| existing.entry.name == hit.entry.name) {
+        if !hits
+            .iter()
+            .any(|existing| existing.entry.name == hit.entry.name)
+        {
             hits.push(hit.clone());
         }
     }
@@ -1264,7 +1329,10 @@ pub fn resolve_search(
     Resolution {
         outcome: outcome.to_owned(),
         unmatched: if outcome == "partial" {
-            partial.first().map(|hit| hit.missing.clone()).unwrap_or_default()
+            partial
+                .first()
+                .map(|hit| hit.missing.clone())
+                .unwrap_or_default()
         } else if outcome == "none" {
             words_set
                 .iter()

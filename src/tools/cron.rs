@@ -418,13 +418,11 @@ fn create_action(home: &ProfileHome, arguments: &Value) -> Result<Value, ToolErr
         ));
     }
 
-    let (paused, paused_reason) = match validate_pause_options(
-        arguments.get("paused"),
-        arguments.get("paused_reason"),
-    ) {
-        Ok(values) => values,
-        Err(error) => return Ok(cron_error(error)),
-    };
+    let (paused, paused_reason) =
+        match validate_pause_options(arguments.get("paused"), arguments.get("paused_reason")) {
+            Ok(values) => values,
+            Err(error) => return Ok(cron_error(error)),
+        };
 
     let timezone_raw = arguments
         .get("timezone")

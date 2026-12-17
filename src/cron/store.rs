@@ -344,20 +344,28 @@ pub fn retire_paused_drafts(
             options.mode(0o600);
         }
         let mut file = options.open(&marker).map_err(|error| {
-            format!("cannot write paused draft retirement marker {}: {error}", marker.display())
+            format!(
+                "cannot write paused draft retirement marker {}: {error}",
+                marker.display()
+            )
         })?;
         file.write_all(b"").map_err(|error| {
-            format!("cannot write paused draft retirement marker {}: {error}", marker.display())
+            format!(
+                "cannot write paused draft retirement marker {}: {error}",
+                marker.display()
+            )
         })?;
         file.sync_all().map_err(|error| {
-            format!("cannot sync paused draft retirement marker {}: {error}", marker.display())
+            format!(
+                "cannot sync paused draft retirement marker {}: {error}",
+                marker.display()
+            )
         })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).map_err(|error| {
-                format!("cannot set paused draft marker permissions: {error}")
-            })?;
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))
+                .map_err(|error| format!("cannot set paused draft marker permissions: {error}"))?;
             if let Ok(directory) = File::open(dir) {
                 let _ = directory.sync_all();
             }

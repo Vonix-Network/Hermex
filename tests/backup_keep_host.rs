@@ -34,10 +34,16 @@ fn messaging_off_disables_only_running_bots_and_preserves_the_rest() {
     assert!(!off.iter().any(|l| l.contains("Slack")), "{off:?}");
     assert!(!off.iter().any(|l| l.contains("API Server")), "{off:?}");
     let telegram = out.get("platforms").unwrap().get("telegram").unwrap();
-    assert_eq!(telegram.get("enabled").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        telegram.get("enabled").and_then(|v| v.as_bool()),
+        Some(false)
+    );
     assert_eq!(telegram.get("token").and_then(|v| v.as_str()), Some("abc"));
     let discord = out.get("platforms").unwrap().get("discord").unwrap();
-    assert_eq!(discord.get("enabled").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        discord.get("enabled").and_then(|v| v.as_bool()),
+        Some(false)
+    );
     let slack = out.get("platforms").unwrap().get("slack").unwrap();
     assert_eq!(slack.get("enabled").and_then(|v| v.as_bool()), Some(false));
     let api = out.get("platforms").unwrap().get("api_server").unwrap();
@@ -53,7 +59,12 @@ fn host_owned_json_lists_only_host_keys() {
     assert!(!keys.iter().any(|value| value == "api_key"));
     let summary = kept_keys_summary(&serde_yaml::from_str("model: x\nother: y\n").unwrap());
     assert_eq!(summary, vec!["model".to_owned()]);
-    let j = messaging_off_json(&json!({"platforms":{"telegram":{"enabled":true}}}), "", None, None);
+    let j = messaging_off_json(
+        &json!({"platforms":{"telegram":{"enabled":true}}}),
+        "",
+        None,
+        None,
+    );
     assert_eq!(j.0["platforms"]["telegram"]["enabled"], json!(false));
     assert_eq!(j.1, vec!["Telegram".to_owned()]);
 }

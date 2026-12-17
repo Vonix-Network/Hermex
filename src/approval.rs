@@ -2006,7 +2006,15 @@ pub const MCP_RELOAD_ALWAYS_SAVE_FAILED: &str = "⚠️ Could not save that pref
 #[must_use]
 pub fn approval_input_words(input_key: &str) -> &'static [&'static str] {
     match input_key {
-        "confirm_once" => &["approve", "approve once", "once", "yes", "y", "ok", "confirm"],
+        "confirm_once" => &[
+            "approve",
+            "approve once",
+            "once",
+            "yes",
+            "y",
+            "ok",
+            "confirm",
+        ],
         "confirm_always" => &["always", "always approve", "remember"],
         "confirm_cancel" => &["cancel", "nevermind", "no", "n", "deny"],
         _ => &[],
@@ -2014,7 +2022,8 @@ pub fn approval_input_words(input_key: &str) -> &'static [&'static str] {
 }
 
 fn normalized_answer(raw: Option<&str>) -> String {
-    raw.map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default()
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 fn word_choice(answer: &str) -> Option<&'static str> {
@@ -2076,7 +2085,11 @@ pub fn gate_on(config: Option<&JsonValue>, key: &str) -> bool {
 pub fn mcp_reload_choice(params: &JsonValue) -> Option<String> {
     let always = params.get("always").and_then(JsonValue::as_bool) == Some(true);
     let confirm = params.get("confirm").and_then(JsonValue::as_bool) == Some(true);
-    mcp_reload_choice_fields(always, confirm, params.get("answer").and_then(JsonValue::as_str))
+    mcp_reload_choice_fields(
+        always,
+        confirm,
+        params.get("answer").and_then(JsonValue::as_str),
+    )
 }
 
 /// Typed variant used by the Rust gateway's strongly typed params.

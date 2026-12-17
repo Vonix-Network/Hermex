@@ -209,7 +209,12 @@ impl ApiTiming {
                 _ => None,
             };
             if let Some(at) = at {
-                let _ = write!(field, " {}={}", name, format_seconds(self.since_send(at).as_secs_f64()));
+                let _ = write!(
+                    field,
+                    " {}={}",
+                    name,
+                    format_seconds(self.since_send(at).as_secs_f64())
+                );
             }
         }
         if let Some(kind) = &self.first_kind {
@@ -253,7 +258,10 @@ impl Default for ApiTimingState {
 impl ApiTimingState {
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(CurrentAttempt { id: 0, timing: None }),
+            inner: Mutex::new(CurrentAttempt {
+                id: 0,
+                timing: None,
+            }),
             next_id: AtomicU64::new(0),
         }
     }
@@ -264,9 +272,15 @@ impl ApiTimingState {
 
     /// Open a fresh attempt clock, owned by the calling thread.
     pub fn start(&self) -> Arc<Mutex<ApiTiming>> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        let id = self
+            .next_id
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
         let timing = Arc::new(Mutex::new(ApiTiming::new()));
-        let mut current = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut current = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         current.id = id;
         current.timing = Some(Arc::clone(&timing));
         drop(current);
@@ -279,7 +293,10 @@ impl ApiTimingState {
     fn current_for_caller(&self) -> Option<Arc<Mutex<ApiTiming>>> {
         let address = self.address();
         let owned = ATTEMPT_OWNER.with(|owners| owners.borrow().get(&address).copied());
-        let current = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(owned) = owned {
             if owned != current.id {
                 return None; // retired worker
@@ -301,14 +318,19 @@ impl ApiTimingState {
 
     pub fn mark_first_output(&self, kind: &str) -> Option<String> {
         let timing = self.current_for_caller()?;
-        let mut guard = timing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = timing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.mark_first_output(kind);
         Some(guard.field().trim().to_string())
     }
 
     /// ` hdr=... first=...` for the current attempt, or empty.
     pub fn field(&self) -> String {
-        let current = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         match &current.timing {
             Some(timing) => timing
                 .lock()
@@ -381,7 +403,9 @@ impl TurnTrace {
     }
 
     pub fn mark(&mut self, hop: &str) {
-        self.marks.entry(hop.to_string()).or_insert_with(Instant::now);
+        self.marks
+            .entry(hop.to_string())
+            .or_insert_with(Instant::now);
     }
 
     pub fn mark_with_note(&mut self, hop: &str, key: &str, value: impl ToString) {
@@ -392,7 +416,8 @@ impl TurnTrace {
     /// Record `<name>_ms` = now - started, rounded to milliseconds.
     pub fn span(&mut self, name: &str, started: Instant) {
         let elapsed_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
-        self.notes.insert(format!("{name}_ms"), elapsed_ms.to_string());
+        self.notes
+            .insert(format!("{name}_ms"), elapsed_ms.to_string());
     }
 
     pub fn line(&self) -> String {
@@ -413,7 +438,10 @@ impl TurnTrace {
         ) {
             notes.insert(
                 "prompt_build_ms".to_string(),
-                built.saturating_duration_since(*start).as_millis().to_string(),
+                built
+                    .saturating_duration_since(*start)
+                    .as_millis()
+                    .to_string(),
             );
         }
         let notes = notes
@@ -445,7 +473,9 @@ fn set_current_trace(trace: Option<Arc<Mutex<TurnTrace>>>) -> Option<Arc<Mutex<T
 pub fn turn_trace_begin(hop: &str, session_id: &str) {
     let existing = current_trace();
     let reuse = existing.as_ref().is_some_and(|trace| {
-        let guard = trace.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = trace
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         !guard.marks.contains_key(hop)
     });
     if reuse {
@@ -561,7 +591,9 @@ pub fn note_first_output(state: &ApiTimingState, kind: &str) -> Option<String> {
     guard.logged = true;
     let timing = state.current_for_caller();
     if let Some(timing) = timing {
-        let timing = timing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let timing = timing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for (hop, at) in [
             ("http_send", Some(timing.send)),
             ("headers", timing.headers),
@@ -572,12 +604,15 @@ pub fn note_first_output(state: &ApiTimingState, kind: &str) -> Option<String> {
                 guard.marks.entry(hop.to_string()).or_insert(at);
             }
         }
-        guard.notes.entry("first_output".to_string()).or_insert_with(|| {
-            timing
-                .first_kind
-                .clone()
-                .unwrap_or_else(|| kind.to_string())
-        });
+        guard
+            .notes
+            .entry("first_output".to_string())
+            .or_insert_with(|| {
+                timing
+                    .first_kind
+                    .clone()
+                    .unwrap_or_else(|| kind.to_string())
+            });
     } else {
         guard.mark("first_delta");
     }
@@ -781,7 +816,11 @@ pub fn emit_stream_drop_line(
         .unwrap_or("Error");
     format!(
         "⚠️ {} stream {} ({}){} — attempt {}/{} dropped, reconnecting",
-        if provider.is_empty() { "provider" } else { provider },
+        if provider.is_empty() {
+            "provider"
+        } else {
+            provider
+        },
         kind,
         type_name,
         suffix,

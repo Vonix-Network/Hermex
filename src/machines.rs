@@ -123,9 +123,7 @@ impl SshTarget {
 
 pub fn validate_port(port: i64) -> MachineResult<u16> {
     if !(1..=65535).contains(&port) {
-        return Err(err(format!(
-            "Unsafe SSH port: {port} (must be 1-65535)."
-        )));
+        return Err(err(format!("Unsafe SSH port: {port} (must be 1-65535).")));
     }
     Ok(port as u16)
 }
@@ -135,9 +133,9 @@ fn valid_host(host: &str) -> bool {
         return false;
     }
     if host.contains(char::is_whitespace)
-        || host.chars().any(|c| {
-            matches!(c, '/' | '\\' | '?' | '#' | '@' | '%') || c.is_control()
-        })
+        || host
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | '?' | '#' | '@' | '%') || c.is_control())
     {
         return false;
     }
@@ -174,9 +172,7 @@ pub fn validate_key_path(key_path: &str) -> MachineResult<()> {
         PathBuf::from(raw)
     };
     if !path.is_absolute() {
-        return Err(err(format!(
-            "SSH key path must be absolute: {key_path:?}."
-        )));
+        return Err(err(format!("SSH key path must be absolute: {key_path:?}.")));
     }
     let metadata = fs::metadata(&path)
         .map_err(|_| err(format!("SSH key file not found: {}", path.display())))?;
@@ -200,16 +196,16 @@ pub fn parse_ssh_target(raw: &str, explicit_port: Option<i64>) -> MachineResult<
     let explicit = explicit_port.map(validate_port).transpose()?;
     let (host, user, port) = if let Some((scheme, rest)) = text.split_once("://") {
         if !scheme.eq_ignore_ascii_case("ssh") {
-            return Err(err(format!(
-                "Expected an ssh:// target, got {scheme}://."
-            )));
+            return Err(err(format!("Expected an ssh:// target, got {scheme}://.")));
         }
         let (authority, tail) = match rest.find(['/', '?', '#']) {
             Some(index) => (&rest[..index], &rest[index..]),
             None => (rest, ""),
         };
         if !tail.is_empty() && tail != "/" {
-            return Err(err("SSH target must not include a path, query, or fragment."));
+            return Err(err(
+                "SSH target must not include a path, query, or fragment.",
+            ));
         }
         let (userinfo, hostport) = match authority.rsplit_once('@') {
             Some((userinfo, hostport)) => (Some(userinfo), hostport),
@@ -295,7 +291,9 @@ fn split_ssh_user_host(text: &str) -> MachineResult<(String, String, Option<u16>
         None => (String::new(), text),
     };
     if user.contains(':') {
-        return Err(err("Do not put a password in an SSH target; use SSH keys or ssh-agent."));
+        return Err(err(
+            "Do not put a password in an SSH target; use SSH keys or ssh-agent.",
+        ));
     }
     let (host, port) = split_ssh_host(rest)?;
     Ok((host, user, port))
@@ -389,10 +387,7 @@ fn normalize_ssh_entry(entry: &mut Map<String, Value>) {
             entry.insert("user".into(), json!(user));
         }
     }
-    let port = entry
-        .get("port")
-        .and_then(Value::as_i64)
-        .unwrap_or(22);
+    let port = entry.get("port").and_then(Value::as_i64).unwrap_or(22);
     if port == 22 {
         entry.remove("port");
     } else {
@@ -416,7 +411,10 @@ fn normalize_ssh_entry(entry: &mut Map<String, Value>) {
 pub fn normalize_registry(doc: Option<&Value>) -> Value {
     let mut connections: Vec<Value> = Vec::new();
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
-    if let Some(rows) = doc.and_then(|doc| doc.get("connections")).and_then(Value::as_array) {
+    if let Some(rows) = doc
+        .and_then(|doc| doc.get("connections"))
+        .and_then(Value::as_array)
+    {
         for row in rows {
             let Some(mut map) = row.as_object().cloned() else {
                 continue;
@@ -432,7 +430,11 @@ pub fn normalize_registry(doc: Option<&Value>) -> Value {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            if id.is_empty() || id == "user" || id == "agent" || !matches!(kind.as_str(), "local" | "ssh" | "remote" | "cloud") {
+            if id.is_empty()
+                || id == "user"
+                || id == "agent"
+                || !matches!(kind.as_str(), "local" | "ssh" | "remote" | "cloud")
+            {
                 continue;
             }
             if !seen_ids.insert(id.clone()) {
@@ -578,7 +580,11 @@ pub fn public_registry(registry: &Value) -> Value {
                 .unwrap_or_default();
             let header_names: Vec<String> = map
                 .remove("headers")
-                .and_then(|headers| headers.as_object().map(|headers| headers.keys().cloned().collect()))
+                .and_then(|headers| {
+                    headers
+                        .as_object()
+                        .map(|headers| headers.keys().cloned().collect())
+                })
                 .unwrap_or_default();
             map.remove("ownerTokens");
             map.insert("tokenSet".into(), json!(!token.is_empty()));
@@ -709,7 +715,9 @@ pub fn save_connection(home: &ProfileHome, payload: &Value) -> MachineResult<(Va
     let id = match requested_id {
         Some(id) => {
             if id == LOCAL_CONNECTION_ID {
-                return Err(err("The id \"local\" is reserved for the local connection."));
+                return Err(err(
+                    "The id \"local\" is reserved for the local connection.",
+                ));
             }
             id.to_owned()
         }
@@ -768,7 +776,12 @@ pub fn save_connection(home: &ProfileHome, payload: &Value) -> MachineResult<(Va
             if !key_path.is_empty() {
                 entry["keyPath"] = json!(key_path);
             }
-            if let Some(value) = object.get("remoteHermesPath").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()) {
+            if let Some(value) = object
+                .get("remoteHermesPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
                 entry["remoteHermesPath"] = json!(value);
             }
             if !remote_profile.is_empty() {
@@ -825,16 +838,22 @@ pub fn save_connection(home: &ProfileHome, payload: &Value) -> MachineResult<(Va
             out.insert("id".into(), json!(id));
             out.insert("kind".into(), json!(kind));
             out.insert("label".into(), json!(label));
-            if let Some(url) = merged.get("url").and_then(Value::as_str).map(str::trim).filter(|url| !url.is_empty()) {
+            if let Some(url) = merged
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+            {
                 out.insert("url".into(), json!(url.trim_end_matches('/')));
             }
-            let auth_mode = if kind == "cloud" && merged.get("token").map(Value::is_null).unwrap_or(true) {
-                "oauth"
-            } else if merged.get("authMode").and_then(Value::as_str) == Some("oauth") {
-                "oauth"
-            } else {
-                "token"
-            };
+            let auth_mode =
+                if kind == "cloud" && merged.get("token").map(Value::is_null).unwrap_or(true) {
+                    "oauth"
+                } else if merged.get("authMode").and_then(Value::as_str) == Some("oauth") {
+                    "oauth"
+                } else {
+                    "token"
+                };
             out.insert("authMode".into(), json!(auth_mode));
             for field in ["name", "org", "token", "headers"] {
                 if let Some(value) = merged.get(field) {
@@ -844,7 +863,10 @@ pub fn save_connection(home: &ProfileHome, payload: &Value) -> MachineResult<(Va
                 }
             }
             if kind == "remote" && auth_mode != "oauth" {
-                let has_token = out.get("token").and_then(Value::as_str).is_some_and(|t| !t.is_empty());
+                let has_token = out
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| !t.is_empty());
                 if !has_token {
                     return Err(err("Remote gateway session token is required."));
                 }
@@ -865,7 +887,8 @@ pub fn save_connection(home: &ProfileHome, payload: &Value) -> MachineResult<(Va
     }
     registry["connections"] = json!(rows);
     let doc = carried_doc(&path, &registry);
-    atomic_json_write(&path, &doc).map_err(|error| err(format!("Could not write connection registry: {error}")))?;
+    atomic_json_write(&path, &doc)
+        .map_err(|error| err(format!("Could not write connection registry: {error}")))?;
     let public = public_registry(&registry)["connections"]
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["id"] == entry["id"]).cloned())
@@ -903,7 +926,8 @@ pub fn remove_connection(home: &ProfileHome, id: &str) -> MachineResult<Value> {
         registry["lastUsed"] = registry["primary"].clone();
     }
     let doc = carried_doc(&path, &registry);
-    atomic_json_write(&path, &doc).map_err(|error| err(format!("Could not write connection registry: {error}")))?;
+    atomic_json_write(&path, &doc)
+        .map_err(|error| err(format!("Could not write connection registry: {error}")))?;
     Ok(target)
 }
 
@@ -920,7 +944,10 @@ fn resolve_entry(home: &ProfileHome, name: &str) -> MachineResult<Value> {
     }
     let key = label_key(needle);
     for row in registry["connections"].as_array().into_iter().flatten() {
-        if row["label"].as_str().is_some_and(|label| label_key(label) == key) {
+        if row["label"]
+            .as_str()
+            .is_some_and(|label| label_key(label) == key)
+        {
             return Ok(row.clone());
         }
     }
@@ -989,10 +1016,7 @@ pub fn list_agent_machines(home: &ProfileHome) -> Vec<AgentMachine> {
             }
             let id = entry["id"].as_str().unwrap_or("").trim().to_owned();
             let host = entry["host"].as_str().unwrap_or("").trim().to_owned();
-            if id.is_empty()
-                || host.is_empty()
-                || RESERVED_DEVICE_NAMES.contains(&id.as_str())
-            {
+            if id.is_empty() || host.is_empty() || RESERVED_DEVICE_NAMES.contains(&id.as_str()) {
                 return None;
             }
             let user = entry["user"].as_str().unwrap_or("").trim().to_owned();
@@ -1092,7 +1116,9 @@ fn classify_ssh_error(stderr: &str) -> &'static str {
         "timeout"
     } else if lower.contains("could not resolve") || lower.contains("name or service not known") {
         "dns-failed"
-    } else if lower.contains("host key verification failed") || lower.contains("remote host identification has changed") {
+    } else if lower.contains("host key verification failed")
+        || lower.contains("remote host identification has changed")
+    {
         "host-key"
     } else if lower.contains("no route to host") || lower.contains("network is unreachable") {
         "network-unreachable"
@@ -1245,7 +1271,9 @@ fn pretty(value: &Value) -> String {
 
 pub fn run(home: &ProfileHome, args: MachinesArgs) -> Result<String, AppError> {
     home.ensure()?;
-    let command = args.command.unwrap_or(MachinesCommand::List { json: false });
+    let command = args
+        .command
+        .unwrap_or(MachinesCommand::List { json: false });
     let json = match &command {
         MachinesCommand::List { json }
         | MachinesCommand::Add { json, .. }
@@ -1274,7 +1302,9 @@ pub fn run(home: &ProfileHome, args: MachinesArgs) -> Result<String, AppError> {
 /// (failed SSH probe, JSON error payload) so tests can inspect it directly.
 pub fn run_with_status(home: &ProfileHome, args: MachinesArgs) -> Result<(String, i32), AppError> {
     home.ensure()?;
-    let command = args.command.unwrap_or(MachinesCommand::List { json: false });
+    let command = args
+        .command
+        .unwrap_or(MachinesCommand::List { json: false });
     let json = match &command {
         MachinesCommand::List { json }
         | MachinesCommand::Add { json, .. }
@@ -1351,7 +1381,11 @@ fn run_inner(
                 };
                 lines.push(format!("{id:<18} {kind:<7} {target}{suffix}"));
             }
-            Ok(Some(if lines.is_empty() { String::new() } else { lines.join("\n") + "\n" }))
+            Ok(Some(if lines.is_empty() {
+                String::new()
+            } else {
+                lines.join("\n") + "\n"
+            }))
         }
         MachinesCommand::Add {
             label,
@@ -1401,10 +1435,18 @@ fn run_inner(
                 entry["id"].as_str().unwrap_or(""),
                 entry["label"].as_str().unwrap_or(""),
                 format_target(&entry),
-                if entry["agentExec"] == json!(true) { "on" } else { "off" }
+                if entry["agentExec"] == json!(true) {
+                    "on"
+                } else {
+                    "off"
+                }
             )];
             if let Some(probe) = &probe {
-                let prefix = if probe.ok() { "Reachable: " } else { "Probe failed " };
+                let prefix = if probe.ok() {
+                    "Reachable: "
+                } else {
+                    "Probe failed "
+                };
                 lines.push(format!("{prefix}{}", probe.summary()));
             }
             Ok(Some(lines.join("\n") + "\n"))
@@ -1440,7 +1482,14 @@ fn run_inner(
                 "agentExec": allow,
             });
             // Carry fixed SSH fields so the update does not lose them.
-            for field in ["host", "user", "port", "keyPath", "remoteHermesPath", "remoteProfile"] {
+            for field in [
+                "host",
+                "user",
+                "port",
+                "keyPath",
+                "remoteHermesPath",
+                "remoteProfile",
+            ] {
                 if let Some(value) = entry.get(field) {
                     payload[field] = value.clone();
                 }
@@ -1491,7 +1540,8 @@ fn run_inner(
                 .map(|entry| probe_ssh_machine(entry, 15))
                 .collect();
             if json_output {
-                let values: Vec<Value> = results.iter().map(|result| result.value.clone()).collect();
+                let values: Vec<Value> =
+                    results.iter().map(|result| result.value.clone()).collect();
                 return Ok(Some(pretty(&json!({"results": values}))));
             }
             let lines: Vec<String> = results

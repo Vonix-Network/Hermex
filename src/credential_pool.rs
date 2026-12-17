@@ -82,34 +82,84 @@ const PERSISTABLE_PROVIDER_SOURCES: &[(&str, &str)] = &[
 ];
 
 const SAFE_SECRETISH_METADATA_KEYS: &[&str] = &[
-    "secret_fingerprint", "secret_source", "token_type", "scope", "client_id",
-    "agent_key_id", "agent_key_expires_at", "agent_key_expires_in",
-    "agent_key_reused", "agent_key_obtained_at", "expires_at", "expires_at_ms",
-    "expires_in", "last_refresh", "last_status", "last_status_at",
-    "last_error_code", "last_error_reason", "last_error_message",
+    "secret_fingerprint",
+    "secret_source",
+    "token_type",
+    "scope",
+    "client_id",
+    "agent_key_id",
+    "agent_key_expires_at",
+    "agent_key_expires_in",
+    "agent_key_reused",
+    "agent_key_obtained_at",
+    "expires_at",
+    "expires_at_ms",
+    "expires_in",
+    "last_refresh",
+    "last_status",
+    "last_status_at",
+    "last_error_code",
+    "last_error_reason",
+    "last_error_message",
     "last_error_reset_at",
 ];
 
 const SECRET_VALUE_KEYS: &[&str] = &[
-    "access_token", "refresh_token", "agent_key", "api_key", "apikey",
-    "api_token", "auth_token", "authorization", "bearer_token", "client_secret",
-    "credential", "credentials", "id_token", "oauth_token", "private_key",
-    "secret_key", "session_token", "password", "secret", "token", "tokens",
+    "access_token",
+    "refresh_token",
+    "agent_key",
+    "api_key",
+    "apikey",
+    "api_token",
+    "auth_token",
+    "authorization",
+    "bearer_token",
+    "client_secret",
+    "credential",
+    "credentials",
+    "id_token",
+    "oauth_token",
+    "private_key",
+    "secret_key",
+    "session_token",
+    "password",
+    "secret",
+    "token",
+    "tokens",
 ];
 
 const SECRET_VALUE_SUFFIXES: &[&str] = &[
-    "_api_key", "_api_token", "_access_token", "_auth_token", "_refresh_token",
-    "_bearer_token", "_client_secret", "_id_token", "_oauth_token",
-    "_private_key", "_session_token", "_secret_key", "_password", "_secret",
-    "_token", "_key",
+    "_api_key",
+    "_api_token",
+    "_access_token",
+    "_auth_token",
+    "_refresh_token",
+    "_bearer_token",
+    "_client_secret",
+    "_id_token",
+    "_oauth_token",
+    "_private_key",
+    "_session_token",
+    "_secret_key",
+    "_password",
+    "_secret",
+    "_token",
+    "_key",
 ];
 
 const POOL_STATUS_FIELDS: &[&str] = &[
-    "last_status", "last_status_at", "last_error_code", "last_error_reason",
-    "last_error_message", "last_error_reset_at",
+    "last_status",
+    "last_status_at",
+    "last_error_code",
+    "last_error_reason",
+    "last_error_message",
+    "last_error_reset_at",
 ];
 const POOL_STATUS_EXTRA_FIELDS: &[&str] = &[
-    "failure_reason", "cooldown_kind", "transient_strikes", "transient_at",
+    "failure_reason",
+    "cooldown_kind",
+    "transient_strikes",
+    "transient_at",
 ];
 
 /// Current UNIX epoch seconds.
@@ -125,7 +175,11 @@ pub fn parse_absolute_timestamp(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(n) => n.as_f64().filter(|v| v.is_finite()).map(|v| {
             // Millisecond epochs from some providers.
-            if v > 1_000_000_000_000.0 { v / 1000.0 } else { v }
+            if v > 1_000_000_000_000.0 {
+                v / 1000.0
+            } else {
+                v
+            }
         }),
         Value::String(text) => {
             let t = text.trim();
@@ -133,7 +187,11 @@ pub fn parse_absolute_timestamp(value: Option<&Value>) -> Option<f64> {
                 return None;
             }
             if let Ok(epoch) = t.parse::<f64>() {
-                return Some(if epoch > 1_000_000_000_000.0 { epoch / 1000.0 } else { epoch });
+                return Some(if epoch > 1_000_000_000_000.0 {
+                    epoch / 1000.0
+                } else {
+                    epoch
+                });
             }
             chrono::DateTime::parse_from_rfc3339(t)
                 .ok()
@@ -171,7 +229,9 @@ fn is_secret_payload_key(key: &str) -> bool {
     if SECRET_VALUE_KEYS.contains(&normalized.as_str()) {
         return true;
     }
-    SECRET_VALUE_SUFFIXES.iter().any(|suffix| normalized.ends_with(suffix))
+    SECRET_VALUE_SUFFIXES
+        .iter()
+        .any(|suffix| normalized.ends_with(suffix))
 }
 
 /// Non-reversible `sha256:<16 hex>` fingerprint of one secret value.
@@ -200,9 +260,19 @@ pub fn is_borrowed_credential_source(source: &str, provider_id: Option<&str>) ->
 }
 
 fn credential_secret_fingerprint(payload: &Map<String, Value>) -> Option<String> {
-    let preferred = ["agent_key", "access_token", "refresh_token", "api_key", "token", "secret"];
+    let preferred = [
+        "agent_key",
+        "access_token",
+        "refresh_token",
+        "api_key",
+        "token",
+        "secret",
+    ];
     for key in preferred {
-        if let Some(fp) = payload.get(key).and_then(|v| fingerprint_secret_value(Some(v))) {
+        if let Some(fp) = payload
+            .get(key)
+            .and_then(|v| fingerprint_secret_value(Some(v)))
+        {
             return Some(fp);
         }
     }
@@ -253,9 +323,18 @@ fn decode_jwt_claims(token: &str) -> Option<Map<String, Value>> {
 /// `(chatgpt_account_id, principal)` of a Codex access token.
 pub fn codex_principal_identity(access_token: &str) -> Option<(String, String)> {
     let claims = decode_jwt_claims(access_token)?;
-    let auth = claims.get("https://api.openai.com/auth").and_then(Value::as_object)?;
-    let account = auth.get("chatgpt_account_id").and_then(Value::as_str)?.trim();
-    let user = auth.get("chatgpt_user_id").and_then(Value::as_str).unwrap_or("").trim();
+    let auth = claims
+        .get("https://api.openai.com/auth")
+        .and_then(Value::as_object)?;
+    let account = auth
+        .get("chatgpt_account_id")
+        .and_then(Value::as_str)?
+        .trim();
+    let user = auth
+        .get("chatgpt_user_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let subject = if !user.is_empty() {
         user
     } else {
@@ -281,7 +360,11 @@ pub fn label_from_token(token: &str, fallback: &str) -> String {
     fallback.to_string()
 }
 
-pub fn normalize_pool_auth_type(provider: &str, token: Option<&str>, auth_type: Option<&str>) -> String {
+pub fn normalize_pool_auth_type(
+    provider: &str,
+    token: Option<&str>,
+    auth_type: Option<&str>,
+) -> String {
     if provider == "anthropic" && token.is_some_and(|t| t.starts_with("sk-ant-oat")) {
         return AUTH_TYPE_OAUTH.to_string();
     }
@@ -386,16 +469,39 @@ fn map_str(payload: &Map<String, Value>, key: &str) -> Option<BTreeMap<String, S
 }
 
 const KNOWN_FIELDS: &[&str] = &[
-    "id", "label", "auth_type", "priority", "source", "access_token", "refresh_token",
-    "last_status", "last_status_at", "last_error_code", "last_error_reason",
-    "last_error_message", "last_error_reset_at", "status_cleared_at", "base_url",
-    "expires_at", "expires_at_ms", "last_refresh", "inference_base_url", "agent_key",
-    "agent_key_expires_at", "request_count", "model_cooldowns", "model_cooldown_kinds",
+    "id",
+    "label",
+    "auth_type",
+    "priority",
+    "source",
+    "access_token",
+    "refresh_token",
+    "last_status",
+    "last_status_at",
+    "last_error_code",
+    "last_error_reason",
+    "last_error_message",
+    "last_error_reset_at",
+    "status_cleared_at",
+    "base_url",
+    "expires_at",
+    "expires_at_ms",
+    "last_refresh",
+    "inference_base_url",
+    "agent_key",
+    "agent_key_expires_at",
+    "request_count",
+    "model_cooldowns",
+    "model_cooldown_kinds",
     "extra",
 ];
 
 impl PooledCredential {
-    pub fn new(provider: impl Into<String>, id: impl Into<String>, access_token: impl Into<String>) -> Self {
+    pub fn new(
+        provider: impl Into<String>,
+        id: impl Into<String>,
+        access_token: impl Into<String>,
+    ) -> Self {
         let provider = provider.into();
         let access_token = access_token.into();
         Self {
@@ -438,8 +544,9 @@ impl PooledCredential {
         let mut credential = Self {
             provider: provider.to_string(),
             id: str_field(payload, "id").unwrap_or_else(random_id),
-            label: str_field(payload, "label")
-                .unwrap_or_else(|| str_field(payload, "source").unwrap_or_else(|| provider.to_string())),
+            label: str_field(payload, "label").unwrap_or_else(|| {
+                str_field(payload, "source").unwrap_or_else(|| provider.to_string())
+            }),
             auth_type: normalize_pool_auth_type(
                 provider,
                 Some(&access_token),
@@ -463,7 +570,10 @@ impl PooledCredential {
             inference_base_url: str_field(payload, "inference_base_url"),
             agent_key: str_field(payload, "agent_key"),
             agent_key_expires_at: str_field(payload, "agent_key_expires_at"),
-            request_count: payload.get("request_count").and_then(Value::as_u64).unwrap_or(0),
+            request_count: payload
+                .get("request_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             model_cooldowns: map_f64(payload, "model_cooldowns"),
             model_cooldown_kinds: map_str(payload, "model_cooldown_kinds"),
             extra,
@@ -487,30 +597,55 @@ impl PooledCredential {
         out.insert("auth_type".into(), Value::String(self.auth_type.clone()));
         out.insert("priority".into(), json!(self.priority));
         out.insert("source".into(), Value::String(self.source.clone()));
-        out.insert("access_token".into(), Value::String(self.access_token.clone()));
-        if let Some(v) = &self.refresh_token { out.insert("refresh_token".into(), Value::String(v.clone())); }
+        out.insert(
+            "access_token".into(),
+            Value::String(self.access_token.clone()),
+        );
+        if let Some(v) = &self.refresh_token {
+            out.insert("refresh_token".into(), Value::String(v.clone()));
+        }
         for (key, value) in [
             ("last_status", self.last_status.clone().map(Value::String)),
-            ("last_error_reason", self.last_error_reason.clone().map(Value::String)),
-            ("last_error_message", self.last_error_message.clone().map(Value::String)),
+            (
+                "last_error_reason",
+                self.last_error_reason.clone().map(Value::String),
+            ),
+            (
+                "last_error_message",
+                self.last_error_message.clone().map(Value::String),
+            ),
             ("base_url", self.base_url.clone().map(Value::String)),
             ("expires_at", self.expires_at.clone().map(Value::String)),
             ("last_refresh", self.last_refresh.clone().map(Value::String)),
-            ("inference_base_url", self.inference_base_url.clone().map(Value::String)),
+            (
+                "inference_base_url",
+                self.inference_base_url.clone().map(Value::String),
+            ),
             ("agent_key", self.agent_key.clone().map(Value::String)),
-            ("agent_key_expires_at", self.agent_key_expires_at.clone().map(Value::String)),
+            (
+                "agent_key_expires_at",
+                self.agent_key_expires_at.clone().map(Value::String),
+            ),
         ] {
-            if let Some(v) = value { out.insert(key.into(), v); }
+            if let Some(v) = value {
+                out.insert(key.into(), v);
+            }
         }
         for (key, value) in [
             ("last_status_at", self.last_status_at),
             ("last_error_reset_at", self.last_error_reset_at),
             ("status_cleared_at", self.status_cleared_at),
         ] {
-            if let Some(v) = value { out.insert(key.into(), json!(v)); }
+            if let Some(v) = value {
+                out.insert(key.into(), json!(v));
+            }
         }
-        if let Some(v) = self.last_error_code { out.insert("last_error_code".into(), json!(v)); }
-        if let Some(v) = self.expires_at_ms { out.insert("expires_at_ms".into(), json!(v)); }
+        if let Some(v) = self.last_error_code {
+            out.insert("last_error_code".into(), json!(v));
+        }
+        if let Some(v) = self.expires_at_ms {
+            out.insert("expires_at_ms".into(), json!(v));
+        }
         if self.request_count != 0 {
             out.insert("request_count".into(), json!(self.request_count));
         }
@@ -546,7 +681,12 @@ impl PooledCredential {
 
     pub fn runtime_api_key(&self) -> String {
         if self.provider == "nous" {
-            if let Some(key) = self.agent_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(key) = self
+                .agent_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 return key.to_string();
             }
         }
@@ -555,7 +695,10 @@ impl PooledCredential {
 
     pub fn runtime_base_url(&self) -> Option<String> {
         if self.provider == "nous" {
-            return self.inference_base_url.clone().or_else(|| self.base_url.clone());
+            return self
+                .inference_base_url
+                .clone()
+                .or_else(|| self.base_url.clone());
         }
         if self.provider == "openai-codex" {
             if let Ok(override_url) = std::env::var("HERMES_CODEX_BASE_URL") {
@@ -591,17 +734,27 @@ pub fn bench_kind(
     normalized_error: &Map<String, Value>,
     failure_reason: Option<&str>,
 ) -> Option<&'static str> {
-    if normalized_error.get("account_window_open").and_then(Value::as_bool) == Some(true) {
+    if normalized_error
+        .get("account_window_open")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
         return Some(COOLDOWN_KIND_TRANSIENT);
     }
-    if normalized_error.get("reset_at").is_some_and(|v| parse_absolute_timestamp(Some(v)).is_some()) {
+    if normalized_error
+        .get("reset_at")
+        .is_some_and(|v| parse_absolute_timestamp(Some(v)).is_some())
+    {
         return Some(COOLDOWN_KIND_WINDOW);
     }
     if failure_reason == Some(FAILURE_REASON_BILLING_UNVERIFIED) {
         return None;
     }
     if status_code == Some(402)
-        || matches!(failure_reason, Some(FAILURE_REASON_BILLING | FAILURE_REASON_USAGE_WINDOW))
+        || matches!(
+            failure_reason,
+            Some(FAILURE_REASON_BILLING | FAILURE_REASON_USAGE_WINDOW)
+        )
     {
         return Some(COOLDOWN_KIND_QUOTA);
     }
@@ -611,8 +764,14 @@ pub fn bench_kind(
     }
     let text = format!(
         "{} {}",
-        normalized_error.get("reason").and_then(Value::as_str).unwrap_or(""),
-        normalized_error.get("message").and_then(Value::as_str).unwrap_or(""),
+        normalized_error
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        normalized_error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
     )
     .to_ascii_lowercase();
     if names_quota_exhaustion(&text) {
@@ -624,9 +783,18 @@ pub fn bench_kind(
 
 fn names_quota_exhaustion(text: &str) -> bool {
     const TOKENS: &[&str] = &[
-        "quota", "usage limit", "usage_limit", "insufficient_quota", "key limit exceeded",
-        "billing hard limit", "spending limit", "credit balance", "out of credits",
-        "allowance", "monthly limit", "plan limit",
+        "quota",
+        "usage limit",
+        "usage_limit",
+        "insufficient_quota",
+        "key limit exceeded",
+        "billing hard limit",
+        "spending limit",
+        "credit balance",
+        "out of credits",
+        "allowance",
+        "monthly limit",
+        "plan limit",
     ];
     let lower = text.to_ascii_lowercase();
     TOKENS.iter().any(|token| lower.contains(token))
@@ -656,7 +824,10 @@ pub fn bench_fields(
     let now = now_seconds();
     let mut extra = row_extra.clone();
     let kind = bench_kind(status_code, normalized_error, failure_reason).map(str::to_string);
-    for (key, value) in [("failure_reason", failure_reason), ("cooldown_kind", kind.as_deref())] {
+    for (key, value) in [
+        ("failure_reason", failure_reason),
+        ("cooldown_kind", kind.as_deref()),
+    ] {
         if let Some(value) = value {
             extra.insert(key.into(), Value::String(value.into()));
         } else {
@@ -724,7 +895,14 @@ fn redact_patterns(text: &str) -> String {
 
 fn redact_token(token: &str) -> String {
     let prefixes = [
-        "sk-", "sk-ant-", "sk-or-", "Bearer", "bearer", "token=", "api_key=", "password=",
+        "sk-",
+        "sk-ant-",
+        "sk-or-",
+        "Bearer",
+        "bearer",
+        "token=",
+        "api_key=",
+        "password=",
     ];
     if token.len() >= 12 && prefixes.iter().any(|p| token.contains(p)) {
         return "***".to_string();
@@ -747,7 +925,10 @@ pub fn normalize_error_context(
         if let Some(value) = context.get(key).and_then(Value::as_str) {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
-                normalized.insert(key.into(), Value::String(redact_error_text(trimmed, known_secrets)));
+                normalized.insert(
+                    key.into(),
+                    Value::String(redact_error_text(trimmed, known_secrets)),
+                );
             }
         }
     }
@@ -773,13 +954,19 @@ pub fn model_cooldown_until(entry: &PooledCredential, model: Option<&str>) -> Op
             .iter()
             .filter(|(m, until)| !is_entitlement_bench(entry, m, **until, now))
             .map(|(_, until)| *until)
-            .fold(None, |acc: Option<f64>, u| Some(acc.map_or(u, |a| a.max(u)))),
+            .fold(None, |acc: Option<f64>, u| {
+                Some(acc.map_or(u, |a| a.max(u)))
+            }),
     };
     until.filter(|u| *u > now)
 }
 
 pub fn is_entitlement_bench(entry: &PooledCredential, model: &str, until: f64, now: f64) -> bool {
-    if let Some(kind) = entry.model_cooldown_kinds.as_ref().and_then(|k| k.get(model)) {
+    if let Some(kind) = entry
+        .model_cooldown_kinds
+        .as_ref()
+        .and_then(|k| k.get(model))
+    {
         return kind == COOLDOWN_KIND_ENTITLEMENT;
     }
     until - now > MODEL_USAGE_WINDOW_CAP_SECONDS
@@ -813,14 +1000,32 @@ pub fn account_window_spent(error_context: Option<&Map<String, Value>>) -> bool 
 }
 
 pub fn usage_allowance_spent(error_context: Option<&Map<String, Value>>) -> bool {
-    let Some(ctx) = error_context else { return false };
-    if ctx.get("subscription_window").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+    let Some(ctx) = error_context else {
+        return false;
+    };
+    if ctx
+        .get("subscription_window")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
         return true;
     }
-    let reason = ctx.get("reason").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-    let message = ctx.get("message").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-    ["usage_limit_reached", "gousagelimit"].iter().any(|t| reason.contains(t))
-        || ["usage limit reached", "usage limit has been reached"].iter().any(|t| message.contains(t))
+    let reason = ctx
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let message = ctx
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ["usage_limit_reached", "gousagelimit"]
+        .iter()
+        .any(|t| reason.contains(t))
+        || ["usage limit reached", "usage limit has been reached"]
+            .iter()
+            .any(|t| message.contains(t))
 }
 
 pub fn exhausted_ttl(
@@ -835,7 +1040,11 @@ pub fn exhausted_ttl(
     }
     if cooldown_kind == Some(COOLDOWN_KIND_TRANSIENT) {
         let brief = transient_bench_seconds(transient_strikes);
-        return if sole_credential { brief.min(EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS) } else { brief };
+        return if sole_credential {
+            brief.min(EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS)
+        } else {
+            brief
+        };
     }
     let base = if error_code == Some(429) {
         EXHAUSTED_TTL_429_SECONDS
@@ -978,8 +1187,9 @@ pub fn auth_json_path(home: &ProfileHome) -> PathBuf {
 
 fn read_json_file(path: &Path) -> Result<Value, AppError> {
     match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|error| AppError::Config(format!("invalid JSON in {}: {error}", path.display()))),
+        Ok(text) => serde_json::from_str(&text).map_err(|error| {
+            AppError::Config(format!("invalid JSON in {}: {error}", path.display()))
+        }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(error) => Err(AppError::Io(error)),
     }
@@ -995,7 +1205,11 @@ fn lock_auth_store(path: &Path) -> Result<fs::File, AppError> {
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let file = fs::OpenOptions::new().create(true).read(true).write(true).open(&lock_path)?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)?;
     rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
         .map_err(|error| AppError::Io(std::io::Error::from_raw_os_error(error.raw_os_error())))?;
     Ok(file)
@@ -1003,11 +1217,16 @@ fn lock_auth_store(path: &Path) -> Result<fs::File, AppError> {
 
 pub fn write_auth_store(home: &ProfileHome, store: &Map<String, Value>) -> Result<(), AppError> {
     let path = auth_json_path(home);
-    let parent = path.parent().ok_or_else(|| AppError::Config("auth.json has no parent".into()))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::Config("auth.json has no parent".into()))?;
     fs::create_dir_all(parent)?;
     if let Ok(meta) = fs::symlink_metadata(&path) {
         if meta.file_type().is_symlink() {
-            return Err(AppError::Config(format!("refusing to write auth store through symlink: {}", path.display())));
+            return Err(AppError::Config(format!(
+                "refusing to write auth store through symlink: {}",
+                path.display()
+            )));
         }
     }
     let _lock = lock_auth_store(&path)?;
@@ -1065,7 +1284,10 @@ pub fn persist_pool_entries(
 ) -> Result<Vec<Value>, AppError> {
     let path = auth_json_path(home);
     let _lock = lock_auth_store(&path)?;
-    let mut store = read_json_file(&path)?.as_object().cloned().unwrap_or_default();
+    let mut store = read_json_file(&path)?
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     let mut pool = store
         .get("credential_pool")
         .and_then(Value::as_object)
@@ -1098,7 +1320,11 @@ pub fn persist_pool_entries(
         let mut merged = local.as_object().cloned().unwrap_or_default();
         let is_cleared = cleared.contains(id);
         // Reference-only local rows never dehydrate the stored token pair.
-        if merged.get("access_token").and_then(Value::as_str).is_none_or(|s| s.is_empty()) {
+        if merged
+            .get("access_token")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.is_empty())
+        {
             if let Some(disk_token) = disk.get("access_token").filter(|v| !v.is_null()) {
                 if disk_token.as_str().is_some_and(|s| !s.is_empty()) {
                     merged.insert("access_token".into(), disk_token.clone());
@@ -1107,19 +1333,31 @@ pub fn persist_pool_entries(
         }
         // A peer's newer health observation wins unless this write explicitly cleared it.
         if !is_cleared {
-            let disk_at = disk.get("last_status_at").and_then(|v| parse_absolute_timestamp(Some(v)));
-            let local_at = merged.get("last_status_at").and_then(|v| parse_absolute_timestamp(Some(v)));
+            let disk_at = disk
+                .get("last_status_at")
+                .and_then(|v| parse_absolute_timestamp(Some(v)));
+            let local_at = merged
+                .get("last_status_at")
+                .and_then(|v| parse_absolute_timestamp(Some(v)));
             if disk_at.is_some() && disk_at > local_at {
                 for field in POOL_STATUS_FIELDS {
                     match disk.get(*field) {
-                        Some(value) => { merged.insert((*field).into(), value.clone()); }
-                        None => { merged.remove(*field); }
+                        Some(value) => {
+                            merged.insert((*field).into(), value.clone());
+                        }
+                        None => {
+                            merged.remove(*field);
+                        }
                     }
                 }
                 for field in POOL_STATUS_EXTRA_FIELDS {
                     match disk.get(*field) {
-                        Some(value) => { merged.insert((*field).into(), value.clone()); }
-                        None => { merged.remove(*field); }
+                        Some(value) => {
+                            merged.insert((*field).into(), value.clone());
+                        }
+                        None => {
+                            merged.remove(*field);
+                        }
                     }
                 }
             }
@@ -1128,7 +1366,10 @@ pub fn persist_pool_entries(
     }
     for local in &incoming {
         if let Some(id) = local.get("id").and_then(Value::as_str) {
-            if !written.iter().any(|w| w.get("id").and_then(Value::as_str) == Some(id)) {
+            if !written
+                .iter()
+                .any(|w| w.get("id").and_then(Value::as_str) == Some(id))
+            {
                 written.push(local.clone());
             }
         }
@@ -1140,13 +1381,18 @@ pub fn persist_pool_entries(
     }
     store.insert("credential_pool".into(), Value::Object(pool));
     store.insert("version".into(), json!(1));
-    store.insert("updated_at".into(), Value::String(chrono::Utc::now().to_rfc3339()));
+    store.insert(
+        "updated_at".into(),
+        Value::String(chrono::Utc::now().to_rfc3339()),
+    );
     write_auth_store_locked(&path, &store)?;
     Ok(written)
 }
 
 fn write_auth_store_locked(path: &Path, store: &Map<String, Value>) -> Result<(), AppError> {
-    let parent = path.parent().ok_or_else(|| AppError::Config("auth.json has no parent".into()))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::Config("auth.json has no parent".into()))?;
     fs::create_dir_all(parent)?;
     let text = serde_json::to_string_pretty(&Value::Object(store.clone()))
         .map_err(|error| AppError::Config(format!("serialize auth store: {error}")))?;
@@ -1364,7 +1610,11 @@ impl CredentialPool {
         }
         if !prune_ids.is_empty() {
             self.entries.retain(|e| !prune_ids.contains(&e.id));
-            if self.current_id.as_ref().is_some_and(|id| prune_ids.contains(id)) {
+            if self
+                .current_id
+                .as_ref()
+                .is_some_and(|id| prune_ids.contains(id))
+            {
                 self.current_id = None;
             }
         }
@@ -1373,7 +1623,13 @@ impl CredentialPool {
             available = available
                 .into_iter()
                 .filter_map(|e| {
-                    eligible_pool_entries(&self.entries, model, Some(&BTreeSet::from([e.id.clone()]))).into_iter().next()
+                    eligible_pool_entries(
+                        &self.entries,
+                        model,
+                        Some(&BTreeSet::from([e.id.clone()])),
+                    )
+                    .into_iter()
+                    .next()
                 })
                 .collect();
         }
@@ -1384,7 +1640,11 @@ impl CredentialPool {
         pick_pool_entry(available, &self.strategy)
     }
 
-    fn record_pick(&mut self, entry: PooledCredential, available_len: usize) -> Option<PooledCredential> {
+    fn record_pick(
+        &mut self,
+        entry: PooledCredential,
+        available_len: usize,
+    ) -> Option<PooledCredential> {
         let id = entry.id.clone();
         if let Some(live) = self.entries.iter_mut().find(|e| e.id == id) {
             live.request_count = live.request_count.saturating_add(1);
@@ -1405,7 +1665,11 @@ impl CredentialPool {
     }
 
     /// Pick the best available entry (counting the use).
-    pub fn select(&mut self, model: Option<&str>, endpoint_url: Option<&str>) -> Option<PooledCredential> {
+    pub fn select(
+        &mut self,
+        model: Option<&str>,
+        endpoint_url: Option<&str>,
+    ) -> Option<PooledCredential> {
         let available = self.available_entries(true, model, endpoint_url);
         let Some(entry) = self.strategy_pick(&available) else {
             self.current_id = None;
@@ -1418,13 +1682,22 @@ impl CredentialPool {
     }
 
     /// The entry `select` would pick now, without counting or persisting.
-    pub fn choose(&mut self, model: Option<&str>, endpoint_url: Option<&str>) -> Option<PooledCredential> {
+    pub fn choose(
+        &mut self,
+        model: Option<&str>,
+        endpoint_url: Option<&str>,
+    ) -> Option<PooledCredential> {
         let available = self.available_entries(false, model, endpoint_url);
         self.strategy_pick(&available)
     }
 
     /// Record a `choose` result as used. None when the entry is no longer available.
-    pub fn commit(&mut self, credential_id: &str, model: Option<&str>, endpoint_url: Option<&str>) -> Option<PooledCredential> {
+    pub fn commit(
+        &mut self,
+        credential_id: &str,
+        model: Option<&str>,
+        endpoint_url: Option<&str>,
+    ) -> Option<PooledCredential> {
         let available = self.available_entries(true, model, endpoint_url);
         let entry = available.into_iter().find(|e| e.id == credential_id)?;
         self.last_no_entries_log_at = None;
@@ -1432,7 +1705,11 @@ impl CredentialPool {
     }
 
     /// Current entry when available, else first available; read-only.
-    pub fn peek(&mut self, model: Option<&str>, endpoint_url: Option<&str>) -> Option<PooledCredential> {
+    pub fn peek(
+        &mut self,
+        model: Option<&str>,
+        endpoint_url: Option<&str>,
+    ) -> Option<PooledCredential> {
         if let Some(current) = self.current().cloned() {
             if model.is_none()
                 && endpoint_url.is_none_or(|ep| credential_pool_entry_serves_endpoint(&current, ep))
@@ -1448,7 +1725,11 @@ impl CredentialPool {
     }
 
     /// Entry once its cooldown lifted; never bumps counters.
-    pub fn reclaim(&mut self, credential_id: &str, model: Option<&str>) -> Option<PooledCredential> {
+    pub fn reclaim(
+        &mut self,
+        credential_id: &str,
+        model: Option<&str>,
+    ) -> Option<PooledCredential> {
         let available = self.available_entries(true, model, None);
         available.into_iter().find(|e| e.id == credential_id)
     }
@@ -1468,7 +1749,11 @@ impl CredentialPool {
         self.available_entries(true, model, None).len()
     }
 
-    pub fn next_available_at(&mut self, model: Option<&str>, endpoint_url: Option<&str>) -> Option<f64> {
+    pub fn next_available_at(
+        &mut self,
+        model: Option<&str>,
+        endpoint_url: Option<&str>,
+    ) -> Option<f64> {
         let available = self.available_entries(false, model, endpoint_url);
         if !available.is_empty() {
             return None;
@@ -1509,8 +1794,17 @@ impl CredentialPool {
             .collect();
         let chosen = below
             .into_iter()
-            .min_by_key(|e| (self.active_leases.get(&e.id).copied().unwrap_or(0), e.priority))
-            .or_else(|| available.iter().min_by_key(|e| self.active_leases.get(&e.id).copied().unwrap_or(0)))?;
+            .min_by_key(|e| {
+                (
+                    self.active_leases.get(&e.id).copied().unwrap_or(0),
+                    e.priority,
+                )
+            })
+            .or_else(|| {
+                available
+                    .iter()
+                    .min_by_key(|e| self.active_leases.get(&e.id).copied().unwrap_or(0))
+            })?;
         let id = chosen.id.clone();
         *self.active_leases.entry(id.clone()).or_insert(0) += 1;
         self.current_id = Some(id.clone());
@@ -1539,12 +1833,22 @@ impl CredentialPool {
         bench: bool,
     ) -> Option<PooledCredential> {
         let (exclude, model) = self.mark_failed_entry(
-            status_code, error_context, api_key_hint, credential_id, failure_reason, model, bench,
+            status_code,
+            error_context,
+            api_key_hint,
+            credential_id,
+            failure_reason,
+            model,
+            bench,
         )?;
         self.rotate_to(&exclude, model.as_deref())
     }
 
-    fn rotate_to(&mut self, exclude: &BTreeSet<String>, model: Option<&str>) -> Option<PooledCredential> {
+    fn rotate_to(
+        &mut self,
+        exclude: &BTreeSet<String>,
+        model: Option<&str>,
+    ) -> Option<PooledCredential> {
         let available: Vec<PooledCredential> = self
             .available_entries(true, model, None)
             .into_iter()
@@ -1592,14 +1896,22 @@ impl CredentialPool {
         let siblings: Vec<String> = self
             .entries
             .iter()
-            .filter(|s| s.id != entry.id && !failed_key.is_empty() && s.runtime_api_key() == failed_key)
+            .filter(|s| {
+                s.id != entry.id && !failed_key.is_empty() && s.runtime_api_key() == failed_key
+            })
             .map(|s| s.id.clone())
             .collect();
         self.mark_exhausted(&entry.id, status_code, error_context, failure_reason, bench);
         let mut exclude = BTreeSet::from([entry.id.clone()]);
         if identity_supplied && !failed_key.is_empty() {
             for sibling_id in siblings {
-                self.mark_exhausted(&sibling_id, status_code, error_context, failure_reason, bench);
+                self.mark_exhausted(
+                    &sibling_id,
+                    status_code,
+                    error_context,
+                    failure_reason,
+                    bench,
+                );
                 exclude.insert(sibling_id);
             }
         }
@@ -1660,12 +1972,18 @@ impl CredentialPool {
         if model.is_none_or(|m| m.is_empty()) || account_window_spent(error_context) {
             return false;
         }
-        if matches!(failure_reason, Some("model_entitlement" | FAILURE_REASON_USAGE_WINDOW)) {
+        if matches!(
+            failure_reason,
+            Some("model_entitlement" | FAILURE_REASON_USAGE_WINDOW)
+        ) {
             return true;
         }
         self.provider == "anthropic"
             && status_code == Some(429)
-            && !matches!(failure_reason, Some(FAILURE_REASON_BILLING | FAILURE_REASON_BILLING_UNVERIFIED))
+            && !matches!(
+                failure_reason,
+                Some(FAILURE_REASON_BILLING | FAILURE_REASON_BILLING_UNVERIFIED)
+            )
     }
 
     fn cool_down_model(
@@ -1680,10 +1998,15 @@ impl CredentialPool {
         };
         let now = now_seconds();
         let (kind, until, strike) = if failure_reason == Some("model_entitlement") {
-            (COOLDOWN_KIND_ENTITLEMENT.to_string(), now + MODEL_ENTITLEMENT_BENCH_SECONDS, None)
+            (
+                COOLDOWN_KIND_ENTITLEMENT.to_string(),
+                now + MODEL_ENTITLEMENT_BENCH_SECONDS,
+                None,
+            )
         } else {
             let normalized = normalize_error_context(error_context, &[]);
-            let (kind, reset_at, extra) = bench_fields(&entry.extra, Some(429), &normalized, failure_reason);
+            let (kind, reset_at, extra) =
+                bench_fields(&entry.extra, Some(429), &normalized, failure_reason);
             let kind = kind.unwrap_or_else(|| COOLDOWN_KIND_WINDOW.to_string());
             let strike = if kind == COOLDOWN_KIND_TRANSIENT {
                 extra.get("transient_strikes").and_then(Value::as_i64)
@@ -1706,7 +2029,9 @@ impl CredentialPool {
         };
         let failed_key = entry.runtime_api_key();
         for scoped in &mut self.entries {
-            if scoped.id != entry_id && (failed_key.is_empty() || scoped.runtime_api_key() != failed_key) {
+            if scoped.id != entry_id
+                && (failed_key.is_empty() || scoped.runtime_api_key() != failed_key)
+            {
                 continue;
             }
             let cooldowns = scoped.model_cooldowns.get_or_insert_with(BTreeMap::new);
@@ -1717,7 +2042,9 @@ impl CredentialPool {
                 .get_or_insert_with(BTreeMap::new)
                 .insert(model.to_string(), kind.clone());
             if let Some(strike) = strike {
-                scoped.extra.insert("transient_strikes".into(), json!(strike));
+                scoped
+                    .extra
+                    .insert("transient_strikes".into(), json!(strike));
                 scoped.extra.insert("transient_at".into(), json!(now));
             }
         }
@@ -1750,19 +2077,35 @@ impl CredentialPool {
         let terminal = entry.last_status.as_deref() == Some(STATUS_DEAD)
             || (!bench
                 && (raw_reason == CREDENTIAL_PERSIST_FAILED_REASON
-                    || (status_code == Some(401) && TERMINAL_AUTH_REASONS.contains(&raw_reason.as_str()))));
-        let (kind, reset_at, extra) = bench_fields(&entry.extra, status_code, &normalized, failure_reason);
+                    || (status_code == Some(401)
+                        && TERMINAL_AUTH_REASONS.contains(&raw_reason.as_str()))));
+        let (kind, reset_at, extra) =
+            bench_fields(&entry.extra, status_code, &normalized, failure_reason);
         let now = now_seconds();
         if let Some(live) = self.entries.iter_mut().find(|e| e.id == entry_id) {
-            live.last_status = Some(if terminal { STATUS_DEAD } else { STATUS_EXHAUSTED }.into());
+            live.last_status = Some(
+                if terminal {
+                    STATUS_DEAD
+                } else {
+                    STATUS_EXHAUSTED
+                }
+                .into(),
+            );
             live.last_status_at = Some(now);
             live.last_error_code = status_code;
-            live.last_error_reason = normalized.get("reason").and_then(Value::as_str).map(str::to_string);
-            live.last_error_message = normalized.get("message").and_then(Value::as_str).map(str::to_string);
+            live.last_error_reason = normalized
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            live.last_error_message = normalized
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             live.last_error_reset_at = reset_at;
             live.extra = extra;
             if let Some(kind) = kind {
-                live.extra.insert("cooldown_kind".into(), Value::String(kind));
+                live.extra
+                    .insert("cooldown_kind".into(), Value::String(kind));
             }
             if terminal {
                 live.model_cooldowns = None;
@@ -1805,7 +2148,11 @@ impl CredentialPool {
         let sole = live.len() <= 1;
         let benched: BTreeMap<&str, f64> = live
             .iter()
-            .filter_map(|e| exhausted_until(e, sole).filter(|u| *u > now).map(|u| (e.id.as_str(), u)))
+            .filter_map(|e| {
+                exhausted_until(e, sole)
+                    .filter(|u| *u > now)
+                    .map(|u| (e.id.as_str(), u))
+            })
             .collect();
         if !live.is_empty() && benched.len() == live.len() {
             let resets = benched.values().copied().reduce(f64::min).unwrap_or(now);
@@ -1895,7 +2242,11 @@ impl CredentialPool {
         stale_ids.len()
     }
 
-    pub fn set_extra(&mut self, credential_id: &str, values: &BTreeMap<String, Value>) -> Option<PooledCredential> {
+    pub fn set_extra(
+        &mut self,
+        credential_id: &str,
+        values: &BTreeMap<String, Value>,
+    ) -> Option<PooledCredential> {
         let live = self.entries.iter_mut().find(|e| e.id == credential_id)?;
         for (key, value) in values {
             live.extra.insert(key.clone(), value.clone());
@@ -1986,11 +2337,18 @@ impl CredentialPool {
                 Some(format!("Ambiguous credential label \"{raw}\". Use the numeric index or entry id instead.")),
             );
         }
-        (None, None, Some(format!("No credential matching \"{raw}\".")))
+        (
+            None,
+            None,
+            Some(format!("No credential matching \"{raw}\".")),
+        )
     }
 
     /// Add an entry at the end; raises when the store did not keep the row.
-    pub fn add_entry(&mut self, mut entry: PooledCredential) -> Result<PooledCredential, CredentialNotSavedError> {
+    pub fn add_entry(
+        &mut self,
+        mut entry: PooledCredential,
+    ) -> Result<PooledCredential, CredentialNotSavedError> {
         entry.priority = next_priority(&self.entries);
         entry.provider = self.provider.clone();
         entry.normalize_auth_type();
@@ -2023,11 +2381,16 @@ impl CredentialPool {
 
     // ── Persistence ─────────────────────────────────────────────────────────
 
-    fn persist(&self, removed_ids: &[String], status_cleared_ids: &[String]) -> Result<(), AppError> {
+    fn persist(
+        &self,
+        removed_ids: &[String],
+        status_cleared_ids: &[String],
+    ) -> Result<(), AppError> {
         let Some(home) = self.home.as_ref() else {
             return Ok(());
         };
-        let rows: Vec<Map<String, Value>> = self.entries.iter().map(PooledCredential::to_dict).collect();
+        let rows: Vec<Map<String, Value>> =
+            self.entries.iter().map(PooledCredential::to_dict).collect();
         persist_pool_entries(home, &self.provider, &rows, removed_ids, status_cleared_ids)?;
         Ok(())
     }
@@ -2052,7 +2415,9 @@ fn env_prefer_dotenv(home: Option<&ProfileHome>, name: &str) -> Option<String> {
         if let Ok(text) = fs::read_to_string(home.env_path()) {
             for line in text.lines() {
                 let line = line.trim();
-                let Some((key, value)) = line.split_once('=') else { continue };
+                let Some((key, value)) = line.split_once('=') else {
+                    continue;
+                };
                 if key.trim() == name {
                     let value = value.trim().trim_matches('"').trim_matches('\'');
                     if !value.is_empty() {
@@ -2071,11 +2436,18 @@ fn env_binding_is_current(name: &str, token: &str) -> bool {
 
 /// The public suffix of an `env:VAR` source, or None.
 pub fn env_source_var(source: &str) -> Option<&str> {
-    source.strip_prefix("env:").map(str::trim).filter(|s| !s.is_empty())
+    source
+        .strip_prefix("env:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 /// Hydrate reference-only env-backed rows from their live source.
-pub fn hydrate_pool_rows(provider: &str, entries: &mut [PooledCredential], home: Option<&ProfileHome>) {
+pub fn hydrate_pool_rows(
+    provider: &str,
+    entries: &mut [PooledCredential],
+    home: Option<&ProfileHome>,
+) {
     for entry in entries {
         entry.provider = provider.to_string();
         entry.normalize_auth_type();
@@ -2087,7 +2459,9 @@ pub fn hydrate_pool_rows(provider: &str, entries: &mut [PooledCredential], home:
             // Manual rows carry their own secret.
         } else if entry.source == "claude_code" && entry.access_token.is_empty() {
             if let Some(home_dir) = std::env::var_os("HOME") {
-                let path = PathBuf::from(home_dir).join(".claude").join(".credentials.json");
+                let path = PathBuf::from(home_dir)
+                    .join(".claude")
+                    .join(".credentials.json");
                 if let Ok(text) = fs::read_to_string(path) {
                     if let Ok(value) = serde_json::from_str::<Value>(&text) {
                         if let Some(token) = value
@@ -2132,7 +2506,9 @@ fn upsert_entry(
         }
     }
     if matching.is_empty() {
-        payload.entry("id").or_insert_with(|| Value::String(random_id()));
+        payload
+            .entry("id")
+            .or_insert_with(|| Value::String(random_id()));
         payload
             .entry("priority")
             .or_insert_with(|| json!(next_priority(entries)));
@@ -2169,21 +2545,38 @@ fn upsert_entry(
         }
         match key.as_str() {
             "label" => {
-                if let Some(v) = value.as_str() { updated.label = v.to_string(); changed = true; }
+                if let Some(v) = value.as_str() {
+                    updated.label = v.to_string();
+                    changed = true;
+                }
             }
             "auth_type" => {
-                if let Some(v) = value.as_str() { updated.auth_type = v.to_string(); changed = true; }
+                if let Some(v) = value.as_str() {
+                    updated.auth_type = v.to_string();
+                    changed = true;
+                }
             }
             "access_token" => {
-                if let Some(v) = value.as_str() { if updated.access_token != v { updated.access_token = v.to_string(); changed = true; } }
+                if let Some(v) = value.as_str() {
+                    if updated.access_token != v {
+                        updated.access_token = v.to_string();
+                        changed = true;
+                    }
+                }
             }
             "refresh_token" => {
                 let v = value.as_str().map(str::to_string);
-                if updated.refresh_token != v { updated.refresh_token = v; changed = true; }
+                if updated.refresh_token != v {
+                    updated.refresh_token = v;
+                    changed = true;
+                }
             }
             "base_url" => {
                 let v = value.as_str().map(str::to_string);
-                if updated.base_url != v { updated.base_url = v; changed = true; }
+                if updated.base_url != v {
+                    updated.base_url = v;
+                    changed = true;
+                }
             }
             "auth_type_ignored" => {}
             _ => {
@@ -2212,7 +2605,11 @@ fn upsert_entry(
     changed || had_duplicates
 }
 
-fn seed_env_rows(provider: &str, entries: &mut Vec<PooledCredential>, home: Option<&ProfileHome>) -> bool {
+fn seed_env_rows(
+    provider: &str,
+    entries: &mut Vec<PooledCredential>,
+    home: Option<&ProfileHome>,
+) -> bool {
     let mut changed = false;
     let mut candidates: Vec<String> = Vec::new();
     match provider {
@@ -2254,7 +2651,10 @@ fn seed_env_rows(provider: &str, entries: &mut Vec<PooledCredential>, home: Opti
             let mut payload = Map::new();
             payload.insert("auth_type".into(), Value::String(auth_type.into()));
             payload.insert("access_token".into(), Value::String(value.clone()));
-            payload.insert("label".into(), Value::String(label_from_token(&value, &source)));
+            payload.insert(
+                "label".into(),
+                Value::String(label_from_token(&value, &source)),
+            );
             if let Some(url) = base_url {
                 payload.insert("base_url".into(), Value::String(url.to_string()));
             }
@@ -2270,7 +2670,11 @@ fn seed_singleton_rows(
     entries: &mut Vec<PooledCredential>,
     store: &Map<String, Value>,
 ) -> bool {
-    let Some(state) = store.get("providers").and_then(|p| p.get(provider)).and_then(Value::as_object) else {
+    let Some(state) = store
+        .get("providers")
+        .and_then(|p| p.get(provider))
+        .and_then(Value::as_object)
+    else {
         return false;
     };
     let tokens = state.get("tokens").and_then(Value::as_object);
@@ -2331,7 +2735,10 @@ pub fn load_pool(home: &ProfileHome, provider: &str) -> Result<CredentialPool, A
 }
 
 /// Read a single provider's rows as hydrated `PooledCredential`s.
-pub fn hydrate_stored_rows(home: &ProfileHome, provider: &str) -> Result<Vec<PooledCredential>, AppError> {
+pub fn hydrate_stored_rows(
+    home: &ProfileHome,
+    provider: &str,
+) -> Result<Vec<PooledCredential>, AppError> {
     let raw = read_credential_pool(home, Some(provider))?;
     let rows = raw.get(provider).cloned().unwrap_or_default();
     let mut entries: Vec<PooledCredential> = rows

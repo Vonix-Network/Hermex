@@ -2573,7 +2573,6 @@ pub fn stt_segment_target(
     target
 }
 
-
 /// A speech-to-text provider pair already checked by the caller (v1.0.5
 /// `speech.transcription.transcriber`: `_transcribe_prepared_audio(..., route=...)`).
 #[derive(Debug, Clone, PartialEq)]

@@ -313,7 +313,11 @@ fn handle_video_generate(context: &ToolContext, arguments: &Value) -> Result<Val
     context.check()?;
     // Reference media is validated before prompting or provider resolution so a blank or
     // malformed entry is refused rather than silently dropped into a text job.
-    for key in ["reference_image_urls", "reference_video_urls", "reference_audio_urls"] {
+    for key in [
+        "reference_image_urls",
+        "reference_video_urls",
+        "reference_audio_urls",
+    ] {
         crate::video_generation::checked_media_list(key, arguments.get(key)).map_err(invalid)?;
     }
     crate::video_generation::checked_media_str("end_image_url", arguments.get("end_image_url"))
@@ -348,8 +352,7 @@ fn handle_video_generate(context: &ToolContext, arguments: &Value) -> Result<Val
             ),
         ));
     }
-    let model = configured(context, "video_gen.model")
-        .unwrap_or_else(|| "pixverse-v6".to_owned());
+    let model = configured(context, "video_gen.model").unwrap_or_else(|| "pixverse-v6".to_owned());
     let managed = provider == "nous";
     let rollout = crate::video_generation::RolloutState::default();
     let caps = crate::video_generation::capabilities(&model, managed, &rollout);
@@ -396,8 +399,9 @@ fn handle_video_generate(context: &ToolContext, arguments: &Value) -> Result<Val
             return Err(invalid(message));
         }
     }
-    let end_image = crate::video_generation::checked_media_str("end_image_url", arguments.get("end_image_url"))
-        .map_err(invalid)?;
+    let end_image =
+        crate::video_generation::checked_media_str("end_image_url", arguments.get("end_image_url"))
+            .map_err(invalid)?;
     if end_image.is_some() && caps.get("supports_end_image") != Some(&Value::Bool(true)) {
         let message = match reasons.get("end_image_url").and_then(Value::as_str) {
             Some(reason) => format!("end_image_url: {reason}."),
@@ -409,7 +413,13 @@ fn handle_video_generate(context: &ToolContext, arguments: &Value) -> Result<Val
         let motions: Vec<String> = caps
             .get("camera_motions")
             .and_then(Value::as_array)
-            .map(|values| values.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default();
         if !motions.iter().any(|allowed| allowed == &motion) {
             let message = if motions.is_empty() {

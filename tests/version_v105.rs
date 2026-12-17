@@ -30,7 +30,10 @@ fn runtime_and_cli_version_strings_are_1_0_5() {
     assert_eq!(hermes_agent_rs::acp::AGENT_VERSION, VERSION);
     let command = Cli::command();
     assert_eq!(command.get_version(), Some(VERSION));
-    assert_eq!(catalog::catalog().version, format!("hermes-agent {VERSION}"));
+    assert_eq!(
+        catalog::catalog().version,
+        format!("hermes-agent {VERSION}")
+    );
 }
 
 #[test]

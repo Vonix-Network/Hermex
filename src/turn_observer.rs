@@ -165,7 +165,11 @@ impl TurnEndEvent {
             "failure_resets_at".into(),
             self.failure
                 .failure_resets_at
-                .map(|value| serde_json::Number::from_f64(value).map(Value::Number).unwrap_or(Value::Null))
+                .map(|value| {
+                    serde_json::Number::from_f64(value)
+                        .map(Value::Number)
+                        .unwrap_or(Value::Null)
+                })
                 .unwrap_or(Value::Null),
         );
         fields.insert(
@@ -205,7 +209,11 @@ pub fn mark_turn_started(
 ) -> bool {
     OBSERVATIONS.with(|stack| {
         let mut stack = stack.borrow_mut();
-        let Some(observation) = stack.iter_mut().rev().find(|obs| obs.agent_key == agent_key) else {
+        let Some(observation) = stack
+            .iter_mut()
+            .rev()
+            .find(|obs| obs.agent_key == agent_key)
+        else {
             return false;
         };
         observation.pending = Some(PendingTurn { turn_id, identity });
@@ -217,7 +225,11 @@ pub fn mark_turn_started(
 pub fn mark_turn_finished(agent_key: usize, turn_id: &Value) -> bool {
     OBSERVATIONS.with(|stack| {
         let mut stack = stack.borrow_mut();
-        let Some(observation) = stack.iter_mut().rev().find(|obs| obs.agent_key == agent_key) else {
+        let Some(observation) = stack
+            .iter_mut()
+            .rev()
+            .find(|obs| obs.agent_key == agent_key)
+        else {
             return false;
         };
         let matches = observation
@@ -235,7 +247,11 @@ pub fn mark_turn_finished(agent_key: usize, turn_id: &Value) -> bool {
 pub fn set_turn_result(agent_key: usize, result: TurnResult) -> bool {
     OBSERVATIONS.with(|stack| {
         let mut stack = stack.borrow_mut();
-        let Some(observation) = stack.iter_mut().rev().find(|obs| obs.agent_key == agent_key) else {
+        let Some(observation) = stack
+            .iter_mut()
+            .rev()
+            .find(|obs| obs.agent_key == agent_key)
+        else {
             return false;
         };
         observation.result = Some(result);
@@ -272,7 +288,9 @@ impl ObserveTurnGuard {
     fn take_observation(&mut self) -> Option<(Observation, bool)> {
         OBSERVATIONS.with(|stack| {
             let mut stack = stack.borrow_mut();
-            let position = stack.iter().rposition(|obs| obs.agent_key == self.agent_key)?;
+            let position = stack
+                .iter()
+                .rposition(|obs| obs.agent_key == self.agent_key)?;
             let mut observation = stack.remove(position);
             if let Some(result) = self.result.take() {
                 observation.result = Some(result);
@@ -295,8 +313,7 @@ impl ObserveTurnGuard {
         let result = observation.result.unwrap_or_default();
         let interrupted = result.interrupted;
         let completed = result.completed && !error && !interrupted;
-        let failed =
-            !interrupted && (error || result.failed || (!completed && result.error));
+        let failed = !interrupted && (error || result.failed || (!completed && result.error));
         let exit_reason = result
             .turn_exit_reason
             .clone()

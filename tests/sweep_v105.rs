@@ -3,26 +3,20 @@
 //! notices, cron pause/draft invariants, pinned STT routes, and PM dependency
 //! environment refusal.
 
-use hermes_agent_rs::cron::delivery::{
-    resolve_shared_route_adapters, stamp_relay_profile,
-};
-use hermes_agent_rs::cron::store::{
-    retired_draft_marker_path, retire_paused_drafts, save_jobs,
-};
+use hermes_agent_rs::cron::delivery::{resolve_shared_route_adapters, stamp_relay_profile};
+use hermes_agent_rs::cron::store::{retire_paused_drafts, retired_draft_marker_path, save_jobs};
 use hermes_agent_rs::cron::{immutable_update_field, validate_pause_options};
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::persistence::authority::{
     cancelled_delegation_payload, without_retry_payload,
 };
 use hermes_agent_rs::persistence::{
-    retry_input, PruneReport, SessionStore, SESSION_CHANGE_JOURNAL, SESSIONS_LIST_REVISION_TRIGGERS,
-    REPLY_SURFACES,
+    retry_input, PruneReport, SessionStore, REPLY_SURFACES, SESSIONS_LIST_REVISION_TRIGGERS,
+    SESSION_CHANGE_JOURNAL,
 };
 use hermes_agent_rs::speech::{resolve_stt_route, PinnedSttRoute};
 use hermes_agent_rs::terminal::ssh::SshEnvironmentOptions;
-use hermes_agent_rs::terminal::{
-    bound_env_type, task_env_type, ProcessRegistry, TerminalSpec,
-};
+use hermes_agent_rs::terminal::{bound_env_type, task_env_type, ProcessRegistry, TerminalSpec};
 use hermes_agent_rs::tools::{DispatchRequest, DispatchStatus, ToolRuntime};
 use hermes_agent_rs::util::{booleans, path_containment};
 use serde_json::{json, Map, Value};
@@ -266,7 +260,10 @@ fn terminal_bound_environment_and_ssh_options_follow_v105() {
     }));
     assert!(options.sync_files);
     assert!(!options.passthrough_env);
-    assert!(options.validate().is_ok(), "empty user allowed when enabled");
+    assert!(
+        options.validate().is_ok(),
+        "empty user allowed when enabled"
+    );
 
     let refused = SshEnvironmentOptions::from_json(&json!({
         "host": "example.com",
@@ -296,19 +293,14 @@ fn completion_notice_armed_after_finish_is_delivered_once() {
     assert!(!notices[0].running);
     assert_eq!(notices[0].stdout, "done");
     assert!(registry.take_completion_notices("owner-a").is_empty());
-    assert!(registry
-        .arm_completion_notice("owner-b", &id)
-        .is_err());
+    assert!(registry.arm_completion_notice("owner-b", &id).is_err());
 }
 
 #[test]
 fn completion_notice_armed_while_running_fires_on_finish() {
     let registry = ProcessRegistry::new();
     let id = registry
-        .register(
-            "owner-a",
-            TerminalSpec::new("sleep 0.15; printf finished"),
-        )
+        .register("owner-a", TerminalSpec::new("sleep 0.15; printf finished"))
         .unwrap();
     registry.arm_completion_notice("owner-a", &id).unwrap();
     assert!(registry.take_completion_notices("owner-a").is_empty());
@@ -329,7 +321,10 @@ fn cron_pause_validation_and_immutable_fields_match_v105() {
     );
     assert_eq!(
         validate_pause_options(Some(&json!(true)), None).unwrap(),
-        (true, Some("Created paused; awaiting operator approval.".to_owned()))
+        (
+            true,
+            Some("Created paused; awaiting operator approval.".to_owned())
+        )
     );
     assert_eq!(
         validate_pause_options(Some(&json!(false)), None).unwrap(),
@@ -535,19 +530,21 @@ fn cron_remove_writes_paused_draft_retirement_marker() {
         ("id".to_owned(), json!("job-draft")),
         ("name".to_owned(), json!("Draft job")),
         ("prompt".to_owned(), json!("hello")),
-        ("schedule".to_owned(), json!({"kind": "interval", "interval_seconds": 1800})),
+        (
+            "schedule".to_owned(),
+            json!({"kind": "interval", "interval_seconds": 1800}),
+        ),
         ("schedule_display".to_owned(), json!("every 30m")),
         ("state".to_owned(), json!("paused")),
-        ("paused_draft".to_owned(), json!({"id": "receipt-1", "digest": "abc"})),
+        (
+            "paused_draft".to_owned(),
+            json!({"id": "receipt-1", "digest": "abc"}),
+        ),
     ])];
     save_jobs(&home, &jobs).unwrap();
     let runtime = ToolRuntime::production_for_home(home.clone());
-    let (_, body) = call(
-        &runtime,
-        json!({"action": "remove", "job_id": "job-draft"}),
-    );
+    let (_, body) = call(&runtime, json!({"action": "remove", "job_id": "job-draft"}));
     assert_eq!(body["success"], json!(true), "body: {body}");
     let marker = retired_draft_marker_path(&dir, "receipt-1");
     assert!(marker.exists(), "remove must retire the paused draft key");
 }
-

@@ -36,12 +36,7 @@ pub const PROVIDER_IDENTIFIER_MAX_LENGTH: usize = 64;
 pub const PACKAGE_SCHEMA_VERSION: &str = "hermes.shared_metrics.v4";
 
 pub const DELIVERY_EVENTS: &[&str] = &[
-    "deferred",
-    "sent",
-    "rejected",
-    "expired",
-    "overflow",
-    "retried",
+    "deferred", "sent", "rejected", "expired", "overflow", "retried",
 ];
 pub const ROUTE_CLASSES: &[&str] = &["other", "portal", "unknown", "welcome"];
 pub const PROVIDER_KINDS: &[&str] = &["custom", "local", "shipped", "unresolved"];
@@ -85,7 +80,13 @@ pub const TASK_END_REASONS: &[&str] = &[
     "unknown",
     "user_cancelled",
 ];
-pub const TASK_TERMINATIONS: &[&str] = &["none", "system_aborted", "timed_out", "unknown", "user_cancelled"];
+pub const TASK_TERMINATIONS: &[&str] = &[
+    "none",
+    "system_aborted",
+    "timed_out",
+    "unknown",
+    "user_cancelled",
+];
 pub const MODEL_CALL_ROLES: &[&str] = &["auxiliary", "primary"];
 pub const MODEL_OUTCOMES: &[&str] = &["cancelled", "failed", "success"];
 pub const MODEL_ERROR_CLASSES: &[&str] = &[
@@ -106,13 +107,8 @@ pub const MODEL_ERROR_CLASSES: &[&str] = &[
     "timeout",
     "unknown",
 ];
-pub const EXTENSION_INSTALL_ORIGINS: &[&str] = &[
-    "agent",
-    "default",
-    "migration",
-    "user",
-    "unknown",
-];
+pub const EXTENSION_INSTALL_ORIGINS: &[&str] =
+    &["agent", "default", "migration", "user", "unknown"];
 pub const CLIENT_OS_FAMILIES: &[&str] = &["android", "linux", "macos", "unknown", "windows"];
 pub const CLIENT_ARCHITECTURES: &[&str] = &["arm", "arm64", "unknown", "x86", "x86_64"];
 pub const CLIENT_INSTALL_METHODS: &[&str] = &[
@@ -126,9 +122,21 @@ pub const CLIENT_INSTALL_METHODS: &[&str] = &[
     "pip",
     "unknown",
 ];
-pub const CLIENT_RESOURCE_KEYS: &[&str] = &["architecture", "hermes_version", "install_method", "os_family"];
+pub const CLIENT_RESOURCE_KEYS: &[&str] = &[
+    "architecture",
+    "hermes_version",
+    "install_method",
+    "os_family",
+];
 
-pub const DURATION_BUCKETS: &[&str] = &["1s_to_5s", "2m_to_10m", "30s_to_2m", "5s_to_30s", "gte_10m", "lt_1s"];
+pub const DURATION_BUCKETS: &[&str] = &[
+    "1s_to_5s",
+    "2m_to_10m",
+    "30s_to_2m",
+    "5s_to_30s",
+    "gte_10m",
+    "lt_1s",
+];
 pub const COUNT_BUCKETS: &[&str] = &["0", "1", "2", "3_to_5", "6_to_10", "gte_11"];
 pub const SIZE_BUCKETS: &[&str] = &[
     "0",
@@ -232,7 +240,9 @@ pub fn client_resource_is_valid(resource: &Value) -> bool {
         return false;
     };
     map.len() == CLIENT_RESOURCE_KEYS.len()
-        && CLIENT_RESOURCE_KEYS.iter().all(|key| map.contains_key(*key))
+        && CLIENT_RESOURCE_KEYS
+            .iter()
+            .all(|key| map.contains_key(*key))
         && in_set(CLIENT_OS_FAMILIES, &resource["os_family"])
         && in_set(CLIENT_ARCHITECTURES, &resource["architecture"])
         && in_set(CLIENT_INSTALL_METHODS, &resource["install_method"])
@@ -256,20 +266,36 @@ pub fn counter_dimensions_are_valid(metric: &str, dimensions: &Value) -> bool {
         DELIVERY_METRIC => map.len() == 1 && has("event") && in_set(DELIVERY_EVENTS, get("event")),
         TASK_RECONCILIATION_METRIC | TASK_RECONCILIATION_MARK => {
             map.len() == 3
-                && in_set(
-                    TASK_RECONCILIATION_EVENTS,
-                    get("event"),
-                )
+                && in_set(TASK_RECONCILIATION_EVENTS, get("event"))
                 && in_set(EXECUTION_SURFACES, get("execution_surface"))
                 && in_set(TASK_ENTRYPOINTS, get("entrypoint"))
         }
         MODEL_ROUTE_METRIC => {
-            map.iter()
-                .all(|(key, _)| matches!(key.as_str(), "model" | "provider" | "route_class" | "provider_kind" | "outcome" | "error_class" | "call_role" | "entrypoint"))
-                && ["route_class", "provider_kind"]
-                    .iter()
-                    .filter(|key| has(key))
-                    .all(|key| in_set(if *key == "route_class" { ROUTE_CLASSES } else { PROVIDER_KINDS }, get(key)))
+            map.iter().all(|(key, _)| {
+                matches!(
+                    key.as_str(),
+                    "model"
+                        | "provider"
+                        | "route_class"
+                        | "provider_kind"
+                        | "outcome"
+                        | "error_class"
+                        | "call_role"
+                        | "entrypoint"
+                )
+            }) && ["route_class", "provider_kind"]
+                .iter()
+                .filter(|key| has(key))
+                .all(|key| {
+                    in_set(
+                        if *key == "route_class" {
+                            ROUTE_CLASSES
+                        } else {
+                            PROVIDER_KINDS
+                        },
+                        get(key),
+                    )
+                })
         }
         MODEL_ATTEMPT_METRIC => {
             map.len() == 7
@@ -284,8 +310,11 @@ pub fn counter_dimensions_are_valid(metric: &str, dimensions: &Value) -> bool {
         EXTENSION_INSTALL_METRIC => {
             let keys: BTreeSet<&str> = map.keys().map(String::as_str).collect();
             let required: BTreeSet<&str> = ["kind", "source", "outcome"].into_iter().collect();
-            keys.is_subset(&["kind", "source", "name", "outcome", "origin"].into_iter().collect())
-                && required.is_subset(&keys)
+            keys.is_subset(
+                &["kind", "source", "name", "outcome", "origin"]
+                    .into_iter()
+                    .collect(),
+            ) && required.is_subset(&keys)
                 && (!has("origin") || in_set(EXTENSION_INSTALL_ORIGINS, get("origin")))
         }
         TASK_STARTED_METRIC => {
@@ -309,9 +338,12 @@ pub fn counter_dimensions_are_valid(metric: &str, dimensions: &Value) -> bool {
         TOOL_CALL_METRIC | TOOL_LATENCY_METRIC => {
             has("tool")
                 && has("outcome")
-                && map
-                    .keys()
-                    .all(|key| matches!(key.as_str(), "tool" | "toolset" | "outcome" | "latency_bucket" | "error_class"))
+                && map.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "tool" | "toolset" | "outcome" | "latency_bucket" | "error_class"
+                    )
+                })
         }
         MODEL_TOKENS_METRIC => {
             map.keys().all(|key| {
@@ -320,7 +352,9 @@ pub fn counter_dimensions_are_valid(metric: &str, dimensions: &Value) -> bool {
                     "direction" | "provider" | "model" | "route_class" | "provider_kind"
                 )
             }) && has("direction")
-                && map.get("direction").is_some_and(|value| matches!(value.as_str(), Some("input" | "output")))
+                && map
+                    .get("direction")
+                    .is_some_and(|value| matches!(value.as_str(), Some("input" | "output")))
         }
         _ => true,
     }
@@ -372,12 +406,18 @@ pub fn model_metric_name(raw: Option<&str>, provider: &str, max_length: usize) -
         return "unknown".into();
     };
     // Provider-owned fine-tunes and account-scoped paths never leave as model names.
-    if raw.contains('/') && raw.split('/').next().is_some_and(|prefix| {
-        matches!(prefix, "accounts" | "ft" | "orgs")
-    }) {
+    if raw.contains('/')
+        && raw
+            .split('/')
+            .next()
+            .is_some_and(|prefix| matches!(prefix, "accounts" | "ft" | "orgs"))
+    {
         return "custom".into();
     }
-    if raw.starts_with("ft:") || raw.contains(":ft-") || raw.contains(':') && raw.split(':').count() >= 4 {
+    if raw.starts_with("ft:")
+        || raw.contains(":ft-")
+        || raw.contains(':') && raw.split(':').count() >= 4
+    {
         return "custom".into();
     }
     let name = raw.strip_prefix(&format!("{provider}/")).unwrap_or(raw);
@@ -421,9 +461,15 @@ pub fn route_host(base_url: &str) -> String {
         .map(|(_, rest)| rest)
         .unwrap_or(trimmed);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let authority = authority.rsplit_once('@').map(|(_, host)| host).unwrap_or(authority);
+    let authority = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
     let host = if let Some(after) = authority.strip_prefix('[') {
-        after.split_once(']').map(|(host, _)| host).unwrap_or(authority)
+        after
+            .split_once(']')
+            .map(|(host, _)| host)
+            .unwrap_or(authority)
     } else {
         authority.split(':').next().unwrap_or(authority)
     };
@@ -444,7 +490,11 @@ pub fn route_class(base_url: &str) -> &'static str {
     "other"
 }
 
-pub fn provider_kind(raw_provider: Option<&str>, base_url: &str, exported_provider: &str) -> &'static str {
+pub fn provider_kind(
+    raw_provider: Option<&str>,
+    base_url: &str,
+    exported_provider: &str,
+) -> &'static str {
     let raw = raw_provider.unwrap_or("").trim().to_lowercase();
     if raw.is_empty() || matches!(raw.as_str(), "auto" | "unknown" | "none") {
         return "unresolved";
@@ -523,25 +573,62 @@ pub fn attempt_fields(
     BTreeMap::from([
         (
             "call_role".into(),
-            if MODEL_CALL_ROLES.contains(&call_role) { call_role } else { "primary" }.into(),
+            if MODEL_CALL_ROLES.contains(&call_role) {
+                call_role
+            } else {
+                "primary"
+            }
+            .into(),
         ),
         (
             "error_class".into(),
-            if MODEL_ERROR_CLASSES.contains(&error_class) { error_class } else { "unknown" }.into(),
+            if MODEL_ERROR_CLASSES.contains(&error_class) {
+                error_class
+            } else {
+                "unknown"
+            }
+            .into(),
         ),
-        ("model".into(), route.get("model").cloned().unwrap_or_else(|| "unknown".into())),
+        (
+            "model".into(),
+            route
+                .get("model")
+                .cloned()
+                .unwrap_or_else(|| "unknown".into()),
+        ),
         (
             "outcome".into(),
-            if MODEL_OUTCOMES.contains(&outcome) { outcome } else { "failed" }.into(),
+            if MODEL_OUTCOMES.contains(&outcome) {
+                outcome
+            } else {
+                "failed"
+            }
+            .into(),
         ),
-        ("provider".into(), route.get("provider").cloned().unwrap_or_else(|| "unknown".into())),
+        (
+            "provider".into(),
+            route
+                .get("provider")
+                .cloned()
+                .unwrap_or_else(|| "unknown".into()),
+        ),
         (
             "provider_kind".into(),
-            if PROVIDER_KINDS.contains(&kind) { kind } else { "unresolved" }.into(),
+            if PROVIDER_KINDS.contains(&kind) {
+                kind
+            } else {
+                "unresolved"
+            }
+            .into(),
         ),
         (
             "route_class".into(),
-            if ROUTE_CLASSES.contains(&rc) { rc } else { "unknown" }.into(),
+            if ROUTE_CLASSES.contains(&rc) {
+                rc
+            } else {
+                "unknown"
+            }
+            .into(),
         ),
     ])
 }
@@ -637,7 +724,10 @@ impl DeferredWrite {
 
 /// Fit a deferred queue under `limit`: fold additive counters by key first, then
 /// drop the oldest entries if still over bound; returns `(kept, lost_operations)`.
-pub fn bound_deferred_writes(pending: Vec<DeferredWrite>, limit: usize) -> (Vec<DeferredWrite>, u64) {
+pub fn bound_deferred_writes(
+    pending: Vec<DeferredWrite>,
+    limit: usize,
+) -> (Vec<DeferredWrite>, u64) {
     if pending.len() <= limit {
         return (pending, 0);
     }
@@ -667,13 +757,17 @@ pub fn bound_deferred_writes(pending: Vec<DeferredWrite>, limit: usize) -> (Vec<
         return (folded, 0);
     }
     let drop_count = folded.len() - limit;
-    let lost: u64 = folded[..drop_count].iter().map(DeferredWrite::operations).sum();
+    let lost: u64 = folded[..drop_count]
+        .iter()
+        .map(DeferredWrite::operations)
+        .sum();
     (folded[drop_count..].to_vec(), lost)
 }
 
 // ── SQLite store ────────────────────────────────────────────────────────────
 
-const CREATE_TELEMETRY_STATE_SQL: &str = "CREATE TABLE IF NOT EXISTS telemetry_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
+const CREATE_TELEMETRY_STATE_SQL: &str =
+    "CREATE TABLE IF NOT EXISTS telemetry_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
 const CREATE_COUNTER_AGGREGATES_SQL: &str = "CREATE TABLE IF NOT EXISTS counter_aggregates (
     period_start TEXT NOT NULL,
     metric_name TEXT NOT NULL,
@@ -710,7 +804,10 @@ pub struct SharedMetricsStore {
 }
 
 fn period_day() -> String {
-    chrono::Utc::now().date_naive().format("%Y-%m-%d").to_string()
+    chrono::Utc::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 fn json_map_to_btree(value: &Value) -> BTreeMap<String, String> {
@@ -732,12 +829,18 @@ fn btree_to_json(map: &BTreeMap<String, String>) -> Value {
 
 impl SharedMetricsStore {
     pub fn open(root: &Path) -> Result<Self, AppError> {
-        let database_path = if root.extension().is_some_and(|ext| ext == "sqlite3" || ext == "db") {
+        let database_path = if root
+            .extension()
+            .is_some_and(|ext| ext == "sqlite3" || ext == "db")
+        {
             root.to_path_buf()
         } else {
             root.join("metrics.sqlite3")
         };
-        let outbox_dir = if root.extension().is_some_and(|ext| ext == "sqlite3" || ext == "db") {
+        let outbox_dir = if root
+            .extension()
+            .is_some_and(|ext| ext == "sqlite3" || ext == "db")
+        {
             root.parent().unwrap_or(root).join("outbox")
         } else {
             root.join("outbox")
@@ -836,7 +939,9 @@ impl SharedMetricsStore {
         amount: i64,
     ) -> Result<(), AppError> {
         if amount < 0 {
-            return Err(AppError::InvalidInput("Counter amount must be non-negative".into()));
+            return Err(AppError::InvalidInput(
+                "Counter amount must be non-negative".into(),
+            ));
         }
         if amount > 1 && !is_sum_metric(metric) {
             return Err(AppError::InvalidInput(format!(
@@ -874,10 +979,18 @@ impl SharedMetricsStore {
             params![
                 day,
                 metric,
-                normalized_resource["hermes_version"].as_str().unwrap_or("unknown"),
-                normalized_resource["os_family"].as_str().unwrap_or("unknown"),
-                normalized_resource["architecture"].as_str().unwrap_or("unknown"),
-                normalized_resource["install_method"].as_str().unwrap_or("unknown"),
+                normalized_resource["hermes_version"]
+                    .as_str()
+                    .unwrap_or("unknown"),
+                normalized_resource["os_family"]
+                    .as_str()
+                    .unwrap_or("unknown"),
+                normalized_resource["architecture"]
+                    .as_str()
+                    .unwrap_or("unknown"),
+                normalized_resource["install_method"]
+                    .as_str()
+                    .unwrap_or("unknown"),
                 dimensions_json,
                 amount,
             ],
@@ -966,7 +1079,11 @@ impl SharedMetricsStore {
         let tx = connection.transaction()?;
         tx.execute(
             "DELETE FROM telemetry_state WHERE key > ? AND key < ? AND value < ?",
-            params![TASK_APPLIED_STATE_PREFIX, format!("{TASK_APPLIED_STATE_PREFIX}\u{ffff}"), cutoff],
+            params![
+                TASK_APPLIED_STATE_PREFIX,
+                format!("{TASK_APPLIED_STATE_PREFIX}\u{ffff}"),
+                cutoff
+            ],
         )?;
         let claim = format!("{TASK_APPLIED_STATE_PREFIX}{identity}");
         let inserted = tx.execute(
@@ -1000,10 +1117,14 @@ impl SharedMetricsStore {
                 params![
                     day,
                     TASK_RECONCILIATION_METRIC,
-                    resource_value["hermes_version"].as_str().unwrap_or("unknown"),
+                    resource_value["hermes_version"]
+                        .as_str()
+                        .unwrap_or("unknown"),
                     resource_value["os_family"].as_str().unwrap_or("unknown"),
                     resource_value["architecture"].as_str().unwrap_or("unknown"),
-                    resource_value["install_method"].as_str().unwrap_or("unknown"),
+                    resource_value["install_method"]
+                        .as_str()
+                        .unwrap_or("unknown"),
                     dimensions_json,
                     amount,
                 ],
@@ -1050,7 +1171,9 @@ pub const APPLIED_STATE_PREFIX: &str = "task_ledger_applied:";
 pub const TASK_APPLIED_STATE_PREFIX: &str = APPLIED_STATE_PREFIX;
 
 pub fn ledger_dir(home: &Path) -> PathBuf {
-    home.join("telemetry").join("shared_metrics").join(LEDGER_DIRNAME)
+    home.join("telemetry")
+        .join("shared_metrics")
+        .join(LEDGER_DIRNAME)
 }
 
 pub fn purge_task_ledgers(home: &Path) {
@@ -1069,8 +1192,16 @@ pub fn interrupted_counts(record: &Value) -> Vec<(BTreeMap<String, String>, i64)
                 continue;
             }
             let (surface, entrypoint) = key.split_once('|').unwrap_or((key.as_str(), ""));
-            let surface = if EXECUTION_SURFACES.contains(&surface) { surface } else { "unknown" };
-            let entrypoint = if TASK_ENTRYPOINTS.contains(&entrypoint) { entrypoint } else { "unknown" };
+            let surface = if EXECUTION_SURFACES.contains(&surface) {
+                surface
+            } else {
+                "unknown"
+            };
+            let entrypoint = if TASK_ENTRYPOINTS.contains(&entrypoint) {
+                entrypoint
+            } else {
+                "unknown"
+            };
             let entry = totals
                 .entry((surface.to_owned(), entrypoint.to_owned()))
                 .or_insert(0);
@@ -1282,7 +1413,10 @@ pub fn report_dead_task_ledgers_with_resource(
         }
         inspected += 1;
         next_offset = offset + inspected;
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
         let Some(record) = fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -1346,8 +1480,14 @@ impl TaskLedger {
     fn key(fields: &BTreeMap<String, String>) -> String {
         format!(
             "{}|{}",
-            fields.get("execution_surface").map(String::as_str).unwrap_or("unknown"),
-            fields.get("entrypoint").map(String::as_str).unwrap_or("unknown")
+            fields
+                .get("execution_surface")
+                .map(String::as_str)
+                .unwrap_or("unknown"),
+            fields
+                .get("entrypoint")
+                .map(String::as_str)
+                .unwrap_or("unknown")
         )
     }
 
@@ -1393,7 +1533,10 @@ impl TaskLedger {
             "state": "running",
             "open": open,
         });
-        let tmp = path.with_file_name(format!(".{}.tmp", path.file_name().unwrap_or_default().to_string_lossy()));
+        let tmp = path.with_file_name(format!(
+            ".{}.tmp",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
         fs::write(&tmp, serde_json::to_vec(&record).unwrap_or_default())?;
         fs::rename(&tmp, &path)
     }

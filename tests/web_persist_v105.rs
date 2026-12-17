@@ -36,8 +36,9 @@ fn temp_root(label: &str) -> (ProfileHome, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("private temp");
     }
-    let home = ProfileHome::resolve_from(Some("default"), Some(root.clone().into_os_string()), None)
-        .expect("profile home");
+    let home =
+        ProfileHome::resolve_from(Some("default"), Some(root.clone().into_os_string()), None)
+            .expect("profile home");
     home.ensure().expect("ensure home");
     (home, root)
 }
@@ -61,7 +62,8 @@ impl Harness {
         let runtime = server.bind().await.expect("bind");
         let addr = runtime.local_addr();
         let shutdown = runtime.shutdown_handle();
-        let join = tokio::spawn(async move { runtime.run_until(std::future::pending::<()>()).await });
+        let join =
+            tokio::spawn(async move { runtime.run_until(std::future::pending::<()>()).await });
         Self {
             addr,
             token,
@@ -220,7 +222,12 @@ async fn report_preflight_export_manifest_and_retry_are_distinct() {
     let leftover = fs::read_dir(report.parent().unwrap())
         .unwrap()
         .filter_map(|entry| entry.ok())
-        .any(|entry| entry.file_name().to_string_lossy().starts_with(".hermes-export-"));
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".hermes-export-")
+        });
     assert!(!leftover);
 
     // Retry never overwrites the previous delivery.
@@ -237,7 +244,10 @@ async fn report_preflight_export_manifest_and_retry_are_distinct() {
     let retry_body = retry.json();
     assert_ne!(retry_body["out_dir"], body["out_dir"]);
     let copy = PathBuf::from(retry_body["outputs"]["md"]["path"].as_str().unwrap());
-    assert_eq!(copy.parent().unwrap(), Path::new(retry_body["out_dir"].as_str().unwrap()));
+    assert_eq!(
+        copy.parent().unwrap(),
+        Path::new(retry_body["out_dir"].as_str().unwrap())
+    );
     assert_eq!(fs::read_to_string(copy).unwrap(), "# Updated");
     harness.stop().await;
 }
@@ -295,7 +305,10 @@ async fn manifest_symlink_is_refused_before_any_output_is_written() {
     )
     .await;
     assert_eq!(response.status, 403, "{}", response.text());
-    assert_eq!(fs::read_to_string(&secret).unwrap(), "OPENAI_API_KEY=sk-test\n");
+    assert_eq!(
+        fs::read_to_string(&secret).unwrap(),
+        "OPENAI_API_KEY=sk-test\n"
+    );
     assert!(!out.join("review.md").exists());
     harness.stop().await;
 }
@@ -326,7 +339,11 @@ async fn unknown_format_and_unavailable_formats_are_refused_before_writing() {
     )
     .await;
     assert_eq!(unavailable.status, 422, "{}", unavailable.text());
-    assert!(unavailable.text().contains("documents"), "{}", unavailable.text());
+    assert!(
+        unavailable.text().contains("documents"),
+        "{}",
+        unavailable.text()
+    );
     assert!(!report.parent().unwrap().join("review-export").exists());
     harness.stop().await;
 }
@@ -388,14 +405,20 @@ fn persistence_revision_journal_migration_and_cursor() {
             .create_session_with_id("s2", "default", "model", Some("two"), 110)
             .unwrap();
         let (revision, journal_rows) = store.session_projection_revision().unwrap().unwrap();
-        assert!(revision >= 2 && journal_rows >= 2, "{revision} {journal_rows}");
+        assert!(
+            revision >= 2 && journal_rows >= 2,
+            "{revision} {journal_rows}"
+        );
         let changes = store.journaled_session_ids(0, revision).unwrap().unwrap();
         assert!(changes.contains(&"s1".to_owned()) && changes.contains(&"s2".to_owned()));
         assert_eq!(store.journaled_session_ids(0, revision + 1).unwrap(), None);
         store.delete_session("s2").unwrap();
         let (after_delete, _) = store.session_projection_revision().unwrap().unwrap();
         assert!(after_delete > revision);
-        let deleted = store.journaled_session_ids(revision, after_delete).unwrap().unwrap();
+        let deleted = store
+            .journaled_session_ids(revision, after_delete)
+            .unwrap()
+            .unwrap();
         assert!(deleted.contains(&"s2".to_owned()));
     }
     // Roll the profile back to a v6 store (archived, no journal) and reopen: migration adds v7 state.
@@ -412,15 +435,22 @@ fn persistence_revision_journal_migration_and_cursor() {
                 .unwrap();
         }
         connection
-            .execute_batch("DROP TABLE IF EXISTS sessions_change_journal; DROP TABLE IF EXISTS state_meta;")
+            .execute_batch(
+                "DROP TABLE IF EXISTS sessions_change_journal; DROP TABLE IF EXISTS state_meta;",
+            )
             .unwrap();
         connection
             .execute("UPDATE schema_version SET version = 6", [])
             .unwrap();
-        connection.execute_batch("PRAGMA user_version = 6;").unwrap();
+        connection
+            .execute_batch("PRAGMA user_version = 6;")
+            .unwrap();
     }
     let reopened = SessionStore::open(&home).expect("migrate v6 -> v7");
-    assert_eq!(reopened.session_projection_revision().unwrap(), Some((0, 0)));
+    assert_eq!(
+        reopened.session_projection_revision().unwrap(),
+        Some((0, 0))
+    );
     let connection = Connection::open(&db_path).unwrap();
     let version: i64 = connection
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
@@ -440,13 +470,25 @@ fn persistence_revision_journal_migration_and_cursor() {
 #[test]
 fn bundle_downgrade_risk_bootstrap_and_schema_probes() {
     assert_eq!(compare_versions(Some("1.0.5"), Some("1.0.4")), Some(1));
-    assert_eq!(compare_versions(Some("1.0.5-rc.1"), Some("1.0.5")), Some(-1));
+    assert_eq!(
+        compare_versions(Some("1.0.5-rc.1"), Some("1.0.5")),
+        Some(-1)
+    );
     let (home, root) = temp_root("bundle-risk");
     let hermes_home = home.home.clone();
     let state_db = home.state_path();
 
     // A corrupt / unreadable database is reported as unavailable, not ignored.
-    let bad_risk = assess_downgrade_risk(None, &hermes_home, None, Some("1.0.5"), None, None, Some(7), None);
+    let bad_risk = assess_downgrade_risk(
+        None,
+        &hermes_home,
+        None,
+        Some("1.0.5"),
+        None,
+        None,
+        Some(7),
+        None,
+    );
     assert!(bad_risk.compatible());
     drop(fs::write(&state_db, b"not sqlite"));
     let unavailable = assess_downgrade_risk(
@@ -459,14 +501,18 @@ fn bundle_downgrade_risk_bootstrap_and_schema_probes() {
         Some(7),
         None,
     );
-    assert!(unavailable.reasons.contains(&"state_db_schema_unavailable".to_owned()));
+    assert!(unavailable
+        .reasons
+        .contains(&"state_db_schema_unavailable".to_owned()));
     assert!(!unavailable.compatible());
     fs::remove_file(&state_db).unwrap();
 
     // Newer source database schema blocks switching with the exact warning.
     let connection = Connection::open(&state_db).unwrap();
     connection
-        .execute_batch("CREATE TABLE schema_version(version INTEGER); INSERT INTO schema_version VALUES (8);")
+        .execute_batch(
+            "CREATE TABLE schema_version(version INTEGER); INSERT INTO schema_version VALUES (8);",
+        )
         .unwrap();
     drop(connection);
     assert_eq!(read_state_db_schema_version(&state_db).unwrap(), Some(8));
@@ -515,7 +561,9 @@ fn bundle_downgrade_risk_bootstrap_and_schema_probes() {
         None,
     );
     assert!(no_db_risk.newer_than_bundle);
-    assert!(no_db_risk.reasons.contains(&"source_version_newer".to_owned()));
+    assert!(no_db_risk
+        .reasons
+        .contains(&"source_version_newer".to_owned()));
     assert!(!no_db_risk.compatible());
 
     // Non-git source is refused for switch; installer bootstrap stamp is strict.

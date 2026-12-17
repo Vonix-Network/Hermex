@@ -69,7 +69,14 @@ const SESSION_JOURNAL_TABLES_DDL: &str = "CREATE TABLE IF NOT EXISTS state_meta 
      );";
 /// The `sessions` columns the Rust schema stores; a change to any bumps the list revision.
 const SESSION_PROJECTION_FIELDS: [&str; 8] = [
-    "id", "profile", "model", "title", "started_at", "ended_at", "end_reason", "archived",
+    "id",
+    "profile",
+    "model",
+    "title",
+    "started_at",
+    "ended_at",
+    "end_reason",
+    "archived",
 ];
 const SESSION_JOURNAL_TRIGGER_NAMES: [&str; 3] = [
     "sessions_list_revision_delete",
@@ -90,7 +97,11 @@ END;"
 }
 
 fn session_journal_trigger_sql(name: &str, with_if_not_exists: bool) -> Option<String> {
-    let clause = if with_if_not_exists { "IF NOT EXISTS " } else { "" };
+    let clause = if with_if_not_exists {
+        "IF NOT EXISTS "
+    } else {
+        ""
+    };
     match name {
         "sessions_list_revision_insert" => Some(format!(
             "CREATE TRIGGER {clause}{name}\nAFTER INSERT ON sessions\n{}",
@@ -203,10 +214,9 @@ pub mod authority {
         if let (Some(event_object), Some(result_object)) =
             (event.as_object_mut(), result.as_object())
         {
-            if let (Some(event_results), Some(result_results)) = (
-                event_object.get("results"),
-                result_object.get("results"),
-            ) {
+            if let (Some(event_results), Some(result_results)) =
+                (event_object.get("results"), result_object.get("results"))
+            {
                 if !event_results.is_null() && !result_results.is_null() {
                     event_object.insert("results".to_owned(), result_results.clone());
                 }
@@ -2033,7 +2043,11 @@ fn session_projection_revision(connection: &Connection) -> Result<Option<(i64, i
     // Oracle `_journal_revision`: an older build or interrupted trigger replacement leaves
     // no trustworthy revision because bumps may go unjournaled.
     let mut names = vec!["sessions_change_journal".to_owned()];
-    names.extend(SESSION_JOURNAL_TRIGGER_NAMES.iter().map(|name| (*name).to_owned()));
+    names.extend(
+        SESSION_JOURNAL_TRIGGER_NAMES
+            .iter()
+            .map(|name| (*name).to_owned()),
+    );
     let placeholders = vec!["?"; names.len()].join(", ");
     let found: i64 = connection.query_row(
         &format!("SELECT COUNT(*) FROM sqlite_master WHERE name IN ({placeholders})"),
@@ -2052,11 +2066,10 @@ fn session_projection_revision(connection: &Connection) -> Result<Option<(i64, i
         .optional()?
         .flatten()
         .unwrap_or(0);
-    let changes: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM sessions_change_journal",
-        [],
-        |row| row.get(0),
-    )?;
+    let changes: i64 =
+        connection.query_row("SELECT COUNT(*) FROM sessions_change_journal", [], |row| {
+            row.get(0)
+        })?;
     Ok(Some((revision, changes)))
 }
 
@@ -4796,7 +4809,10 @@ fn validate_session_journal(connection: &Connection, present: bool) -> Result<()
         if !triggers.is_empty() {
             return Err(schema_refusal(format!(
                 "unexpected triggers on pre-revision schema: {:?}",
-                triggers.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>()
+                triggers
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
             )));
         }
         return Ok(());
@@ -4819,10 +4835,7 @@ fn validate_session_journal(connection: &Connection, present: bool) -> Result<()
     validate_table_layout(
         connection,
         "state_meta",
-        &[
-            ("key", "TEXT", false, true),
-            ("value", "TEXT", true, false),
-        ],
+        &[("key", "TEXT", false, true), ("value", "TEXT", true, false)],
     )?;
     validate_table_layout(
         connection,

@@ -51,11 +51,21 @@ fn registry_round_trips_public_fields_and_reserves_local_names() {
     let again = save_connection(&home, &json!({"id":"build-box","kind":"ssh","label":"Build Box","host":"build2.local","user":"dev","agentExec":false})).unwrap().0;
     assert_eq!(again["id"], id);
     assert_eq!(again["host"], "build2.local");
-    assert_eq!(read_registry(&home)["connections"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        read_registry(&home)["connections"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     let pubreg = public_registry(&read_registry(&home));
     assert!(pubreg.get("connections").is_some());
     assert!(remove_connection(&home, LOCAL_CONNECTION_ID).is_err());
-    let (machine, _) = save_connection(&home, &json!({"kind":"ssh","label":"Agent Vm","host":"vm.local","user":"dev","agentExec":true})).unwrap();
+    let (machine, _) = save_connection(
+        &home,
+        &json!({"kind":"ssh","label":"Agent Vm","host":"vm.local","user":"dev","agentExec":true}),
+    )
+    .unwrap();
     let machines = list_agent_machines(&home);
     assert_eq!(machines.len(), 1);
     assert_eq!(machines[0].id, machine["id"].as_str().unwrap());
@@ -90,20 +100,62 @@ fn cli_add_list_allow_deny_remove_json() {
     assert_eq!(saved["saved"]["id"], "lab");
     let list = run(
         &home,
-        MachinesArgs { command: Some(MachinesCommand::List { json: true }) },
+        MachinesArgs {
+            command: Some(MachinesCommand::List { json: true }),
+        },
     )
     .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&list).unwrap();
-    let ids: Vec<&str> = parsed["machines"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = parsed["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids, vec!["local", "lab"]);
-    let allow = run(&home, MachinesArgs { command: Some(MachinesCommand::Allow { name: "lab".into(), json: true }) }).unwrap();
+    let allow = run(
+        &home,
+        MachinesArgs {
+            command: Some(MachinesCommand::Allow {
+                name: "lab".into(),
+                json: true,
+            }),
+        },
+    )
+    .unwrap();
     assert!(allow.contains("\"agent_exec\": true"), "{allow}");
     assert!(list_agent_machines(&home).iter().any(|m| m.id == "lab"));
-    let deny = run(&home, MachinesArgs { command: Some(MachinesCommand::Deny { name: "lab".into(), json: true }) }).unwrap();
+    let deny = run(
+        &home,
+        MachinesArgs {
+            command: Some(MachinesCommand::Deny {
+                name: "lab".into(),
+                json: true,
+            }),
+        },
+    )
+    .unwrap();
     assert!(deny.contains("\"agent_exec\": false"), "{deny}");
     assert!(!list_agent_machines(&home).iter().any(|m| m.id == "lab"));
-    let missing = run_with_status(&home, MachinesArgs { command: Some(MachinesCommand::Remove { name: "nope".into(), json: false }) });
+    let missing = run_with_status(
+        &home,
+        MachinesArgs {
+            command: Some(MachinesCommand::Remove {
+                name: "nope".into(),
+                json: false,
+            }),
+        },
+    );
     assert!(missing.is_err());
-    let removed = run(&home, MachinesArgs { command: Some(MachinesCommand::Remove { name: "lab".into(), json: false }) }).unwrap();
+    let removed = run(
+        &home,
+        MachinesArgs {
+            command: Some(MachinesCommand::Remove {
+                name: "lab".into(),
+                json: false,
+            }),
+        },
+    )
+    .unwrap();
     assert!(removed.contains("Removed machine lab"), "{removed}");
 }

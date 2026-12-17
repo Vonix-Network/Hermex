@@ -28,8 +28,14 @@ fn windows_shell_selection_uses_cmd_slash_c() {
 #[test]
 fn default_profile_root_isolated_as_hermex_on_windows_only() {
     let user_home = Path::new("/home/tester");
-    assert_eq!(default_profile_root(user_home, false), user_home.join(".hermes"));
-    assert_eq!(default_profile_root(user_home, true), user_home.join(".hermex"));
+    assert_eq!(
+        default_profile_root(user_home, false),
+        user_home.join(".hermes")
+    );
+    assert_eq!(
+        default_profile_root(user_home, true),
+        user_home.join(".hermex")
+    );
 }
 
 #[test]

@@ -455,13 +455,7 @@ async fn mcp_surfaces_manage_servers_and_reload_requires_confirm() {
         "🟡 /reload mcp cancelled. MCP tools unchanged."
     );
 
-    let reload_always = call_ok(
-        &mut socket,
-        13,
-        "reload.mcp",
-        json!({"answer": "always"}),
-    )
-    .await;
+    let reload_always = call_ok(&mut socket, 13, "reload.mcp", json!({"answer": "always"})).await;
     assert_eq!(reload_always["status"], "reloaded");
     assert_eq!(reload_always["opted_out"], true);
     assert!(reload_always["message"]

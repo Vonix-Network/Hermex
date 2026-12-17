@@ -22,14 +22,42 @@ const UNREADABLE: &str = "\0";
 const SSH_VALUE_OPTIONS: &[u8] = b"BbcDEeFIiJLlmOoPpQRSWw";
 const SSH_NO_COMMAND_OPTIONS: &[u8] = b"GVNO";
 const DATA_COMMANDS: &[&str] = &[
-    "echo", "printf", "last", "lastb", "grep", "egrep", "fgrep", "zgrep", "cat", "head", "tail",
-    "wc", "journalctl", "uptime", "who", "w", "ls", "date", "hostname", "uname", "true", "false",
-    "test", "[",
+    "echo",
+    "printf",
+    "last",
+    "lastb",
+    "grep",
+    "egrep",
+    "fgrep",
+    "zgrep",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "journalctl",
+    "uptime",
+    "who",
+    "w",
+    "ls",
+    "date",
+    "hostname",
+    "uname",
+    "true",
+    "false",
+    "test",
+    "[",
 ];
-const SYSTEM_BIN_DIRS: &[&str] = &["", "/bin", "/usr/bin", "/usr/local/bin", "/sbin", "/usr/sbin"];
+const SYSTEM_BIN_DIRS: &[&str] = &[
+    "",
+    "/bin",
+    "/usr/bin",
+    "/usr/local/bin",
+    "/sbin",
+    "/usr/sbin",
+];
 const WRAPPERS: &[&str] = &[
-    "sudo", "doas", "env", "exec", "nohup", "time", "timeout", "nice", "xargs", "command", "setsid",
-    "busybox", "toybox",
+    "sudo", "doas", "env", "exec", "nohup", "time", "timeout", "nice", "xargs", "command",
+    "setsid", "busybox", "toybox",
 ];
 
 struct RawWord<'a> {
@@ -48,15 +76,9 @@ pub fn names_power_word(text: &str) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         let rest = &cleaned[i..];
-        let matched = [
-            "reboot",
-            "poweroff",
-            "shutdown",
-            "halt",
-            "kexec",
-        ]
-        .iter()
-        .find_map(|word| rest.strip_prefix(word).map(|_| *word));
+        let matched = ["reboot", "poweroff", "shutdown", "halt", "kexec"]
+            .iter()
+            .find_map(|word| rest.strip_prefix(word).map(|_| *word));
         if let Some(word) = matched {
             let before_ok = i == 0
                 || !(bytes[i - 1].is_ascii_alphanumeric()
@@ -224,9 +246,26 @@ fn skip_wrapper(words: &[RawWord<'_>], index: usize) -> usize {
         }
         let takes_value = matches!(
             word.as_str(),
-            "-u" | "-g" | "-p" | "-C" | "-h" | "-r" | "-t" | "-U" | "-T" | "-D" | "--user"
-                | "--group" | "--prompt" | "--close-from" | "--host" | "--role" | "--type"
-                | "--chdir" | "--unset" | "--set" | "--split-string"
+            "-u" | "-g"
+                | "-p"
+                | "-C"
+                | "-h"
+                | "-r"
+                | "-t"
+                | "-U"
+                | "-T"
+                | "-D"
+                | "--user"
+                | "--group"
+                | "--prompt"
+                | "--close-from"
+                | "--host"
+                | "--role"
+                | "--type"
+                | "--chdir"
+                | "--unset"
+                | "--set"
+                | "--split-string"
         );
         cursor += if takes_value { 2 } else { 1 };
     }

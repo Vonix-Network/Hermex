@@ -134,22 +134,17 @@ const TOOL_MESSAGES: &str = "CREATE TABLE messages (
 const COMMON_INDEXES: &str = "CREATE INDEX idx_messages_session ON messages(session_id, id);
      CREATE INDEX idx_sessions_started ON sessions(started_at DESC);";
 
-/// Build the candidate's DDL for one ladder rung. v6 is produced by the store itself; v1-v5
+/// Build the candidate's DDL for one ladder rung. v6/v7 are produced by the store itself; v1-v5
 /// are the exact shapes each migration branch validates before advancing the stamp.
 fn seed_fixture(home: &ProfileHome, version: i64) {
-    if version == 6 {
+    if version >= 6 {
         let store = SessionStore::open(home).unwrap();
+        let id = format!("fixture-v{version}");
         store
-            .create_session_with_id(
-                "fixture-v6",
-                "default",
-                "fixture-model",
-                Some("fixture"),
-                100,
-            )
+            .create_session_with_id(&id, "default", "fixture-model", Some("fixture"), 100)
             .unwrap();
         store
-            .append_message_at("fixture-v6", "user", "fixture v6 message", 101)
+            .append_message_at(&id, "user", &format!("fixture v{version} message"), 101)
             .unwrap();
         return;
     }
@@ -212,7 +207,7 @@ fn seed_fixture(home: &ProfileHome, version: i64) {
 
 #[test]
 fn migration_ladder_stamps_every_boundary_and_reopens_idempotently() {
-    for version in 1..=6 {
+    for version in 1..=7 {
         let (root, home) = test_home(&format!("ladder-v{version}"));
         seed_fixture(&home, version);
         let session_id = format!("fixture-v{version}");
@@ -236,10 +231,10 @@ fn migration_ladder_stamps_every_boundary_and_reopens_idempotently() {
             .unwrap();
         drop(store);
 
-        assert_eq!(read_stamp(&home), (6, 6), "v{version} stamp");
+        assert_eq!(read_stamp(&home), (7, 7), "v{version} stamp");
         let fingerprint = schema_fingerprint(&home);
 
-        // Running the ladder again is a v6 validation-only open: no DDL, rows, stamp or index
+        // Running the ladder again is a v7 validation-only open: no DDL, rows, stamp or index
         // may move.
         let reopened = SessionStore::open(&home).unwrap();
         assert_eq!(
@@ -248,7 +243,7 @@ fn migration_ladder_stamps_every_boundary_and_reopens_idempotently() {
             "v{version} rows changed on reopen"
         );
         drop(reopened);
-        assert_eq!(read_stamp(&home), (6, 6), "v{version} reopen stamp");
+        assert_eq!(read_stamp(&home), (7, 7), "v{version} reopen stamp");
         assert_eq!(
             schema_fingerprint(&home),
             fingerprint,
@@ -295,8 +290,8 @@ fn seed_stamped_without_schema(home: &ProfileHome, version: i64) {
 fn ladder_refuses_zero_and_future_stamps_without_partial_migration() {
     for (label, version, expected) in [
         ("zero", 0_i64, "unsupported database version 0"),
-        ("next", 7, "newer than supported version 6"),
-        ("far", 99, "newer than supported version 6"),
+        ("next", 8, "newer than supported version 7"),
+        ("far", 99, "newer than supported version 7"),
     ] {
         let (root, home) = test_home(&format!("refusal-{label}"));
         seed_stamped_without_schema(&home, version);

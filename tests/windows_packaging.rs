@@ -74,11 +74,11 @@ fn tray_script_defines_notify_icon_and_menu_actions() {
         "NotifyIcon",
         "ContextMenuStrip",
         "Open Dashboard",
-        "Start Gateway",
-        "Stop Gateway",
+        "Start Dashboard",
+        "Stop Dashboard",
         "Edit Config",
         "Exit",
-        "gateway run",
+        "dashboard --port",
         "http://127.0.0.1:",
         "config.yaml",
         "System.Windows.Forms",
@@ -102,8 +102,8 @@ fn start_cmd_starts_hidden_gateway_and_opens_dashboard() {
         "Programs\\Hermex",
         "Start-Process",
         "-WindowStyle Hidden",
-        "gateway",
-        "http://127.0.0.1:",
+        "dashboard",
+        "--port",
     ] {
         assert!(
             script.contains(needle),
@@ -153,8 +153,8 @@ fn msix_manifest_matches_packaging_version_and_full_trust_entrypoint() {
         );
     }
     let raw_version = read_repo_file("packaging/VERSION");
-    let mut parts: Vec<String> = raw_version
-        .trim()
+    let numeric_version = raw_version.trim().replace("-p", ".");
+    let mut parts: Vec<String> = numeric_version
         .split('.')
         .map(|part| part.to_string())
         .collect();

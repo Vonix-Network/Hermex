@@ -116,11 +116,11 @@ Python runtime dependency and D6 makes the candidate the app, so **nothing falls
 Python**. The table below is the measured routing instead: Rust dispatch, captured oracle
 text (D1), recorded abort (D5), or a clap refusal.
 
-- Rust `Command` variants: **33**
-- Upstream command families: **65**; covered by a Rust command: **25**
+- Rust `Command` variants: **34**
+- Upstream command families: **65**; covered by a Rust command: **26**
 - Captured help assets: **73** (19 family help texts + top + version)
 - Captured command aborts: **plugins, tools** (D5)
-- Front-door accepted names without a Rust implementation: **46** (clap refusal, exit 2)
+- Front-door accepted names without a Rust implementation: **45** (clap refusal, exit 2)
 - Recorded corpus: **18/18** (`parity/CLI-PARITY-BASELINE.md`). Fallback rate is not a
   metric here (D4/D6): no command delegates to the Python oracle; unported commands are
   refused, and the front door serves the recorded text where D1/D5 require it.
@@ -148,7 +148,7 @@ does not; per-flag/route/env surface coverage is in `parity/OBLIGATIONS-RECONCIL
 | console | `console.py` | no |  | clap refusal | help | D1 | absent |
 | cron | `cron.py` | yes |  | Rust | help | D1 | partial |
 | curator | `curator.py` | no |  | clap refusal | help | D1 | absent |
-| dashboard | `dashboard.py` | no |  | clap refusal | help | D1 | absent |
+| dashboard | `dashboard.py` | yes |  | Rust | help | D1 | partial |
 | debug | `debug.py` | no |  | clap refusal | help | D1 | absent |
 | doctor | `doctor.py` | yes |  | Rust | help | D1 | partial |
 | dump | `dump.py` | yes |  | Rust | help | D1 | partial |

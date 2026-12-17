@@ -210,9 +210,16 @@ impl ConfigStore {
             self.explicit_path.clone().unwrap_or_else(|| {
                 PathBuf::from(crate::home::profile_home_env().unwrap_or_else(|| {
                     std::env::var_os("HOME")
+                        .or_else(|| {
+                            if cfg!(windows) {
+                                std::env::var_os("USERPROFILE")
+                            } else {
+                                None
+                            }
+                        })
                         .map(PathBuf::from)
+                        .map(|home| crate::home::default_profile_root(&home, cfg!(windows)))
                         .unwrap_or_default()
-                        .join(".hermes")
                         .into_os_string()
                 }))
                 .join("config.yaml")

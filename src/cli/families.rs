@@ -165,12 +165,7 @@ pub const FAMILIES: &[Family] = &[
         "background skill curator store and ledger",
         "usage: hermes curator [-h]\n                      {status,usage,run,pause,resume,pin,unpin,lock,unlock,list-unmanaged,adopt,restore,list-archived,archive,prune,backup,rollback,ledger,purge} ...",
     ),
-    refused(
-        "dashboard.py",
-        "dashboard",
-        "web dashboard server and process manager",
-        "usage: hermes dashboard [-h] [--port PORT] [--host HOST] [--insecure]\n                        [--skip-build] [--isolated] [--stop] [--status]\n                        [--no-open]\n                        {register,password} ...",
-    ),
+    wired("dashboard.py", "dashboard"),
     refused(
         "debug.py",
         "debug",

@@ -359,3 +359,43 @@ normal Hermes install can never redirect Hermex into the real `.hermes` profile;
 variable and touch the working Hermes profile.
 
 **Revisit when:** Hermex and Hermes intentionally share a profile (migration/import path).
+
+## D19 — Dashboard command and Windows launcher composition
+
+**Status:** accepted (L12-01..07, Windows packaging)
+
+`hermex dashboard` is wired to the existing `WebServer` (server-rendered `/dashboard` + `/api/*`
+with loopback token auth): flags `--port` (default 9120), `--host` (loopback only), `--no-open`,
+`--insecure`, `--skip-build`, `--isolated`. `/dashboard` accepts the startup token once as
+`?token=` and then issues the session cookie; unauthenticated `/dashboard` still answers 401.
+The command writes the tokenized URL to `<profile>/dashboard.url` (0600), and
+`start-hermex.cmd`/`hermex-tray.ps1` launch `hermex dashboard` (the tray's Open Dashboard reads
+that file) instead of the unsupported `gateway run`.
+
+**Why:** the v1.0.6 Windows package pointed launchers at `gateway run`, which requires explicit
+bind/control/readiness flags and serves the JSON-RPC gateway rather than the dashboard; a local
+install test showed the shortcut could not start the UI.
+
+**Revisit when:** `webapp`/`gateway` service management (register/password, --stop/--status) is
+ported; the dashboard command currently refuses `--stop/--status`.
+
+## D20 — Post-1.0.6 isolation audit for a machine with Hermes installed
+
+**Status:** accepted (D14/D16/D18 follow-up)
+
+Remaining shared-path reads found during the local-install audit were moved to Hermex-scoped
+defaults: `config_store` fallback, `util::PathLayout` (Windows `.hermex` +
+`HERMEX_STATE_DIR`/`HERMEX_CACHE_DIR`/`HERMEX_SCRATCH`/`HERMEX_DATA_DIR_SUFFIX` precedence),
+`cron/lifecycle_guard` home resolution (Windows `.hermex`, `HERMEX_HOME`), `secret_port` ambient
+home, `skills_citation` cache home, `terminal/ssh` control dir `hermex-ssh-*`, terminal device
+temp fallback `hermex-agent-rs`, desktop-bridge/ConPTY env overrides (`HERMEX_DESKTOP_BRIDGE_SOCKET`,
+`HERMEX_CONPTY_HELPER`), and `HERMEX_IGNORE_USER_CONFIG`. `install.ps1`/`uninstall.ps1` edit the
+user PATH via the raw registry value (`DoNotExpandEnvironmentNames` / `ExpandString`) so a Hermes
+PATH entry is not expanded or rewritten. `bundle_migration` still reads `.hermes` intentionally to
+import/compare a Hermes data tree; `.hermes_history` remains the history filename inside the
+Hermex profile.
+
+**Why:** the owner has a normal Hermes installation on the same Windows profile; Hermex must not
+read, write, lock or ACL any `.hermes` path unless the user explicitly points `HERMEX_HOME` at it.
+
+**Revisit when:** Hermex gains explicit Hermes-profile import; keep that path opt-in.

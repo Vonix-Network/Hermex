@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.0.6-p1-rs (upstream v1.0.6, patch 1)
+- **HERMEX_HOME isolation (D18):** Hermex resolves `HERMEX_HOME` first and on Windows ignores
+  Hermes' global `HERMES_HOME` entirely (defaults to `%USERPROFILE%\.hermex`); launchers pin
+  `HERMEX_HOME`. Also applied across config store/migrations, protected web-fs roots, desktop/runtime
+  socket paths, terminal device socket, cron child env and lifecycle-guard home resolution.
+- **Collision audit with a local Hermes install (D20):** Windows temp/runtime paths moved to
+  `hermex-*` (`hermex-ssh-*`, `hermex-agent-rs`), `HERMEX_STATE_DIR`/`HERMEX_CACHE_DIR`/
+  `HERMEX_SCRATCH`/`HERMEX_DATA_DIR_SUFFIX` overrides added with fallback, desktop-bridge socket and
+  ConPTY helper honor `HERMEX_DESKTOP_BRIDGE_SOCKET`/`HERMEX_CONPTY_HELPER`, Windows defaults use
+  `.hermex` everywhere (config fallback, cron lifecycle guard, citation cache, secret port); installer
+  and uninstaller now edit the user PATH in-place via the registry raw value so existing `%VAR%`
+  entries from a Hermes setup are preserved.
+- **Dashboard actually works (D19):** added the missing `hermex dashboard` command
+  (`--port/--host/--no-open/--insecure/--skip-build/--isolated`), backed by the existing web server
+  with the server-rendered dashboard and API; `/dashboard?token=` bootstraps the session cookie once
+  (loopback token auth still enforced, unauth remains 401); `start-hermex.cmd` and `hermex-tray.ps1`
+  now launch `hermex dashboard` instead of the unsupported `gateway run`, and the tray opens the
+  tokenized `dashboard.url` written by the command.
+- Windows Hermex package stays `hermex.exe` / `hermex-windows-x64.zip`; release tag `v1.0.6-p1-rs`.
+
 ## v1.0.6-rs (upstream v1.0.6, commit bfc3c81caa2837c53baa6930c3c9a458b1c0acc0)
 - Re-pinned oracle/corpus/obligations/parity records to upstream v1.0.6 (tag object
   `adeacc77faed724d112379f8326e1b2f22915a6b`, commit

@@ -6,7 +6,7 @@ use hermes_agent_rs::provider::catalog;
 use std::fs;
 use std::path::PathBuf;
 
-const VERSION: &str = "1.0.6";
+const VERSION: &str = "1.0.6-p1";
 
 fn read_repo_file(relative: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative);
@@ -14,18 +14,18 @@ fn read_repo_file(relative: &str) -> String {
 }
 
 #[test]
-fn crate_and_packaging_version_is_1_0_6() {
+fn crate_and_packaging_version_is_1_0_6_p1() {
     assert_eq!(env!("CARGO_PKG_VERSION"), VERSION);
     assert_eq!(read_repo_file("packaging/VERSION"), format!("{VERSION}\n"));
     let manifest = read_repo_file("packaging/windows/AppxManifest.xml");
     assert!(
-        manifest.contains(&format!("Version=\"{VERSION}.0\"")),
+        manifest.contains("Version=\"1.0.6.1\""),
         "AppxManifest.xml must declare Version={VERSION}.0"
     );
 }
 
 #[test]
-fn runtime_and_cli_version_strings_are_1_0_6() {
+fn runtime_and_cli_version_strings_are_1_0_6_p1() {
     assert_eq!(hermes_agent_rs::operations::RELEASE_VERSION, VERSION);
     assert_eq!(hermes_agent_rs::acp::AGENT_VERSION, VERSION);
     let command = Cli::command();
@@ -37,7 +37,7 @@ fn runtime_and_cli_version_strings_are_1_0_6() {
 }
 
 #[test]
-fn provider_catalog_asset_carries_1_0_6() {
+fn provider_catalog_asset_carries_1_0_6_p1() {
     let asset = read_repo_file("assets/provider_catalog.json");
     assert!(
         asset.contains(&format!("\"version\": \"hermes-agent {VERSION}\"")),

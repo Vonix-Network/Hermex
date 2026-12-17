@@ -153,14 +153,26 @@ fn ambient_home() -> PathBuf {
     if let Some(path) = AMBIENT_HOME_OVERRIDE.with(|cell| cell.borrow().clone()) {
         return path;
     }
-    if let Ok(value) = env::var("HERMES_HOME") {
-        if !value.trim().is_empty() {
+    if let Some(value) = crate::home::profile_home_env() {
+        let text = value.to_string_lossy();
+        if !text.trim().is_empty() {
             return PathBuf::from(value);
         }
     }
     ProfileHome::resolve(None)
         .map(|home| home.home)
-        .unwrap_or_else(|_| PathBuf::from(".hermes"))
+        .unwrap_or_else(|_| {
+            env::var_os("HOME")
+                .or_else(|| {
+                    if cfg!(windows) {
+                        env::var_os("USERPROFILE")
+                    } else {
+                        None
+                    }
+                })
+                .map(|home| crate::home::default_profile_root(&PathBuf::from(home), cfg!(windows)))
+                .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { ".hermex" } else { ".hermes" }))
+        })
 }
 
 /// Bind a full profile scope with the ambient home pinned to `home`.

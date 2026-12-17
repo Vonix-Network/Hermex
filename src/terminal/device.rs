@@ -287,7 +287,16 @@ fn descriptor_from_env() -> Result<Option<DeviceDescriptor>, String> {
 
 /// The desktop bridge socket, resolved the same way as `tools/desktop_bridge.rs`.
 pub fn default_socket_path() -> PathBuf {
-    if let Some(socket) = env::var_os("HERMES_DESKTOP_BRIDGE_SOCKET").filter(|v| !v.is_empty()) {
+    if let Some(socket) = env::var_os("HERMEX_DESKTOP_BRIDGE_SOCKET")
+        .or_else(|| {
+            if cfg!(windows) {
+                None
+            } else {
+                env::var_os("HERMES_DESKTOP_BRIDGE_SOCKET")
+            }
+        })
+        .filter(|v| !v.is_empty())
+    {
         return PathBuf::from(socket);
     }
     let home = crate::home::profile_home_env()
@@ -304,7 +313,7 @@ pub fn default_socket_path() -> PathBuf {
                 .filter(|value| !value.is_empty())
                 .map(|home| crate::home::default_profile_root(&PathBuf::from(home), cfg!(windows)))
         })
-        .unwrap_or_else(|| env::temp_dir().join("hermes-agent-rs"));
+        .unwrap_or_else(|| env::temp_dir().join("hermex-agent-rs"));
     home.join("desktop-bridge").join("host.sock")
 }
 

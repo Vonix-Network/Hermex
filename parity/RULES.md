@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **18** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`
+Decisions: **20** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`
 
 ## Index
 
@@ -36,6 +36,8 @@ Decisions: **18** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D16` | Hermes runs as **Hermes, an Agent by Zeryn Agents — a full 1:1+ (same and improved) version of Hermes Agent**. The system-prompt identity/d… | accepted (identity, skills, software) | — |
 | `D17` | The active oracle is v1.0.6 (tag object `adeacc77faed724d112379f8326e1b2f22915a6b`, commit `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`, tree… | accepted | L18-01..06, all lanes |
 | `D18` | Hermex resolves its profile-home override as `HERMEX_HOME` first. On Windows it ignores `HERMES_HOME` entirely (default `%USERPROFILE%\.her… | accepted (identity/packaging, D14/D16) | — |
+| `D19` | `hermex dashboard` is wired to the existing `WebServer` (server-rendered `/dashboard` + `/api/*` with loopback token auth): flags `--port`… | accepted | L12-01..07, Windows packaging |
+| `D20` | Remaining shared-path reads found during the local-install audit were moved to Hermex-scoped defaults: `config_store` fallback, `util::Path… | accepted (D14/D16/D18 follow-up) | — |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -474,3 +476,57 @@ variable and touch the working Hermes profile.
 **Revisit when**
 
 Hermex and Hermes intentionally share a profile (migration/import path).
+
+## D19 — Dashboard command and Windows launcher composition
+
+**Status:** accepted
+
+**Affects:** L12-01..07, Windows packaging
+
+**Rule**
+
+`hermex dashboard` is wired to the existing `WebServer` (server-rendered `/dashboard` + `/api/*`
+with loopback token auth): flags `--port` (default 9120), `--host` (loopback only), `--no-open`,
+`--insecure`, `--skip-build`, `--isolated`. `/dashboard` accepts the startup token once as
+`?token=` and then issues the session cookie; unauthenticated `/dashboard` still answers 401.
+The command writes the tokenized URL to `<profile>/dashboard.url` (0600), and
+`start-hermex.cmd`/`hermex-tray.ps1` launch `hermex dashboard` (the tray's Open Dashboard reads
+that file) instead of the unsupported `gateway run`.
+
+**Why**
+
+the v1.0.6 Windows package pointed launchers at `gateway run`, which requires explicit
+bind/control/readiness flags and serves the JSON-RPC gateway rather than the dashboard; a local
+install test showed the shortcut could not start the UI.
+
+**Revisit when**
+
+`webapp`/`gateway` service management (register/password, --stop/--status) is
+ported; the dashboard command currently refuses `--stop/--status`.
+
+## D20 — Post-1.0.6 isolation audit for a machine with Hermes installed
+
+**Status:** accepted (D14/D16/D18 follow-up)
+
+**Rule**
+
+Remaining shared-path reads found during the local-install audit were moved to Hermex-scoped
+defaults: `config_store` fallback, `util::PathLayout` (Windows `.hermex` +
+`HERMEX_STATE_DIR`/`HERMEX_CACHE_DIR`/`HERMEX_SCRATCH`/`HERMEX_DATA_DIR_SUFFIX` precedence),
+`cron/lifecycle_guard` home resolution (Windows `.hermex`, `HERMEX_HOME`), `secret_port` ambient
+home, `skills_citation` cache home, `terminal/ssh` control dir `hermex-ssh-*`, terminal device
+temp fallback `hermex-agent-rs`, desktop-bridge/ConPTY env overrides (`HERMEX_DESKTOP_BRIDGE_SOCKET`,
+`HERMEX_CONPTY_HELPER`), and `HERMEX_IGNORE_USER_CONFIG`. `install.ps1`/`uninstall.ps1` edit the
+user PATH via the raw registry value (`DoNotExpandEnvironmentNames` / `ExpandString`) so a Hermes
+PATH entry is not expanded or rewritten. `bundle_migration` still reads `.hermes` intentionally to
+import/compare a Hermes data tree; `.hermes_history` remains the history filename inside the
+Hermex profile.
+
+**Why**
+
+the owner has a normal Hermes installation on the same Windows profile; Hermex must not
+read, write, lock or ACL any `.hermes` path unless the user explicitly points `HERMEX_HOME` at it.
+
+**Revisit when**
+
+Hermex gains explicit Hermes-profile import; keep that path opt-in.

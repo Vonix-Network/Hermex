@@ -65,7 +65,14 @@ if (Test-Path -LiteralPath $StartMenuDir) {
     Write-Host "Removed Start Menu shortcuts $StartMenuDir"
 }
 
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+$userPath = try {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
+    if ($key) {
+        $raw = $key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $key.Close()
+        [string]$raw
+    } else { "" }
+} catch { [Environment]::GetEnvironmentVariable("Path", "User") }
 if (-not [string]::IsNullOrWhiteSpace($userPath)) {
     $normalizedInstall = $InstallDir.TrimEnd('\').ToLowerInvariant()
     $kept = @()
@@ -81,7 +88,9 @@ if (-not [string]::IsNullOrWhiteSpace($userPath)) {
         }
     }
     if ($removed) {
-        [Environment]::SetEnvironmentVariable("Path", ($kept -join ';'), "User")
+        $envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+        $envKey.SetValue("Path", ($kept -join ";"), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        $envKey.Close()
         Write-Host "Removed $InstallDir from the user PATH"
     }
 }

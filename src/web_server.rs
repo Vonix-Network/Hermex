@@ -21,7 +21,8 @@
 //!   executable extension, and create-only publishing (an existing file is never replaced).
 //!
 //! Every `/api/*` route requires the startup token, presented as `Authorization: Bearer …` or
-//! as the `hermes_web_session` cookie issued on static responses. `/dashboard` is gated by the
+//! as the `hermes_web_session` cookie issued on static responses. `/dashboard` accepts the
+//! startup token once as `?token=` (browser bootstrap) and then sets the cookie; it is gated by the
 //! same rule: it renders profile data and is not a static asset. Static assets do not require
 //! it. Comparisons are constant-time and the 401 body is identical for a missing and a wrong
 //! credential. The token itself is printed once by [`WebServer::bind`]; the cookie carries a
@@ -991,7 +992,14 @@ async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
         let requires_auth = parsed.path == "/api"
             || parsed.path.starts_with("/api/")
             || parsed.path == "/dashboard";
-        let authentication = authenticate(&state, &parsed.headers);
+        let mut authentication = authenticate(&state, &parsed.headers);
+        if authentication == AuthKind::Missing && parsed.path == "/dashboard" {
+            if let Some((_, token)) = parsed.query.iter().find(|(key, _)| key == "token") {
+                if constant_time_eq(token.as_bytes(), state.token.as_bytes()) {
+                    authentication = AuthKind::Bearer;
+                }
+            }
+        }
         if requires_auth && authentication == AuthKind::Missing {
             let response = Response::error(401, "unauthorized")
                 .header("www-authenticate", "Bearer")

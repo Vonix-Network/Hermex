@@ -10,8 +10,8 @@ Coverage is a **surface** measure, not behavioral proof:
 - **env** — present when the variable name appears in the counterpart sources for its site.
 
 - Upstream pin: `v1.0.6` `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0` (`parity/UPSTREAM-PIN.json`)
-- CLI families: **65**; Rust front door present: **25**; families with at least one flag present: **15**
-- Totals: command **184/565**, flag **201/2514**, route **26/468**, env **9/572**
+- CLI families: **65**; Rust front door present: **26**; families with at least one flag present: **16**
+- Totals: command **188/565**, flag **212/2514**, route **26/468**, env **9/572**
 
 Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
@@ -19,8 +19,8 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
 | Family | Inventory | CLI-family items | Other-site items | Present | Balanced |
 |---|---|---|---|---|---|
-| command | 565 | 297 | 268 | 184/565 | yes |
-| flag | 2,514 | 572 | 1,942 | 201/2,514 | yes |
+| command | 565 | 297 | 268 | 188/565 | yes |
+| flag | 2,514 | 572 | 1,942 | 212/2,514 | yes |
 | route | 468 | — | 468 | 26/468 | yes |
 | env | 572 | — | 572 | 9/572 | yes |
 
@@ -46,7 +46,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `console` | `console.py` | no | 0/1 | — | gap | — | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
 | `cron` | `cron.py` | yes | 15/15 | 9/66 | partial | L8 9/9 | front door: yes; flags 9/66; commands 15/15 |
 | `curator` | `curator.py` | no | 0/1 | — | gap | — | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
-| `dashboard` | `dashboard.py` | no | 0/4 | 0/19 | gap | L10 8/8, L12 7/7 | front door: no; flags 0/19; commands 0/4; CLI-COVERAGE records the family as absent |
+| `dashboard` | `dashboard.py` | yes | 4/4 | 11/19 | partial | L10 8/8, L12 7/7 | front door: yes; flags 11/19; commands 4/4 |
 | `debug` | `debug.py` | no | 0/3 | 0/7 | gap | L1 12/12 | front door: no; flags 0/7; commands 0/3; CLI-COVERAGE records the family as absent |
 | `doctor` | `doctor.py` | yes | 1/1 | 3/3 | covered | L11 10/10 | front door: yes; flags 3/3; commands 1/1 |
 | `dump` | `dump.py` | yes | 1/1 | 0/1 | partial | — | front door: yes; flags 0/1; commands 1/1 |

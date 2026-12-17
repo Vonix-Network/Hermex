@@ -3284,12 +3284,12 @@ pub fn resolve_ledger_path(
             return Ok(expanduser(trimmed));
         }
     }
-    let home = std::env::var("HERMES_HOME")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+    let home = crate::home::profile_home_env()
         .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".hermes"));
+        .unwrap_or_else(|| {
+            let base = home_dir();
+            crate::home::default_profile_root(&base, cfg!(windows))
+        });
     Ok(home.join("cache").join("citations").join("ledger.json"))
 }
 

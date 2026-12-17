@@ -6,14 +6,14 @@ Dependency-free Windows tray menu for Hermex (Hermes Agent Rust candidate).
 
 .DESCRIPTION
 Shows a notification-area icon with a context menu:
-  Open Dashboard  - opens http://127.0.0.1:<port> in the default browser
-  Start Gateway   - starts hermex.exe gateway run as a hidden child
-  Stop Gateway    - terminates the child started by this tray instance
+  Open Dashboard  - opens the dashboard URL (with session token) in the default browser
+  Start Dashboard - starts hermex.exe dashboard as a hidden child
+  Stop Dashboard  - terminates the child started by this tray instance
   Edit Config     - opens %USERPROFILE%\.hermex\config.yaml in Notepad
   Exit            - stops the tray (the gateway child is left running)
 
 .PARAMETER Port
-Dashboard port (default 9120, or HERMES_DASHBOARD_PORT when set).
+Dashboard port (default 9120, or HERMEX_DASHBOARD_PORT when set).
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\packaging\windows\hermex-tray.ps1
@@ -29,9 +29,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ($Port -le 0) {
-    if (-not [string]::IsNullOrWhiteSpace($env:HERMES_DASHBOARD_PORT)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:HERMEX_DASHBOARD_PORT)) {
         $parsed = 0
-        if ([int]::TryParse($env:HERMES_DASHBOARD_PORT, [ref]$parsed) -and $parsed -gt 0) {
+        if ([int]::TryParse($env:HERMEX_DASHBOARD_PORT, [ref]$parsed) -and $parsed -gt 0) {
             $Port = $parsed
         }
     }
@@ -86,9 +86,9 @@ function Update-TrayState {
     try {
         $running = Get-GatewayRunning
         if ($running) {
-            $NotifyIcon.Text = "Hermex - gateway running"
+            $NotifyIcon.Text = "Hermex - dashboard running"
         } else {
-            $NotifyIcon.Text = "Hermex - gateway stopped"
+            $NotifyIcon.Text = "Hermex - dashboard stopped"
         }
         $startItem.Enabled = -not $running
         $stopItem.Enabled = $running
@@ -100,7 +100,7 @@ function Update-TrayState {
     }
 }
 
-function Start-Gateway {
+function Start-Dashboard {
     if (Get-GatewayRunning) { return }
     $exe = Resolve-HermexExe
     if (-not $exe) {
@@ -115,14 +115,14 @@ function Start-Gateway {
     try {
         $info = New-Object System.Diagnostics.ProcessStartInfo
         $info.FileName = $exe
-        $info.Arguments = "gateway run"
+        $info.Arguments = "dashboard --port $Port --no-open"
         $info.WorkingDirectory = Split-Path -Parent $exe
         $info.UseShellExecute = $false
         $info.CreateNoWindow = $true
         $script:GatewayProcess = [System.Diagnostics.Process]::Start($info)
     } catch {
         [System.Windows.Forms.MessageBox]::Show(
-            "Could not start the gateway: $($_.Exception.Message)",
+            "Could not start the dashboard: $($_.Exception.Message)",
             "Hermex",
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Error
@@ -132,7 +132,7 @@ function Start-Gateway {
     Update-TrayState
 }
 
-function Stop-Gateway {
+function Stop-Dashboard {
     if (-not (Get-GatewayRunning)) { return }
     try {
         $script:GatewayProcess.Kill()
@@ -149,7 +149,12 @@ function Stop-Gateway {
 }
 
 function Open-Dashboard {
-    Start-Process "http://127.0.0.1:$Port"
+    $urlFile = Join-Path (Join-Path $env:USERPROFILE ".hermex") "dashboard.url"
+    if (Test-Path -LiteralPath $urlFile) {
+        $url = (Get-Content -LiteralPath $urlFile -TotalCount 1).Trim()
+        if ($url) { Start-Process $url; return }
+    }
+    Start-Process "http://127.0.0.1:$Port/dashboard"
 }
 
 function Edit-Config {
@@ -171,13 +176,13 @@ try {
     [void]$Menu.Items.Add($openItem)
 
     $startItem = New-Object System.Windows.Forms.ToolStripMenuItem
-    $startItem.Text = "Start Gateway"
-    $startItem.Add_Click({ Start-Gateway })
+    $startItem.Text = "Start Dashboard"
+    $startItem.Add_Click({ Start-Dashboard })
     [void]$Menu.Items.Add($startItem)
 
     $stopItem = New-Object System.Windows.Forms.ToolStripMenuItem
-    $stopItem.Text = "Stop Gateway"
-    $stopItem.Add_Click({ Stop-Gateway })
+    $stopItem.Text = "Stop Dashboard"
+    $stopItem.Add_Click({ Stop-Dashboard })
     [void]$Menu.Items.Add($stopItem)
 
     [void]$Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))

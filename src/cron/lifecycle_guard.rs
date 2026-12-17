@@ -2047,23 +2047,34 @@ fn expand_hermes_home(raw: &str) -> PathBuf {
     }
 }
 
+fn hermes_env_raw(name_primary: &str, name_legacy: &str) -> String {
+    if let Ok(value) = std::env::var(name_primary) {
+        if !value.trim().is_empty() {
+            return value;
+        }
+    }
+    if !cfg!(windows) {
+        if let Ok(value) = std::env::var(name_legacy) {
+            if !value.trim().is_empty() {
+                return value;
+            }
+        }
+    }
+    String::new()
+}
+
 fn platform_default_hermes_home() -> Option<PathBuf> {
-    let suffix = std::env::var("HERMES_DATA_DIR_SUFFIX").unwrap_or_default();
+    let suffix = std::env::var("HERMEX_DATA_DIR_SUFFIX")
+        .or_else(|_| std::env::var("HERMES_DATA_DIR_SUFFIX"))
+        .unwrap_or_default();
     if cfg!(windows) {
-        let local = std::env::var("LOCALAPPDATA")
-            .ok()
-            .filter(|s| !s.trim().is_empty());
-        let base = match local {
-            Some(value) => PathBuf::from(value),
-            None => home_dir()?.join("AppData").join("Local"),
-        };
-        return Some(base.join(format!("hermes{suffix}")));
+        return Some(home_dir()?.join(format!(".hermex{suffix}")));
     }
     Some(home_dir()?.join(format!(".hermes{suffix}")))
 }
 
 fn process_hermes_home() -> Option<PathBuf> {
-    let raw = std::env::var("HERMES_HOME").ok().unwrap_or_default();
+    let raw = hermes_env_raw("HERMEX_HOME", "HERMES_HOME");
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         platform_default_hermes_home()
@@ -2096,7 +2107,7 @@ fn profile_layout_root(env_path: &Path) -> PathBuf {
 
 fn default_hermes_root() -> Option<PathBuf> {
     let native = platform_default_hermes_home()?;
-    let raw = std::env::var("HERMES_HOME").ok().unwrap_or_default();
+    let raw = hermes_env_raw("HERMEX_HOME", "HERMES_HOME");
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Some(native);

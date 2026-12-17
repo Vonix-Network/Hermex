@@ -2,8 +2,8 @@
 # CLI coverage: upstream command families vs Rust front door
 
 - Upstream modules: `hermes_cli/subcommands/*.py` → **65** command families
-- Rust `Command` variants: **33** (`chat`, `checkpoints`, `completion`, `config`, `cron`, `desktop`, `doctor`, `dump`, `gateway`, `hooks`, `kanban`, `logs`, `machines`, `mcp`, `memory`, `model`, `models`, `plugins`, `pm`, `profile`, `project`, `prompt-size`, `providers`, `secrets`, `sessions`, `setup`, `skills`, `skin`, `status`, `tools`, `update`, `verify`, `worktree`)
-- Covered families: **25/65**
+- Rust `Command` variants: **34** (`chat`, `checkpoints`, `completion`, `config`, `cron`, `dashboard`, `desktop`, `doctor`, `dump`, `gateway`, `hooks`, `kanban`, `logs`, `machines`, `mcp`, `memory`, `model`, `models`, `plugins`, `pm`, `profile`, `project`, `prompt-size`, `providers`, `secrets`, `sessions`, `setup`, `skills`, `skin`, `status`, `tools`, `update`, `verify`, `worktree`)
+- Covered families: **26/65**
 
 A `yes` means the Rust front door has a command of that name; it does not mean the
 commands and flags inside it match. Per-command flag parity is the `flag` inventory in
@@ -29,7 +29,7 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | console | `console.py` | no |  |
 | cron | `cron.py` | yes |  |
 | curator | `curator.py` | no |  |
-| dashboard | `dashboard.py` | no |  |
+| dashboard | `dashboard.py` | yes |  |
 | debug | `debug.py` | no |  |
 | doctor | `doctor.py` | yes |  |
 | dump | `dump.py` | yes |  |

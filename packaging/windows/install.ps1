@@ -116,7 +116,25 @@ if ($bundledSkills) {
     Write-Warning "Bundled skills directory not found next to install.ps1; profile will start without seeded skills."
 }
 
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+function Get-UserPathRaw {
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
+        if ($key) {
+            $raw = $key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $key.Close()
+            return [string]$raw
+        }
+    } catch {}
+    return [Environment]::GetEnvironmentVariable("Path", "User")
+}
+
+function Set-UserPathRaw([string]$Value) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    $key.SetValue("Path", $Value, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    $key.Close()
+}
+
+$userPath = Get-UserPathRaw
 $entries = @()
 if (-not [string]::IsNullOrWhiteSpace($userPath)) {
     foreach ($entry in ($userPath -split ';')) {
@@ -135,7 +153,7 @@ foreach ($entry in $entries) {
 }
 if (-not $onPath) {
     $entries += $InstallDir
-    [Environment]::SetEnvironmentVariable("Path", ($entries -join ';'), "User")
+    Set-UserPathRaw ($entries -join ';')
     Write-Host "Added $InstallDir to the user PATH (open a new shell to pick it up)."
 }
 

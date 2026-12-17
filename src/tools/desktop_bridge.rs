@@ -42,6 +42,7 @@ const MAX_STATE_BYTES: usize = 64 * 1024;
 const MAX_HOST_RESPONSE_BYTES: usize = 64 * 1024;
 const STATE_FILE_NAME: &str = "state.json";
 const HOST_SOCKET_ENV: &str = "HERMES_DESKTOP_BRIDGE_SOCKET";
+const HERMEX_HOST_SOCKET_ENV: &str = "HERMEX_DESKTOP_BRIDGE_SOCKET";
 
 const ANNOTATE_ACTIONS: &[&str] = &["add", "hold", "remove", "clear"];
 const DRIVE_ACTIONS: &[&str] = &[
@@ -110,17 +111,34 @@ impl DesktopBridgeConfig {
 
     /// Resolve from `HERMES_HOME` / `HERMES_DESKTOP_BRIDGE_SOCKET` / `HOME`.
     pub fn from_env() -> Self {
-        let hermes_home = std::env::var_os("HERMES_HOME")
-            .filter(|value| !value.is_empty())
+        let hermes_home = crate::home::profile_home_env()
             .map(PathBuf::from)
             .or_else(|| {
                 std::env::var_os("HOME")
+                    .or_else(|| {
+                        if cfg!(windows) {
+                            std::env::var_os("USERPROFILE")
+                        } else {
+                            None
+                        }
+                    })
                     .filter(|value| !value.is_empty())
-                    .map(|home| PathBuf::from(home).join(".hermes"))
+                    .map(|home| {
+                        crate::home::default_profile_root(&PathBuf::from(home), cfg!(windows))
+                    })
             })
-            .unwrap_or_else(|| std::env::temp_dir().join("hermes-agent-rs"));
+            .unwrap_or_else(|| std::env::temp_dir().join("hermex-agent-rs"));
         let config = Self::new(hermes_home.join("desktop-bridge"));
-        match std::env::var_os(HOST_SOCKET_ENV).filter(|value| !value.is_empty()) {
+        let socket = std::env::var_os(HERMEX_HOST_SOCKET_ENV)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                if cfg!(windows) {
+                    None
+                } else {
+                    std::env::var_os(HOST_SOCKET_ENV).filter(|value| !value.is_empty())
+                }
+            });
+        match socket {
             Some(socket) => config.with_host_socket(PathBuf::from(socket)),
             None => config,
         }

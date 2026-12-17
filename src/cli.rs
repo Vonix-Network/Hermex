@@ -85,7 +85,7 @@ impl From<clap::Error> for CliError {
 #[command(
     name = "hermes",
     bin_name = "hermes",
-    version = "1.0.6",
+    version = "1.0.6-p1",
     about = "Hermes Agent - AI assistant with tool-calling capabilities"
 )]
 pub struct Cli {
@@ -104,6 +104,8 @@ pub enum Command {
     Profile(ProfileArgs),
     Sessions(SessionsArgs),
     Gateway(GatewayArgs),
+    /// Web dashboard server (Hermex local dashboard)
+    Dashboard(DashboardArgs),
     Tools(ToolsArgs),
     Project(ProjectArgs),
     Mcp(McpArgs),
@@ -619,6 +621,30 @@ pub struct SessionsArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct DashboardArgs {
+    /// Loopback port for the dashboard server (default upline webapp.port).
+    #[arg(long, default_value_t = 9120)]
+    pub port: u16,
+    /// Loopback host to bind.
+    #[arg(long, default_value = "127.0.0.1")]
+    pub host: String,
+    /// Do not open the default browser.
+    #[arg(long = "no-open")]
+    pub no_open: bool,
+    /// Accepted for oracle CLI compatibility; loopback token auth remains enabled.
+    #[arg(long)]
+    pub insecure: bool,
+    #[arg(long = "skip-build")]
+    pub skip_build: bool,
+    #[arg(long)]
+    pub isolated: bool,
+    #[arg(long)]
+    pub stop: bool,
+    #[arg(long)]
+    pub status: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct GatewayArgs {
     /// Explicit local address and port. The gateway never chooses a public default.
     #[arg(long)]
@@ -815,6 +841,7 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
     // Upstream exports the flag as HERMES_IGNORE_USER_CONFIG=1 and its
     // loaders honour that variable too (`config_backend.user_config_ignored`).
     let ignore_user_config = cli.ignore_user_config
+        || std::env::var("HERMEX_IGNORE_USER_CONFIG").is_ok_and(|value| value == "1")
         || std::env::var("HERMES_IGNORE_USER_CONFIG").is_ok_and(|value| value == "1");
     match cli.command {
         None => Ok(help_text()),
@@ -822,6 +849,7 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Profile(args)) => profile_command(&home, ignore_user_config, args.command),
         Some(Command::Sessions(args)) => sessions_command(&home, args.command),
         Some(Command::Gateway(args)) => gateway_command(&home, args),
+        Some(Command::Dashboard(args)) => dashboard_command(&home, args),
         Some(Command::Tools(args)) => tools_command(&home, args),
         Some(Command::Project(args)) => project_command(&home, args),
         Some(Command::Mcp(args)) => mcp_command(&home, ignore_user_config, args),
@@ -874,6 +902,56 @@ pub(crate) fn config_ignored_error() -> AppError {
          start Hermes without it to change settings"
             .to_owned(),
     )
+}
+
+fn dashboard_command(home: &ProfileHome, args: DashboardArgs) -> Result<String, AppError> {
+    if args.stop || args.status {
+        return Err(AppError::InvalidInput(
+            "dashboard --stop/--status is not available in this candidate; run the dashboard in the foreground".to_owned(),
+        ));
+    }
+    let bind: SocketAddr = format!("{}:{}", args.host, args.port)
+        .parse()
+        .map_err(|error| {
+            AppError::InvalidInput(format!("invalid dashboard bind address: {error}"))
+        })?;
+    home.ensure()?;
+    let mut config = crate::web_server::WebServerConfig::new(home.clone());
+    config.bind_addr = bind;
+    let home_for_file = home.home.clone();
+    let no_open = args.no_open;
+    let runtime = tokio::runtime::Runtime::new()
+        .map_err(|error| AppError::Gateway(format!("runtime initialization failed: {error}")))?;
+    runtime.block_on(async move {
+        let server = crate::web_server::WebServer::new(config).bind().await?;
+        let addr = server.local_addr();
+        let url = format!("http://{addr}/dashboard?token={}", server.token());
+        let url_file = home_for_file.join("dashboard.url");
+        let _ = fs::write(&url_file, format!("{url}\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&url_file, fs::Permissions::from_mode(0o600));
+        }
+        println!("Hermex dashboard: {url}");
+        if !no_open {
+            open_dashboard_browser(&url);
+        }
+        server.run().await.map(|_| String::new())
+    })
+}
+
+fn open_dashboard_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
 }
 
 fn gateway_command(home: &ProfileHome, args: GatewayArgs) -> Result<String, AppError> {

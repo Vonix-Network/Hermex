@@ -833,7 +833,9 @@ pub fn conpty_spec_json(spec: &TerminalSpec, size: PtySize, shell: &Path) -> Str
 
 #[cfg(windows)]
 fn conpty_helper_path() -> Option<PathBuf> {
-    let env_override = std::env::var_os("HERMES_CONPTY_HELPER").map(PathBuf::from);
+    let env_override = std::env::var_os("HERMEX_CONPTY_HELPER")
+        .or_else(|| std::env::var_os("HERMES_CONPTY_HELPER"))
+        .map(PathBuf::from);
     let exe = std::env::current_exe().ok();
     let exe_dir = exe.as_deref().and_then(Path::parent);
     conpty_helper_lookup(env_override.as_deref(), exe_dir, |path| path.is_file())

@@ -103,27 +103,42 @@ pub mod paths {
             {
                 Some(raw) => expand(&raw, lookup, user_home)?,
                 None => {
-                    let suffix = lookup("HERMES_DATA_DIR_SUFFIX").unwrap_or_default();
-                    user_home.join(format!(".hermes{suffix}"))
+                    let suffix = lookup("HERMEX_DATA_DIR_SUFFIX")
+                        .or_else(|| lookup("HERMES_DATA_DIR_SUFFIX"))
+                        .unwrap_or_default();
+                    let name = if cfg!(windows) { ".hermex" } else { ".hermes" };
+                    user_home.join(format!("{name}{suffix}"))
                 }
             },
         };
         let home = normalize_absolute(&home, "home")?;
 
         let (root, profile) = split_profile_layout(&home);
-        let state_dir = match override_dir(lookup, "HERMES_STATE_DIR", user_home)? {
+        let state_dir = match override_dir(lookup, "HERMEX_STATE_DIR", user_home)?.or(override_dir(
+            lookup,
+            "HERMES_STATE_DIR",
+            user_home,
+        )?) {
             Some(dir) => dir,
             None => xdg_dir(lookup, "XDG_STATE_HOME")
                 .map(|dir| dir.join("hermes"))
                 .unwrap_or_else(|| home.join("state")),
         };
-        let cache_dir = match override_dir(lookup, "HERMES_CACHE_DIR", user_home)? {
+        let cache_dir = match override_dir(lookup, "HERMEX_CACHE_DIR", user_home)?.or(override_dir(
+            lookup,
+            "HERMES_CACHE_DIR",
+            user_home,
+        )?) {
             Some(dir) => dir,
             None => xdg_dir(lookup, "XDG_CACHE_HOME")
                 .map(|dir| dir.join("hermes"))
                 .unwrap_or_else(|| home.join("cache")),
         };
-        let scratch_dir = match override_dir(lookup, "HERMES_SCRATCH", user_home)? {
+        let scratch_dir = match override_dir(lookup, "HERMEX_SCRATCH", user_home)?.or(override_dir(
+            lookup,
+            "HERMES_SCRATCH",
+            user_home,
+        )?) {
             Some(dir) => dir,
             None => cache_dir.join("scratch"),
         };

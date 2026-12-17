@@ -806,11 +806,11 @@ fn default_control_dir() -> PathBuf {
         let path = PathBuf::from(runtime);
         if let Ok(meta) = fs::symlink_metadata(&path) {
             if meta.is_dir() && meta.uid() == uid {
-                return path.join("hermes-ssh");
+                return path.join("hermex-ssh");
             }
         }
     }
-    env::temp_dir().join(format!("hermes-ssh-{uid}"))
+    env::temp_dir().join(format!("hermex-ssh-{uid}"))
 }
 
 fn prepare_control_dir(dir: &Path) -> Result<PathBuf, TerminalError> {

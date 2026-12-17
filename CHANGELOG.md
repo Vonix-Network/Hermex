@@ -1,6 +1,7 @@
 # Changelog
 
 ## v1.0.6-p1-rs (upstream v1.0.6, patch 1)
+- **Automated upstream trigger (D21):** Hermes cron job `hermes-upstream-omp-watch` (hourly, `--no-agent --script`) runs a deterministic GitHub-release watcher; unchanged output is silent and spends zero LLM tokens. On a new stable upstream `vX.Y.Z` release it launches one single-lane OMP agent (`deploy/deepseek-ai/deepseek-v4.1-flash-1214`) in the shared checkout to re-pin, measure the delta, update checklist/ADR/parity/corpus/version/changelog, port with targeted tests, gate/verify and release `vX.Y.Z-rs`; it never delegates to subagents. Upstream-forge script: `scripts/upstream-omp-watch.sh`.
 - **HERMEX_HOME isolation (D18):** Hermex resolves `HERMEX_HOME` first and on Windows ignores
   Hermes' global `HERMES_HOME` entirely (defaults to `%USERPROFILE%\.hermex`); launchers pin
   `HERMEX_HOME`. Also applied across config store/migrations, protected web-fs roots, desktop/runtime

@@ -399,3 +399,26 @@ Hermex profile.
 read, write, lock or ACL any `.hermes` path unless the user explicitly points `HERMEX_HOME` at it.
 
 **Revisit when:** Hermex gains explicit Hermes-profile import; keep that path opt-in.
+
+## D21 — Token-efficient upstream-release automation (Hermes cron script + single-lane OMP)
+
+**Status:** accepted (automation)
+
+A Hermes cron job (`hermes-upstream-omp-watch`, hourly, `--no-agent --script
+hermes-upstream-omp-update.sh` under the murphy profile) deterministically polls the latest stable
+GitHub release of `NousResearch/hermes-agent` via the releases API (fallback: `git ls-remote --tags`,
+filter `^v[0-9]+\.[0-9]+\.[0-9]+$`). No LLM runs while the pinned tag in `parity/UPSTREAM-PIN.json`
+equals upstream (empty stdout = silent delivery, zero tokens). When a newer `vX.Y.Z` appears, the
+script launches **one** OMP print-mode lane (`deploy/deepseek-ai/deepseek-v4.1-flash-1214`,
+`--thinking high`) in the shared checkout with a self-contained brief covering re-pin/measure,
+checklist Ln/ADR, parity corpus/obligations/port-map/RULES/docs-check, targeted single-lane port
+with tests, gate/verify, version/changelog, `vX.Y.Z-rs` tag/push/CI/release. It state-locks per
+tag, reports a dead run once, never delegates, and ignores local `-rs`/`-pN-rs` tags and
+`waived-*` upstream tags. `HERMEX_HOME`/`D18`/`D20` isolation applies. Script copy:
+`scripts/upstream-omp-watch.sh`; operational copy: `~/.hermes/profiles/murphy/scripts/hermes-upstream-omp-update.sh`.
+
+**Why:** owner asked for automatic update streams on GitHub releases with minimal token cost and a
+lightweight coding agent (OMP preferred over a Hermes agent run/fan-out).
+
+**Revisit when:** GitHub API rate/availability changes, OMP auth/model route changes, or the
+owner wants a different delivery target/schedule.

@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **20** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`
+Decisions: **21** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`
 
 ## Index
 
@@ -38,6 +38,7 @@ Decisions: **20** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D18` | Hermex resolves its profile-home override as `HERMEX_HOME` first. On Windows it ignores `HERMES_HOME` entirely (default `%USERPROFILE%\.her… | accepted (identity/packaging, D14/D16) | — |
 | `D19` | `hermex dashboard` is wired to the existing `WebServer` (server-rendered `/dashboard` + `/api/*` with loopback token auth): flags `--port`… | accepted | L12-01..07, Windows packaging |
 | `D20` | Remaining shared-path reads found during the local-install audit were moved to Hermex-scoped defaults: `config_store` fallback, `util::Path… | accepted (D14/D16/D18 follow-up) | — |
+| `D21` | A Hermes cron job (`hermes-upstream-omp-watch`, hourly, `--no-agent --script hermes-upstream-omp-update.sh` under the murphy profile) deter… | accepted (automation) | — |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -530,3 +531,32 @@ read, write, lock or ACL any `.hermes` path unless the user explicitly points `H
 **Revisit when**
 
 Hermex gains explicit Hermes-profile import; keep that path opt-in.
+
+## D21 — Token-efficient upstream-release automation (Hermes cron script + single-lane OMP)
+
+**Status:** accepted (automation)
+
+**Rule**
+
+A Hermes cron job (`hermes-upstream-omp-watch`, hourly, `--no-agent --script
+hermes-upstream-omp-update.sh` under the murphy profile) deterministically polls the latest stable
+GitHub release of `NousResearch/hermes-agent` via the releases API (fallback: `git ls-remote --tags`,
+filter `^v[0-9]+\.[0-9]+\.[0-9]+$`). No LLM runs while the pinned tag in `parity/UPSTREAM-PIN.json`
+equals upstream (empty stdout = silent delivery, zero tokens). When a newer `vX.Y.Z` appears, the
+script launches **one** OMP print-mode lane (`deploy/deepseek-ai/deepseek-v4.1-flash-1214`,
+`--thinking high`) in the shared checkout with a self-contained brief covering re-pin/measure,
+checklist Ln/ADR, parity corpus/obligations/port-map/RULES/docs-check, targeted single-lane port
+with tests, gate/verify, version/changelog, `vX.Y.Z-rs` tag/push/CI/release. It state-locks per
+tag, reports a dead run once, never delegates, and ignores local `-rs`/`-pN-rs` tags and
+`waived-*` upstream tags. `HERMEX_HOME`/`D18`/`D20` isolation applies. Script copy:
+`scripts/upstream-omp-watch.sh`; operational copy: `~/.hermes/profiles/murphy/scripts/hermes-upstream-omp-update.sh`.
+
+**Why**
+
+owner asked for automatic update streams on GitHub releases with minimal token cost and a
+lightweight coding agent (OMP preferred over a Hermes agent run/fan-out).
+
+**Revisit when**
+
+GitHub API rate/availability changes, OMP auth/model route changes, or the
+owner wants a different delivery target/schedule.

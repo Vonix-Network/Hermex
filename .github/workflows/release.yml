@@ -67,8 +67,32 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Check all targets
+        run: cargo check --all-targets --locked
+
+      - name: Test all targets
+        run: cargo test --all-targets --locked --no-fail-fast
+
   release:
-    needs: build
+    needs: [build, gate]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
@@ -83,12 +107,13 @@ jobs:
           name: ${{ github.ref_name }}
           generate_release_notes: true
           body: |
-            Hermes Agent Rust port — target upstream Hermes Agent v1.0.4 (oracle commit `3158e0779add50282a6fa69e16e4eb2a26a9a623`).
-            Release tag suffix `-rs` marks the Rust port build of the matching upstream version.
+            Hermes, an Agent by Zeryn Agents — a full 1:1+ Rust version of Hermes Agent (`${{ github.ref_name }}`).
+            Upstream oracle pin: see `parity/UPSTREAM-PIN.json`; changes: see `CHANGELOG.md` in the archive.
+            Release tag grammar: `v<upstream>-rs` for an upstream release; `v<upstream>-pN-rs` for local patches on that upstream.
 
             Assets:
             - `hermes-agent-rs-linux-x64.tar.gz` (`hermes-agent-rs` binary + packaging contract files + bundled `skills/`)
-            - `hermex-windows-x64.zip` (Hermex Windows distribution: `hermex.exe` + PowerShell installer/tray/MSIX/conpty scripts + bundled `skills\`; profile home `%USERPROFILE%\.hermex` isolated from a normal Hermes `.hermes` install)
+            - `hermex-windows-x64.zip` (Hermex Windows distribution: `hermex.exe` + PowerShell installer/tray/MSIX/conpty scripts + bundled `skills\`; profile home `%USERPROFILE%\.hermex` isolated from a normal Hermes `.hermes` install via `HERMEX_HOME`/D18)
             - `.sha256` checksums for each archive
 
             Windows (Hermex): extract the zip and run `install.ps1` from PowerShell (add `-Autostart` / `-Tray`

@@ -412,7 +412,8 @@ equals upstream (empty stdout = silent delivery, zero tokens). When a newer `vX.
 script launches **one** OMP print-mode lane (`deploy/deepseek-ai/deepseek-v4.1-flash-1214`,
 `--thinking high`) in the shared checkout with a self-contained brief covering re-pin/measure,
 checklist Ln/ADR, parity corpus/obligations/port-map/RULES/docs-check, targeted single-lane port
-with tests, gate/verify, version/changelog, `vX.Y.Z-rs` tag/push/CI/release. It state-locks per
+with tests, gate/verify, version/changelog, `vX.Y.Z-rs` tag/push/CI/release; the full `cargo test --all-targets` gate runs in the
+GitHub Actions `gate` job (release workflow) so local cycles only need fmt + targeted tests. It state-locks per
 tag, reports a dead run once, never delegates, and ignores local `-rs`/`-pN-rs` tags and
 `waived-*` upstream tags. `HERMEX_HOME`/`D18`/`D20` isolation applies. Script copy:
 `scripts/upstream-omp-watch.sh`; operational copy: `~/.hermes/profiles/murphy/scripts/hermes-upstream-omp-update.sh`.

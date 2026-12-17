@@ -110,7 +110,7 @@ Follow the existing repo conventions (read PORT-CHECKLIST.md header, PORT-DECISI
 3. Refresh parity evidence against the new oracle: record-cases corpus + src/cli/help/version.txt/INSTALL_DIR/frontdoor constants, obligations inventory/summary, cli-coverage, reconcile-obligations, port-map, RULES.md, then scripts/parity/docs-check.sh.
 4. Bump version/package identity to upstream base version "\${latest#v}-rs" (Cargo.toml/lock, packaging/VERSION, AppxManifest numeric, clap/ACP/operations/provider catalog + tests). Keep Hermex/Hermes by Zeryn Agents identity (D16).
 5. Port the upstream delta for the changed surfaces with targeted edits and tests (sequential single lane; use scripts/grep/targeted tests; don't re-read whole upstream files; no long logs). Respect D18/D20 Hermex isolation. Never fabricate verification.
-6. Run scripts/parity/gate.sh (background --wait is fine) and scripts/parity/verify-all.sh; fix failures. Commit in focused increments.
+6. Keep local cycles fast: run cargo fmt --all -- --check + targeted tests for changed modules only; commit in focused increments and push branch/tag so GitHub CI runs the full all-targets gate + release build (workflow jobs gate/build/release). Do not burn a 25-minute local full gate unless CI is unavailable or a failure needs local reproduction; if the tag CI gate fails, fix, push branch, move/retag or cut the next tag after green.
 7. Tag v<upstream>-rs (e.g. v\${latest#v}-rs; for patch fixes between upstream releases use -pN-rs), push branch and tag to Vonix-Network/hermes-rust-port, verify GitHub CI/release assets, and report short status: commit/tag, gate result, changed areas, remaining items.
 EOF
 mkdir -p "$SESSION_DIR"

@@ -342,3 +342,20 @@ bfc3c81caa28`). L18 lists the v1.0.6 delta work.
 **Cost / revisit:** captured CLI help assets under `src/cli/help/` (D1) must be re-captured
 wherever v1.0.6 changed the rendered text; the recorded corpus and obligations inventory grow
 with the tree. Revisit on the next upstream tag by re-running the pin steps.
+
+## D18 — Hermex profile override is HERMEX_HOME (isolated from Hermes HERMES_HOME)
+
+**Status:** accepted (identity/packaging, D14/D16)
+
+Hermex resolves its profile-home override as `HERMEX_HOME` first. On Windows it ignores
+`HERMES_HOME` entirely (default `%USERPROFILE%\.hermex`) so a globally-set `HERMES_HOME` from a
+normal Hermes install can never redirect Hermex into the real `.hermes` profile; on Unix
+`HERMES_HOME` remains a fallback for oracle parity/tests. All modules that read the old variable
+(config store/migrations, web fs protected roots, terminal device socket, cron children) honor
+`HERMEX_HOME`; Windows `start-hermex.cmd`/`hermex-tray.ps1` pin `HERMEX_HOME` to `%USERPROFILE%\.hermex`.
+
+**Why:** the owner caught that the rebranded Hermex should not inherit Hermes' global
+`HERMES_HOME`; otherwise the isolation promised by D14 could be bypassed by an environment
+variable and touch the working Hermes profile.
+
+**Revisit when:** Hermex and Hermes intentionally share a profile (migration/import path).

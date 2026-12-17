@@ -77,7 +77,7 @@ pub mod paths {
     ///
     /// Precedence, highest first:
     ///
-    /// * home: `override_home` → `HERMES_HOME` → `<user_home>/.hermes<HERMES_DATA_DIR_SUFFIX>`.
+    /// * home: `override_home` → `HERMEX_HOME` → `HERMES_HOME` → `<user_home>/.hermes<HERMES_DATA_DIR_SUFFIX>`.
     /// * state: `HERMES_STATE_DIR` → `XDG_STATE_HOME/hermes` → `<home>/state`.
     /// * cache: `HERMES_CACHE_DIR` → `XDG_CACHE_HOME/hermes` → `<home>/cache`.
     /// * scratch: `HERMES_SCRATCH` → `<cache>/scratch`.
@@ -98,7 +98,9 @@ pub mod paths {
             .filter(|value| !value.is_empty());
         let home = match explicit {
             Some(raw) => expand(raw, lookup, user_home)?,
-            None => match env_value(lookup, "HERMES_HOME") {
+            None => match env_value(lookup, "HERMEX_HOME")
+                .or_else(|| env_value(lookup, "HERMES_HOME"))
+            {
                 Some(raw) => expand(&raw, lookup, user_home)?,
                 None => {
                     let suffix = lookup("HERMES_DATA_DIR_SUFFIX").unwrap_or_default();

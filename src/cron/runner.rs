@@ -325,6 +325,7 @@ fn run_script(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("HERMES_HOME", &home.home)
+        .env("HERMEX_HOME", &home.home)
         .env("HERMES_PROFILE", &home.name);
     let cwd = configured_workdir(job).or_else(|| path.parent().map(Path::to_path_buf));
     if let Some(cwd) = cwd {

@@ -91,12 +91,19 @@ pub struct ConfigMigrationPlan {
 }
 
 fn display_hermes_home() -> String {
-    let home = std::env::var_os("HERMES_HOME")
+    let home = crate::home::profile_home_env()
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
+                .or_else(|| {
+                    if cfg!(windows) {
+                        std::env::var_os("USERPROFILE")
+                    } else {
+                        None
+                    }
+                })
                 .map(std::path::PathBuf::from)
-                .map(|home| home.join(".hermes"))
+                .map(|home| crate::home::default_profile_root(&home, cfg!(windows)))
         })
         .unwrap_or_default();
     if let Some(user_home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {

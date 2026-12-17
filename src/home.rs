@@ -38,6 +38,35 @@ pub fn normalize_profile_name(name: &str) -> Result<String, AppError> {
     Ok(stripped.to_ascii_lowercase())
 }
 
+/// Resolve the profile-home environment override for Hermex.
+///
+/// `HERMEX_HOME` always wins. On Windows, Hermes' `HERMES_HOME` is deliberately ignored so a
+/// normal Hermes installation's globally-set `HERMES_HOME` cannot redirect Hermex into the real
+/// `.hermes` profile; Hermex defaults to `%USERPROFILE%\\.hermex`. On Unix, `HERMES_HOME`
+/// remains a fallback for oracle parity/tests.
+pub fn profile_home_env_from(
+    hermex_home: Option<std::ffi::OsString>,
+    hermes_home: Option<std::ffi::OsString>,
+    windows: bool,
+) -> Option<std::ffi::OsString> {
+    if let Some(value) = hermex_home.filter(|value| !value.is_empty()) {
+        return Some(value);
+    }
+    if windows {
+        return None;
+    }
+    hermes_home.filter(|value| !value.is_empty())
+}
+
+/// Process-environment profile override honoring `HERMEX_HOME` (D16/D18).
+pub fn profile_home_env() -> Option<std::ffi::OsString> {
+    profile_home_env_from(
+        env::var_os("HERMEX_HOME"),
+        env::var_os("HERMES_HOME"),
+        cfg!(windows),
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileHome {
     pub root: PathBuf,
@@ -54,7 +83,7 @@ impl ProfileHome {
                 None
             }
         });
-        Self::resolve_from(requested, env::var_os("HERMES_HOME"), user_home)
+        Self::resolve_from(requested, profile_home_env(), user_home)
     }
 
     pub fn resolve_from(

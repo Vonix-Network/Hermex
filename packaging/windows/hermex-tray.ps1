@@ -1,3 +1,4 @@
+if (-not $env:HERMEX_HOME) { $env:HERMEX_HOME = Join-Path $env:USERPROFILE ".hermex" }
 #Requires -Version 5.1
 <#
 .SYNOPSIS

@@ -334,8 +334,10 @@ fn real_or_lexical(path: &Path) -> PathBuf {
 
 fn hermes_homes(home: &ProfileHome) -> Vec<PathBuf> {
     let mut homes = vec![home.home.clone(), home.root.clone()];
-    if let Some(root) = std::env::var_os("HERMES_HOME").filter(|value| !value.is_empty()) {
-        homes.push(PathBuf::from(root));
+    for key in ["HERMEX_HOME", "HERMES_HOME"] {
+        if let Some(root) = std::env::var_os(key).filter(|value| !value.is_empty()) {
+            homes.push(PathBuf::from(root));
+        }
     }
     homes
 }
@@ -1118,8 +1120,10 @@ fn protected_roots(home: &ProfileHome) -> Vec<PathBuf> {
     if let Some(home_dir) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
         candidates.push(PathBuf::from(home_dir));
     }
-    if let Some(root) = std::env::var_os("HERMES_HOME").filter(|value| !value.is_empty()) {
-        candidates.push(PathBuf::from(root));
+    for key in ["HERMEX_HOME", "HERMES_HOME"] {
+        if let Some(root) = std::env::var_os(key).filter(|value| !value.is_empty()) {
+            candidates.push(PathBuf::from(root));
+        }
     }
     if let Some(locked) = locked_root() {
         candidates.push(locked);

@@ -10,6 +10,8 @@ if not exist "%HERMEX_EXE%" (
     exit /b 1
 )
 
+if "%HERMEX_HOME%"=="" set "HERMEX_HOME=%USERPROFILE%\.hermex"
+
 set "HERMEX_PORT=%HERMES_DASHBOARD_PORT%"
 if "%HERMEX_PORT%"=="" set "HERMEX_PORT=9120"
 

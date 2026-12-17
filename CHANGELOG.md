@@ -21,6 +21,7 @@
   (D14) and the Hermex naming is carried forward.
 
 ## Unreleased
+- Hermex now honors `HERMEX_HOME` first and ignores Hermes' global `HERMES_HOME` on Windows (D18); launchers pin `HERMEX_HOME=%USERPROFILE%\.hermex` so Hermex cannot be redirected into an existing `.hermes` profile.
 - Identity: Hermes now presents itself as an Agent by **Zeryn Agents** — a full 1:1+ (same and improved) version of Hermes Agent — across the system prompt, default SOUL, bundled Hermex skills and project docs (D16); oracle-captured CLI text remains verbatim for parity.
 
 ## v1.0.5-rs (upstream v1.0.5, commit e84079c39520fd83a678a41cbeaab2c01dc4c114)

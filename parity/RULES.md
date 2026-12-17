@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **17** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`
+Decisions: **18** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`
 
 ## Index
 
@@ -35,6 +35,7 @@ Decisions: **17** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D15` | Crate/package/MSIX identity bumped to 1.0.5 (Cargo.toml/Cargo.lock/packaging/VERSION/AppxManifest `1.0.5.0`/clap/ACP/operations/provider ca… | accepted | L17-07, v1.0.5-rs |
 | `D16` | Hermes runs as **Hermes, an Agent by Zeryn Agents — a full 1:1+ (same and improved) version of Hermes Agent**. The system-prompt identity/d… | accepted (identity, skills, software) | — |
 | `D17` | The active oracle is v1.0.6 (tag object `adeacc77faed724d112379f8326e1b2f22915a6b`, commit `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`, tree… | accepted | L18-01..06, all lanes |
+| `D18` | Hermex resolves its profile-home override as `HERMEX_HOME` first. On Windows it ignores `HERMES_HOME` entirely (default `%USERPROFILE%\.her… | accepted (identity/packaging, D14/D16) | — |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -450,3 +451,26 @@ files, +20,158/−2,549; non-test Python 203 files, +5,884/−1,374, 8 new modul
 `tools/gateway_skills.py`). Top areas: `apps` 151 files, `agent` 45, `hermes_cli` 53
 (+17 `web_routers`), `gateway` 42, `tools` 27, `ui-tui` 28, `plugins` 10, `terminal_backends` 3,
 `persistence` 5, `tui_gateway` 6, `cron` 3.
+
+## D18 — Hermex profile override is HERMEX_HOME (isolated from Hermes HERMES_HOME)
+
+**Status:** accepted (identity/packaging, D14/D16)
+
+**Rule**
+
+Hermex resolves its profile-home override as `HERMEX_HOME` first. On Windows it ignores
+`HERMES_HOME` entirely (default `%USERPROFILE%\.hermex`) so a globally-set `HERMES_HOME` from a
+normal Hermes install can never redirect Hermex into the real `.hermes` profile; on Unix
+`HERMES_HOME` remains a fallback for oracle parity/tests. All modules that read the old variable
+(config store/migrations, web fs protected roots, terminal device socket, cron children) honor
+`HERMEX_HOME`; Windows `start-hermex.cmd`/`hermex-tray.ps1` pin `HERMEX_HOME` to `%USERPROFILE%\.hermex`.
+
+**Why**
+
+the owner caught that the rebranded Hermex should not inherit Hermes' global
+`HERMES_HOME`; otherwise the isolation promised by D14 could be bypassed by an environment
+variable and touch the working Hermes profile.
+
+**Revisit when**
+
+Hermex and Hermes intentionally share a profile (migration/import path).

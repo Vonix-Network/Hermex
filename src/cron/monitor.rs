@@ -348,6 +348,7 @@ fn run_monitor_script(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("HERMES_HOME", &home.home)
+        .env("HERMEX_HOME", &home.home)
         .env("HERMES_PROFILE", &home.name);
     let cwd = job
         .get("workdir")

@@ -154,7 +154,7 @@ fn repl_unknown_slash_command_and_version() {
     );
     let text = success(&output);
     assert!(text.contains("Unknown command: /bogus. Type /help for commands."));
-    assert!(text.contains("hermes 1.0.5"));
+    assert!(text.contains("hermes 1.0.6"));
 }
 
 #[test]

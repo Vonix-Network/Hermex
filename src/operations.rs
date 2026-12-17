@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const RELEASE_VERSION: &str = "1.0.5";
+pub const RELEASE_VERSION: &str = "1.0.6";
 pub const RELEASE_DATE: &str = "2026.9.24";
 pub const UPSTREAM_COMMIT: &str = "0d1146454c1f98757ec420f14ab480c29dc8367e";
 /// Latest `_config_version` stamp in the pinned oracle's DEFAULT_CONFIG

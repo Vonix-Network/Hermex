@@ -1,4 +1,4 @@
-//! v1.0.5 version identity contract across crate, packaging and CLI surfaces.
+//! v1.0.6 version identity contract across crate, packaging and CLI surfaces.
 
 use clap::CommandFactory;
 use hermes_agent_rs::cli::Cli;
@@ -6,7 +6,7 @@ use hermes_agent_rs::provider::catalog;
 use std::fs;
 use std::path::PathBuf;
 
-const VERSION: &str = "1.0.5";
+const VERSION: &str = "1.0.6";
 
 fn read_repo_file(relative: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative);
@@ -14,7 +14,7 @@ fn read_repo_file(relative: &str) -> String {
 }
 
 #[test]
-fn crate_and_packaging_version_is_1_0_5() {
+fn crate_and_packaging_version_is_1_0_6() {
     assert_eq!(env!("CARGO_PKG_VERSION"), VERSION);
     assert_eq!(read_repo_file("packaging/VERSION"), format!("{VERSION}\n"));
     let manifest = read_repo_file("packaging/windows/AppxManifest.xml");
@@ -25,7 +25,7 @@ fn crate_and_packaging_version_is_1_0_5() {
 }
 
 #[test]
-fn runtime_and_cli_version_strings_are_1_0_5() {
+fn runtime_and_cli_version_strings_are_1_0_6() {
     assert_eq!(hermes_agent_rs::operations::RELEASE_VERSION, VERSION);
     assert_eq!(hermes_agent_rs::acp::AGENT_VERSION, VERSION);
     let command = Cli::command();
@@ -37,7 +37,7 @@ fn runtime_and_cli_version_strings_are_1_0_5() {
 }
 
 #[test]
-fn provider_catalog_asset_carries_1_0_5() {
+fn provider_catalog_asset_carries_1_0_6() {
     let asset = read_repo_file("assets/provider_catalog.json");
     assert!(
         asset.contains(&format!("\"version\": \"hermes-agent {VERSION}\"")),

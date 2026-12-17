@@ -85,7 +85,7 @@ impl From<clap::Error> for CliError {
 #[command(
     name = "hermes",
     bin_name = "hermes",
-    version = "1.0.5",
+    version = "1.0.6",
     about = "Hermes Agent - AI assistant with tool-calling capabilities"
 )]
 pub struct Cli {

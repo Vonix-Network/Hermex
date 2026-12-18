@@ -3034,6 +3034,12 @@ impl GatewayRuntime {
             .map_err(Into::into)
     }
 
+    /// Shared ticket store for embedding hosts that need to mint fresh tickets after `run()`
+    /// consumes the runtime (e.g. the Hermex desktop shell serving `getGatewayWsUrl`).
+    pub fn ticket_store(&self) -> Arc<TicketStore> {
+        Arc::clone(&self.tickets)
+    }
+
     /// Cloneable producer seam for server-initiated controls. It shares the runtime's bounded
     /// in-memory state, performs no I/O or persistence itself, and stays valid after `run*`
     /// consumes the listener future.

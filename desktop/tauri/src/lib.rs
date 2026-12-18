@@ -1,10 +1,29 @@
 //! Hermex desktop shell (Tauri v2) library.
 //!
-//! Phase 1 scaffold: a single `hermes_bridge` command is the transport for the renderer's
-//! `window.hermesDesktop` compatibility shim. Each upstream preload IPC channel gets a typed
-//! handler here (or an explicit unsupported result) as the bridge port lands; see
-//! `docs/DESKTOP-IPC-INVENTORY.md`.
+//! Single-executable architecture: the Rust backend crate (`hermes-agent-rs`) is linked into this
+//! binary. On startup we launch:
+//!   * the Hermex web server (loopback, ephemeral port, bearer auth) for the REST/API surface;
+//!   * the Hermex gateway runtime (loopback, ephemeral port, ticket-authenticated `/api/ws`).
+//! The `hermes_bridge` Tauri command maps the renderer's `window.hermesDesktop` calls onto those
+//! in-process services. Closing the app terminates the process (and both services) by default.
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::{mpsc, Arc, OnceLock};
+use std::time::Duration;
+
+use hermes_agent_rs::gateway::{GatewayConfig, GatewayServer, TicketPurpose, TicketStore};
+use hermes_agent_rs::home::ProfileHome;
+use hermes_agent_rs::web_server::{WebServer, WebServerConfig};
 use serde_json::{json, Value};
+
+struct BackendInfo {
+    web_addr: SocketAddr,
+    web_token: String,
+    gateway_addr: SocketAddr,
+    tickets: Arc<TicketStore>,
+}
+
+static BACKEND: OnceLock<Result<BackendInfo, String>> = OnceLock::new();
 
 fn profile_home() -> String {
     if let Some(value) = std::env::var_os("HERMEX_HOME") {
@@ -19,30 +38,267 @@ fn profile_home() -> String {
     home.join(".hermex").to_string_lossy().into_owned()
 }
 
+fn start_backend() -> Result<BackendInfo, String> {
+    let home =
+        ProfileHome::resolve(None).map_err(|error| format!("profile resolve failed: {error}"))?;
+    home.ensure()
+        .map_err(|error| format!("profile ensure failed: {error}"))?;
+
+    // ---- Hermex web server (REST API) ----
+    let profile_for_web = home.clone();
+    let (web_tx, web_rx) = mpsc::channel::<Result<(SocketAddr, String), String>>();
+    std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                let _ = web_tx.send(Err(format!("web runtime init failed: {error}")));
+                return;
+            }
+        };
+        runtime.block_on(async move {
+            let config = WebServerConfig::new(profile_for_web);
+            let server = match WebServer::new(config).bind().await {
+                Ok(server) => server,
+                Err(error) => {
+                    let _ = web_tx.send(Err(format!("web server bind failed: {error}")));
+                    return;
+                }
+            };
+            let addr = server.local_addr();
+            let token = server.token().to_owned();
+            if web_tx.send(Ok((addr, token))).is_err() {
+                return;
+            }
+            let _ = server.run().await;
+        });
+    });
+    let (web_addr, web_token) = web_rx
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|error| format!("web server start timeout: {error}"))?
+        .map_err(|error| format!("web server start failed: {error}"))?;
+
+    // ---- Hermex gateway (WebSocket /api/ws) ----
+    let gw_dir = home.home.join("desktop-gateway");
+    std::fs::create_dir_all(&gw_dir).map_err(|error| format!("gateway dir failed: {error}"))?;
+    let config = GatewayConfig {
+        bind_addr: "127.0.0.1:0"
+            .parse()
+            .map_err(|error| format!("gateway bind parse: {error}"))?,
+        instance_id: "hermex-desktop".to_owned(),
+        profile_id: home.name.clone(),
+        profile_home: home.home.clone(),
+        control_socket_path: gw_dir.join("control.sock"),
+        control_pointer_path: gw_dir.join("control.path"),
+        readiness_path: gw_dir.join("readiness.json"),
+        provider: None,
+    };
+    let (gw_tx, gw_rx) = mpsc::channel::<Result<(SocketAddr, Arc<TicketStore>), String>>();
+    std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                let _ = gw_tx.send(Err(format!("gateway runtime init failed: {error}")));
+                return;
+            }
+        };
+        runtime.block_on(async move {
+            let server = match GatewayServer::new(config).bind().await {
+                Ok(server) => server,
+                Err(error) => {
+                    let _ = gw_tx.send(Err(format!("gateway bind failed: {error}")));
+                    return;
+                }
+            };
+            let addr = match server.local_addr() {
+                Ok(addr) => addr,
+                Err(error) => {
+                    let _ = gw_tx.send(Err(format!("gateway addr failed: {error}")));
+                    return;
+                }
+            };
+            let tickets = server.ticket_store();
+            if gw_tx.send(Ok((addr, tickets))).is_err() {
+                return;
+            }
+            let _ = server.run().await;
+        });
+    });
+    let (gateway_addr, tickets) = gw_rx
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|error| format!("gateway start timeout: {error}"))?
+        .map_err(|error| format!("gateway start failed: {error}"))?;
+
+    Ok(BackendInfo {
+        web_addr,
+        web_token,
+        gateway_addr,
+        tickets,
+    })
+}
+
+fn backend() -> Result<&'static BackendInfo, String> {
+    match BACKEND.get_or_init(start_backend) {
+        Ok(info) => Ok(info),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+fn connection_value(info: &BackendInfo) -> Value {
+    json!({
+        "baseUrl": format!("http://{}", info.web_addr),
+        "customWindowControls": false,
+        "isFullscreen": false,
+        "isMaximized": false,
+        "nativeOverlayWidth": 0,
+        "windowButtonPosition": null,
+        "mode": "local",
+        "source": "local",
+        "authMode": "native",
+        "token": "",
+        "wsUrl": format!("ws://{}/api/ws?native_dial=unminted", info.gateway_addr),
+        "logs": [],
+        "profile": "default",
+        "connectionId": "local",
+    })
+}
+
+fn mint_ws_url(info: &BackendInfo) -> Result<String, String> {
+    let ticket = info
+        .tickets
+        .mint(TicketPurpose::Interactive)
+        .map_err(|error| format!("ticket mint failed: {error}"))?;
+    Ok(format!(
+        "ws://{}/api/ws?native_dial=1&ticket={}",
+        info.gateway_addr, ticket
+    ))
+}
+
+fn decode_chunked(input: &str) -> String {
+    let mut out = String::new();
+    let mut rest = input;
+    loop {
+        let Some(line_end) = rest.find("\r\n") else {
+            break;
+        };
+        let size_text = rest[..line_end].split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size_text, 16) else {
+            break;
+        };
+        rest = &rest[line_end + 2..];
+        if size == 0 {
+            break;
+        }
+        if rest.len() < size {
+            out.push_str(rest);
+            break;
+        }
+        out.push_str(&rest[..size]);
+        rest = &rest[size..];
+        if let Some(stripped) = rest.strip_prefix("\r\n") {
+            rest = stripped;
+        }
+    }
+    out
+}
+
+fn http_api_proxy(info: &BackendInfo, payload: &Value) -> Result<Value, String> {
+    let path = payload
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "api request missing path".to_owned())?;
+    let method = payload
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET")
+        .to_ascii_uppercase();
+    let body = match payload.get("body") {
+        Some(Value::Null) | None => String::new(),
+        Some(value) => serde_json::to_string(value).unwrap_or_default(),
+    };
+    let mut stream = TcpStream::connect(info.web_addr)
+        .map_err(|error| format!("api connect failed: {error}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        info.web_addr,
+        info.web_token,
+        body.len(),
+        body
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| format!("api write failed: {error}"))?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("api read failed: {error}"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let split = text
+        .find("\r\n\r\n")
+        .ok_or_else(|| "api response had no header terminator".to_owned())?;
+    let head = &text[..split];
+    let mut body_text = text[split + 4..].to_owned();
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0);
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        body_text = decode_chunked(&body_text);
+    }
+    if status == 404 {
+        return Ok(json!({
+            "hermesIpc": "not-found",
+            "message": format!("not found: {path}"),
+        }));
+    }
+    if !(200..300).contains(&status) {
+        return Ok(json!({
+            "hermesIpc": "not-found",
+            "message": format!("backend returned {status} for {path}: {}", body_text.chars().take(200).collect::<String>()),
+        }));
+    }
+    let parsed: Value = if body_text.trim().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&body_text).unwrap_or(Value::Null)
+    };
+    Ok(json!({ "hermesIpc": "ok", "value": parsed }))
+}
+
 /// Transport for `window.hermesDesktop` bridge calls.
 #[tauri::command]
 fn hermes_bridge(channel: String, payload: Value) -> Result<Value, String> {
     match channel.as_str() {
-        // Minimal bootstrap answer so the renderer can paint before the full connection manager
-        // is ported. Real local gateway discovery/launch lands in L19-04.
-        "hermes:connection" => Ok(json!({
-            "mode": "local",
-            "profile": "default",
-            "baseUrl": "http://127.0.0.1:9120",
-            "home": profile_home(),
-        })),
+        "hermes:connection" | "hermes:connection:for" | "hermes:connection:revalidate" => {
+            Ok(connection_value(backend()?))
+        }
+        "hermes:gateway:ws-url" | "hermes:gateway:ws-url-for" => {
+            let info = backend()?;
+            Ok(json!({ "ok": true, "wsUrl": mint_ws_url(info)? }))
+        }
+        "hermes:api" => {
+            let info = backend()?;
+            http_api_proxy(info, &payload)
+        }
         "hermes:app:version" => Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "backendVersion": hermes_agent_rs::operations::RELEASE_VERSION,
             "branding": "Hermes by Zeryn Agents",
             "singleBinary": true,
-        })),
-        "hermes:api" => Ok(json!({
-            "hermesIpc": "not-found",
-            "message": format!(
-                "Hermex desktop backend API not wired yet: {}",
-                payload.get("path").and_then(|value| value.as_str()).unwrap_or("")
-            ),
         })),
         "hermes:log-error" => {
             let home = std::path::PathBuf::from(profile_home());
@@ -50,7 +306,11 @@ fn hermes_bridge(channel: String, payload: Value) -> Result<Value, String> {
             let log = home.join("desktop-bridge.log");
             let line = format!("{}\n", payload);
             use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+            {
                 let _ = file.write_all(line.as_bytes());
             }
             Ok(json!({ "ok": true, "log": log.to_string_lossy() }))
@@ -63,6 +323,9 @@ fn hermes_bridge(channel: String, payload: Value) -> Result<Value, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Start the embedded Hermex services before the window loads so the renderer can connect
+    // immediately. A failure is recorded and surfaced to the bridge (connection calls error).
+    let _ = backend();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![hermes_bridge])
         .run(tauri::generate_context!())

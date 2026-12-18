@@ -1231,9 +1231,59 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
     };
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let home = &state.config.profile.home;
-    let mut providers = Vec::new();
+    let mut providers = vec![
+        json!({
+            "id": "nous", "name": "Nous Portal", "flow": "device_code",
+            "cli_command": "hermes auth add nous", "docs_url": "https://portal.nousresearch.com",
+            "status": {"logged_in": false}
+        }),
+        json!({
+            "id": "openai-codex", "name": "ChatGPT or Codex Subscription", "flow": "device_code",
+            "cli_command": "hermes auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
+            "status": {"logged_in": false}
+        }),
+        json!({
+            "id": "qwen-oauth", "name": "Qwen (legacy Qwen CLI login, discontinued)", "flow": "external",
+            "cli_command": "hermes model", "docs_url": "https://github.com/QwenLM/qwen-code",
+            "status": {"logged_in": false}, "completion": "saved_model"
+        }),
+        json!({
+            "id": "minimax-oauth", "name": "MiniMax (OAuth)", "flow": "device_code",
+            "cli_command": "hermes auth add minimax-oauth", "docs_url": "https://www.minimax.io",
+            "status": {"logged_in": false}
+        }),
+        json!({
+            "id": "xai-oauth", "name": "xAI Grok OAuth (SuperGrok / Premium+)", "flow": "device_code",
+            "cli_command": "hermes auth add xai-oauth",
+            "docs_url": "https://hermes-agent.nousresearch.com/docs/guides/xai-grok-oauth",
+            "status": {"logged_in": false}
+        }),
+        json!({
+            "id": "anthropic", "name": "Anthropic Account", "flow": "external",
+            "cli_command": "hermes auth add anthropic",
+            "docs_url": "https://docs.claude.com/en/api/getting-started",
+            "status": {"logged_in": false}
+        }),
+        json!({
+            "id": "claude-code", "name": "Anthropic OAuth: Required Extra Usage Credits to Use Subscription",
+            "flow": "external", "cli_command": "claude setup-token",
+            "docs_url": "https://docs.claude.com/en/docs/claude-code",
+            "status": {"logged_in": false}
+        }),
+    ];
+    let mut seen: std::collections::BTreeSet<String> = providers
+        .iter()
+        .filter_map(|card| {
+            card.get("id")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+        })
+        .collect();
     for profile in registered_external_profiles() {
         let provider_id = profile.provider_id.clone();
+        if !seen.insert(provider_id.clone()) {
+            continue;
+        }
         let name = if profile.display_name.trim().is_empty() {
             provider_id.clone()
         } else {
@@ -1244,6 +1294,8 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
             "name": name,
             "flow": "external",
             "cli_command": format!("hermes auth add {provider_id}"),
+            "docs_url": "",
+            "status": {"logged_in": false},
         });
         if profile.has_cli_login() {
             card["cli_login"] = json!({

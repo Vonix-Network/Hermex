@@ -37,6 +37,13 @@ fn hermes_bridge(channel: String, payload: Value) -> Result<Value, String> {
             "branding": "Hermes by Zeryn Agents",
             "singleBinary": true,
         })),
+        "hermes:api" => Ok(json!({
+            "hermesIpc": "not-found",
+            "message": format!(
+                "Hermex desktop backend API not wired yet: {}",
+                payload.get("path").and_then(|value| value.as_str()).unwrap_or("")
+            ),
+        })),
         "hermes:log-error" => {
             let home = std::path::PathBuf::from(profile_home());
             let _ = std::fs::create_dir_all(&home);

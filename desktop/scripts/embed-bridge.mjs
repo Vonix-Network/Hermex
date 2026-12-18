@@ -12,15 +12,18 @@ if (!fs.existsSync(index)) {
   console.error(`renderer index missing: ${index}`);
   process.exit(1);
 }
+const bridge = fs.readFileSync(bridgeFile, 'utf8');
 fs.copyFileSync(bridgeFile, path.join(distDir, 'desktop-bridge.js'));
 let html = fs.readFileSync(index, 'utf8');
-const tag = '<script src="./desktop-bridge.js"></script>';
-if (!html.includes(tag)) {
+const marker = 'HERMEX_BRIDGE_INLINE';
+if (!html.includes(marker)) {
   if (!html.includes('<head>')) {
     console.error('renderer index has no <head>');
     process.exit(1);
   }
-  html = html.replace('<head>', `<head>\n    ${tag}`);
+  // Inline as well as external so the bridge runs even if the asset request is blocked.
+  const tag = `<script data-hermex-bridge="inline">\n/* ${marker} */\n${bridge}\n</script>`;
+  html = html.replace('<head>', `<head>\n    <script src="./desktop-bridge.js"></script>\n    ${tag}`);
   fs.writeFileSync(index, html);
 }
-console.log('embedded desktop-bridge.js into', index);
+console.log('embedded desktop-bridge.js (external + inline) into', index);

@@ -58,6 +58,23 @@
   window.addEventListener('error', event => reportError('error', event.error || (event.message + ' @ ' + event.filename + ':' + event.lineno)));
   window.addEventListener('unhandledrejection', event => reportError('rejection', event.reason));
 
+  // The upstream entry catches boot errors and reports them via console.error -> showBootFailure.
+  // Hook console.error so the exact error text/stack reaches the diagnostic strip + log file.
+  const __origConsoleError = console.error.bind(console);
+  console.error = (...args) => {
+    try { __origConsoleError(...args); } catch {}
+    try {
+      const text = args.map(a => {
+        if (a instanceof Error) return a.stack || a.message;
+        if (typeof a === 'string') return a;
+        try { return JSON.stringify(a); } catch { return String(a); }
+      }).join(' ');
+      reportError('console.error', text);
+    } catch {}
+  };
+  try { document.documentElement.dataset.hermexBridge = 'loaded'; } catch {}
+  try { call('hermes:log-error', { kind: 'bridge-loaded', message: 'desktop-bridge.js loaded href=' + location.href + ' invoke=' + (typeof invoke) }).catch(() => {}); } catch {}
+
   const uiPreferencesSnapshot = { exists: false, revision: 0, values: {}, generation: 'hermex-local' };
   const uiPreferences = {
     snapshot: uiPreferencesSnapshot,

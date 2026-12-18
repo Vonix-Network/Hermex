@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **22** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`
+Decisions: **23** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`
 
 ## Index
 
@@ -40,6 +40,7 @@ Decisions: **22** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D20` | Remaining shared-path reads found during the local-install audit were moved to Hermex-scoped defaults: `config_store` fallback, `util::Path… | accepted (D14/D16/D18 follow-up) | — |
 | `D21` | A Hermes cron job (`hermes-upstream-omp-watch`, hourly, `--no-agent --script hermes-upstream-omp-update.sh` under the murphy profile) deter… | accepted (automation) | — |
 | `D22` | The hourly upstream watcher is a Hermes cron job (`hermes-upstream-watch`, id `b922decffc7d`) using `--monitor-script hermes-upstream-watch… | accepted (automation; supersedes the OMP-launch part of D21) | — |
+| `D23` | - **Script**: `~/DEV/vonix-webapp/scripts/hermex-autoupdater.sh` is run every 15 minutes by user `systemd` timer `hermex-autoupdater.timer`… | accepted (automation; supersedes D22's Hermes-direct cron trigger) | — |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -589,3 +590,37 @@ already running in the gateway scheduler and the script itself is deterministic/
 
 a truly lightweight hosted agent runner is available (e.g. GitHub-hosted or a
 non-OMP harness), or the owner chooses a different schedule/delivery.
+
+## D23 — Updater lives in Vonix web app scripts + OMP, with HermexAutoUpdater toggle and bot delivery
+
+**Status:** accepted (automation; supersedes D22's Hermes-direct cron trigger)
+
+**Rule**
+
+- **Script**: `~/DEV/vonix-webapp/scripts/hermex-autoupdater.sh` is run every 15 minutes by user
+  `systemd` timer `hermex-autoupdater.timer` (unit `hermex-autoupdater.service`). It is silent/no-token
+  while disabled or when the latest stable GitHub release of `NousResearch/hermes-agent` equals the
+  pinned tag in `parity/UPSTREAM-PIN.json`. On a newer `vX.Y.Z` it launches **one** single-lane OMP
+  coding lane (`deploy/deepseek-ai/deepseek-v4.1-flash-1214`, `--thinking high`, shared checkout,
+  no subagents/workers/worktrees) with a self-contained brief: re-pin, delta measure, Ln checklist +
+  ADR, parity corpus/obligations/port-map/RULES/docs-check, version/changelog `<tag>-rs`, targeted
+  port + tests, local fmt/targeted tests only; push branch/tag so GitHub CI `gate` + `build` +
+  `release` verify/publish. State guards prevent duplicate launches; bounded retry after grace on
+  failure; local patch tags `-pN-rs` and upstream `waived-*` never trigger.
+- **Toggle command**: `HermexAutoUpdater` (repo `scripts/HermexAutoUpdater`, installed at
+  `~/.local/bin/HermexAutoUpdater`) supports `on|off|toggle|status|run`. `off` writes the state
+  `enabled=0`; the timer keeps ticking but does nothing (zero tokens/network? script exits before
+  network when disabled). `status` shows enabled, pinned/latest, active OMP pid.
+- **Bot delivery**: after the OMP run completes, the script reads the agent-written summary
+  (`summary-<tag>.md`, <=1800 chars covering upstream update result + other Hermex patches +
+  stability/performance posture) and posts it to Discord channel `1583271574050578512`
+  (`hermex-updates`) through the Vonix web app Discord bot (Venix / Vonix Control MCP) via
+  `~/DEV/vonix-webapp/scripts/hermex-discord-notify.py` (key in `~/.config/hermex/autoupdater.env`
+  0600). Failure notice is sent once; success fallback if the summary file is missing.
+- **CI gate fix**: the tag gate job failed on the hosted runner because parallel test linking hit
+  disk/ld Bus error. Gate now frees runner space, uses `CARGO_BUILD_JOBS=1 --jobs 1`,
+  `CARGO_PROFILE_TEST_DEBUG=0`/`CARGO_PROFILE_DEV_DEBUG=0`, and still gates `release` on
+  `build` + `gate`.
+- **Quality bar in prompt**: Hermes by Zeryn Agents 1:1+ — adopt every upstream improvement that is
+  better (keep Hermes feel/power) while preserving Hermex stability/performance improvements,
+  D16 identity, D18/D20 isolation and working dashboard/launcher; document any deliberate divergence.

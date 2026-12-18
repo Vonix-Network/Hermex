@@ -69,7 +69,18 @@ jobs:
 
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
+      - name: Free disk space (runner disk is tiny for 130+ test links)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/chromium-browser /opt/google/chrome /usr/lib/jvm /opt/az || true
+          df -h /
+
       - uses: actions/checkout@v4
 
       - name: Install Rust
@@ -89,7 +100,7 @@ jobs:
         run: cargo check --all-targets --locked
 
       - name: Test all targets
-        run: cargo test --all-targets --locked --no-fail-fast
+        run: cargo test --all-targets --locked --no-fail-fast --jobs 1
 
   release:
     needs: [build, gate]

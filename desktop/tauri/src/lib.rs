@@ -37,6 +37,17 @@ fn hermes_bridge(channel: String, payload: Value) -> Result<Value, String> {
             "branding": "Hermes by Zeryn Agents",
             "singleBinary": true,
         })),
+        "hermes:log-error" => {
+            let home = std::path::PathBuf::from(profile_home());
+            let _ = std::fs::create_dir_all(&home);
+            let log = home.join("desktop-bridge.log");
+            let line = format!("{}\n", payload);
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                let _ = file.write_all(line.as_bytes());
+            }
+            Ok(json!({ "ok": true, "log": log.to_string_lossy() }))
+        }
         _ => Err(format!(
             "HERMEX_DESKTOP_UNIMPLEMENTED: bridge channel '{channel}' payload={payload}"
         )),

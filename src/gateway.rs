@@ -3233,6 +3233,34 @@ fn random_epoch() -> String {
 #[cfg(windows)]
 const WINDOWS_CONTROL_PEER_ID: u32 = 0;
 
+/// Loose provider-configured probe used by `setup.status` / `setup.runtime_check`.
+/// Returns true when the profile's config.yaml declares a non-empty model.provider.
+fn profile_has_provider_config(profile_home: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(profile_home.join("config.yaml")) else {
+        return false;
+    };
+    let mut in_model = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "model:" {
+            in_model = true;
+            continue;
+        }
+        if in_model {
+            if !line.starts_with(' ') && !line.starts_with('\t') && !trimmed.is_empty() {
+                in_model = false;
+                continue;
+            }
+            if let Some(value) = trimmed.strip_prefix("provider:") {
+                if !value.trim().trim_matches('"').trim_matches('\'').is_empty() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Deterministic profile-scoped Windows named-pipe path derived from the configured control
 /// socket path. Pure string logic so callers can compute the endpoint without touching the
 /// filesystem; distinct control paths map to distinct pipe names.
@@ -5180,6 +5208,52 @@ fn dispatch_request(
             Ok(_) => Ok((success_response(id, state.runtime_describe()), Vec::new())),
             Err(error) => Err(error),
         },
+        "setup.status" => {
+            let configured = profile_has_provider_config(&state.config.profile_home);
+            Ok((
+                success_response(
+                    id,
+                    json!({
+                        "provider_configured": configured,
+                        "ready": true,
+                        "profile": state.config.profile_id,
+                    }),
+                ),
+                Vec::new(),
+            ))
+        }
+        "setup.runtime_check" => {
+            let configured = profile_has_provider_config(&state.config.profile_home);
+            let requested = request
+                .params
+                .as_ref()
+                .and_then(|params| params.get("provider"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let provider = requested
+                .clone()
+                .unwrap_or_else(|| state.config.profile_id.clone());
+            let result = if configured {
+                json!({
+                    "ok": true,
+                    "provider": provider,
+                    "model": null,
+                    "source": "local",
+                    "free_tier_route": false,
+                    "profile": state.config.profile_id,
+                })
+            } else {
+                json!({
+                    "ok": false,
+                    "provider": provider,
+                    "model": null,
+                    "source": "local",
+                    "error": "No inference provider is configured.",
+                    "profile": state.config.profile_id,
+                })
+            };
+            Ok((success_response(id, result), Vec::new()))
+        }
         "client.hello" => match typed_params::<ClientHelloParams>(&id, request.params) {
             Ok(params) => state.client_hello(id, params, connection),
             Err(error) => Err(error),

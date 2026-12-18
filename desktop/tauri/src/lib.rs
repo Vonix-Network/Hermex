@@ -33,7 +33,9 @@ fn hermes_bridge(channel: String, payload: Value) -> Result<Value, String> {
         })),
         "hermes:app:version" => Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "backendVersion": hermes_agent_rs::operations::RELEASE_VERSION,
             "branding": "Hermes by Zeryn Agents",
+            "singleBinary": true,
         })),
         _ => Err(format!(
             "HERMEX_DESKTOP_UNIMPLEMENTED: bridge channel '{channel}' payload={payload}"

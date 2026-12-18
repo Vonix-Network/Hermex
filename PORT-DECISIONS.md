@@ -500,3 +500,19 @@ desktop replacement. Tauri keeps the 1:1 UI while making the shell a native Rust
 
 **Revisit when:** WebView2 feature gaps force specific native workarounds, or upstream changes its
 renderer/IPC contract (re-run inventory + delta on every upstream pin).
+
+## D25 — Future Companion repo: remote server controller without a local agent backend
+
+**Status:** planned / future (not in current release scope; recorded for later)
+
+A separate **Companion** repo will be created later that installs **only a remote server controller
+(no local Hermes/Hermex agent backend)**. It must support connecting to both regular Hermes and
+Hermex installations (remote gateways/API). This is explicitly deferred and does not block the
+current desktop/backend product work; keep desktop/bridge and backend protocol boundaries
+compatible with a controller-only client so this repo can reuse them.
+
+**Why:** owner wants a lightweight controller-only installer later while keeping the full Hermex
+product (desktop UI + local Rust backend in one install) for local use.
+
+**Revisit when:** the desktop product is industry-grade; then scaffold the Companion repo using the
+same Tauri shell/bridge and a backend-connection layer that targets remote Hermes/Hermex gateways.

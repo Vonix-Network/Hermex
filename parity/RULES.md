@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **24** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`
+Decisions: **25** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`, `D25`
 
 ## Index
 
@@ -42,6 +42,7 @@ Decisions: **24** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D22` | The hourly upstream watcher is a Hermes cron job (`hermes-upstream-watch`, id `b922decffc7d`) using `--monitor-script hermes-upstream-watch… | accepted (automation; supersedes the OMP-launch part of D21) | — |
 | `D23` | - **Script**: `~/DEV/vonix-webapp/scripts/hermex-autoupdater.sh` is run every 15 minutes by user `systemd` timer `hermex-autoupdater.timer`… | accepted (automation; supersedes D22's Hermes-direct cron trigger) | — |
 | `D24` | The desktop deliverable reuses the pinned upstream Hermes v1.0.6 `apps/desktop/src` React/TS renderer for an exact 1:1 UI, and replaces the… | accepted; implementation in progress (L19) | — |
+| `D25` | A separate **Companion** repo will be created later that installs **only a remote server controller (no local Hermes/Hermex agent backend)*… | planned / future (not in current release scope; recorded for later) | — |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -655,3 +656,25 @@ desktop replacement. Tauri keeps the 1:1 UI while making the shell a native Rust
 
 WebView2 feature gaps force specific native workarounds, or upstream changes its
 renderer/IPC contract (re-run inventory + delta on every upstream pin).
+
+## D25 — Future Companion repo: remote server controller without a local agent backend
+
+**Status:** planned / future (not in current release scope; recorded for later)
+
+**Rule**
+
+A separate **Companion** repo will be created later that installs **only a remote server controller
+(no local Hermes/Hermex agent backend)**. It must support connecting to both regular Hermes and
+Hermex installations (remote gateways/API). This is explicitly deferred and does not block the
+current desktop/backend product work; keep desktop/bridge and backend protocol boundaries
+compatible with a controller-only client so this repo can reuse them.
+
+**Why**
+
+owner wants a lightweight controller-only installer later while keeping the full Hermex
+product (desktop UI + local Rust backend in one install) for local use.
+
+**Revisit when**
+
+the desktop product is industry-grade; then scaffold the Companion repo using the
+same Tauri shell/bridge and a backend-connection layer that targets remote Hermes/Hermex gateways.

@@ -13,3 +13,6 @@
 .env.*
 
 # Generated reports are kept outside the candidate tree or explicitly committed when reviewed.
+desktop/tauri/target/
+desktop/tauri/renderer-dist/
+desktop/vendor/

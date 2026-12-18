@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **23** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`
+Decisions: **24** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`
 
 ## Index
 
@@ -41,6 +41,7 @@ Decisions: **23** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D21` | A Hermes cron job (`hermes-upstream-omp-watch`, hourly, `--no-agent --script hermes-upstream-omp-update.sh` under the murphy profile) deter… | accepted (automation) | — |
 | `D22` | The hourly upstream watcher is a Hermes cron job (`hermes-upstream-watch`, id `b922decffc7d`) using `--monitor-script hermes-upstream-watch… | accepted (automation; supersedes the OMP-launch part of D21) | — |
 | `D23` | - **Script**: `~/DEV/vonix-webapp/scripts/hermex-autoupdater.sh` is run every 15 minutes by user `systemd` timer `hermex-autoupdater.timer`… | accepted (automation; supersedes D22's Hermes-direct cron trigger) | — |
+| `D24` | The desktop deliverable reuses the pinned upstream Hermes v1.0.6 `apps/desktop/src` React/TS renderer for an exact 1:1 UI, and replaces the… | accepted; implementation in progress (L19) | — |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -624,3 +625,33 @@ non-OMP harness), or the owner chooses a different schedule/delivery.
 - **Quality bar in prompt**: Hermes by Zeryn Agents 1:1+ — adopt every upstream improvement that is
   better (keep Hermes feel/power) while preserving Hermex stability/performance improvements,
   D16 identity, D18/D20 isolation and working dashboard/launcher; document any deliberate divergence.
+
+## D24 — Desktop UI: upstream React renderer on a Tauri v2 Rust shell (performance-first 1:1)
+
+**Status:** accepted; implementation in progress (L19)
+
+**Rule**
+
+The desktop deliverable reuses the pinned upstream Hermes v1.0.6 `apps/desktop/src` React/TS
+renderer for an exact 1:1 UI, and replaces the Electron main/preload with a Tauri v2 Rust shell
+(OS WebView2 on Windows) for lower memory, faster startup and smaller installs than upstream
+Electron. The renderer is built from the pinned upstream snapshot in CI and embedded as static
+assets (`desktop/tauri/renderer-dist`, generated). A compatibility bridge
+(`desktop/bridge/desktop-bridge.js`) exposes the upstream `window.hermesDesktop` shape and routes
+calls through one Tauri command (`hermes_bridge`); the full IPC surface is inventoried in
+`docs/DESKTOP-IPC-INVENTORY.md` (224 invoke / 38 send / 53 event channels, 237 handler sites).
+Electron remains only as the behavior oracle and is not shipped. Hermex identity/isolation
+(D14/D16/D18/D20) applies: `%LOCALAPPDATA%\Programs\Hermex` for install, `HERMEX_HOME`/`.hermex`
+profile, distinct app identifier `network.vonix.hermex`. Upstream improvements are adopted
+(1:1+) while Hermex performance/stability improvements are preserved; divergences get ADRs.
+
+**Why**
+
+owner rejected Electron's performance cost; backend-only parity was not sufficient for a
+desktop replacement. Tauri keeps the 1:1 UI while making the shell a native Rust citizen alongside
+`hermex.exe`.
+
+**Revisit when**
+
+WebView2 feature gaps force specific native workarounds, or upstream changes its
+renderer/IPC contract (re-run inventory + delta on every upstream pin).

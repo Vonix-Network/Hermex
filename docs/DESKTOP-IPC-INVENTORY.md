@@ -1,0 +1,570 @@
+# Desktop IPC inventory (upstream Hermes v1.0.6 apps/desktop)
+Generated from `apps/desktop/electron/preload.ts` and `electron/**` non-test sources. This is the port surface for the Tauri shell: each channel must be mapped to a Rust/Tauri command (or intentionally unsupported with a documented reason) before the 1:1 React renderer can run.
+- Renderer invoke channels: **224**
+- Renderer send channels: **38**
+- Renderer on/event channels: **53**
+- `ipcMain.handle/on` handler sites: **237**
+
+## Renderer invoke channels
+
+- `hermes:agents:roster`
+- `hermes:ambient:claim`
+- `hermes:api`
+- `hermes:app:relaunch`
+- `hermes:backend:recycle`
+- `hermes:boot-progress:get`
+- `hermes:bootstrap:cancel`
+- `hermes:bootstrap:continue-local`
+- `hermes:bootstrap:get`
+- `hermes:bootstrap:repair`
+- `hermes:bootstrap:reset`
+- `hermes:capturePreview`
+- `hermes:cloud-signin:take`
+- `hermes:cloud:agent-sign-in`
+- `hermes:cloud:discover`
+- `hermes:cloud:login`
+- `hermes:cloud:login-cancel`
+- `hermes:cloud:login-url`
+- `hermes:cloud:logout`
+- `hermes:cloud:status`
+- `hermes:connection`
+- `hermes:connection-config:apply`
+- `hermes:connection-config:get`
+- `hermes:connection-config:oauth-login`
+- `hermes:connection-config:oauth-logout`
+- `hermes:connection-config:probe`
+- `hermes:connection-config:save`
+- `hermes:connection-config:test`
+- `hermes:connection:for`
+- `hermes:connection:revalidate`
+- `hermes:connections:list`
+- `hermes:connections:remove`
+- `hermes:connections:save`
+- `hermes:connections:set-last-used`
+- `hermes:connections:set-launch-mode`
+- `hermes:connections:set-primary`
+- `hermes:connections:test`
+- `hermes:connections:update-all`
+- `hermes:connections:update-managed`
+- `hermes:context-menu:copy-image`
+- `hermes:context-menu:edit`
+- `hermes:context-menu:guest-add-word`
+- `hermes:context-menu:spellcheck`
+- `hermes:crash-notice:take`
+- `hermes:data-url-read-max:get`
+- `hermes:data-url-read-max:set`
+- `hermes:deep-link-ready`
+- `hermes:desktop-metrics:crash:ack`
+- `hermes:desktop-metrics:crash:take`
+- `hermes:desktop-metrics:set-enabled`
+- `hermes:embed-host:origin`
+- `hermes:fetchLinkTitle`
+- `hermes:find-in-page`
+- `hermes:freeTierChallenge:run`
+- `hermes:fs:adoptDesktopHalf`
+- `hermes:fs:desktopPluginsRoot`
+- `hermes:fs:gitRoot`
+- `hermes:fs:logsRoot`
+- `hermes:fs:openDir`
+- `hermes:fs:readDir`
+- `hermes:fs:reconcileDesktopPlugins`
+- `hermes:fs:rename`
+- `hermes:fs:reveal`
+- `hermes:fs:trash`
+- `hermes:fs:writeText`
+- `hermes:gateway-service:get`
+- `hermes:gateway-service:set`
+- `hermes:gateway:ws-url-for`
+- `hermes:get-remote-display-reason`
+- `hermes:git:baseBranchList`
+- `hermes:git:branchList`
+- `hermes:git:branchSwitch`
+- `hermes:git:fileDiff`
+- `hermes:git:repoStatus`
+- `hermes:git:review:commit`
+- `hermes:git:review:commitContext`
+- `hermes:git:review:createPr`
+- `hermes:git:review:diff`
+- `hermes:git:review:list`
+- `hermes:git:review:prList`
+- `hermes:git:review:push`
+- `hermes:git:review:revParse`
+- `hermes:git:review:revert`
+- `hermes:git:review:shipInfo`
+- `hermes:git:review:stage`
+- `hermes:git:review:unstage`
+- `hermes:git:scanRepos`
+- `hermes:git:worktreeAdd`
+- `hermes:git:worktreeList`
+- `hermes:git:worktreeRemove`
+- `hermes:hud-modifier:permission`
+- `hermes:hud-modifier:settings:get`
+- `hermes:hud-modifier:settings:set`
+- `hermes:hud:close`
+- `hermes:hud:frost`
+- `hermes:hud:open`
+- `hermes:hud:reset-layout`
+- `hermes:local-backend:probe`
+- `hermes:logs:recent`
+- `hermes:logs:reveal`
+- `hermes:machine:profile`
+- `hermes:mcp-oauth:cancel`
+- `hermes:mcp-oauth:listen`
+- `hermes:mcp-oauth:wait`
+- `hermes:minimize-to-tray:get`
+- `hermes:minimize-to-tray:set`
+- `hermes:normalizePreviewTarget`
+- `hermes:notify`
+- `hermes:notify:supported`
+- `hermes:openExternal`
+- `hermes:openPreviewInBrowser`
+- `hermes:pet-overlay:close`
+- `hermes:pet-overlay:open`
+- `hermes:plugin-profile-routes`
+- `hermes:plugin:installDesktop`
+- `hermes:plugin:probe`
+- `hermes:plugin:removeDesktop`
+- `hermes:plugin:ws-url`
+- `hermes:pluginFiles:grants`
+- `hermes:pluginFiles:op`
+- `hermes:pluginFiles:request`
+- `hermes:pluginFiles:revoke`
+- `hermes:power-battery:get`
+- `hermes:prepared-submissions:compare-and-set`
+- `hermes:prepared-submissions:read`
+- `hermes:prepared-submissions:update`
+- `hermes:presence:get`
+- `hermes:preview-guest-activity:begin`
+- `hermes:preview-guest-activity:end`
+- `hermes:preview-guest-activity:script`
+- `hermes:preview-signins:profile-deleted`
+- `hermes:preview-signins:profile-renamed`
+- `hermes:preview-signins:sync`
+- `hermes:preview:reach`
+- `hermes:profile-backend:clear`
+- `hermes:profile-backend:confirm-clear`
+- `hermes:profile-backend:confirm-set`
+- `hermes:profile-backend:set`
+- `hermes:profile:connections:import`
+- `hermes:profile:connections:remember`
+- `hermes:profile:default:get`
+- `hermes:profile:default:set`
+- `hermes:profile:get`
+- `hermes:profile:remember`
+- `hermes:profile:set`
+- `hermes:quick-entry:capture-window`
+- `hermes:quick-entry:release-window`
+- `hermes:quick-entry:settings:get`
+- `hermes:quick-entry:settings:set`
+- `hermes:quick-entry:submit`
+- `hermes:quick-entry:windows`
+- `hermes:readClipboard`
+- `hermes:readFileDataUrl`
+- `hermes:readFileDataUrlForAttach`
+- `hermes:readFileText`
+- `hermes:readPluginSource`
+- `hermes:requestMicrophoneAccess`
+- `hermes:resolveFavicon`
+- `hermes:saveClipboardImage`
+- `hermes:saveGatewayFile`
+- `hermes:saveImageBuffer`
+- `hermes:saveImageFromUrl`
+- `hermes:savePastedText`
+- `hermes:saveTextFileAs`
+- `hermes:screenshot:capture`
+- `hermes:screenshot:permission`
+- `hermes:screenshot:settings:get`
+- `hermes:screenshot:settings:set`
+- `hermes:secret-storage:get`
+- `hermes:secret-storage:set`
+- `hermes:selectPaths`
+- `hermes:selectSavePath`
+- `hermes:setting:defaultProjectDir:get`
+- `hermes:setting:defaultProjectDir:pick`
+- `hermes:setting:defaultProjectDir:set`
+- `hermes:spellcheck:dictionary`
+- `hermes:ssh-config:hosts`
+- `hermes:ssh-config:resolve`
+- `hermes:startup-latency:claim`
+- `hermes:stop-find-in-page`
+- `hermes:stopPreviewFileWatch`
+- `hermes:terminal:attach`
+- `hermes:terminal:cwd`
+- `hermes:terminal:dispose`
+- `hermes:terminal:resize`
+- `hermes:terminal:start`
+- `hermes:terminal:write`
+- `hermes:transfer-source`
+- `hermes:ui-preferences:read`
+- `hermes:ui-preferences:write`
+- `hermes:uninstall:openAppsSettings`
+- `hermes:uninstall:run`
+- `hermes:uninstall:summary`
+- `hermes:update-hold:quit`
+- `hermes:update-hold:recheck`
+- `hermes:update-hold:start-anyway`
+- `hermes:updates:apply`
+- `hermes:updates:channel:set`
+- `hermes:updates:check`
+- `hermes:updates:metric:ack`
+- `hermes:updates:metric:take`
+- `hermes:updates:prestage:get`
+- `hermes:updates:prestage:set`
+- `hermes:user-device:authorize`
+- `hermes:user-device:cancel`
+- `hermes:user-device:exec`
+- `hermes:user-device:forget-agent`
+- `hermes:user-device:release`
+- `hermes:user-device:set-mode`
+- `hermes:user-device:state`
+- `hermes:version`
+- `hermes:vscode-theme:fetch`
+- `hermes:vscode-theme:search`
+- `hermes:wake-indicator:get`
+- `hermes:watchDirectory`
+- `hermes:watchPreviewFile`
+- `hermes:window:openBrowser`
+- `hermes:window:openInTerminal`
+- `hermes:window:openInstance`
+- `hermes:window:openSession`
+- `hermes:window:readBelow`
+- `hermes:workspace:sanitize`
+- `hermes:writeClipboard`
+- `hermes:zoom:get`
+
+## Renderer send channels
+
+- `hermes:active-work`
+- `hermes:archiveUndoShortcutActive`
+- `hermes:cloud-signin:done`
+- `hermes:cloud-signin:request`
+- `hermes:connection:active-route`
+- `hermes:devtools:disable-f12`
+- `hermes:f12ShortcutActive`
+- `hermes:hud:begin-move`
+- `hermes:hud:end-move`
+- `hermes:hud:ignore-mouse`
+- `hermes:hud:move-by`
+- `hermes:hud:session`
+- `hermes:hud:set-bounds`
+- `hermes:hud:workspace-transfer`
+- `hermes:keep-awake`
+- `hermes:logs:renderer-error`
+- `hermes:logs:renderer-line`
+- `hermes:native-theme`
+- `hermes:pet-overlay:control`
+- `hermes:pet-overlay:ignore-mouse`
+- `hermes:pet-overlay:set-bounds`
+- `hermes:pet-overlay:set-focusable`
+- `hermes:pet-overlay:state`
+- `hermes:preview-guest-hidden`
+- `hermes:preview-nav-result`
+- `hermes:previewShortcutActive`
+- `hermes:quick-entry:ack`
+- `hermes:quick-entry:dismiss`
+- `hermes:quick-entry:state`
+- `hermes:screenshot:subscribe`
+- `hermes:stream-work-wake`
+- `hermes:titlebar-theme`
+- `hermes:translucency`
+- `hermes:wake-indicator:set`
+- `hermes:window-control`
+- `hermes:window:relay`
+- `hermes:window:size`
+- `hermes:zoom:set-percent`
+
+## Renderer event channels (`ipcRenderer.on`)
+
+- `hermes:backend-exit`
+- `hermes:boot-progress`
+- `hermes:bootstrap:event`
+- `hermes:browser-popout:closed`
+- `hermes:close-preview-requested`
+- `hermes:cloud-signin:signed-in`
+- `hermes:cloud-signin:start`
+- `hermes:connection:applied`
+- `hermes:connections:changed`
+- `hermes:context-menu-spellcheck`
+- `hermes:deep-link`
+- `hermes:external-open-failed`
+- `hermes:f12-shortcut`
+- `hermes:focus-session`
+- `hermes:found-in-page`
+- `hermes:gateway-service:changed`
+- `hermes:hud-modifier:status`
+- `hermes:hud:changed`
+- `hermes:hud:cursor`
+- `hermes:hud:game-overlay`
+- `hermes:hud:goto`
+- `hermes:keep-awake-offer`
+- `hermes:minimize-to-tray:changed`
+- `hermes:notification-action`
+- `hermes:notification-activate`
+- `hermes:open-find-bar`
+- `hermes:open-folder-requested`
+- `hermes:open-updates`
+- `hermes:pet-overlay:control`
+- `hermes:pet-overlay:state`
+- `hermes:pluginFiles:changed`
+- `hermes:power-battery`
+- `hermes:power-resume`
+- `hermes:presence`
+- `hermes:preview-file-changed`
+- `hermes:preview-nav`
+- `hermes:profile:default:changed`
+- `hermes:quick-entry:late-result`
+- `hermes:quick-entry:shown`
+- `hermes:quick-entry:state`
+- `hermes:quick-entry:submit`
+- `hermes:screenshot:status`
+- `hermes:stream-work-ready`
+- `hermes:ui-preferences:changed`
+- `hermes:undo-shortcut`
+- `hermes:updates:metric:pending`
+- `hermes:updates:progress`
+- `hermes:updates:status`
+- `hermes:user-device:changed`
+- `hermes:wake-indicator:state`
+- `hermes:window-state-changed`
+- `hermes:window:relay`
+- `hermes:zoom:changed`
+
+## Main-process handler sites
+
+- `hermes:active-work` — `main.ts`
+- `hermes:agents:roster` — `main.ts`
+- `hermes:ambient:claim` — `main.ts`
+- `hermes:api` — `main.ts`
+- `hermes:app:relaunch` — `main.ts`
+- `hermes:archiveUndoShortcutActive` — `archive-undo-shortcut.ts`
+- `hermes:backend:recycle` — `main.ts`
+- `hermes:bootstrap:cancel` — `main.ts`
+- `hermes:bootstrap:continue-local` — `main.ts`
+- `hermes:bootstrap:get` — `main.ts`
+- `hermes:bootstrap:repair` — `main.ts`
+- `hermes:bootstrap:reset` — `main.ts`
+- `hermes:capturePreview` — `main.ts`
+- `hermes:cloud:agent-sign-in` — `hermes-cloud-runtime.ts`
+- `hermes:cloud:discover` — `hermes-cloud-runtime.ts`
+- `hermes:cloud:login` — `hermes-cloud-runtime.ts`
+- `hermes:cloud:login-cancel` — `hermes-cloud-runtime.ts`
+- `hermes:cloud:login-url` — `hermes-cloud-runtime.ts`
+- `hermes:cloud:logout` — `hermes-cloud-runtime.ts`
+- `hermes:cloud:status` — `hermes-cloud-runtime.ts`
+- `hermes:connection` — `main.ts`
+- `hermes:connection-config:apply` — `main.ts`
+- `hermes:connection-config:get` — `main.ts`
+- `hermes:connection-config:oauth-login` — `main.ts`
+- `hermes:connection-config:oauth-logout` — `main.ts`
+- `hermes:connection-config:probe` — `main.ts`
+- `hermes:connection-config:save` — `main.ts`
+- `hermes:connection-config:test` — `main.ts`
+- `hermes:connection:active-route` — `main.ts`
+- `hermes:connection:for` — `main.ts`
+- `hermes:connection:revalidate` — `main.ts`
+- `hermes:connections:list` — `main.ts`
+- `hermes:connections:remove` — `main.ts`
+- `hermes:connections:save` — `main.ts`
+- `hermes:connections:set-last-used` — `main.ts`
+- `hermes:connections:set-launch-mode` — `main.ts`
+- `hermes:connections:set-primary` — `main.ts`
+- `hermes:connections:test` — `main.ts`
+- `hermes:connections:update-all` — `main.ts`
+- `hermes:connections:update-managed` — `main.ts`
+- `hermes:context-menu:copy-image` — `main.ts`
+- `hermes:context-menu:edit` — `main.ts`
+- `hermes:context-menu:guest-add-word` — `spellcheck-dictionary-ipc.ts`
+- `hermes:context-menu:spellcheck` — `spellcheck-dictionary-ipc.ts`
+- `hermes:crash-notice:take` — `main.ts`
+- `hermes:data-url-read-max:get` — `main.ts`
+- `hermes:data-url-read-max:set` — `main.ts`
+- `hermes:deep-link-ready` — `main.ts`
+- `hermes:devtools:disable-f12` — `main.ts`
+- `hermes:embed-host:origin` — `main.ts`
+- `hermes:f12ShortcutActive` — `main.ts`
+- `hermes:feature-flags` — `main.ts`
+- `hermes:fetchLinkTitle` — `main.ts`
+- `hermes:find-in-page` — `main.ts`
+- `hermes:freeTierChallenge:run` — `challenge-window-ipc.ts`
+- `hermes:fs:adoptDesktopHalf` — `fs-ipc.ts`
+- `hermes:fs:desktopPluginsRoot` — `fs-ipc.ts`
+- `hermes:fs:gitRoot` — `fs-ipc.ts`
+- `hermes:fs:logsRoot` — `fs-ipc.ts`
+- `hermes:fs:openDir` — `fs-ipc.ts`
+- `hermes:fs:readDir` — `fs-ipc.ts`
+- `hermes:fs:reconcileDesktopPlugins` — `fs-ipc.ts`
+- `hermes:fs:rename` — `fs-ipc.ts`
+- `hermes:fs:reveal` — `fs-ipc.ts`
+- `hermes:fs:trash` — `fs-ipc.ts`
+- `hermes:fs:writeText` — `fs-ipc.ts`
+- `hermes:gateway-service:get` — `gateway-service.ts`
+- `hermes:gateway-service:set` — `gateway-service.ts`
+- `hermes:gateway:ws-url` — `main.ts`
+- `hermes:gateway:ws-url-for` — `main.ts`
+- `hermes:get-remote-display-reason` — `main.ts`
+- `hermes:git:baseBranchList` — `git-ipc.ts`
+- `hermes:git:branchList` — `git-ipc.ts`
+- `hermes:git:branchSwitch` — `git-ipc.ts`
+- `hermes:git:fileDiff` — `git-ipc.ts`
+- `hermes:git:repoStatus` — `git-ipc.ts`
+- `hermes:git:review:commit` — `git-ipc.ts`
+- `hermes:git:review:commitContext` — `git-ipc.ts`
+- `hermes:git:review:createPr` — `git-ipc.ts`
+- `hermes:git:review:diff` — `git-ipc.ts`
+- `hermes:git:review:list` — `git-ipc.ts`
+- `hermes:git:review:prList` — `git-ipc.ts`
+- `hermes:git:review:push` — `git-ipc.ts`
+- `hermes:git:review:revParse` — `git-ipc.ts`
+- `hermes:git:review:revert` — `git-ipc.ts`
+- `hermes:git:review:shipInfo` — `git-ipc.ts`
+- `hermes:git:review:stage` — `git-ipc.ts`
+- `hermes:git:review:unstage` — `git-ipc.ts`
+- `hermes:git:scanRepos` — `git-ipc.ts`
+- `hermes:git:worktreeAdd` — `git-ipc.ts`
+- `hermes:git:worktreeList` — `git-ipc.ts`
+- `hermes:git:worktreeRemove` — `git-ipc.ts`
+- `hermes:hud:begin-move` — `hud-ipc.ts`
+- `hermes:hud:close` — `hud-ipc.ts`
+- `hermes:hud:end-move` — `hud-ipc.ts`
+- `hermes:hud:frost` — `hud-ipc.ts`
+- `hermes:hud:ignore-mouse` — `hud-ipc.ts`
+- `hermes:hud:move-by` — `hud-ipc.ts`
+- `hermes:hud:native-drag` — `hud-ipc.ts`
+- `hermes:hud:open` — `hud-ipc.ts`
+- `hermes:hud:reset-layout` — `hud-ipc.ts`
+- `hermes:hud:session` — `hud-ipc.ts`
+- `hermes:hud:set-bounds` — `hud-ipc.ts`
+- `hermes:hud:windowing` — `hud-ipc.ts`
+- `hermes:hud:workspace-transfer` — `hud-ipc.ts`
+- `hermes:keep-awake` — `main.ts`
+- `hermes:local-backend:probe` — `main.ts`
+- `hermes:logs:recent` — `main.ts`
+- `hermes:logs:renderer-error` — `main.ts`
+- `hermes:logs:renderer-line` — `main.ts`
+- `hermes:logs:reveal` — `main.ts`
+- `hermes:machine:profile` — `machine-profile.ts`
+- `hermes:mcp-oauth:cancel` — `mcp-oauth-callback-ipc.ts`
+- `hermes:mcp-oauth:listen` — `mcp-oauth-callback-ipc.ts`
+- `hermes:mcp-oauth:wait` — `mcp-oauth-callback-ipc.ts`
+- `hermes:minimize-to-tray:get` — `minimize-to-tray.ts`
+- `hermes:minimize-to-tray:set` — `minimize-to-tray.ts`
+- `hermes:native-theme` — `main.ts`
+- `hermes:normalizePreviewTarget` — `main.ts`
+- `hermes:notify` — `notification-ipc.ts`
+- `hermes:notify:supported` — `notification-ipc.ts`
+- `hermes:openExternal` — `main.ts`
+- `hermes:openPreviewInBrowser` — `main.ts`
+- `hermes:pet-overlay:close` — `pet-overlay-ipc.ts`
+- `hermes:pet-overlay:control` — `pet-overlay-ipc.ts`
+- `hermes:pet-overlay:ignore-mouse` — `pet-overlay-ipc.ts`
+- `hermes:pet-overlay:open` — `pet-overlay-ipc.ts`
+- `hermes:pet-overlay:set-bounds` — `pet-overlay-ipc.ts`
+- `hermes:pet-overlay:set-focusable` — `pet-overlay-ipc.ts`
+- `hermes:pet-overlay:state` — `pet-overlay-ipc.ts`
+- `hermes:plugin-profile-routes` — `main.ts`
+- `hermes:plugin:installDesktop` — `fs-ipc.ts`
+- `hermes:plugin:probe` — `fs-ipc.ts`
+- `hermes:plugin:removeDesktop` — `fs-ipc.ts`
+- `hermes:plugin:ws-url` — `main.ts`
+- `hermes:pluginFiles:grants` — `plugin-files-ipc.ts`
+- `hermes:pluginFiles:op` — `plugin-files-ipc.ts`
+- `hermes:pluginFiles:request` — `plugin-files-ipc.ts`
+- `hermes:pluginFiles:revoke` — `plugin-files-ipc.ts`
+- `hermes:power-battery:get` — `main.ts`
+- `hermes:prepared-submissions:compare-and-set` — `prepared-submissions.ts`
+- `hermes:prepared-submissions:read` — `prepared-submissions.ts`
+- `hermes:prepared-submissions:update` — `prepared-submissions.ts`
+- `hermes:preview-guest-activity:begin` — `preview-guest-ipc.ts`
+- `hermes:preview-guest-activity:end` — `preview-guest-ipc.ts`
+- `hermes:preview-guest-activity:script` — `preview-guest-ipc.ts`
+- `hermes:preview-guest-hidden` — `preview-guest-ipc.ts`
+- `hermes:preview-nav-result` — `preview-guest-ipc.ts`
+- `hermes:preview:reach` — `main.ts`
+- `hermes:previewShortcutActive` — `main.ts`
+- `hermes:profile-backend:clear` — `profile-backend-ipc.ts`
+- `hermes:profile-backend:confirm-clear` — `profile-backend-ipc.ts`
+- `hermes:profile-backend:confirm-set` — `profile-backend-ipc.ts`
+- `hermes:profile-backend:set` — `profile-backend-ipc.ts`
+- `hermes:profile:get` — `main.ts`
+- `hermes:profile:remember` — `main.ts`
+- `hermes:profile:set` — `main.ts`
+- `hermes:quick-entry:ack` — `main.ts`
+- `hermes:quick-entry:dismiss` — `main.ts`
+- `hermes:quick-entry:settings:get` — `main.ts`
+- `hermes:quick-entry:settings:set` — `main.ts`
+- `hermes:quick-entry:state` — `main.ts`
+- `hermes:quick-entry:submit` — `main.ts`
+- `hermes:readClipboard` — `clipboard-ipc.ts`
+- `hermes:readFileDataUrl` — `main.ts`
+- `hermes:readFileDataUrlForAttach` — `main.ts`
+- `hermes:readFileText` — `main.ts`
+- `hermes:readPluginSource` — `main.ts`
+- `hermes:requestMicrophoneAccess` — `main.ts`
+- `hermes:resolveFavicon` — `main.ts`
+- `hermes:saveClipboardImage` — `main.ts`
+- `hermes:saveGatewayFile` — `main.ts`
+- `hermes:saveImageBuffer` — `main.ts`
+- `hermes:saveImageFromUrl` — `main.ts`
+- `hermes:savePastedText` — `main.ts`
+- `hermes:saveTextFileAs` — `save-text-file.ts`
+- `hermes:screenshot:subscribe` — `command-screenshot.ts`
+- `hermes:secret-storage:get` — `main.ts`
+- `hermes:secret-storage:set` — `main.ts`
+- `hermes:selectPaths` — `main.ts`
+- `hermes:selectSavePath` — `save-text-file.ts`
+- `hermes:setting:defaultProjectDir:get` — `main.ts`
+- `hermes:setting:defaultProjectDir:pick` — `main.ts`
+- `hermes:setting:defaultProjectDir:set` — `main.ts`
+- `hermes:skin:local` — `local-skin.ts`
+- `hermes:spellcheck:dictionary` — `spellcheck-dictionary-ipc.ts`
+- `hermes:ssh-config:hosts` — `main.ts`
+- `hermes:ssh-config:resolve` — `main.ts`
+- `hermes:startup-latency:claim` — `startup-latency-ipc.ts`
+- `hermes:stop-find-in-page` — `main.ts`
+- `hermes:stopPreviewFileWatch` — `main.ts`
+- `hermes:sync-status` — `main.ts`
+- `hermes:terminal:attach` — `terminal-ipc.ts`
+- `hermes:terminal:cwd` — `terminal-ipc.ts`
+- `hermes:terminal:dispose` — `terminal-ipc.ts`
+- `hermes:terminal:resize` — `terminal-ipc.ts`
+- `hermes:terminal:start` — `terminal-ipc.ts`
+- `hermes:terminal:write` — `terminal-ipc.ts`
+- `hermes:titlebar-theme` — `main.ts`
+- `hermes:transfer-source` — `main.ts`
+- `hermes:translucency` — `main.ts`
+- `hermes:translucency:support` — `main.ts`
+- `hermes:ui-preferences:read` — `ui-preferences.ts`
+- `hermes:ui-preferences:snapshot` — `ui-preferences.ts`
+- `hermes:ui-preferences:write` — `ui-preferences.ts`
+- `hermes:uninstall:openAppsSettings` — `desktop-uninstall.ts`
+- `hermes:uninstall:run` — `desktop-uninstall.ts`
+- `hermes:uninstall:summary` — `desktop-uninstall.ts`
+- `hermes:updates:apply` — `main.ts`
+- `hermes:updates:channel:set` — `main.ts`
+- `hermes:updates:check` — `main.ts`
+- `hermes:user-device:authorize` — `ipc.ts`
+- `hermes:user-device:cancel` — `ipc.ts`
+- `hermes:user-device:exec` — `ipc.ts`
+- `hermes:user-device:forget-agent` — `ipc.ts`
+- `hermes:user-device:release` — `ipc.ts`
+- `hermes:user-device:set-mode` — `ipc.ts`
+- `hermes:user-device:state` — `ipc.ts`
+- `hermes:version` — `main.ts`
+- `hermes:vscode-theme:fetch` — `main.ts`
+- `hermes:vscode-theme:search` — `main.ts`
+- `hermes:wake-indicator:get` — `main.ts`
+- `hermes:wake-indicator:set` — `main.ts`
+- `hermes:watchDirectory` — `main.ts`
+- `hermes:watchPreviewFile` — `main.ts`
+- `hermes:window-control` — `window-controls.ts`
+- `hermes:window:openBrowser` — `main.ts`
+- `hermes:window:openInTerminal` — `main.ts`
+- `hermes:window:openInstance` — `main.ts`
+- `hermes:window:openSession` — `main.ts`
+- `hermes:window:readBelow` — `main.ts`
+- `hermes:window:relay` — `main.ts`
+- `hermes:window:size` — `window-growth.ts`
+- `hermes:workspace:sanitize` — `main.ts`
+- `hermes:writeClipboard` — `clipboard-ipc.ts`
+- `hermes:zoom:get` — `main.ts`
+- `hermes:zoom:set-percent` — `main.ts`

@@ -91,7 +91,8 @@ percentage.
 | L13 | Voice, vision, media generation | 5 | 5 |
 | L14 | Install, update, packaging, release channels | 6 | 6 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
-| **Total** | | **194** | **189** |
+| L19 | Desktop UI parity: Tauri v2 shell + upstream React renderer (D24) | 6 | 1 |
+| **Total** | | **200** | **190** |
 
 ---
 
@@ -1020,3 +1021,27 @@ Oracle: `scripts/install.sh`, `setup-hermes.sh`, `pm/`, `Dockerfile`, `docker-co
 - Keep `mock`/loopback for tests; live behavior uses live data.
 - Record before porting: if a behavior is not recorded, it is not specified.
 - Commit per closed item group, with the item ids in the message body.
+
+## L19 — Desktop UI parity: Tauri v2 shell + upstream React renderer (D24)
+
+Performance-first desktop deliverable: reuse the pinned upstream v1.0.6 React/TS renderer for a
+1:1 Hermes UI and replace the Electron main process with a Tauri v2 Rust shell (WebView2 on
+Windows; lower RAM/startup/install than Electron). Electron remains the behavior oracle only.
+
+- [x] **L19-01** Desktop IPC surface inventory — extracted all renderer→main channels from upstream
+  `apps/desktop/electron/preload.ts` and `electron/**` (224 invoke / 38 send / 53 event channels,
+  237 handler sites) into `docs/DESKTOP-IPC-INVENTORY.md`. **ev:** `docs/DESKTOP-IPC-INVENTORY.md`.
+- [ ] **L19-02** Renderer build pipeline — CI checks out pinned upstream tag, builds `apps/desktop`
+  with upstream Node/pnpm into `desktop/tauri/renderer-dist`, embeds static assets; deterministic
+  smoke (index.html + main bundle exists, no Electron runtime shipped).
+- [ ] **L19-03** Tauri v2 shell scaffold — `desktop/tauri` crate, config (`Hermex`, `network.vonix.hermex`),
+  `window.hermesDesktop` compatibility bridge (`desktop/bridge/desktop-bridge.js`), bootstrap
+  `hermes_bridge` transport; checked via `cargo check` in CI.
+- [ ] **L19-04** Backend bridge core — Tauri commands for connection/gateway WS URL/API, profile
+  and config paths (`HERMEX_HOME` isolation D18), and Hermex backend spawn/health; align missing
+  gateway RPC methods used by the renderer (L18 delta).
+- [ ] **L19-05** Shell features — window state/controls, menu/tray, notifications, dialogs, external
+  links, clipboard, terminal/PTY, preview pane; map every IPC channel or document unsupported stub.
+- [ ] **L19-06** Packaging + verification — Hermex desktop installer/MSIX/zip assets, install paths
+  separate from Hermes, Windows-host launch smoke test (D10), 1:1 UI diff against upstream Electron
+  oracle; release workflow builds desktop artifact gated by CI `gate`.

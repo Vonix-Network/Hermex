@@ -476,3 +476,27 @@ non-OMP harness), or the owner chooses a different schedule/delivery.
 - **Quality bar in prompt**: Hermes by Zeryn Agents 1:1+ — adopt every upstream improvement that is
   better (keep Hermes feel/power) while preserving Hermex stability/performance improvements,
   D16 identity, D18/D20 isolation and working dashboard/launcher; document any deliberate divergence.
+
+## D24 — Desktop UI: upstream React renderer on a Tauri v2 Rust shell (performance-first 1:1)
+
+**Status:** accepted; implementation in progress (L19)
+
+The desktop deliverable reuses the pinned upstream Hermes v1.0.6 `apps/desktop/src` React/TS
+renderer for an exact 1:1 UI, and replaces the Electron main/preload with a Tauri v2 Rust shell
+(OS WebView2 on Windows) for lower memory, faster startup and smaller installs than upstream
+Electron. The renderer is built from the pinned upstream snapshot in CI and embedded as static
+assets (`desktop/tauri/renderer-dist`, generated). A compatibility bridge
+(`desktop/bridge/desktop-bridge.js`) exposes the upstream `window.hermesDesktop` shape and routes
+calls through one Tauri command (`hermes_bridge`); the full IPC surface is inventoried in
+`docs/DESKTOP-IPC-INVENTORY.md` (224 invoke / 38 send / 53 event channels, 237 handler sites).
+Electron remains only as the behavior oracle and is not shipped. Hermex identity/isolation
+(D14/D16/D18/D20) applies: `%LOCALAPPDATA%\Programs\Hermex` for install, `HERMEX_HOME`/`.hermex`
+profile, distinct app identifier `network.vonix.hermex`. Upstream improvements are adopted
+(1:1+) while Hermex performance/stability improvements are preserved; divergences get ADRs.
+
+**Why:** owner rejected Electron's performance cost; backend-only parity was not sufficient for a
+desktop replacement. Tauri keeps the 1:1 UI while making the shell a native Rust citizen alongside
+`hermex.exe`.
+
+**Revisit when:** WebView2 feature gaps force specific native workarounds, or upstream changes its
+renderer/IPC contract (re-run inventory + delta on every upstream pin).

@@ -1,0 +1,22 @@
+[package]
+name = "hermex-desktop"
+version = "1.0.6"
+description = "Hermex desktop shell for Hermes by Zeryn Agents (Tauri v2 + upstream React UI)"
+authors = ["Zeryn Agents"]
+edition = "2021"
+rust-version = "1.82"
+
+[lib]
+name = "hermex_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

@@ -33,7 +33,7 @@ jobs:
       - name: Install pnpm 12
         uses: pnpm/action-setup@v4
         with:
-          version: '12'
+          version: '12.15.0'
           run_install: false
 
       - name: Install upstream workspace dependencies (desktop + shared)

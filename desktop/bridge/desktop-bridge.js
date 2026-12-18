@@ -198,13 +198,26 @@
     'onCloudSignedIn', 'onWindowStateChanged', 'onFocusSession', 'onNotificationAction',
     'onNotificationActivate', 'onExternalOpenFailed', 'onPreviewFileChanged', 'onBackendExit',
     'onConnectionApplied', 'onPowerResume', 'onBatteryChanged', 'onBootstrapEvent',
-    'onFoundInPage', 'onOpenFindBarRequested'
+    'onFoundInPage', 'onOpenFindBarRequested', 'onBootProgress'
   ];
   const eventStub = () => () => undefined;
   const existingHooks = {};
   for (const name of eventHooks) existingHooks[name] = eventStub;
 
-  window.hermesDesktop = Object.assign(window.hermesDesktop || {}, {
+  const makeStubNamespace = name => {
+    const callable = function () { return Promise.resolve(undefined); };
+    return new Proxy(callable, {
+      get(target, prop) {
+        if (prop === 'then') return undefined;
+        if (prop === Symbol.toPrimitive) return () => `[hermesDesktop stub ${name}]`;
+        if (prop in target) return target[prop];
+        const child = makeStubNamespace(name + '.' + String(prop));
+        target[prop] = child;
+        return child;
+      }
+    });
+  };
+  const hermesDesktopBase = Object.assign(window.hermesDesktop || {}, {
     __hermexTauri: true,
     glassSupported: false,
     translucencySupported: false,
@@ -231,5 +244,17 @@
       close: () => call('hermes:window-control', 'close')
     },
     __hermex: { call, on, emit }
+  });
+  // Any preload capability not yet mapped becomes a safe lazy stub namespace instead of
+  // throwing a TypeError during renderer boot. Mapped channels above remain authoritative.
+  window.hermesDesktop = new Proxy(hermesDesktopBase, {
+    get(target, prop, receiver) {
+      if (Object.prototype.hasOwnProperty.call(target, prop)) {
+        return Reflect.get(target, prop, receiver);
+      }
+      const stub = makeStubNamespace(String(prop));
+      target[prop] = stub;
+      return stub;
+    }
   });
 })();

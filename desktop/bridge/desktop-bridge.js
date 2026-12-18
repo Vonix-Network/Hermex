@@ -109,6 +109,10 @@
     setupChoice: null, stages: {}, startedAt: null, unsupportedPlatform: null
   });
   const unsupported = feature => new Error(`${feature} is not available in the Hermex desktop preview yet`);
+  const presenceStub = {
+    get: async () => ({ system: false, idleSeconds: null, locked: false, suspended: false, seq: 0, sampledAt: Date.now() }),
+    onChange: () => () => undefined
+  };
   const bootstrapStubs = {
     getBootProgress: async () => readyBootProgress(),
     getBootstrapState: async () => readyBootstrapState(),
@@ -173,9 +177,11 @@
   const emptyApiValue = path => {
     if (path.startsWith('/api/profiles')) return { profiles: [], unfinished_deletes: [] };
     if (path.startsWith('/api/sessions')) return { sessions: [], total: 0 };
-    if (path.startsWith('/api/config')) return {};
+    if (path.startsWith('/api/tools/terminal/backends')) return { backends: [] };
+    if (path.startsWith('/api/config')) return { issues: [] };
     if (path.startsWith('/api/skills')) return { skills: [] };
     if (path.startsWith('/api/cron')) return { jobs: [] };
+    if (path.startsWith('/api/providers/oauth')) return { providers: [] };
     return {};
   };
   const apiStub = async request => {
@@ -232,6 +238,7 @@
     uiPreferences,
     ...existingHooks,
     ...bootstrapStubs,
+    presence: presenceStub,
     api: apiStub,
     getConnection: (profile, opts) => call('hermes:connection', { profile, opts }),
     getConnectionFor: payload => call('hermes:connection:for', payload),

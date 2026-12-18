@@ -22,17 +22,25 @@
     ],
     "security": {
       "csp": null
-    }
+    },
+    "withGlobalTauri": true
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": [
+      "nsis",
+      "msi"
+    ],
     "shortDescription": "Hermes by Zeryn Agents (1:1+ Rust desktop)",
-    "longDescription": "Hermex desktop — upstream Hermes 1:1 UI renderer on a lightweight Rust Tauri shell.",
+    "longDescription": "Hermex desktop \u2014 upstream Hermes 1:1 UI renderer on a lightweight Rust Tauri shell.",
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper"
       }
-    }
+    },
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
   }
 }

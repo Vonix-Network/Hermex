@@ -4,7 +4,9 @@
 // (`hermes_bridge`). Channels are expanded/mapped as the port lands; the authoritative channel
 // inventory is docs/DESKTOP-IPC-INVENTORY.md.
 (function () {
-  const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+  const invoke =
+    (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) ||
+    (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
   let nextId = 1;
   const listeners = new Map();
 

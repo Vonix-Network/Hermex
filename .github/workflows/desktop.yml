@@ -1,0 +1,100 @@
+name: desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [port/full-v1.0.4-rs]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  renderer:
+    name: renderer (upstream v1.0.6 React UI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Checkout upstream Hermes v1.0.6 (oracle)
+        run: |
+          git clone --depth 1 --branch v1.0.6 https://github.com/NousResearch/hermes-agent.git upstream
+
+      - name: Install Node 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Install pnpm 12
+        uses: pnpm/action-setup@v4
+        with:
+          version: '12'
+          run_install: false
+
+      - name: Install upstream workspace dependencies (desktop + shared)
+        working-directory: upstream
+        run: pnpm install --frozen-lockfile
+
+      - name: Build upstream desktop renderer (1:1 UI)
+        working-directory: upstream/apps/desktop
+        run: |
+          OUT="$GITHUB_WORKSPACE/repo/desktop/tauri/renderer-dist"
+          rm -rf "$OUT"
+          pnpm exec vite build --outDir "$OUT" --emptyOutDir
+          test -f "$OUT/index.html"
+
+      - name: Embed Hermex desktop bridge
+        run: |
+          node repo/desktop/scripts/embed-bridge.mjs \
+            "$GITHUB_WORKSPACE/repo/desktop/tauri/renderer-dist" \
+            "$GITHUB_WORKSPACE/repo/desktop/bridge/desktop-bridge.js"
+          grep -q 'desktop-bridge.js' repo/desktop/tauri/renderer-dist/index.html
+          test -f repo/desktop/tauri/renderer-dist/desktop-bridge.js
+
+      - name: Upload renderer dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermex-desktop-renderer
+          path: repo/desktop/tauri/renderer-dist
+          if-no-files-found: error
+
+  desktop-windows:
+    name: Hermex desktop (Tauri v2, Windows)
+    needs: renderer
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop/tauri -> target"
+
+      - name: Download renderer dist
+        uses: actions/download-artifact@v4
+        with:
+          name: hermex-desktop-renderer
+          path: desktop/tauri/renderer-dist
+
+      - name: Install Tauri CLI v2
+        run: npm install --global @tauri-apps/cli@^2
+
+      - name: Build desktop binary (no bundle yet)
+        working-directory: desktop/tauri
+        run: tauri build --no-bundle
+
+      - name: Upload desktop exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermex-desktop-windows
+          path: desktop/tauri/target/release/hermex-desktop.exe
+          if-no-files-found: error

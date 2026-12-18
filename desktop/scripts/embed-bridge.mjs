@@ -21,9 +21,9 @@ if (!html.includes(marker)) {
     console.error('renderer index has no <head>');
     process.exit(1);
   }
-  // Inline as well as external so the bridge runs even if the asset request is blocked.
+  // Inline the bridge so it is present even if an external asset request is blocked.
   const tag = `<script data-hermex-bridge="inline">\n/* ${marker} */\n${bridge}\n</script>`;
-  html = html.replace('<head>', `<head>\n    <script src="./desktop-bridge.js"></script>\n    ${tag}`);
+  html = html.replace('<head>', `<head>\n    ${tag}`);
   fs.writeFileSync(index, html);
 }
 console.log('embedded desktop-bridge.js (external + inline) into', index);

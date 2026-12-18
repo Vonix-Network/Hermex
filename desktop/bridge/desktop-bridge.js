@@ -4,6 +4,8 @@
 // (`hermes_bridge`). Channels are expanded/mapped as the port lands; the authoritative channel
 // inventory is docs/DESKTOP-IPC-INVENTORY.md.
 (function () {
+  if (window.__hermexBridgeLoaded) return;
+  window.__hermexBridgeLoaded = true;
   const invoke =
     (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) ||
     (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
@@ -95,6 +97,21 @@
     onChanged: () => () => {}
   };
 
+  // Upstream renderer modules call these preload event subscriptions during module init; provide
+  // safe no-op unsubscribe hooks until each channel is wired to Rust/Tauri events.
+  const eventHooks = [
+    'onBrowserPopoutClosed', 'onContextMenuSpellcheck', 'onStreamWorkWake', 'onKeepAwakeOffer',
+    'onF12Shortcut', 'onUndoShortcut', 'onClosePreviewRequested', 'onPreviewNav',
+    'onOpenFolderRequested', 'onOpenUpdatesRequested', 'onDeepLink', 'onCloudSignInRequested',
+    'onCloudSignedIn', 'onWindowStateChanged', 'onFocusSession', 'onNotificationAction',
+    'onNotificationActivate', 'onExternalOpenFailed', 'onPreviewFileChanged', 'onBackendExit',
+    'onConnectionApplied', 'onPowerResume', 'onBatteryChanged', 'onBootstrapEvent',
+    'onFoundInPage', 'onOpenFindBarRequested'
+  ];
+  const eventStub = () => () => undefined;
+  const existingHooks = {};
+  for (const name of eventHooks) existingHooks[name] = eventStub;
+
   window.hermesDesktop = Object.assign(window.hermesDesktop || {}, {
     __hermexTauri: true,
     glassSupported: false,
@@ -102,6 +119,7 @@
     localModelsEnabled: false,
     assumeFreshInstall: false,
     uiPreferences,
+    ...existingHooks,
     getConnection: (profile, opts) => call('hermes:connection', { profile, opts }),
     getConnectionFor: payload => call('hermes:connection:for', payload),
     getGatewayWsUrl: (profile, options) => call('hermes:gateway:ws-url', { profile, options }),

@@ -97,6 +97,98 @@
     onChanged: () => () => {}
   };
 
+  // Minimal renderer bootstrap/cloud/profile/update stubs adapted from upstream
+  // BROWSER_BRIDGE_STUBS (apps/desktop/src/lib/browser-bridge-stubs.ts) so the app shell can boot
+  // without Electron-main-only capabilities. Real backend wiring replaces these channel by channel.
+  const readyBootProgress = () => ({
+    error: null, fakeMode: false, message: 'Hermes is ready', phase: 'runtime.ready',
+    progress: 100, running: false, timestamp: Date.now()
+  });
+  const readyBootstrapState = () => ({
+    active: false, bundled: false, completedAt: Date.now(), error: null, log: [], manifest: null,
+    setupChoice: null, stages: {}, startedAt: null, unsupportedPlatform: null
+  });
+  const unsupported = feature => new Error(`${feature} is not available in the Hermex desktop preview yet`);
+  const bootstrapStubs = {
+    getBootProgress: async () => readyBootProgress(),
+    getBootstrapState: async () => readyBootstrapState(),
+    probeLocalBackend: async () => ({ ok: false, error: 'Hermex backend service not wired yet' }),
+    continueBootstrapLocal: async () => ({ ok: true }),
+    resetBootstrap: async () => ({ ok: true }),
+    repairBootstrap: async () => ({ ok: true }),
+    cancelBootstrap: async () => ({ cancelled: false, ok: true }),
+    getRemoteDisplayReason: async () => 'Hermex desktop uses the bundled local backend',
+    getMachineProfile: async () => ({ platform: 'windows', hostname: 'localhost' }),
+    getVersion: async () => ({ version: '1.0.6-p1', backendVersion: '1.0.6-p1' }),
+    getConnectionConfig: async () => ({ mode: 'local', profile: 'default' }),
+    saveConnectionConfig: async () => { throw unsupported('Connection reconfiguration'); },
+    applyConnectionConfig: async () => { throw unsupported('Connection reconfiguration'); },
+    testConnectionConfig: async () => ({ ok: false, error: 'not wired yet' }),
+    probeConnectionConfig: async remoteUrl => ({ authMode: 'unknown', baseUrl: remoteUrl, error: 'not wired yet', providers: [], reachable: false, version: null }),
+    sshConfigHosts: async () => ({ hosts: [] }),
+    sshResolveHost: async () => ({ hostname: null, identityFile: null, port: null, user: null }),
+    sanitizeWorkspaceCwd: async cwd => ({ cwd: cwd || '', sanitized: false }),
+    normalizePreviewTarget: async () => null,
+    fetchLinkTitle: async () => '',
+    getPathForFile: () => '',
+    stopFindInPage: async () => undefined,
+    revealLogs: async () => ({ error: 'Native log reveal is not available in this preview', ok: false, path: '' }),
+    openWindow: async () => ({ ok: true }),
+    openSessionWindow: async () => ({ ok: true }),
+    openSessionInTerminal: async () => ({ ok: true }),
+    openBrowserWindow: async () => ({ ok: true }),
+    cloud: {
+      agentSignIn: async dashboardUrl => ({ baseUrl: dashboardUrl, connected: false }),
+      cancelLogin: async () => ({ cancelled: false }),
+      discover: async () => ({ agents: [] }),
+      login: async () => ({ ok: false, portalBaseUrl: '', signedIn: false }),
+      loginUrl: async () => ({ url: null }),
+      logout: async () => ({ ok: true, portalBaseUrl: '', signedIn: false }),
+      status: async () => ({ portalBaseUrl: '', signedIn: false })
+    },
+    profile: {
+      getDefault: async () => null,
+      setDefault: async () => ({ ok: true }),
+      onDefaultChanged: () => () => undefined,
+      get: async () => ({ name: 'default', display_name: 'Hermes' }),
+      remember: async () => ({ profile: null }),
+      importConnections: async () => ({ ok: true }),
+      rememberConnection: async () => ({ ok: true }),
+      set: async () => ({ ok: true })
+    },
+    themes: { fetchMarketplace: async id => ({ displayName: id, extensionId: id, themes: [] }), searchMarketplace: async () => [] },
+    updates: {
+      apply: async () => ({ command: 'hermex updater', manual: true, message: 'Updates are managed by the Hermex updater', ok: false }),
+      check: async () => ({ message: 'Updates are managed by the Hermex updater', reason: 'desktop-preview', supported: false }),
+      onProgress: () => () => undefined, onStatus: () => () => undefined,
+      setChannel: async () => ({ ok: false }), getPrestage: async () => ({ enabled: false }), setPrestage: async () => ({ ok: false })
+    },
+    updateHold: { quit: async () => ({ ok: false }), recheck: async () => ({ ok: false }), startAnyway: async () => ({ ok: false }) },
+    uninstall: {
+      openAppsSettings: async () => undefined,
+      run: async () => ({ error: 'Run the Hermex uninstaller', ok: false }),
+      summary: async () => ({ agent_installed: true, code_removal_allowed: false, gui_installed: true, hermes_home: '', native_removal_instructions: null, packaged_app_paths: [], platform: 'windows', source_built_artifacts: [], userdata_dir: '', userdata_exists: true })
+    }
+  };
+  const emptyApiValue = path => {
+    if (path.startsWith('/api/profiles')) return { profiles: [], unfinished_deletes: [] };
+    if (path.startsWith('/api/sessions')) return { sessions: [], total: 0 };
+    if (path.startsWith('/api/config')) return {};
+    if (path.startsWith('/api/skills')) return { skills: [] };
+    if (path.startsWith('/api/cron')) return { jobs: [] };
+    return {};
+  };
+  const apiStub = async request => {
+    const path = (request && request.path) || '';
+    const result = await call('hermes:api', request);
+    if (result && result.hermesIpc === 'ok') {
+      if (result.value === null || result.value === undefined) return emptyApiValue(path);
+      return result.value;
+    }
+    if (result && result.hermesIpc === 'not-found') return emptyApiValue(path);
+    throw new Error((result && result.message) || 'API transport unavailable');
+  };
+
   // Upstream renderer modules call these preload event subscriptions during module init; provide
   // safe no-op unsubscribe hooks until each channel is wired to Rust/Tauri events.
   const eventHooks = [
@@ -120,6 +212,8 @@
     assumeFreshInstall: false,
     uiPreferences,
     ...existingHooks,
+    ...bootstrapStubs,
+    api: apiStub,
     getConnection: (profile, opts) => call('hermes:connection', { profile, opts }),
     getConnectionFor: payload => call('hermes:connection:for', payload),
     getGatewayWsUrl: (profile, options) => call('hermes:gateway:ws-url', { profile, options }),

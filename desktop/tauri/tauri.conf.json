@@ -4,7 +4,7 @@
   "version": "1.0.6-p1",
   "identifier": "network.vonix.hermex",
   "build": {
-    "frontendDist": "../renderer-dist",
+    "frontendDist": "renderer-dist",
     "devUrl": "http://127.0.0.1:5174",
     "beforeDevCommand": "",
     "beforeBuildCommand": ""

@@ -29,6 +29,7 @@ reachable from the packaged app and covered by a deterministic check or a docume
 
 ## 3. Shell features
 - [ ] Native window controls/menus, tray/menu bar, notifications (permission + click routing),
+- [ ] Desktop lifetime defaults match Windows Hermes expectations: **closing the app quits the desktop process and its embedded backend** — no background service/tray/daemon left running by default (no autostart, no hidden gateway). Tray/autostart/scheduled-task modes are explicit opt-in flags only, and quit/shutdown is clean with no orphan child processes.
   file dialogs/attachments, clipboard, external links, deep-link/relaunch, single-instance.
 - [ ] Terminal/PTY (Windows ConPTY helper + Linux PTY), file preview pane, browser/preview guest,
   session pop-out windows, pet/HUD overlays where upstream has them — either implemented or

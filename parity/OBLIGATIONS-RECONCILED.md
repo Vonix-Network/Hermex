@@ -11,7 +11,7 @@ Coverage is a **surface** measure, not behavioral proof:
 
 - Upstream pin: `v1.0.7` `364f6582025d4c9c85690e1030924699f175b02d` (`parity/UPSTREAM-PIN.json`)
 - CLI families: **65**; Rust front door present: **26**; families with at least one flag present: **16**
-- Totals: command **188/566**, flag **212/2514**, route **26/468**, env **9/573**
+- Totals: command **188/566**, flag **212/2514**, route **30/468**, env **9/573**
 
 Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
@@ -21,7 +21,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 |---|---|---|---|---|---|
 | command | 566 | 297 | 269 | 188/566 | yes |
 | flag | 2,514 | 571 | 1,943 | 212/2,514 | yes |
-| route | 468 | — | 468 | 26/468 | yes |
+| route | 468 | — | 468 | 30/468 | yes |
 | env | 573 | — | 573 | 9/573 | yes |
 
 ## CLI families (command + flag inventory)
@@ -130,7 +130,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
-| `hermes_cli/` | 397 | 17 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 17/397 present |
+| `hermes_cli/` | 397 | 21 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 21/397 present |
 | `plugins/` | 61 | 7 | partial | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02; 7/61 present |
 | `evals/` | 5 | 1 | partial | — | upstream evaluation harness; not shipped; 1/5 present |
 | `gateway/` | 5 | 1 | partial | L9 12/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 1/5 present |

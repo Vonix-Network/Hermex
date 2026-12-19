@@ -4,8 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches: [port/full-v1.0.4-rs]
+    # Tag pushes always run this workflow (GitHub skips paths filters for tag refs) so the
+    # desktop artifact is attached to every v<upstream>-rs release.
+    tags: ['v*-rs']
     paths:
       - 'desktop/**'
+      - 'packaging/**'
       - '.github/workflows/desktop.yml'
 
 permissions:
@@ -68,6 +72,9 @@ jobs:
     needs: renderer
     runs-on: windows-latest
     timeout-minutes: 45
+    # Write access is only used by the tag-only release-asset step below.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -92,9 +99,40 @@ jobs:
         working-directory: desktop/tauri
         run: tauri build --no-bundle
 
-      - name: Upload desktop exe
+      - name: Package desktop zip + SHA-256
+        shell: pwsh
+        run: |
+          $stage = "dist/hermex-desktop"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item desktop/tauri/target/release/hermex-desktop.exe "$stage/hermex-desktop.exe" -Force
+          Copy-Item packaging/windows/README.md "$stage/README.md" -Force
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/hermex-desktop-windows.zip" -Force
+          $hash = (Get-FileHash "dist/hermex-desktop-windows.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  hermex-desktop-windows.zip" | Set-Content "dist/hermex-desktop-windows.zip.sha256"
+
+      - name: Upload desktop exe and zip
         uses: actions/upload-artifact@v4
         with:
           name: hermex-desktop-windows
-          path: desktop/tauri/target/release/hermex-desktop.exe
+          path: |
+            desktop/tauri/target/release/hermex-desktop.exe
+            dist/hermex-desktop-windows.zip
+            dist/hermex-desktop-windows.zip.sha256
           if-no-files-found: error
+
+      # Tag-only: attach hermex-desktop-windows.zip (+ .sha256) to the same GitHub release
+      # that release.yml publishes. Uses the preinstalled `gh` CLI instead of
+      # softprops/action-gh-release so the two workflows never race to create/overwrite the
+      # release body: create only when missing, otherwise upload with --clobber.
+      - name: Attach desktop zip to release (tags)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --title $env:TAG --generate-notes
+          }
+          gh release upload $env:TAG dist/hermex-desktop-windows.zip dist/hermex-desktop-windows.zip.sha256 --clobber

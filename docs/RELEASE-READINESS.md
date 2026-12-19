@@ -35,6 +35,9 @@ desktop v12 testing are marked with their source.
       1818×1102 physical window on a 1536×864 logical/1920×1080 screen — bottom off-screen); clamp
       default size to monitor work area and persist bounds. Closed app exits process + embedded
       services (verified v8); no background service/tray by default.
+      *Status (v108-desktop-shell-packaging): config now 1280×780 (min 960×620), centered, with
+      `fit_window_to_work_area` clamping to the monitor work area on startup; bounds persistence and
+      Windows-host verification still open.*
 - [ ] **L19 closure**: update L19-02..06 with evidence (renderer pipeline, scaffold, bridge core,
       shell features, packaging) per checklist rule; mark what remains as explicit ADR gaps.
 
@@ -44,9 +47,16 @@ desktop v12 testing are marked with their source.
       optional tray/autostart flags), WebView2 bootstrapper; `%LOCALAPPDATA%\Programs\Hermex`,
       `HERMEX_HOME\.hermex`; MSIX identity `Vonix.Hermex` / `network.vonix.hermex`; uninstaller keeps
       `.hermex` unless `-Purge`; optional portable zip; no separate competing installers.
+      *Status: static contract in place — `install.ps1` installs `hermex.exe` + `hermex-desktop.exe`
+      (Desktop default Start Menu shortcut, `-Tray`/`-Autostart` opt-in), `uninstall.ps1` removes
+      both, `AppxManifest.xml` declares both full-trust apps, `tests/windows_packaging.rs` passes;
+      WebView2 bootstrapper + Windows-host install/uninstall/MSIX verification still open.*
 - [ ] **Release pipeline**: integrate desktop build artifact into release assets together with
       `hermex-windows-x64.zip`/Linux tar; update release body to mention UI addition; tag
       **`v1.0.7-rs`** only after CI gate + desktop build pass; verify SHA-256s.
+      *Status: `desktop.yml` now runs on `v*-rs` tags and attaches `hermex-desktop-windows.zip` +
+      `.sha256` to the release (`gh release upload`, release body updated in `release.yml`); live
+      tag-run verification still pending.*
 - [ ] **Signing (external blocker)**: Authenticode/EV certificate + MSIX signing cert required from
       owner for signed binaries; until provided, ship unsigned builds clearly labelled.
 - [ ] Update README/CHANGELOG/PORT_STATUS/D26 + docs-check; remove obsolete statements that desktop
@@ -57,6 +67,8 @@ desktop v12 testing are marked with their source.
 ## D. Performance / QA / security verification
 - [ ] Measure Hermex Desktop vs upstream Electron on same Windows host: cold/warm startup, idle +
       active RSS, install size, CPU; record numbers + regression budget.
+      *Status: harness `scripts/desktop-perf/measure-desktop.ps1` + methodology/placeholder table
+      in `docs/DESKTOP-PERF.md`; Windows-host baseline run still pending.*
 - [ ] Soak: long chat streaming, terminal output, attachments, reconnect/recovery, clean exit no
       orphan `hermex.exe`/webview; bounded logs/cache; crash reporting redacted.
 - [ ] Security: loopback-only binds, token auth, CSP/capability minimization, external navigation

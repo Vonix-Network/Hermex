@@ -1029,6 +1029,16 @@ async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
                 .config
                 .max_body_bytes
                 .max(crate::web_fs::FS_TEXT_WRITE_MAX_BYTES + MAX_MULTIPART_OVERHEAD)
+        } else if parsed.method == "POST" && parsed.path == "/api/chat/image-upload" {
+            state
+                .config
+                .max_body_bytes
+                .max(crate::web_media::CHAT_IMAGE_BODY_MAX_BYTES + MAX_MULTIPART_OVERHEAD)
+        } else if parsed.method == "POST" && parsed.path == "/api/chat/media-upload" {
+            state
+                .config
+                .max_body_bytes
+                .max(crate::web_media::CHAT_MEDIA_BODY_MAX_BYTES + MAX_MULTIPART_OVERHEAD)
         } else {
             state.config.max_body_bytes
         };
@@ -1548,6 +1558,13 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         oauth_catalog_route(state, request)
     } else if let Some(rest) = request.path.strip_prefix("/api/providers/oauth/") {
         oauth_cli_route(state, request, rest)
+    } else if matches!(
+        request.path.as_str(),
+        "/api/media" | "/api/media/proxy" | "/api/chat/image-upload" | "/api/chat/media-upload"
+    ) {
+        crate::web_media::handle(request, &state.config.profile)
+            .await
+            .unwrap_or_else(|| Response::error(404, "not found"))
     } else if request.path == "/api/files" {
         upload_file(state, request).await
     } else if request.path == "/api" || request.path.starts_with("/api/") {

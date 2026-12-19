@@ -5,7 +5,7 @@
 //! network and no process-global environment is touched.
 
 use hermes_agent_rs::error::AppError;
-use hermes_agent_rs::home::ProfileHome;
+use hermes_agent_rs::home::{HomeLayout, ProfileHome};
 use hermes_agent_rs::persistence::SessionStore;
 use hermes_agent_rs::provider::{
     CompletionMode, CompletionRequest, CompletionResponse, Provider, ProviderError,
@@ -1373,6 +1373,338 @@ async fn search_sessions_treats_missing_or_empty_state_db_as_empty_results() {
     let empty = request_raw(harness.addr, &get("/api/search?q=needle", &harness.token)).await;
     assert_eq!(empty.status, 200);
     assert_eq!(empty.json()["hits"], json!([]));
+
+    harness.stop().await;
+}
+
+// --- v1.0.7 L20-04: media serving, proxy refusals, chat uploads -----------------------------
+
+fn query_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+#[tokio::test]
+async fn media_endpoint_serves_allowlisted_images_inside_media_roots_only() {
+    use base64::Engine as _;
+
+    let (home, root) = temp_home("media-get");
+    let images = home.home.join("images");
+    fs::create_dir_all(&images).unwrap();
+    let png = b"\x89PNG\r\n\x1a\npayload-bytes";
+    let image_path = images.join("shot.png");
+    fs::write(&image_path, png).unwrap();
+    fs::write(images.join("notes.txt"), b"text").unwrap();
+    let outside_path = root.join("secret.png");
+    fs::write(&outside_path, png).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside_path, images.join("escape.png")).unwrap();
+    }
+    let harness = Harness::start(base_config(&home)).await;
+
+    let query = |path: &std::path::Path| {
+        format!("/api/media?path={}", query_encode(&path.to_string_lossy()))
+    };
+
+    let unauthenticated = request_raw(harness.addr, &get_without_auth(&query(&image_path))).await;
+    assert_eq!(unauthenticated.status, 401);
+
+    let served = request_raw(harness.addr, &get(&query(&image_path), &harness.token)).await;
+    assert_eq!(served.status, 200, "body: {}", served.text());
+    assert_eq!(
+        served.json()["data_url"].as_str().unwrap(),
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        )
+    );
+
+    let unsupported = request_raw(
+        harness.addr,
+        &get(&query(&images.join("notes.txt")), &harness.token),
+    )
+    .await;
+    assert_eq!(unsupported.status, 415);
+    assert_eq!(
+        unsupported.json()["detail"].as_str(),
+        Some("Unsupported media type")
+    );
+
+    let outside = request_raw(harness.addr, &get(&query(&outside_path), &harness.token)).await;
+    assert_eq!(outside.status, 403);
+    assert_eq!(
+        outside.json()["detail"].as_str(),
+        Some("Path outside media roots")
+    );
+
+    #[cfg(unix)]
+    {
+        let escaped = request_raw(
+            harness.addr,
+            &get(&query(&images.join("escape.png")), &harness.token),
+        )
+        .await;
+        assert_eq!(escaped.status, 403);
+        assert_eq!(
+            escaped.json()["detail"].as_str(),
+            Some("Path outside media roots")
+        );
+    }
+
+    let missing = request_raw(
+        harness.addr,
+        &get(&query(&images.join("gone.png")), &harness.token),
+    )
+    .await;
+    assert_eq!(missing.status, 404);
+    assert_eq!(missing.json()["detail"].as_str(), Some("File not found"));
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn chat_image_upload_stages_pasted_png_and_rejects_bad_payloads() {
+    use base64::Engine as _;
+
+    let (home, root) = temp_home("image-upload");
+    let harness = Harness::start(base_config(&home)).await;
+    let png = b"\x89PNG\r\n\x1a\npasted-image-bytes";
+    let valid = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    );
+
+    let uploaded = request_raw(
+        harness.addr,
+        &post_json(
+            "/api/chat/image-upload",
+            &harness.token,
+            &json!({"data_url": valid, "filename": "dir/Pasted Image (1).png"}),
+        ),
+    )
+    .await;
+    assert_eq!(uploaded.status, 200, "body: {}", uploaded.text());
+    let body = uploaded.json();
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["bytes"], png.len());
+    assert_eq!(body["mime_type"], "image/png");
+    let name = body["name"].as_str().unwrap();
+    assert!(name.starts_with("dashboard_"), "name: {name}");
+    assert!(name.ends_with("_Pasted_Image_1.png"), "name: {name}");
+    let stored_path = PathBuf::from(body["path"].as_str().unwrap());
+    let image_cache = HomeLayout::for_home(&home.home).image_cache_dir();
+    assert_eq!(stored_path.parent().unwrap(), image_cache);
+    assert!(stored_path.starts_with(&root));
+    assert_eq!(fs::read(&stored_path).unwrap(), png);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&stored_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&image_cache).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    for (payload, status, detail) in [
+        (
+            json!({"data_url": "not-a-data-url"}),
+            400u16,
+            "Upload payload must be a data URL",
+        ),
+        (
+            json!({"data_url": "data:image/png,raw"}),
+            400,
+            "Upload payload must be base64 encoded",
+        ),
+        (
+            json!({"data_url": "data:image/png;base64,***"}),
+            400,
+            "Upload payload is not valid base64",
+        ),
+        (
+            json!({"data_url": format!("data:text/plain;base64,{}", base64::engine::general_purpose::STANDARD.encode(b"hello"))}),
+            400,
+            "Upload payload must be an image",
+        ),
+        (
+            json!({"data_url": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b"not an image"))}),
+            400,
+            "Unsupported image type",
+        ),
+    ] {
+        let refused = request_raw(
+            harness.addr,
+            &post_json("/api/chat/image-upload", &harness.token, &payload),
+        )
+        .await;
+        assert_eq!(refused.status, status, "payload: {payload}");
+        assert_eq!(refused.json()["detail"].as_str(), Some(detail));
+    }
+
+    let missing_profile = request_raw(
+        harness.addr,
+        &post_json(
+            "/api/chat/image-upload?profile=no-such-profile",
+            &harness.token,
+            &json!({"data_url": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))}),
+        ),
+    )
+    .await;
+    assert_eq!(missing_profile.status, 404);
+    assert_eq!(
+        missing_profile.json()["detail"].as_str(),
+        Some("Profile home is unavailable")
+    );
+
+    // The body-limit branch rejects an over-cap upload before reading it.
+    let oversized = request_raw(
+        harness.addr,
+        format!(
+            "POST /api/chat/image-upload HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            harness.token,
+            limit_probe_value()
+        )
+        .as_bytes(),
+    )
+    .await;
+    assert_eq!(oversized.status, 413);
+    assert!(oversized.text().contains("request body too large"));
+
+    harness.stop().await;
+}
+
+fn limit_probe_value() -> usize {
+    // Server cap for `/api/chat/image-upload`: base64 of a 25 MiB image + two 64 KiB overheads
+    // (the route's own allowance plus `MAX_MULTIPART_OVERHEAD`), plus one byte.
+    4 * ((25usize * 1024 * 1024 + 2) / 3) + 2 * 64 * 1024 + 1
+}
+
+#[tokio::test]
+async fn chat_media_upload_stages_clips_by_extension_and_rejects_other_types() {
+    use base64::Engine as _;
+
+    let (home, _root) = temp_home("media-upload");
+    let harness = Harness::start(base_config(&home)).await;
+    let bytes = b"RIFF....WAVEfmt fake-audio";
+    let data_url = format!(
+        "data:audio/wav;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    );
+
+    let audio = request_raw(
+        harness.addr,
+        &post_json(
+            "/api/chat/media-upload",
+            &harness.token,
+            &json!({"data_url": data_url, "filename": "Clip 1.WAV"}),
+        ),
+    )
+    .await;
+    assert_eq!(audio.status, 200, "body: {}", audio.text());
+    let body = audio.json();
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["mime_type"], "audio/wav");
+    assert_eq!(body["bytes"], bytes.len());
+    let name = body["name"].as_str().unwrap();
+    assert!(name.starts_with("dashboard_"));
+    assert!(name.ends_with("_Clip_1.wav"), "name: {name}");
+    assert_eq!(fs::read(body["path"].as_str().unwrap()).unwrap(), bytes);
+
+    let video = request_raw(
+        harness.addr,
+        &post_json(
+            "/api/chat/media-upload",
+            &harness.token,
+            &json!({"data_url": "data:video/mp4;base64,AAAA", "filename": "demo.mp4"}),
+        ),
+    )
+    .await;
+    assert_eq!(video.status, 200);
+    assert_eq!(video.json()["mime_type"], "video/mp4");
+
+    let text = request_raw(
+        harness.addr,
+        &post_json(
+            "/api/chat/media-upload",
+            &harness.token,
+            &json!({"data_url": "data:text/plain;base64,AAAA", "filename": "notes.txt"}),
+        ),
+    )
+    .await;
+    assert_eq!(text.status, 400);
+    assert_eq!(
+        text.json()["detail"].as_str(),
+        Some("Unsupported audio or video type")
+    );
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn media_proxy_refuses_bad_schemes_and_non_allowlisted_hosts_before_any_fetch() {
+    let (home, _root) = temp_home("media-proxy");
+    let harness = Harness::start(base_config(&home)).await;
+    let proxy = |raw_url: Option<&str>| match raw_url {
+        Some(value) => format!("/api/media/proxy?url={}", query_encode(value)),
+        None => "/api/media/proxy".to_owned(),
+    };
+
+    for raw in [
+        proxy(None),
+        proxy(Some("ftp://fal.media/a.png")),
+        proxy(Some("not a url")),
+    ] {
+        let response = request_raw(harness.addr, &get(&raw, &harness.token)).await;
+        assert_eq!(response.status, 400, "url: {raw}");
+        assert_eq!(
+            response.json()["detail"].as_str(),
+            Some("A remote image URL is required")
+        );
+    }
+
+    for raw_url in [
+        "http://127.0.0.1:9/image.png",
+        "https://evilfal.media/image.png",
+        "https://fal.media.evil.example/image.png",
+    ] {
+        let response = request_raw(harness.addr, &get(&proxy(Some(raw_url)), &harness.token)).await;
+        assert_eq!(response.status, 403, "url: {raw_url}");
+        assert_eq!(
+            response.json()["detail"].as_str(),
+            Some("Image host not allowed")
+        );
+    }
+
+    let bad_suffix = request_raw(
+        harness.addr,
+        &get(&proxy(Some("https://fal.media/file.txt")), &harness.token),
+    )
+    .await;
+    assert_eq!(bad_suffix.status, 415);
+    assert_eq!(
+        bad_suffix.json()["detail"].as_str(),
+        Some("Unsupported media type")
+    );
+
+    let unauthenticated = request_raw(
+        harness.addr,
+        &get_without_auth(&proxy(Some("https://fal.media/a.png"))),
+    )
+    .await;
+    assert_eq!(unauthenticated.status, 401);
 
     harness.stop().await;
 }

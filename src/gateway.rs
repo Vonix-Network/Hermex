@@ -28,7 +28,10 @@ use crate::persistence::{
     now_seconds, MessageInput, RetentionPolicy, SessionMessage, SessionStore, SessionUsageTotals,
     UsageRecord,
 };
-use crate::provider::{default_provider_registry, LocalOpenAiProvider, ProviderRoute};
+use crate::provider::{
+    default_provider_registry, CompletionMode, LocalOpenAiProvider, Provider,
+    ProviderConversationRequest, ProviderMessage, ProviderRoute, MAX_TOOL_CONVERSATION_MESSAGES,
+};
 use crate::tools::{
     gateway_registry_for_toolsets_with_code_config, CancelToken, CodeExecutionConfig,
     DispatchLimits, DispatchOutcome as ToolDispatchOutcome, DispatchRequest,
@@ -1165,6 +1168,10 @@ pub struct SessionCorrectionParams {
     /// Accepted for wire compatibility; this candidate has no voice chat to stop or speak in.
     #[serde(default)]
     pub voice_aside: Option<Value>,
+    /// `session.steer` only: staged `[{path, mime}]` uploads (1–10) from the profile image cache
+    /// dir. `session.redirect` refuses the field: attachments are only accepted by a steer.
+    #[serde(default)]
+    pub attachments: Option<Vec<Attachment>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1678,6 +1685,11 @@ pub struct SessionSubmitParams {
     pub queued: bool,
     #[serde(default)]
     pub attachments: Option<Vec<Attachment>>,
+    /// Optional cancel-and-submit: when this names the session's active admission, `prompt.submit`
+    /// claims that turn terminal (`cancelled`/`interrupted`) under the same lock before admitting
+    /// the new prompt. An admission that is not active is ignored.
+    #[serde(default)]
+    pub interrupt_admission_id: Option<String>,
     #[serde(default)]
     pub finite: bool,
     #[serde(default)]
@@ -1767,8 +1779,319 @@ fn normalized_submission_params(params: &SessionSubmitParams) -> Result<Value, S
     if let Some(object) = value.as_object_mut() {
         object.remove("submission_id");
         object.remove("input_id");
+        object.remove("interrupt_admission_id");
     }
     Ok(value)
+}
+
+const MAX_ATTACHMENTS_PER_REQUEST: usize = 10;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SideAgentParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    pub text: String,
+    /// `prompt.btw` only (the oracle's side-question contract): staged `[{path, mime}]` uploads.
+    #[serde(default)]
+    pub attachments: Option<Vec<Attachment>>,
+}
+
+fn admissible_attachment_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+}
+
+/// Wire `attachments: [{path, mime}]` → resolved `(staged_path, mime)` pairs. Mirrors the
+/// oracle's `admit_attachments` shape and staging rule: 1–10 entries, admissible MIME, absolute
+/// path whose resolved parent is this profile's image cache staging dir (symlinks cannot escape
+/// it), regular readable file.
+fn validate_attachments(
+    home: &ProfileHome,
+    attachments: Option<&[Attachment]>,
+) -> Result<Vec<(PathBuf, String)>, String> {
+    let Some(attachments) = attachments else {
+        return Ok(Vec::new());
+    };
+    if attachments.is_empty() || attachments.len() > MAX_ATTACHMENTS_PER_REQUEST {
+        return Err("attachments must contain 1 to 10 entries".to_owned());
+    }
+    let staging = fs::canonicalize(crate::home::HomeLayout::for_home(&home.home).image_cache_dir())
+        .map_err(|_| "attachment staging directory is unavailable".to_owned())?;
+    let mut resolved = Vec::with_capacity(attachments.len());
+    for attachment in attachments {
+        if !admissible_attachment_mime(&attachment.mime) {
+            return Err("unsupported attachment type".to_owned());
+        }
+        let path = Path::new(&attachment.path);
+        if attachment.path.is_empty() || !path.is_absolute() {
+            return Err("attachment path must be an absolute path".to_owned());
+        }
+        let canonical =
+            fs::canonicalize(path).map_err(|_| "attachment file is not available".to_owned())?;
+        if canonical.parent() != Some(staging.as_path()) {
+            return Err("attachment path is outside the image staging directory".to_owned());
+        }
+        let metadata =
+            fs::metadata(&canonical).map_err(|_| "attachment file is not available".to_owned())?;
+        if !metadata.is_file() {
+            return Err("attachment path is not a regular file".to_owned());
+        }
+        fs::File::open(&canonical).map_err(|_| "attachment file is not readable".to_owned())?;
+        resolved.push((canonical, attachment.mime.clone()));
+    }
+    Ok(resolved)
+}
+
+/// Display name for an audio/video note: the original name embedded in a
+/// `<id>_<id>_<original>` staging filename, else the basename.
+fn attachment_display_name(path: &Path) -> String {
+    let basename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let name = basename
+        .split_once('_')
+        .and_then(|(_, rest)| rest.split_once('_').map(|(_, original)| original))
+        .unwrap_or(basename);
+    let cleaned: String = name
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() || matches!(character, '.' | '-' | '_' | ' ') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        basename.to_owned()
+    } else {
+        cleaned
+    }
+}
+
+/// Non-native media fallback: the oracle's `steer_media_text` wording for image, audio and video
+/// attachments. The provider message path carries text only (`ProviderMessage::to_wire` rejects
+/// native parts), so each file rides as an agent-readable path note ahead of the user's text.
+fn attachment_delivery_text(text: &str, attachments: &[(PathBuf, String)]) -> String {
+    if attachments.is_empty() {
+        return text.trim().to_owned();
+    }
+    let images: Vec<&PathBuf> = attachments
+        .iter()
+        .filter(|(_, mime)| mime.starts_with("image/"))
+        .map(|(path, _)| path)
+        .collect();
+    let audio: Vec<&PathBuf> = attachments
+        .iter()
+        .filter(|(_, mime)| mime.starts_with("audio/"))
+        .map(|(path, _)| path)
+        .collect();
+    let video: Vec<&PathBuf> = attachments
+        .iter()
+        .filter(|(_, mime)| mime.starts_with("video/"))
+        .map(|(path, _)| path)
+        .collect();
+    let mut media_notes = String::new();
+    for (kind, noun, verb, tool, paths) in [
+        (
+            "an audio file attachment",
+            "audio",
+            "transcribe or process",
+            "a transcription or media tool",
+            &audio,
+        ),
+        (
+            "a video attachment",
+            "video",
+            "inspect or process",
+            "a video analysis or media tool",
+            &video,
+        ),
+    ] {
+        for path in paths {
+            let display = attachment_display_name(path);
+            let agent_path = path.display();
+            media_notes = format!(
+                "[The user sent {kind}: '{display}'. It is saved at: {agent_path}. Its content is not inlined here. If the user's request involves what the {noun} contains, {verb} it yourself — for example by passing the path to {tool} — instead of asking the user to describe it. Only ask what to do with it if their intent is genuinely unclear.]\n\n{media_notes}"
+            );
+        }
+    }
+    let notes = media_notes.trim();
+    let image_notes = images
+        .iter()
+        .map(|path| {
+            format!(
+                "[The user attached an image with this message. It is saved at: {path}. Its content is not inlined here: look at it yourself with vision_analyze using image_url: {path} instead of asking the user to describe it.]",
+                path = path.display()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    [image_notes.as_str(), notes, text.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn next_side_task_suffix() -> u32 {
+    let mut bytes = [0u8; 4];
+    OsRng.fill_bytes(&mut bytes);
+    u32::from_le_bytes(bytes) & 0x00ff_ffff
+}
+
+/// Text-only transcript rows (user / assistant) rebuilt as provider conversation messages,
+/// keeping the newest `keep_last` rows so the provider's bounded conversation window holds.
+fn provider_history_from_transcript(
+    messages: &[TranscriptMessage],
+    keep_last: usize,
+) -> (Vec<ProviderMessage>, Vec<(String, String)>) {
+    let mut rows: Vec<(String, String)> = messages
+        .iter()
+        .filter_map(|message| match message.role.as_str() {
+            "user" | "assistant" => message
+                .text
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| (message.role.clone(), text.to_owned())),
+            _ => None,
+        })
+        .collect();
+    if rows.len() > keep_last {
+        rows.drain(..rows.len() - keep_last);
+    }
+    let wire = rows
+        .iter()
+        .map(|(role, text)| match role.as_str() {
+            "assistant" => ProviderMessage::assistant_tool_calls(text.clone(), Vec::new()),
+            _ => ProviderMessage::user(text.clone()),
+        })
+        .collect();
+    (wire, rows)
+}
+
+const PROMPT_SUGGESTION_PROMPT: &str = "Predict the next message the user will type in this chat, in their own voice. Reply with only that message: one line of 2 to 12 words, no quotes, no tools. Reply NONE only if there is no plausible follow-up.";
+const PROMPT_SUGGESTION_MAX_CHARS: usize = 120;
+const PROMPT_SUGGESTION_MAX_WORDS: usize = 14;
+
+/// `display.prompt_suggestions`, default on; an unreadable config keeps the oracle's off default.
+fn prompt_suggestions_enabled(home: &ProfileHome) -> bool {
+    let Ok(loaded) = config::load_explicit(home, false) else {
+        return false;
+    };
+    match config::get(&loaded, "display.prompt_suggestions") {
+        None | Some(serde_yaml::Value::Null) => true,
+        Some(serde_yaml::Value::Bool(enabled)) => *enabled,
+        Some(serde_yaml::Value::Number(number)) => number.as_f64().unwrap_or(1.0) != 0.0,
+        Some(serde_yaml::Value::String(text)) => !matches!(
+            text.trim().to_ascii_lowercase().as_str(),
+            "false" | "0" | "off" | "no" | ""
+        ),
+        _ => true,
+    }
+}
+
+/// Oracle `_worth_predicting`: a text-only assistant ending, at least two assistant messages,
+/// and a cache-hit prompt so the prediction replays the cached transcript cheaply. The oracle's
+/// local-server suppression is omitted on purpose: this candidate's gateway provider route is
+/// loopback-only, so honoring it would disable suggestions for every route.
+fn prompt_suggestion_eligible(messages: &[TranscriptMessage], usage: Option<UsageRecord>) -> bool {
+    let Some(last) = messages.last() else {
+        return false;
+    };
+    if last.role != "assistant"
+        || last
+            .text
+            .as_deref()
+            .map_or(true, |text| text.trim().is_empty())
+    {
+        return false;
+    }
+    if messages
+        .iter()
+        .filter(|message| message.role == "assistant")
+        .count()
+        < 2
+    {
+        return false;
+    }
+    let Some(usage) = usage else {
+        return false;
+    };
+    usage
+        .cached_tokens
+        .saturating_add(usage.cache_creation_tokens)
+        > 0
+        && usage.completion_tokens <= 8000
+}
+
+/// Oracle `clean_suggestion`: the model's reply as a composer suggestion, or None when it is
+/// empty/NONE, multi-line, too long, markup, the assistant's voice, or the last user message.
+fn clean_prompt_suggestion(raw: &str, history: &[(String, String)]) -> Option<String> {
+    let trimmed = raw.trim();
+    let mut candidate = trimmed;
+    if let Some((label, rest)) = candidate.split_once(':') {
+        if matches!(
+            label.trim().to_ascii_lowercase().as_str(),
+            "suggestion" | "prediction" | "next" | "user" | "me"
+        ) {
+            candidate = rest.trim_start();
+        }
+    }
+    let candidate = candidate
+        .trim()
+        .trim_matches(|character| matches!(character, '"' | '\'' | '“' | '”' | '‘' | '’' | '`'))
+        .trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    let no_answer = candidate
+        .to_ascii_lowercase()
+        .trim_end_matches(['.', '!'])
+        .to_owned();
+    if matches!(
+        no_answer.as_str(),
+        "none" | "no suggestion" | "nothing" | "n/a"
+    ) {
+        return None;
+    }
+    if candidate.contains('\n')
+        || candidate.chars().count() > PROMPT_SUGGESTION_MAX_CHARS
+        || candidate.split_whitespace().count() > PROMPT_SUGGESTION_MAX_WORDS
+    {
+        return None;
+    }
+    if candidate.starts_with(['[', '(', '<', '#', '*', '>', '-', '|']) || candidate.contains("**") {
+        return None;
+    }
+    let lower = candidate.to_ascii_lowercase();
+    const ASSISTANT_VOICE: [&str; 8] = [
+        "i'll",
+        "i will",
+        "let me",
+        "here's",
+        "here is",
+        "you can",
+        "you could",
+        "you should",
+    ];
+    for prefix in ASSISTANT_VOICE {
+        if lower == prefix || lower.starts_with(&format!("{prefix} ")) {
+            return None;
+        }
+    }
+    if let Some((_, last_user)) = history.iter().rev().find(|(role, _)| role == "user") {
+        if last_user.trim().to_lowercase() == candidate.to_lowercase() {
+            return None;
+        }
+    }
+    Some(candidate.to_owned())
 }
 
 /// The candidate negotiates at most the two explicit session capabilities.
@@ -5447,6 +5770,11 @@ fn dispatch_request(
             "command.observe",
             "command_hooks",
         )),
+        "slash.exec" => Err(method_not_available_response(
+            id,
+            "slash.exec",
+            "slash_command_worker",
+        )),
         "worker.register" | "worker.adopt" | "worker.persist" => Err(unsupported_host_response(
             id,
             &request.method,
@@ -5496,6 +5824,14 @@ fn dispatch_request(
         }
         "prompt.submit" => match typed_params::<PromptSubmitParams>(&id, request.params) {
             Ok(params) => state.prompt_submit(id, params, connection, &state_arc),
+            Err(error) => Err(error),
+        },
+        "prompt.background" => match typed_params_strict::<SideAgentParams>(&id, request.params) {
+            Ok(params) => state.prompt_side_agent(id, params, connection, &state_arc, false),
+            Err(error) => Err(error),
+        },
+        "prompt.btw" => match typed_params_strict::<SideAgentParams>(&id, request.params) {
+            Ok(params) => state.prompt_side_agent(id, params, connection, &state_arc, true),
             Err(error) => Err(error),
         },
         "prompt.receipt" => match typed_params::<PromptReceiptParams>(&id, request.params) {
@@ -7519,11 +7855,22 @@ impl GatewayState {
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
         self.authorize(connection, &id, "session:control")?;
         self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
-        let text = params.text.trim();
-        if text.is_empty() {
+        if redirect && params.attachments.is_some() {
+            return Err(invalid_params_field(
+                id,
+                "attachments",
+                "attachments are only accepted by session.steer",
+            ));
+        }
+        let raw_text = params.text.trim();
+        let has_attachments = params
+            .attachments
+            .as_ref()
+            .is_some_and(|attachments| !attachments.is_empty());
+        if raw_text.is_empty() && !has_attachments {
             return Err(invalid_params_field(id, "text", "text must not be empty"));
         }
-        if text.len() > MAX_SESSION_TEXT_BYTES {
+        if raw_text.len() > MAX_SESSION_TEXT_BYTES {
             return Err(quota_response(
                 id,
                 "correction text exceeds the session text quota",
@@ -7556,6 +7903,15 @@ impl GatewayState {
         if params.execution_generation != execution_generation {
             return Err(stale_generation(id));
         }
+        let resolved = validate_attachments(&self.profile_home(), params.attachments.as_deref())
+            .map_err(|detail| invalid_params_field(id.clone(), "attachments", &detail))?;
+        let delivered_text = attachment_delivery_text(raw_text, &resolved);
+        if delivered_text.len() > MAX_SESSION_TEXT_BYTES {
+            return Err(quota_response(
+                id,
+                "correction text exceeds the session text quota",
+            ));
+        }
         if session.pending_corrections.len() >= MAX_PENDING_CORRECTIONS {
             return Err(quota_response(
                 id,
@@ -7582,7 +7938,7 @@ impl GatewayState {
                 ));
             }
         }
-        let accepted = {
+        {
             let session = self.sessions.get_mut(&params.session_id).ok_or_else(|| {
                 error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
             })?;
@@ -7592,23 +7948,20 @@ impl GatewayState {
                     "maximum pending corrections reached for this turn",
                 ));
             }
-            let text = params.text.trim().to_owned();
-            session
-                .pending_corrections
-                .push(TurnCorrection { text, redirect });
+            session.pending_corrections.push(TurnCorrection {
+                text: delivered_text,
+                redirect,
+            });
             session.last_active_at = unix_timestamp();
-            session
-                .pending_corrections
-                .last()
-                .map(|correction| correction.text.clone())
-                .unwrap_or_default()
-        };
+        }
         Ok((
             success_response(
                 id,
                 SessionCorrectionResult {
                     status: if redirect { "redirected" } else { "queued" }.to_owned(),
-                    text: accepted,
+                    // The ACK echoes the caller's original text (`steer_media_text` runs only on
+                    // the delivered turn, matching the oracle's busy-controls contract).
+                    text: raw_text.to_owned(),
                     execution_generation,
                     authority_epoch: self.authority_epoch,
                     delivered: None,
@@ -8373,6 +8726,14 @@ impl GatewayState {
         if params.text.is_empty() {
             return Err(invalid_params(id, "text must not be empty"));
         }
+        let resolved_attachments =
+            validate_attachments(&self.profile_home(), params.attachments.as_deref())
+                .map_err(|detail| invalid_params_field(id.clone(), "attachments", &detail))?;
+        let delivered_text = if resolved_attachments.is_empty() {
+            params.text.clone()
+        } else {
+            attachment_delivery_text(&params.text, &resolved_attachments)
+        };
         if params
             .display_kind
             .as_deref()
@@ -8401,36 +8762,91 @@ impl GatewayState {
         let frozen_params = normalized_submission_params(&params)
             .map_err(|error| invalid_params(id.clone(), error))?;
         let text_bytes = params.text.len();
+        {
+            let session = self.sessions.get(&params.session_id).ok_or_else(|| {
+                error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+            })?;
+            self.check_session_access(connection, session, &id)?;
+            match submission_alias_match(
+                session,
+                params.submission_id.as_deref(),
+                params.input_id.as_deref(),
+                &frozen_params,
+            ) {
+                Ok(Some(existing)) => {
+                    let session = self.sessions.get_mut(&params.session_id).ok_or_else(|| {
+                        error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
+                    })?;
+                    bind_missing_submission_aliases(
+                        session,
+                        params.submission_id.as_deref(),
+                        params.input_id.as_deref(),
+                        &frozen_params,
+                        &existing,
+                    );
+                    return Ok((
+                        success_response(id, CanonicalSubmitResult::Admission(existing)),
+                        Vec::new(),
+                    ));
+                }
+                Ok(None) => {}
+                Err(field) => return Err(conflict_response(id, field)),
+            }
+        }
+        if let Some(target) = params
+            .interrupt_admission_id
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            let active_matches = self
+                .sessions
+                .get(&params.session_id)
+                .is_some_and(|session| {
+                    session
+                        .active_turn
+                        .as_ref()
+                        .is_some_and(|turn| turn.admission_id == target)
+                });
+            if active_matches
+                && self
+                    .claim_admission_locked(&params.session_id, target, "cancelled")
+                    .is_none()
+            {
+                return Err(error_response(
+                    id,
+                    INVALID_PARAMS_CODE,
+                    "admission_conflict",
+                    Some(json!({
+                        "reason": "admission_conflict",
+                        "field": "interrupt_admission_id",
+                        "detail": "the admission could not be claimed for interruption"
+                    })),
+                ));
+            }
+            if active_matches {
+                if let Some(session) = self.sessions.get_mut(&params.session_id) {
+                    if let Some(turn) = session.active_turn.take() {
+                        turn.cancel.cancel();
+                    }
+                    session.pending_corrections.clear();
+                    session.last_active_at = unix_timestamp();
+                }
+                self.emit_session_event(
+                    &params.session_id,
+                    "message.complete",
+                    json!({
+                        "text": "",
+                        "status": "cancelled",
+                        "failure_reason": "interrupted"
+                    }),
+                    Some(target.to_owned()),
+                );
+            }
+        }
         let session = self
             .sessions
             .get(&params.session_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
-        self.check_session_access(connection, session, &id)?;
-        match submission_alias_match(
-            session,
-            params.submission_id.as_deref(),
-            params.input_id.as_deref(),
-            &frozen_params,
-        ) {
-            Ok(Some(existing)) => {
-                let session = self.sessions.get_mut(&params.session_id).ok_or_else(|| {
-                    error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None)
-                })?;
-                bind_missing_submission_aliases(
-                    session,
-                    params.submission_id.as_deref(),
-                    params.input_id.as_deref(),
-                    &frozen_params,
-                    &existing,
-                );
-                return Ok((
-                    success_response(id, CanonicalSubmitResult::Admission(existing)),
-                    Vec::new(),
-                ));
-            }
-            Ok(None) => {}
-            Err(field) => return Err(conflict_response(id, field)),
-        }
         if session.messages.len() >= MAX_MESSAGES_PER_SESSION {
             return Err(quota_response(id, "maximum messages per session reached"));
         }
@@ -8451,6 +8867,7 @@ impl GatewayState {
             return self.prompt_submit_gateway_turn(
                 id,
                 params,
+                delivered_text,
                 connection,
                 GatewayTurnAdmission {
                     request_id,
@@ -8531,6 +8948,7 @@ impl GatewayState {
         &mut self,
         id: JsonRpcId,
         params: SessionSubmitParams,
+        delivered_text: String,
         connection: &ConnectionContext,
         admission: GatewayTurnAdmission,
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
@@ -8544,16 +8962,6 @@ impl GatewayState {
             return Err(invalid_params(
                 id,
                 "model_override is not accepted on a gateway-owned provider turn",
-            ));
-        }
-        if params
-            .attachments
-            .as_ref()
-            .is_some_and(|attachments| !attachments.is_empty())
-        {
-            return Err(invalid_params(
-                id,
-                "attachments are unsupported on a gateway-owned provider turn",
             ));
         }
         let session = self
@@ -8586,7 +8994,7 @@ impl GatewayState {
             execution_generation,
             admission_id: admission_id.clone(),
             durable_session_id,
-            text: params.text.clone(),
+            text: delivered_text,
             title,
             cancel: cancel.clone(),
             profile_home: self.config.profile_home.clone(),
@@ -8673,6 +9081,126 @@ impl GatewayState {
         }
         Ok((
             success_response(id, CanonicalSubmitResult::Admission(receipt)),
+            Vec::new(),
+        ))
+    }
+
+    /// `prompt.background` (`/background`) and `prompt.btw` (`/btw`): detached side agents on the
+    /// session's frozen provider route. The reply is `{task_id}` immediately; exactly one
+    /// `background.complete` / `btw.complete` event (`{task_id, text}` plus `question` for `btw`,
+    /// or `error` on provider failure) lands later on the parent session's stream. Neither writes
+    /// the session transcript or touches its active turn.
+    fn prompt_side_agent(
+        &mut self,
+        id: JsonRpcId,
+        params: SideAgentParams,
+        connection: &ConnectionContext,
+        state_arc: &Arc<Mutex<GatewayState>>,
+        btw: bool,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:submit")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        if !connection.attached_sessions.contains(&params.session_id) {
+            return Err(Self::subscription_required(id));
+        }
+        let text = params.text.trim();
+        if text.is_empty() {
+            return Err(invalid_params_field(id, "text", "text must not be empty"));
+        }
+        if text.len() > MAX_SESSION_TEXT_BYTES {
+            return Err(quota_response(
+                id,
+                "side agent text exceeds the session text quota",
+            ));
+        }
+        let attachments = validate_attachments(&self.profile_home(), params.attachments.as_deref())
+            .map_err(|detail| invalid_params_field(id.clone(), "attachments", &detail))?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        let Some(provider) = self.config.provider.clone() else {
+            return Err(error_response(
+                id,
+                INVALID_PARAMS_CODE,
+                "provider_unavailable",
+                Some(json!({"reason": "provider_unavailable"})),
+            ));
+        };
+        let delivered_text = attachment_delivery_text(text, &attachments);
+        let mut messages = if btw {
+            provider_history_from_transcript(
+                &session.messages,
+                MAX_TOOL_CONVERSATION_MESSAGES.saturating_sub(1),
+            )
+            .0
+        } else {
+            Vec::new()
+        };
+        messages.push(ProviderMessage::user(delivered_text));
+        let task_id = format!(
+            "{}_{:06x}",
+            if btw { "btw" } else { "bg" },
+            next_side_task_suffix()
+        );
+        let question = text.to_owned();
+        let session_id = params.session_id.clone();
+        let state = Arc::clone(state_arc);
+        let worker_task_id = task_id.clone();
+        let spawned = std::thread::Builder::new()
+            .name("hermes-gw-side".to_owned())
+            .spawn(move || {
+                let provider_impl = LocalOpenAiProvider::new(&provider.base_url, &provider.model)
+                    .with_timeout(provider.turn_timeout);
+                let request = ProviderConversationRequest {
+                    model: &provider.model,
+                    messages: &messages,
+                    mode: CompletionMode::NonStreaming,
+                    system: None,
+                };
+                let (answer, error) = match provider_impl.execute_conversation(&request) {
+                    Ok(response) => (response.content.trim().to_owned(), None),
+                    Err(error) => (String::new(), Some(error.to_string())),
+                };
+                let Ok(mut state) = state.lock() else {
+                    return;
+                };
+                let payload = match (btw, error) {
+                    (true, None) => json!({
+                        "task_id": worker_task_id,
+                        "question": question,
+                        "text": answer,
+                    }),
+                    (true, Some(error)) => json!({
+                        "task_id": worker_task_id,
+                        "question": question,
+                        "error": error,
+                    }),
+                    (false, None) => json!({"task_id": worker_task_id, "text": answer}),
+                    (false, Some(error)) => json!({"task_id": worker_task_id, "error": error}),
+                };
+                state.emit_session_event(
+                    &session_id,
+                    if btw {
+                        "btw.complete"
+                    } else {
+                        "background.complete"
+                    },
+                    payload,
+                    None,
+                );
+            });
+        if spawned.is_err() {
+            return Err(error_response(
+                id,
+                INTERNAL_ERROR_CODE,
+                "side agent worker unavailable",
+                Some(json!({"reason": "side_agent_worker_unavailable"})),
+            ));
+        }
+        Ok((
+            success_response(id, json!({"task_id": task_id})),
             Vec::new(),
         ))
     }
@@ -9049,6 +9577,60 @@ impl GatewayState {
         }
     }
 
+    /// Best-effort next-message prediction after a settled turn. The reply is published as
+    /// `prompt.suggestion {text, turn_id}` only while the session is still idle on the same
+    /// execution generation and has no queued correction; a newer claim voids it.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_prompt_suggestion(
+        &self,
+        state: &Arc<Mutex<GatewayState>>,
+        session_id: &str,
+        execution_generation: u64,
+        admission_id: &str,
+        provider: GatewayProviderConfig,
+        messages: Vec<ProviderMessage>,
+        history: Vec<(String, String)>,
+    ) {
+        let state = Arc::clone(state);
+        let session_id = session_id.to_owned();
+        let admission_id = admission_id.to_owned();
+        let _ = std::thread::Builder::new()
+            .name("hermes-gw-suggest".to_owned())
+            .spawn(move || {
+                let provider_impl = LocalOpenAiProvider::new(&provider.base_url, &provider.model)
+                    .with_timeout(provider.provider_timeout);
+                let request = ProviderConversationRequest {
+                    model: &provider.model,
+                    messages: &messages,
+                    mode: CompletionMode::NonStreaming,
+                    system: None,
+                };
+                let Ok(response) = provider_impl.execute_conversation(&request) else {
+                    return;
+                };
+                let Some(text) = clean_prompt_suggestion(&response.content, &history) else {
+                    return;
+                };
+                let Ok(mut state) = state.lock() else {
+                    return;
+                };
+                let still_idle = state.sessions.get(&session_id).is_some_and(|session| {
+                    session.active_turn.is_none()
+                        && session.execution_generation == execution_generation
+                        && session.pending_corrections.is_empty()
+                });
+                if !still_idle {
+                    return;
+                }
+                state.emit_session_event(
+                    &session_id,
+                    "prompt.suggestion",
+                    json!({"text": text, "turn_id": admission_id}),
+                    None,
+                );
+            });
+    }
+
     /// One atomic terminal transition for a gateway-owned provider turn. The first
     /// terminal claim wins: `prompt_cancel` and this method both run under the gateway
     /// lock, so cancellation either prevents the completion (and its durable assistant
@@ -9176,6 +9758,7 @@ impl GatewayState {
         }
 
         let receipt_result = completed_text.clone();
+        let suggestion_text = completed_text.clone();
         let receipt_usage = match &finish {
             GatewayTurnFinish::Completed { usage, .. } => *usage,
             _ => None,
@@ -9258,7 +9841,38 @@ impl GatewayState {
         // Steer/redirect text accepted while this turn ran becomes the immediate follow-up
         // turn. Starting it here (after the terminal completion was emitted) keeps the event
         // order one complete turn at a time.
-        self.take_correction_job(state, session_id)
+        let followup = self.take_correction_job(state, session_id);
+        if followup.is_none()
+            && !claimed_terminal
+            && suggestion_text.is_some()
+            && prompt_suggestions_enabled(&self.profile_home())
+        {
+            if let Some(provider) = self.config.provider.clone() {
+                let eligible = self.sessions.get(session_id).is_some_and(|session| {
+                    session.active_turn.is_none()
+                        && prompt_suggestion_eligible(&session.messages, receipt_usage)
+                });
+                if eligible {
+                    if let Some(session) = self.sessions.get(session_id) {
+                        let (mut messages, history) = provider_history_from_transcript(
+                            &session.messages,
+                            MAX_TOOL_CONVERSATION_MESSAGES.saturating_sub(1),
+                        );
+                        messages.push(ProviderMessage::user(PROMPT_SUGGESTION_PROMPT));
+                        self.spawn_prompt_suggestion(
+                            state,
+                            session_id,
+                            execution_generation,
+                            admission_id,
+                            provider,
+                            messages,
+                            history,
+                        );
+                    }
+                }
+            }
+        }
+        followup
     }
 
     /// Turn the oldest accepted correction into a fresh gateway turn. The caller holds the

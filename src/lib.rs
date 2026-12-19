@@ -72,5 +72,6 @@ pub mod video_generation;
 pub mod video_read;
 pub mod web_fs;
 pub mod web_git;
+pub mod web_media;
 pub mod web_server;
 pub use error::AppError;

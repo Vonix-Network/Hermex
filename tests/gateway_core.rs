@@ -11,7 +11,7 @@ use hermes_agent_rs::gateway::{
     GatewayConfig, GatewayProviderConfig, GatewayServer, TicketError, TicketPurpose, TicketStore,
     GATEWAY_WS_PROTOCOL, GATEWAY_WS_TICKET_PREFIX,
 };
-use hermes_agent_rs::home::ProfileHome;
+use hermes_agent_rs::home::{HomeLayout, ProfileHome};
 use hermes_agent_rs::persistence::{now_seconds, SessionResume, SessionStore};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -1483,6 +1483,439 @@ async fn lifecycle_verbs_map_to_the_stores_or_refuse_explicitly() {
     .await;
     assert_error_reason(&queued_steer, -32601, "method_not_available");
 
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+// ── v1.0.7 L18-03/L20-04: attachments, side agents, suggestions, interruption ───────────────
+
+fn usage_body(
+    content: &str,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cached_tokens: u64,
+) -> String {
+    let body = json!({
+        "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "prompt_tokens_details": {"cached_tokens": cached_tokens}
+        }
+    })
+    .to_string();
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    )
+}
+
+fn captured_request_text(fixture: &FixtureServer, index: usize) -> String {
+    let requests = fixture.requests.lock().unwrap();
+    String::from_utf8_lossy(&requests[index]).into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attachments_are_staged_cache_path_notes_for_steer_and_submit() {
+    let fixture = fixture_server(vec![
+        FixtureResponse {
+            body: final_body("first"),
+            delay: Duration::from_millis(400),
+        },
+        FixtureResponse {
+            body: final_body("steered"),
+            delay: Duration::ZERO,
+        },
+        FixtureResponse {
+            body: final_body("attached"),
+            delay: Duration::ZERO,
+        },
+    ]);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let staged = HomeLayout::for_home(&profile_home(&harness.root).home).image_cache_dir();
+    fs::create_dir_all(&staged).unwrap();
+    let staged_path = staged.join("paste.png");
+    fs::write(&staged_path, b"\x89PNG\r\n\x1a\nfixture").unwrap();
+    let outside_path = harness.root.join("outside.png");
+    fs::write(&outside_path, b"\x89PNG\r\n\x1a\nfixture").unwrap();
+
+    let mut socket = connect_ready(&harness).await;
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+    let receipt = call_ok(
+        &mut socket,
+        2,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": "first turn", "input_id": "attach-1"}),
+    )
+    .await;
+    let generation = receipt["execution_generation"].as_u64().unwrap();
+    let first_start = next_event(&mut socket).await;
+    assert_eq!(first_start["params"]["type"], "message.start");
+    fixture.wait_for_requests(1);
+
+    let outside = call_error(
+        &mut socket,
+        3,
+        "session.steer",
+        json!({
+            "session_id": session_id,
+            "text": "look",
+            "execution_generation": generation,
+            "attachments": [{"path": outside_path.to_string_lossy(), "mime": "image/png"}]
+        }),
+    )
+    .await;
+    assert_eq!(outside["code"], 4001);
+    assert_eq!(outside["data"]["reason"], "invalid_params");
+    assert_eq!(outside["data"]["field"], "attachments");
+
+    let bad_mime = call_error(
+        &mut socket,
+        4,
+        "session.steer",
+        json!({
+            "session_id": session_id,
+            "text": "look",
+            "execution_generation": generation,
+            "attachments": [{"path": staged_path.to_string_lossy(), "mime": "application/pdf"}]
+        }),
+    )
+    .await;
+    assert_eq!(bad_mime["code"], 4001);
+    assert_eq!(bad_mime["data"]["field"], "attachments");
+
+    let redirect_attachment = call_error(
+        &mut socket,
+        5,
+        "session.redirect",
+        json!({
+            "session_id": session_id,
+            "text": "take a different path",
+            "execution_generation": generation,
+            "attachments": [{"path": staged_path.to_string_lossy(), "mime": "image/png"}]
+        }),
+    )
+    .await;
+    assert_eq!(redirect_attachment["code"], 4001);
+    assert_eq!(redirect_attachment["data"]["field"], "attachments");
+    assert_eq!(
+        redirect_attachment["data"]["details"],
+        "attachments are only accepted by session.steer"
+    );
+
+    let queued = call_ok(
+        &mut socket,
+        6,
+        "session.steer",
+        json!({
+            "session_id": session_id,
+            "text": "look at this screenshot",
+            "execution_generation": generation,
+            "attachments": [{"path": staged_path.to_string_lossy(), "mime": "image/png"}]
+        }),
+    )
+    .await;
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(queued["text"], "look at this screenshot");
+
+    let first_complete = next_event(&mut socket).await;
+    assert_eq!(first_complete["params"]["type"], "message.complete");
+    assert_eq!(first_complete["params"]["payload"]["text"], "first");
+    let second_start = next_event(&mut socket).await;
+    assert_eq!(second_start["params"]["type"], "message.start");
+    let second_complete = next_event(&mut socket).await;
+    assert_eq!(second_complete["params"]["type"], "message.complete");
+    assert_eq!(second_complete["params"]["payload"]["text"], "steered");
+
+    fixture.wait_for_requests(2);
+    let steered_request = captured_request_text(&fixture, 1);
+    assert!(
+        steered_request.contains(&staged_path.to_string_lossy().to_string()),
+        "steered provider request must carry the staged attachment path: {steered_request}"
+    );
+    assert!(
+        steered_request.contains("[The user attached an image with this message. It is saved at:")
+    );
+    assert!(steered_request.contains("look at this screenshot"));
+
+    let second_session = create_session(
+        &mut socket,
+        7,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+    let submit_receipt = call_ok(
+        &mut socket,
+        8,
+        "prompt.submit",
+        json!({
+            "session_id": second_session,
+            "text": "describe the attachment",
+            "input_id": "attach-2",
+            "attachments": [{"path": staged_path.to_string_lossy(), "mime": "image/png"}]
+        }),
+    )
+    .await;
+    assert!(submit_receipt["admission_id"].is_string());
+    let submit_start = next_event(&mut socket).await;
+    assert_eq!(submit_start["params"]["type"], "message.start");
+    let submit_complete = next_event(&mut socket).await;
+    assert_eq!(submit_complete["params"]["type"], "message.complete");
+    assert_eq!(submit_complete["params"]["payload"]["text"], "attached");
+    fixture.wait_for_requests(3);
+    let submitted_request = captured_request_text(&fixture, 2);
+    assert!(submitted_request.contains(&staged_path.to_string_lossy().to_string()));
+    assert!(submitted_request.contains("describe the attachment"));
+
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn side_agents_answer_detached_and_emit_completion_events() {
+    let fixture = fixture_server(vec![
+        FixtureResponse {
+            body: final_body("bg answer"),
+            delay: Duration::ZERO,
+        },
+        FixtureResponse {
+            body: final_body("btw answer"),
+            delay: Duration::ZERO,
+        },
+    ]);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+
+    let background = call_ok(
+        &mut socket,
+        2,
+        "prompt.background",
+        json!({"session_id": session_id, "text": "summarize the repository"}),
+    )
+    .await;
+    let background_task = background["task_id"].as_str().unwrap().to_owned();
+    assert!(
+        background_task.starts_with("bg_"),
+        "task: {background_task}"
+    );
+    let background_event = next_event(&mut socket).await;
+    assert_eq!(background_event["params"]["type"], "background.complete");
+    assert_eq!(
+        background_event["params"]["payload"]["task_id"].as_str(),
+        Some(background_task.as_str())
+    );
+    assert_eq!(
+        background_event["params"]["payload"]["text"].as_str(),
+        Some("bg answer")
+    );
+
+    let btw = call_ok(
+        &mut socket,
+        3,
+        "prompt.btw",
+        json!({"session_id": session_id, "text": "quick side question"}),
+    )
+    .await;
+    let btw_task = btw["task_id"].as_str().unwrap().to_owned();
+    assert!(btw_task.starts_with("btw_"), "task: {btw_task}");
+    let btw_event = next_event(&mut socket).await;
+    assert_eq!(btw_event["params"]["type"], "btw.complete");
+    assert_eq!(
+        btw_event["params"]["payload"]["task_id"].as_str(),
+        Some(btw_task.as_str())
+    );
+    assert_eq!(
+        btw_event["params"]["payload"]["question"].as_str(),
+        Some("quick side question")
+    );
+    assert_eq!(
+        btw_event["params"]["payload"]["text"].as_str(),
+        Some("btw answer")
+    );
+
+    fixture.wait_for_requests(2);
+    assert!(captured_request_text(&fixture, 0).contains("summarize the repository"));
+    assert!(captured_request_text(&fixture, 1).contains("quick side question"));
+    // Side agents never write the parent session transcript.
+    let wait_for_requests = fixture.requests.lock().unwrap().len();
+    assert_eq!(wait_for_requests, 2);
+
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prompt_suggestion_emits_after_a_cached_second_turn() {
+    let fixture = fixture_server(vec![
+        FixtureResponse {
+            body: usage_body("first answer", 100, 5, 50),
+            delay: Duration::ZERO,
+        },
+        FixtureResponse {
+            body: usage_body("second answer", 200, 6, 100),
+            delay: Duration::ZERO,
+        },
+        FixtureResponse {
+            body: final_body("What next?"),
+            delay: Duration::ZERO,
+        },
+    ]);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+
+    call_ok(
+        &mut socket,
+        2,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": "hello there", "input_id": "sug-1"}),
+    )
+    .await;
+    let first_start = next_event(&mut socket).await;
+    assert_eq!(first_start["params"]["type"], "message.start");
+    let first_complete = next_event(&mut socket).await;
+    assert_eq!(first_complete["params"]["type"], "message.complete");
+    assert_eq!(first_complete["params"]["payload"]["text"], "first answer");
+
+    let second_receipt = call_ok(
+        &mut socket,
+        3,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": "one more thing", "input_id": "sug-2"}),
+    )
+    .await;
+    let second_admission = second_receipt["admission_id"].as_str().unwrap().to_owned();
+    let second_start = next_event(&mut socket).await;
+    assert_eq!(second_start["params"]["type"], "message.start");
+    let second_complete = next_event(&mut socket).await;
+    assert_eq!(second_complete["params"]["type"], "message.complete");
+    assert_eq!(
+        second_complete["params"]["payload"]["text"],
+        "second answer"
+    );
+
+    let suggestion = next_event(&mut socket).await;
+    assert_eq!(suggestion["params"]["type"], "prompt.suggestion");
+    assert_eq!(
+        suggestion["params"]["payload"]["text"].as_str(),
+        Some("What next?")
+    );
+    assert_eq!(
+        suggestion["params"]["payload"]["turn_id"].as_str(),
+        Some(second_admission.as_str())
+    );
+
+    fixture.wait_for_requests(3);
+    let suggestion_request = captured_request_text(&fixture, 2);
+    assert!(suggestion_request.contains("Predict the next message"));
+    assert!(suggestion_request.contains("first answer"));
+    assert!(suggestion_request.contains("second answer"));
+
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slash_exec_unavailable_and_interrupt_admission_replaces_the_active_turn() {
+    let fixture = fixture_server(vec![
+        FixtureResponse {
+            body: final_body("stale answer"),
+            delay: Duration::from_millis(400),
+        },
+        FixtureResponse {
+            body: final_body("fresh answer"),
+            delay: Duration::ZERO,
+        },
+    ]);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+
+    let unavailable = call_error(
+        &mut socket,
+        1,
+        "slash.exec",
+        json!({"session_id": "any", "command": "status"}),
+    )
+    .await;
+    assert_error_reason(&unavailable, -32601, "method_not_available");
+    assert_eq!(unavailable["data"]["method"], "slash.exec");
+
+    let session_id = create_session(
+        &mut socket,
+        2,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+    let first_receipt = call_ok(
+        &mut socket,
+        3,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": "old direction", "input_id": "int-1"}),
+    )
+    .await;
+    let first_admission = first_receipt["admission_id"].as_str().unwrap().to_owned();
+    let first_start = next_event(&mut socket).await;
+    assert_eq!(first_start["params"]["type"], "message.start");
+    fixture.wait_for_requests(1);
+
+    let replacement = call_ok(
+        &mut socket,
+        4,
+        "prompt.submit",
+        json!({
+            "session_id": session_id,
+            "text": "new direction",
+            "input_id": "int-2",
+            "interrupt_admission_id": first_admission
+        }),
+    )
+    .await;
+    let replacement_admission = replacement["admission_id"].as_str().unwrap().to_owned();
+    assert_ne!(replacement_admission, first_admission);
+
+    let interrupted = next_event(&mut socket).await;
+    assert_eq!(interrupted["params"]["type"], "message.complete");
+    assert_eq!(interrupted["params"]["payload"]["status"], "cancelled");
+    assert_eq!(
+        interrupted["params"]["payload"]["failure_reason"],
+        "interrupted"
+    );
+    assert_eq!(
+        interrupted["params"]["admission_id"].as_str(),
+        Some(first_admission.as_str())
+    );
+    let second_start = next_event(&mut socket).await;
+    assert_eq!(second_start["params"]["type"], "message.start");
+    assert_eq!(
+        second_start["params"]["payload"]["turn_id"].as_str(),
+        Some(replacement_admission.as_str())
+    );
+    let second_complete = next_event(&mut socket).await;
+    assert_eq!(second_complete["params"]["type"], "message.complete");
+    assert_eq!(second_complete["params"]["payload"]["text"], "fresh answer");
+
+    fixture.wait_for_requests(2);
+    fixture.finish();
     socket.close(None).await.unwrap();
     harness.shutdown().await;
 }

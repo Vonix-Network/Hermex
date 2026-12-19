@@ -84,6 +84,7 @@ fn start_backend() -> Result<BackendInfo, String> {
     // ---- Hermex gateway (WebSocket /api/ws) ----
     let gw_dir = home.home.join("desktop-gateway");
     std::fs::create_dir_all(&gw_dir).map_err(|error| format!("gateway dir failed: {error}"))?;
+    let gateway_provider = hermes_agent_rs::web_server::configured_provider_route(&home);
     let config = GatewayConfig {
         bind_addr: "127.0.0.1:0"
             .parse()
@@ -94,7 +95,7 @@ fn start_backend() -> Result<BackendInfo, String> {
         control_socket_path: gw_dir.join("control.sock"),
         control_pointer_path: gw_dir.join("control.path"),
         readiness_path: gw_dir.join("readiness.json"),
-        provider: None,
+        provider: gateway_provider,
     };
     let (gw_tx, gw_rx) = mpsc::channel::<Result<(SocketAddr, Arc<TicketStore>), String>>();
     std::thread::spawn(move || {

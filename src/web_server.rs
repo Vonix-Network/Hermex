@@ -321,7 +321,7 @@ impl WebServer {
     }
 }
 
-fn configured_provider_route(home: &ProfileHome) -> Option<ProviderRoute> {
+pub fn configured_provider_route(home: &ProfileHome) -> Option<ProviderRoute> {
     let config = crate::config::load(home, false).ok()?;
     crate::provider::route(&config, None, None).ok()
 }

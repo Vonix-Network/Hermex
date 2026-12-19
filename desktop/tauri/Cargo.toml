@@ -1,6 +1,6 @@
 [package]
 name = "hermex-desktop"
-version = "1.0.6"
+version = "1.0.7"
 description = "Hermex desktop shell for Hermes by Zeryn Agents (Tauri v2 + upstream React UI)"
 authors = ["Zeryn Agents"]
 edition = "2021"

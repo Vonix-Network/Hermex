@@ -321,12 +321,53 @@ fn hermes_bridge(channel: String, payload: Value) -> Result<Value, String> {
     }
 }
 
+/// Default logical window size; clamped to the monitor's work area (taskbar excluded) on startup
+/// so the bottom of the window never lands off-screen on 100%–125% scaled displays.
+const DEFAULT_WINDOW_WIDTH: f64 = 1280.0;
+const DEFAULT_WINDOW_HEIGHT: f64 = 780.0;
+const MIN_WINDOW_WIDTH: f64 = 960.0;
+const MIN_WINDOW_HEIGHT: f64 = 620.0;
+const WINDOW_EDGE_MARGIN: f64 = 24.0;
+
+fn fit_window_to_work_area(window: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    if !(scale.is_finite() && scale > 0.0) {
+        return;
+    }
+    let work_area = monitor.work_area();
+    let work_width = f64::from(work_area.size.width) / scale;
+    let work_height = f64::from(work_area.size.height) / scale;
+    if !(work_width > 0.0 && work_height > 0.0) {
+        return;
+    }
+    let available_width = (work_width - WINDOW_EDGE_MARGIN * 2.0).max(1.0);
+    let available_height = (work_height - WINDOW_EDGE_MARGIN * 2.0).max(1.0);
+    let width = DEFAULT_WINDOW_WIDTH
+        .min(available_width)
+        .max(MIN_WINDOW_WIDTH.min(available_width));
+    let height = DEFAULT_WINDOW_HEIGHT
+        .min(available_height)
+        .max(MIN_WINDOW_HEIGHT.min(available_height));
+    let _ = window.set_size(tauri::LogicalSize::new(width, height));
+    let _ = window.center();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Start the embedded Hermex services before the window loads so the renderer can connect
     // immediately. A failure is recorded and surfaced to the bridge (connection calls error).
     let _ = backend();
     tauri::Builder::default()
+        .setup(|app| {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                fit_window_to_work_area(&window);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![hermes_bridge])
         .run(tauri::generate_context!())
         .expect("error while running Hermex desktop");

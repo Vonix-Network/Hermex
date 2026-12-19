@@ -73,8 +73,17 @@ reachable from the packaged app and covered by a deterministic check or a docume
 - [ ] `PORT-CHECKLIST.md` L19 items closed with evidence; ADRs updated for all divergences.
 
 ## Current status (honest)
-- Done: upstream v1.0.6 renderer builds in CI and embeds into a Windows Tauri v2 shell; scaffold
-  `hermex-desktop.exe` (27.5 MB) produced and published only as pre-release `v1.0.6-p1-ui-preview`;
-  IPC inventory generated; `window.hermesDesktop` bootstrap bridge (2 channels); auto-updater off.
-- Not done: bridge channel implementations (222+ remaining), backend spawn/lifecycle, shell features,
-  packaging/single installer, signing, performance measurements, L18 backend parity, host smoke.
+- Done (static/CI): upstream v1.0.7 renderer builds in CI and embeds into a Windows Tauri v2 shell;
+  in-process web server + gateway start on launch; `hermes:connection` / `hermes:gateway:ws-url*` /
+  `hermes:api` / `hermes:app:version` / `hermes:log-error` bridge channels; default window
+  1280×780 (min 960×620), centered, Rust-clamped to the monitor work area; closing exits the process
+  and embedded services, no tray/autostart by default; unified `install.ps1` installs both
+  `hermex.exe` + `hermex-desktop.exe` with Desktop as the default Start Menu shortcut and explicit
+  `-Tray`/`-Autostart` opt-ins; `uninstall.ps1` removes both exes/shortcuts/task and preserves
+  `.hermex` unless `-Purge`; MSIX manifest declares both full-trust apps; `desktop.yml` runs on
+  `v*-rs` tags and attaches `hermex-desktop-windows.zip` + `.sha256`; perf harness
+  `scripts/desktop-perf/measure-desktop.ps1` + `docs/DESKTOP-PERF.md` scaffolded; auto-updater off.
+- Not done: remaining bridge channels, single-instance/deep-link, shell features (menus, notifications,
+  dialogs, external links, PTY, preview pane), Windows-host runtime verification (window fit, install,
+  uninstall, MSIX), signing, performance measurements on a Windows host, L18/L20 backend parity, D10
+  host smoke.

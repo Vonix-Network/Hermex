@@ -40,18 +40,36 @@ bridge/desktop-bridge.js  ──invoke('hermes_bridge', {channel, payload})─�
 
 ## Build phases
 
-1. **Scaffold + inventory** (this commit): Tauri v2 crate, config, bridge shim, IPC inventory.
-2. **Renderer build pipeline**: CI step that checks out the pinned upstream tag, installs pnpm/Node,
-   builds `apps/desktop` renderer (`vite build` / upstream build scripts), copies `dist` into
-   `desktop/tauri/renderer-dist`, and embeds it in the Windows Tauri build.
-3. **Backend bridge core**: Tauri commands for `hermes:connection`, `hermes:gateway:ws-url*`,
-   `hermes:api`, profile/config/skills/dashboard, spawn/health for `hermex.exe gateway`; align
-   missing gateway RPC methods (L18 delta) required by the renderer.
-4. **Shell features**: window state/controls, application menu/tray, notifications, file dialogs,
-   external links, terminal/PTY, clipboard, preview pane.
-5. **Packaging & verification**: MSIX/installer output, Hermex identity/paths (`%LOCALAPPDATA%\\Programs\\Hermex`,
-   `HERMEX_HOME`), Windows-host smoke test (D10), replace Electron tray launchers; 1:1 UI diff against
-   upstream Electron oracle.
+1. **Scaffold + inventory** — done: Tauri v2 crate, config, bridge shim, IPC inventory.
+2. **Renderer build pipeline** — done: `desktop.yml` checks out the pinned upstream tag, builds the
+   React renderer with pnpm/vite, embeds `bridge/desktop-bridge.js`, and feeds the Windows Tauri build.
+3. **Backend bridge core** — in progress: in-process web server + gateway start on launch;
+   `hermes:connection`, `hermes:gateway:ws-url*`, `hermes:api`, `hermes:app:version`,
+   `hermes:log-error` mapped; remaining channels tracked in `docs/DESKTOP-IPC-INVENTORY.md`.
+4. **Shell features** — partial: window defaults/work-area fit + clean exit on close done; menus/tray
+   (opt-in), notifications, dialogs, external links, PTY, preview pane, single-instance/deep-link pending.
+5. **Packaging & verification** — static contract done: unified `install.ps1`/`uninstall.ps1` install
+   both exes with Desktop as default shortcut, MSIX manifest covers both apps, tag builds attach
+   `hermex-desktop-windows.zip`. Windows-host smoke test (D10), signing, and performance numbers pending.
+
+## Window & lifetime defaults (v1.0.7)
+
+- Default window: `1280×780` logical, minimum `960×620`, centered, title `Hermex`. On startup
+  `fit_window_to_work_area` (`tauri/src/lib.rs`) clamps the logical size to the current
+  monitor's work area (taskbar excluded, 24 px edge margin) and re-centers, so the bottom of
+  the window stays on-screen on 100%–125% scaled displays (e.g. 1536×864 logical work area).
+- **No background/tray/autostart by default**: closing the window exits the process and its
+  in-process web server + gateway. Tray/autostart are explicit opt-in flags of the Windows
+  installer (`install.ps1 -Tray` / `-Autostart`), never installed by the desktop app.
+- Single-instance and deep-link/relaunch are not yet wired: they need
+  `tauri-plugin-single-instance` (or a Win32 named mutex), which is deliberately not added
+  until the plugin/lockfile change is reviewed; tracked in `desktop/ACCEPTANCE.md` §3.
+- Packaging: unified per-user Windows kit installs both `hermex-desktop.exe` and
+  `hermex.exe`; Start Menu `Hermex` launches Desktop by default, `Hermex CLI` keeps
+  `start-hermex.cmd`. Tag builds attach `hermex-desktop-windows.zip` + `.sha256` to the
+  GitHub release (`desktop.yml`).
+- Performance methodology + harness: `docs/DESKTOP-PERF.md`,
+  `scripts/desktop-perf/measure-desktop.ps1` (Windows baseline numbers pending host run).
 
 ## Local build (after renderer pipeline)
 

@@ -12,11 +12,13 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Hermex",
-        "width": 1440,
-        "height": 900,
+        "width": 1280,
+        "height": 780,
         "minWidth": 960,
-        "minHeight": 640,
+        "minHeight": 620,
+        "center": true,
         "resizable": true
       }
     ],

@@ -3,8 +3,9 @@
 Stage and pack Hermex (Hermes Agent Rust candidate) as a full-trust MSIX package.
 
 .DESCRIPTION
-Copies hermex.exe (renamed from the built hermes-agent-rs.exe) and the Windows
-helper scripts into dist\msix\, validates packaging\windows\AppxManifest.xml,
+Copies hermex.exe (renamed from the built hermes-agent-rs.exe), hermex-desktop.exe
+(the Tauri v2 desktop UI) and the Windows helper scripts into dist\msix\, validates
+packaging\windows\AppxManifest.xml,
 generates solid-color PNG logo assets with System.Drawing, patches the manifest
 Identity Version to match packaging\VERSION, locates MakeAppx.exe (Windows SDK
 or -MakeAppxPath), and packs dist\Hermex.msix. With -Sign, signs the package
@@ -13,6 +14,10 @@ with signtool.exe using the supplied certificate.
 .PARAMETER Source
 Path to hermes-agent-rs.exe (or hermex.exe). Defaults to the packaging
 directory or the standard cross-build locations.
+
+.PARAMETER DesktopSource
+Path to hermex-desktop.exe (Tauri desktop shell). Defaults to the packaging
+directory or the standard desktop build locations.
 
 .PARAMETER Output
 Path of the output .msix. Defaults to dist\Hermex.msix.
@@ -31,7 +36,7 @@ PFX certificate used with -Sign.
 Password for the PFX certificate.
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\packaging\windows\build-msix.ps1 -Source .\hermes-agent-rs.exe
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\build-msix.ps1 -Source .\hermes-agent-rs.exe -DesktopSource .\hermex-desktop.exe
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\packaging\windows\build-msix.ps1 -Sign -CertPath .\vonix.pfx -CertPassword $env:CERT_PASSWORD
@@ -39,6 +44,7 @@ powershell -ExecutionPolicy Bypass -File .\packaging\windows\build-msix.ps1 -Sig
 [CmdletBinding()]
 param(
     [string]$Source = "",
+    [string]$DesktopSource = "",
     [string]$Output = "",
     [string]$MakeAppxPath = "",
     [switch]$Sign,
@@ -50,6 +56,7 @@ $ErrorActionPreference = "Stop"
 
 $ExeName = "hermex.exe"
 $BuiltExeName = "hermes-agent-rs.exe"
+$DesktopExeName = "hermex-desktop.exe"
 $ManifestTemplate = Join-Path $PSScriptRoot "AppxManifest.xml"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if ([string]::IsNullOrWhiteSpace($Output)) {
@@ -86,6 +93,21 @@ if ([string]::IsNullOrWhiteSpace($Source) -or -not (Test-Path -LiteralPath $Sour
     exit 1
 }
 
+if ([string]::IsNullOrWhiteSpace($DesktopSource)) {
+    $desktopCandidates = @(
+        (Join-Path $PSScriptRoot $DesktopExeName),
+        (Join-Path $Root "dist\windows\hermex-windows-x64\$DesktopExeName"),
+        (Join-Path $Root "desktop\tauri\target\release\$DesktopExeName")
+    )
+    foreach ($candidate in $desktopCandidates) {
+        if (Test-Path -LiteralPath $candidate) { $DesktopSource = $candidate; break }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($DesktopSource) -or -not (Test-Path -LiteralPath $DesktopSource)) {
+    Write-Error "$DesktopExeName not found. Pass -DesktopSource <path> (build the Tauri shell with desktop.yml or `tauri build --no-bundle`)."
+    exit 1
+}
+
 $versionFile = Join-Path $Root "packaging\VERSION"
 if (Test-Path -LiteralPath $versionFile) {
     $rawVersion = (Get-Content -LiteralPath $versionFile -Raw).Trim()
@@ -105,7 +127,8 @@ $manifestPath = Join-Path $StageDir "AppxManifest.xml"
 $manifest.Save($manifestPath)
 
 Copy-Item -LiteralPath $Source -Destination (Join-Path $StageDir $ExeName) -Force
-foreach ($extra in @("install.ps1", "uninstall.ps1", "hermex-tray.ps1", "start-hermex.cmd", "README.md")) {
+Copy-Item -LiteralPath $DesktopSource -Destination (Join-Path $StageDir $DesktopExeName) -Force
+foreach ($extra in @("install.ps1", "uninstall.ps1", "hermex-tray.ps1", "start-hermex.cmd", "conpty-helper.ps1", "README.md")) {
     $path = Join-Path $PSScriptRoot $extra
     if (Test-Path -LiteralPath $path) {
         Copy-Item -LiteralPath $path -Destination (Join-Path $StageDir $extra) -Force

@@ -310,13 +310,24 @@ fn goal_judge_reply_parsing_matches_the_oracle_shapes() {
     assert_eq!(fenced.verdict, Verdict::NeedsUser);
     assert_eq!(fenced.reason, "sign in");
 
-    let wait =
+    // A judge WAIT is a timed back-off only; pid/session targets no longer parse and fall back
+    // to continue with the oracle's targetless reason.
+    let session =
         JudgeVerdict::parse(r#"{"verdict":"wait","wait_on_session":"sess-1","reason":"CI"}"#);
-    assert_eq!(wait.verdict, Verdict::Wait);
-    assert_eq!(wait.wait, Some(WaitDirective::Session("sess-1".to_owned())));
+    assert_eq!(session.verdict, Verdict::Continue);
+    assert_eq!(session.wait, None);
+    assert_eq!(
+        session.reason,
+        "CI (wait verdict had no target — continuing)"
+    );
 
     let pid = JudgeVerdict::parse(r#"{"verdict":"wait","wait_on_pid":4242,"reason":"build"}"#);
-    assert_eq!(pid.wait, Some(WaitDirective::Pid(4242)));
+    assert_eq!(pid.verdict, Verdict::Continue);
+    assert_eq!(pid.wait, None);
+    assert_eq!(
+        pid.reason,
+        "build (wait verdict had no target — continuing)"
+    );
 
     let seconds = JudgeVerdict::parse(r#"{"verdict":"wait","wait_for_seconds":600}"#);
     assert_eq!(seconds.wait, Some(WaitDirective::Seconds(600)));
@@ -901,7 +912,11 @@ fn session_pins_validate_and_normalize_their_inputs() {
 
 #[test]
 fn reasoning_config_parses_levels_disables_and_bespoke_tiers() {
-    assert_eq!(REASONING_EFFORTS.len(), 7);
+    assert_eq!(REASONING_EFFORTS.len(), 8);
+    assert_eq!(
+        ReasoningConfig::parse(&json!("PERSISTENT")),
+        Some(ReasoningConfig::Effort("persistent".to_owned()))
+    );
     assert_eq!(
         ReasoningConfig::parse(&json!("HIGH")),
         Some(ReasoningConfig::Effort("high".to_owned()))

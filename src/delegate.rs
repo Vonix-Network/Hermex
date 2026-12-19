@@ -732,6 +732,29 @@ pub fn abandon_live_subagent(subagent_id: &str) {
     lock(subagent_registry()).active.remove(subagent_id);
 }
 
+/// Number of live subagents owned by `parent_session_id` whose result the parent has not been
+/// handed yet (`owed_result_count` in `agent/subagents/background.py`). A finished child leaves
+/// the live registry in the same step its report is returned to the parent, so the turn that
+/// consumes the result sees zero and resumes the goal; abandoning or removing a record clears
+/// its debt too.
+pub fn owed_result_count(parent_session_id: &str) -> usize {
+    let state = lock(subagent_registry());
+    state
+        .active
+        .values()
+        .filter(|record| record_owned(&state, record, parent_session_id))
+        .count()
+}
+
+/// Whether any subagent owned by `parent_session_id` is still live (`has_live_for_session`).
+pub fn has_live_for_session(parent_session_id: &str) -> bool {
+    let state = lock(subagent_registry());
+    state
+        .active
+        .values()
+        .any(|record| record_owned(&state, record, parent_session_id))
+}
+
 /// Retain a finished child as resumable (`summary` is appended to the saved
 /// conversation when present).
 pub fn finish_live_subagent(subagent_id: &str, summary: Option<&str>) {

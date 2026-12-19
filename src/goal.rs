@@ -12,7 +12,12 @@
 //!   reason `turn budget exhausted (<used>/<max>)`;
 //! - `blocked` / `needs_user` pause the goal with the judge's reason instead of burning turns;
 //! - repeated judge *parse* and *transport* failures auto-pause, so a broken judge cannot drain
-//!   the whole budget.
+//!   the whole budget;
+//! - while this session's subagents still owe a result the goal holds (no judge call, no turn
+//!   counted, no continuation) with a `subagents` decision; the turn delivering the last result
+//!   sees zero and resumes;
+//! - a judge `wait` verdict is a timed back-off only: it parks the goal until the deadline with
+//!   no continuation, and later turns return a `waiting` decision without burning a turn.
 //!
 //! Persistence, gates and the needs-user blocker re-check are orchestration a later surface can
 //! add around this state machine; nothing here touches the network.
@@ -41,16 +46,45 @@ const JUDGE_CONFIG_HINT: &str = "~/.hermes/config.yaml:\n  auxiliary:\n    goal_
 /// Continuation prompt appended as a normal user message (`CONTINUATION_PROMPT_TEMPLATE`).
 pub const CONTINUATION_PROMPT_TEMPLATE: &str = "[Continuing toward your standing goal]\nGoal: {goal}\n\nContinue working toward this goal. Take the next concrete step. If you believe the goal is complete, state so explicitly and stop. If you are blocked and need input from the user, say so clearly and stop.";
 
+/// Pointer used when the goal is essentially the message the user just sent (`GOAL_ALREADY_SEEN_KICK`).
+pub const GOAL_ALREADY_SEEN_KICK: &str =
+    "[Goal set] Continue with the goal you were just given; there is no need to re-read it.";
+/// Minimum normalized goal length before the already-seen kick replaces a re-paste.
+pub const GOAL_REPASTE_MIN_CHARS: usize = 400;
+/// The goal must cover at least this share of the last message to count as a re-paste.
+pub const GOAL_REPASTE_MIN_SHARE: f64 = 0.8;
+
+/// The goal text, or [`GOAL_ALREADY_SEEN_KICK`] when `last_user_message` is essentially that text
+/// (`goal_kick_prompt`). `/goal <text>` resumes by sending the goal as the next user turn; when
+/// the user just pasted that text, re-sending it wastes a turn and duplicates its tokens. The
+/// pointer is used only when the goal is substantially the WHOLE last message.
+pub fn goal_kick_prompt(goal: &str, last_user_message: &str) -> String {
+    let goal_norm = goal.split_whitespace().collect::<Vec<_>>().join(" ");
+    let last_norm = last_user_message
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let goal_len = goal_norm.chars().count();
+    let last_len = last_norm.chars().count();
+    if goal_len >= GOAL_REPASTE_MIN_CHARS
+        && last_norm.contains(&goal_norm)
+        && goal_len as f64 >= GOAL_REPASTE_MIN_SHARE * last_len as f64
+    {
+        return GOAL_ALREADY_SEEN_KICK.to_owned();
+    }
+    goal.to_owned()
+}
+
 /// How much of the last response the judge sees (`_JUDGE_RESPONSE_SNIPPET_CHARS`).
 pub const JUDGE_RESPONSE_SNIPPET_CHARS: usize = 4_000;
 /// How much of the goal text the judge sees.
 pub const JUDGE_GOAL_SNIPPET_CHARS: usize = 2_000;
 
 /// Strict judge system prompt (`JUDGE_SYSTEM_PROMPT`).
-pub const JUDGE_SYSTEM_PROMPT: &str = "You are a strict judge evaluating whether an autonomous agent has achieved a user's stated goal. You receive the goal text, the agent's most recent response, and — when present — a list of background processes the agent has running. Decide one of five verdicts.\n\nDONE — the goal is fully satisfied:\n- The response explicitly confirms the goal was completed, OR\n- The response clearly shows the final deliverable was produced.\nDONE requires the deliverable to actually exist. If the response only explains why the goal cannot be reached, the verdict is BLOCKED or NEEDS_USER, not DONE.\n\nBLOCKED — the goal cannot be satisfied as stated: the response explains it is genuinely unachievable (impossible, out of scope, no valid path to the deliverable), or refuses to fabricate a deliverable that cannot exist.\nNEEDS_USER — progress is blocked until the USER does or answers something only they can (sign in, provide a key or file, make a decision), after which the agent could carry on.\nReturn BLOCKED or NEEDS_USER with the reason describing what is blocking. Neither is a completion — never return them for a goal that was achieved.\nWhen the block is an error the agent hit (an HTTP status, an API, sign-in or token failure), quote the error text verbatim in the reason and attribute it only to a provider, service or credential the response itself names. Never infer one the response does not name — an unnamed 401 belongs to the model provider the agent was calling, not to some other service's token.\n\nWAIT — the goal is NOT done, but the next step is to wait for async work to finish rather than act again. Choose this ONLY when the agent's progress is genuinely gated on something running on its own:\n- A background process listed below is still running AND the response shows the agent is waiting on its result (e.g. a CI poller, build, test run, deploy). If the process has a session id, return it in ``wait_on_session`` — that releases when the process exits OR its ``watch_patterns`` trigger fires (use this for a long-lived watcher that signals mid-run and may never exit). Otherwise return its pid in ``wait_on_pid`` (releases on exit only).\n- The agent says it is rate-limited / backing off / must wait a fixed period — return seconds in ``wait_for_seconds``.\n- The agent has delegated subagents still running (stated below as active delegations) and the response says it is waiting on them with nothing else dispatchable — return ``wait_for_seconds`` between 600 and 1800. Their results wake the agent on their own; re-poking it now only produces a status recap.\nPicking WAIT parks the loop without burning a turn; it resumes automatically when the pid exits or the time elapses. Do NOT pick WAIT just because work remains — only when re-poking now would be pure busy-work because the agent can't progress until the async thing finishes.\n\nCONTINUE — not done, and there is a concrete next step the agent can take right now. This is the default when in doubt.\n\nReply ONLY with a single JSON object on one line. Shapes:\n{\"verdict\": \"done\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"blocked\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"needs_user\", \"reason\": \"<one sentence: what the user must do>\"}\n{\"verdict\": \"continue\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"wait\", \"wait_on_session\": \"<id>\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"wait\", \"wait_on_pid\": <int>, \"reason\": \"<one sentence>\"}\n{\"verdict\": \"wait\", \"wait_for_seconds\": <int>, \"reason\": \"<one sentence>\"}\nThe legacy shape {\"done\": <true|false>, \"reason\": \"...\"} is still accepted (true=done, false=continue).";
+pub const JUDGE_SYSTEM_PROMPT: &str = "You are a strict judge evaluating whether an autonomous agent has achieved a user's stated goal. You receive the goal text and the agent's most recent response. Decide one of five verdicts.\n\nDONE — the goal is fully satisfied:\n- The response explicitly confirms the goal was completed, OR\n- The response clearly shows the final deliverable was produced.\nDONE requires the deliverable to actually exist. If the response only explains why the goal cannot be reached, the verdict is BLOCKED or NEEDS_USER, not DONE.\n\nBLOCKED — the goal cannot be satisfied as stated: the response explains it is genuinely unachievable (impossible, out of scope, no valid path to the deliverable), or refuses to fabricate a deliverable that cannot exist.\nNEEDS_USER — progress is blocked until the USER does or answers something only they can (sign in, provide a key or file, make a decision), after which the agent could carry on.\nReturn BLOCKED or NEEDS_USER with the reason describing what is blocking. Neither is a completion — never return them for a goal that was achieved.\nWhen the block is an error the agent hit (an HTTP status, an API, sign-in or token failure), quote the error text verbatim in the reason and attribute it only to a provider, service or credential the response itself names. Never infer one the response does not name — an unnamed 401 belongs to the model provider the agent was calling, not to some other service's token.\n\nWAIT — the goal is NOT done and the agent says it is rate-limited / backing off / must wait a fixed period before it can act again: return seconds in ``wait_for_seconds``. Never pick WAIT for running commands, builds or background jobs: the agent checks on those itself.\n\nCONTINUE — not done, and there is a concrete next step the agent can take right now. This is the default when in doubt.\n\nReply ONLY with a single JSON object on one line. Shapes:\n{\"verdict\": \"done\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"blocked\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"needs_user\", \"reason\": \"<one sentence: what the user must do>\"}\n{\"verdict\": \"continue\", \"reason\": \"<one sentence>\"}\n{\"verdict\": \"wait\", \"wait_for_seconds\": <int>, \"reason\": \"<one sentence>\"}\nThe legacy shape {\"done\": <true|false>, \"reason\": \"...\"} is still accepted (true=done, false=continue).";
 
 /// Plain judge user prompt (`JUDGE_USER_PROMPT_TEMPLATE`).
-pub const JUDGE_USER_PROMPT_TEMPLATE: &str = "Goal:\n{goal}\n\nAgent's most recent response:\n{response}\n\n{background_block}Current time: {current_time}\n\nIs the goal satisfied — done, blocked, needs_user, continue, or wait?";
+pub const JUDGE_USER_PROMPT_TEMPLATE: &str = "Goal:\n{goal}\n\nAgent's most recent response:\n{response}\n\nCurrent time: {current_time}\n\nIs the goal satisfied — done, blocked, needs_user, continue, or wait?";
 
 /// What the judge is asked to evaluate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,22 +101,24 @@ impl<'a> JudgeRequest<'a> {
         }
     }
 
-    /// Render the oracle's plain judge prompt; `background_block` is the already-rendered
-    /// background-processes section (empty when none) and `current_time` the caller's clock.
-    pub fn prompt(&self, background_block: &str, current_time: &str) -> String {
-        format!(
-            "Goal:\n{goal}\n\nAgent's most recent response:\n{response}\n\n{background_block}Current time: {current_time}\n\nIs the goal satisfied — done, blocked, needs_user, continue, or wait?",
-            goal = truncate(self.goal, JUDGE_GOAL_SNIPPET_CHARS),
-            response = truncate(self.last_response, JUDGE_RESPONSE_SNIPPET_CHARS),
-        )
+    /// Render the oracle's plain judge prompt; `current_time` is the caller's clock. Background
+    /// processes are never part of the judge prompt — they neither hold nor wake a goal.
+    pub fn prompt(&self, current_time: &str) -> String {
+        JUDGE_USER_PROMPT_TEMPLATE
+            .replace("{goal}", &truncate(self.goal, JUDGE_GOAL_SNIPPET_CHARS))
+            .replace(
+                "{response}",
+                &truncate(self.last_response, JUDGE_RESPONSE_SNIPPET_CHARS),
+            )
+            .replace("{current_time}", current_time)
     }
 }
 
-/// The target a `wait` verdict parks on; the caller owns observing the barrier.
+/// The target a `wait` verdict parks on; the caller owns observing the barrier. A judge `wait`
+/// is a timed back-off only — it never names a pid or session (an explicit `/goal wait` is the
+/// only process barrier).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WaitDirective {
-    Session(String),
-    Pid(u32),
     Seconds(u32),
 }
 
@@ -108,6 +144,12 @@ impl JudgeVerdict {
             transport_failed: false,
             wait: None,
         }
+    }
+
+    /// Attach the `wait` target (only meaningful on a [`Verdict::Wait`] verdict).
+    pub fn with_wait(mut self, wait: WaitDirective) -> Self {
+        self.wait = Some(wait);
+        self
     }
 
     /// Fail-closed result for a judge that cannot run: `continue`, flagged as a transport failure.
@@ -173,25 +215,6 @@ impl JudgeVerdict {
         if verdict != Verdict::Wait {
             return Self::new(verdict, reason);
         }
-        if let Some(session) = json_text(&data, &["wait_on_session", "session_id", "wait_session"])
-        {
-            return Self {
-                verdict: Verdict::Wait,
-                reason,
-                parse_failed: false,
-                transport_failed: false,
-                wait: Some(WaitDirective::Session(session.to_owned())),
-            };
-        }
-        if let Some(pid) = json_positive_int(&data, &["wait_on_pid", "pid", "wait_pid"]) {
-            return Self {
-                verdict: Verdict::Wait,
-                reason,
-                parse_failed: false,
-                transport_failed: false,
-                wait: Some(WaitDirective::Pid(pid)),
-            };
-        }
         if let Some(seconds) =
             json_positive_int(&data, &["wait_for_seconds", "seconds", "wait_seconds"])
         {
@@ -240,6 +263,10 @@ pub enum Verdict {
     Continue,
     Wait,
     Skipped,
+    /// Loop state only: the goal is parked on an unexpired wait barrier (no judge ran).
+    Waiting,
+    /// Loop state only: the goal is holding because subagents still owe a result (no judge ran).
+    Subagents,
 }
 
 impl Verdict {
@@ -251,6 +278,8 @@ impl Verdict {
             Self::Continue => "continue",
             Self::Wait => "wait",
             Self::Skipped => "skipped",
+            Self::Waiting => "waiting",
+            Self::Subagents => "subagents",
         }
     }
 
@@ -295,7 +324,7 @@ impl GoalStatus {
 }
 
 /// Serializable goal state (`GoalState`); persistence belongs to the caller.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GoalState {
     pub goal: String,
     pub status: GoalStatus,
@@ -310,6 +339,13 @@ pub struct GoalState {
     /// Bumped by each fresh round (`/goal continue`): callers key compare-and-set saves on it so
     /// a judge that read the previous round cannot overwrite the continued goal.
     pub round: u32,
+    /// Epoch seconds when the wait barrier lifts; `0.0` = no barrier (`waiting_until`).
+    pub waiting_until: f64,
+    /// Live delegation batches the barrier was set for: the barrier also lifts as soon as fewer
+    /// remain (`waiting_on_delegations`).
+    pub waiting_on_delegations: u32,
+    /// Why the goal is waiting (`waiting_reason`).
+    pub waiting_reason: Option<String>,
 }
 
 impl GoalState {
@@ -333,6 +369,9 @@ impl GoalState {
             consecutive_parse_failures: 0,
             consecutive_transport_failures: 0,
             round: 0,
+            waiting_until: 0.0,
+            waiting_on_delegations: 0,
+            waiting_reason: None,
         })
     }
 
@@ -344,10 +383,57 @@ impl GoalState {
     ///
     /// Every pass on an active goal consumes one turn, including one that ends in `done`,
     /// `blocked` or `needs_user`: the oracle counts a judged turn before branching. A paused,
-    /// done or cleared goal is inactive and is not judged again.
+    /// done or cleared goal is inactive and is not judged again. While a wait barrier holds or
+    /// the session's subagents still owe a result no judge runs and no turn is counted.
     pub fn after_turn(&mut self, judge: &dyn GoalJudge, last_response: &str) -> GoalDecision {
+        self.after_turn_at(judge, last_response, now_epoch_secs(), 0)
+    }
+
+    /// Post-turn pass with the caller's live delegation count (`evaluate_after_turn(...,
+    /// active_delegations=...)`); deadlines use the system clock.
+    pub fn after_turn_with_delegations(
+        &mut self,
+        judge: &dyn GoalJudge,
+        last_response: &str,
+        active_delegations: u32,
+    ) -> GoalDecision {
+        self.after_turn_at(judge, last_response, now_epoch_secs(), active_delegations)
+    }
+
+    /// Post-turn pass for `session_id`: `active_delegations` is max'd with the live results still
+    /// owed by that session's subagents (`count_active_delegations`).
+    pub fn after_turn_for_session(
+        &mut self,
+        judge: &dyn GoalJudge,
+        last_response: &str,
+        session_id: &str,
+        active_delegations: u32,
+    ) -> GoalDecision {
+        let owed = crate::delegate::owed_result_count(session_id);
+        let live = active_delegations.max(u32::try_from(owed).unwrap_or(u32::MAX));
+        self.after_turn_at(judge, last_response, now_epoch_secs(), live)
+    }
+
+    /// Core post-turn pass with an explicit clock (epoch seconds) and live delegation count.
+    ///
+    /// Oracle `evaluate_after_turn` order: inactive goal → inactive decision; unexpired wait
+    /// barrier → waiting decision; live delegations → `subagents` hold; then the turn is counted
+    /// and the judge runs. No path here can return `done` without a judge verdict.
+    pub fn after_turn_at(
+        &mut self,
+        judge: &dyn GoalJudge,
+        last_response: &str,
+        now: f64,
+        active_delegations: u32,
+    ) -> GoalDecision {
         if self.status != GoalStatus::Active {
             return GoalDecision::inactive(self.status, "no active goal");
+        }
+        if self.is_waiting_at(now, active_delegations) {
+            return self.waiting_decision(now);
+        }
+        if active_delegations > 0 {
+            return self.subagents_decision(active_delegations);
         }
         self.turns_used = self.turns_used.saturating_add(1);
 
@@ -412,20 +498,46 @@ impl GoalState {
                     wait: None,
                 }
             }
-            Verdict::Wait => GoalDecision {
-                status: self.status,
-                should_continue: false,
-                continuation_prompt: None,
-                verdict: Some(Verdict::Wait),
-                reason: judged.reason.clone(),
-                message: format!(
-                    "⏳ Goal parked (judge) — waiting on {}: {}",
-                    wait_label(judged.wait.as_ref()),
-                    judged.reason
-                ),
-                wait: judged.wait,
-            },
-            Verdict::Continue | Verdict::Skipped => {
+            Verdict::Wait => {
+                // A judge WAIT is a timed back-off: set the barrier and park. The counted turn
+                // stands (the judge ran) but no continuation fires; the loop resumes once the
+                // deadline passes.
+                let timed = match judged.wait.as_ref() {
+                    Some(WaitDirective::Seconds(seconds)) if *seconds > 0 => Some(*seconds),
+                    _ => None,
+                };
+                if let Some(seconds) = timed {
+                    self.waiting_until = now + f64::from(seconds);
+                    self.waiting_on_delegations = 0;
+                    self.waiting_reason = Some(judged.reason.clone());
+                    return GoalDecision {
+                        status: self.status,
+                        should_continue: false,
+                        continuation_prompt: None,
+                        verdict: Some(Verdict::Wait),
+                        reason: judged.reason.clone(),
+                        message: format!(
+                            "⏳ Goal parked (judge) — waiting on {seconds}s: {}",
+                            judged.reason
+                        ),
+                        wait: Some(WaitDirective::Seconds(seconds)),
+                    };
+                }
+                GoalDecision {
+                    status: self.status,
+                    should_continue: false,
+                    continuation_prompt: None,
+                    verdict: Some(Verdict::Wait),
+                    reason: judged.reason.clone(),
+                    message: format!(
+                        "⏳ Goal parked (judge) — waiting on {}: {}",
+                        wait_label(judged.wait.as_ref()),
+                        judged.reason
+                    ),
+                    wait: judged.wait,
+                }
+            }
+            Verdict::Continue | Verdict::Skipped | Verdict::Waiting | Verdict::Subagents => {
                 if self.consecutive_transport_failures >= DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES
                 {
                     let turns = self.consecutive_transport_failures;
@@ -551,6 +663,96 @@ impl GoalState {
         self.status = GoalStatus::Paused;
         self.paused_reason = Some(reason);
     }
+
+    /// Park until `seconds` from now (`wait_for_seconds`), optionally also lifting as soon as
+    /// fewer than `on_delegations` batches remain live. Requires an active goal.
+    pub fn wait_for_seconds(
+        &mut self,
+        seconds: u32,
+        reason: &str,
+        on_delegations: u32,
+    ) -> Result<(), AppError> {
+        if self.status != GoalStatus::Active {
+            return Err(AppError::InvalidInput("no active goal".to_owned()));
+        }
+        if seconds == 0 {
+            return Err(AppError::InvalidInput(
+                "seconds must be a positive integer".to_owned(),
+            ));
+        }
+        self.waiting_until = now_epoch_secs() + f64::from(seconds);
+        self.waiting_on_delegations = on_delegations;
+        self.waiting_reason = Some(reason.to_owned());
+        Ok(())
+    }
+
+    /// Clear any active wait barrier. Returns `true` when one was cleared (`stop_waiting`).
+    pub fn stop_waiting(&mut self) -> bool {
+        if !(self.waiting_until > 0.0) {
+            return false;
+        }
+        self.waiting_until = 0.0;
+        self.waiting_on_delegations = 0;
+        self.waiting_reason = None;
+        true
+    }
+
+    /// True iff a barrier is set and not yet satisfied; a satisfied barrier is cleared here
+    /// (`is_waiting`). A barrier set for `waiting_on_delegations` also lifts the moment fewer
+    /// of those batches are live.
+    pub fn is_waiting_at(&mut self, now: f64, live_delegations: u32) -> bool {
+        if !(self.waiting_until > 0.0) {
+            return false;
+        }
+        let mut still = now < self.waiting_until;
+        if still
+            && self.waiting_on_delegations > 0
+            && live_delegations < self.waiting_on_delegations
+        {
+            still = false;
+        }
+        if still {
+            return true;
+        }
+        self.stop_waiting();
+        false
+    }
+
+    /// [`Self::is_waiting_at`] against the system clock with no delegation input.
+    pub fn is_waiting(&mut self) -> bool {
+        self.is_waiting_at(now_epoch_secs(), 0)
+    }
+
+    /// Decision for a goal parked on an unexpired wait barrier (`_waiting_decision`).
+    fn waiting_decision(&self, now: f64) -> GoalDecision {
+        let remaining = (self.waiting_until - now).max(0.0) as i64;
+        let tgt = format!("{remaining}s remaining");
+        let reason = self.waiting_reason.clone().unwrap_or_else(|| tgt.clone());
+        GoalDecision {
+            status: self.status,
+            should_continue: false,
+            continuation_prompt: None,
+            verdict: Some(Verdict::Waiting),
+            reason: reason.clone(),
+            message: format!("⏳ Goal parked — waiting on {tgt}: {reason}"),
+            wait: None,
+        }
+    }
+
+    /// Decision while subagents still owe a result (`_subagents_decision`): no judge call, no
+    /// turn counted, no continuation; the turn delivering the last result sees zero and resumes.
+    fn subagents_decision(&self, live: u32) -> GoalDecision {
+        let reason = format!("{live} subagent batch(es) still running");
+        GoalDecision {
+            status: self.status,
+            should_continue: false,
+            continuation_prompt: None,
+            verdict: Some(Verdict::Subagents),
+            message: format!("⏳ Goal holding — {reason}; it resumes when their results arrive."),
+            reason,
+            wait: None,
+        }
+    }
 }
 
 /// One post-turn decision (`_decision`). `verdict` is `None` when no judge ran.
@@ -581,11 +783,16 @@ impl GoalDecision {
 
 fn wait_label(wait: Option<&WaitDirective>) -> String {
     match wait {
-        Some(WaitDirective::Session(session)) => format!("session {session}"),
-        Some(WaitDirective::Pid(pid)) => format!("pid {pid}"),
         Some(WaitDirective::Seconds(seconds)) => format!("{seconds}s"),
         None => "an unspecified barrier".to_owned(),
     }
+}
+
+fn now_epoch_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 fn truncate(text: &str, limit: usize) -> String {
@@ -612,15 +819,6 @@ fn extract_json_object(raw: &str) -> Option<serde_json::Value> {
             serde_json::from_str::<serde_json::Value>(&text[start..=end]).ok()
         })?;
     value.is_object().then_some(value)
-}
-
-fn json_text<'a>(data: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter().find_map(|key| {
-        data.get(*key)
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    })
 }
 
 /// Oracle `_first_int`: first positive integer named by the keys.

@@ -995,8 +995,214 @@ impl ToolCallAuthorizer for LoopApprovalGate<'_> {
 }
 
 /// Bare reasoning levels this port accepts (`VALID_REASONING_EFFORTS`).
-pub const REASONING_EFFORTS: [&str; 7] =
-    ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+///
+/// `persistent` is in the global vocabulary so config files and wire payloads parse it; it is
+/// only offered/accepted on a GPT-6.3 Astra OpenAI/Codex route (see [`persistent_available`]).
+pub const REASONING_EFFORTS: [&str; 8] = [
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
+
+/// The GPT-6.3 Astra long-running reasoning level (`reasoning_persistent.PERSISTENT`).
+pub const PERSISTENT_REASONING: &str = "persistent";
+/// User-facing refusal when `persistent` is asked for on an incapable route
+/// (`reasoning_persistent.PERSISTENT_UNAVAILABLE`).
+pub const PERSISTENT_REASONING_UNAVAILABLE: &str = "Persistent reasoning is only available for GPT-6.3 Astra on OpenAI or ChatGPT/Codex routes (current model: {model}).";
+
+/// `gpt-6.3-astra` or its `-900k` picker alias, with or without a `vendor/` prefix
+/// (`is_gpt63_astra_model`).
+pub fn is_gpt63_astra_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let last = lower.rsplit('/').next().unwrap_or("");
+    last.strip_suffix("-900k").unwrap_or(last) == "gpt-6.3-astra"
+}
+
+/// Whether `model` supports OpenAI/Codex Persistent reasoning mode
+/// (`model_supports_persistent_reasoning`).
+pub fn model_supports_persistent_reasoning(model: &str) -> bool {
+    is_gpt63_astra_model(model)
+}
+
+/// `(scheme, lowercase host, port, path)` of an absolute URL, or `None` when malformed.
+/// User info and query/fragment are dropped; an unparsable port refuses the URL.
+fn url_parts(url: &str) -> Option<(String, String, Option<u16>, String)> {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://")?;
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let (authority, path) = match rest.find('/') {
+        Some(index) => rest.split_at(index),
+        None => (rest, ""),
+    };
+    let path = path.split('?').next().unwrap_or("").to_owned();
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
+        let (host, tail) = stripped.split_once(']')?;
+        let port = match tail.strip_prefix(':') {
+            Some(port) if !port.is_empty() => Some(port.parse::<u16>().ok()?),
+            Some(_) | None => None,
+        };
+        (format!("[{host}]"), port)
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        let port = if port.is_empty() {
+            None
+        } else {
+            Some(port.parse::<u16>().ok()?)
+        };
+        (host.to_owned(), port)
+    } else {
+        (authority.to_owned(), None)
+    };
+    if host.is_empty() || scheme.is_empty() {
+        return None;
+    }
+    Some((
+        scheme.to_ascii_lowercase(),
+        host.to_ascii_lowercase(),
+        port,
+        path,
+    ))
+}
+
+fn base_url_host(url: &str) -> String {
+    url_parts(url)
+        .map(|(_, host, _, _)| host)
+        .unwrap_or_default()
+}
+
+/// Whether `base_url` is OpenAI's Codex endpoint without matching custom proxies
+/// (`is_official_codex_base_url`).
+pub fn is_official_codex_base_url(base_url: &str) -> bool {
+    let Some((scheme, host, port, path)) = url_parts(base_url) else {
+        return false;
+    };
+    let path = path.trim_end_matches('/');
+    scheme == "https"
+        && host == "chatgpt.com"
+        && matches!(port, None | Some(443))
+        && (path == "/backend-api/codex" || path.starts_with("/backend-api/codex/"))
+}
+
+fn is_public_openai_responses_host(host: &str) -> bool {
+    matches!(
+        host,
+        "api.openai.com" | "us.api.openai.com" | "eu.api.openai.com"
+    )
+}
+
+/// Whether `(provider, model, api_mode, base_url)` accepts Persistent reasoning mode: GPT-6.3
+/// Astra on official OpenAI Responses API or Codex OAuth / app-server routes
+/// (`route_supports_persistent_reasoning`).
+pub fn route_supports_persistent_reasoning(
+    provider: &str,
+    model: &str,
+    api_mode: Option<&str>,
+    base_url: Option<&str>,
+) -> bool {
+    if !model_supports_persistent_reasoning(model) {
+        return false;
+    }
+    let mode = api_mode.unwrap_or("").trim().to_ascii_lowercase();
+    if !mode.is_empty()
+        && !matches!(
+            mode.as_str(),
+            "codex_responses" | "codex_app_server" | "auto" | "hermes" | "default"
+        )
+    {
+        return false;
+    }
+    let prov = provider.trim().to_ascii_lowercase();
+    let url = base_url.unwrap_or("").trim();
+    let host = if url.is_empty() {
+        String::new()
+    } else {
+        base_url_host(url)
+    };
+    if prov == "openai-codex" {
+        return url.is_empty() || is_official_codex_base_url(url);
+    }
+    if prov == "openai" || prov == "openai-api" {
+        return url.is_empty() || is_public_openai_responses_host(&host);
+    }
+    if prov.is_empty() || prov == "custom" {
+        return !url.is_empty()
+            && (is_official_codex_base_url(url) || is_public_openai_responses_host(&host));
+    }
+    false
+}
+
+/// Whether `persistent` may be offered/accepted on `(provider, model, base_url, api_mode)`
+/// (`persistent_available`). A known api_mode outside the Responses/app-server family rules it
+/// out. The oracle additionally hides it when the signed-in Codex account catalog excludes it;
+/// this port has no Codex account-catalog reader, so the static route gate is the whole check
+/// (the oracle's own "unknown catalog" outcome for an otherwise capable route).
+pub fn persistent_available(
+    provider: &str,
+    model: &str,
+    base_url: Option<&str>,
+    api_mode: Option<&str>,
+) -> bool {
+    if !is_gpt63_astra_model(model) {
+        return false;
+    }
+    let mode = api_mode.unwrap_or("").trim().to_ascii_lowercase();
+    if !mode.is_empty()
+        && !matches!(
+            mode.as_str(),
+            "auto" | "hermes" | "default" | "codex_responses" | "codex_app_server"
+        )
+    {
+        return false;
+    }
+    route_supports_persistent_reasoning(provider, model, api_mode, base_url)
+}
+
+/// `levels` without `persistent` unless the route offers it (`filter_persistent`).
+pub fn filter_persistent<'a>(
+    levels: impl IntoIterator<Item = &'a str>,
+    provider: &str,
+    model: &str,
+    base_url: Option<&str>,
+    api_mode: Option<&str>,
+) -> Vec<&'a str> {
+    let levels: Vec<&'a str> = levels.into_iter().collect();
+    if !levels.contains(&PERSISTENT_REASONING)
+        || persistent_available(provider, model, base_url, api_mode)
+    {
+        return levels;
+    }
+    levels
+        .into_iter()
+        .filter(|level| *level != PERSISTENT_REASONING)
+        .collect()
+}
+
+/// Whether `effort` names the Persistent level (`is_persistent`).
+pub fn is_persistent(effort: &str) -> bool {
+    effort.trim().eq_ignore_ascii_case(PERSISTENT_REASONING)
+}
+
+/// User-facing refusal when `effort` is `persistent` on an incapable route, else `None`
+/// (`persistent_rejection`).
+pub fn persistent_rejection(
+    effort: &str,
+    provider: &str,
+    model: &str,
+    base_url: Option<&str>,
+    api_mode: Option<&str>,
+) -> Option<String> {
+    if !is_persistent(effort) || persistent_available(provider, model, base_url, api_mode) {
+        return None;
+    }
+    let model = model.trim();
+    let shown = if model.is_empty() { "unknown" } else { model };
+    Some(PERSISTENT_REASONING_UNAVAILABLE.replace("{model}", shown))
+}
 
 /// Effective reasoning configuration for one model route (`resolve_reasoning_config`).
 ///

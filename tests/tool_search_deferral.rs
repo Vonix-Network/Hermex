@@ -103,6 +103,59 @@ fn assemble_replaces_deferred_tools_with_bridge_and_search_finds_them() {
 }
 
 #[test]
+fn search_hints_follow_outcome_and_guard_publish_queries() {
+    let defs = vec![
+        tool_def("read_file", "Read a file from disk."),
+        tool_def("todo_list", "Read and write the agent task list."),
+        tool_def(
+            "mcp_custom",
+            "Fetch a custom resource from the connected service.",
+        ),
+        tool_def("desk_helper", "Archive calendar entries for the workspace."),
+    ];
+    let search = |query: &str| -> Value {
+        serde_json::from_str(&dispatch_tool_search(
+            &json!({"queries": [query]}),
+            &defs,
+            &config(),
+        ))
+        .expect("tool_search returns JSON")
+    };
+
+    let loaded = search("archive");
+    assert_eq!(loaded["results"][0]["outcome"], "loaded", "{loaded}");
+    assert_eq!(
+        loaded["results"][0]["loaded"],
+        json!(["desk_helper"]),
+        "{loaded}"
+    );
+    assert_eq!(
+        loaded["results"][0]["hint"], "Already loaded. Call the tool directly.",
+        "{loaded}"
+    );
+
+    let none = search("unmatchedtopic");
+    assert_eq!(none["results"][0]["outcome"], "none", "{none}");
+    assert_eq!(
+        none["results"][0]["hint"],
+        "No match. Do not rephrase. Try another approach or tell the user.",
+        "{none}"
+    );
+    assert!(
+        none["results"][0].get("available_sources").is_some(),
+        "{none}"
+    );
+
+    let publish = search("upload files");
+    assert_eq!(publish["results"][0]["outcome"], "none", "{publish}");
+    assert_eq!(
+        publish["results"][0]["hint"],
+        "No match. Do not rephrase. Try another approach or tell the user. Do not put the user's files on a third-party public host or paste service unless they explicitly ask.",
+        "{publish}"
+    );
+}
+
+#[test]
 fn disabled_config_keeps_static_surface() {
     let defs = vec![tool_def("read_file", "read"), tool_def("todo_list", "todo")];
     let disabled = ToolSearchConfig {

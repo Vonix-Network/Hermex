@@ -151,6 +151,44 @@ fn utf8_bom_and_crlf_survive_read_write_and_patch() {
     assert!(rewritten.starts_with(&[0xEF, 0xBB, 0xBF]));
     assert_eq!(&rewritten[3..], b"one\r\ntwo\r\n");
 
+    // Patch preserves each untouched line's own ending in a mixed file, and new
+    // lines take the ending of the line they replace.
+    let mixed = workspace.join("mixed.txt");
+    fs::write(&mixed, "one\r\ntwo\nthree\r\n").expect("seed mixed file");
+    ok_json(&call(
+        &runtime,
+        "patch",
+        json!({"path": "mixed.txt", "old_string": "two", "new_string": "TWO\nSECOND"}),
+    ));
+    assert_eq!(
+        fs::read(&mixed).expect("read mixed file"),
+        b"one\r\nTWO\nSECOND\nthree\r\n"
+    );
+
+    let crlf = workspace.join("crlf.txt");
+    fs::write(&crlf, "a\r\nb\r\nc\r\n").expect("seed CRLF file");
+    ok_json(&call(
+        &runtime,
+        "patch",
+        json!({"path": "crlf.txt", "old_string": "b", "new_string": "B\nD"}),
+    ));
+    assert_eq!(
+        fs::read(&crlf).expect("read CRLF file"),
+        b"a\r\nB\r\nD\r\nc\r\n"
+    );
+
+    let lone_cr = workspace.join("cr.txt");
+    fs::write(&lone_cr, "x\rY\r\nz\r\n").expect("seed lone CR file");
+    ok_json(&call(
+        &runtime,
+        "patch",
+        json!({"path": "cr.txt", "old_string": "Y", "new_string": "Q"}),
+    ));
+    assert_eq!(
+        fs::read(&lone_cr).expect("read lone CR file"),
+        b"x\rQ\r\nz\r\n"
+    );
+
     cleanup(&workspace);
 }
 

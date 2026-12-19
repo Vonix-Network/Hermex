@@ -19,8 +19,9 @@ use hermes_agent_rs::skills_hub_install::{
     uninstall_skill, SkillBundle,
 };
 use hermes_agent_rs::skills_sync::{
-    dir_hash, discover_bundled_skills, ensure_bundled_skill, md5_hex, read_manifest,
-    remove_pristine_bundled_skills, reset_bundled_skill, set_bundled_skills_opt_out, sync_skills,
+    dir_hash, discover_bundled_skills, ensure_bundled_skill, list_user_modified_bundled_skills,
+    md5_hex, read_manifest, read_reference_inventory, remove_pristine_bundled_skills,
+    reset_bundled_skill, set_bundled_skills_opt_out, sync_skills, REFERENCE_INVENTORY_FILE,
 };
 use hermes_agent_rs::skills_sync_optional::{
     backfill_optional_provenance, restore_official_optional_skill,
@@ -181,6 +182,161 @@ fn sync_tracks_copies_updates_and_user_edits() {
     let opted_out = sync_skills(&bundled, &skills);
     assert!(opted_out.skipped_opt_out);
     assert!(opted_out.copied.is_empty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn sync_preserves_local_reference_additions_and_removes_shipped_ones() {
+    let root = temp_dir("refs-additions");
+    let bundled = root.join("bundled");
+    let skills = root.join("profile").join("skills");
+    write(
+        &bundled.join("acme").join("SKILL.md"),
+        "---\nname: acme\ndescription: v1\n---\n# Acme\n",
+    );
+    write(
+        &bundled.join("acme").join("references").join("guide.md"),
+        "v1 guide\n",
+    );
+    write(
+        &bundled.join("acme").join("references").join("old.md"),
+        "removed upstream\n",
+    );
+    assert_eq!(sync_skills(&bundled, &skills).copied, vec!["acme"]);
+    let inventory = read_reference_inventory(&skills);
+    assert_eq!(
+        inventory.get("acme").unwrap().paths,
+        vec!["references/guide.md", "references/old.md"]
+    );
+
+    write(
+        &skills.join("acme").join("references").join("local.md"),
+        "my notes\n",
+    );
+    write(
+        &bundled.join("acme").join("SKILL.md"),
+        "---\nname: acme\ndescription: v2\n---\n# Acme v2\n",
+    );
+    write(
+        &bundled.join("acme").join("references").join("guide.md"),
+        "v2 guide\n",
+    );
+    fs::remove_file(bundled.join("acme").join("references").join("old.md")).unwrap();
+
+    let second = sync_skills(&bundled, &skills);
+    assert_eq!(second.updated, vec!["acme"]);
+    assert!(second.user_modified.is_empty());
+    assert_eq!(
+        fs::read_to_string(skills.join("acme").join("references").join("local.md")).unwrap(),
+        "my notes\n"
+    );
+    assert_eq!(
+        fs::read_to_string(skills.join("acme").join("references").join("guide.md")).unwrap(),
+        "v2 guide\n"
+    );
+    assert!(!skills
+        .join("acme")
+        .join("references")
+        .join("old.md")
+        .exists());
+    assert!(list_user_modified_bundled_skills(&skills, &bundled).is_empty());
+    assert_eq!(
+        read_reference_inventory(&skills).get("acme").unwrap().paths,
+        vec!["references/guide.md"]
+    );
+    let third = sync_skills(&bundled, &skills);
+    assert_eq!(third.skipped, 1);
+    assert!(third.user_modified.is_empty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn sync_refuses_update_when_backup_already_exists() {
+    let root = temp_dir("refs-backup");
+    let bundled = root.join("bundled");
+    let skills = root.join("profile").join("skills");
+    write(
+        &bundled.join("acme").join("SKILL.md"),
+        "---\nname: acme\ndescription: v1\n---\n# Acme\n",
+    );
+    assert_eq!(sync_skills(&bundled, &skills).copied, vec!["acme"]);
+    write(&skills.join("acme.bak"), "user backup\n");
+    write(
+        &bundled.join("acme").join("SKILL.md"),
+        "---\nname: acme\ndescription: v2\n---\n# Acme v2\n",
+    );
+    let second = sync_skills(&bundled, &skills);
+    assert!(second.updated.is_empty());
+    assert_eq!(
+        fs::read_to_string(skills.join("acme.bak")).unwrap(),
+        "user backup\n"
+    );
+    assert!(fs::read_to_string(skills.join("acme").join("SKILL.md"))
+        .unwrap()
+        .contains("description: v1"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn sync_updates_legacy_pristine_install_after_upstream_reference_removal() {
+    let root = temp_dir("refs-legacy");
+    let bundled = root.join("bundled");
+    let skills = root.join("profile").join("skills");
+    write(
+        &bundled.join("acme").join("SKILL.md"),
+        "---\nname: acme\ndescription: v1\n---\n# Acme\n",
+    );
+    write(
+        &bundled.join("acme").join("references").join("old.md"),
+        "removed upstream\n",
+    );
+    assert_eq!(sync_skills(&bundled, &skills).copied, vec!["acme"]);
+    fs::remove_file(skills.join(REFERENCE_INVENTORY_FILE)).unwrap();
+
+    write(
+        &bundled.join("acme").join("SKILL.md"),
+        "---\nname: acme\ndescription: v2\n---\n# Acme v2\n",
+    );
+    fs::remove_file(bundled.join("acme").join("references").join("old.md")).unwrap();
+    let second = sync_skills(&bundled, &skills);
+    assert_eq!(second.updated, vec!["acme"]);
+    assert!(second.user_modified.is_empty());
+    assert!(!skills
+        .join("acme")
+        .join("references")
+        .join("old.md")
+        .exists());
+    assert!(fs::read_to_string(skills.join("acme").join("SKILL.md"))
+        .unwrap()
+        .contains("description: v2"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_keeps_copy_with_symlink_under_references() {
+    use std::os::unix::fs::symlink;
+
+    let root = temp_dir("refs-symlink");
+    let bundled = root.join("bundled");
+    let skills = root.join("profile").join("skills");
+    write(
+        &bundled.join("acme").join("SKILL.md"),
+        "---\nname: acme\ndescription: v1\n---\n# Acme\n",
+    );
+    assert_eq!(sync_skills(&bundled, &skills).copied, vec!["acme"]);
+    let refs = skills.join("acme").join("references");
+    fs::create_dir_all(&refs).unwrap();
+    symlink(skills.join("acme").join("SKILL.md"), refs.join("link")).unwrap();
+    write(
+        &bundled.join("acme").join("SKILL.md"),
+        "---\nname: acme\ndescription: v2\n---\n# Acme v2\n",
+    );
+    let second = sync_skills(&bundled, &skills);
+    assert_eq!(second.user_modified, vec!["acme"]);
+    assert!(fs::read_to_string(skills.join("acme").join("SKILL.md"))
+        .unwrap()
+        .contains("description: v1"));
     let _ = fs::remove_dir_all(root);
 }
 

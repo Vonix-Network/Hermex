@@ -1122,6 +1122,43 @@ fn rank(
     hits
 }
 
+/// True when the tool's name or hint carries one of `stems`, or its opening
+/// sentence carries one that is not a verb.
+fn states_purpose(
+    entry: &CatalogEntry,
+    stems: &BTreeSet<String>,
+    actions: &BTreeMap<String, Vec<String>>,
+) -> bool {
+    let fields = entry_fields(entry);
+    let own: BTreeSet<&str> = fields
+        .iter()
+        .filter(|(_, weight)| **weight > TEXT_WEIGHT)
+        .map(|(token, _)| token.as_str())
+        .collect();
+    let opening: BTreeSet<String> = tokenize(&first_sentence(&entry.description))
+        .into_iter()
+        .collect();
+    let non_verb_stems: BTreeSet<&str> = stems
+        .iter()
+        .filter(|stem| !actions.contains_key(stem.as_str()))
+        .map(String::as_str)
+        .collect();
+    stems.iter().any(|stem| own.contains(stem.as_str()))
+        || opening
+            .iter()
+            .any(|token| non_verb_stems.contains(token.as_str()))
+}
+
+/// A query that asks to move or expose user files: a no-match answer must not
+/// invite uploading them to a public host.
+fn asks_to_publish(query: &str) -> bool {
+    const PUBLISH_WORDS: &[&str] = &["publish", "host", "share", "upload", "deploy"];
+    let publish: BTreeSet<String> = PUBLISH_WORDS.iter().map(|word| stem(word)).collect();
+    tokenize(query)
+        .into_iter()
+        .any(|token| publish.contains(&token))
+}
+
 fn exact<'a>(entries: &'a [CatalogEntry], query: &str) -> Option<&'a CatalogEntry> {
     let wanted = query.trim().to_lowercase();
     let mut tails = Vec::new();
@@ -1267,11 +1304,16 @@ pub fn resolve_search(
         .cloned()
         .collect();
     if exact_match.is_none() && strong.is_empty() && vendor.is_empty() && !anchored {
+        let stems: BTreeSet<String> = words_set
+            .iter()
+            .filter(|word| !is_stop(word, &stop))
+            .map(|word| stem(word))
+            .collect();
         let query_tokens: BTreeSet<String> = tokenize(query).into_iter().collect();
         let direct_hits: Vec<String> = rank(loaded, &words_set, false, None, &stop, &actions)
             .into_iter()
             .filter(|hit| {
-                hit.tier == "strong"
+                (hit.tier == "strong" && states_purpose(&hit.entry, &stems, &actions))
                     || tokenize(&hit.entry.name)
                         .into_iter()
                         .collect::<BTreeSet<_>>()
@@ -1378,8 +1420,9 @@ pub fn search_catalog(catalog: &[CatalogEntry], query: &str, limit: usize) -> Ve
         .collect()
 }
 
-/// First sentence of a description, clipped to `max_chars` on a word boundary.
-pub fn short_desc(description: &str, max_chars: usize) -> String {
+/// First sentence of a description: `e.g.`/`i.e.`/`etc.` do not end a
+/// sentence; whitespace normalization keeps the scan linear on hostile input.
+fn first_sentence(description: &str) -> String {
     let text = description.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = text.chars().collect();
     let mut end = None;
@@ -1397,7 +1440,12 @@ pub fn short_desc(description: &str, max_chars: usize) -> String {
             }
         }
     }
-    let sentence: String = chars[..end.unwrap_or(chars.len())].iter().collect();
+    chars[..end.unwrap_or(chars.len())].iter().collect()
+}
+
+/// First sentence of a description, clipped to `max_chars` on a word boundary.
+pub fn short_desc(description: &str, max_chars: usize) -> String {
+    let sentence = first_sentence(description);
     if sentence.chars().count() <= max_chars {
         return sentence;
     }
@@ -1620,18 +1668,32 @@ pub fn dispatch_tool_search(
             config.max_search_limit,
         ),
     };
-    let catalog = build_catalog(&deferrable_defs(current_tool_defs, config));
+    let defer_set = config.effective_defer_tools();
+    let (visible_defs, deferred_defs) = classify_tools(current_tool_defs, Some(&defer_set));
+    let catalog = build_catalog(&deferred_defs);
+    let loaded = build_catalog(&visible_defs);
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in &catalog {
+        *counts
+            .entry(listing_group_label(&entry.source_name).to_owned())
+            .or_insert(0) += 1;
+    }
+    let available: Vec<Value> = counts
+        .into_iter()
+        .map(|(name, count)| json!({"name": name, "tool_count": count}))
+        .collect();
     let mut result_groups = Vec::new();
     let mut tools_map: Map<String, Value> = Map::new();
     for query in &queries {
-        let hits = search_catalog(&catalog, query, limit);
-        for hit in &hits {
-            tools_map.entry(hit.name.clone()).or_insert_with(|| {
+        let result = resolve_search(&catalog, query, limit, &loaded, &[], false, None);
+        for hit in &result.hits {
+            let entry = &hit.entry;
+            tools_map.entry(entry.name.clone()).or_insert_with(|| {
                 json!({
-                    "source": hit.source,
-                    "source_name": hit.source_name,
-                    "description": clip_description(&hit.description, 500),
-                    "required": tool_def_required(&hit.schema)
+                    "source": entry.source,
+                    "source_name": entry.source_name,
+                    "description": clip_description(&entry.description, 500),
+                    "required": tool_def_required(&entry.schema)
                         .into_iter()
                         .take(32)
                         .map(|r| r.chars().take(64).collect::<String>())
@@ -1639,25 +1701,46 @@ pub fn dispatch_tool_search(
                 })
             });
         }
-        let matches: Vec<String> = hits.iter().map(|hit| hit.name.clone()).collect();
-        let mut group = json!({"query": query, "matches": matches});
-        if matches.is_empty() {
-            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-            for entry in &catalog {
-                *counts
-                    .entry(listing_group_label(&entry.source_name).to_owned())
-                    .or_insert(0) += 1;
-            }
-            if !counts.is_empty() {
-                let available: Vec<Value> = counts
-                    .into_iter()
-                    .map(|(name, count)| json!({"name": name, "tool_count": count}))
-                    .collect();
+        let matches: Vec<String> = result
+            .hits
+            .iter()
+            .map(|hit| hit.entry.name.clone())
+            .collect();
+        let mut group = json!({"query": query, "outcome": result.outcome, "matches": matches});
+        if !result.loaded.is_empty() {
+            group["loaded"] = json!(result.loaded);
+            group["hint"] = json!("Already loaded. Call the tool directly.");
+        } else if !result.apps.is_empty() {
+            group["apps"] = json!(result.apps);
+            group["hint"] = json!("Use manage_connections to connect the app.");
+        } else if result.outcome == "none" {
+            group["hint"] =
+                json!("No match. Do not rephrase. Try another approach or tell the user.");
+            if !available.is_empty() {
                 group["available_sources"] = json!(available);
-                group["hint"] = json!(
-                    "This query returned no lexical matches, but the sources above are connected and their tools remain available. Retry tool_search with the service name plus a concrete action or object before concluding the capability is unavailable."
+            }
+        } else if result.outcome == "partial" {
+            group["hint"] = json!("Closest tools only. Check their descriptions before use.");
+        }
+        if (result.outcome == "none" || result.outcome == "partial") && asks_to_publish(query) {
+            let mut hint = group["hint"].as_str().unwrap_or("").to_owned();
+            hint.push_str(
+                " Do not put the user's files on a third-party public host or paste service unless they explicitly ask.",
+            );
+            group["hint"] = json!(hint);
+        }
+        if !result.unmatched.is_empty() {
+            group["unmatched"] = json!(result.unmatched);
+        }
+        if result.hits.iter().any(|hit| hit.tier == "partial") {
+            let mut matches_map = Map::new();
+            for hit in &result.hits {
+                matches_map.insert(
+                    hit.entry.name.clone(),
+                    json!({"tier": hit.tier, "missing": hit.missing}),
                 );
             }
+            group["match"] = Value::Object(matches_map);
         }
         result_groups.push(group);
     }

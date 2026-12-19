@@ -1540,6 +1540,15 @@ fn strategy_block_anchor(content: &str, pattern: &str) -> Vec<Span> {
     out
 }
 
+fn context_aware_similarity(left: &str, right: &str) -> f64 {
+    let left_len = left.chars().count();
+    let right_len = right.chars().count();
+    if 3 * left_len.min(right_len) < 2 * left_len.max(right_len) {
+        return 0.0;
+    }
+    similarity(left, right)
+}
+
 fn strategy_context_aware(content: &str, pattern: &str) -> Vec<Span> {
     let pattern_lines: Vec<&str> = pattern.split('\n').collect();
     let content_lines: Vec<&str> = content.split('\n').collect();
@@ -1547,24 +1556,23 @@ fn strategy_context_aware(content: &str, pattern: &str) -> Vec<Span> {
     if count == 0 || count > content_lines.len() {
         return Vec::new();
     }
-    let first_pattern = pattern_lines[0].trim();
-    let last_pattern = pattern_lines[count - 1].trim();
+    let pattern_trimmed: Vec<&str> = pattern_lines.iter().map(|line| line.trim()).collect();
     let starts = line_starts(&content_lines);
     let mut out = Vec::new();
     for index in 0..=content_lines.len() - count {
         let block = &content_lines[index..index + count];
-        if similarity(first_pattern, block[0].trim()) < 0.80 {
+        if context_aware_similarity(pattern_trimmed[0], block[0].trim()) < 0.80 {
             continue;
         }
-        if similarity(last_pattern, block[count - 1].trim()) < 0.80 {
+        if context_aware_similarity(pattern_trimmed[count - 1], block[count - 1].trim()) < 0.80 {
             continue;
         }
-        if pattern_lines
+        if pattern_trimmed
             .iter()
             .zip(block.iter())
             .all(|(pattern_line, content_line)| {
-                pattern_line.trim().is_empty()
-                    || similarity(pattern_line.trim(), content_line.trim()) >= 0.80
+                pattern_line.is_empty()
+                    || context_aware_similarity(pattern_line, content_line.trim()) >= 0.80
             })
         {
             out.push(window_span(&starts, index, count, content.len()));
@@ -1666,6 +1674,256 @@ fn reindent_replacement(
         .join("\n")
 }
 
+fn split_lines_keep_ending(text: &str) -> Vec<(&str, &str)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let start = index;
+        while index < bytes.len() && bytes[index] != b'\n' {
+            index += 1;
+        }
+        if index < bytes.len() {
+            index += 1;
+        }
+        let line = &text[start..index];
+        if let Some(body) = line.strip_suffix("\r\n") {
+            out.push((body, "\r\n"));
+        } else if let Some(body) = line.strip_suffix('\n') {
+            out.push((body, "\n"));
+        } else {
+            out.push((line, ""));
+        }
+    }
+    out
+}
+
+fn ending_of_line_at(text: &str, index: usize) -> Option<&'static str> {
+    let bytes = text.as_bytes();
+    let index = index.min(text.len());
+    let newline = text[index..]
+        .find('\n')
+        .map(|offset| index + offset)
+        .or_else(|| text[..index].rfind('\n'));
+    newline.map(|position| {
+        if position > 0 && bytes[position - 1] == b'\r' {
+            "\r\n"
+        } else {
+            "\n"
+        }
+    })
+}
+
+fn lcs_line_opcodes(old: &[&str], new: &[&str]) -> Vec<(u8, usize, usize, usize, usize)> {
+    // 0 = equal, 1 = delete, 2 = insert, 3 = replace
+    let n = old.len();
+    let m = new.len();
+    let mut table = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i][j] = if old[i] == new[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let mut ops = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n || j < m {
+        if i < n && j < m && old[i] == new[j] {
+            let (si, sj) = (i, j);
+            while i < n && j < m && old[i] == new[j] {
+                i += 1;
+                j += 1;
+            }
+            ops.push((0, si, i, sj, j));
+        } else if j == m || (i < n && table[i + 1][j] >= table[i][j + 1]) {
+            let start = i;
+            while i < n
+                && (j == m || table[i + 1][j] >= table[i][j + 1])
+                && !(j < m && old[i] == new[j])
+            {
+                i += 1;
+            }
+            if i == start {
+                i += 1;
+            }
+            ops.push((1, start, i, j, j));
+        } else {
+            let start = j;
+            while j < m && !(i < n && old[i] == new[j]) {
+                j += 1;
+            }
+            if j == start {
+                j += 1;
+            }
+            ops.push((2, i, i, start, j));
+        }
+    }
+    // Coalesce an adjacent delete+insert into a replace block.
+    let mut merged = Vec::new();
+    let mut idx = 0usize;
+    while idx < ops.len() {
+        if idx + 1 < ops.len()
+            && ((ops[idx].0 == 1 && ops[idx + 1].0 == 2)
+                || (ops[idx].0 == 2 && ops[idx + 1].0 == 1))
+        {
+            let first = ops[idx];
+            let second = ops[idx + 1];
+            let (di1, di2, dj1, dj2) = if first.0 == 1 {
+                (first.1, first.2, second.3, second.4)
+            } else {
+                (second.1, second.2, first.3, first.4)
+            };
+            merged.push((3, di1, di2, dj1, dj2));
+            idx += 2;
+        } else {
+            merged.push(ops[idx]);
+            idx += 1;
+        }
+    }
+    merged
+}
+
+fn keep_untouched_line_endings(original: &str, edited: &str, fallback: Option<&str>) -> String {
+    let old = split_lines_keep_ending(original);
+    let new = split_lines_keep_ending(edited);
+    let shortest = old.len().min(new.len());
+    let mut head = 0usize;
+    while head < shortest && old[head].0 == new[head].0 {
+        head += 1;
+    }
+    let mut tail = 0usize;
+    while tail < shortest - head && old[old.len() - 1 - tail].0 == new[new.len() - 1 - tail].0 {
+        tail += 1;
+    }
+    let old_end = old.len() - tail;
+    let new_end = new.len() - tail;
+    let ending_near = |index: usize| -> &str {
+        for candidate in [Some(index), index.checked_sub(1)] {
+            if let Some(candidate) = candidate {
+                if candidate < old.len() && !old[candidate].1.is_empty() {
+                    return old[candidate].1;
+                }
+            }
+        }
+        fallback.unwrap_or("")
+    };
+    let old_span: Vec<&str> = old[head..old_end].iter().map(|line| line.0).collect();
+    let new_span: Vec<&str> = new[head..new_end].iter().map(|line| line.0).collect();
+    let mut blocks: Vec<(u8, usize, usize, usize, usize)> = Vec::new();
+    blocks.push((0, 0, head, 0, head));
+    if old_span.is_empty() && new_span.is_empty() {
+        // nothing in the middle
+    } else if !old_span.is_empty() && !new_span.is_empty() {
+        let matched = if old_span.len().saturating_mul(new_span.len()) <= 4_000_000 {
+            lcs_line_opcodes(&old_span, &new_span)
+                .iter()
+                .filter(|op| op.0 == 0)
+                .map(|op| op.2 - op.1)
+                .sum::<usize>()
+        } else {
+            0
+        };
+        let in_place = old_span
+            .iter()
+            .zip(new_span.iter())
+            .filter(|(old_line, new_line)| old_line == new_line)
+            .count();
+        if old_span.len() == new_span.len() && in_place >= matched {
+            blocks.push((4, head, old_end, head, new_end));
+        } else if max_span_len(old_span.len(), new_span.len()) > 20_000
+            || old_span.len().saturating_mul(new_span.len()) > 4_000_000
+        {
+            blocks.push((4, head, old_end, head, new_end));
+        } else {
+            for (tag, i1, i2, j1, j2) in lcs_line_opcodes(&old_span, &new_span) {
+                blocks.push((tag, i1 + head, i2 + head, j1 + head, j2 + head));
+            }
+        }
+    } else if old_span.is_empty() {
+        blocks.push((2, head, head, head, new_end));
+    } else {
+        blocks.push((1, head, old_end, head, head));
+    }
+    blocks.push((0, old_end, old.len(), new_end, new.len()));
+
+    let mut out = String::new();
+    for (tag, i1, i2, j1, j2) in blocks {
+        if tag == 1 {
+            continue;
+        }
+        for offset in 0..j2.saturating_sub(j1) {
+            let new_line = new[j1 + offset];
+            let at = i1 + offset;
+            let mut ending = new_line.1;
+            if tag == 0 || tag == 4 {
+                let same_line =
+                    tag == 0 || (at < i2 && old.get(at).is_some_and(|line| line.0 == new_line.0));
+                if same_line
+                    && old
+                        .get(at)
+                        .is_some_and(|line| line.1.is_empty() == ending.is_empty())
+                {
+                    ending = old[at].1;
+                } else if !ending.is_empty() {
+                    let near = if tag == 0 || at < i2 {
+                        at
+                    } else {
+                        i2.saturating_sub(1)
+                    };
+                    let near_ending = ending_near(near);
+                    if !near_ending.is_empty() {
+                        ending = near_ending;
+                    }
+                }
+            } else if !ending.is_empty() {
+                let near_ending = ending_near(i1);
+                if !near_ending.is_empty() {
+                    ending = near_ending;
+                }
+            }
+            out.push_str(new_line.0);
+            out.push_str(ending);
+        }
+    }
+    out
+}
+
+fn max_span_len(left: usize, right: usize) -> usize {
+    left.max(right)
+}
+
+fn with_local_line_endings(content: &str, start: usize, end: usize, replacement: &str) -> String {
+    let bytes = content.as_bytes();
+    if end > start && end < bytes.len() && bytes[end - 1] == b'\r' && bytes[end] == b'\n' {
+        let mut expanded = replacement.to_owned();
+        expanded.push('\n');
+        let mut result = with_local_line_endings(content, start, end + 1, &expanded);
+        result.pop();
+        return result;
+    }
+    if !replacement.contains('\n') {
+        return replacement.to_owned();
+    }
+    let mut region = content[start..end].to_owned();
+    let newline = if region.ends_with('\n') {
+        None
+    } else {
+        content[end..].find('\n').map(|offset| end + offset)
+    };
+    if let Some(newline) = newline {
+        if newline > end && bytes[newline - 1] == b'\r' {
+            region.push_str("\r\n");
+        } else {
+            region.push('\n');
+        }
+    }
+    let fallback = ending_of_line_at(content, end.saturating_sub(1).max(start));
+    keep_untouched_line_endings(&region, replacement, fallback)
+}
+
 fn apply_replacements(
     content: &str,
     matches: &[Span],
@@ -1675,16 +1933,34 @@ fn apply_replacements(
     let mut result = content.to_owned();
     let mut ordered = matches.to_vec();
     ordered.sort_by_key(|(start, _)| *start);
-    for (start, end) in ordered.into_iter().rev() {
-        let adjusted = match old_string {
+    let mut right_start = content.len();
+    for (original_start, original_end) in ordered.into_iter().rev() {
+        let mut adjusted = match old_string {
             Some(old) => reindent_replacement(
-                &content[start..end],
+                &content[original_start..original_end],
                 old,
                 new_string,
-                match_starts_mid_line(content, start, end),
+                match_starts_mid_line(content, original_start, original_end),
             ),
             None => new_string.to_owned(),
         };
+        let mut start = original_start;
+        let mut end = original_end;
+        if end > start
+            && start > 0
+            && content.as_bytes().get(start - 1) == Some(&b'\r')
+            && content.as_bytes().get(start) == Some(&b'\n')
+        {
+            start -= 1;
+        }
+        if end > right_start {
+            end = right_start;
+            if result[end..].starts_with("\r\n") && adjusted.ends_with('\r') {
+                adjusted.pop();
+            }
+        }
+        adjusted = with_local_line_endings(content, start, end, &adjusted);
+        right_start = start;
         result.replace_range(start..end, &adjusted);
     }
     result
@@ -2179,12 +2455,9 @@ fn patch_handler(
             return Err(handler_err(error));
         }
     };
-    // Models send bare-LF old/new strings; normalize the substituted region to
-    // the file's ending so CRLF files stay consistent, then restore a UTF-8 BOM.
-    let mut payload = match profile.ending {
-        Some(ending) => normalize_line_endings(&edit.content, ending),
-        None => edit.content.clone(),
-    };
+    // The fuzzy splice already gave each replacement the endings of the lines it
+    // replaced and left every untouched byte as it was; restore a UTF-8 BOM.
+    let mut payload = edit.content.clone();
     if profile.bom && !payload.starts_with('\u{feff}') {
         payload.insert(0, '\u{feff}');
     }

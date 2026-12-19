@@ -9,6 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub const MANIFEST_FILE: &str = ".bundled_manifest";
+/// Shipped reference paths per skill at its exact origin hash.
+pub const REFERENCE_INVENTORY_FILE: &str = ".bundled_references.json";
 pub const NO_BUNDLED_SKILLS_MARKER: &str = ".no-bundled-skills";
 pub const CURATOR_SUPPRESSED_FILE: &str = ".curator_suppressed";
 pub const ESSENTIAL_SKILLS: &[&str] = &["hermes-agent"];
@@ -153,15 +155,321 @@ pub fn dir_hash_with_runtime_cache(directory: &Path) -> String {
     hash_dir(directory, true)
 }
 
-fn matches_origin_hash(directory: &Path, origin_hash: &str, user_hash: Option<&str>) -> bool {
+/// Strict walk for an ownership proof with exclusions: an unreadable directory
+/// is an error, never silently skipped.
+fn strict_walk_files(
+    root: &Path,
+    current: &Path,
+    out: &mut Vec<(PathBuf, PathBuf)>,
+) -> std::io::Result<()> {
+    let read = fs::read_dir(current)?;
+    let mut entries = Vec::new();
+    for entry in read {
+        entries.push(entry?);
+    }
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_dir() {
+            strict_walk_files(root, &path, out)?;
+        } else if meta.file_type().is_file() {
+            out.push((rel, path));
+        }
+    }
+    Ok(())
+}
+
+fn strict_hash_dir(
+    directory: &Path,
+    include_runtime_cache: bool,
+    excluded: &BTreeSet<PathBuf>,
+) -> std::io::Result<String> {
+    let mut files = Vec::new();
+    strict_walk_files(directory, directory, &mut files)?;
+    let mut selected: Vec<(String, PathBuf)> = files
+        .into_iter()
+        .filter(|(rel, _)| !excluded.contains(rel))
+        .filter(|(rel, _)| include_runtime_cache || !is_runtime_cache(rel, false))
+        .map(|(rel, path)| (rel.to_string_lossy().replace('\\', "/"), path))
+        .collect();
+    selected.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut bytes = Vec::new();
+    for (rel, path) in selected {
+        bytes.extend_from_slice(rel.as_bytes());
+        bytes.extend_from_slice(&fs::read(&path)?);
+    }
+    Ok(md5_hex(&bytes))
+}
+
+fn dir_hash_excluded(
+    directory: &Path,
+    include_runtime_cache: bool,
+    excluded: Option<&BTreeSet<PathBuf>>,
+) -> String {
+    match excluded {
+        None => hash_dir(directory, include_runtime_cache),
+        Some(excluded) => {
+            strict_hash_dir(directory, include_runtime_cache, excluded).unwrap_or_default()
+        } // a partial hash cannot prove ownership
+    }
+}
+
+fn matches_origin_hash(
+    directory: &Path,
+    origin_hash: &str,
+    user_hash: Option<&str>,
+    excluded: Option<&BTreeSet<PathBuf>>,
+) -> bool {
     if origin_hash.is_empty() {
         return false;
     }
-    let current = match user_hash {
-        Some(hash) => hash.to_string(),
-        None => dir_hash(directory),
+    let current = if user_hash.is_none() || excluded.is_some() {
+        dir_hash_excluded(directory, false, excluded)
+    } else {
+        user_hash.unwrap_or_default().to_string()
     };
-    current == origin_hash || dir_hash_with_runtime_cache(directory) == origin_hash
+    current == origin_hash || dir_hash_excluded(directory, true, excluded) == origin_hash
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferenceInventoryEntry {
+    pub hash: String,
+    pub paths: Vec<String>,
+}
+
+/// Read `.bundled_references.json` beside the manifest; malformed data is ignored.
+pub fn read_reference_inventory(skills_dir: &Path) -> BTreeMap<String, ReferenceInventoryEntry> {
+    let path = skills_dir.join(REFERENCE_INVENTORY_FILE);
+    let Ok(bytes) = fs::read(path) else {
+        return BTreeMap::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(text) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (name, value) in map {
+        let Some(entry) = value.as_object() else {
+            continue;
+        };
+        let Some(hash) = entry.get("hash").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(paths) = entry.get("paths").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let mut parsed = Vec::with_capacity(paths.len());
+        let mut valid = true;
+        for item in paths {
+            match item.as_str() {
+                Some(text) => parsed.push(text.to_string()),
+                None => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if valid {
+            out.insert(
+                name,
+                ReferenceInventoryEntry {
+                    hash: hash.to_string(),
+                    paths: parsed,
+                },
+            );
+        }
+    }
+    out
+}
+
+/// Write the reference inventory atomically (sorted keys, trailing newline).
+pub fn write_reference_inventory(
+    skills_dir: &Path,
+    inventory: &BTreeMap<String, ReferenceInventoryEntry>,
+) {
+    let Ok(encoded) = serde_json::to_string(inventory) else {
+        return;
+    };
+    let mut data = encoded;
+    data.push('\n');
+    if fs::create_dir_all(skills_dir).is_err() {
+        return;
+    }
+    let target = skills_dir.join(REFERENCE_INVENTORY_FILE);
+    let tmp = skills_dir.join(".bundled_references.json.tmp");
+    if fs::write(&tmp, data.as_bytes()).is_err() {
+        return;
+    }
+    if let Ok(meta) = fs::metadata(&target) {
+        let _ = fs::set_permissions(&tmp, meta.permissions());
+    }
+    if fs::rename(&tmp, &target).is_err() {
+        if target.exists() {
+            let _ = fs::remove_file(&target);
+        }
+        if fs::rename(&tmp, &target).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
+fn collect_reference_files(
+    root: &Path,
+    directory: &Path,
+    out: &mut BTreeSet<PathBuf>,
+) -> std::io::Result<()> {
+    let read = match fs::read_dir(directory) {
+        Ok(read) => read,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut entries = Vec::new();
+    for entry in read {
+        entries.push(entry?);
+    }
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+        let is_dir = fs::symlink_metadata(&path)
+            .map(|meta| meta.file_type().is_dir())
+            .unwrap_or(false);
+        if is_dir {
+            if is_runtime_cache(&rel, true) {
+                continue;
+            }
+            collect_reference_files(root, &path, out)?;
+        } else if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_file() && !is_runtime_cache(&rel, false) {
+                out.insert(rel);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Shipped reference paths relative to `directory`.
+fn reference_paths(directory: &Path) -> std::io::Result<BTreeSet<PathBuf>> {
+    let mut out = BTreeSet::new();
+    collect_reference_files(directory, &directory.join("references"), &mut out)?;
+    Ok(out)
+}
+
+fn has_symlink(path: &Path) -> std::io::Result<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(true);
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(path)? {
+            if has_symlink(&entry?.path())? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Local additions for an update-clean package, or `None` when it must be kept.
+///
+/// A hash-bound inventory remembers shipped references even after upstream
+/// removes them. Old installations can prove an exact origin after excluding
+/// only paths absent from today's source; ambiguous histories stay protected.
+fn local_reference_additions(
+    directory: &Path,
+    source: &Path,
+    origin_hash: &str,
+    inventory: Option<&ReferenceInventoryEntry>,
+) -> Option<BTreeSet<PathBuf>> {
+    let refs = directory.join("references");
+    if has_symlink(&refs).ok()? {
+        return None; // copying through links could read or overwrite outside the skill
+    }
+    let owned: BTreeSet<PathBuf> = if inventory.is_some_and(|entry| entry.hash == origin_hash) {
+        inventory
+            .map(|entry| entry.paths.iter().map(PathBuf::from).collect())
+            .unwrap_or_default()
+    } else {
+        let empty = BTreeSet::new();
+        if matches_origin_hash(directory, origin_hash, None, Some(&empty)) {
+            return Some(empty); // pristine pre-inventory installs accept upstream deletions
+        }
+        reference_paths(source).ok()?
+    };
+    let additions: BTreeSet<PathBuf> = reference_paths(directory)
+        .ok()?
+        .difference(&owned)
+        .cloned()
+        .collect();
+    for rel in &additions {
+        let target = source.join(rel);
+        if target.exists() || target.is_symlink() {
+            return None; // file/file or file/directory collision
+        }
+        for parent in rel.ancestors().skip(1) {
+            let ancestor = source.join(parent);
+            if ancestor.is_file() || ancestor.is_symlink() {
+                return None;
+            }
+        }
+        let is_bytecode_cache = matches!(
+            rel.extension().and_then(|ext| ext.to_str()),
+            Some("pyc") | Some("pyo")
+        );
+        if is_bytecode_cache && source.join(rel.with_extension("py")).exists() {
+            return None; // upstream's .py would reclassify this file as disposable cache
+        }
+    }
+    if !matches_origin_hash(directory, origin_hash, None, Some(&additions)) {
+        return None;
+    }
+    Some(additions)
+}
+
+fn reference_path_strings(skill_src: &Path) -> Vec<String> {
+    let mut paths: Vec<String> = reference_paths(skill_src)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn read_hub_install_paths(skills_dir: &Path) -> BTreeSet<String> {
+    let path = skills_dir.join(".hub").join("lock.json");
+    let Ok(bytes) = fs::read(path) else {
+        return BTreeSet::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let Ok(serde_json::Value::Object(data)) = serde_json::from_str::<serde_json::Value>(text)
+    else {
+        return BTreeSet::new();
+    };
+    let Some(installed) = data.get("installed").and_then(serde_json::Value::as_object) else {
+        return BTreeSet::new();
+    };
+    let mut out = BTreeSet::new();
+    for entry in installed.values() {
+        if let Some(install_path) = entry
+            .as_object()
+            .and_then(|object| object.get("install_path"))
+            .and_then(serde_json::Value::as_str)
+        {
+            if !install_path.is_empty() {
+                out.insert(install_path.trim_matches('/').to_string());
+            }
+        }
+    }
+    out
 }
 
 pub(crate) fn read_skill_name(skill_md: &Path, fallback: &str) -> String {
@@ -420,26 +728,63 @@ fn remove_dir_all_writable(path: &Path) -> std::io::Result<()> {
     fs::remove_dir_all(path)
 }
 
-fn replace_skill_dir(skill_src: &Path, dest: &Path) -> std::io::Result<()> {
-    let backup = PathBuf::from(format!("{}.bak", dest.display()));
-    if backup.exists() {
-        let _ = remove_dir_all_writable(&backup);
+/// `dest.with_suffix(".bak")` as the oracle's pathlib defines it.
+fn backup_path(dest: &Path) -> PathBuf {
+    let name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let backup = match name.rfind('.') {
+        Some(index) if index > 0 => format!("{}.bak", &name[..index]),
+        _ => format!("{name}.bak"),
+    };
+    dest.with_file_name(backup)
+}
+
+fn replace_skill_dir(
+    skill_src: &Path,
+    dest: &Path,
+    local_references: &BTreeSet<PathBuf>,
+) -> std::io::Result<()> {
+    let backup = backup_path(dest);
+    if fs::symlink_metadata(&backup).is_ok() {
+        // It may hold the user's only copy of something: never delete it.
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "{} already exists; move it aside to resume updates",
+                backup.display()
+            ),
+        ));
     }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    if dest.exists() {
-        fs::rename(dest, &backup)?;
-    }
-    match copy_dir(skill_src, dest) {
+    fs::rename(dest, &backup)?;
+    let copy_result = (|| -> std::io::Result<()> {
+        // Copy additions first, before the package copy installs read-only modes.
+        for rel in local_references {
+            let target = dest.join(rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(backup.join(rel), &target)?;
+        }
+        copy_dir(skill_src, dest)
+    })();
+    match copy_result {
         Ok(()) => {
             let _ = remove_dir_all_writable(&backup);
             Ok(())
         }
         Err(err) => {
-            let _ = remove_dir_all_writable(dest);
             if backup.exists() {
-                let _ = fs::rename(&backup, dest);
+                if dest.exists() {
+                    let _ = remove_dir_all_writable(dest);
+                }
+                if !dest.exists() {
+                    let _ = fs::rename(&backup, dest);
+                }
             }
             Err(err)
         }
@@ -447,7 +792,7 @@ fn replace_skill_dir(skill_src: &Path, dest: &Path) -> std::io::Result<()> {
 }
 
 fn recover_orphan_backup(dest: &Path) {
-    let backup = PathBuf::from(format!("{}.bak", dest.display()));
+    let backup = backup_path(dest);
     if backup.exists() && !dest.exists() {
         if let Some(parent) = dest.parent() {
             let _ = fs::create_dir_all(parent);
@@ -508,8 +853,10 @@ pub fn sync_skills_with_options(
     result.total_bundled = bundled.len();
     let suppressed = read_suppressed_names(skills_dir);
     let mut manifest = read_manifest(skills_dir);
+    let mut reference_inventory = read_reference_inventory(skills_dir);
 
     let mut active_index: Option<BTreeMap<String, Vec<PathBuf>>> = None;
+    let mut hub_paths: Option<BTreeSet<String>> = None;
 
     for (skill_name, skill_src) in &bundled {
         if suppressed.contains(skill_name) && !essential.contains(skill_name) {
@@ -529,14 +876,29 @@ pub fn sync_skills_with_options(
                     if candidate == dest || !candidate.is_dir() {
                         continue;
                     }
-                    if !matches_origin_hash(&candidate, &origin_hash, None) {
+                    let rel_posix = candidate
+                        .strip_prefix(skills_dir)
+                        .unwrap_or(&candidate)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let hub = hub_paths.get_or_insert_with(|| read_hub_install_paths(skills_dir));
+                    if hub.contains(&rel_posix) {
+                        continue; // hub-owned skills are never moved by bundled sync
+                    }
+                    if local_reference_additions(
+                        &candidate,
+                        skill_src,
+                        &origin_hash,
+                        reference_inventory.get(skill_name),
+                    )
+                    .is_none()
+                    {
                         continue;
                     }
                     if let Some(parent) = dest.parent() {
                         let _ = fs::create_dir_all(parent);
                     }
                     if let Ok(()) = fs::rename(&candidate, &dest) {
-                        // Rename across filesystems falls back to copy+delete.
                         let old_rel = candidate
                             .strip_prefix(skills_dir)
                             .unwrap_or(&candidate)
@@ -558,40 +920,52 @@ pub fn sync_skills_with_options(
                 let _ = remove_dir_all_writable(&dest);
                 manifest.remove(skill_name);
             }
-            continue;
-        }
-        if !manifest.contains_key(skill_name) {
+        } else if !manifest.contains_key(skill_name) {
             if dest.exists() {
                 result.skipped += 1;
                 if dir_hash(&dest) == bundled_hash {
-                    manifest.insert(skill_name.clone(), bundled_hash);
+                    manifest.insert(skill_name.clone(), bundled_hash.clone());
                 }
             } else if copy_dir(skill_src, &dest).is_ok() {
                 result.copied.push(skill_name.clone());
-                manifest.insert(skill_name.clone(), bundled_hash);
+                manifest.insert(skill_name.clone(), bundled_hash.clone());
             }
         } else if dest.exists() {
             let origin_hash = manifest.get(skill_name).cloned().unwrap_or_default();
             if !origin_hash.is_empty() && bundled_hash == origin_hash {
                 result.skipped += 1;
-                continue;
-            }
-            let user_hash = dir_hash(&dest);
-            if origin_hash.is_empty() {
+            } else if origin_hash.is_empty() {
+                let user_hash = dir_hash(&dest);
                 manifest.insert(skill_name.clone(), user_hash);
                 result.skipped += 1;
-                continue;
-            }
-            if !matches_origin_hash(&dest, &origin_hash, Some(&user_hash)) {
-                result.user_modified.push(skill_name.clone());
-                continue;
-            }
-            if replace_skill_dir(skill_src, &dest).is_ok() {
-                manifest.insert(skill_name.clone(), bundled_hash);
-                result.updated.push(skill_name.clone());
+            } else {
+                match local_reference_additions(
+                    &dest,
+                    skill_src,
+                    &origin_hash,
+                    reference_inventory.get(skill_name),
+                ) {
+                    None => result.user_modified.push(skill_name.clone()),
+                    Some(additions) => {
+                        if replace_skill_dir(skill_src, &dest, &additions).is_ok() {
+                            manifest.insert(skill_name.clone(), bundled_hash.clone());
+                            result.updated.push(skill_name.clone());
+                        }
+                    }
+                }
             }
         } else {
             result.skipped += 1;
+        }
+        if manifest.get(skill_name).map(String::as_str) == Some(bundled_hash.as_str()) {
+            // Source paths are known only for this exact baseline, never from a modified copy.
+            reference_inventory.insert(
+                skill_name.clone(),
+                ReferenceInventoryEntry {
+                    hash: bundled_hash,
+                    paths: reference_path_strings(skill_src),
+                },
+            );
         }
     }
 
@@ -657,6 +1031,8 @@ pub fn sync_skills_with_options(
             let _ = copy_file(&desc, &dest);
         }
     }
+    reference_inventory.retain(|name, _| manifest.contains_key(name));
+    write_reference_inventory(skills_dir, &reference_inventory);
     let _ = write_manifest(skills_dir, &manifest);
     result
 }
@@ -954,6 +1330,7 @@ pub fn list_user_modified_bundled_skills(
     if manifest.is_empty() {
         return Vec::new();
     }
+    let inventory = read_reference_inventory(skills_dir);
     let mut out = Vec::new();
     for (name, src) in discover_bundled_skills(bundled_dir) {
         let Some(origin_hash) = manifest.get(&name).filter(|h| !h.is_empty()) else {
@@ -961,7 +1338,9 @@ pub fn list_user_modified_bundled_skills(
         };
         let rel = src.strip_prefix(bundled_dir).unwrap_or(&src);
         let dest = skills_dir.join(rel);
-        if dest.exists() && !matches_origin_hash(&dest, origin_hash, None) {
+        if dest.exists()
+            && local_reference_additions(&dest, &src, origin_hash, inventory.get(&name)).is_none()
+        {
             out.push(ModifiedBundledSkill {
                 name,
                 dest,
@@ -1231,7 +1610,7 @@ pub fn remove_pristine_bundled_skills(
             }
             continue;
         }
-        if !matches_origin_hash(&dest, &origin_hash, None) {
+        if !matches_origin_hash(&dest, &origin_hash, None, None) {
             skipped.push(SkipReason {
                 name,
                 reason: "user-modified (kept)".to_string(),

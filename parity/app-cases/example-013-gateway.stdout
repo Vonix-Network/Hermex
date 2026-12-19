@@ -26,8 +26,8 @@ positional arguments:
     setup               Configure messaging platforms
     migrate-legacy      Remove legacy hermes.service units from pre-rename
                         installs
-    migrate             Converge every per-profile gateway onto the ONE host
-                        gateway
+    migrate             Consolidate profile gateways or preview a backend
+                        migration
     enroll              Enroll this gateway with a relay connector (writes
                         relay auth creds to .env)
 

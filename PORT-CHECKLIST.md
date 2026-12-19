@@ -1,13 +1,13 @@
-# Hermes Agent v1.0.6 → Rust: Remaining-Work Checklist
+# Hermes Agent v1.0.7 → Rust: Remaining-Work Checklist
 
-This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.6 (upstream Python)
-to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta; L18 carries the v1.0.6 delta. It is the plan of record: work is claimed here, crossed off
+This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.7 (upstream Python)
+to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta; L18 carries the v1.0.6 delta; L20 carries the v1.0.7 delta. It is the plan of record: work is claimed here, crossed off
 here, and each line names the evidence that closes it. `PORT_STATUS.md` stays the candidate
 ledger; this file is the ordered work.
 
-- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.6`
-  (tag `v1.0.6` → commit `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`, tree
-  `e8145dde2980e6d533749f70f68a604360907b76`)
+- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.7`
+  (tag `v1.0.7` → commit `364f6582025d4c9c85690e1030924699f175b02d`, tree
+  `43e5675f9ad701c640527a14715c027db17c3482`)
 - **Candidate:** `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
   (branch `port/full-v1.0.3-completion`)
 - **Parity oracle tool:** `rust-anything` 5.3.0 (`npm i -g rust-anything`), workflow skill at
@@ -75,6 +75,7 @@ percentage.
 | L16 | v1.0.4 catch-up | 13 | 13 |
 | L17 | v1.0.5 catch-up | 8 | 8 |
 | L18 | v1.0.6 catch-up | 6 | 1 |
+| L20 | v1.0.7 catch-up | 6 | 3 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 9 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
@@ -92,7 +93,7 @@ percentage.
 | L14 | Install, update, packaging, release channels | 6 | 6 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
 | L19 | Desktop UI parity: Tauri v2 shell + upstream React renderer (D24) | 6 | 1 |
-| **Total** | | **200** | **190** |
+| **Total** | | **206** | **193** |
 
 ---
 
@@ -264,6 +265,52 @@ merged-tree gate per the "How a line is closed" rules.
   `v1.0.6-rs`.
 
   **closed-by:** commit `9bcd773`, `tests/version_v106.rs`
+---
+
+## L20 — v1.0.7 catch-up
+
+Oracle: the v1.0.7 checkout at `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.7`
+(commit `364f6582025d4c9c85690e1030924699f175b02d`, tree
+`43e5675f9ad701c640527a14715c027db17c3482`). Every item below closes only on a passing
+merged-tree gate per the "How a line is closed" rules.
+
+- [x] **L20-01 Oracle, parity records and version identity** — re-pin oracle, `UPSTREAM-PIN.json`,
+  obligations inventory, CLI corpus, `packaging/VERSION`, Appx manifest, provider catalog,
+  `--version` help asset and front-door install path to v1.0.7 (D26).
+  **evidence:** `tests/version_v107.rs`, `tests/cli_frontdoor.rs`, `tests/packaging.rs`,
+  `parity/UPSTREAM-PIN.json`, `scripts/parity/*`.
+- [x] **L20-02 Web search and website blocklist policy** — missing/zero-byte profile database in
+  `/api/search` returns an empty result set instead of 500; `security.website_blocklist`
+  (`enabled`, `domains`, `shared_files`) is enforced before dialing on extract, redirect and Jina
+  reader routes, with `blocked_by_policy` metadata on blocked extract entries.
+  **evidence:** `tests/web_server.rs` (`search_sessions_treats_missing_or_empty_state_db_as_empty_results`),
+  `tests/tools_web_parity.rs` (`website_blocklist_config_and_shared_rules_block_before_dialing`).
+- [x] **L20-03 Gateway session lifecycle contracts** — `session.close` and `session.detach` accept
+  `reset_to_session_id`; close validates a distinct replacement owned by the same subject, detach
+  requires `end_reason` and a session already held by the connection.
+  **evidence:** `src/gateway.rs` (`SessionCloseParams`, `SessionDetachParams`), `tests/gateway_core.rs`
+  (`lifecycle_resume_gap_detach_and_close`).
+- [ ] **L20-04 Gateway/TUI attachments, prompt suggestions and side questions** —
+  `SessionCorrectionParams.attachments`, `SessionSubmitParams.interrupt_admission_id`,
+  `prompt.suggestion`, side-agent attachments, `slash.exec` and media proxy routes. Rust has no
+  matching dispatch for these surfaces; documented as reasoned gaps rather than invented stubs.
+  **evidence:** `src/gateway.rs` contract survey; upstream `tui_gateway/side_attachments.py`,
+  `gateway/session_prompt_suggestion.py`, `hermes_cli/web_routers/files.py`.
+- [ ] **L20-05 Runtime, provider and error-classification deltas** — Gemini/Vertex URL helpers,
+  approval pending store, case-insensitive header merge, payload-too-large classifier, per-profile
+  pairing store, placeholder-token log prefix removal, config placeholder/default deltas.
+  Config defaults (`ssh_sync_files`, `ssh_passthrough_env`, `prompt_suggestions`, model catalog URL)
+  are ported; the remaining items have no concurrent Rust subsystem and are recorded as gaps.
+  **evidence:** `src/config_defaults.yaml`; upstream `agent/gemini_urls.py`,
+  `approval/write_approval.py`, `agent/header_merge.py`, `agent/error_classifier.py`.
+- [ ] **L20-06 Persistence, dashboard auth and CLI `gateway migrate` delta** — schema
+  `transcript_mark`, carried-copy compaction display dedupe, `include_hidden` session filtering,
+  dashboard auth-provider issuers/loopback gate, `gateway migrate` flags. No matching Rust schemas,
+  auth routes or parser symbols exist yet; recorded as gaps.
+  **evidence:** `src/persistence.rs`, `src/dashboard.rs`, `src/cli.rs`; upstream
+  `persistence/sqlite/_schema_ddl.py`, `hermes_cli/web_routers/status.py`,
+  `hermes_cli/subcommands/gateway.py`.
+
 ---
 
 ## L0 — Evidence harness, toolchain, parity ledger

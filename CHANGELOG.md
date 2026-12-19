@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.0.7-rs (upstream v1.0.7, commit 364f6582025d4c9c85690e1030924699f175b02d)
+- Re-pinned oracle/parity/version identity to upstream v1.0.7 (tag object
+  `af27ee1fbc1509659c91463628c3d25b3684e2c2`, commit
+  `364f6582025d4c9c85690e1030924699f175b02d`, tree
+  `43e5675f9ad701c640527a14715c027db17c3482`; D26) and opened L20 (6 delta items).
+  Candidate version `1.0.7` across Cargo, packaging, provider catalog, ACP, CLI and help assets;
+  config defaults gain `terminal.ssh_sync_files`, `terminal.ssh_passthrough_env`,
+  `display.prompt_suggestions` and the v1.0.7 model catalog URL.
+- Web: `/api/search` treats a missing or zero-byte profile database as an empty corpus;
+  `security.website_blocklist` (`enabled`, `domains`, `shared_files`) is enforced before dialing
+  on extract, redirect and Jina reader paths, returning `blocked_by_policy` metadata.
+- Gateway: `session.close` and `session.detach` accept `reset_to_session_id` with the upstream
+  validation contract (distinct same-owner replacement on close; paired `end_reason` and
+  connection-held session on detach).
+- Remaining v1.0.7 backend delta (side attachments/prompt suggestions/media proxy, provider URL and
+  header hardening, approval pending store, persistence schema/compaction changes, dashboard auth
+  status, `gateway migrate` flags) is recorded as reasoned gaps in L20-04..06; desktop files remain
+  under the desktop lane.
+
 ## v1.0.6-p1-rs (upstream v1.0.6, patch 1)
 - **Automated upstream trigger (D21):** Hermes cron job `hermes-upstream-omp-watch` (hourly, `--no-agent --script`) runs a deterministic GitHub-release watcher; unchanged output is silent and spends zero LLM tokens. On a new stable upstream `vX.Y.Z` release it launches one single-lane OMP agent (`deploy/deepseek-ai/deepseek-v4.1-flash-1214`) in the shared checkout to re-pin, measure the delta, update checklist/ADR/parity/corpus/version/changelog, port with targeted tests, gate/verify and release `vX.Y.Z-rs`; it never delegates to subagents. The full all-targets test gate now runs in the GitHub Actions `gate` job (release workflow gates `release` on `build` + `gate`); local update runs only need fmt + targeted tests. Upstream-forge script: `scripts/upstream-omp-watch.sh`.
 - **HERMEX_HOME isolation (D18):** Hermex resolves `HERMEX_HOME` first and on Windows ignores

@@ -756,6 +756,32 @@ async fn lifecycle_resume_gap_detach_and_close() {
     assert_eq!(epoch_gap["truncated"], true);
     assert_eq!(epoch_gap["snapshot_required"], true);
 
+    let reset_without_reason = call_error(
+        &mut socket,
+        6,
+        "session.detach",
+        json!({
+            "session_id": session_id,
+            "subscription_id": format!("subscription-{session_id}"),
+            "reset_to_session_id": "replacement"
+        }),
+    )
+    .await;
+    assert_error_reason(&reset_without_reason, 4001, "invalid_params");
+    let reset_not_held = call_error(
+        &mut socket,
+        6,
+        "session.detach",
+        json!({
+            "session_id": session_id,
+            "subscription_id": format!("subscription-{session_id}"),
+            "end_reason": "user_request",
+            "reset_to_session_id": "not-attached"
+        }),
+    )
+    .await;
+    assert_error_reason(&reset_not_held, 4001, "invalid_params");
+
     let wrong_detach = call_ok(
         &mut socket,
         6,
@@ -798,14 +824,39 @@ async fn lifecycle_resume_gap_detach_and_close() {
     .await;
     assert_eq!(resumed["messages_omitted"], true);
 
+    let replacement_id = create_session(&mut socket, 10, json!({"source": "tui"})).await;
+    let bad_reset = call_error(
+        &mut socket,
+        10,
+        "session.close",
+        json!({"session_id": session_id, "reset_to_session_id": "missing-session"}),
+    )
+    .await;
+    assert_error_reason(&bad_reset, 4001, "invalid_params");
+    let self_reset = call_error(
+        &mut socket,
+        10,
+        "session.close",
+        json!({"session_id": session_id, "reset_to_session_id": session_id}),
+    )
+    .await;
+    assert_error_reason(&self_reset, 4001, "invalid_params");
     let closed = call_ok(
         &mut socket,
         10,
         "session.close",
-        json!({"session_id": session_id}),
+        json!({"session_id": session_id, "reset_to_session_id": replacement_id}),
     )
     .await;
     assert_eq!(closed["closed"], true);
+    let replacement_alive = call_ok(
+        &mut socket,
+        10,
+        "session.resume",
+        json!({"session_id": replacement_id, "omit_messages": true}),
+    )
+    .await;
+    assert_eq!(replacement_alive["messages_omitted"], true);
     let closed_again = call_ok(
         &mut socket,
         11,

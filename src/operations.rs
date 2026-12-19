@@ -5,12 +5,12 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const RELEASE_VERSION: &str = "1.0.6-p1";
+pub const RELEASE_VERSION: &str = "1.0.7";
 pub const RELEASE_DATE: &str = "2026.9.24";
-pub const UPSTREAM_COMMIT: &str = "0d1146454c1f98757ec420f14ab480c29dc8367e";
+pub const UPSTREAM_COMMIT: &str = "364f6582025d4c9c85690e1030924699f175b02d";
 /// Latest `_config_version` stamp in the pinned oracle's DEFAULT_CONFIG
-/// (`hermes_cli/config_defaults.py`, `"_config_version": 58`).
-pub const LATEST_CONFIG_VERSION: u64 = 58;
+/// (`hermes_cli/config_defaults.py`, `"_config_version": 59`).
+pub const LATEST_CONFIG_VERSION: u64 = 59;
 
 pub fn setup_preflight(
     home: &ProfileHome,

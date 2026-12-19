@@ -951,3 +951,57 @@ fn hosted_connectors_fail_closed_without_a_portal() {
     assert_eq!(mcp["hosted_available"], Value::Null);
     assert!(mcp["hint"].as_str().unwrap().contains("action 'install'"));
 }
+
+#[test]
+fn website_blocklist_config_and_shared_rules_block_before_dialing() {
+    let home = temp_home("website-blocklist");
+    fs::write(
+        home.root.join("shared-blocklist.txt"),
+        "\u{feff}*.shared.test\n",
+    )
+    .unwrap();
+    write_config(
+        &home,
+        "security:\n  website_blocklist:\n    enabled: true\n    domains:\n      - blocked.test\n      - '*.wide.test'\n      - '# comment'\n    shared_files:\n      - shared-blocklist.txt\n      - missing-file.txt\n",
+    );
+    let runtime = ToolRuntime::production_for_home(home);
+
+    let outcome = dispatch(
+        &runtime,
+        "web_extract",
+        json!({"urls": [
+            "https://blocked.test/a",
+            "https://sub.wide.test/b",
+            "https://nested.shared.test/c",
+            "https://blocked.test/d"
+        ]}),
+    );
+    let extracted = ok_json(&outcome);
+    let results = extracted["results"].as_array().expect("results array");
+    assert_eq!(results.len(), 4);
+    assert_eq!(results[0]["blocked_by_policy"]["host"], "blocked.test");
+    assert_eq!(results[0]["blocked_by_policy"]["rule"], "blocked.test");
+    assert_eq!(results[0]["blocked_by_policy"]["source"], "config");
+    assert!(results[0]["error"]
+        .as_str()
+        .unwrap()
+        .contains("Blocked by website policy"));
+    assert_eq!(results[1]["blocked_by_policy"]["rule"], "*.wide.test");
+    assert_eq!(results[2]["blocked_by_policy"]["rule"], "*.shared.test");
+    assert!(results[2]["blocked_by_policy"]["source"]
+        .as_str()
+        .unwrap()
+        .ends_with("shared-blocklist.txt"));
+
+    let jina = dispatch(
+        &runtime,
+        "jina_extract",
+        json!({"url": "https://sub.wide.test/page"}),
+    );
+    assert_eq!(jina.status, DispatchStatus::Failed, "{}", jina.content);
+    assert!(
+        jina.content.contains("Blocked by website policy"),
+        "{}",
+        jina.content
+    );
+}

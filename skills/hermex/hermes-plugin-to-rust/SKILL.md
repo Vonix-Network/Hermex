@@ -1,7 +1,7 @@
 ---
 name: hermes-plugin-to-rust
 description: "Port an upstream Hermes plugin into the Zeryn Agents Hermes 1:1+ Rust runtime."
-version: 1.0.6
+version: 1.0.7
 author: Zeryn Agents (Hermex)
 license: MIT
 platforms: [linux, macos, windows]

@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **25** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`, `D25`
+Decisions: **26** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`, `D25`, `D26`
 
 ## Index
 
@@ -43,6 +43,7 @@ Decisions: **25** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D23` | - **Script**: `~/DEV/vonix-webapp/scripts/hermex-autoupdater.sh` is run every 15 minutes by user `systemd` timer `hermex-autoupdater.timer`… | accepted (automation; supersedes D22's Hermes-direct cron trigger) | — |
 | `D24` | The desktop deliverable reuses the pinned upstream Hermes v1.0.6 `apps/desktop/src` React/TS renderer for an exact 1:1 UI, and replaces the… | accepted; implementation in progress (L19) | — |
 | `D25` | A separate **Companion** repo will be created later that installs **only a remote server controller (no local Hermes/Hermex agent backend)*… | planned / future (not in current release scope; recorded for later) | — |
+| `D26` | The active oracle is v1.0.7 (tag object `af27ee1fbc1509659c91463628c3d25b3684e2c2`, commit `364f6582025d4c9c85690e1030924699f175b02d`, tree… | accepted | L20-01..06, all lanes |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -678,3 +679,37 @@ product (desktop UI + local Rust backend in one install) for local use.
 
 the desktop product is industry-grade; then scaffold the Companion repo using the
 same Tauri shell/bridge and a backend-connection layer that targets remote Hermes/Hermex gateways.
+
+## D26 — Pin moved from v1.0.6 to v1.0.7 (successor target, owner-directed)
+
+**Status:** accepted
+
+**Affects:** L20-01..06, all lanes
+
+**Rule**
+
+The active oracle is v1.0.7 (tag object `af27ee1fbc1509659c91463628c3d25b3684e2c2`, commit
+`364f6582025d4c9c85690e1030924699f175b02d`, tree
+`43e5675f9ad701c640527a14715c027db17c3482`) at
+`~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.7`. Earlier lanes keep their v1.0.3–v1.0.6
+evidence; L20 carries the v1.0.7 delta. The candidate version is `1.0.7` (no local patch suffix);
+release tag `v1.0.7-rs` stays with the release owner. Desktop UI work remains under D24 and is not
+re-pinned here.
+
+**Why**
+
+upstream tagged v1.0.7 while the v1.0.6 catch-up lane was closing; the owner directed the
+port to re-pin rather than finish against a stale oracle. Delta v1.0.6→v1.0.7: 489 commits; 925
+files (+34,855/−5,160), or 663 files (+23,355/−3,740) excluding `apps/desktop`; 297 backend/runtime
+Python modules changed (+8,073/−2,294) excluding tests and desktop.
+
+**Cost**
+
+every oracle-derived asset and parity record must be regenerated from the v1.0.7 tree;
+the full v1.0.7 runtime delta is larger than one release window, so changed surfaces without a
+concurrent Rust subsystem are recorded as reasoned L20 gaps instead of invented stubs.
+
+**Revisit when**
+
+upstream publishes v1.0.8, or the desktop lane re-pins its renderer to v1.0.7
+under a separate ADR.

@@ -687,6 +687,10 @@ pub struct SessionCloseParams {
     #[serde(default)]
     pub profile: Option<String>,
     pub session_id: String,
+    /// Optional replacement session created by `/new`; when the old live record closes,
+    /// clients treat this as one reset transition instead of an unrelated close.
+    #[serde(default)]
+    pub reset_to_session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -702,6 +706,9 @@ pub struct SessionDetachParams {
     pub subscription_id: String,
     #[serde(default)]
     pub end_reason: Option<String>,
+    /// Replacement live session this connection already holds, paired with `end_reason`.
+    #[serde(default)]
+    pub reset_to_session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -6381,6 +6388,29 @@ impl GatewayState {
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
         self.authorize(connection, &id, "session:control")?;
         self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        if let Some(reset) = params.reset_to_session_id.as_deref() {
+            if reset.trim().is_empty() {
+                return Err(invalid_params_field(
+                    id,
+                    "reset_to_session_id",
+                    "reset_to_session_id must name the replacement session",
+                ));
+            }
+            if let Some(old) = self.sessions.get(&params.session_id) {
+                let invalid_replacement = reset == params.session_id
+                    || self.sessions.get(reset).is_none_or(|replacement| {
+                        replacement.owner_subject != old.owner_subject
+                            || replacement.owner_subject != connection.grant.subject
+                    });
+                if invalid_replacement {
+                    return Err(invalid_params_field(
+                        id,
+                        "reset_to_session_id",
+                        "reset replacement must be a distinct live session owned by the same client and profile",
+                    ));
+                }
+            }
+        }
         if let Some(session) = self.sessions.get(&params.session_id) {
             self.check_session_access(connection, session, &id)?;
         }
@@ -6479,6 +6509,19 @@ impl GatewayState {
                 id,
                 "session_id, subscription_id, or end_reason is invalid",
             ));
+        }
+        if let Some(reset) = params.reset_to_session_id.as_deref() {
+            if params.end_reason.is_none()
+                || reset.trim().is_empty()
+                || reset == params.session_id
+                || !connection.attached_sessions.contains(reset)
+            {
+                return Err(invalid_params_field(
+                    id,
+                    "reset_to_session_id",
+                    "reset_to_session_id must name another live session held by this connection and be paired with end_reason",
+                ));
+            }
         }
         let session = self
             .sessions

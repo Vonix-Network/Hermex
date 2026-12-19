@@ -1355,3 +1355,24 @@ async fn l12_skin_theme_fs_git_and_preferences_routes() {
 
     harness.stop().await;
 }
+
+#[tokio::test]
+async fn search_sessions_treats_missing_or_empty_state_db_as_empty_results() {
+    let (home, _root) = temp_home("search-empty-db");
+    let state_path = home.state_path();
+    let _ = fs::remove_file(&state_path);
+    let harness = Harness::start(base_config(&home)).await;
+
+    let missing = request_raw(harness.addr, &get("/api/search?q=needle", &harness.token)).await;
+    assert_eq!(missing.status, 200);
+    let missing = missing.json();
+    assert_eq!(missing["query"], "needle");
+    assert_eq!(missing["hits"], json!([]));
+
+    fs::write(&state_path, b"").expect("zero-byte state db");
+    let empty = request_raw(harness.addr, &get("/api/search?q=needle", &harness.token)).await;
+    assert_eq!(empty.status, 200);
+    assert_eq!(empty.json()["hits"], json!([]));
+
+    harness.stop().await;
+}

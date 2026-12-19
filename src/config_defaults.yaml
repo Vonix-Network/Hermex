@@ -118,6 +118,8 @@ terminal:
   docker_snap_compat: false
   docker_shared_container_key: ''
   persistent_shell: true
+  ssh_sync_files: true
+  ssh_passthrough_env: true
 web:
   backend: ''
   search_backend: ''
@@ -420,6 +422,7 @@ display:
   resume_last_session: true
   tui_agents_nudge: true
   bell_on_complete: false
+  prompt_suggestions: true
   bell_on_prompt: false
   program_status: true
   program_resume: true
@@ -996,7 +999,7 @@ logging:
   backup_count: 3
 model_catalog:
   enabled: true
-  url: https://hermes-agent.nousresearch.com/docs/api/model-catalog.json
+  url: https://hermes-assets.nousresearch.com/api/model-catalog.json
   ttl_minutes: 20
   providers: {}
 model_overrides: {}

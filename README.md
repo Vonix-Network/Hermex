@@ -2,7 +2,7 @@
 
 A full **1:1+ (same and improved)** Rust implementation of Hermes Agent, built by **Zeryn Agents**. It keeps the feel, CLI surface, skills, and agent power of upstream Hermes while adding Hermex's stability, isolation, and performance improvements.
 
-- **Upstream oracle:** pinned in [`parity/UPSTREAM-PIN.json`](parity/UPSTREAM-PIN.json) (currently Hermes **v1.0.6**, commit `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`)
+- **Upstream oracle:** pinned in [`parity/UPSTREAM-PIN.json`](parity/UPSTREAM-PIN.json) (currently Hermes **v1.0.7**, commit `364f6582025d4c9c85690e1030924699f175b02d`)
 - **Windows distribution name:** **Hermex** (`hermex.exe`) so it can be installed beside a normal Hermes installation without collisions
 - **Identity:** Hermes, an Agent by Zeryn Agents — a full 1:1+ (same and improved) version of Hermes Agent (ADR **D16**)
 - **Binary:** `hermes-agent-rs` (Linux) / `hermex.exe` (Windows)
@@ -91,9 +91,9 @@ Hermex-scoped overrides also exist for `HERMEX_STATE_DIR`, `HERMEX_CACHE_DIR`, `
 
 | Situation | Tag / package version | Windows MSIX numeric |
 | --- | --- | --- |
-| Upstream Hermes release port | `v1.0.6-rs` (package `1.0.6`) | `1.0.6.0` |
-| Local patch on that upstream | `v1.0.6-p1-rs`, `v1.0.6-p2-rs`, … (`1.0.6-p1`, …) | `1.0.6.1`, `1.0.6.2`, … |
-| Next upstream release | `v1.0.7-rs` (reset patch counter) | `1.0.7.0` |
+| Upstream Hermes release port | `v1.0.7-rs` (package `1.0.7`) | `1.0.7.0` |
+| Local patch on that upstream | `v1.0.7-p1-rs`, `v1.0.7-p2-rs`, … (`1.0.7-p1`, …) | `1.0.7.1`, `1.0.7.2`, … |
+| Next upstream release | `v1.0.8-rs` (reset patch counter) | `1.0.8.0` |
 
 - The `-rs` suffix marks the Rust port build; `-pN` marks local patches between upstream releases and never represents a new upstream version.
 - The release workflow triggers on `v*-rs` tags. `release` publishes assets only after both `build` and `gate` jobs pass.
@@ -173,11 +173,11 @@ scripts/parity/docs-check.sh --upstream <oracle-path>
 
 ## Parity & evidence
 
-- **Current candidate verification:** `VERIFY_OK` — gate `GATE_OK suites=127 passed=1657 failed=0`, `CLI_PARITY 18/18` against the v1.0.6 oracle, `NO_PYTHON_OK` standalone binary, `DOCS_OK`.
-- **Checklist:** `PORT-CHECKLIST.md` records every lane and its closing evidence (`ev:` commit/tests). L18-01..05 (the v1.0.6 upstream runtime/CLI/gateway/tools/persistence delta) remain open; the 1.0.6 pin, corpus, version, identity, skills, and isolation fixes are landed.
+- **Current candidate verification:** `CLI_PARITY 18/18` against the v1.0.7 oracle, `DOCS_OK`, targeted v1.0.7 tests green; full gate pending CI.
+- **Checklist:** `PORT-CHECKLIST.md` records every lane and its closing evidence (`ev:` commit/tests). L18-01..05 (the v1.0.6 upstream runtime/CLI/gateway/tools/persistence delta) remain open; L20 tracks the v1.0.7 delta with the remaining unmapped backend surfaces recorded as reasoned gaps.
 - **Windows-host install smoke test:** tracked as owner follow-up under ADR D10; code is cross-built/CI-tested on `windows-latest`, actual install→launch proof runs on the owner's Windows machine.
 - **Container runtime proof:** deferred under ADR D11 (no Docker/Podman/Buildah on the build host); Dockerfile contract is static-tested.
-- **Key ADRs:** D1 oracle parity, D6–D8 upstream pin progression, D10/D11 deferred host proofs, D12 host-path policy, D14/D15 Hermex identity split, D16 Zeryn Agents 1:1+ identity, D17 v1.0.6 pin, D18 `HERMEX_HOME` isolation, D19 dashboard/launcher, D20 isolation audit, D21–D23 automation evolution.
+- **Key ADRs:** D1 oracle parity, D6–D8/D13/D17/D26 upstream pin progression, D10/D11 deferred host proofs, D12 host-path policy, D14/D15 Hermex identity split, D16 Zeryn Agents 1:1+ identity, D18 `HERMEX_HOME` isolation, D19 dashboard/launcher, D20 isolation audit, D21–D23 automation evolution, D24 desktop, D25 companion.
 
 ---
 

@@ -1966,7 +1966,7 @@
    "id": "flag:hermes_cli/_launchers.py#--module",
    "family": "flag",
    "name": "--module",
-   "site": "hermes_cli/_launchers.py:80",
+   "site": "hermes_cli/_launchers.py:81",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1974,7 +1974,7 @@
    "id": "flag:hermes_cli/_launchers.py#<out_dir>",
    "family": "flag",
    "name": "<out_dir>",
-   "site": "hermes_cli/_launchers.py:1346",
+   "site": "hermes_cli/_launchers.py:1408",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -1982,7 +1982,7 @@
    "id": "flag:hermes_cli/_launchers.py#[args...]",
    "family": "flag",
    "name": "[args...]",
-   "site": "hermes_cli/_launchers.py:81",
+   "site": "hermes_cli/_launchers.py:82",
    "unit": "acp_adapter/",
    "detail": "positional remainder"
   },
@@ -2310,7 +2310,7 @@
    "id": "flag:hermes_cli/kanban_parser.py#kanban/--board",
    "family": "flag",
    "name": "--board",
-   "site": "hermes_cli/kanban_parser.py:473",
+   "site": "hermes_cli/kanban_parser.py:471",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4246,7 +4246,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway enroll/--connector-url",
    "family": "flag",
    "name": "--connector-url",
-   "site": "hermes_cli/subcommands/gateway.py:332",
+   "site": "hermes_cli/subcommands/gateway.py:316",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4254,7 +4254,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway enroll/--gateway-id",
    "family": "flag",
    "name": "--gateway-id",
-   "site": "hermes_cli/subcommands/gateway.py:336",
+   "site": "hermes_cli/subcommands/gateway.py:320",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4262,7 +4262,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway enroll/--token",
    "family": "flag",
    "name": "--token",
-   "site": "hermes_cli/subcommands/gateway.py:329",
+   "site": "hermes_cli/subcommands/gateway.py:313",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4270,7 +4270,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway enroll/--wake-url",
    "family": "flag",
    "name": "--wake-url",
-   "site": "hermes_cli/subcommands/gateway.py:339",
+   "site": "hermes_cli/subcommands/gateway.py:323",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4307,18 +4307,10 @@
    "detail": null
   },
   {
-   "id": "flag:hermes_cli/subcommands/gateway.py#gateway migrate/--address",
-   "family": "flag",
-   "name": "--address",
-   "site": "hermes_cli/subcommands/gateway.py:303",
-   "unit": "acp_adapter/",
-   "detail": null
-  },
-  {
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway migrate/--detached-ack",
    "family": "flag",
    "name": "--detached-ack",
-   "site": "hermes_cli/subcommands/gateway.py:317",
+   "site": "hermes_cli/subcommands/gateway.py:301",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4326,7 +4318,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway migrate/--expect",
    "family": "flag",
    "name": "--expect",
-   "site": "hermes_cli/subcommands/gateway.py:310",
+   "site": "hermes_cli/subcommands/gateway.py:298",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4334,7 +4326,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#proxy start/--host",
    "family": "flag",
    "name": "--host",
-   "site": "hermes_cli/subcommands/gateway.py:361",
+   "site": "hermes_cli/subcommands/gateway.py:345",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4342,7 +4334,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#proxy start/--port",
    "family": "flag",
    "name": "--port",
-   "site": "hermes_cli/subcommands/gateway.py:363",
+   "site": "hermes_cli/subcommands/gateway.py:347",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4350,7 +4342,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#proxy start/--provider",
    "family": "flag",
    "name": "--provider",
-   "site": "hermes_cli/subcommands/gateway.py:359",
+   "site": "hermes_cli/subcommands/gateway.py:343",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -9142,7 +9134,7 @@
    "id": "flag:optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py#--mcp-url",
    "family": "flag",
    "name": "--mcp-url",
-   "site": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py:91",
+   "site": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py:94",
    "unit": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/",
    "detail": null
   },
@@ -9150,7 +9142,7 @@
    "id": "flag:optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py#--token-endpoint",
    "family": "flag",
    "name": "--token-endpoint",
-   "site": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py:92",
+   "site": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py:95",
    "unit": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/",
    "detail": null
   },
@@ -9158,7 +9150,7 @@
    "id": "flag:optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py#--write",
    "family": "flag",
    "name": "--write",
-   "site": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py:93",
+   "site": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py:96",
    "unit": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/",
    "detail": null
   },
@@ -9166,7 +9158,7 @@
    "id": "flag:optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py#<server>",
    "family": "flag",
    "name": "<server>",
-   "site": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py:90",
+   "site": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py:93",
    "unit": "optional-skills/mcp/mcp-oauth-remote-gateway/scripts/",
    "detail": "positional"
   },
@@ -12702,7 +12694,7 @@
    "id": "flag:pm/build_env.py#--all-extras",
    "family": "flag",
    "name": "--all-extras",
-   "site": "pm/build_env.py:47",
+   "site": "pm/build_env.py:64",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12710,7 +12702,7 @@
    "id": "flag:pm/build_env.py#--cache",
    "family": "flag",
    "name": "--cache",
-   "site": "pm/build_env.py:44",
+   "site": "pm/build_env.py:61",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12718,7 +12710,7 @@
    "id": "flag:pm/build_env.py#--check-lock",
    "family": "flag",
    "name": "--check-lock",
-   "site": "pm/build_env.py:52",
+   "site": "pm/build_env.py:69",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12726,7 +12718,7 @@
    "id": "flag:pm/build_env.py#--ci",
    "family": "flag",
    "name": "--ci",
-   "site": "pm/build_env.py:61",
+   "site": "pm/build_env.py:78",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12734,7 +12726,7 @@
    "id": "flag:pm/build_env.py#--exact-lock",
    "family": "flag",
    "name": "--exact-lock",
-   "site": "pm/build_env.py:55",
+   "site": "pm/build_env.py:72",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12742,7 +12734,7 @@
    "id": "flag:pm/build_env.py#--explicit",
    "family": "flag",
    "name": "--explicit",
-   "site": "pm/build_env.py:64",
+   "site": "pm/build_env.py:81",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12750,7 +12742,7 @@
    "id": "flag:pm/build_env.py#--export-requirements",
    "family": "flag",
    "name": "--export-requirements",
-   "site": "pm/build_env.py:53",
+   "site": "pm/build_env.py:70",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12758,7 +12750,7 @@
    "id": "flag:pm/build_env.py#--extra",
    "family": "flag",
    "name": "--extra",
-   "site": "pm/build_env.py:45",
+   "site": "pm/build_env.py:62",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12766,7 +12758,7 @@
    "id": "flag:pm/build_env.py#--group",
    "family": "flag",
    "name": "--group",
-   "site": "pm/build_env.py:46",
+   "site": "pm/build_env.py:63",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12774,7 +12766,7 @@
    "id": "flag:pm/build_env.py#--lock",
    "family": "flag",
    "name": "--lock",
-   "site": "pm/build_env.py:70",
+   "site": "pm/build_env.py:88",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12782,7 +12774,7 @@
    "id": "flag:pm/build_env.py#--lock-only",
    "family": "flag",
    "name": "--lock-only",
-   "site": "pm/build_env.py:51",
+   "site": "pm/build_env.py:68",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12790,7 +12782,7 @@
    "id": "flag:pm/build_env.py#--lock-source",
    "family": "flag",
    "name": "--lock-source",
-   "site": "pm/build_env.py:58",
+   "site": "pm/build_env.py:75",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12798,7 +12790,7 @@
    "id": "flag:pm/build_env.py#--manager-runtime",
    "family": "flag",
    "name": "--manager-runtime",
-   "site": "pm/build_env.py:57",
+   "site": "pm/build_env.py:74",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12806,7 +12798,7 @@
    "id": "flag:pm/build_env.py#--no-install-project",
    "family": "flag",
    "name": "--no-install-project",
-   "site": "pm/build_env.py:48",
+   "site": "pm/build_env.py:65",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12814,7 +12806,7 @@
    "id": "flag:pm/build_env.py#--offline",
    "family": "flag",
    "name": "--offline",
-   "site": "pm/build_env.py:63",
+   "site": "pm/build_env.py:80",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12822,7 +12814,7 @@
    "id": "flag:pm/build_env.py#--out",
    "family": "flag",
    "name": "--out",
-   "site": "pm/build_env.py:42",
+   "site": "pm/build_env.py:59",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12830,7 +12822,7 @@
    "id": "flag:pm/build_env.py#--prune-cache",
    "family": "flag",
    "name": "--prune-cache",
-   "site": "pm/build_env.py:54",
+   "site": "pm/build_env.py:71",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12838,7 +12830,7 @@
    "id": "flag:pm/build_env.py#--python",
    "family": "flag",
    "name": "--python",
-   "site": "pm/build_env.py:43",
+   "site": "pm/build_env.py:60",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12846,7 +12838,7 @@
    "id": "flag:pm/build_env.py#--record-selection",
    "family": "flag",
    "name": "--record-selection",
-   "site": "pm/build_env.py:65",
+   "site": "pm/build_env.py:82",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12854,7 +12846,7 @@
    "id": "flag:pm/build_env.py#--requirement",
    "family": "flag",
    "name": "--requirement",
-   "site": "pm/build_env.py:69",
+   "site": "pm/build_env.py:87",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12862,7 +12854,7 @@
    "id": "flag:pm/build_env.py#--requirements",
    "family": "flag",
    "name": "--requirements",
-   "site": "pm/build_env.py:68",
+   "site": "pm/build_env.py:86",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12870,7 +12862,7 @@
    "id": "flag:pm/build_env.py#--resolve",
    "family": "flag",
    "name": "--resolve",
-   "site": "pm/build_env.py:49",
+   "site": "pm/build_env.py:66",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12878,7 +12870,7 @@
    "id": "flag:pm/build_env.py#--sealed",
    "family": "flag",
    "name": "--sealed",
-   "site": "pm/build_env.py:62",
+   "site": "pm/build_env.py:79",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12886,7 +12878,7 @@
    "id": "flag:pm/build_env.py#--source",
    "family": "flag",
    "name": "--source",
-   "site": "pm/build_env.py:41",
+   "site": "pm/build_env.py:58",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12894,7 +12886,7 @@
    "id": "flag:pm/build_env.py#--upgrade",
    "family": "flag",
    "name": "--upgrade",
-   "site": "pm/build_env.py:60",
+   "site": "pm/build_env.py:77",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -12902,7 +12894,7 @@
    "id": "flag:pm/build_env.py#--wheelhouse",
    "family": "flag",
    "name": "--wheelhouse",
-   "site": "pm/build_env.py:67",
+   "site": "pm/build_env.py:85",
    "unit": "pm/build_env.py",
    "detail": null
   },
@@ -14934,7 +14926,7 @@
    "id": "flag:scripts/ci/skills_index_watchdog_issue.py#<watchdog>",
    "family": "flag",
    "name": "<watchdog>",
-   "site": "scripts/ci/skills_index_watchdog_issue.py:117",
+   "site": "scripts/ci/skills_index_watchdog_issue.py:118",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -16331,10 +16323,18 @@
    "detail": null
   },
   {
+   "id": "flag:scripts/releases/catalog_feeds.py#publish/--dir",
+   "family": "flag",
+   "name": "--dir",
+   "site": "scripts/releases/catalog_feeds.py:48",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
    "id": "flag:scripts/releases/cdn77.py#prefetch/--tag",
    "family": "flag",
    "name": "--tag",
-   "site": "scripts/releases/cdn77.py:174",
+   "site": "scripts/releases/cdn77.py:192",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -16342,7 +16342,7 @@
    "id": "flag:scripts/releases/cdn77.py#prefetch/<files...>",
    "family": "flag",
    "name": "<files...>",
-   "site": "scripts/releases/cdn77.py:175",
+   "site": "scripts/releases/cdn77.py:193",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -16350,7 +16350,7 @@
    "id": "flag:scripts/releases/cdn77.py#purge/--dry-run",
    "family": "flag",
    "name": "--dry-run",
-   "site": "scripts/releases/cdn77.py:172",
+   "site": "scripts/releases/cdn77.py:190",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -16358,7 +16358,7 @@
    "id": "flag:scripts/releases/cdn77.py#purge/--since",
    "family": "flag",
    "name": "--since",
-   "site": "scripts/releases/cdn77.py:171",
+   "site": "scripts/releases/cdn77.py:189",
    "unit": "acp_adapter/",
    "detail": null
   },

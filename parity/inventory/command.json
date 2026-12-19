@@ -1,6 +1,6 @@
 {
  "family": "command",
- "total": 565,
+ "total": 566,
  "items": [
   {
    "id": "command:agent/lsp/cli.py#lsp",
@@ -158,7 +158,7 @@
    "id": "command:hermes_cli/kanban_parser.py#kanban",
    "family": "command",
    "name": "kanban",
-   "site": "hermes_cli/kanban_parser.py:462",
+   "site": "hermes_cli/kanban_parser.py:460",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1070,7 +1070,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway enroll",
    "family": "command",
    "name": "gateway enroll",
-   "site": "hermes_cli/subcommands/gateway.py:321",
+   "site": "hermes_cli/subcommands/gateway.py:305",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1182,7 +1182,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#proxy",
    "family": "command",
    "name": "proxy",
-   "site": "hermes_cli/subcommands/gateway.py:350",
+   "site": "hermes_cli/subcommands/gateway.py:334",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1190,7 +1190,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#proxy providers",
    "family": "command",
    "name": "proxy providers",
-   "site": "hermes_cli/subcommands/gateway.py:366",
+   "site": "hermes_cli/subcommands/gateway.py:350",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1198,7 +1198,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#proxy start",
    "family": "command",
    "name": "proxy start",
-   "site": "hermes_cli/subcommands/gateway.py:358",
+   "site": "hermes_cli/subcommands/gateway.py:342",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1206,7 +1206,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#proxy status",
    "family": "command",
    "name": "proxy status",
-   "site": "hermes_cli/subcommands/gateway.py:365",
+   "site": "hermes_cli/subcommands/gateway.py:349",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4163,10 +4163,18 @@
    "detail": null
   },
   {
+   "id": "command:scripts/releases/catalog_feeds.py#publish",
+   "family": "command",
+   "name": "publish",
+   "site": "scripts/releases/catalog_feeds.py:47",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
    "id": "command:scripts/releases/cdn77.py#prefetch",
    "family": "command",
    "name": "prefetch",
-   "site": "scripts/releases/cdn77.py:173",
+   "site": "scripts/releases/cdn77.py:191",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4174,7 +4182,7 @@
    "id": "command:scripts/releases/cdn77.py#purge",
    "family": "command",
    "name": "purge",
-   "site": "scripts/releases/cdn77.py:170",
+   "site": "scripts/releases/cdn77.py:188",
    "unit": "acp_adapter/",
    "detail": null
   },

@@ -9,9 +9,9 @@ Coverage is a **surface** measure, not behavioral proof:
 - **route** — present when the path (or a static two-segment prefix) appears in a Rust server module.
 - **env** — present when the variable name appears in the counterpart sources for its site.
 
-- Upstream pin: `v1.0.6` `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0` (`parity/UPSTREAM-PIN.json`)
+- Upstream pin: `v1.0.7` `364f6582025d4c9c85690e1030924699f175b02d` (`parity/UPSTREAM-PIN.json`)
 - CLI families: **65**; Rust front door present: **26**; families with at least one flag present: **16**
-- Totals: command **188/565**, flag **212/2514**, route **26/468**, env **9/572**
+- Totals: command **188/566**, flag **212/2514**, route **26/468**, env **9/573**
 
 Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
@@ -19,10 +19,10 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 
 | Family | Inventory | CLI-family items | Other-site items | Present | Balanced |
 |---|---|---|---|---|---|
-| command | 565 | 297 | 268 | 188/565 | yes |
-| flag | 2,514 | 572 | 1,942 | 212/2,514 | yes |
+| command | 566 | 297 | 269 | 188/566 | yes |
+| flag | 2,514 | 571 | 1,943 | 212/2,514 | yes |
 | route | 468 | — | 468 | 26/468 | yes |
-| env | 572 | — | 572 | 9/572 | yes |
+| env | 573 | — | 573 | 9/573 | yes |
 
 ## CLI families (command + flag inventory)
 
@@ -52,7 +52,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | `dump` | `dump.py` | yes | 1/1 | 0/1 | partial | — | front door: yes; flags 0/1; commands 1/1 |
 | `egress` | `egress.py` | no | 0/1 | — | gap | L7 9/9 | front door: no; commands 0/1; CLI-COVERAGE records the family as absent |
 | `fallback` | `fallback.py` | no | 0/6 | 0/1 | gap | L4 20/20, L6 18/18 | front door: no; flags 0/1; commands 0/6; CLI-COVERAGE records the family as absent |
-| `gateway` | `gateway.py` | yes | 21/21 | 2/22 | partial | L9 12/12 | front door: yes; flags 2/22; commands 21/21 |
+| `gateway` | `gateway.py` | yes | 21/21 | 2/21 | partial | L9 12/12 | front door: yes; flags 2/21; commands 21/21 |
 | `gui` | `gui.py` | no | 0/1 | 0/13 | gap | L12 7/7 | front door: no; flags 0/13; commands 0/1; CLI-COVERAGE records the family as absent |
 | `hooks` | `hooks.py` | yes | 5/5 | 1/4 | partial | — | front door: yes; flags 1/4; commands 5/5 |
 | `import` | `import_cmd.py` | no | 0/1 | 0/5 | gap | L18 1/6, L3 12/12 | front door: no; flags 0/5; commands 0/1; CLI-COVERAGE records the family as absent; lane L18 1/6, L3 12/12 open: L18-01 `agent/anchors.py`, `agent/codex_persistent_turn.py`,; L18-02 `hermes_cli/import_record.py`,; +3 more |
@@ -100,8 +100,8 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 |---|---|---|---|---|---|
 | `optional-skills/` | 141 | 0 | gap | — | optional-skill script content; the skills hub installs it, it is not a compiled front-door command |
 | `skills/` | 37 | 0 | gap | L10 8/8 | bundled skill script content; not a compiled front-door command |
+| `scripts/` | 35 | 0 | gap | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
 | `hermes_cli/` | 34 | 0 | gap | L16 13/13 | non-subcommand CLI modules; see the per-family rows |
-| `scripts/` | 34 | 0 | gap | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
 | `pm/` | 10 | 0 | gap | L14 6/6 | upstream package-manager scripts; the Rust `pm` command implements the front-door subset (L11-08) |
 | `evals/` | 7 | 0 | gap | — | upstream evaluation harness; not shipped |
 | `plugins/` | 4 | 0 | gap | L10 8/8 | plugin-provided dashboard routes; plugin host parity is L10-02 |
@@ -112,7 +112,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
 | `optional-skills/` | 645 | 0 | gap | — | optional-skill script content; the skills hub installs it, it is not a compiled front-door command |
-| `scripts/` | 557 | 4 | partial | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
+| `scripts/` | 558 | 4 | partial | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
 | `skills/` | 308 | 31 | partial | L10 8/8 | bundled skill script content; not a compiled front-door command; 31/308 present |
 | `evals/` | 213 | 0 | gap | — | upstream evaluation harness; not shipped |
 | `hermes_cli/` | 110 | 59 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 59/110 present |
@@ -140,7 +140,7 @@ Regenerate: `scripts/parity/reconcile-obligations.py --write`
 | Site | Items | Present | Status | Lane | Reason |
 |---|---|---|---|---|---|
 | `hermes_cli/` | 141 | 6 | partial | L16 13/13 | non-subcommand CLI modules; see the per-family rows; 6/141 present |
-| `scripts/` | 98 | 0 | gap | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
+| `scripts/` | 99 | 0 | gap | L14 6/6 | upstream installer/update scripts; the candidate evidence is scripts/install.sh, not these command surfaces |
 | `evals/` | 84 | 0 | gap | — | upstream evaluation harness; not shipped |
 | `agent/` | 62 | 0 | gap | L16 13/13 | agent-internal command surfaces; the Rust agent loop exists, but these are not front-door commands; 0/62 present |
 | `gateway/` | 43 | 0 | gap | L9 12/12 | gateway ingress routes; a Rust gateway exists but route parity is L9-01; 0/43 present |

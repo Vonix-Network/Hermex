@@ -31,13 +31,13 @@ def normalize(text: str) -> str:
     return re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?\b", "<ts>", text)
 
 
-def run(oracle: str, args: list[str], home: Path) -> tuple[int, str, str]:
+def run(oracle: str, args: list[str], home: Path, timeout: int = 120) -> tuple[int, str, str]:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home),
         "HERMES_HOME": str(home / ".hermes"), "TERM": "dumb", "NO_COLOR": "1",
         "LANG": "C.UTF-8", "PYTHONIOENCODING": "utf-8",
     }
-    p = subprocess.run([oracle, *args], capture_output=True, text=True, env=env, timeout=120)
+    p = subprocess.run([oracle, *args], capture_output=True, text=True, env=env, timeout=timeout)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -45,14 +45,19 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cases", default="parity/app-cases")
     ap.add_argument("--oracle", required=True)
+    ap.add_argument("--timeout", type=int, default=120)
+    ap.add_argument("--only", action="append", default=[],
+                    help="record only these case stems (repeatable)")
     a = ap.parse_args()
     tomls = sorted(Path(a.cases).glob("*.toml"))
+    if a.only:
+        tomls = [p for p in tomls if p.stem in set(a.only)]
     if not tomls:
         print(f"no cases under {a.cases}", file=sys.stderr)
         return 2
     for p in tomls:
         with tempfile.TemporaryDirectory(prefix="cli-record-", ignore_cleanup_errors=True) as sb:
-            rc, out, err = run(a.oracle, parse_case(p), Path(sb))
+            rc, out, err = run(a.oracle, parse_case(p), Path(sb), a.timeout)
         out, err = normalize(out), normalize(err)
         p.with_suffix(".stdout").write_text(out, encoding="utf-8")
         p.with_suffix(".stderr").write_text(err, encoding="utf-8")

@@ -9,6 +9,8 @@ and writes one merged file per family plus an index with exact counts.
 Usage:
   scripts/parity/fetch-obligations.py --summary /path/to/obligations.json
   scripts/parity/fetch-obligations.py --result-id <sha>
+  scripts/parity/fetch-obligations.py --inline /path/to/complete-ledger.json \
+      --result-id <synthetic-id> --summary-out parity/OBLIGATIONS.summary.json
 """
 from __future__ import annotations
 
@@ -55,17 +57,30 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--summary")
     ap.add_argument("--result-id")
+    ap.add_argument("--inline", help="complete obligations JSON exported inline (with obligations[])")
+    ap.add_argument("--summary-out", help="also write the inline ledger summary JSON here")
+    ap.add_argument("--note", default="Generated from the inline obligations export; per-family item exports are in parity/inventory/.")
     ap.add_argument("--out", default="parity/inventory")
     args = ap.parse_args()
 
     result_id = args.result_id
     families_meta: list[dict] = []
-    if args.summary:
+    inline_by_family: dict[str, list[dict]] = {}
+    inline_ledger: dict | None = None
+    if args.inline:
+        inline_ledger = json.loads(Path(args.inline).read_text(encoding="utf-8"))
+        families_meta = [dict(f) for f in inline_ledger.get("families", [])]
+        for item in inline_ledger.get("obligations", []):
+            family = item.get("family")
+            if family in FAMILIES:
+                inline_by_family.setdefault(family, []).append(item)
+        result_id = result_id or "inline-obligations"
+    elif args.summary:
         summary = json.loads(Path(args.summary).read_text(encoding="utf-8"))
         result_id = summary["delivery"]["result_id"]
         families_meta = [dict(f) for f in summary.get("families", [])]
     if not result_id:
-        print("need --summary or --result-id", file=sys.stderr)
+        print("need --summary, --inline or --result-id", file=sys.stderr)
         return 2
 
     out_dir = Path(args.out)
@@ -73,7 +88,11 @@ def main() -> int:
     index = {"result_id": result_id, "families": {}, "generated_by": "scripts/parity/fetch-obligations.py"}
 
     for family in FAMILIES:
-        items, total = collect(result_id, family)
+        if args.inline:
+            items = inline_by_family.get(family, [])
+            total = len(items)
+        else:
+            items, total = collect(result_id, family)
         path = out_dir / f"{family}.json"
         path.write_text(json.dumps({"family": family, "total": total, "items": items}, indent=1), encoding="utf-8")
         index["families"][family] = {
@@ -93,10 +112,18 @@ def main() -> int:
                 "total": meta.get("count"),
                 "completeness": meta.get("completeness"),
                 "detectors": meta.get("detectors"),
-                "note": "not exported, too large; re-read with `rust-anything result`",
+                "note": "not exported; summary only",
             }
 
     (out_dir / "index.json").write_text(json.dumps(index, indent=1), encoding="utf-8")
+    if args.inline and args.summary_out and inline_ledger is not None:
+        Path(args.summary_out).write_text(json.dumps({
+            "schema": inline_ledger.get("schema"),
+            "language": inline_ledger.get("language"),
+            "shape": inline_ledger.get("shape"),
+            "families": families_meta,
+            "note": args.note,
+        }, indent=1), encoding="utf-8")
     print(f"\nwrote {out_dir}/index.json")
     return 0
 

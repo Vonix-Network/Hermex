@@ -55,7 +55,7 @@ pub const PROTOCOL_VERSION: u64 = 1;
 /// Agent name advertised in `initialize`.
 pub const AGENT_NAME: &str = "hermes-agent";
 /// Agent version advertised in `initialize`.
-pub const AGENT_VERSION: &str = "1.0.6-p1";
+pub const AGENT_VERSION: &str = "1.0.7";
 /// Environment variable consulted when no token is configured explicitly.
 pub const AUTH_TOKEN_ENV: &str = "HERMES_ACP_TOKEN";
 /// Stable auth-method id for the token method.

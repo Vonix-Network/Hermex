@@ -1744,8 +1744,22 @@ async fn search_sessions(state: &Arc<ServerState>, request: &Request) -> Respons
     let search_query = query.clone();
     let home = state.config.profile.clone();
     let result = run_blocking(move || {
-        let store = SessionStore::open(&home)?;
-        store.search_messages(&search_query, limit, session.as_deref())
+        // The oracle's web search treats a never-initialized or zero-byte profile
+        // database as an empty corpus (upstream 503 -> `{"results": []}`), not an
+        // internal error; only an unreadable existing database fails the request.
+        let state_path = home.state_path();
+        let empty_store = !state_path.exists()
+            || std::fs::metadata(&state_path)
+                .map(|meta| meta.len() == 0)
+                .unwrap_or(false);
+        if !empty_store {
+            return SessionStore::open(&home)?.search_messages(
+                &search_query,
+                limit,
+                session.as_deref(),
+            );
+        }
+        Ok(Vec::new())
     })
     .await;
     match result {

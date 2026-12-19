@@ -1420,6 +1420,162 @@ fn web_config_section(context: &ToolContext) -> Option<Value> {
     value.get("web").cloned()
 }
 
+/// User-managed website blocklist policy (`security.website_blocklist` plus the managed overlay).
+/// Policy errors fail open (matching the oracle); rules are evaluated only when explicitly enabled.
+#[derive(Clone, Debug)]
+struct WebsiteBlock {
+    host: String,
+    rule: String,
+    source: String,
+}
+
+impl WebsiteBlock {
+    fn message(&self) -> String {
+        format!(
+            "Blocked by website policy: '{}' matched rule '{}' from {}",
+            self.host, self.rule, self.source
+        )
+    }
+
+    fn metadata(&self) -> Value {
+        json!({"host": self.host, "rule": self.rule, "source": self.source})
+    }
+}
+
+fn normalize_policy_host(raw: &str) -> Option<String> {
+    let host = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    Some(host.strip_prefix("www.").unwrap_or(&host).to_owned())
+}
+
+fn normalize_policy_rule(raw: &str) -> Option<String> {
+    let mut value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() || value.starts_with('#') {
+        return None;
+    }
+    if let Some((_, rest)) = value.split_once("://") {
+        value = rest.split('/').next().unwrap_or("").to_owned();
+    } else {
+        value = value.split('/').next().unwrap_or("").to_owned();
+    }
+    normalize_policy_host(&value)
+}
+
+fn wildcard_match(pattern: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0usize, 0usize);
+    let (mut star, mut mark) = (usize::MAX, 0usize);
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == b'*' {
+            star = p;
+            p += 1;
+            mark = t;
+        } else if star != usize::MAX {
+            p = star + 1;
+            mark += 1;
+            t = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == b'*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+fn policy_host_matches(host: &str, pattern: &str) -> bool {
+    if pattern.is_empty() || host.is_empty() {
+        return false;
+    }
+    if pattern.contains('*') {
+        return wildcard_match(pattern.as_bytes(), host.as_bytes());
+    }
+    host == pattern || host.ends_with(&format!(".{pattern}"))
+}
+
+fn read_shared_blocklist(path: &Path) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(normalize_policy_rule)
+        .collect()
+}
+
+fn website_policy_rules(context: &ToolContext) -> Option<Vec<(String, String)>> {
+    let home = context.profile_home()?;
+    let config = crate::config::load_unexpanded(home.as_ref(), false).ok()?;
+    let value = serde_json::to_value(config).ok()?;
+    let blocklist = value
+        .get("security")
+        .and_then(|security| security.get("website_blocklist"))
+        .and_then(Value::as_object)?;
+    let enabled = blocklist
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !enabled {
+        return None;
+    }
+    let domains = blocklist
+        .get("domains")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let shared_files = blocklist
+        .get("shared_files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut rules: Vec<(String, String)> = Vec::new();
+    for domain in domains.iter().filter_map(Value::as_str) {
+        if let Some(rule) = normalize_policy_rule(domain) {
+            rules.push((rule, "config".to_owned()));
+        }
+    }
+    for shared in shared_files.iter().filter_map(Value::as_str) {
+        let trimmed = shared.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(rest))
+                .unwrap_or_else(|| PathBuf::from(trimmed))
+        } else {
+            PathBuf::from(trimmed)
+        };
+        let path = if expanded.is_absolute() {
+            expanded
+        } else {
+            home.root.join(expanded)
+        };
+        let source = path.to_string_lossy().into_owned();
+        for rule in read_shared_blocklist(&path) {
+            rules.push((rule, source.clone()));
+        }
+    }
+    Some(rules)
+}
+
+fn website_policy_block(context: &ToolContext, raw_host: &str) -> Option<WebsiteBlock> {
+    let host = normalize_policy_host(raw_host)?;
+    let rules = website_policy_rules(context)?;
+    rules.into_iter().find_map(|(rule, source)| {
+        policy_host_matches(&host, &rule).then(|| WebsiteBlock {
+            host: host.clone(),
+            rule,
+            source,
+        })
+    })
+}
+
 fn boolish(value: Option<&Value>, default: bool) -> bool {
     match value {
         None | Some(Value::Null) => default,
@@ -2873,6 +3029,9 @@ fn extract_one(
         Ok(parsed) => parsed,
         Err(message) => return ExtractedPage::failed(raw_url, message),
     };
+    if let Some(block) = website_policy_block(context, &parsed.host.as_str()) {
+        return ExtractedPage::failed(raw_url, block.message());
+    }
     if let Err(message) = check_target_allowed(&parsed, config.ssrf_mode()) {
         return ExtractedPage::failed(raw_url, message);
     }
@@ -2880,7 +3039,10 @@ fn extract_one(
         // A cached page's post-redirect URL is re-judged: a blocklist or an
         // address change after caching must still bite.
         let final_allowed = match parse_url(&hit.final_url) {
-            Ok(final_url) => check_target_allowed(&final_url, config.ssrf_mode()).is_ok(),
+            Ok(final_url) => {
+                check_target_allowed(&final_url, config.ssrf_mode()).is_ok()
+                    && website_policy_block(context, &final_url.host.as_str()).is_none()
+            }
             Err(_) => true,
         };
         if final_allowed {
@@ -2907,6 +3069,9 @@ fn extract_one(
         Err(message) => return ExtractedPage::failed(raw_url, message),
     };
     let final_url = response.final_url.to_url_string();
+    if let Some(block) = website_policy_block(context, &response.final_url.host.as_str()) {
+        return ExtractedPage::failed(raw_url, block.message());
+    }
     if response.status != 200 || should_recover(response.status, &response.body) {
         if config.recovery_enabled() && should_recover(response.status, &response.body) {
             if let Some(recovered) = recover_page(config, context, raw_url) {
@@ -3011,6 +3176,15 @@ fn web_extract_handler(
     let mut results: Vec<Value> = Vec::with_capacity(urls.len());
     for url in &urls {
         context.check()?;
+        if let Ok(parsed) = parse_url(url) {
+            if let Some(block) = website_policy_block(context, &parsed.host.as_str()) {
+                let message = block.message();
+                let mut entry = document_entry(url, "", "", Some(&message), None);
+                entry["blocked_by_policy"] = block.metadata();
+                results.push(entry);
+                continue;
+            }
+        }
         let page = extract_one(config, context, &settings, url);
         let error = page.error.clone();
         let content = if page.raw_content.is_empty() {
@@ -3048,6 +3222,9 @@ fn jina_extract_handler(
     }
     let target =
         parse_url(&raw_url).map_err(|e| ToolError::handler(format!("Invalid URL: {e}")))?;
+    if let Some(block) = website_policy_block(context, &target.host.as_str()) {
+        return Err(ToolError::handler(block.message()));
+    }
     // The provider seam is checked before any resolution or dial: a missing
     // reader is a configuration refusal, not a network failure.
     let Some(reader_raw) = config

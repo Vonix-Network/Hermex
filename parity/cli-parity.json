@@ -9,13 +9,13 @@
   "oracle_exit": 0,
   "rust_exit": 0,
   "oracle_stdout_head": [
-   "Hermes Agent v1.0.4 (2026.9.24) \u00b7 upstream e8639fd4 \u00b7 local 3158e077 (+27492 carried commits)",
-   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4",
+   "Hermes Agent v1.0.7 (2026.9.24) \u00b7 stable \u00b7 local 364f6582025d",
+   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.7",
    "Install method: git"
   ],
   "rust_stdout_head": [
-   "Hermes Agent v1.0.4 (2026.9.24) \u00b7 upstream e8639fd4 \u00b7 local 3158e077 (+27492 carried commits)",
-   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.4",
+   "Hermes Agent v1.0.7 (2026.9.24) \u00b7 stable \u00b7 local 364f6582025d",
+   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.7",
    "Install method: git"
   ]
  },

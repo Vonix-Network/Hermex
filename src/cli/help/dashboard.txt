@@ -37,4 +37,4 @@ options:
 
 `hermes dashboard` is deprecated: the gateway's Webapp (`hermes webapp`) and
 Hermes Desktop replace it. See what a move would do with `hermes gateway
-migrate --backends --apply --dry-run`.
+migrate --backends`.

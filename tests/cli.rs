@@ -1062,11 +1062,11 @@ fn operational_preflights_are_local_deterministic_and_profile_scoped() {
     assert_eq!(report["checks"]["config"]["status"], "missing");
     assert_eq!(report["checks"]["redaction"]["credentials_read"], false);
     assert_eq!(report["checks"]["packaging"]["status"], "ready");
-    assert_eq!(report["release"]["version"], "1.0.6-p1");
+    assert_eq!(report["release"]["version"], "1.0.7");
     assert_eq!(report["release"]["date"], "2026.9.24");
     assert_eq!(
         report["release"]["upstream_commit"],
-        "0d1146454c1f98757ec420f14ab480c29dc8367e"
+        "364f6582025d4c9c85690e1030924699f175b02d"
     );
 
     let alpha = run_cli(&[
@@ -1174,7 +1174,7 @@ fn config_check_reports_version_missing_keys_and_emits_no_values() {
     assert_eq!(report["mutations"], json!([]));
     assert_eq!(report["checks"]["config"]["status"], "ok");
     assert_eq!(report["checks"]["config"]["current_version"], 12);
-    assert_eq!(report["checks"]["config"]["latest_version"], 58);
+    assert_eq!(report["checks"]["config"]["latest_version"], 59);
     assert_eq!(report["checks"]["config"]["update_available"], true);
     assert_eq!(
         report["missing_config_keys"],
@@ -1194,7 +1194,7 @@ fn config_check_reports_version_missing_keys_and_emits_no_values() {
     // Nested mappings recurse like upstream get_missing_config_fields.
     fs::write(
         root.join("config.yaml"),
-        "_config_version: 58\nmodel: ''\nproviders: {}\nfallback_providers: []\ntoolsets: []\ndatabase: {}\nagent: {}\n",
+        "_config_version: 59\nmodel: ''\nproviders: {}\nfallback_providers: []\ntoolsets: []\ndatabase: {}\nagent: {}\n",
     )
     .unwrap();
     let report: Value =
@@ -1225,7 +1225,7 @@ fn config_check_reports_version_missing_keys_and_emits_no_values() {
     .unwrap();
     assert_eq!(alpha["checks"]["profile"]["name"], "alpha");
     assert_eq!(alpha["checks"]["config"]["status"], "missing");
-    assert_eq!(alpha["checks"]["config"]["current_version"], 58);
+    assert_eq!(alpha["checks"]["config"]["current_version"], 59);
     assert_eq!(alpha["missing_config_keys"], json!([]));
 
     std::env::remove_var("HERMES_HOME");
@@ -1255,7 +1255,7 @@ fn ignored_user_config_refuses_writes_and_never_reads_the_user_file() {
     let check = run_cli(&["hermes", "--ignore-user-config", "config", "check"]).unwrap();
     let check: Value = serde_json::from_str(&check).unwrap();
     assert_eq!(check["checks"]["config"]["status"], "ignored");
-    assert_eq!(check["checks"]["config"]["current_version"], 58);
+    assert_eq!(check["checks"]["config"]["current_version"], 59);
     assert_eq!(check["missing_config_keys"], json!([]));
 
     // Settings-changing commands are refused, upstream-style, and the

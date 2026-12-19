@@ -32,22 +32,27 @@ fn packaging_files_exist() {
 }
 
 #[test]
-fn install_script_installs_launcher_tray_shortcuts_and_autostart() {
+fn install_script_installs_both_exes_with_opt_in_tray_and_autostart() {
     let script = read_repo_file("packaging/windows/install.ps1");
     for needle in [
         "hermex-tray.ps1",
         "start-hermex.cmd",
         "hermex.exe",
+        "hermex-desktop.exe",
+        "DesktopSource",
         "Programs\\Hermex",
         "HermexGateway",
         "Hermex.lnk",
-        "HermexTray.lnk",
+        "Hermex CLI.lnk",
+        "Hermex Tray.lnk",
         "uninstall.ps1",
         "ScheduledTask",
         "PATH",
         "Start Menu",
         "Startup",
         ".hermex",
+        "[switch]$Autostart",
+        "[switch]$Tray",
     ] {
         assert!(
             script.contains(needle),
@@ -55,8 +60,20 @@ fn install_script_installs_launcher_tray_shortcuts_and_autostart() {
         );
     }
     assert!(
+        script.contains("$launchShortcut.TargetPath = $DesktopTargetExe"),
+        "install.ps1 default Start Menu shortcut must launch Hermex Desktop"
+    );
+    assert!(
+        script.contains("$cliShortcut.TargetPath = $StartCmd"),
+        "install.ps1 must keep the classic CLI/start-hermex.cmd shortcut"
+    );
+    assert!(
         script.contains("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File"),
         "install.ps1 tray shortcut must launch hermex-tray.ps1 hidden"
+    );
+    assert!(
+        script.contains("No background service, tray icon or autostart is installed by default"),
+        "install.ps1 must document that tray/autostart are opt-in only"
     );
 }
 
@@ -113,7 +130,7 @@ fn start_cmd_starts_hidden_gateway_and_opens_dashboard() {
 }
 
 #[test]
-fn uninstall_removes_task_shortcuts_and_path_entry() {
+fn uninstall_removes_both_exes_task_shortcuts_and_path_entry() {
     let script = read_repo_file("packaging/windows/uninstall.ps1");
     for needle in [
         "Unregister-ScheduledTask",
@@ -121,6 +138,8 @@ fn uninstall_removes_task_shortcuts_and_path_entry() {
         "Hermex.lnk",
         "HermexTray.lnk",
         "Programs\\Hermex",
+        "hermex.exe",
+        "hermex-desktop.exe",
         ".hermex",
         "Start Menu",
         "Path",
@@ -134,13 +153,15 @@ fn uninstall_removes_task_shortcuts_and_path_entry() {
 }
 
 #[test]
-fn msix_manifest_matches_packaging_version_and_full_trust_entrypoint() {
+fn msix_manifest_matches_packaging_version_and_full_trust_entrypoints() {
     let manifest = read_repo_file("packaging/windows/AppxManifest.xml");
     for needle in [
         "Name=\"Vonix.Hermex\"",
         "Publisher=\"CN=Vonix\"",
         "rescap:Capability Name=\"runFullTrust\"",
         "Id=\"Hermex\"",
+        "Executable=\"hermex-desktop.exe\"",
+        "Id=\"HermexCLI\"",
         "Executable=\"hermex.exe\"",
         "EntryPoint=\"Windows.FullTrustApplication\"",
         "<DisplayName>Hermex</DisplayName>",
@@ -181,6 +202,8 @@ fn build_msix_stages_assets_packs_with_makeappx_and_documents_add_appxpackage() 
         "Hermex.msix",
         "signtool",
         "CertPath",
+        "DesktopSource",
+        "hermex-desktop.exe",
     ] {
         assert!(
             script.contains(needle),
@@ -188,7 +211,12 @@ fn build_msix_stages_assets_packs_with_makeappx_and_documents_add_appxpackage() 
         );
     }
     let readme = read_repo_file("packaging/windows/README.md");
-    for needle in ["Add-AppxPackage", "build-msix.ps1", "AppxManifest.xml"] {
+    for needle in [
+        "Add-AppxPackage",
+        "build-msix.ps1",
+        "AppxManifest.xml",
+        "hermex-desktop.exe",
+    ] {
         assert!(
             readme.contains(needle),
             "packaging/windows/README.md must contain {needle:?}"
@@ -216,4 +244,32 @@ fn build_script_stages_windows_zip() {
         script.contains("mkdir -p -- \"$STAGE_DIR\""),
         "build script must create the staging directory when dist/ is absent"
     );
+}
+
+#[test]
+fn desktop_perf_harness_and_doc_exist() {
+    for relative in [
+        "scripts/desktop-perf/measure-desktop.ps1",
+        "scripts/desktop-perf/README.md",
+        "docs/DESKTOP-PERF.md",
+    ] {
+        assert!(
+            repo_path(relative).is_file(),
+            "missing desktop perf file: {relative}"
+        );
+    }
+    let script = read_repo_file("scripts/desktop-perf/measure-desktop.ps1");
+    for needle in [
+        "hermex-desktop",
+        "Stopwatch",
+        "WorkingSet64",
+        "Compress",
+        "SHA256",
+        "OutJson",
+    ] {
+        assert!(
+            script.contains(needle),
+            "measure-desktop.ps1 must contain {needle:?}"
+        );
+    }
 }

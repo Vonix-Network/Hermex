@@ -5,9 +5,10 @@ Uninstall the Hermex (Hermes Agent Rust candidate) distribution for the current 
 .DESCRIPTION
 Removes the Scheduled Task HermexGateway, Startup-folder shortcuts, Start Menu
 shortcuts, removes %LOCALAPPDATA%\Programs\Hermex from the user PATH, deletes
-the install directory (including its bundled skills copy), and leaves
-%USERPROFILE%\.hermex intact unless -Purge is supplied — that profile home
-holds the seeded `.hermex\skills` tree and every user-edited skill.
+the install directory (hermex.exe and hermex-desktop.exe, helper scripts and the
+bundled skills copy), and leaves %USERPROFILE%\.hermex intact unless -Purge is
+supplied — that profile home holds the seeded `.hermex\skills` tree and every
+user-edited skill.
 
 .PARAMETER Purge
 Also delete the profile home %USERPROFILE%\.hermex (configuration, state,
@@ -27,6 +28,10 @@ param(
 $ErrorActionPreference = "Stop"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Hermex"
+$InstalledExes = @(
+    (Join-Path $InstallDir "hermex.exe"),
+    (Join-Path $InstallDir "hermex-desktop.exe")
+)
 $ProfileDir = Join-Path $env:USERPROFILE ".hermex"
 $StartupDir = [Environment]::GetFolderPath("Startup")
 $ShortcutPaths = @(
@@ -62,7 +67,7 @@ foreach ($shortcutPath in $ShortcutPaths) {
 
 if (Test-Path -LiteralPath $StartMenuDir) {
     Remove-Item -LiteralPath $StartMenuDir -Recurse -Force
-    Write-Host "Removed Start Menu shortcuts $StartMenuDir"
+    Write-Host "Removed Start Menu shortcuts $StartMenuDir (Hermex Desktop, Hermex CLI, Hermex Tray)"
 }
 
 $userPath = try {
@@ -95,12 +100,23 @@ if (-not [string]::IsNullOrWhiteSpace($userPath)) {
     }
 }
 
+foreach ($exe in $InstalledExes) {
+    if (Test-Path -LiteralPath $exe -PathType Leaf) {
+        try {
+            Remove-Item -LiteralPath $exe -Force
+            Write-Host "Removed $exe"
+        } catch {
+            Write-Warning "Could not remove $exe (is $([System.IO.Path]::GetFileName($exe)) still running?): $($_.Exception.Message)"
+        }
+    }
+}
+
 if (Test-Path -LiteralPath $InstallDir) {
     try {
         Remove-Item -LiteralPath $InstallDir -Recurse -Force
         Write-Host "Removed $InstallDir"
     } catch {
-        Write-Warning "Could not remove $InstallDir (is hermex.exe or hermex-tray.ps1 still running?): $($_.Exception.Message)"
+        Write-Warning "Could not remove $InstallDir (is hermex.exe, hermex-desktop.exe or hermex-tray.ps1 still running?): $($_.Exception.Message)"
     }
 }
 

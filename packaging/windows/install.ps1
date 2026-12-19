@@ -3,36 +3,47 @@
 Install the Hermex (Hermes Agent Rust candidate) distribution for the current Windows user.
 
 .DESCRIPTION
-Copies hermex.exe (renamed from the built hermes-agent-rs.exe), the Windows
-launcher scripts and the bundled skills tree into %LOCALAPPDATA%\Programs\Hermex,
-adds that directory to the user PATH, creates %USERPROFILE%\.hermex with a
-best-effort current-user-only ACL, and creates Start Menu shortcuts (Hermex launcher and Hermex Tray). With
--Autostart a per-user Scheduled Task (HermexGateway) starts `gateway run` at
-logon; with -Tray a Startup shortcut runs the tray app at logon.
+Unified per-user install: copies hermex.exe (the bundled backend/CLI, renamed from the
+built hermes-agent-rs.exe) and hermex-desktop.exe (the Tauri v2 desktop UI) plus the
+Windows helper scripts and bundled skills tree into %LOCALAPPDATA%\Programs\Hermex,
+adds that directory to the user PATH, creates %USERPROFILE%\.hermex with a best-effort
+current-user-only ACL, and creates Start Menu shortcuts. Hermex Desktop
+(hermex-desktop.exe) is the default launcher; the classic CLI / browser-dashboard
+launcher (start-hermex.cmd) and the tray menu remain available as separate shortcuts.
+
+No background service, tray icon or autostart is installed by default. With -Autostart a
+per-user Scheduled Task (HermexGateway) starts `gateway run` at logon; with -Tray a
+Startup shortcut runs the tray app at logon. Both are explicit opt-in flags.
 
 .PARAMETER Source
 Path to hermex.exe (or the built hermes-agent-rs.exe). Defaults to the standard
-cross-build locations.
+install/staging/cross-build locations.
+
+.PARAMETER DesktopSource
+Path to hermex-desktop.exe (Tauri desktop shell). Defaults to the staging directory
+beside install.ps1 or the cross-build locations.
 
 .PARAMETER Autostart
 Register the per-user Scheduled Task HermexGateway to run
-`hermex.exe gateway run` at logon.
+`hermex.exe gateway run` at logon (opt-in; off by default).
 
 .PARAMETER Tray
-Create a Startup-folder shortcut for the tray app (hermex-tray.ps1).
+Create a Startup-folder shortcut for the tray app (hermex-tray.ps1) (opt-in; off by
+default).
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\packaging\windows\install.ps1
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\packaging\windows\install.ps1 -Source .\hermes-agent-rs.exe -Autostart
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\install.ps1 -Source .\hermes-agent-rs.exe -DesktopSource .\hermex-desktop.exe -Autostart
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .\packaging\windows\install.ps1 -Source .\hermes-agent-rs.exe -Tray
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\install.ps1 -Tray
 #>
 [CmdletBinding()]
 param(
     [string]$Source = "",
+    [string]$DesktopSource = "",
     [switch]$Autostart,
     [switch]$Tray
 )
@@ -42,7 +53,9 @@ $ErrorActionPreference = "Stop"
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Hermex"
 $ExeName = "hermex.exe"
 $BuiltExeName = "hermes-agent-rs.exe"
+$DesktopExeName = "hermex-desktop.exe"
 $TargetExe = Join-Path $InstallDir $ExeName
+$DesktopTargetExe = Join-Path $InstallDir $DesktopExeName
 $TrayScript = Join-Path $InstallDir "hermex-tray.ps1"
 $StartCmd = Join-Path $InstallDir "start-hermex.cmd"
 $ProfileDir = Join-Path $env:USERPROFILE ".hermex"
@@ -72,17 +85,44 @@ if ([string]::IsNullOrWhiteSpace($Source) -or -not (Test-Path -LiteralPath $Sour
     throw "$ExeName not found. Build it with scripts/windows-build.sh for x86_64-pc-windows-gnu, or pass -Source <path> (hermes-agent-rs.exe is accepted and installed as $ExeName)."
 }
 
+if ([string]::IsNullOrWhiteSpace($DesktopSource)) {
+    $desktopCandidates = @(
+        (Join-Path $PSScriptRoot "$DesktopExeName"),
+        (Join-Path $PSScriptRoot "..\..\desktop\tauri\target\release\$DesktopExeName"),
+        (Join-Path $PSScriptRoot "..\target\release\$DesktopExeName")
+    )
+    foreach ($candidate in $desktopCandidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $DesktopSource = $candidate
+            break
+        }
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($DesktopSource) -or -not (Test-Path -LiteralPath $DesktopSource -PathType Leaf)) {
+    throw "$DesktopExeName not found. Build it with the Tauri v2 CI job (desktop.yml) or pass -DesktopSource <path>; the unified Hermex install ships both $ExeName and $DesktopExeName."
+}
+
 $Source = (Resolve-Path -LiteralPath $Source).Path
+$DesktopSource = (Resolve-Path -LiteralPath $DesktopSource).Path
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-if (Test-Path -LiteralPath $TargetExe -PathType Leaf) {
-    Copy-Item -LiteralPath $TargetExe -Destination ($TargetExe + ".prev") -Force
-    Write-Host "Kept previous binary at $TargetExe.prev"
+foreach ($pair in @(
+    @($TargetExe, $Source, $ExeName),
+    @($DesktopTargetExe, $DesktopSource, $DesktopExeName)
+)) {
+    $target = $pair[0]
+    $from = $pair[1]
+    $label = $pair[2]
+    if (Test-Path -LiteralPath $target -PathType Leaf) {
+        Copy-Item -LiteralPath $target -Destination ($target + ".prev") -Force
+        Write-Host "Kept previous $label at $target.prev"
+    }
+    if ($from.TrimEnd('\').ToLowerInvariant() -ne $target.TrimEnd('\').ToLowerInvariant()) {
+        Copy-Item -LiteralPath $from -Destination $target -Force
+    }
+    Write-Host "Installed $target"
 }
-if ($Source.TrimEnd('\').ToLowerInvariant() -ne $TargetExe.TrimEnd('\').ToLowerInvariant()) {
-    Copy-Item -LiteralPath $Source -Destination $TargetExe -Force
-}
-Write-Host "Installed $TargetExe"
 
 foreach ($name in @("hermex-tray.ps1", "start-hermex.cmd", "uninstall.ps1")) {
     $from = Join-Path $PSScriptRoot $name
@@ -174,16 +214,24 @@ if ($icacls -and -not [string]::IsNullOrWhiteSpace($env:USERNAME)) {
     Write-Warning "icacls.exe is unavailable; could not restrict ACLs on $ProfileDir."
 }
 
-# Start Menu shortcuts: launcher and tray.
+# Start Menu shortcuts: Hermex Desktop is the default launcher; classic CLI/dashboard and
+# tray remain separate shortcuts. Nothing starts at logon unless -Autostart/-Tray is passed.
 New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
 $wsh = New-Object -ComObject WScript.Shell
 
 $launchShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermex.lnk"))
-$launchShortcut.TargetPath = $StartCmd
+$launchShortcut.TargetPath = $DesktopTargetExe
 $launchShortcut.WorkingDirectory = $InstallDir
-$launchShortcut.WindowStyle = 7
-$launchShortcut.Description = "Start Hermex gateway and open the dashboard"
+$launchShortcut.WindowStyle = 1
+$launchShortcut.Description = "Hermex Desktop"
 $launchShortcut.Save()
+
+$cliShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermex CLI.lnk"))
+$cliShortcut.TargetPath = $StartCmd
+$cliShortcut.WorkingDirectory = $InstallDir
+$cliShortcut.WindowStyle = 7
+$cliShortcut.Description = "Start Hermex gateway and open the classic browser dashboard"
+$cliShortcut.Save()
 
 $trayShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermex Tray.lnk"))
 $trayShortcut.TargetPath = "powershell.exe"
@@ -192,7 +240,7 @@ $trayShortcut.WorkingDirectory = $InstallDir
 $trayShortcut.WindowStyle = 7
 $trayShortcut.Description = "Hermex tray menu"
 $trayShortcut.Save()
-Write-Host "Created Start Menu shortcuts in $StartMenuDir"
+Write-Host "Created Start Menu shortcuts in $StartMenuDir (Hermex Desktop default; Hermex CLI; Hermex Tray)"
 
 if ($Autostart) {
     $registered = $false
@@ -232,4 +280,4 @@ if ($Tray) {
 }
 
 Write-Host "Run '$TargetExe --version' to verify. Profile home: $ProfileDir"
-Write-Host "Start from the Start Menu ('Hermex' or 'Hermex Tray') or run '$StartCmd'."
+Write-Host "Start Hermex Desktop from the Start Menu ('Hermex'), or the classic dashboard with '$StartCmd'."

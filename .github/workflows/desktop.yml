@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   renderer:
-    name: renderer (upstream v1.0.6 React UI)
+    name: renderer (upstream v1.0.7 React UI)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -21,9 +21,9 @@ jobs:
         with:
           path: repo
 
-      - name: Checkout upstream Hermes v1.0.6 (oracle)
+      - name: Checkout upstream Hermes v1.0.7 (oracle)
         run: |
-          git clone --depth 1 --branch v1.0.6 https://github.com/NousResearch/hermes-agent.git upstream
+          git clone --depth 1 --branch v1.0.7 https://github.com/NousResearch/hermes-agent.git upstream
 
       - name: Install Node 26
         uses: actions/setup-node@v4

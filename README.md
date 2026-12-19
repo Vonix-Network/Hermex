@@ -87,6 +87,17 @@ Hermex-scoped overrides also exist for `HERMEX_STATE_DIR`, `HERMEX_CACHE_DIR`, `
 
 ---
 
+## Hermex Desktop (UI addition)
+
+`hermex-desktop.exe` is the Hermex desktop product: the upstream Hermes v1.0.7 React/TypeScript
+renderer embedded in a lightweight **Tauri v2** Rust shell (OS WebView2; no Electron runtime). It
+starts the Hermex web server and gateway in-process on loopback ephemeral ports, maps
+`window.hermesDesktop` to Rust/Tauri commands, and uses only the isolated Hermex profile
+(`HERMEX_HOME`/`.hermex`). Closing the app stops the desktop process and embedded services by default.
+The unified Windows installer (`packaging/windows/install.ps1` / MSIX) installs the desktop app + CLI
+(`hermex.exe`) together. See `desktop/README.md`, `desktop/ACCEPTANCE.md` and
+`docs/RELEASE-READINESS.md` for status/remaining items (preview: provider OAuth/chat binding etc.).
+
 ## Release naming
 
 | Situation | Tag / package version | Windows MSIX numeric |

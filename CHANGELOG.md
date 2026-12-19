@@ -14,6 +14,18 @@
 - Gateway: `session.close` and `session.detach` accept `reset_to_session_id` with the upstream
   validation contract (distinct same-owner replacement on close; paired `end_reason` and
   connection-held session on detach).
+- **Hermex Desktop (UI addition, preview):** single Windows executable (`hermex-desktop.exe`,
+  Tauri v2 shell + upstream **v1.0.7** React renderer embedded) with an in-process Hermex web server
+  + gateway (`/api/ws` ticket auth), real `window.hermesDesktop` bridge, profile isolation
+  (`HERMEX_HOME`/`.hermex`), curated OAuth provider cards, and `setup.status`/`setup.runtime_check`
+  readiness. Closing the app exits the process and both embedded services (no background service/tray
+  by default). Unified Windows install/MSIX scripts install Desktop + CLI together; desktop artifact
+  attaches to `v*-rs` releases. Provider OAuth start/poll, provider→embedded-gateway binding for real
+  chat turns, remaining bridge/shell channels and perf/signing follow-ups are tracked in
+  `docs/RELEASE-READINESS.md` / `desktop/ACCEPTANCE.md`.
+- Backend v1.0.7 delta ports integrated: goal wait barrier/subagent hold/reasoning gate, gateway
+  attachments/side-agent/web-media routes, skills-sync reference inventory + filesystem/deferral
+  deltas (tests added).
 - Remaining v1.0.7 backend delta (side attachments/prompt suggestions/media proxy, provider URL and
   header hardening, approval pending store, persistence schema/compaction changes, dashboard auth
   status, `gateway migrate` flags) is recorded as reasoned gaps in L20-04..06; desktop files remain

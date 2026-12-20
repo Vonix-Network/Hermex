@@ -160,6 +160,22 @@ struct OAuthSessionEntry {
     session: Arc<crate::provider::plugin::ExternalLoginSession>,
 }
 
+#[derive(Clone)]
+struct DeviceSessionStatus {
+    status: String,
+    error_message: Option<String>,
+    user_code: String,
+    verification_url: String,
+    verification_uri_complete: Option<String>,
+    expires_in: u64,
+    poll_interval: u64,
+}
+
+struct DeviceSessionEntry {
+    provider: String,
+    status: Arc<Mutex<DeviceSessionStatus>>,
+}
+
 struct ServerState {
     config: WebServerConfig,
     token: String,
@@ -168,6 +184,7 @@ struct ServerState {
     bus: EventBus,
     factory: ProviderFactory,
     oauth_sessions: Mutex<HashMap<String, OAuthSessionEntry>>,
+    oauth_device_sessions: Mutex<HashMap<String, DeviceSessionEntry>>,
 }
 
 /// Bound but not-yet-running server.
@@ -304,6 +321,7 @@ impl WebServer {
             bus: EventBus::default(),
             factory,
             oauth_sessions: Mutex::new(HashMap::new()),
+            oauth_device_sessions: Mutex::new(HashMap::new()),
         });
         let (shutdown_sender, shutdown_receiver) = watch::channel(false);
         // One startup line: the operator needs the credential, and it must never be logged again.
@@ -1331,6 +1349,105 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
 /// A provider without a registered `external_process` + `login_args` profile keeps the
 /// deterministic "has no sign-in Hermes can run" 400 for accounts, so the existing contract is
 /// unchanged when the seam is unused.
+fn device_flow_config_for(provider_id: &str) -> Option<crate::provider::auth::DeviceFlowConfig> {
+    use crate::provider::auth::{DeviceFlowConfig, DEFAULT_NOUS_PORTAL_URL};
+    match provider_id {
+        "nous" => Some(
+            DeviceFlowConfig::nous(DEFAULT_NOUS_PORTAL_URL)
+                .with_request_timeout(std::time::Duration::from_secs(12)),
+        ),
+        "xai-oauth" => {
+            Some(DeviceFlowConfig::xai().with_request_timeout(std::time::Duration::from_secs(12)))
+        }
+        _ => None,
+    }
+}
+
+fn start_device_session(state: &Arc<ServerState>, provider_id: &str) -> Response {
+    use crate::provider::auth::{DeviceFlow, HttpOAuthTransport, OAuthTokenStore, TokenLayout};
+    let Some(config) = device_flow_config_for(provider_id) else {
+        return oauth_detail(
+            400,
+            format!("{provider_id} device sign-in is not available in this build"),
+        );
+    };
+    let transport = HttpOAuthTransport;
+    let flow = DeviceFlow::new(config.clone(), &transport);
+    let authorization = match flow.authorize() {
+        Ok(authorization) => authorization,
+        Err(error) => return oauth_detail(502, error.message()),
+    };
+    let session_id = new_oauth_session_id();
+    let authorization_for_thread = authorization.clone();
+    let poll_interval = authorization.poll_interval().as_secs();
+    let status = Arc::new(Mutex::new(DeviceSessionStatus {
+        status: "pending".to_owned(),
+        error_message: None,
+        user_code: authorization.user_code.clone(),
+        verification_url: authorization.verification_uri.clone(),
+        verification_uri_complete: authorization.verification_uri_complete.clone(),
+        expires_in: authorization.expires_in,
+        poll_interval,
+    }));
+    state
+        .oauth_device_sessions
+        .lock()
+        .expect("oauth device sessions")
+        .insert(
+            session_id.clone(),
+            DeviceSessionEntry {
+                provider: provider_id.to_owned(),
+                status: Arc::clone(&status),
+            },
+        );
+    let home = state.config.profile.clone();
+    let provider_owned = provider_id.to_owned();
+    std::thread::spawn(move || {
+        let transport = HttpOAuthTransport;
+        let flow = DeviceFlow::new(config, &transport);
+        let result = flow.poll(&authorization_for_thread);
+        let mut guard = match status.lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        match result {
+            Ok(tokens) => {
+                let layout = match provider_owned.as_str() {
+                    "xai-oauth" | "openai-codex" => TokenLayout::Nested,
+                    _ => TokenLayout::Flat,
+                };
+                let store = OAuthTokenStore::new(&home, &provider_owned, layout);
+                match store.save(&tokens) {
+                    Ok(_) => {
+                        guard.status = "approved".to_owned();
+                        guard.error_message = None;
+                    }
+                    Err(error) => {
+                        guard.status = "error".to_owned();
+                        guard.error_message = Some(error.to_string());
+                    }
+                }
+            }
+            Err(error) => {
+                guard.status = "error".to_owned();
+                guard.error_message = Some(error.to_string());
+            }
+        }
+    });
+    Response::json(
+        200,
+        &json!({
+            "session_id": session_id,
+            "flow": "device_code",
+            "user_code": authorization.user_code,
+            "verification_url": authorization.verification_uri,
+            "verification_uri_complete": authorization.verification_uri_complete,
+            "expires_in": authorization.expires_in,
+            "poll_interval": poll_interval,
+        }),
+    )
+}
+
 fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> Response {
     use crate::provider::plugin::{
         cli_login_profile, registered_external_profile, start_cli_login, CLI_LOGIN_FLOW,
@@ -1349,8 +1466,17 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
             .lock()
             .expect("oauth sessions")
             .remove(session_id);
+        let removed_device = state
+            .oauth_device_sessions
+            .lock()
+            .expect("oauth device sessions")
+            .remove(session_id)
+            .is_some();
         if let Some(entry) = removed {
             entry.session.cancel();
+            return Response::json(200, &json!({"ok": true, "session_id": session_id}));
+        }
+        if removed_device {
             return Response::json(200, &json!({"ok": true, "session_id": session_id}));
         }
         return Response::json(200, &json!({"ok": false, "message": "session not found"}));
@@ -1404,6 +1530,9 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
             Some(Value::String(_)) => CLI_LOGIN_PRIMARY,
             Some(_) => return oauth_detail(400, "account must be a string"),
         };
+        if device_flow_config_for(provider_id).is_some() {
+            return start_device_session(state, provider_id);
+        }
         let Some(profile) = cli_login_profile(provider_id) else {
             let detail = if registered_external_profile(provider_id).is_some() {
                 format!(
@@ -1482,6 +1611,31 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
         }
         if session_id.is_empty() || session_id.contains('/') {
             return Response::error(404, "not found");
+        }
+        let device = state
+            .oauth_device_sessions
+            .lock()
+            .expect("oauth device sessions")
+            .get(session_id)
+            .map(|entry| (entry.provider.clone(), Arc::clone(&entry.status)));
+        if let Some((device_provider, status)) = device {
+            if device_provider != provider_id {
+                return oauth_detail(400, "OAuth session mismatch");
+            }
+            let guard = status.lock().expect("device session status");
+            return Response::json(
+                200,
+                &json!({
+                    "session_id": session_id,
+                    "status": guard.status,
+                    "error_message": guard.error_message,
+                    "user_code": guard.user_code,
+                    "verification_url": guard.verification_url,
+                    "verification_uri_complete": guard.verification_uri_complete,
+                    "expires_in": guard.expires_in,
+                    "poll_interval": guard.poll_interval,
+                }),
+            );
         }
         let entry = state
             .oauth_sessions

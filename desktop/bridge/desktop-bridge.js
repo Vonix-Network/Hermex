@@ -256,6 +256,9 @@
     // Windows preload does not expose screenshot capture (darwin only); our lazy Proxy must not
     // make it truthy or the composer screenshot hook registers listeners and then calls non-functions.
     screenshot: undefined,
+    // Tauri shell has no background login/gateway service (closed app exits by design). Keep this
+    // explicitly undefined so the autostart offer hook skips instead of using a lazy stub.
+    gatewayService: undefined,
     quickEntry: {
       getSettings: async () => ({ enabled: false }),
       setSettings: async () => ({ ok: true }),

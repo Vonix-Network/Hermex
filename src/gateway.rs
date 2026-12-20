@@ -5613,6 +5613,82 @@ fn dispatch_request(
                 Vec::new(),
             ))
         }
+        "shared_metrics.status" => Ok((
+            success_response(
+                id,
+                json!({"enabled": false, "send": false, "decided": true, "reask": false}),
+            ),
+            Vec::new(),
+        )),
+        "shared_metrics.set" => {
+            let enabled = request
+                .params
+                .as_ref()
+                .and_then(|value| value.get("enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let send = request
+                .params
+                .as_ref()
+                .and_then(|value| value.get("send"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                && enabled;
+            Ok((
+                success_response(
+                    id,
+                    json!({"enabled": enabled, "send": send, "decided": true, "reask": false}),
+                ),
+                Vec::new(),
+            ))
+        }
+        "shared_metrics.update_run"
+        | "shared_metrics.slash_command"
+        | "shared_metrics.startup_latency" => {
+            Ok((success_response(id, json!({"ok": true})), Vec::new()))
+        }
+        "free_tier.status" => Ok((
+            success_response(
+                id,
+                json!({
+                    "has_guest": false,
+                    "enabled": false,
+                    "available": false,
+                    "notice_pending": false,
+                    "model": "",
+                    "label": "Free tier unavailable",
+                    "error": null,
+                    "error_code": null,
+                    "retryable": false,
+                    "retry_after": null,
+                    "challenge": null,
+                    "nudge_due_in": null,
+                    "connector_nudge_due_in": null,
+                }),
+            ),
+            Vec::new(),
+        )),
+        "free_tier.ack_notice" => Ok((success_response(id, json!({"acked": true})), Vec::new())),
+        "free_tier.claim_nudge" => {
+            Ok((success_response(id, json!({"claimed": false})), Vec::new()))
+        }
+        "free_tier.provision" => Ok((
+            success_response(
+                id,
+                json!({
+                    "has_guest": false,
+                    "enabled": false,
+                    "error": "Free tier is not available in this build.",
+                    "error_code": "unavailable",
+                    "retryable": false,
+                    "retry_after": null,
+                }),
+            ),
+            Vec::new(),
+        )),
+        "free_tier.challenge_result" => {
+            Ok((success_response(id, json!({"accepted": false})), Vec::new()))
+        }
         "onboarding.state" => {
             let configured = profile_has_provider_config(&state.config.profile_home);
             let snapshot = onboarding_state_snapshot(&state.config.profile_home, configured);

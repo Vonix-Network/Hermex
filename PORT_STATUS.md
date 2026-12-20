@@ -11,8 +11,8 @@ record; this ledger states where the candidate stands.
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
 - Branch: `port/full-v1.0.3-completion`
-- Active candidate HEAD: `PENDING_FINAL_HEAD`
-- Active candidate tree: `PENDING_FINAL_TREE`
+- Active candidate HEAD: `8ce95b35dfb176543cdd12eb383958355ca9fb87` (tag `v1.0.8-rs`)
+- Active candidate tree: `53e500f2a0a22b4840edb20c6d7f376dc3cfa35e`
 - Upstream tag: `v1.0.8` (tag object `23d9d59566e36e5ac6c611ec73328ed4af73762c`)
 - Upstream commit: `a6a705983d77be85fa50121eb5f7768f4f6c321d`
 - Upstream tree: `0226d3eb1179b675d4cc54ea522c58d9244c3b04`
@@ -71,7 +71,7 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 
 | Surface | State |
 |---|---|
-| Gate (fmt, check, all-target tests) | v1.0.8 CI gate pending; last recorded owned run `GATE_OK suites=126 passed=1655 failed=0` (`v106-gate.log`) |
+| Gate (fmt, check, all-target tests) | PASS — GitHub CI `gate` on run `50606147542` (tag `v1.0.8-rs`, commit `8ce95b35`); last local owned run `GATE_OK suites=126 passed=1655 failed=0` (`v106-gate.log`) |
 | Recorded CLI corpus | 18/18 (`parity/cli-parity.json`) |
 | Standalone binary (no Python) | `NO_PYTHON_OK` |
 | Parity audit | PASS (`parity/AUDIT.md`, `parity/NON-FUNCTIONAL.json`) |

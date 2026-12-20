@@ -1249,6 +1249,257 @@ fn new_oauth_session_id() -> String {
 
 /// `GET /api/providers/oauth` (L16-12): the provider card catalog with the `cli_login`/`cli_missing`
 /// extras derived from registered external-process profiles.
+
+fn profile_env_path(home: &std::path::Path) -> std::path::PathBuf {
+    home.join(".env")
+}
+
+fn read_profile_env(home: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(profile_env_path(home)) else {
+        return map;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once('=') {
+            let key = key.trim();
+            if !key.is_empty() {
+                map.insert(key.to_owned(), value.trim().to_owned());
+            }
+        }
+    }
+    map
+}
+
+fn write_profile_env(
+    home: &std::path::Path,
+    map: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let path = profile_env_path(home);
+    if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+        if metadata.file_type().is_symlink() {
+            return Err("refusing to write through a symlink .env".to_owned());
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut out = String::new();
+    for (key, value) in map {
+        out.push_str(key);
+        out.push('=');
+        out.push_str(value);
+        out.push('\n');
+    }
+    let tmp = path.with_extension("env.tmp");
+    std::fs::write(&tmp, out).map_err(|error| format!("write .env failed: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).map_err(|error| format!("replace .env failed: {error}"))?;
+    Ok(())
+}
+
+fn config_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    use crate::config_store::{ConfigLayer, ConfigStore, OnReadError};
+    let home = &state.config.profile;
+    match (request.path.as_str(), request.method.as_str()) {
+        ("/api/config", "GET") | ("/api/config", "HEAD") => {
+            match ConfigStore::for_home(home.home.clone()).read(
+                ConfigLayer::Merged,
+                OnReadError::Recover,
+                true,
+                false,
+            ) {
+                Ok(value) => match serde_json::to_value(&value) {
+                    Ok(json_value) => Response::json(200, &json_value),
+                    Err(error) => Response::error(500, &error.to_string()),
+                },
+                Err(error) => Response::error(500, &error.to_string()),
+            }
+        }
+        ("/api/config", "PUT") => {
+            let body = match oauth_json_body(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let Some(incoming) = body.get("config") else {
+                return Response::error(400, "config object is required");
+            };
+            if !incoming.is_object() {
+                return Response::error(400, "config must be a JSON object");
+            }
+            let store = ConfigStore::for_home(home.home.clone());
+            let mut raw = match store.read(ConfigLayer::Raw, OnReadError::Empty, false, true) {
+                Ok(value) => value,
+                Err(error) => return Response::error(500, &error.to_string()),
+            };
+            if !matches!(raw, serde_yaml::Value::Mapping(_)) {
+                raw = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+            }
+            let incoming_yaml = match serde_yaml::to_value(incoming) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &error.to_string()),
+            };
+            crate::config::merge_values(&mut raw, incoming_yaml);
+            let mut raw_json = serde_json::to_value(&raw).unwrap_or_else(|_| json!({}));
+            if let Some(unset) = body.get("unset").and_then(Value::as_array) {
+                for path in unset {
+                    let Some(parts) = path.as_array() else {
+                        continue;
+                    };
+                    let keys: Vec<String> = parts
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    if keys.is_empty() || keys.len() != parts.len() {
+                        continue;
+                    }
+                    remove_config_path(&mut raw_json, &keys);
+                }
+                raw = match serde_yaml::to_value(&raw_json) {
+                    Ok(value) => value,
+                    Err(error) => return Response::error(500, &error.to_string()),
+                };
+            }
+            match crate::config::atomic_write(&store.config_path(), &raw) {
+                Ok(()) => {
+                    store.invalidate();
+                    Response::json(200, &json!({"ok": true}))
+                }
+                Err(error) => Response::error(500, &error.to_string()),
+            }
+        }
+        ("/api/config/defaults", "GET") | ("/api/config/defaults", "HEAD") => {
+            match serde_json::to_value(crate::config::default_config()) {
+                Ok(value) => Response::json(200, &value),
+                Err(error) => Response::error(500, &error.to_string()),
+            }
+        }
+        ("/api/config/issues", "GET") | ("/api/config/issues", "HEAD") => {
+            Response::json(200, &json!({"issues": []}))
+        }
+        ("/api/config/schema", "GET") | ("/api/config/schema", "HEAD") => {
+            Response::json(200, &json!({"fields": [], "sections": []}))
+        }
+        _ => Response::error(404, "not found"),
+    }
+}
+
+fn remove_config_path(value: &mut Value, keys: &[String]) {
+    let Some((head, tail)) = keys.split_first() else {
+        return;
+    };
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    if tail.is_empty() {
+        map.remove(head);
+    } else if let Some(child) = map.get_mut(head) {
+        remove_config_path(child, tail);
+    }
+}
+
+fn env_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    let home = &state.config.profile;
+    if request.path == "/api/env/reveal" {
+        if request.method != "POST" {
+            return method_not_allowed(&request.method, "POST");
+        }
+        let body = match oauth_json_body(request) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let Some(key) = body.get("key").and_then(Value::as_str) else {
+            return Response::error(400, "key is required");
+        };
+        let map = read_profile_env(&home.home);
+        return match map.get(key) {
+            Some(value) => Response::json(200, &json!({"key": key, "value": value})),
+            None => Response::error(404, "unknown key"),
+        };
+    }
+    match request.method.as_str() {
+        "GET" | "HEAD" => {
+            let map = read_profile_env(&home.home);
+            let mut out = serde_json::Map::new();
+            for key in map.keys() {
+                out.insert(
+                    key.clone(),
+                    json!({
+                        "key": key,
+                        "is_set": true,
+                        "is_password": true,
+                        "description": "Configured in the Hermex profile .env",
+                        "category": "provider",
+                        "advanced": false,
+                    }),
+                );
+            }
+            Response::json(200, &Value::Object(out))
+        }
+        "PUT" => {
+            let body = match oauth_json_body(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let Some(key) = body.get("key").and_then(Value::as_str) else {
+                return Response::error(400, "key is required");
+            };
+            let Some(value) = body.get("value").and_then(Value::as_str) else {
+                return Response::error(400, "value is required");
+            };
+            if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Response::error(400, "invalid environment variable key");
+            }
+            let mut map = read_profile_env(&home.home);
+            map.insert(key.to_owned(), value.to_owned());
+            match write_profile_env(&home.home, &map) {
+                Ok(()) => Response::json(200, &json!({"ok": true})),
+                Err(error) => Response::error(500, &error),
+            }
+        }
+        "DELETE" => {
+            let body = match oauth_json_body(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let Some(key) = body.get("key").and_then(Value::as_str) else {
+                return Response::error(400, "key is required");
+            };
+            let mut map = read_profile_env(&home.home);
+            map.remove(key);
+            match write_profile_env(&home.home, &map) {
+                Ok(()) => Response::json(200, &json!({"ok": true})),
+                Err(error) => Response::error(500, &error),
+            }
+        }
+        _ => method_not_allowed(&request.method, "GET, PUT, DELETE"),
+    }
+}
+
+fn status_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let configured = configured_provider_route(&state.config.profile).is_some();
+    Response::json(
+        200,
+        &json!({
+            "status": "ok",
+            "version": crate::operations::RELEASE_VERSION,
+            "profile": state.config.profile.name,
+            "provider_configured": configured,
+        }),
+    )
+}
+
 fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response {
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
@@ -1708,6 +1959,21 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
             .unwrap_or_else(|| Response::error(404, "not found"))
     } else if request.path == "/api/ui-preferences" {
         crate::ui_preferences::handle(request, &state.config.profile)
+    } else if request.path == "/api/config" || request.path.starts_with("/api/config/") {
+        config_api_route(state, request)
+    } else if request.path == "/api/env" || request.path == "/api/env/reveal" {
+        env_api_route(state, request)
+    } else if request.path == "/api/status" {
+        status_api_route(state, request)
+    } else if request.path == "/api/providers/validate" {
+        Response::json(
+            200,
+            &json!({
+                "ok": true,
+                "reachable": false,
+                "message": "Credential saved; live connectivity is validated at chat time in this build.",
+            }),
+        )
     } else if request.path == "/api/providers/oauth" {
         oauth_catalog_route(state, request)
     } else if let Some(rest) = request.path.strip_prefix("/api/providers/oauth/") {

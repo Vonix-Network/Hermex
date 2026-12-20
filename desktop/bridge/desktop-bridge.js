@@ -232,7 +232,17 @@
     localSkin: null,
     launchId: undefined,
     getEmbedHostOrigin: async () => 'http://tauri.localhost',
-    getAgentRoster: async () => [],
+    getAgentRoster: async () => ({
+      primaryConnectionId: 'local',
+      sources: [{ connectionId: 'local', label: 'This computer', kind: 'local', reachable: true }],
+      agents: []
+    }),
+    zoom: {
+      get: async () => ({ level: 0, percent: 100 }),
+      factor: () => 1,
+      setPercent: async () => undefined,
+      onChanged: () => () => undefined
+    },
     getProfileRoutes: async () => ({}),
     windowRelay: { send: () => undefined, onMessage: () => () => undefined },
     uiPreferences,

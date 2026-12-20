@@ -208,7 +208,7 @@ if ($icacls -and -not [string]::IsNullOrWhiteSpace($env:USERNAME)) {
         & $icacls.Source $ProfileDir /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" | Out-Null
         Write-Host "Restricted ACLs on $ProfileDir to $env:USERNAME"
     } catch {
-        Write-Warning "Could not restrict ACLs on $ProfileDir: $($_.Exception.Message)"
+        Write-Warning "Could not restrict ACLs on ${ProfileDir}: $($_.Exception.Message)"
     }
 } else {
     Write-Warning "icacls.exe is unavailable; could not restrict ACLs on $ProfileDir."

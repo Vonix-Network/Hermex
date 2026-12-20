@@ -301,8 +301,25 @@ fn windows_user_name() -> Option<String> {
 /// profile creation still succeeds on constrained hosts.
 #[cfg(windows)]
 fn restrict_windows_acl(path: &Path) {
+    use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    use std::sync::{Mutex, OnceLock};
 
+    // Only restrict each protected root once per process; later subpaths under an already
+    // restricted root inherit the ACL. `CREATE_NO_WINDOW` stops icacls from flashing a console
+    // window on every launch (the console host would otherwise create visible terminal windows).
+    static RESTRICTED: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+    let restricted = RESTRICTED.get_or_init(|| Mutex::new(Vec::new()));
+    {
+        let mut guard = match restricted.lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        if guard.iter().any(|root| path.starts_with(root)) {
+            return;
+        }
+        guard.push(path.to_path_buf());
+    }
     let Some(user) = windows_user_name() else {
         return;
     };
@@ -312,9 +329,13 @@ fn restrict_windows_acl(path: &Path) {
         .arg("/inheritance:r")
         .arg("/grant:r")
         .arg(grant)
+        .arg("/T")
+        .arg("/Q")
+        .arg("/C")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
         .status();
 }
 

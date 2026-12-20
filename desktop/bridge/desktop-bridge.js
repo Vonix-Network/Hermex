@@ -174,6 +174,21 @@
       summary: async () => ({ agent_installed: true, code_removal_allowed: false, gui_installed: true, hermes_home: '', native_removal_instructions: null, packaged_app_paths: [], platform: 'windows', source_built_artifacts: [], userdata_dir: '', userdata_exists: true })
     }
   };
+  const normalizeApiValue = (path, value) => {
+    if (path.startsWith('/api/sessions') && value && typeof value === 'object' && Array.isArray(value.sessions)) {
+      value.sessions = value.sessions
+        .filter(session => session && typeof session.id === 'string' && session.id.length > 0)
+        .map(session => ({
+          ...session,
+          title: typeof session.title === 'string' ? session.title : '',
+          profile: typeof session.profile === 'string' ? session.profile : 'default',
+          model: typeof session.model === 'string' ? session.model : '',
+          cwd: typeof session.cwd === 'string' ? session.cwd : null,
+        }));
+    }
+    return value;
+  };
+
   const emptyApiValue = path => {
     if (path.startsWith('/api/profiles')) return { profiles: [], unfinished_deletes: [] };
     if (path.startsWith('/api/sessions')) return { sessions: [], total: 0 };
@@ -199,7 +214,7 @@
     const result = await call('hermes:api', request);
     if (result && result.hermesIpc === 'ok') {
       if (result.value === null || result.value === undefined) return emptyApiValue(path);
-      return result.value;
+      return normalizeApiValue(path, result.value);
     }
     if (result && result.hermesIpc === 'not-found') return emptyApiValue(path);
     throw new Error((result && result.message) || 'API transport unavailable');
@@ -293,6 +308,10 @@
       console.log(line);
       try { call('hermes:log-error', { kind: 'log', message: String(line) }).catch(() => {}); } catch {}
     },
+    // Upstream preload send-style methods return void (sync). Returning a Promise here would be
+    // stored as a React effect cleanup and called as a function on unmount.
+    setNativeTheme: () => undefined,
+    setTitleBarTheme: () => undefined,
     windowControls: {
       custom: true,
       minimize: () => call('hermes:window-control', 'minimize'),

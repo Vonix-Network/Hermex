@@ -2920,9 +2920,32 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
     Response::error(404, "not found")
 }
 
+fn new_api_routes(state: &Arc<ServerState>, request: &Request) -> Option<Response> {
+    let home = &state.config.profile;
+    crate::web_ops::handle(request, home)
+        .or_else(|| crate::web_webapp::handle(request, home))
+        .or_else(|| crate::web_local_models::handle(request, home))
+        .or_else(|| crate::web_cloud::handle(request, home))
+        .or_else(|| crate::web_audio::handle(request, home))
+        .or_else(|| crate::web_system::handle(request, home))
+        .or_else(|| crate::web_tools::handle(request, home))
+        .or_else(|| crate::web_model::handle(request, home))
+        .or_else(|| crate::web_mcp::handle(request, home))
+        .or_else(|| crate::web_memory::handle(request, home))
+        .or_else(|| crate::web_messaging::handle(request, home))
+        .or_else(|| crate::web_webhooks::handle(request, home))
+        .or_else(|| crate::web_files::handle(request, home))
+        .or_else(|| crate::web_cron::handle(request, home))
+        .or_else(|| crate::web_skills::handle(request, home))
+        .or_else(|| crate::web_profiles::handle(request, home))
+        .or_else(|| crate::web_sessions::handle(request, home))
+}
+
 async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -> Response {
     let response = if request.path == "/api/health" {
         health_response(state, request)
+    } else if let Some(response) = new_api_routes(state, request) {
+        response
     } else if request.path == "/api/sessions" {
         list_sessions(state, request).await
     } else if request.path == "/api/sessions/search" {
@@ -3010,7 +3033,7 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         crate::web_media::handle(request, &state.config.profile)
             .await
             .unwrap_or_else(|| Response::error(404, "not found"))
-    } else if request.path == "/api/files" {
+    } else if request.path == "/api/files" || request.path == "/api/chat/file-upload" {
         upload_file(state, request).await
     } else if request.path == "/api" || request.path.starts_with("/api/") {
         Response::error(404, "not found")
@@ -3524,10 +3547,10 @@ const EXECUTABLE_EXTENSIONS: &[&str] = &[
     "drv", "ocx", "reg", "lnk", "py", "pyc", "pl", "php",
 ];
 
-struct UploadFields {
-    filename: Option<String>,
-    content_type: Option<String>,
-    data: Vec<u8>,
+pub(crate) struct UploadFields {
+    pub(crate) filename: Option<String>,
+    pub(crate) content_type: Option<String>,
+    pub(crate) data: Vec<u8>,
 }
 
 async fn upload_file(state: &Arc<ServerState>, request: &Request) -> Response {
@@ -3628,7 +3651,7 @@ fn upload_extension(filename: &str) -> Option<String> {
     Some(extension.to_ascii_lowercase())
 }
 
-fn multipart_boundary(content_type: &str) -> Option<String> {
+pub(crate) fn multipart_boundary(content_type: &str) -> Option<String> {
     for parameter in content_type.split(';').skip(1) {
         let Some((name, value)) = parameter.trim().split_once('=') else {
             continue;
@@ -3648,7 +3671,7 @@ fn multipart_boundary(content_type: &str) -> Option<String> {
     None
 }
 
-fn parse_multipart(body: &[u8], boundary: &str) -> Option<UploadFields> {
+pub(crate) fn parse_multipart(body: &[u8], boundary: &str) -> Option<UploadFields> {
     let delimiter = format!("--{boundary}");
     let delimiter = delimiter.as_bytes();
     let separator = format!("\r\n--{boundary}");

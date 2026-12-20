@@ -1806,6 +1806,372 @@ fn query_param(path: &str, key: &str) -> Option<String> {
     None
 }
 
+fn custom_endpoint_shape(endpoint: &Value, current: &Value) -> Value {
+    let mut object = match endpoint.as_object() {
+        Some(object) => object.clone(),
+        None => serde_json::Map::new(),
+    };
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("custom")
+        .to_owned();
+    object.insert("id".to_owned(), json!(id));
+    object.entry("name".to_owned()).or_insert_with(|| json!(id));
+    object
+        .entry("base_url".to_owned())
+        .or_insert_with(|| json!(""));
+    object
+        .entry("model".to_owned())
+        .or_insert_with(|| json!(""));
+    let models = object
+        .get("models")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    object.insert("models".to_owned(), json!(models));
+    let details = object
+        .get("model_details")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    object.insert("model_details".to_owned(), json!(details));
+    object.insert("is_current".to_owned(), json!(false));
+    if let (Some(base_url), Some(model)) = (
+        object.get("base_url").and_then(Value::as_str),
+        object.get("model").and_then(Value::as_str),
+    ) {
+        let current_base = current
+            .get("base_url")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let current_model = current.get("model").and_then(Value::as_str).unwrap_or("");
+        let is_current = !base_url.is_empty() && base_url == current_base && model == current_model;
+        object.insert("is_current".to_owned(), json!(is_current));
+    }
+    Value::Object(object)
+}
+
+fn custom_endpoints_file(home: &ProfileHome) -> std::path::PathBuf {
+    home.home.join("custom-endpoints.json")
+}
+
+fn load_custom_endpoints(home: &ProfileHome) -> Vec<Value> {
+    std::fs::read_to_string(custom_endpoints_file(home))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn save_custom_endpoints(home: &ProfileHome, endpoints: &[Value]) -> Result<(), String> {
+    let path = custom_endpoints_file(home);
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(endpoints).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).map_err(|error| error.to_string())
+}
+
+fn custom_endpoints_current(home: &ProfileHome) -> Value {
+    match configured_provider_route(home) {
+        Some(route) => json!({
+            "base_url": route.base_url.unwrap_or_default(),
+            "model": route.model,
+            "provider": route.provider,
+        }),
+        None => json!({"base_url": "", "model": "", "provider": ""}),
+    }
+}
+
+fn custom_endpoints_payload(home: &ProfileHome) -> Value {
+    let current = custom_endpoints_current(home);
+    let endpoints: Vec<Value> = load_custom_endpoints(home)
+        .iter()
+        .map(|endpoint| custom_endpoint_shape(endpoint, &current))
+        .collect();
+    json!({"current": current, "endpoints": endpoints})
+}
+
+fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    use crate::config_store::{ConfigLayer, ConfigStore, OnReadError};
+    let home = &state.config.profile;
+    let path = request.path.as_str();
+    let suffix = path
+        .strip_prefix("/api/providers/custom-endpoints")
+        .unwrap_or("");
+    if suffix == "/validate" || suffix.starts_with("/validate?") {
+        if request.method != "POST" {
+            return method_not_allowed(&request.method, "POST");
+        }
+        let body = match oauth_json_body(request) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let base_url = body.get("base_url").and_then(Value::as_str).unwrap_or("");
+        return Response::json(
+            200,
+            &json!({
+                "ok": false,
+                "reachable": false,
+                "message": "Custom endpoint validation requires a live network probe (not available in this build).",
+                "models": [],
+                "model_details": [],
+                "resolved_base_url": base_url,
+            }),
+        );
+    }
+    if suffix.is_empty() || suffix == "/" {
+        match request.method.as_str() {
+            "GET" | "HEAD" => Response::json(200, &custom_endpoints_payload(home)),
+            "POST" | "PUT" => {
+                let body = match oauth_json_body(request) {
+                    Ok(body) => body,
+                    Err(response) => return response,
+                };
+                let mut endpoints = load_custom_endpoints(home);
+                let id = body
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("custom-{}", endpoints.len() + 1));
+                let mut endpoint = match body.as_object() {
+                    Some(object) => object.clone(),
+                    None => return Response::error(400, "endpoint object is required"),
+                };
+                endpoint.insert("id".to_owned(), json!(id));
+                if let Some(api_key) = endpoint.remove("api_key") {
+                    if let Some(key) = api_key.as_str().filter(|key| !key.trim().is_empty()) {
+                        if let Ok(profile) = crate::home::ProfileHome::resolve(None) {
+                            let _ = profile;
+                        }
+                        let env_key = format!(
+                            "CUSTOM_ENDPOINT_{}_API_KEY",
+                            id.replace('-', "_").to_uppercase()
+                        );
+                        let mut env_map = read_profile_env(&home.home);
+                        env_map.insert(env_key, key.to_owned());
+                        let _ = write_profile_env(&home.home, &env_map);
+                    }
+                }
+                let endpoint = Value::Object(endpoint);
+                if let Some(existing) = endpoints
+                    .iter_mut()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                {
+                    *existing = endpoint;
+                } else {
+                    endpoints.push(endpoint);
+                }
+                match save_custom_endpoints(home, &endpoints) {
+                    Ok(()) => Response::json(200, &custom_endpoints_payload(home)),
+                    Err(error) => Response::error(500, &error),
+                }
+            }
+            _ => method_not_allowed(&request.method, "GET, POST, PUT"),
+        }
+    } else if let Some(rest) = suffix.strip_prefix('/') {
+        let (id, action) = match rest.split_once('/') {
+            Some((id, action)) => (id, Some(action)),
+            None => (rest, None),
+        };
+        let id = id.to_owned();
+        match (request.method.as_str(), action) {
+            ("DELETE", None) => {
+                let mut endpoints = load_custom_endpoints(home);
+                endpoints
+                    .retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                match save_custom_endpoints(home, &endpoints) {
+                    Ok(()) => Response::json(200, &custom_endpoints_payload(home)),
+                    Err(error) => Response::error(500, &error),
+                }
+            }
+            ("POST", Some("activate")) => {
+                let endpoints = load_custom_endpoints(home);
+                let Some(endpoint) = endpoints
+                    .iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                else {
+                    return Response::error(404, "custom endpoint not found");
+                };
+                let base_url = endpoint
+                    .get("base_url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let model = endpoint
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let store = ConfigStore::for_home(home.home.clone());
+                let mut raw = store
+                    .read(ConfigLayer::Raw, OnReadError::Empty, false, true)
+                    .unwrap_or_else(|_| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+                if !matches!(raw, serde_yaml::Value::Mapping(_)) {
+                    raw = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+                }
+                let mut json_value = serde_json::to_value(&raw).unwrap_or_else(|_| json!({}));
+                if let Some(root) = json_value.as_object_mut() {
+                    let model_section = root.entry("model".to_owned()).or_insert_with(|| json!({}));
+                    if !model_section.is_object() {
+                        *model_section = json!({});
+                    }
+                    if let Some(section) = model_section.as_object_mut() {
+                        section.insert("provider".to_owned(), json!("custom"));
+                        section.insert("base_url".to_owned(), json!(base_url));
+                        section.insert("default".to_owned(), json!(model));
+                    }
+                }
+                let new_raw = match serde_yaml::to_value(&json_value) {
+                    Ok(value) => value,
+                    Err(error) => return Response::error(500, &error.to_string()),
+                };
+                match crate::config::atomic_write(&store.config_path(), &new_raw) {
+                    Ok(()) => {
+                        store.invalidate();
+                        Response::json(
+                            200,
+                            &json!({"ok": true, "provider": "custom", "model": model}),
+                        )
+                    }
+                    Err(error) => Response::error(500, &error.to_string()),
+                }
+            }
+            _ => Response::error(404, "not found"),
+        }
+    } else {
+        Response::error(404, "not found")
+    }
+}
+
+fn cron_jobs_route(request: &Request) -> Response {
+    if request.path == "/api/cron/jobs" || request.path == "/api/cron/jobs/" {
+        match request.method.as_str() {
+            "GET" | "HEAD" => Response::json(200, &json!([])),
+            _ => method_not_allowed(&request.method, "GET, HEAD"),
+        }
+    } else {
+        Response::error(404, "not found")
+    }
+}
+
+fn profiles_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let home = &state.config.profile;
+    let route = configured_provider_route(home);
+    let profile = json!({
+        "name": home.name,
+        "is_default": true,
+        "path": home.home.to_string_lossy(),
+        "model": route.as_ref().map(|route| route.model.clone()).unwrap_or_default(),
+        "provider": route.as_ref().map(|route| route.provider.clone()).unwrap_or_default(),
+    });
+    Response::json(
+        200,
+        &json!({"profiles": [profile], "unfinished_deletes": []}),
+    )
+}
+
+fn skills_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let root = state.config.profile.home.join("skills");
+    let mut skills = Vec::new();
+    fn visit(dir: &std::path::Path, skills: &mut Vec<Value>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                visit(&path, skills);
+            } else if path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
+                let Some(folder) = path.parent() else {
+                    continue;
+                };
+                let name = folder
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("skill")
+                    .to_owned();
+                let category = folder
+                    .parent()
+                    .and_then(|parent| parent.file_name())
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("general")
+                    .to_owned();
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let description = text
+                    .lines()
+                    .find(|line| line.trim_start().starts_with("description:"))
+                    .map(|line| {
+                        line.split_once(':')
+                            .map(|(_, value)| value.trim().trim_matches('"').to_owned())
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                skills.push(json!({
+                    "name": name,
+                    "category": category,
+                    "description": description,
+                    "enabled": true,
+                    "provenance": if category == "hermex" { "bundled" } else { "bundled" },
+                }));
+            }
+        }
+    }
+    visit(&root, &mut skills);
+    Response::json(200, &json!({"skills": skills}))
+}
+
+fn toolsets_route(request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    Response::json(200, &json!({"toolsets": []}))
+}
+
+fn logs_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    Response::json(
+        200,
+        &json!({
+            "logs": [],
+            "lines": [],
+            "files": [],
+            "path": state.config.profile.home.join("logs").to_string_lossy(),
+        }),
+    )
+}
+
+fn analytics_route(request: &Request) -> Response {
+    if request.method != "GET" && request.method != "HEAD" {
+        return method_not_allowed(&request.method, "GET, HEAD");
+    }
+    let days = request
+        .query_param("days")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(30);
+    Response::json(
+        200,
+        &json!({"days": days, "rows": [], "totals": {}, "sessions": []}),
+    )
+}
+
 fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response {
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
@@ -2267,6 +2633,22 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         crate::ui_preferences::handle(request, &state.config.profile)
     } else if request.path.starts_with("/api/model/") {
         model_api_route(state, request)
+    } else if request.path == "/api/providers/custom-endpoints"
+        || request.path.starts_with("/api/providers/custom-endpoints/")
+    {
+        custom_endpoints_route(state, request)
+    } else if request.path == "/api/cron/jobs" || request.path == "/api/cron/jobs/" {
+        cron_jobs_route(request)
+    } else if request.path == "/api/profiles" || request.path == "/api/profiles/" {
+        profiles_route(state, request)
+    } else if request.path == "/api/skills" || request.path == "/api/skills/" {
+        skills_route(state, request)
+    } else if request.path == "/api/tools/toolsets" {
+        toolsets_route(request)
+    } else if request.path == "/api/logs" {
+        logs_route(state, request)
+    } else if request.path == "/api/analytics/usage" {
+        analytics_route(request)
     } else if request.path == "/api/config" || request.path.starts_with("/api/config/") {
         config_api_route(state, request)
     } else if request.path == "/api/env" || request.path == "/api/env/reveal" {

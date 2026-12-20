@@ -392,7 +392,7 @@ def main() -> int:
                     "onboarding.state", "onboarding.set_run",
                     "shared_metrics.status", "shared_metrics.set",
                     "free_tier.status", "free_tier.ack_notice",
-                    "billing.state", "subscription.status",
+                    "billing.state", "subscription.state",
                     "vault.list", "i18n.languages",
                 ]
                 probe = subprocess.run(
@@ -419,6 +419,8 @@ def main() -> int:
                                 check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("has_guest"), bool), str(result)[:180])
                             elif method == "billing.state":
                                 check(f"RPC {method} typed state", isinstance(result, dict), str(result)[:180])
+                            elif method == "subscription.state":
+                                check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("ok"), bool), str(result)[:180])
                             elif method == "vault.list":
                                 check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("items"), list), str(result)[:180])
                             else:

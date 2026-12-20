@@ -5613,6 +5613,120 @@ fn dispatch_request(
                 Vec::new(),
             ))
         }
+        "billing.state" => Ok((
+            success_response(
+                id,
+                json!({
+                    "ok": true,
+                    "logged_in": false,
+                    "free_tier_account": false,
+                    "free_tier_model": null,
+                    "org_name": null,
+                    "org_slug": null,
+                    "role": null,
+                    "is_admin": false,
+                    "can_change_plan": false,
+                    "can_charge": false,
+                    "balance_usd": null,
+                    "balance_display": null,
+                    "cli_billing_enabled": false,
+                    "charge_presets": [],
+                    "charge_presets_display": [],
+                    "min_usd": null,
+                    "max_usd": null,
+                    "card": null,
+                    "payment_method": null,
+                    "monthly_cap": null,
+                    "auto_reload": null,
+                    "keep_going_on_credits": false,
+                    "portal_url": null,
+                    "error": null,
+                    "usage": null,
+                    "plan_usage": null,
+                }),
+            ),
+            Vec::new(),
+        )),
+        "subscription.state" => Ok((
+            success_response(
+                id,
+                json!({
+                    "ok": true,
+                    "logged_in": false,
+                    "paid_plan": false,
+                    "is_admin": false,
+                    "can_change_plan": false,
+                    "org_name": null,
+                    "org_id": null,
+                    "role": null,
+                    "context": null,
+                    "current": null,
+                    "tiers": [],
+                    "portal_url": null,
+                    "error": null,
+                    "usage": null,
+                    "plan_usage": null,
+                }),
+            ),
+            Vec::new(),
+        )),
+        "subscription.preview"
+        | "subscription.change"
+        | "subscription.resume"
+        | "subscription.upgrade" => Ok((
+            success_response(
+                id,
+                json!({"ok": false, "error": "Subscriptions are not available in this build."}),
+            ),
+            Vec::new(),
+        )),
+        "billing.charge"
+        | "billing.charge_status"
+        | "billing.step_up"
+        | "billing.auto_reload"
+        | "billing.keep_going_on_credits" => Ok((
+            success_response(
+                id,
+                json!({"ok": false, "error": "Billing is not available in this build."}),
+            ),
+            Vec::new(),
+        )),
+        "vault.list" => Ok((success_response(id, json!({"items": []})), Vec::new())),
+        "vault.sources" => Ok((success_response(id, json!({"sources": []})), Vec::new())),
+        "i18n.languages" => Ok((
+            success_response(
+                id,
+                json!({"languages": [{
+                    "id": "en",
+                    "endonym": "English",
+                    "rtl": false,
+                    "source": "bundled",
+                    "surfaces": ["desktop", "core"],
+                }]}),
+            ),
+            Vec::new(),
+        )),
+        "i18n.catalog" => {
+            let lang = request
+                .params
+                .as_ref()
+                .and_then(|value| value.get("lang"))
+                .and_then(Value::as_str)
+                .unwrap_or("en");
+            let surface = request
+                .params
+                .as_ref()
+                .and_then(|value| value.get("surface"))
+                .and_then(Value::as_str)
+                .unwrap_or("desktop");
+            Ok((
+                success_response(
+                    id,
+                    json!({"lang": lang, "surface": surface, "messages": {}}),
+                ),
+                Vec::new(),
+            ))
+        }
         "shared_metrics.status" => Ok((
             success_response(
                 id,

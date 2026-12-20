@@ -124,11 +124,18 @@
     getRemoteDisplayReason: async () => 'Hermex desktop uses the bundled local backend',
     getMachineProfile: async () => ({ platform: 'windows', hostname: 'localhost' }),
     getVersion: async () => ({ version: '1.0.7', backendVersion: '1.0.7' }),
-    getConnectionConfig: async () => ({ mode: 'local', profile: 'default' }),
-    saveConnectionConfig: async () => { throw unsupported('Connection reconfiguration'); },
-    applyConnectionConfig: async () => { throw unsupported('Connection reconfiguration'); },
-    testConnectionConfig: async () => ({ ok: false, error: 'not wired yet' }),
-    probeConnectionConfig: async remoteUrl => ({ authMode: 'unknown', baseUrl: remoteUrl, error: 'not wired yet', providers: [], reachable: false, version: null }),
+    getConnectionConfig: async () => loadConnectionConfig(),
+    saveConnectionConfig: async payload => saveLocalConnectionConfig(payload),
+    applyConnectionConfig: async payload => saveLocalConnectionConfig(payload),
+    testConnectionConfig: async payload => ({
+      ok: !payload || !payload.mode || payload.mode === 'local',
+      reachable: !payload || !payload.mode || payload.mode === 'local',
+      message: !payload || !payload.mode || payload.mode === 'local'
+        ? 'Local Hermex backend is active.'
+        : 'Remote and SSH connections are not available in Hermex desktop yet.',
+      models: [],
+    }),
+    probeConnectionConfig: async remoteUrl => ({ authMode: 'unknown', baseUrl: remoteUrl, error: 'Remote connection probing is not available in Hermex desktop yet', providers: [], reachable: false, version: null }),
     sshConfigHosts: async () => ({ hosts: [] }),
     sshResolveHost: async () => ({ hostname: null, identityFile: null, port: null, user: null }),
     sanitizeWorkspaceCwd: async cwd => ({ cwd: cwd || '', sanitized: false }),
@@ -279,6 +286,58 @@
       }
     });
   };
+  const connectionConfigKey = 'hermex.connectionConfig';
+  const defaultConnectionConfig = () => ({
+    envOverride: false,
+    mode: 'local',
+    profile: null,
+    remoteAuthMode: 'oauth',
+    remoteOauthConnected: false,
+    remoteTokenPreview: null,
+    remoteTokenSet: false,
+    secureTokenStorage: false,
+    remoteTokenPlainText: false,
+    remoteUrl: '',
+    cloudOrg: '',
+    sshHost: '',
+    sshUser: '',
+    sshPort: null,
+    sshKeyPath: '',
+    sshRemoteHermesPath: '',
+    sshRemoteProfile: '',
+  });
+  const loadConnectionConfig = () => {
+    let saved = {};
+    try {
+      const raw = localStorage.getItem(connectionConfigKey);
+      if (raw) saved = JSON.parse(raw) || {};
+    } catch {}
+    return Object.assign(defaultConnectionConfig(), saved, { mode: 'local' });
+  };
+  const saveLocalConnectionConfig = payload => {
+    const mode = payload && typeof payload === 'object' && payload.mode ? payload.mode : 'local';
+    if (mode !== 'local') {
+      throw new Error('Remote and SSH connections are not available in Hermex desktop yet');
+    }
+    const current = loadConnectionConfig();
+    const next = Object.assign(current, {
+      mode: 'local',
+      profile: payload && payload.profile !== undefined ? payload.profile : current.profile,
+      remoteAuthMode: (payload && payload.remoteAuthMode) || current.remoteAuthMode,
+      remoteUrl: (payload && payload.remoteUrl) || '',
+      cloudOrg: (payload && payload.cloudOrg) || '',
+      sshHost: (payload && payload.sshHost) || '',
+      sshUser: (payload && payload.sshUser) || '',
+      sshPort: payload && payload.sshPort !== undefined ? payload.sshPort : null,
+      sshKeyPath: (payload && payload.sshKeyPath) || '',
+      sshRemoteHermesPath: (payload && payload.sshRemoteHermesPath) || '',
+      sshRemoteProfile: (payload && payload.sshRemoteProfile) || '',
+      envOverride: false,
+    });
+    try { localStorage.setItem(connectionConfigKey, JSON.stringify(next)); } catch {}
+    return next;
+  };
+
   const hermesDesktopBase = Object.assign(window.hermesDesktop || {}, {
     __hermexTauri: true,
     glassSupported: false,

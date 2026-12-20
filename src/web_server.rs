@@ -3399,10 +3399,17 @@ fn gap_route_response(request: &Request) -> Response {
     if path.starts_with("/api/actions/") {
         return Response::json(200, &json!({"ok": false, "status": "unavailable"}));
     }
-    Response::json(
-        200,
-        &json!({"ok": true, "items": [], "status": "unavailable", "data": {}}),
-    )
+    if method == "GET" || method == "HEAD" {
+        Response::json(
+            200,
+            &json!({"ok": true, "items": [], "status": "unavailable", "data": {}}),
+        )
+    } else {
+        Response::json(
+            200,
+            &json!({"ok": false, "message": "This operation is not available for the local profile.", "status": "unavailable"}),
+        )
+    }
 }
 
 async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -> Response {

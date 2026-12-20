@@ -2369,14 +2369,12 @@ fn vault_add(
     if !secret.is_object() || secret.as_object().is_some_and(Map::is_empty) {
         return Err(dom_err(id, 4002, "secret must be a non-empty object"));
     }
-    let mut guard = lock_state(state, id)?;
-    let entry_id = next_compat_id(&mut guard, "vault");
-    let mut entry = secret.clone();
-    if let Some(name) = opt_str(params, "name") {
-        entry["name"] = json!(name);
-    }
-    guard.compat.vault_entries.insert(entry_id.clone(), entry);
-    Ok(json!({"id": entry_id}))
+    let _ = (state, params, secret);
+    Err(dom_err(
+        id,
+        5031,
+        "vault persistence is unavailable in this profile; no secret was stored",
+    ))
 }
 
 fn vault_update(
@@ -2391,12 +2389,12 @@ fn vault_update(
     let Some(secret) = params.get("secret").filter(|value| value.is_object()) else {
         return Err(dom_err(id, 4002, "secret must be an object"));
     };
-    let mut guard = lock_state(state, id)?;
-    guard
-        .compat
-        .vault_entries
-        .insert(entry_id.clone(), secret.clone());
-    Ok(json!({"id": entry_id}))
+    let _ = (state, params, secret);
+    Err(dom_err(
+        id,
+        5031,
+        "vault persistence is unavailable in this profile; no secret was stored",
+    ))
 }
 
 fn vault_remove(state: &Arc<Mutex<GatewayState>>, params: &Map<String, Value>) -> GapResult {

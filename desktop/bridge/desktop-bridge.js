@@ -170,9 +170,10 @@
     themes: { fetchMarketplace: async id => ({ displayName: id, extensionId: id, themes: [] }), searchMarketplace: async () => [] },
     updates: {
       apply: async () => ({ command: 'hermex updater', manual: true, message: 'Updates are managed by the Hermex updater', ok: false }),
-      check: async () => ({ message: 'Hermex updates are managed by the automatic updater.', reason: 'local', supported: true }),
+      check: async () => ({ message: 'Hermex updates are managed by the automatic updater; in-app update checks are not wired.', reason: 'local', supported: false }),
       onProgress: () => () => undefined, onStatus: () => () => undefined,
-      setChannel: async () => ({ ok: false }), getPrestage: async () => ({ enabled: false }), setPrestage: async () => ({ ok: false })
+      setChannel: async () => ({ ok: false }), getPrestage: async () => ({ enabled: false }), setPrestage: async () => ({ ok: false }),
+      ackPendingRun: async () => ({ ok: true }), onPendingRun: () => () => undefined, takePendingRun: async () => null
     },
     updateHold: { quit: async () => ({ ok: false }), recheck: async () => ({ ok: false }), startAnyway: async () => ({ ok: false }) },
     uninstall: {
@@ -494,7 +495,7 @@
     getStagedFileForAttach: async () => null,
     getStagedFileDisplayName: () => '',
     getStagedMediaMime: () => '',
-    stageFileForAttach: async () => ({ ok: false, error: 'File staging is unavailable for this local request.' }),
+    stageFileForAttach: async () => '',
     preparedSubmissions: {
       list: async () => [],
       read: async () => null,
@@ -530,11 +531,18 @@
     probePluginRepo: async () => ({ ok: false, plugins: [] }),
     pluginFiles: { read: async () => '', list: async () => [] },
     terminal: {
+      attach: async () => false,
+      cwd: async () => null,
+      dispose: async () => false,
+      detach: async () => false,
+      closeSaved: async () => false,
+      onState: unsubscribe,
       list: async () => [],
       create: async () => ({ ok: false, id: null }),
-      write: noopVoid,
-      resize: noopVoid,
-      close: async () => ({ ok: true }),
+      start: async () => { throw new Error('Terminal is unavailable for this local profile.'); },
+      write: async () => false,
+      resize: async () => false,
+      close: async () => true,
       onData: unsubscribe,
       onExit: unsubscribe
     },

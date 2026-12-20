@@ -4,7 +4,7 @@
 Starts an installed or built Hermex binary in an isolated temporary profile, then exercises:
 - CLI surfaces (version/help/tools/config) and profile isolation
 - dashboard auth + HTML
-- REST API contract shapes used by the upstream Hermes v1.0.7 desktop renderer
+- REST API contract shapes used by the upstream Hermes v1.0.8 desktop renderer
   (config, env, model, providers/oauth, custom endpoints, sessions, cron, profiles, skills, tools,
   logs, analytics)
 - profile write/read round trips and clean shutdown / port release
@@ -332,6 +332,12 @@ def main() -> int:
         check("/api/sessions returns sessions array", status == 200 and isinstance(body, dict) and isinstance(body.get("sessions"), list), f"status={status} body={str(body)[:140]}")
         if isinstance(body, dict) and isinstance(body.get("sessions"), list):
             check("session rows have string id", all(isinstance(s.get("id"), str) and s.get("id") for s in body["sessions"]), str(body["sessions"])[:140])
+        status, body, _ = api.request("GET", "/api/sessions/search?q=harness")
+        check("desktop session search returns results array", status == 200 and isinstance(body, dict) and isinstance(body.get("results"), list))
+        status, _, _ = api.request("GET", "/api/sessions/search")
+        check("desktop session search requires query", status == 400)
+        status, _, _ = api.request("GET", "/api/sessions/missing-harness-session/messages")
+        check("missing transcript returns 404", status == 404)
 
         status, skills_body, _ = api.request("GET", "/api/skills")
         check("skills 200 array", status == 200 and isinstance(skills_body, list) and len(skills_body) >= 40, f"status={status} count={len(skills_body) if isinstance(skills_body, list) else None}")
@@ -405,7 +411,7 @@ def main() -> int:
                         reply += chunk
                 ticket_reply = json.loads(reply.split(b"\n", 1)[0].decode("utf-8"))
                 ticket = (ticket_reply.get("result") or {}).get("ticket") if isinstance(ticket_reply, dict) else None
-                check("gateway control socket mints session ticket", bool(ticket), str(ticket_reply)[:180])
+                check("gateway control socket mints session ticket", isinstance(ticket, str) and bool(ticket))
             except Exception as error:  # noqa: BLE001
                 bad("gateway control socket mints session ticket", repr(error))
             if ticket:
@@ -415,7 +421,7 @@ def main() -> int:
                     "shared_metrics.status", "shared_metrics.set",
                     "free_tier.status", "free_tier.ack_notice",
                     "billing.state", "subscription.state",
-                    "vault.list", "i18n.languages", "__chat_smoke",
+                    "vault.list", "vault.sources", "i18n.languages", "i18n.catalog", "__chat_smoke",
                 ]
                 probe = subprocess.run(
                     ["node", str(probe_script), f"ws://127.0.0.1:{gw_port}/api/ws", ticket, *methods],
@@ -435,18 +441,31 @@ def main() -> int:
                             result = entry.get("result")
                             if method in ("onboarding.state", "onboarding.set_run"):
                                 check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("run"), bool) and isinstance(result.get("eligible"), bool), str(result)[:180])
-                            elif method == "shared_metrics.status":
-                                check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("enabled"), bool), str(result)[:180])
+                            elif method in ("shared_metrics.status", "shared_metrics.set"):
+                                check(f"RPC {method} typed state", isinstance(result, dict) and all(isinstance(result.get(key), bool) for key in ("enabled", "send", "decided", "reask")), str(result)[:180])
                             elif method == "free_tier.status":
                                 check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("has_guest"), bool), str(result)[:180])
                             elif method == "billing.state":
-                                check(f"RPC {method} typed state", isinstance(result, dict), str(result)[:180])
+                                check(f"RPC {method} typed state", isinstance(result, dict) and type(result.get("logged_in")) is bool and isinstance(result.get("charge_presets"), list) and isinstance(result.get("charge_presets_display"), list), str(result)[:180])
                             elif method == "subscription.state":
-                                check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("ok"), bool), str(result)[:180])
+                                check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("ok"), bool) and isinstance(result.get("tiers"), list), str(result)[:180])
                             elif method == "__chat_smoke":
-                                check("RPC session.create(desktop)+prompt.submit accepted (no invalid_params)", isinstance(result, dict) and isinstance(result.get("session_id"), str) and bool(result.get("session_id")), str(result)[:180])
-                            elif method == "vault.list":
-                                check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("items"), list), str(result)[:180])
+                                result = result if isinstance(result, dict) else {}
+                                admission = result.get("admission")
+                                session_id = result.get("session_id")
+                                check("RPC desktop create and submit return canonical admission", isinstance(session_id, str) and bool(session_id) and isinstance(admission, dict) and isinstance(admission.get("admission_id"), str) and admission.get("ref") == {"profile_id": "default", "session_id": session_id} and admission.get("status") == "terminal", str(result)[:240])
+                                check("RPC submit replay returns original admission", isinstance(admission, dict) and result.get("replay") == admission)
+                                rejected = result.get("rejected")
+                                data = rejected.get("data") if isinstance(rejected, dict) else None
+                                check("RPC empty submit returns invalid params", isinstance(rejected, dict) and rejected.get("code") == 4001 and isinstance(data, dict) and data.get("reason") == "invalid_params", str(rejected)[:180])
+                            elif method in ("vault.list", "vault.sources"):
+                                field = "items" if method == "vault.list" else "sources"
+                                check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get(field), list), str(result)[:180])
+                            elif method == "i18n.languages":
+                                languages = result.get("languages") if isinstance(result, dict) else None
+                                check("RPC i18n.languages typed rows", isinstance(languages, list) and bool(languages) and all(isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("rtl"), bool) for row in languages))
+                            elif method == "i18n.catalog":
+                                check("RPC i18n.catalog typed result", isinstance(result, dict) and result.get("lang") == "en" and result.get("surface") == "desktop" and isinstance(result.get("messages"), dict))
                             else:
                                 check(f"RPC {method} ok", result is not None, str(result)[:120])
                         else:
@@ -475,6 +494,9 @@ def main() -> int:
         # ------------------------------------------------------- Desktop bridge static contracts
         print("\n=== Desktop bridge / packaging static checks ===")
         repo_root = Path(__file__).resolve().parents[2]
+        for script in ("contract_inventory.mjs", "bridge_probe.mjs"):
+            probe = subprocess.run(["node", str(Path(__file__).with_name(script))], cwd=repo_root, capture_output=True, text=True, timeout=60)
+            check(script, probe.returncode == 0, (probe.stdout.strip() if probe.returncode == 0 else probe.stderr.strip()))
         bridge_path = repo_root / "desktop" / "bridge" / "desktop-bridge.js"
         if bridge_path.is_file():
             node_check = subprocess.run(["node", "--check", str(bridge_path)], capture_output=True, text=True)
@@ -533,7 +555,7 @@ def main() -> int:
         print("Failures:")
         for failure in FAILURES:
             print(f"  - {failure}")
-    if FAIL:
+    if FAIL or SKIP:
         exit_code = 1
     return exit_code
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Static contract audit for the Hermex desktop bridge (upstream Hermes v1.0.7 renderer).
+// Static contract audit for the Hermex desktop bridge (upstream Hermes v1.0.8 renderer).
 // Fails if any high-risk bridge contract regresses. Reports upstream bridge-root coverage info.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,11 +31,11 @@ requireMatch('custom endpoint validate structured fallback', /custom-endpoints\/
 requireMatch('sessions normalize string id/title', /normalizeSessionRows[\s\S]*?typeof session\.id === 'string'/);
 requireMatch('profile sessions sidebar fallback shape', /\/api\/profiles\/sessions\/sidebar[\s\S]*?recents:\s*\{\s*sessions:\s*\[\]/);
 requireMatch('windowControls custom enabled', /windowControls:\s*\{\s*custom:\s*true/);
-requireMatch('event-like lazy stub returns unsubscribe function', /const eventLike = \/\^\(on\[A-Z\]\|subscribe\$|listen\$|watch\$\)\/[\s\S]*?eventLike \? \(\) => undefined : Promise\.resolve\(undefined\)/);
+requireMatch('explicit event stub returns unsubscribe function', /const eventStub = \(\) => \(\) => undefined/);
 requireMatch('api proxy maps hermes:api via Tauri bridge', /call\(channel, payload\)[\s\S]*?invoke\('hermes_bridge'/);
 
 // Optional upstream root scan: informational unless upstream path available.
-const upstreamDefault = '/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.7/apps/desktop/src';
+const upstreamDefault = path.resolve(root, '../../hermes-agent-rust/hermes-agent-upstream-v1.0.8/apps/desktop/src');
 const upstream = process.env.HERMES_UPSTREAM_SRC || upstreamDefault;
 let roots = new Set();
 if (fs.existsSync(upstream)) {

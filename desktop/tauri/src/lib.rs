@@ -301,14 +301,14 @@ fn http_api_proxy(info: &BackendInfo, payload: &Value) -> Result<Value, String> 
     }
     if !(200..300).contains(&status) {
         return Ok(json!({
-            "hermesIpc": "not-found",
+            "hermesIpc": "error",
             "message": format!("backend returned {status} for {path}: {}", body_text.chars().take(200).collect::<String>()),
         }));
     }
     let parsed: Value = if body_text.trim().is_empty() {
         Value::Null
     } else {
-        serde_json::from_str(&body_text).unwrap_or(Value::Null)
+        serde_json::from_str(&body_text).map_err(|error| format!("invalid API response: {error}"))?
     };
     Ok(json!({ "hermesIpc": "ok", "value": parsed }))
 }

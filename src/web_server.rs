@@ -2179,6 +2179,8 @@ fn session_info_json(summary: &crate::persistence::SessionSummary) -> Value {
         "archived": summary.archived,
         "message_count": summary.message_count,
         "last_active_at": summary.last_active_at,
+        "last_active": summary.last_active_at,
+        "is_active": summary.ended_at.is_none(),
         "input_tokens": 0,
         "output_tokens": 0,
         "cwd": null,
@@ -2787,6 +2789,8 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         health_response(state, request)
     } else if request.path == "/api/sessions" {
         list_sessions(state, request).await
+    } else if request.path == "/api/sessions/search" {
+        search_sessions(state, request).await
     } else if let Some(session_id) = request.path.strip_prefix("/api/sessions/") {
         session_detail(state, request, session_id).await
     } else if request.path == "/api/search" {
@@ -3005,14 +3009,31 @@ async fn session_detail(state: &Arc<ServerState>, request: &Request, session_id:
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
+    let (session_id, transcript) = match session_id.strip_suffix("/messages") {
+        Some(id) => (id, true),
+        None => (session_id, false),
+    };
     if session_id.is_empty() || session_id.contains('/') || !safe_session_id(session_id) {
         return Response::error(404, "session not found");
     }
+    let order = if transcript {
+        match request.query_param("order").unwrap_or("oldest") {
+            order @ ("latest" | "oldest") => order,
+            _ => return Response::error(400, "invalid order"),
+        }
+    } else {
+        "oldest"
+    };
     let limit = match query_u32(request, "limit", 100, 1, MAX_PAGE_LIMIT) {
         Ok(value) => value,
         Err(response) => return response,
     };
-    let offset = match query_u32(request, "offset", 0, 0, 100_000) {
+    let offset_key = if transcript && request.query_param("before_cursor").is_some() {
+        "before_cursor"
+    } else {
+        "offset"
+    };
+    let offset = match query_u32(request, offset_key, 0, 0, 100_000) {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3033,18 +3054,39 @@ async fn session_detail(state: &Arc<ServerState>, request: &Request, session_id:
             let total = messages.len();
             let start = (offset as usize).min(total);
             let end = start.saturating_add(limit as usize).min(total);
+            if transcript {
+                let page = if order == "latest" {
+                    &messages[total - end..total - start]
+                } else {
+                    &messages[start..end]
+                };
+                return Response::json(
+                    200,
+                    &json!({
+                        "session_id": session.id,
+                        "profile": session.profile,
+                        "messages": page,
+                        "pagination": {
+                            "offset": start, "limit": limit, "returned": page.len(),
+                            "has_more": end < total, "order": order,
+                            "next_cursor": (end < total).then(|| end.to_string()),
+                        },
+                    }),
+                );
+            }
             let page = &messages[start..end];
-            Response::json(
-                200,
-                &json!({
-                    "session": session,
-                    "messages": page,
-                    "offset": start,
-                    "limit": limit,
-                    "total": total,
-                    "has_more": end < total,
-                }),
-            )
+            let mut body = session_info_json(&session);
+            if let Some(object) = body.as_object_mut() {
+                object.extend([
+                    ("session".into(), json!(session)),
+                    ("messages".into(), json!(page)),
+                    ("offset".into(), json!(start)),
+                    ("limit".into(), json!(limit)),
+                    ("total".into(), json!(total)),
+                    ("has_more".into(), json!(end < total)),
+                ]);
+            }
+            Response::json(200, &body)
         }
         Err(error) => internal_error(error),
     }
@@ -3086,6 +3128,24 @@ async fn search_sessions(state: &Arc<ServerState>, request: &Request) -> Respons
     .await;
     match result {
         Ok(hits) => {
+            if request.path == "/api/sessions/search" {
+                let results: Vec<_> = hits
+                    .iter()
+                    .map(|hit| {
+                        json!({
+                            "session_id": hit.session_id,
+                            "role": hit.role,
+                            "title": hit.title,
+                            "model": hit.model,
+                            "session_started": hit.session_started_at,
+                            "profile": hit.session_profile,
+                            "snippet": hit.snippet,
+                            "source": null,
+                        })
+                    })
+                    .collect();
+                return Response::json(200, &json!({"results": results}));
+            }
             let hits: Vec<Value> = hits
                 .into_iter()
                 .map(|hit| {

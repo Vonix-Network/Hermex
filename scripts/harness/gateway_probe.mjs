@@ -38,15 +38,20 @@ socket.addEventListener('open', async () => {
     for (const method of methods) {
       if (method === '__chat_smoke') {
         try {
-          const created = await rpc('session.create', { source: 'desktop', profile: 'default', cols: 96, fast: false });
+          const created = await rpc('session.create', { source: 'desktop', profile: 'default', cols: 96, fast: false, future_client_field: true });
           if (!created || !created.result) {
             out.results[method] = { ok: false, error: created && created.error ? created.error : 'session.create failed' };
             continue;
           }
           const sessionId = created.result.session_id || created.result.id;
-          const submitted = await rpc('prompt.submit', { session_id: sessionId, text: 'hello', input_id: 'harness-input-1', surface: 'desktop' });
+          const params = { session_id: sessionId, text: 'hello', input_id: 'harness-input-1', surface: 'desktop' };
+          const submitted = await rpc('prompt.submit', params);
           if (submitted && Object.prototype.hasOwnProperty.call(submitted, 'result')) {
-            out.results[method] = { ok: true, result: { session_id: sessionId, admission: submitted.result } };
+            const replay = await rpc('prompt.submit', params);
+            const rejected = await rpc('prompt.submit', { session_id: sessionId, text: '' });
+            out.results[method] = { ok: true, result: {
+              session_id: sessionId, admission: submitted.result, replay: replay.result, rejected: rejected.error
+            } };
           } else {
             out.results[method] = { ok: false, error: submitted && submitted.error ? submitted.error : submitted };
           }
@@ -71,11 +76,17 @@ socket.addEventListener('message', event => {
   try {
     const data = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
     if (data && typeof data.id === 'number' && pending.has(data.id)) {
+      if (data.jsonrpc !== '2.0' || Object.hasOwn(data, 'result') === Object.hasOwn(data, 'error')) {
+        finish(new Error('invalid JSON-RPC response envelope'));
+        return;
+      }
       const resolve = pending.get(data.id);
       pending.delete(data.id);
       resolve(data);
     }
-  } catch {}
+  } catch (error) {
+    finish(error);
+  }
 });
 socket.addEventListener('error', () => finish(new Error('gateway websocket error')));
 socket.addEventListener('close', () => {

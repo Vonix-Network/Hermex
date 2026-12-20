@@ -206,13 +206,14 @@
     }));
 
   const normalizeApiValue = (path, value) => {
-    if (path.startsWith('/api/skills') && value && !Array.isArray(value) && Array.isArray(value.skills)) {
+    const route = path.split('?')[0];
+    if (route === '/api/skills' && value && !Array.isArray(value) && Array.isArray(value.skills)) {
       return value.skills;
     }
-    if (path.startsWith('/api/tools/toolsets') && value && !Array.isArray(value) && Array.isArray(value.toolsets)) {
+    if (route === '/api/tools/toolsets' && value && !Array.isArray(value) && Array.isArray(value.toolsets)) {
       return value.toolsets;
     }
-    if (path.startsWith('/api/profiles/sessions/sidebar') && value && typeof value === 'object') {
+    if (route === '/api/profiles/sessions/sidebar' && value && typeof value === 'object') {
       for (const slice of ['recents', 'cron', 'messaging']) {
         const entry = value[slice] && typeof value[slice] === 'object' ? value[slice] : {};
         entry.sessions = normalizeSessionRows(entry.sessions);
@@ -221,13 +222,12 @@
       if (!Array.isArray(value.errors)) value.errors = [];
       return value;
     }
-    if (path.startsWith('/api/profiles/sessions') && value && typeof value === 'object' && !path.includes('/pull-requests')) {
-      if ('sessions' in value || path.startsWith('/api/profiles/sessions?')) {
-        value.sessions = normalizeSessionRows(value.sessions);
-        if (typeof value.total !== 'number') value.total = value.sessions.length;
-        if (typeof value.offset !== 'number') value.offset = 0;
-        if (typeof value.has_more !== 'boolean') value.has_more = false;
-      }
+    if (route === '/api/profiles/sessions' && value && typeof value === 'object') {
+      value.sessions = normalizeSessionRows(value.sessions);
+      if (typeof value.total !== 'number') value.total = value.sessions.length;
+      if (typeof value.offset !== 'number') value.offset = 0;
+      if (typeof value.limit !== 'number') value.limit = 40;
+      if (typeof value.has_more !== 'boolean') value.has_more = false;
       return value;
     }
     if (path.startsWith('/api/providers/custom-endpoints') && value && typeof value === 'object') {
@@ -245,25 +245,25 @@
   };
 
   const emptyApiValue = path => {
-    if (path.startsWith('/api/profiles/sessions/sidebar')) {
+    path = path.split('?')[0];
+    if (path === '/api/profiles/sessions/sidebar') {
       return { recents: { sessions: [] }, cron: { sessions: [] }, messaging: { sessions: [] }, errors: [] };
     }
-    if (path.startsWith('/api/profiles/sessions/pull-requests')) {
+    if (path === '/api/profiles/sessions/pull-requests') {
       return { pull_requests: {}, scanned: [] };
     }
-    if (path.startsWith('/api/profiles/sessions')) {
+    if (path === '/api/profiles/sessions') {
       return { sessions: [], total: 0, offset: 0, limit: 40, has_more: false };
     }
-    if (path.startsWith('/api/profiles/sessions')) {
-      return { sessions: [], total: 0, offset: 0, limit: 40, has_more: false };
-    }
-    if (path.startsWith('/api/profiles')) return { profiles: [], unfinished_deletes: [] };
+    if (path === '/api/profiles') return { profiles: [], unfinished_deletes: [] };
     if (path.startsWith('/api/sessions/search')) return { results: [] };
-    if (path.startsWith('/api/sessions')) return { sessions: [], total: 0 };
+    if (path === '/api/sessions') return { sessions: [], total: 0 };
     if (path.startsWith('/api/tools/terminal/backends')) return { backends: [] };
-    if (path.startsWith('/api/tools/toolsets')) return [];
-    if (path.startsWith('/api/config')) return { issues: [] };
-    if (path.startsWith('/api/skills')) return [];
+    if (path === '/api/tools/toolsets') return [];
+    if (path === '/api/config/issues') return { issues: [] };
+    if (path === '/api/skills') return [];
+    if (path === '/api/skills/hub/official') return { skills: [] };
+    if (path === '/api/skills/hub/updates') return { updates: [] };
     if (path.startsWith('/api/cron/jobs')) {
       return path.includes('/runs') ? { runs: [] } : [];
     }
@@ -291,20 +291,26 @@
         resolved_base_url: '',
       };
     }
-    if (path.startsWith('/api/providers/custom-endpoints')) {
+    if (path === '/api/providers/custom-endpoints') {
       return { current: { base_url: '', model: '', provider: '' }, endpoints: [] };
     }
-    if (path.startsWith('/api/providers/oauth')) return { providers: [] };
-    return {};
+    if (path === '/api/providers/oauth') return { providers: [] };
+    return undefined;
   };
   const apiStub = async request => {
     const path = (request && request.path) || '';
     const result = await call('hermes:api', request);
     if (result && result.hermesIpc === 'ok') {
-      if (result.value === null || result.value === undefined) return emptyApiValue(path);
       return normalizeApiValue(path, result.value);
     }
-    if (result && result.hermesIpc === 'not-found') return emptyApiValue(path);
+    if (result && result.hermesIpc === 'not-found') {
+      const method = (request.method || 'GET').toUpperCase();
+      if (method === 'GET' || method === 'HEAD' ||
+          (method === 'POST' && ['/api/providers/custom-endpoints/validate', '/api/profiles/sessions/pull-requests'].includes(path.split('?')[0]))) {
+        const fallback = emptyApiValue(path);
+        if (fallback !== undefined) return fallback;
+      }
+    }
     throw new Error((result && result.message) || 'API transport unavailable');
   };
 
@@ -323,23 +329,6 @@
   const existingHooks = {};
   for (const name of eventHooks) existingHooks[name] = eventStub;
 
-  const makeStubNamespace = name => {
-    const leaf = String(name).split('.').pop() || '';
-    const eventLike = /^(on[A-Z]|subscribe$|listen$|watch$)/.test(leaf);
-    const callable = function () {
-      return eventLike ? () => undefined : Promise.resolve(undefined);
-    };
-    return new Proxy(callable, {
-      get(target, prop) {
-        if (prop === 'then') return undefined;
-        if (prop === Symbol.toPrimitive) return () => `[hermesDesktop stub ${name}]`;
-        if (prop in target) return target[prop];
-        const child = makeStubNamespace(name + '.' + String(prop));
-        target[prop] = child;
-        return child;
-      }
-    });
-  };
   const connectionConfigKey = 'hermex.connectionConfig';
   const defaultConnectionConfig = () => ({
     envOverride: false,
@@ -409,15 +398,31 @@
     zoom: {
       get: async () => ({ level: 0, percent: 100 }),
       factor: () => 1,
-      setPercent: async () => undefined,
+      setPercent: () => undefined,
       onChanged: () => () => undefined
     },
-    // Windows preload does not expose screenshot capture (darwin only); our lazy Proxy must not
-    // make it truthy or the composer screenshot hook registers listeners and then calls non-functions.
+    // Windows preload does not expose screenshot capture (darwin only).
     screenshot: undefined,
-    // Tauri shell has no background login/gateway service (closed app exits by design). Keep this
-    // explicitly undefined so the autostart offer hook skips instead of using a lazy stub.
     gatewayService: undefined,
+    settings: {
+      getDefaultProjectDir: async () => ({
+        defaultLabel: 'Server workspace',
+        dir: localStorage.getItem('hermex.defaultProjectDir'),
+        resolvedCwd: ''
+      }),
+      setDefaultProjectDir: async dir => {
+        const value = dir?.trim() || null;
+        if (value) localStorage.setItem('hermex.defaultProjectDir', value);
+        else localStorage.removeItem('hermex.defaultProjectDir');
+        return { ok: true };
+      },
+      pickDefaultProjectDir: async () => ({ canceled: true, dir: null })
+    },
+    takeCrashRecoveryNotices: async () => [],
+    getSecretStorageEncryption: async () => ({ on: false }),
+    writeClipboard: text => navigator.clipboard.writeText(text),
+    oauthLoginConnectionConfig: async () => { throw unsupported('Remote sign-in'); },
+    oauthLogoutConnectionConfig: async () => { throw unsupported('Remote sign-out'); },
     quickEntry: {
       getSettings: async () => ({ enabled: false }),
       setSettings: async () => ({ ok: true }),
@@ -460,18 +465,7 @@
     },
     __hermex: { call, on, emit }
   });
-  // Any preload capability not yet mapped becomes a safe lazy stub namespace instead of
-  // throwing a TypeError during renderer boot. Mapped channels above remain authoritative.
-  window.hermesDesktop = new Proxy(hermesDesktopBase, {
-    get(target, prop, receiver) {
-      if (Object.prototype.hasOwnProperty.call(target, prop)) {
-        return Reflect.get(target, prop, receiver);
-      }
-      const stub = makeStubNamespace(String(prop));
-      target[prop] = stub;
-      return stub;
-    }
-  });
+  window.hermesDesktop = hermesDesktopBase;
 
   // Frameless window drag support: Electron hit-tests `-webkit-app-region: drag`; WebView2 does not,
   // so mirror the upstream titlebar drag regions (computed app-region + portal/classic titlebar

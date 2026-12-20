@@ -561,7 +561,7 @@ impl ApiModeProvider {
             .virtual_host
             .clone()
             .unwrap_or_else(|| endpoint.host_header());
-        let headers = if self.mode == ApiMode::BedrockConverse {
+        let auth_headers = if self.mode == ApiMode::BedrockConverse {
             let credentials = self
                 .bedrock_credentials
                 .as_ref()
@@ -574,6 +574,18 @@ impl ApiModeProvider {
         } else {
             self.mode.auth_headers(self.api_key.as_deref())?
         };
+        let base_headers = vec![
+            ("Host".to_string(), host_header),
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Content-Length".to_string(), body.len().to_string()),
+        ];
+        let mut headers = super::merge_headers_ci(&[&base_headers, &auth_headers]);
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("connection"))
+        {
+            headers.push(("Connection".to_string(), "close".to_string()));
+        }
         let addresses = endpoint
             .socket_address()
             .to_socket_addrs()
@@ -619,19 +631,14 @@ impl ApiModeProvider {
         stream
             .set_write_timeout(Some(self.timeout))
             .map_err(|error| ProviderError::from_io("write timeout setup", error))?;
-        let mut request_head = format!(
-            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
-            target,
-            host_header,
-            body.len()
-        );
+        let mut request_head = format!("POST {} HTTP/1.1\r\n", target);
         for (name, value) in headers {
             request_head.push_str(&name);
             request_head.push_str(": ");
             request_head.push_str(&value);
             request_head.push_str("\r\n");
         }
-        request_head.push_str("Connection: close\r\n\r\n");
+        request_head.push_str("\r\n");
         stream
             .write_all(request_head.as_bytes())
             .map_err(|error| ProviderError::from_io("request write", error))?;

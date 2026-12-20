@@ -730,14 +730,19 @@ pub fn prepare_credentialed_request(
             "This profile's {provider} credential routes to a custom endpoint; refusing"
         )));
     }
-    let mut outbound = headers.clone();
-    for name in auth.auth_headers.keys() {
-        let lower = name.to_ascii_lowercase();
-        outbound.retain(|key, _| key.to_ascii_lowercase() != lower);
-    }
-    for (name, value) in &auth.auth_headers {
-        outbound.insert(name.clone(), value.clone());
-    }
+    let caller_headers: Vec<(String, String)> = headers
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let auth_headers: Vec<(String, String)> = auth
+        .auth_headers
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let outbound: BTreeMap<String, String> =
+        super::merge_headers_ci(&[&caller_headers, &auth_headers])
+            .into_iter()
+            .collect();
     Ok(OutboundProviderRequest {
         method: method.to_ascii_uppercase(),
         url: url.to_owned(),

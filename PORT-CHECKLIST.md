@@ -299,10 +299,16 @@ merged-tree gate per the "How a line is closed" rules.
 - [ ] **L20-05 Runtime, provider and error-classification deltas** — Gemini/Vertex URL helpers,
   approval pending store, case-insensitive header merge, payload-too-large classifier, per-profile
   pairing store, placeholder-token log prefix removal, config placeholder/default deltas.
-  Config defaults (`ssh_sync_files`, `ssh_passthrough_env`, `prompt_suggestions`, model catalog URL)
-  are ported; the remaining items have no concurrent Rust subsystem and are recorded as gaps.
-  **evidence:** `src/config_defaults.yaml`; upstream `agent/gemini_urls.py`,
-  `approval/write_approval.py`, `agent/header_merge.py`, `agent/error_classifier.py`.
+  Implemented: Gemini/Vertex URL helpers and checks in `src/provider/gemini.rs`; shared
+  case-insensitive `merge_headers_ci` in `src/provider.rs` used by provider request and plugin
+  outbound header builders. Config defaults (`ssh_sync_files`, `ssh_passthrough_env`,
+  `prompt_suggestions`, model catalog URL) are ported; approval pending store, payload-too-large
+  classifier, per-profile pairing store and log-prefix removal have no concurrent Rust subsystem
+  and remain recorded gaps.
+  **evidence:** `src/config_defaults.yaml`, `src/provider/gemini.rs`, `src/provider.rs`,
+  `tests/provider_gemini.rs` (`gemini_url_helpers_and_header_merge_match_oracle`);
+  upstream `agent/gemini_urls.py`, `approval/write_approval.py`, `agent/header_merge.py`,
+  `agent/error_classifier.py`.
 - [ ] **L20-06 Persistence, dashboard auth and CLI `gateway migrate` delta** — schema
   `transcript_mark`, carried-copy compaction display dedupe, `include_hidden` session filtering,
   dashboard auth-provider issuers/loopback gate, `gateway migrate` flags. No matching Rust schemas,
@@ -346,19 +352,33 @@ delta surfaces without a concurrent Rust subsystem are reasoned gaps, not stubs.
   `scripts/parity/diff-cli.py`.
 - [ ] **L21-04 Webhook event batching** — upstream adds `--batch-window`/`--batch-max` (requires
   `--cron-job`, validation text, route `batch` object, list display) and `pending`/`flush`
-  subcommands plus `/batch` status/flush queue semantics. The Rust webhook adapter is a pure
-  request handler with no gateway HTTP listener or queued-event store, and `webhook` CLI is an
-  intercepted refusal; recorded as a reasoned gap rather than a stub.
-  **evidence:** upstream `hermes_cli/webhook.py`, `gateway/platforms/webhook_batch.py`; Rust
-  `src/platforms/webhook.rs`, `src/cli/FAMILIES.md`.
+  subcommands plus `/batch` status/flush queue semantics. Implemented in the adapter library:
+  `validate_batch_config`, per-(profile, job) queue with window/max-wait/max-events, manual
+  status/flush control, queue-full release, and restart-safe replay receipts with fail-closed
+  503. Remaining gap: `webhook` CLI is still an intercepted refusal and there is no gateway HTTP
+  listener/route loader or `pending`/`flush` CLI front door; recorded as a reasoned gap rather
+  than a stub.
+  **evidence:** `src/platforms/webhook.rs` (`validate_batch_config`, `CronEventBatcher`,
+  `claim_replay_receipt`, `handle_batch_control`), `tests/platforms_more.rs`
+  (`webhook_batch_config_validation_matches_oracle`,
+  `webhook_batch_queue_status_flush_and_release`,
+  `webhook_batch_timer_respects_window_and_max_wait`,
+  `webhook_replay_receipts_are_durable_released_and_fail_closed`); upstream
+  `hermes_cli/webhook.py`, `gateway/platforms/webhook_batch.py`,
+  `gateway/platforms/webhook_replay.py`; Rust `src/cli/FAMILIES.md`.
 - [ ] **L21-05 Cloud, Gateway and Skills CLI delta** — upstream cloud `--only`/`--replace`/
   `--transfer`/`--archive` help and workflow, gateway `ensure --no-replace` + `relaunch-decision`,
-  and skills-hub `--force` target/overwrite refusal semantics. Rust `cloud`/`gateway` families
-  remain captured-help/refusal surfaces, `skills install/update` returns hub-unavailable, and
-  `skills_hub.rs` has no overwrite-refusal entry point; recorded as reasoned gaps.
-  **evidence:** upstream `hermes_cli/cloud.py`, `gateway/windows_startup.py`,
-  `hermes_cli/skills_hub.py`; Rust `src/cli/FAMILIES.md`, `src/cli/skills.rs`,
-  `src/skills_hub.rs`.
+  and skills-hub `--force` target/overwrite refusal semantics. Implemented the skills-hub library
+  policy: `check_install_destination` and `install_skill_from_quarantine` refuse an untracked
+  existing `SKILL.md` unless `force`, and treat an existing lock entry as a no-op unless
+  `force`/`reinstall_existing`, with exact warning/hint text. Remaining gap: `cloud`/`gateway`
+  families remain captured-help/refusal surfaces and `skills install/update` returns
+  hub-unavailable, so the new policy has no CLI front door; recorded as reasoned gaps.
+  **evidence:** `src/skills_hub_install.rs` (`check_install_destination`,
+  `install_skill_from_quarantine`), `tests/skills_parity.rs`
+  (`hub_install_destination_refusal_and_force_reinstall`); upstream `hermes_cli/cloud.py`,
+  `gateway/windows_startup.py`, `hermes_cli/skills_hub.py`; Rust `src/cli/FAMILIES.md`,
+  `src/cli/skills.rs`, `src/skills_hub.rs`.
 - [ ] **L21-06 Model picker, gateway Windows update and remaining backend delta** — upstream adds
   `google/gemini-helium` to OpenRouter/Vertex lists, `DeepSeek-Flash` to MiniMax lists with
   relisted-model ownership metadata, plugin media/overrides/deps and session-rules/projects/web

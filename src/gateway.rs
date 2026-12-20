@@ -16,6 +16,7 @@
 
 mod compat;
 pub mod delta;
+mod vault;
 
 use crate::agent::{tool_loop_cancelled, Agent, AgentToolOptions, ToolRoundCommitFence};
 use crate::config;
@@ -5780,8 +5781,6 @@ fn dispatch_request(
             ),
             Vec::new(),
         )),
-        "vault.list" => Ok((success_response(id, json!({"items": []})), Vec::new())),
-        "vault.sources" => Ok((success_response(id, json!({"sources": []})), Vec::new())),
         "i18n.languages" => Ok((
             success_response(
                 id,

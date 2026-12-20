@@ -16,8 +16,6 @@ use std::sync::MutexGuard;
 
 #[derive(Default, Debug)]
 pub(crate) struct CompatState {
-    vault_entries: BTreeMap<String, Value>,
-    vault_sources: BTreeMap<String, bool>,
     next_id: u64,
     session_yolo: BTreeSet<String>,
     branch_ids: BTreeMap<(String, String), String>,
@@ -66,7 +64,9 @@ pub(crate) fn is_compat_method(method: &str) -> bool {
             | "llm.oneshot"
             | "media.attach"
             | "media.attach_bytes"
+            | "model.disconnect"
             | "model.options"
+            | "model.save_key"
             | "pet.cancel"
             | "pet.gallery"
             | "pet.generate"
@@ -79,6 +79,7 @@ pub(crate) fn is_compat_method(method: &str) -> bool {
             | "pet.select"
             | "pet.thumb"
             | "plugins.catalog.lookup"
+            | "plugins.list"
             | "plugins.manage"
             | "preview.restart"
             | "projects.add_folder"
@@ -104,14 +105,20 @@ pub(crate) fn is_compat_method(method: &str) -> bool {
             | "subagent.roster"
             | "subagent.tail"
             | "vault.add"
+            | "vault.list"
             | "vault.lock"
             | "vault.preview.fill"
             | "vault.remove"
             | "vault.source.set"
+            | "vault.sources"
             | "vault.unlock"
             | "vault.update"
+            | "voice.record"
+            | "voice.toggle"
+            | "voice.tts"
             | "voice.voice_chat_mode"
             | "wake.feed"
+            | "wake.pause"
             | "wake.resume"
             | "wake.start"
             | "wake.status"
@@ -165,6 +172,7 @@ pub(crate) fn dispatch(
             | "pet.info.meta"
             | "pet.thumb"
             | "plugins.catalog.lookup"
+            | "plugins.list"
             | "projects.list"
             | "projects.project_sessions"
             | "projects.tree"
@@ -178,6 +186,8 @@ pub(crate) fn dispatch(
             | "subagent.list"
             | "subagent.roster"
             | "subagent.tail"
+            | "vault.list"
+            | "vault.sources"
             | "voice.voice_chat_mode"
             | "wake.status"
     );
@@ -237,7 +247,9 @@ pub(crate) fn dispatch(
         "llm.oneshot" => Ok(json!({"text": ""})),
         "media.attach" => media_attach(state, &params, false),
         "media.attach_bytes" => media_attach(state, &params, true),
+        "model.disconnect" => model_disconnect(config, &id, &params),
         "model.options" => model_options(state, &params),
+        "model.save_key" => model_save_key(config, &id, &params),
         "pet.cancel" => Ok(json!({"ok": true})),
         "pet.gallery" => Ok(json!({"enabled": false, "active": "", "pets": []})),
         "pet.generate" => Ok(json!({
@@ -254,6 +266,7 @@ pub(crate) fn dispatch(
         "pet.select" => Ok(json!({"ok": false, "slug": str_field(&params, "slug")})),
         "pet.thumb" => Ok(json!({"ok": false, "slug": str_field(&params, "slug")})),
         "plugins.catalog.lookup" => plugins_catalog_lookup(&params),
+        "plugins.list" => plugins_list(config),
         "plugins.manage" => plugins_manage(state, &params),
         "preview.restart" => preview_restart(state, &params),
         "projects.add_folder" => projects_add_folder(state, &params),
@@ -290,28 +303,25 @@ pub(crate) fn dispatch(
             "text": "",
             "truncated": false
         })),
-        "vault.add" => vault_add(state, &id, &params),
+        "vault.add" => vault_add(config, &id, &params),
+        "vault.list" => vault_list(config, &id),
         "vault.lock" => Ok(json!({"locked": true})),
-        "vault.preview.fill" => Ok(json!({
-            "success": false,
-            "filled_fields": 0,
-            "error": "vault is not configured in this build",
-            "error_type": "unavailable"
-        })),
-        "vault.remove" => vault_remove(state, &params),
-        "vault.source.set" => vault_source_set(state, &params),
-        "vault.unlock" => vault_unlock(&params),
-        "vault.update" => vault_update(state, &id, &params),
+        "vault.preview.fill" => vault_preview_fill(config, &id, &params),
+        "vault.remove" => vault_remove(config, &id, &params),
+        "vault.source.set" => vault_source_set(config, &id, &params),
+        "vault.sources" => vault_sources(config, &id),
+        "vault.unlock" => vault_unlock(config, &id, &params),
+        "vault.update" => vault_update(config, &id, &params),
+        "voice.record" => voice_record(&id, &params),
+        "voice.toggle" => voice_toggle(state, &id, &params),
+        "voice.tts" => voice_tts(&id, &params),
         "voice.voice_chat_mode" => display_config_value(state, "voice.voice_chat_mode"),
-        "wake.feed" => wake_feed(&params),
-        "wake.resume" => Ok(json!({"resumed": false, "reason": "unavailable"})),
-        "wake.start" => Ok(json!({"started": false, "reason": "unavailable"})),
-        "wake.status" => wake_status(),
-        "wake.stop" => Ok(json!({
-            "stopped": false,
-            "disabled_persisted": false,
-            "reason": "unavailable"
-        })),
+        "wake.feed" => wake_feed(&id, &params),
+        "wake.pause" => Ok(json!({"paused": false, "reason": "not_owner"})),
+        "wake.resume" => Ok(json!({"resumed": false, "reason": "not_owner"})),
+        "wake.start" => wake_start(config, &id, &params),
+        "wake.status" => wake_status(config, &params),
+        "wake.stop" => wake_stop(config, &id, &params),
         _ => {
             return Err(error_response(
                 id,
@@ -2252,49 +2262,368 @@ fn connectors_op(params: &Map<String, Value>, mode: &str) -> GapResult {
     }))
 }
 
-fn wake_status() -> GapResult {
+const WAKE_UNAVAILABLE_HINT: &str = "Wake word needs speech-to-text and text-to-speech configured — run `hermes tools` (Voice section) or see the voice-mode docs.";
+
+fn wake_config_text(section: Option<&Map<String, Value>>, key: &str, default: &str) -> String {
+    section
+        .and_then(|map| map.get(key))
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| default.to_owned())
+}
+
+fn wake_capture_mode(
+    section: Option<&Map<String, Value>>,
+    params: &Map<String, Value>,
+    surface: &str,
+) -> String {
+    let raw_capture = wake_config_text(section, "capture", "auto").to_ascii_lowercase();
+    let prefer_client =
+        matches!(surface, "gui" | "desktop") || params.get("client_capture").is_some_and(py_truthy);
+    if matches!(raw_capture.as_str(), "client" | "remote" | "external") {
+        "client".to_owned()
+    } else if raw_capture != "local" && prefer_client {
+        // No local audio backend is available in this build, so prefer_client falls back to
+        // client capture exactly as the oracle does when no PortAudio input device is usable.
+        "client".to_owned()
+    } else {
+        "local".to_owned()
+    }
+}
+
+fn wake_status(config: &GatewayConfig, params: &Map<String, Value>) -> GapResult {
+    let home = profile_home_from_config(config);
+    let merged = load_config_json(&home);
+    let section = json_get(&merged, "wake_word").and_then(Value::as_object);
+    let enabled = section
+        .and_then(|map| map.get("enabled"))
+        .is_some_and(py_truthy);
+    let selector = section
+        .and_then(|map| map.get("input_device"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let surface = params
+        .get("surface")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let provider = wake_config_text(section, "provider", "auto").to_ascii_lowercase();
+    let provider = if provider == "auto" {
+        "openwakeword".to_owned()
+    } else {
+        provider
+    };
     Ok(json!({
         "listening": false,
         "owned_by_caller": false,
-        "phrase": "",
-        "provider": "",
-        "configured_surface": "",
-        "input_device": Value::Null,
+        "owner_surface": Value::Null,
+        "phrase": wake_config_text(section, "phrase", "hey hermes"),
+        "provider": provider,
+        "configured_surface": wake_config_text(section, "surface", "auto"),
+        "input_device": {
+            "selector": selector,
+            "error": "wake-word audio input is unavailable in this build",
+        },
         "available": false,
-        "hint": "voice wake is not available in this build",
-        "enabled": false,
-        "audio_silent": true,
-        "capture": "off",
+        "hint": WAKE_UNAVAILABLE_HINT,
+        "enabled": enabled,
+        "audio_silent": false,
+        "engine_error": "",
+        "capture": wake_capture_mode(section, params, &surface),
         "local_input_available": false,
+        "unheard": [],
         "sample_rate": 16000,
-        "frame_length": 512,
+        "frame_length": 1280,
     }))
 }
 
-fn wake_feed(params: &Map<String, Value>) -> GapResult {
-    let encoded = {
-        let primary = str_field(params, "pcm_b64");
-        if primary.trim().is_empty() {
-            str_field(params, "pcm")
-        } else {
-            primary
+fn wake_feed(id: &JsonRpcId, params: &Map<String, Value>) -> GapResult {
+    let pcm = params
+        .get("pcm")
+        .filter(|value| py_truthy(value))
+        .or_else(|| params.get("pcm_b64").filter(|value| py_truthy(value)));
+    let encoded = match pcm {
+        Some(Value::String(value)) => value.trim().to_owned(),
+        Some(_) => {
+            return Err(dom_err(id, 4001, "wake.feed requires base64 pcm"));
         }
+        None => String::new(),
     };
-    if encoded.trim().is_empty() || encoded.trim() == "==" {
+    if encoded.is_empty() {
+        return Err(dom_err(id, 4001, "wake.feed requires base64 pcm"));
+    }
+    // Python's `base64.b64decode(..., validate=False)` ignores non-alphabet characters; mirror
+    // that before decoding so the error paths match the oracle.
+    let compact: String = encoded
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '='))
+        .collect();
+    let decoded = if compact.is_empty() {
+        Vec::new()
+    } else {
+        base64::engine::general_purpose::STANDARD
+            .decode(compact.as_bytes())
+            .map_err(|error| dom_err(id, 4001, format!("invalid base64 pcm: {error}")))?
+    };
+    if decoded.is_empty() {
         return Ok(json!({"fed": false, "reason": "empty"}));
     }
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded.trim())
-        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(encoded.trim()));
-    match decoded {
-        Ok(bytes) if bytes.len() > 64_000 => Err(dom_err(
-            JsonRpcId::Null,
-            4001,
-            "wake audio frame exceeds 64000 bytes",
-        )),
-        Ok(_) => Ok(json!({"fed": false, "reason": "unavailable"})),
-        Err(_) => Err(dom_err(JsonRpcId::Null, 4002, "invalid base64 audio")),
+    if decoded.len() > 64_000 {
+        return Err(dom_err(id, 4001, "pcm frame too large"));
     }
+    if let Some(value) = params.get("sample_rate").filter(|value| !value.is_null()) {
+        let rate = match value {
+            Value::Number(number) => number
+                .as_f64()
+                .map(|value| value as i64)
+                .unwrap_or_default(),
+            Value::String(text) => text.trim().parse::<i64>().unwrap_or_default(),
+            Value::Bool(flag) => i64::from(*flag),
+            _ => 0,
+        };
+        if rate != 0 && rate != 16_000 {
+            return Err(dom_err(id, 4001, "wake.feed only accepts 16 kHz PCM"));
+        }
+    }
+    Ok(json!({"fed": false, "reason": "not_owner"}))
+}
+
+fn wake_start(config: &GatewayConfig, id: &JsonRpcId, params: &Map<String, Value>) -> GapResult {
+    let _ = id;
+    let home = profile_home_from_config(config);
+    let merged = load_config_json(&home);
+    let section = json_get(&merged, "wake_word").and_then(Value::as_object);
+    let surface = params
+        .get("surface")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "auto".to_owned());
+    let capture = wake_capture_mode(section, params, &surface);
+    Ok(json!({
+        "started": false,
+        "reason": "unavailable",
+        "hint": WAKE_UNAVAILABLE_HINT,
+        "capture": capture,
+    }))
+}
+
+fn wake_stop(config: &GatewayConfig, id: &JsonRpcId, params: &Map<String, Value>) -> GapResult {
+    let _ = id;
+    let home = profile_home_from_config(config);
+    let mut disabled_persisted = false;
+    if params.get("persist").is_some_and(py_truthy) {
+        let merged = load_config_json(&home);
+        let currently_enabled = json_get(&merged, "wake_word.enabled")
+            .map(py_truthy)
+            .unwrap_or(false);
+        let ignored = std::env::var("HERMES_IGNORE_USER_CONFIG").as_deref() == Ok("1");
+        if currently_enabled && !ignored && config::set(&home, "wake_word.enabled", "false").is_ok()
+        {
+            disabled_persisted = true;
+        }
+    }
+    Ok(json!({
+        "stopped": false,
+        "reason": "not_owner",
+        "disabled_persisted": disabled_persisted,
+    }))
+}
+
+fn truthy_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
+        Value::String(text) => matches!(
+            text.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+fn py_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+fn py_display(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => "None".to_owned(),
+        Some(Value::Bool(true)) => "True".to_owned(),
+        Some(Value::Bool(false)) => "False".to_owned(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn py_str_or_empty(value: Option<&Value>) -> String {
+    match value {
+        Some(value) if py_truthy(value) => py_display(Some(value)),
+        _ => String::new(),
+    }
+}
+
+fn voice_mode_enabled() -> bool {
+    std::env::var("HERMES_VOICE").is_ok_and(|value| value.trim() == "1")
+}
+
+fn voice_tts_enabled() -> bool {
+    std::env::var("HERMES_VOICE_TTS").is_ok_and(|value| value.trim() == "1")
+}
+
+fn voice_record_key(merged: &Value) -> String {
+    json_get(merged, "voice")
+        .and_then(Value::as_object)
+        .and_then(|voice| voice.get("record_key"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("ctrl+b")
+        .to_owned()
+}
+
+fn voice_status_payload(record_key: &str) -> Value {
+    json!({
+        "enabled": voice_mode_enabled(),
+        "record_key": record_key,
+        "tts": voice_tts_enabled(),
+    })
+}
+
+fn voice_stop_hint(merged: &Value) -> String {
+    let phrases: Vec<String> = match json_get(merged, "voice.stop_phrases") {
+        None | Some(Value::Null) => vec!["stop".to_owned()],
+        Some(Value::String(text)) => {
+            let phrase = text.trim().to_ascii_lowercase();
+            if phrase.is_empty() {
+                Vec::new()
+            } else {
+                vec![phrase]
+            }
+        }
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Value::String(text) if !text.trim().is_empty() => {
+                    Some(text.trim().to_ascii_lowercase())
+                }
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            })
+            .collect(),
+        Some(_) => vec!["stop".to_owned()],
+    };
+    phrases
+        .first()
+        .map(|phrase| format!("Say \"{phrase}\" to end the voice chat."))
+        .unwrap_or_default()
+}
+
+fn voice_toggle(
+    state: &Arc<Mutex<GatewayState>>,
+    id: &JsonRpcId,
+    params: &Map<String, Value>,
+) -> GapResult {
+    let action = match params.get("action") {
+        None => "status".to_owned(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => py_display(Some(other)),
+    };
+    let config = {
+        let guard = lock_state(state, id)?;
+        guard.config.clone()
+    };
+    let home = profile_home_from_config(&config);
+    let merged = load_config_json(&home);
+    let record_key = voice_record_key(&merged);
+    match action.as_str() {
+        "status" => {
+            let mut payload = voice_status_payload(&record_key);
+            if let Some(map) = payload.as_object_mut() {
+                map.insert("available".to_owned(), json!(false));
+                map.insert("audio_available".to_owned(), json!(false));
+                map.insert("stt_available".to_owned(), json!(false));
+                map.insert(
+                    "details".to_owned(),
+                    json!("voice audio dependencies are not available in this build"),
+                );
+            }
+            Ok(payload)
+        }
+        "on" => {
+            std::env::set_var("HERMES_VOICE", "1");
+            if !voice_tts_enabled() && json_get(&merged, "voice.auto_tts").is_some_and(truthy_value)
+            {
+                std::env::set_var("HERMES_VOICE_TTS", "1");
+            }
+            let mut payload = voice_status_payload(&record_key);
+            if let Some(map) = payload.as_object_mut() {
+                map.insert("stop_hint".to_owned(), json!(voice_stop_hint(&merged)));
+            }
+            Ok(payload)
+        }
+        "off" => {
+            std::env::set_var("HERMES_VOICE", "0");
+            std::env::set_var("HERMES_VOICE_TTS", "0");
+            Ok(voice_status_payload(&record_key))
+        }
+        "tts" => {
+            if !voice_mode_enabled() {
+                return Err(dom_err(id, 4014, "enable voice mode first: /voice on"));
+            }
+            std::env::set_var(
+                "HERMES_VOICE_TTS",
+                if voice_tts_enabled() { "0" } else { "1" },
+            );
+            Ok(voice_status_payload(&record_key))
+        }
+        _ => Err(dom_err(id, 4013, format!("unknown voice action: {action}"))),
+    }
+}
+
+fn voice_record(id: &JsonRpcId, params: &Map<String, Value>) -> GapResult {
+    let action = match params.get("action") {
+        None => "start".to_owned(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => py_display(Some(other)),
+    };
+    match action.as_str() {
+        "start" => {
+            if !voice_mode_enabled() {
+                return Err(dom_err(
+                    id,
+                    4015,
+                    "voice mode is off — enable with /voice on",
+                ));
+            }
+            Err(dom_err(
+                id,
+                5025,
+                "voice module not available — install audio dependencies",
+            ))
+        }
+        "stop" => Ok(json!({"status": "stopped"})),
+        _ => Err(dom_err(id, 4019, format!("unknown voice action: {action}"))),
+    }
+}
+
+fn voice_tts(id: &JsonRpcId, params: &Map<String, Value>) -> GapResult {
+    if params.get("stop").is_some_and(py_truthy) {
+        return Ok(json!({"status": "stopped"}));
+    }
+    if !params.get("text").is_some_and(py_truthy) {
+        return Err(dom_err(id, 4020, "text required"));
+    }
+    Err(dom_err(id, 5026, "voice module not available"))
 }
 
 fn plugins_catalog_lookup(params: &Map<String, Value>) -> GapResult {
@@ -2350,75 +2679,990 @@ fn preview_restart(state: &Arc<Mutex<GatewayState>>, params: &Map<String, Value>
 }
 
 // ---------------------------------------------------------------------------
-// vault (in-memory compat store; never writes secrets to disk)
+// vault (oracle-compatible encrypted local store + external manager status)
 // ---------------------------------------------------------------------------
 
-fn next_compat_id(guard: &mut GatewayState, prefix: &str) -> String {
-    guard.compat.next_id = guard.compat.next_id.wrapping_add(1);
-    format!("{prefix}-{}", guard.compat.next_id)
+const EXTERNAL_VAULT_SOURCES: [(&str, &str, &str); 2] = [
+    ("onepassword", "1Password", "op"),
+    ("bitwarden", "Bitwarden", "bw"),
+];
+
+fn vault_list(config: &GatewayConfig, id: &JsonRpcId) -> GapResult {
+    let home = profile_home_from_config(config);
+    match crate::gateway::vault::list_items(&home) {
+        Ok(items) => {
+            let items: Vec<Value> = items
+                .into_iter()
+                .map(|meta| {
+                    let mut object = meta.as_object().cloned().unwrap_or_default();
+                    object.insert("backend".to_owned(), json!("local"));
+                    Value::Object(object)
+                })
+                .collect();
+            Ok(json!({"items": items}))
+        }
+        Err(error) => Err(dom_err(id, 5095, error.to_string())),
+    }
 }
 
-fn vault_add(
-    state: &Arc<Mutex<GatewayState>>,
+fn binary_on_path(program: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths).any(|dir| {
+        let candidate = dir.join(program);
+        if !candidate.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            candidate
+                .metadata()
+                .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    })
+}
+
+fn external_vault_installed(merged: &Value, name: &str, program: &str) -> bool {
+    if let Some(path) = json_get(merged, &format!("vault.{name}.binary_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        return PathBuf::from(path).is_file();
+    }
+    binary_on_path(program)
+}
+
+fn external_vault_enabled(merged: &Value) -> BTreeSet<&'static str> {
+    let mut enabled = BTreeSet::new();
+    for (name, _, program) in EXTERNAL_VAULT_SOURCES {
+        if !external_vault_installed(merged, name, program) {
+            continue;
+        }
+        let disabled =
+            json_get(merged, &format!("vault.{name}.enabled")) == Some(&Value::Bool(false));
+        if !disabled {
+            enabled.insert(name);
+        }
+    }
+    enabled
+}
+
+fn external_display_name(name: &str) -> &str {
+    EXTERNAL_VAULT_SOURCES
+        .iter()
+        .find(|(candidate, _, _)| *candidate == name)
+        .map(|(_, display, _)| *display)
+        .unwrap_or(name)
+}
+
+const CONFIG_IGNORED_ERROR: &str =
+    "config.yaml is ignored in this run (--ignore-user-config, --safe-mode): start Hermes without it to change settings";
+
+fn vault_sources(config: &GatewayConfig, id: &JsonRpcId) -> GapResult {
+    let _ = id;
+    let home = profile_home_from_config(config);
+    let merged = load_config_json(&home);
+    let enabled = external_vault_enabled(&merged);
+    let mut sources = vec![json!({
+        "name": "local",
+        "display_name": "Hermes vault",
+        "enabled": true,
+        "needs_unlock": false,
+        "unlocked": true,
+        "installed": true,
+    })];
+    for (name, display, program) in EXTERNAL_VAULT_SOURCES {
+        sources.push(json!({
+            "name": name,
+            "display_name": display,
+            "enabled": enabled.contains(name),
+            "needs_unlock": true,
+            "unlocked": false,
+            "installed": external_vault_installed(&merged, name, program),
+        }));
+    }
+    Ok(json!({"sources": sources}))
+}
+
+fn vault_source_set(
+    config: &GatewayConfig,
     id: &JsonRpcId,
     params: &Map<String, Value>,
 ) -> GapResult {
-    let Some(secret) = params.get("secret") else {
-        return Err(dom_err(id, 4002, "secret required"));
-    };
-    if !secret.is_object() || secret.as_object().is_some_and(Map::is_empty) {
-        return Err(dom_err(id, 4002, "secret must be a non-empty object"));
+    let name = py_str_or_empty(params.get("name"));
+    if !EXTERNAL_VAULT_SOURCES
+        .iter()
+        .any(|(candidate, _, _)| *candidate == name)
+    {
+        return Err(dom_err(id, 5095, format!("unknown vault source: {name}")));
     }
-    let _ = (state, params, secret);
-    Err(dom_err(
-        id,
-        5031,
-        "vault persistence is unavailable in this profile; no secret was stored",
-    ))
-}
-
-fn vault_update(
-    state: &Arc<Mutex<GatewayState>>,
-    id: &JsonRpcId,
-    params: &Map<String, Value>,
-) -> GapResult {
-    let entry_id = str_field(params, "id");
-    if entry_id.is_empty() {
-        return Err(dom_err(id, 4002, "id required"));
+    let enabled = params.get("enabled").is_some_and(py_truthy);
+    if std::env::var("HERMES_IGNORE_USER_CONFIG").as_deref() == Ok("1") {
+        return Err(dom_err(id, 4001, CONFIG_IGNORED_ERROR));
     }
-    let Some(secret) = params.get("secret").filter(|value| value.is_object()) else {
-        return Err(dom_err(id, 4002, "secret must be an object"));
-    };
-    let _ = (state, params, secret);
-    Err(dom_err(
-        id,
-        5031,
-        "vault persistence is unavailable in this profile; no secret was stored",
-    ))
-}
-
-fn vault_remove(state: &Arc<Mutex<GatewayState>>, params: &Map<String, Value>) -> GapResult {
-    let entry_id = str_field(params, "id");
-    let mut guard = lock_state(state, &JsonRpcId::Null)?;
-    let removed = if entry_id.is_empty() {
-        false
-    } else {
-        guard.compat.vault_entries.remove(&entry_id).is_some()
-    };
-    Ok(json!({"removed": removed}))
-}
-
-fn vault_source_set(state: &Arc<Mutex<GatewayState>>, params: &Map<String, Value>) -> GapResult {
-    let name = str_field(params, "name");
-    let enabled = bool_word(params.get("enabled")).unwrap_or(false);
-    let mut guard = lock_state(state, &JsonRpcId::Null)?;
-    guard.compat.vault_sources.insert(name.clone(), enabled);
+    let home = profile_home_from_config(config);
+    let key = format!("vault.{name}.enabled");
+    if raw_user_config(&home)
+        .and_then(|raw| raw.get("vault").cloned())
+        .is_some_and(|vault| !vault.is_object())
+    {
+        if let Err(error) = config::set(&home, "vault", "{}") {
+            return Err(dom_err(id, 5095, error.to_string()));
+        }
+    }
+    if enabled {
+        if let Err(error) = config::unset(&home, &key) {
+            return Err(dom_err(id, 5095, error.to_string()));
+        }
+    } else if let Err(error) = config::set(&home, &key, "false") {
+        return Err(dom_err(id, 5095, error.to_string()));
+    }
     Ok(json!({"name": name, "enabled": enabled}))
 }
 
-fn vault_unlock(params: &Map<String, Value>) -> GapResult {
-    let name = opt_str(params, "name").unwrap_or("default").to_owned();
-    Ok(json!({"name": name, "unlocked": true}))
+fn vault_unlock(config: &GatewayConfig, id: &JsonRpcId, params: &Map<String, Value>) -> GapResult {
+    let name = py_str_or_empty(params.get("name"));
+    let password = py_str_or_empty(params.get("password"));
+    let home = profile_home_from_config(config);
+    let merged = load_config_json(&home);
+    let enabled = external_vault_enabled(&merged);
+    if !enabled.contains(name.as_str()) {
+        return Err(dom_err(
+            id,
+            5095,
+            format!("{name} is not an enabled password manager"),
+        ));
+    }
+    if password.is_empty() {
+        return Err(dom_err(id, 5095, "master password is required"));
+    }
+    let message = format!(
+        "{} is not available in this build",
+        external_display_name(&name)
+    );
+    Err(dom_err(id, 5095, message.replace(&password, "[REDACTED]")))
+}
+
+fn vault_add(config: &GatewayConfig, id: &JsonRpcId, params: &Map<String, Value>) -> GapResult {
+    let home = profile_home_from_config(config);
+    let secret = match params.get("secret") {
+        Some(Value::Object(secret)) if !secret.is_empty() => secret,
+        _ => return Err(dom_err(id, 5095, "secret payload is required")),
+    };
+    match crate::gateway::vault::add_item(&home, params) {
+        Ok(item_id) => Ok(json!({"id": item_id})),
+        Err(error) => Err(dom_err(
+            id,
+            5095,
+            crate::gateway::vault::scrub_secret_from_text(&error.to_string(), secret),
+        )),
+    }
+}
+
+fn vault_update(config: &GatewayConfig, id: &JsonRpcId, params: &Map<String, Value>) -> GapResult {
+    let home = profile_home_from_config(config);
+    let item_id = py_str_or_empty(params.get("id"));
+    if item_id.is_empty() {
+        return Err(dom_err(id, 5095, "id is required"));
+    }
+    if let Some(secret) = params.get("secret") {
+        if !secret.is_null() && !secret.is_object() {
+            return Err(dom_err(id, 5095, "secret must be an object"));
+        }
+    }
+    let secret = params
+        .get("secret")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    match crate::gateway::vault::update_item(&home, params) {
+        Ok(updated_id) => Ok(json!({"id": updated_id})),
+        Err(crate::gateway::vault::VaultError::Conflict(message)) => {
+            Err(dom_err(id, 5195, message))
+        }
+        Err(error) => Err(dom_err(
+            id,
+            5095,
+            crate::gateway::vault::scrub_secret_from_text(&error.to_string(), &secret),
+        )),
+    }
+}
+
+fn vault_remove(config: &GatewayConfig, id: &JsonRpcId, params: &Map<String, Value>) -> GapResult {
+    let home = profile_home_from_config(config);
+    let item_id = py_str_or_empty(params.get("id"));
+    if item_id.is_empty() {
+        return Err(dom_err(id, 5095, "id is required"));
+    }
+    match crate::gateway::vault::remove_item(&home, &item_id) {
+        Ok(removed) => Ok(json!({"removed": removed})),
+        Err(error) => Err(dom_err(id, 5095, error.to_string())),
+    }
+}
+
+fn vault_preview_fill(
+    config: &GatewayConfig,
+    id: &JsonRpcId,
+    params: &Map<String, Value>,
+) -> GapResult {
+    let handle = py_str_or_empty(params.get("handle"));
+    let target = py_str_or_empty(params.get("target"));
+    if handle.is_empty() || target.is_empty() {
+        return Err(dom_err(id, 5095, "handle and target are required"));
+    }
+    let home = profile_home_from_config(config);
+    let items = match crate::gateway::vault::list_items(&home) {
+        Ok(items) => items,
+        Err(error) => return Err(dom_err(id, 5095, error.to_string())),
+    };
+    let found = items.iter().any(|meta| {
+        meta.get("id").and_then(Value::as_str) == Some(handle.as_str())
+            && meta.get("kind").and_then(Value::as_str) == Some("login")
+    });
+    if !found {
+        return Err(dom_err(id, 5095, "no saved login with this handle"));
+    }
+    Ok(json!({
+        "success": false,
+        "filled_fields": 0,
+        "error_type": "unavailable",
+        "error": "in-app browser preview is not available in this build",
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// model credentials (save/remove provider env keys, mirror scrub, auth store)
+// ---------------------------------------------------------------------------
+
+fn raw_user_config(home: &ProfileHome) -> Option<Value> {
+    let text = fs::read_to_string(home.config_path()).ok()?;
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
+    serde_json::to_value(yaml).ok()
+}
+
+fn write_raw_user_config(home: &ProfileHome, config: &Value) {
+    let yaml: serde_yaml::Value = match serde_json::from_value(config.clone()) {
+        Ok(value) => value,
+        Err(_) => return,
+    };
+    let _ = crate::config::atomic_write(&home.config_path(), &yaml);
+}
+
+fn managed_system(home: &ProfileHome) -> Option<String> {
+    let mut marker = std::env::var("HERMES_MANAGED")
+        .ok()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    if marker.is_none() {
+        let marker_path = home.home.join(".managed");
+        if marker_path.exists() {
+            marker = Some(
+                fs::read_to_string(&marker_path)
+                    .map(|value| value.trim().to_ascii_lowercase())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    let marker = marker?;
+    if matches!(
+        marker.as_str(),
+        "brew" | "homebrew" | "false" | "0" | "no" | "off"
+    ) {
+        return None;
+    }
+    if marker.is_empty() || matches!(marker.as_str(), "true" | "yes" | "1") {
+        return Some("nixos".to_owned());
+    }
+    Some(marker)
+}
+
+fn managed_env_key(var: &str) -> bool {
+    let Some(dir) = crate::config::managed_config_dir() else {
+        return false;
+    };
+    crate::profile_lifecycle::is_env_managed(&dir, var).unwrap_or(false)
+}
+
+fn env_write_refusal(home: &ProfileHome, action: &str, key: &str) -> Option<String> {
+    if let Some(managed) = managed_system(home) {
+        return Some(format!(
+            "Cannot {action} {key}: this Hermes installation is managed by {managed}.\nUse your package manager to upgrade or reinstall Hermes."
+        ));
+    }
+    if managed_env_key(key) {
+        let source = crate::config::managed_config_dir()
+            .map(|dir| dir.join(".env").display().to_string())
+            .unwrap_or_else(|| "the managed scope".to_owned());
+        return Some(format!(
+            "Cannot {action} {key}: it is managed by your administrator ({source}) and cannot be changed."
+        ));
+    }
+    None
+}
+
+fn dotenv_get(home: &ProfileHome, key: &str) -> Option<String> {
+    crate::web_common::read_env_file(&home.env_path())
+        .into_iter()
+        .find(|(candidate, _)| candidate == key)
+        .map(|(_, value)| value)
+        .filter(|value| !value.is_empty())
+}
+
+fn dotenv_key_matches(line: &str, key: &str) -> bool {
+    let trimmed = line.trim_start();
+    let body = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+    if body.starts_with('#') {
+        return false;
+    }
+    body.strip_prefix(key)
+        .map(|rest| {
+            let rest = rest.trim_start();
+            rest.starts_with('=')
+        })
+        .unwrap_or(false)
+}
+
+fn quote_balanced(value: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in value.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote == Some('"') {
+            escaped = true;
+            continue;
+        }
+        match quote {
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            Some(active) if ch == active => quote = None,
+            _ => {}
+        }
+    }
+    quote.is_none()
+}
+
+fn dotenv_remove_key(home: &ProfileHome, key: &str) -> Result<bool, String> {
+    let path = home.env_path();
+    let existing = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut output = String::with_capacity(existing.len());
+    let mut removed = false;
+    let mut skipping_multiline = false;
+    for line in existing.split_inclusive('\n') {
+        if skipping_multiline {
+            if quote_balanced(line) {
+                skipping_multiline = false;
+            }
+            continue;
+        }
+        if dotenv_key_matches(line, key) {
+            removed = true;
+            if let Some((_, value)) = line.split_once('=') {
+                if !quote_balanced(value) {
+                    skipping_multiline = true;
+                }
+            }
+            continue;
+        }
+        output.push_str(line);
+    }
+    if !removed {
+        return Ok(false);
+    }
+    crate::web_common::atomic_write_text(&path, &output)?;
+    Ok(true)
+}
+
+fn providers_for_env_var(env_var: &str) -> BTreeSet<String> {
+    crate::provider::catalog::entries()
+        .iter()
+        .filter(|entry| entry.api_key_env_vars.iter().any(|var| var == env_var))
+        .map(|entry| entry.slug.clone())
+        .collect()
+}
+
+fn store_section_mut<'a>(
+    store: &'a mut Map<String, Value>,
+    key: &str,
+) -> &'a mut Map<String, Value> {
+    if !store.get(key).is_some_and(Value::is_object) {
+        store.insert(key.to_owned(), json!({}));
+    }
+    store
+        .get_mut(key)
+        .and_then(Value::as_object_mut)
+        .expect("object inserted above")
+}
+
+fn suppressed_list_mut<'a>(
+    suppressed: &'a mut Map<String, Value>,
+    provider: &str,
+) -> &'a mut Vec<Value> {
+    let migrate = match suppressed.get(provider) {
+        Some(Value::Array(_)) => false,
+        Some(Value::Object(_)) => true,
+        _ => {
+            suppressed.insert(provider.to_owned(), json!([]));
+            false
+        }
+    };
+    if migrate {
+        let names: Vec<Value> = suppressed
+            .get(provider)
+            .and_then(Value::as_object)
+            .map(|map| map.keys().cloned().map(Value::String).collect())
+            .unwrap_or_default();
+        suppressed.insert(provider.to_owned(), Value::Array(names));
+    }
+    suppressed
+        .get_mut(provider)
+        .and_then(Value::as_array_mut)
+        .expect("array inserted above")
+}
+
+fn read_auth_store_for_update(path: &std::path::Path) -> Result<Map<String, Value>, String> {
+    let preserve_corrupt = || {
+        let _ = fs::copy(path, path.with_extension("json.corrupt"));
+    };
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let raw = match String::from_utf8(bytes) {
+        Ok(raw) => raw,
+        Err(_) => {
+            preserve_corrupt();
+            return Ok(Map::new());
+        }
+    };
+    let parsed = match serde_json::from_str::<Value>(&raw) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            // Mirror `_load_auth_store`: keep a copy of a corrupt store, then start empty.
+            preserve_corrupt();
+            return Ok(Map::new());
+        }
+    };
+    let Value::Object(mut object) = parsed else {
+        return Ok(Map::new());
+    };
+    let has_providers = object.get("providers").is_some_and(Value::is_object);
+    let has_pool = object.get("credential_pool").is_some_and(Value::is_object);
+    if has_providers || has_pool {
+        object.entry("providers").or_insert_with(|| json!({}));
+        return Ok(object);
+    }
+    if let Some(systems) = object.get("systems").and_then(Value::as_object) {
+        let mut converted = Map::new();
+        let mut providers = Map::new();
+        if let Some(portal) = systems.get("nous_portal") {
+            providers.insert("nous".to_owned(), portal.clone());
+        }
+        let has_nous = providers.contains_key("nous");
+        converted.insert("providers".to_owned(), Value::Object(providers));
+        converted.insert(
+            "active_provider".to_owned(),
+            if has_nous { json!("nous") } else { Value::Null },
+        );
+        return Ok(converted);
+    }
+    Ok(Map::new())
+}
+
+fn auth_modify<F: FnOnce(&mut Map<String, Value>) -> bool>(
+    home: &ProfileHome,
+    mutate: F,
+) -> Result<bool, String> {
+    let path = crate::credential_pool::auth_json_path(home);
+    let mut store = read_auth_store_for_update(&path)?;
+    let changed = mutate(&mut store);
+    if !changed {
+        return Ok(false);
+    }
+    store.insert("version".to_owned(), json!(1));
+    store.insert(
+        "updated_at".to_owned(),
+        json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, false)),
+    );
+    let mut body =
+        serde_json::to_string_pretty(&Value::Object(store)).map_err(|error| error.to_string())?;
+    body.push('\n');
+    crate::provider::auth::atomic_write_private(&path, body.as_bytes())
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+fn unsuppress_env_source(
+    home: &ProfileHome,
+    providers: &BTreeSet<String>,
+    source: &str,
+) -> Result<(), String> {
+    auth_modify(home, |store| {
+        let Some(suppressed) = store
+            .get_mut("suppressed_sources")
+            .and_then(Value::as_object_mut)
+        else {
+            return false;
+        };
+        let mut changed = false;
+        for provider in providers {
+            let list = suppressed_list_mut(suppressed, provider);
+            let before = list.len();
+            list.retain(|item| item.as_str() != Some(source));
+            if list.len() != before {
+                changed = true;
+            }
+            if list.is_empty() {
+                suppressed.remove(provider);
+            }
+        }
+        if suppressed.is_empty() {
+            store.remove("suppressed_sources");
+        }
+        changed
+    })?;
+    Ok(())
+}
+
+fn prune_and_suppress_env_source(
+    home: &ProfileHome,
+    env_var: &str,
+    providers: &BTreeSet<String>,
+) -> Result<bool, String> {
+    let source = format!("env:{env_var}");
+    let mut pool_pruned = false;
+    auth_modify(home, |store| {
+        let mut changed = false;
+        let mut pool_providers: BTreeSet<String> = BTreeSet::new();
+        if let Some(pool) = store
+            .get_mut("credential_pool")
+            .and_then(Value::as_object_mut)
+        {
+            let keys: Vec<String> = pool.keys().cloned().collect();
+            for provider in keys {
+                let mut remove_section = false;
+                if let Some(rows) = pool.get_mut(&provider).and_then(Value::as_array_mut) {
+                    let before = rows.len();
+                    rows.retain(|row| {
+                        row.get("source").and_then(Value::as_str) != Some(source.as_str())
+                    });
+                    if rows.len() != before {
+                        changed = true;
+                        pool_pruned = true;
+                        pool_providers.insert(provider.clone());
+                    }
+                    remove_section = rows.is_empty();
+                }
+                if remove_section {
+                    pool.remove(&provider);
+                }
+            }
+        }
+        let targets: BTreeSet<String> = providers
+            .iter()
+            .cloned()
+            .chain(pool_providers.into_iter())
+            .collect();
+        if !targets.is_empty() {
+            let suppressed = store_section_mut(store, "suppressed_sources");
+            for provider in targets {
+                let list = suppressed_list_mut(suppressed, &provider);
+                if !list
+                    .iter()
+                    .any(|item| item.as_str() == Some(source.as_str()))
+                {
+                    list.push(json!(source));
+                    changed = true;
+                }
+            }
+        }
+        changed
+    })?;
+    Ok(pool_pruned)
+}
+
+fn clear_provider_auth_home(home: &ProfileHome, slug: &str) -> Result<bool, String> {
+    auth_modify(home, |store| {
+        let mut cleared = false;
+        for section in ["providers", "credential_pool"] {
+            if let Some(entries) = store.get_mut(section).and_then(Value::as_object_mut) {
+                cleared |= entries.remove(slug).is_some();
+            }
+        }
+        if store.get("active_provider").and_then(Value::as_str) == Some(slug) {
+            store.insert("active_provider".to_owned(), Value::Null);
+            cleared = true;
+        }
+        cleared
+    })
+}
+
+fn fix_config_mirror_fields(
+    object: &mut Map<String, Value>,
+    fields: &[&str],
+    old: &str,
+    new: Option<&str>,
+    prefix: &str,
+    touched: &mut Vec<String>,
+) {
+    for field in fields {
+        if object.get(*field).and_then(Value::as_str) != Some(old) {
+            continue;
+        }
+        match new {
+            Some(value) => {
+                object.insert((*field).to_owned(), json!(value));
+            }
+            None => {
+                object.remove(*field);
+            }
+        }
+        touched.push(format!("{prefix}.{field}"));
+    }
+}
+
+fn scrub_config_mirrors(home: &ProfileHome, old: &str, new: Option<&str>) {
+    if old.is_empty() {
+        return;
+    }
+    let Some(mut root) = raw_user_config(home) else {
+        return;
+    };
+    let mut touched = Vec::new();
+    if let Some(model) = root.get_mut("model").and_then(Value::as_object_mut) {
+        fix_config_mirror_fields(model, &["api_key", "api"], old, new, "model", &mut touched);
+    }
+    if let Some(auxiliary) = root.get_mut("auxiliary").and_then(Value::as_object_mut) {
+        for (task, value) in auxiliary.iter_mut() {
+            if let Some(object) = value.as_object_mut() {
+                fix_config_mirror_fields(
+                    object,
+                    &["api_key", "api"],
+                    old,
+                    new,
+                    &format!("auxiliary.{task}"),
+                    &mut touched,
+                );
+            }
+        }
+    }
+    if let Some(custom) = root.get_mut("custom_providers") {
+        if let Some(object) = custom.as_object_mut() {
+            for (name, value) in object.iter_mut() {
+                if let Some(provider) = value.as_object_mut() {
+                    fix_config_mirror_fields(
+                        provider,
+                        &["api_key", "api"],
+                        old,
+                        new,
+                        &format!("custom_providers.{name}"),
+                        &mut touched,
+                    );
+                }
+            }
+        } else if let Some(items) = custom.as_array_mut() {
+            for (index, value) in items.iter_mut().enumerate() {
+                if let Some(provider) = value.as_object_mut() {
+                    fix_config_mirror_fields(
+                        provider,
+                        &["api_key", "api"],
+                        old,
+                        new,
+                        &format!("custom_providers[{index}]"),
+                        &mut touched,
+                    );
+                }
+            }
+        }
+    }
+    if let Some(providers) = root.get_mut("providers").and_then(Value::as_object_mut) {
+        for (provider_name, value) in providers.iter_mut() {
+            if let Some(provider) = value.as_object_mut() {
+                fix_config_mirror_fields(
+                    provider,
+                    &["api_key"],
+                    old,
+                    new,
+                    &format!("providers.{provider_name}"),
+                    &mut touched,
+                );
+            }
+        }
+    }
+    if !touched.is_empty() {
+        write_raw_user_config(home, &root);
+    }
+}
+
+fn provider_row_for_save_key(
+    home: &ProfileHome,
+    merged: &Value,
+    slug: &str,
+    entry: &crate::provider::catalog::ProviderEntry,
+) -> Value {
+    let current = json_get(merged, "model.provider")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let models: Vec<Value> = entry
+        .default_model
+        .iter()
+        .map(|model| json!(model))
+        .collect();
+
+    let total_models = models.len();
+    let _ = home;
+    json!({
+        "id": slug,
+        "slug": slug,
+        "name": entry.label,
+        "is_current": current == slug,
+        "is_user_defined": false,
+        "authenticated": true,
+        "auth_type": entry.auth_type,
+        "key_env": entry.api_key_env_vars.first(),
+        "models": models,
+        "total_models": total_models,
+        "source": "built-in",
+    })
+}
+
+fn model_save_key(
+    config: &GatewayConfig,
+    id: &JsonRpcId,
+    params: &Map<String, Value>,
+) -> GapResult {
+    let slug = str_field(params, "slug").trim().to_owned();
+    let api_key = str_field(params, "api_key").trim().to_owned();
+    if slug.is_empty() || api_key.is_empty() {
+        return Err(dom_err(id, 4001, "slug and api_key are required"));
+    }
+    let home = profile_home_from_config(config);
+    if managed_system(&home).is_some() {
+        return Err(dom_err(
+            id,
+            4006,
+            "managed install — credentials are read-only",
+        ));
+    }
+    let entry = crate::provider::catalog::find(&slug)
+        .ok_or_else(|| dom_err(id, 4002, format!("unknown provider: {slug}")))?;
+    if entry.auth_type != "api_key" {
+        return Err(dom_err(
+            id,
+            4003,
+            format!(
+                "{} uses {} auth — run `hermes model` to configure",
+                entry.label, entry.auth_type
+            ),
+        ));
+    }
+    let env_var = entry
+        .api_key_env_vars
+        .first()
+        .cloned()
+        .ok_or_else(|| dom_err(id, 4004, format!("no env var defined for {}", entry.label)))?;
+    if let Some(refusal) = env_write_refusal(&home, "set", &env_var) {
+        return Err(dom_err(id, 5034, refusal));
+    }
+    if let Err(error) = crate::memory_providers::validate_env_var_name_for_write(&env_var) {
+        return Err(dom_err(id, 5034, error.to_string()));
+    }
+    let previous = dotenv_get(&home, &env_var);
+    crate::memory_providers::save_env_value(&home.home, &env_var, &api_key)
+        .map_err(|error| dom_err(id, 5034, error.to_string()))?;
+    std::env::set_var(&env_var, &api_key);
+    if let Some(old) = previous.filter(|old| *old != api_key) {
+        scrub_config_mirrors(&home, &old, Some(&api_key));
+    }
+    let source = format!("env:{env_var}");
+    let providers = providers_for_env_var(&env_var);
+    unsuppress_env_source(&home, &providers, &source).map_err(|error| dom_err(id, 5034, error))?;
+    for provider in &providers {
+        let _ = crate::credential_pool::load_pool(&home, provider);
+    }
+    let merged = load_config_json(&home);
+    let row = provider_row_for_save_key(&home, &merged, &slug, entry);
+    Ok(json!({"provider": row}))
+}
+
+fn remove_provider_env_credential(home: &ProfileHome, env_var: &str) -> Result<bool, String> {
+    let old_value = dotenv_get(home, env_var);
+    let mut found = false;
+    if dotenv_remove_key(home, env_var)? {
+        found = true;
+    }
+    if std::env::var_os(env_var).is_some() {
+        std::env::remove_var(env_var);
+    }
+    let providers = providers_for_env_var(env_var);
+    if prune_and_suppress_env_source(home, env_var, &providers)? {
+        found = true;
+    }
+    if let Some(old) = old_value.filter(|value| !value.is_empty()) {
+        let raw_before = raw_user_config(home);
+        scrub_config_mirrors(home, &old, None);
+        let raw_after = raw_user_config(home);
+        if raw_before != raw_after {
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
+fn model_disconnect(
+    config: &GatewayConfig,
+    id: &JsonRpcId,
+    params: &Map<String, Value>,
+) -> GapResult {
+    let slug = str_field(params, "slug").trim().to_owned();
+    if slug.is_empty() {
+        return Err(dom_err(id, 4001, "slug is required"));
+    }
+    let home = profile_home_from_config(config);
+    let entry = crate::provider::catalog::find(&slug);
+    let env_vars: Vec<String> = entry
+        .map(|entry| entry.api_key_env_vars.clone())
+        .unwrap_or_default();
+    let mut cleared_env = false;
+    for env_var in &env_vars {
+        let refusal = env_write_refusal(&home, "remove", env_var);
+        if let Some(refusal) = refusal {
+            let has_process = std::env::var(env_var).is_ok_and(|value| !value.is_empty());
+            let has_dotenv = dotenv_get(&home, env_var).is_some();
+            if managed_env_key(env_var) || has_process || has_dotenv {
+                return Err(dom_err(id, 5035, refusal));
+            }
+            continue;
+        }
+        let removed = remove_provider_env_credential(&home, env_var)
+            .map_err(|error| dom_err(id, 5035, error))?;
+        cleared_env |= removed;
+    }
+    let cleared_auth =
+        clear_provider_auth_home(&home, &slug).map_err(|error| dom_err(id, 5035, error))?;
+    if !cleared_env && !cleared_auth {
+        return Err(dom_err(
+            id,
+            4005,
+            format!("no credentials found for {slug}"),
+        ));
+    }
+    let name = entry
+        .map(|entry| entry.label.clone())
+        .unwrap_or_else(|| slug.clone());
+    Ok(json!({
+        "slug": slug,
+        "name": name,
+        "disconnected": true,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// plugins
+// ---------------------------------------------------------------------------
+
+fn plugin_config_lists(merged: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
+    let collect = |key: &str| -> BTreeSet<String> {
+        json_get(merged, key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    (collect("plugins.enabled"), collect("plugins.disabled"))
+}
+
+fn plugins_list(config: &GatewayConfig) -> GapResult {
+    let home = profile_home_from_config(config);
+    let merged = load_config_json(&home);
+    let (enabled_keys, disabled_keys) = plugin_config_lists(&merged);
+    let mut roots = Vec::new();
+    let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins");
+    if bundled.is_dir() {
+        roots.push(crate::plugins::PluginDiscoveryRoot::new(
+            crate::plugins::PluginScope::Bundled,
+            bundled,
+        ));
+    }
+    let user = home.home.join("plugins");
+    if user.is_dir() {
+        roots.push(crate::plugins::PluginDiscoveryRoot::new(
+            crate::plugins::PluginScope::User,
+            user.clone(),
+        ));
+    }
+    let providers_root = user.join("model-providers");
+    let report = crate::plugins::discover_plugins(&roots);
+    let mut rows: Vec<Value> = Vec::new();
+    for plugin in report.plugins {
+        if plugin.scope == crate::plugins::PluginScope::Bundled
+            && [
+                "memory/",
+                "context_engine/",
+                "computer_use/",
+                "model-providers/",
+                "config_backends/",
+            ]
+            .iter()
+            .any(|prefix| plugin.key.starts_with(prefix))
+        {
+            continue;
+        }
+        let name = plugin.manifest.name.clone();
+        let key = plugin.key.clone();
+        let disabled = disabled_keys.contains(&key) || disabled_keys.contains(&name);
+        let explicit_enabled = enabled_keys.contains(&key) || enabled_keys.contains(&name);
+        let default_on = match plugin.manifest.kind {
+            crate::plugins::PluginKind::ModelProvider => match plugin.scope {
+                crate::plugins::PluginScope::Bundled => true,
+                crate::plugins::PluginScope::User => {
+                    plugin.source_root.parent().is_some_and(|parent| {
+                        parent == user.as_path() || parent == providers_root.as_path()
+                    })
+                }
+                crate::plugins::PluginScope::Project => false,
+            },
+            crate::plugins::PluginKind::Backend | crate::plugins::PluginKind::Platform => {
+                plugin.scope == crate::plugins::PluginScope::Bundled
+            }
+            crate::plugins::PluginKind::Standalone | crate::plugins::PluginKind::Exclusive => false,
+        };
+        let enabled = !disabled && (explicit_enabled || default_on);
+        rows.push(json!({
+            "name": name,
+            "key": key,
+            "version": plugin.manifest.version,
+            "enabled": enabled,
+            "tools": 0,
+            "hooks": 0,
+            "commands": 0,
+            "error": "",
+        }));
+    }
+    Ok(json!({
+        "plugins": rows,
+        "toolsets": [],
+        "portable_mcp_servers": [],
+    }))
 }
 
 // ---------------------------------------------------------------------------

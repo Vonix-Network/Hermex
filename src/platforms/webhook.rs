@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const INSECURE_NO_AUTH: &str = "INSECURE_NO_AUTH";
@@ -24,6 +26,13 @@ const MAX_TEMPLATE_RAW_CHARS: usize = 4000;
 const MAX_TEMPLATE_VALUE_CHARS: usize = 2000;
 const REPLAY_WINDOW_SECS: i64 = 300;
 const IDEMPOTENCY_TTL_SECS: u64 = 3600;
+pub const LEDGER_FILENAME: &str = "webhook_replay_receipts.json";
+pub const MAX_RECEIPTS: usize = 4096;
+pub const DEFAULT_WINDOW_SECONDS: f64 = 30.0;
+pub const DEFAULT_MAX_WAIT_SECONDS: f64 = 300.0;
+pub const DEFAULT_MAX_EVENTS: usize = 20;
+const MAX_EVENTS_CEILING: usize = 200;
+static REPLAY_LOCK: Mutex<()> = Mutex::new(());
 const DELIVERY_ID_HEADERS: [&str; 4] =
     ["X-GitHub-Delivery", "svix-id", "webhook-id", "X-Request-ID"];
 
@@ -1001,6 +1010,508 @@ fn route_filters_match(
 }
 
 // ---------------------------------------------------------------------------
+// Restart-safe replay receipts (oracle: gateway/platforms/webhook_replay.py)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReplayReceipt {
+    pub fresh: bool,
+    pub at: f64,
+}
+
+fn replay_key(route: &str, delivery_id: &str) -> String {
+    format!("{}:{route}:{delivery_id}", route.chars().count())
+}
+
+fn replay_ledger_path(home: &Path) -> PathBuf {
+    home.join(LEDGER_FILENAME)
+}
+
+fn read_replay_ledger(path: &Path) -> Result<HashMap<String, f64>, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(_) => {
+            return Err(format!(
+                "replay receipt ledger {} is unreadable",
+                path.display()
+            ))
+        }
+    };
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let value: Value = serde_json::from_str(raw)
+        .map_err(|_| format!("replay receipt ledger {} is unreadable", path.display()))?;
+    let Value::Object(object) = value else {
+        return Err(format!(
+            "replay receipt ledger {} is not a JSON object",
+            path.display()
+        ));
+    };
+    let mut receipts = HashMap::with_capacity(object.len());
+    for (key, value) in object {
+        if !key.is_empty() && !matches!(value, Value::Number(_)) {
+            return Err(format!(
+                "replay receipt ledger {} has non-numeric timestamp",
+                path.display()
+            ));
+        }
+        let Some(number) = value.as_f64() else {
+            return Err(format!(
+                "replay receipt ledger {} has non-numeric timestamp",
+                path.display()
+            ));
+        };
+        if !number.is_finite() {
+            return Err(format!(
+                "replay receipt ledger {} has non-finite timestamp",
+                path.display()
+            ));
+        }
+        receipts.insert(key, number);
+    }
+    Ok(receipts)
+}
+
+fn write_replay_ledger(path: &Path, receipts: &HashMap<String, f64>) -> Result<(), String> {
+    let Some(parent) = path.parent() else {
+        return Err(format!(
+            "replay receipt ledger {} is unreadable",
+            path.display()
+        ));
+    };
+    std::fs::create_dir_all(parent)
+        .map_err(|_| format!("replay receipt ledger {} is unreadable", path.display()))?;
+    let sorted: serde_json::Map<String, Value> = receipts
+        .iter()
+        .map(|(key, value)| (key.clone(), json!(value)))
+        .collect();
+    let serialized = serde_json::to_vec(&Value::Object(sorted))
+        .map_err(|_| format!("replay receipt ledger {} is unreadable", path.display()))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp = parent.join(format!(
+        ".{LEDGER_FILENAME}.{}.{nanos}.tmp",
+        std::process::id()
+    ));
+    std::fs::write(&temp, serialized).map_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+        format!("replay receipt ledger {} is unreadable", path.display())
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&temp, path).map_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+        format!("replay receipt ledger {} is unreadable", path.display())
+    })
+}
+
+/// Record a replay receipt unless a fresh one already exists for `(route, delivery_id)`.
+pub fn claim_replay_receipt(
+    home: &Path,
+    route: &str,
+    delivery_id: &str,
+    now: f64,
+    ttl: f64,
+) -> Result<ReplayReceipt, String> {
+    let path = replay_ledger_path(home);
+    let key = replay_key(route, delivery_id);
+    let _guard = REPLAY_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let mut receipts: HashMap<String, f64> = read_replay_ledger(&path)?
+        .into_iter()
+        .filter(|(_, at)| now - at < ttl)
+        .collect();
+    if let Some(at) = receipts.get(&key).copied() {
+        return Ok(ReplayReceipt { fresh: false, at });
+    }
+    receipts.insert(key, now);
+    if receipts.len() > MAX_RECEIPTS {
+        let mut ordered: Vec<(String, f64)> = receipts.into_iter().collect();
+        ordered.sort_by(|left, right| {
+            left.1
+                .partial_cmp(&right.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let keep = ordered.len() - MAX_RECEIPTS;
+        receipts = ordered.into_iter().skip(keep).collect();
+    }
+    write_replay_ledger(&path, &receipts)?;
+    Ok(ReplayReceipt {
+        fresh: true,
+        at: now,
+    })
+}
+
+/// Forget receipts whose effect never started, so a resend is processed.
+pub fn release_replay_receipts(
+    home: &Path,
+    route: &str,
+    delivery_ids: &[String],
+) -> Result<(), String> {
+    let path = replay_ledger_path(home);
+    let _guard = REPLAY_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let mut receipts = read_replay_ledger(&path)?;
+    let mut dropped = false;
+    for delivery_id in delivery_ids {
+        if receipts.remove(&replay_key(route, delivery_id)).is_some() {
+            dropped = true;
+        }
+    }
+    if dropped {
+        write_replay_ledger(&path, &receipts)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Batched cron_job events (oracle: gateway/platforms/webhook_batch.py)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedEvent {
+    pub delivery_id: String,
+    pub route_name: String,
+    pub event_type: String,
+    pub prompt: String,
+}
+
+type BatchKey = (String, String);
+
+#[derive(Clone, Debug)]
+struct PendingBatch {
+    first_at: f64,
+    events: Vec<QueuedEvent>,
+    due_at: f64,
+    ready: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchState {
+    pub pending: usize,
+    pub delivery_ids: Vec<String>,
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddOutcome {
+    pub state: BatchState,
+    pub queued: bool,
+    pub full: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlushOutcome {
+    pub state: BatchState,
+    pub flushed: usize,
+    pub started: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadyBatch {
+    pub profile: String,
+    pub job_ref: String,
+    pub events: Vec<QueuedEvent>,
+}
+
+impl ReadyBatch {
+    pub fn key(&self) -> (String, String) {
+        (self.profile.clone(), self.job_ref.clone())
+    }
+}
+
+fn json_number(value: Option<&Value>, default: f64) -> f64 {
+    value.and_then(Value::as_f64).unwrap_or(default)
+}
+
+fn batch_settings(batch: &Value) -> (f64, f64, usize) {
+    let window = json_number(batch.get("window_seconds"), DEFAULT_WINDOW_SECONDS);
+    let max_wait = json_number(batch.get("max_wait_seconds"), DEFAULT_MAX_WAIT_SECONDS);
+    let max_events = batch
+        .get("max_events")
+        .and_then(Value::as_u64)
+        .map(|value| value as usize)
+        .unwrap_or(DEFAULT_MAX_EVENTS);
+    (window, max_wait, max_events)
+}
+
+/// Startup validation of a route's `batch` block; `cron_job` routes only.
+pub fn validate_batch_config(route: &WebhookRoute) -> Result<(), String> {
+    let Some(batch) = route.batch.as_ref() else {
+        return Ok(());
+    };
+    if batch.is_null() {
+        return Ok(());
+    }
+    let Some(batch) = batch.as_object() else {
+        return Err(format!(
+            "[webhook] Route '{}' batch must be a mapping (window_seconds, max_wait_seconds, max_events).",
+            route.name
+        ));
+    };
+    let has_cron_job = route.cron_job.as_ref().is_some_and(value_truthy);
+    if !has_cron_job {
+        return Err(format!(
+            "[webhook] Route '{}' sets batch without cron_job. Batching queues events for one cron job run; agent routes use coalesce instead.",
+            route.name
+        ));
+    }
+    for name in ["window_seconds", "max_wait_seconds"] {
+        if let Some(value) = batch.get(name) {
+            if value.is_null() {
+                continue;
+            }
+            let valid = matches!(value, Value::Number(number) if number.as_f64().is_some_and(|v| v.is_finite() && v > 0.0));
+            if !valid {
+                return Err(format!(
+                    "[webhook] Route '{}' batch.{name} must be a positive number, got {}.",
+                    route.name,
+                    python_repr(value)
+                ));
+            }
+        }
+    }
+    if let Some(value) = batch.get("max_events") {
+        if !value.is_null() {
+            let valid = matches!(value, Value::Number(number) if number.as_i64().is_some_and(|v| (1..=MAX_EVENTS_CEILING as i64).contains(&v)));
+            if !valid {
+                return Err(format!(
+                    "[webhook] Route '{}' batch.max_events must be an integer from 1 to {MAX_EVENTS_CEILING}, got {}.",
+                    route.name,
+                    python_repr(value)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn python_repr(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!(
+            "'{}'",
+            text.replace('\\', "\\\\")
+                .replace('\'', "\\'")
+                .replace('\n', "\\n")
+                .replace('\r', "\\r")
+                .replace('\t', "\\t")
+        ),
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        other => python_str(other),
+    }
+}
+
+/// One queue per routed profile (`""` = the gateway's own) and job reference.
+pub fn batch_key(profile: Option<&str>, job_ref: &str) -> (String, String) {
+    (profile.unwrap_or("").to_string(), job_ref.to_string())
+}
+
+pub fn batch_context(events: &[QueuedEvent]) -> String {
+    if events.len() == 1 {
+        let event = &events[0];
+        return format!(
+            "This run was triggered by webhook event '{}' on route '{}' (not the schedule).\n\n{}",
+            event.event_type, event.route_name, event.prompt
+        );
+    }
+    let mut parts = vec![format!(
+        "This run was triggered by {} webhook events (not the schedule), queued together for one run. Handle every one of them.",
+        events.len()
+    )];
+    for (index, event) in events.iter().enumerate() {
+        parts.push(format!(
+            "### Event {} of {}: '{}' on route '{}' (delivery {})\n{}",
+            index + 1,
+            events.len(),
+            event.event_type,
+            event.route_name,
+            event.delivery_id,
+            event.prompt
+        ));
+    }
+    parts.join("\n\n")
+}
+
+struct CronEventBatcher {
+    clock: Box<dyn Fn() -> f64 + Send + Sync>,
+    pending: HashMap<BatchKey, PendingBatch>,
+    order: Vec<BatchKey>,
+    running: HashSet<BatchKey>,
+    ready_runs: VecDeque<(BatchKey, Vec<QueuedEvent>)>,
+}
+
+impl CronEventBatcher {
+    fn new(clock: impl Fn() -> f64 + Send + Sync + 'static) -> Self {
+        Self {
+            clock: Box::new(clock),
+            pending: HashMap::new(),
+            order: Vec::new(),
+            running: HashSet::new(),
+            ready_runs: VecDeque::new(),
+        }
+    }
+
+    fn now(&self) -> f64 {
+        (self.clock)()
+    }
+
+    fn status(&self, key: &BatchKey) -> BatchState {
+        let batch = self.pending.get(key);
+        BatchState {
+            pending: batch.map_or(0, |batch| batch.events.len()),
+            delivery_ids: batch
+                .map(|batch| {
+                    batch
+                        .events
+                        .iter()
+                        .map(|event| event.delivery_id.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            running: self.running.contains(key),
+        }
+    }
+
+    fn add(&mut self, key: BatchKey, event: QueuedEvent, settings: &Value) -> AddOutcome {
+        let now = self.now();
+        let (window, max_wait, max_events) = batch_settings(settings);
+        if !self.pending.contains_key(&key) {
+            self.pending.insert(
+                key.clone(),
+                PendingBatch {
+                    first_at: now,
+                    events: Vec::new(),
+                    due_at: now + window,
+                    ready: false,
+                },
+            );
+            self.order.push(key.clone());
+        }
+        if self.pending.get(&key).is_some_and(|batch| {
+            batch.events.iter().any(|held| {
+                (held.route_name.as_str(), held.delivery_id.as_str())
+                    == (event.route_name.as_str(), event.delivery_id.as_str())
+            })
+        }) {
+            return AddOutcome {
+                state: self.status(&key),
+                queued: false,
+                full: false,
+            };
+        }
+        if self
+            .pending
+            .get(&key)
+            .is_some_and(|batch| batch.events.len() >= max_events)
+        {
+            return AddOutcome {
+                state: self.status(&key),
+                queued: false,
+                full: true,
+            };
+        }
+        let should_settle = {
+            let batch = self.pending.get_mut(&key).expect("pending batch exists");
+            batch.events.push(event);
+            if batch.events.len() >= max_events {
+                true
+            } else {
+                let delay = window.min((batch.first_at + max_wait - now).max(0.0));
+                if !batch.ready {
+                    batch.due_at = now + delay;
+                }
+                false
+            }
+        };
+        if should_settle {
+            self.settle(&key);
+        }
+        AddOutcome {
+            state: self.status(&key),
+            queued: true,
+            full: false,
+        }
+    }
+
+    fn flush(&mut self, key: &BatchKey) -> FlushOutcome {
+        let Some(batch) = self.pending.get(key).cloned() else {
+            return FlushOutcome {
+                state: self.status(key),
+                flushed: 0,
+                started: false,
+            };
+        };
+        let count = batch.events.len();
+        self.settle(key);
+        FlushOutcome {
+            state: self.status(key),
+            flushed: count,
+            started: !self.pending.contains_key(key),
+        }
+    }
+
+    fn settle(&mut self, key: &BatchKey) {
+        if !self.pending.contains_key(key) {
+            return;
+        }
+        if self.running.contains(key) {
+            if let Some(batch) = self.pending.get_mut(key) {
+                batch.ready = true;
+            }
+            return;
+        }
+        let Some(batch) = self.pending.remove(key) else {
+            return;
+        };
+        self.order.retain(|queued| queued != key);
+        self.ready_runs.push_back((key.clone(), batch.events));
+        self.running.insert(key.clone());
+    }
+
+    fn flush_due(&mut self) {
+        let now = self.now();
+        let due: Vec<BatchKey> = self
+            .order
+            .iter()
+            .filter(|key| {
+                self.pending
+                    .get(*key)
+                    .is_some_and(|batch| !batch.ready && batch.due_at <= now)
+            })
+            .cloned()
+            .collect();
+        for key in due {
+            self.settle(&key);
+        }
+    }
+
+    fn take_ready_run(&mut self) -> Option<ReadyBatch> {
+        let (key, events) = self.ready_runs.pop_front()?;
+        Some(ReadyBatch {
+            profile: key.0,
+            job_ref: key.1,
+            events,
+        })
+    }
+
+    fn finish_run(&mut self, key: &BatchKey) {
+        self.running.remove(key);
+        if self.pending.get(key).is_some_and(|batch| batch.ready) {
+            self.settle(key);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Routes and the webhook adapter
 // ---------------------------------------------------------------------------
 
@@ -1016,6 +1527,7 @@ pub struct WebhookRoute {
     pub deliver: String,
     pub deliver_only: bool,
     pub cron_job: Option<Value>,
+    pub batch: Option<Value>,
     pub profile: String,
 }
 
@@ -1032,6 +1544,7 @@ impl WebhookRoute {
             deliver: "log".into(),
             deliver_only: false,
             cron_job: None,
+            batch: None,
             profile: "default".into(),
         }
     }
@@ -1071,6 +1584,11 @@ impl WebhookRoute {
         self
     }
 
+    pub fn with_batch(mut self, batch: Value) -> Self {
+        self.batch = Some(batch);
+        self
+    }
+
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -1107,8 +1625,10 @@ pub struct WebhookAdapter {
     rate_limit: usize,
     max_body_bytes: usize,
     rate_hits: HashMap<String, VecDeque<Instant>>,
-    seen: HashMap<(String, String, String), Instant>,
-    order: VecDeque<((String, String, String), Instant)>,
+    seen: HashMap<(String, String, String), f64>,
+    order: VecDeque<((String, String, String), f64)>,
+    replay_base_dir: Option<PathBuf>,
+    batcher: CronEventBatcher,
 }
 
 impl WebhookAdapter {
@@ -1131,7 +1651,21 @@ impl WebhookAdapter {
             rate_hits: HashMap::new(),
             seen: HashMap::new(),
             order: VecDeque::new(),
+            replay_base_dir: None,
+            batcher: CronEventBatcher::new(now_seconds),
         }
+    }
+
+    /// Enable restart-safe replay receipts for non-durable routes under `home` (the
+    /// default profile's Hermes home; other routes use `home/<profile>`).
+    pub fn with_replay_dir(mut self, home: impl Into<PathBuf>) -> Self {
+        self.replay_base_dir = Some(home.into());
+        self
+    }
+
+    pub fn with_clock(mut self, clock: impl Fn() -> f64 + Send + Sync + 'static) -> Self {
+        self.batcher = CronEventBatcher::new(clock);
+        self
     }
 
     pub fn with_host(mut self, host: impl Into<String>) -> Self {
@@ -1203,6 +1737,7 @@ impl WebhookAdapter {
                     ));
                 }
             }
+            validate_batch_config(route)?;
         }
         Ok(())
     }
@@ -1220,32 +1755,32 @@ impl WebhookAdapter {
         self.handle_request_for_profile(route_name, None, headers, body)
     }
 
-    pub fn handle_request_for_profile(
-        &mut self,
+    fn authenticate_request(
+        &self,
         route_name: &str,
         profile: Option<&str>,
         headers: &[(String, String)],
         body: &[u8],
-    ) -> WebhookResponse {
+    ) -> Result<(WebhookRoute, Option<String>, String), WebhookResponse> {
         let Some(route) = self.routes.get(route_name).cloned() else {
-            return WebhookResponse::new(
+            return Err(WebhookResponse::new(
                 404,
                 json!({"error": format!("Unknown route: {route_name}")}),
-            );
+            ));
         };
         let request_profile = profile.unwrap_or("default");
         let configured_profile = route.profile.trim();
         if configured_profile.is_empty() || configured_profile != request_profile {
-            return WebhookResponse::new(
+            return Err(WebhookResponse::new(
                 404,
                 json!({"error": format!("Unknown route: {route_name}")}),
-            );
+            ));
         }
         if !route.enabled {
-            return WebhookResponse::new(
+            return Err(WebhookResponse::new(
                 403,
                 json!({"error": format!("Route disabled: {route_name}")}),
-            );
+            ));
         }
         if let Some(value) = header_get(headers, "content-length") {
             if value
@@ -1253,11 +1788,17 @@ impl WebhookAdapter {
                 .parse::<usize>()
                 .is_ok_and(|length| length > self.max_body_bytes)
             {
-                return WebhookResponse::new(413, json!({"error": "Payload too large"}));
+                return Err(WebhookResponse::new(
+                    413,
+                    json!({"error": "Payload too large"}),
+                ));
             }
         }
         if body.len() > self.max_body_bytes {
-            return WebhookResponse::new(413, json!({"error": "Payload too large"}));
+            return Err(WebhookResponse::new(
+                413,
+                json!({"error": "Payload too large"}),
+            ));
         }
         let effective_secret = route
             .secret
@@ -1265,37 +1806,54 @@ impl WebhookAdapter {
             .or(self.global_secret.as_deref())
             .and_then(|value| usable_secret(Some(value)));
         let Some(secret) = effective_secret else {
-            return WebhookResponse::new(
+            return Err(WebhookResponse::new(
                 403,
                 json!({"error": "Webhook route is missing an HMAC secret"}),
-            );
+            ));
         };
         if !signature_pin_known(route.signature.as_deref()) {
-            return WebhookResponse::new(
+            return Err(WebhookResponse::new(
                 403,
                 json!({"error": "Webhook route has an invalid signature pin"}),
-            );
+            ));
         }
         let family = if secret == INSECURE_NO_AUTH {
             if !is_loopback_host(self.host.as_deref()) {
-                return WebhookResponse::new(
+                return Err(WebhookResponse::new(
                     403,
                     json!({"error": "Webhook route is missing an HMAC secret"}),
-                );
+                ));
             }
             None
         } else {
             let Some(family) =
                 verify_webhook_signature(headers, body, secret, route.signature.as_deref())
             else {
-                return WebhookResponse::new(
+                return Err(WebhookResponse::new(
                     404,
                     json!({"error": format!("Unknown route: {route_name}")}),
-                );
+                ));
             };
             Some(family)
         };
         let delivery_id = delivery_id_for(family.as_deref(), headers, body);
+        Ok((route, family, delivery_id))
+    }
+
+    pub fn handle_request_for_profile(
+        &mut self,
+        route_name: &str,
+        profile: Option<&str>,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> WebhookResponse {
+        let (route, _family, delivery_id) =
+            match self.authenticate_request(route_name, profile, headers, body) {
+                Ok(value) => value,
+                Err(response) => return response,
+            };
+        let request_profile = profile.unwrap_or("default");
+        self.batcher.flush_due();
         if !self.record_rate_limit(route_name, Instant::now()) {
             return WebhookResponse::new(429, json!({"error": "Rate limit exceeded"}));
         }
@@ -1330,17 +1888,73 @@ impl WebhookAdapter {
             );
         }
         let prompt = render_prompt(&route.prompt, &payload, &event_type, route_name);
-        if !self.record_delivery_id(request_profile, route_name, &delivery_id) {
-            return WebhookResponse::new(
-                200,
-                json!({"status": "duplicate", "delivery_id": delivery_id}),
-            );
+        let non_durable = route.deliver_only
+            || route
+                .cron_job
+                .as_ref()
+                .is_some_and(|value| value_truthy(value));
+        match self.claim_delivery(request_profile, route_name, &delivery_id, non_durable) {
+            Ok(true) => {}
+            Ok(false) => {
+                return WebhookResponse::new(
+                    200,
+                    json!({"status": "duplicate", "delivery_id": delivery_id}),
+                )
+            }
+            Err(()) => {
+                return WebhookResponse::new(
+                    503,
+                    json!({"error": "Replay receipt unavailable; retry this delivery"}),
+                )
+            }
         }
-        if let Some(job) = route.cron_job.as_ref().filter(|value| !value.is_null()) {
+        if let Some(job) = route.cron_job.as_ref().filter(|value| value_truthy(value)) {
             let job_ref = match job {
                 Value::String(text) => text.clone(),
                 other => python_str(other),
             };
+            if route.batch.as_ref().is_some_and(Value::is_object) {
+                let batch = route.batch.as_ref().expect("batch object checked");
+                let key = batch_key(profile, &job_ref);
+                let outcome = self.batcher.add(
+                    key,
+                    QueuedEvent {
+                        delivery_id: delivery_id.clone(),
+                        route_name: route_name.to_string(),
+                        event_type: event_type.clone(),
+                        prompt,
+                    },
+                    batch,
+                );
+                if outcome.full {
+                    self.release_deliveries(profile, route_name, &[delivery_id.clone()]);
+                    return WebhookResponse::new(
+                        429,
+                        json!({
+                            "route": route_name,
+                            "cron_job": job_ref,
+                            "event": event_type,
+                            "delivery_id": delivery_id,
+                            "pending": outcome.state.pending,
+                            "running": outcome.state.running,
+                            "status": "error",
+                            "error": "Batch queue is full",
+                        }),
+                    );
+                }
+                return WebhookResponse::new(
+                    202,
+                    json!({
+                        "route": route_name,
+                        "cron_job": job_ref,
+                        "event": event_type,
+                        "delivery_id": delivery_id,
+                        "pending": outcome.state.pending,
+                        "running": outcome.state.running,
+                        "status": "queued",
+                    }),
+                );
+            }
             return WebhookResponse::new(
                 202,
                 json!({
@@ -1364,6 +1978,7 @@ impl WebhookAdapter {
                     }),
                 );
             }
+            self.release_deliveries(profile, route_name, &[delivery_id.clone()]);
             return WebhookResponse::new(
                 502,
                 json!({
@@ -1402,6 +2017,204 @@ impl WebhookAdapter {
         response
     }
 
+    pub fn handle_batch_control(
+        &mut self,
+        route_name: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> WebhookResponse {
+        self.handle_batch_control_for_profile(route_name, None, headers, body)
+    }
+
+    pub fn handle_batch_control_for_profile(
+        &mut self,
+        route_name: &str,
+        profile: Option<&str>,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> WebhookResponse {
+        let (route, _family, _delivery_id) =
+            match self.authenticate_request(route_name, profile, headers, body) {
+                Ok(value) => value,
+                Err(response) => return response,
+            };
+        if !route.batch.as_ref().is_some_and(Value::is_object) {
+            return WebhookResponse::new(
+                404,
+                json!({"error": format!("Route {route_name} has no batch queue")}),
+            );
+        }
+        self.batcher.flush_due();
+        let payload = if body.iter().all(u8::is_ascii_whitespace) {
+            json!({})
+        } else {
+            parse_body(body).unwrap_or(Value::Null)
+        };
+        let action = match &payload {
+            Value::Object(map) => match map.get("action") {
+                Some(Value::String(action)) => Some(action.clone()),
+                Some(_) => None,
+                None => Some("status".to_string()),
+            },
+            _ => None,
+        };
+        let job_ref = python_str(route.cron_job.as_ref().unwrap_or(&Value::Null));
+        let key = batch_key(profile, &job_ref);
+        match action.as_deref() {
+            Some("flush") => {
+                let outcome = self.batcher.flush(&key);
+                WebhookResponse::new(
+                    200,
+                    json!({
+                        "route": route_name,
+                        "cron_job": key.1,
+                        "pending": outcome.state.pending,
+                        "delivery_ids": outcome.state.delivery_ids,
+                        "running": outcome.state.running,
+                        "flushed": outcome.flushed,
+                        "started": outcome.started,
+                    }),
+                )
+            }
+            Some("status") => {
+                let state = self.batcher.status(&key);
+                WebhookResponse::new(
+                    200,
+                    json!({
+                        "route": route_name,
+                        "cron_job": key.1,
+                        "pending": state.pending,
+                        "delivery_ids": state.delivery_ids,
+                        "running": state.running,
+                    }),
+                )
+            }
+            _ => WebhookResponse::new(400, json!({"error": "action must be 'status' or 'flush'"})),
+        }
+    }
+
+    /// Hand the oldest ready batch to the cron runner. The batch is marked running
+    /// until [`Self::finish_batch`] is called; if the run is not claimed, release its
+    /// deliveries with [`Self::release_deliveries`] so provider retries are accepted.
+    pub fn take_ready_batch(&mut self) -> Option<ReadyBatch> {
+        self.batcher.take_ready_run()
+    }
+
+    pub fn finish_batch(&mut self, profile: &str, job_ref: &str) {
+        self.batcher
+            .finish_run(&(profile.to_string(), job_ref.to_string()));
+    }
+
+    pub fn flush_due_batches(&mut self) {
+        self.batcher.flush_due();
+    }
+
+    /// Forget deliveries whose effect never happened (memory and disk receipt).
+    pub fn release_deliveries(
+        &mut self,
+        profile: Option<&str>,
+        route: &str,
+        delivery_ids: &[String],
+    ) {
+        if let Ok(Some(home)) = self.replay_home_for(profile.unwrap_or("default")) {
+            let _ = release_replay_receipts(&home, route, delivery_ids);
+        }
+        let profile = profile
+            .filter(|value| !value.is_empty())
+            .unwrap_or("default");
+        for delivery_id in delivery_ids {
+            let key = (profile.to_string(), route.to_string(), delivery_id.clone());
+            self.seen.remove(&key);
+        }
+    }
+
+    fn replay_home_for(&self, profile: &str) -> Result<Option<PathBuf>, String> {
+        let Some(base) = self.replay_base_dir.as_ref() else {
+            return Ok(None);
+        };
+        if profile.is_empty() || profile == "default" {
+            return Ok(Some(base.clone()));
+        }
+        if profile
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            && profile != ".."
+        {
+            return Ok(Some(base.join(profile)));
+        }
+        Err("invalid profile name for replay receipt ledger".into())
+    }
+
+    fn claim_delivery(
+        &mut self,
+        profile: &str,
+        route: &str,
+        delivery_id: &str,
+        non_durable: bool,
+    ) -> Result<bool, ()> {
+        let now = now_seconds();
+        let key = (
+            profile.to_string(),
+            route.to_string(),
+            delivery_id.to_string(),
+        );
+        if let Some(seen_at) = self.seen.get(&key).copied() {
+            if now - seen_at < IDEMPOTENCY_TTL_SECS as f64 {
+                return Ok(false);
+            }
+            self.seen.remove(&key);
+        }
+        if non_durable {
+            if let Some(home) = self.replay_home_for(profile).map_err(|_| ())? {
+                let receipt = claim_replay_receipt(
+                    &home,
+                    route,
+                    delivery_id,
+                    now,
+                    IDEMPOTENCY_TTL_SECS as f64,
+                )
+                .map_err(|_| ())?;
+                self.remember_delivery(profile, route, delivery_id, receipt.at, now);
+                return Ok(receipt.fresh);
+            }
+        }
+        self.remember_delivery(profile, route, delivery_id, now, now);
+        Ok(true)
+    }
+
+    fn remember_delivery(
+        &mut self,
+        profile: &str,
+        route: &str,
+        delivery_id: &str,
+        accepted_at: f64,
+        now: f64,
+    ) {
+        let key = (
+            profile.to_string(),
+            route.to_string(),
+            delivery_id.to_string(),
+        );
+        self.seen.remove(&key);
+        self.seen.insert(key.clone(), accepted_at);
+        self.order.push_back((key, accepted_at));
+        let cap = (self.rate_limit * 2).max(128);
+        if self.seen.len() > cap {
+            let ttl = IDEMPOTENCY_TTL_SECS as f64;
+            let mut keep = VecDeque::new();
+            while let Some((key, seen_at)) = self.order.pop_front() {
+                if now - seen_at < ttl {
+                    if self.seen.get(&key) == Some(&seen_at) {
+                        keep.push_back((key, seen_at));
+                    }
+                } else if self.seen.get(&key) == Some(&seen_at) {
+                    self.seen.remove(&key);
+                }
+            }
+            self.order = keep;
+        }
+    }
+
     fn record_rate_limit(&mut self, route_name: &str, now: Instant) -> bool {
         let window = self.rate_hits.entry(route_name.to_string()).or_default();
         while let Some(front) = window.front().copied() {
@@ -1417,38 +2230,23 @@ impl WebhookAdapter {
         window.push_back(now);
         true
     }
+}
 
-    fn record_delivery_id(&mut self, profile: &str, route: &str, delivery_id: &str) -> bool {
-        let now = Instant::now();
-        let ttl = Duration::from_secs(IDEMPOTENCY_TTL_SECS);
-        let key = (
-            profile.to_string(),
-            route.to_string(),
-            delivery_id.to_string(),
-        );
-        if let Some(seen_at) = self.seen.get(&key).copied() {
-            if now.duration_since(seen_at) < ttl {
-                return false;
-            }
-            self.seen.remove(&key);
-        }
-        self.seen.insert(key.clone(), now);
-        self.order.push_back((key, now));
-        let cap = (self.rate_limit * 2).max(128);
-        if self.seen.len() > cap {
-            let cutoff = now.checked_sub(ttl);
-            let mut keep = VecDeque::new();
-            while let Some((key, seen_at)) = self.order.pop_front() {
-                let expired = cutoff.is_some_and(|cutoff| seen_at < cutoff);
-                if !expired && self.seen.contains_key(&key) {
-                    keep.push_back((key, seen_at));
-                } else if expired {
-                    self.seen.remove(&key);
-                }
-            }
-            self.order = keep;
-        }
-        true
+fn now_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn value_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64().is_some_and(|value| value != 0.0),
+        Value::String(value) => !value.is_empty(),
+        Value::Array(value) => !value.is_empty(),
+        Value::Object(value) => !value.is_empty(),
     }
 }
 

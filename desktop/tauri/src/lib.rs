@@ -17,6 +17,14 @@ use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::web_server::{DesktopApi, WebServer, WebServerConfig};
 use serde_json::{json, Value};
 
+mod events;
+mod files;
+mod plugins;
+mod shell;
+mod terminal;
+mod util;
+mod watchers;
+
 struct BackendInfo {
     web_addr: SocketAddr,
     web_api: DesktopApi,
@@ -184,6 +192,20 @@ fn backend() -> Result<&'static BackendInfo, String> {
     }
 }
 
+fn window_state_value(window: &tauri::WebviewWindow) -> Value {
+    json!({
+        "customWindowControls": true,
+        "darwinMajor": Value::Null,
+        "isFullscreen": window.is_fullscreen().unwrap_or(false),
+        "isMaximized": window.is_maximized().unwrap_or(false),
+        "isMinimized": window.is_minimized().unwrap_or(false),
+        "isVisible": window.is_visible().unwrap_or(true),
+        "nativeChrome": true,
+        "nativeOverlayWidth": 0,
+        "windowButtonPosition": Value::Null,
+    })
+}
+
 fn connection_value(info: &BackendInfo, window: &tauri::WebviewWindow) -> Value {
     json!({
         "baseUrl": format!("http://{}", info.web_addr),
@@ -282,6 +304,133 @@ async fn hermes_bridge(
             "branding": "Hermes by Zeryn Agents",
             "singleBinary": true,
         })),
+        "hermes:events:drain" => Ok(json!(events::drain())),
+        "hermes:open-external" => shell::open_external(&payload),
+        "hermes:notify" => Ok(json!(shell::notify(&payload))),
+        "hermes:notify:supported" => Ok(json!(shell::notify_supported())),
+        "hermes:clipboard:write" => Ok(json!(shell::write_clipboard(&payload))),
+        "hermes:clipboard:read" => Ok(json!(shell::read_clipboard())),
+        "hermes:clipboard:save-image" => Ok(json!(shell::save_clipboard_image())),
+        "hermes:shell:save-image-from-url" => {
+            shell::save_image_from_url(&payload).map(|saved| json!(saved))
+        }
+        "hermes:shell:fetch-link-title" => Ok(json!(shell::fetch_link_title(&payload))),
+        "hermes:shell:resolve-favicon" => Ok(json!(shell::resolve_favicon(&payload))),
+        "hermes:shell:normalize-preview-target" => Ok(shell::normalize_preview_target(&payload)),
+        "hermes:shell:sanitize-workspace-cwd" => Ok(shell::sanitize_workspace_cwd(&payload)),
+        "hermes:shell:request-microphone-access" => Ok(json!(true)),
+        "hermes:shell:watch-preview-file" => Ok(watchers::watch_preview_file(&payload)),
+        "hermes:shell:watch-directory" => Ok(watchers::watch_directory(&payload)),
+        "hermes:shell:stop-preview-watch" => {
+            Ok(json!(watchers::stop_preview_file_watch(&payload)))
+        }
+        "hermes:shell:reveal-path" => Ok(shell::reveal_path(&payload)),
+        "hermes:shell:open-dir" => Ok(shell::open_dir(&payload)),
+        "hermes:shell:git-root" => Ok(shell::git_root(&payload)),
+        "hermes:updates:check" => Ok(shell::updates_check()),
+        "hermes:files:read-data-url" => Ok(files::read_data_url(&payload, false)),
+        "hermes:files:read-data-url-attach" => Ok(files::read_data_url(&payload, true)),
+        "hermes:files:read-text" => Ok(files::read_text(&payload)),
+        "hermes:files:read-dir" => Ok(files::read_dir(&payload)),
+        "hermes:files:select-paths" => Ok(files::select_paths(&payload)),
+        "hermes:files:select-save-path" => Ok(files::select_save_path(&payload)),
+        "hermes:files:save-text-as" => files::save_text_file_as(&payload),
+        "hermes:files:rename" => files::rename_path(&payload),
+        "hermes:files:write-text" => files::write_text_file(&payload),
+        "hermes:files:trash" => files::trash_path(&payload),
+        "hermes:files:save-image-buffer" => files::save_image_buffer(&payload),
+        "hermes:files:save-pasted-text" => files::save_pasted_text(&payload)
+            .map(|path| json!(path.as_str().unwrap_or(""))),
+        "hermes:files:stage-buffer" => files::save_buffer(&payload)
+            .map(|path| json!(path.as_str().unwrap_or(""))),
+        "hermes:files:stage" => files::stage_any(&payload)
+            .map(|upload| json!(upload.get("path").and_then(Value::as_str).unwrap_or(""))),
+        "hermes:files:staged-info" => Ok(files::staged_upload_for_path(&payload)),
+        "hermes:files:staged-display-name" => Ok(json!(files::staged_display_name(&payload))),
+        "hermes:files:staged-media-mime" => Ok(json!(files::staged_media_mime(&payload))),
+        "hermes:files:save-gateway-file" => shell::save_gateway_file(&payload),
+        "hermes:files:gateway-stream-url" => {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if std::path::Path::new(path).is_file() {
+                Ok(json!(watchers::file_url(std::path::Path::new(path), 0)))
+            } else {
+                Ok(json!(""))
+            }
+        }
+        "hermes:files:root-dir" => Ok(json!(profile_home())),
+        "hermes:files:logs-root" => plugins::logs_root().map(|p| json!(p)),
+        "hermes:files:desktop-plugins-root" => plugins::desktop_plugins_root().map(|p| json!(p)),
+        "hermes:files:agent-plugins-root" => plugins::agent_plugins_root().map(|p| json!(p)),
+        "hermes:plugin-files:request" => Ok(plugins::plugin_files_request(&payload)),
+        "hermes:plugin-files:grants" => Ok(plugins::plugin_files_grants(&payload)),
+        "hermes:plugin-files:revoke" => Ok(plugins::plugin_files_revoke(&payload)),
+        "hermes:plugin-files:op" => Ok(plugins::plugin_files_op(&payload)),
+        "hermes:plugin:probe" => Ok(plugins::probe_plugin_repo(&payload)),
+        "hermes:plugin:install" => Ok(plugins::install_desktop_plugin(&payload)),
+        "hermes:plugin:remove" => Ok(plugins::remove_desktop_plugin(&payload)),
+        "hermes:plugin:reconcile" => Ok(plugins::reconcile_desktop_plugins()),
+        "hermes:plugin:adopt" => Ok(plugins::adopt_desktop_half(&payload)),
+        "hermes:terminal:start" => terminal::start(&payload),
+        "hermes:terminal:attach" => {
+            let id = payload
+                .as_str()
+                .or_else(|| payload.get("id").and_then(Value::as_str))
+                .unwrap_or("");
+            Ok(json!(terminal::attach(id)))
+        }
+        "hermes:terminal:write" => {
+            let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+            let data = payload.get("data").and_then(Value::as_str).unwrap_or("");
+            terminal::write(id, data).map(|written| json!(written))
+        }
+        "hermes:terminal:resize" => {
+            let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+            let size = payload.get("size").cloned().unwrap_or(Value::Null);
+            let cols = payload
+                .get("cols")
+                .or_else(|| size.get("cols"))
+                .and_then(Value::as_u64)
+                .unwrap_or(80) as u16;
+            let rows = payload
+                .get("rows")
+                .or_else(|| size.get("rows"))
+                .and_then(Value::as_u64)
+                .unwrap_or(24) as u16;
+            terminal::resize(id, cols, rows);
+            Ok(json!(true))
+        }
+        "hermes:terminal:dispose" => {
+            let id = payload
+                .as_str()
+                .or_else(|| payload.get("id").and_then(Value::as_str))
+                .unwrap_or("");
+            Ok(json!(terminal::dispose(id)))
+        }
+        "hermes:terminal:cwd" => {
+            let id = payload
+                .as_str()
+                .or_else(|| payload.get("id").and_then(Value::as_str))
+                .unwrap_or("");
+            Ok(match terminal::cwd(id) {
+                Some(cwd) => json!(cwd),
+                None => Value::Null,
+            })
+        }
+        "hermes:terminal:reconcile" => {
+            let ids: Vec<String> = payload
+                .get("ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(terminal::reconcile(&ids))
+        }
         "hermes:log-error" => {
             let home = std::path::PathBuf::from(profile_home());
             let _ = std::fs::create_dir_all(&home);
@@ -350,8 +499,21 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             use tauri::Manager;
+            events::set_emitter(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 fit_window_to_work_area(&window);
+                let tracked = window.clone();
+                window.on_window_event(move |event| match event {
+                    tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::Focused(_) => {
+                        events::push("window-state-changed", window_state_value(&tracked));
+                    }
+                    tauri::WindowEvent::CloseRequested { .. } => {
+                        terminal::dispose_all();
+                    }
+                    _ => {}
+                });
             }
             Ok(())
         })

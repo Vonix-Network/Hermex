@@ -35,6 +35,35 @@
     }
   }
 
+  // Backend events: subscribe to Tauri's live `hermex-event` channel, with a drain poll fallback
+  // for builds where the event plugin is not wired into the global API.
+  function dispatchBackendEvent(event) {
+    if (!event || typeof event.channel !== 'string') return;
+    emit(event.channel, event.payload);
+  }
+  let liveEventsAttached = false;
+  function attachLiveEvents() {
+    if (liveEventsAttached) return;
+    const tauri = window.__TAURI__;
+    const listen = tauri && tauri.event && tauri.event.listen;
+    if (typeof listen !== 'function') return;
+    liveEventsAttached = true;
+    try {
+      Promise.resolve(listen('hermex-event', event => dispatchBackendEvent(event && event.payload)))
+        .catch(() => { liveEventsAttached = false; });
+    } catch {
+      liveEventsAttached = false;
+    }
+  }
+  const drainTimer = typeof setInterval === 'function' ? setInterval(() => {
+    attachLiveEvents();
+    call('hermes:events:drain').then(events => {
+      // Live listener already delivered these; draining only prevents queue growth.
+      if (!liveEventsAttached && Array.isArray(events)) events.forEach(dispatchBackendEvent);
+    }).catch(() => {});
+  }, 120) : null;
+  if (drainTimer && typeof drainTimer.unref === 'function') drainTimer.unref();
+
   // Collect renderer errors so the desktop can report exactly why a boot failed.
   window.__hermexErrors = window.__hermexErrors || [];
   function reportError(kind, detail) {
@@ -329,6 +358,9 @@
   const eventStub = () => () => undefined;
   const existingHooks = {};
   for (const name of eventHooks) existingHooks[name] = eventStub;
+  existingHooks.onPreviewFileChanged = callback => on('preview-file-changed', callback);
+  existingHooks.onWindowStateChanged = callback => on('window-state-changed', callback);
+  existingHooks.onExternalOpenFailed = callback => on('external-open-failed', callback);
 
   const connectionConfigKey = 'hermex.connectionConfig';
   const defaultConnectionConfig = () => ({
@@ -469,6 +501,71 @@
     }
   };
 
+  const stagedFiles = new Map();
+  const pathBaseName = path => String(path || '').split(/[\\/]/).filter(Boolean).pop() || '';
+  const bytesToBase64 = data => {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  };
+  const TERMINAL_DATA = new Map();
+  const TERMINAL_EXIT = new Map();
+  const TERMINAL_REPLAY = new Map();
+  const addSessionListener = (map, id, callback) => {
+    if (typeof callback !== 'function') return () => undefined;
+    if (!map.has(id)) map.set(id, new Set());
+    const set = map.get(id);
+    set.add(callback);
+    return () => { set.delete(callback); if (!set.size) map.delete(id); };
+  };
+  on('terminal:data', event => {
+    if (!event || !event.id) return;
+    const set = TERMINAL_DATA.get(event.id);
+    if (!set) {
+      if (event.replay) TERMINAL_REPLAY.set(event.id, (TERMINAL_REPLAY.get(event.id) || '') + (event.data || ''));
+      return;
+    }
+    for (const cb of set) {
+      try { cb(event.data || '', { replay: !!event.replay }); } catch (error) { console.error('[hermesDesktop]', error); }
+    }
+  });
+  on('terminal:exit', event => {
+    if (!event || !event.id) return;
+    const set = TERMINAL_EXIT.get(event.id);
+    if (!set) return;
+    for (const cb of set) {
+      try { cb({ code: event.code ?? null, signal: event.signal ?? null }); } catch (error) { console.error('[hermesDesktop]', error); }
+    }
+  });
+  const terminalBridge = {
+    attach: id => call('hermes:terminal:attach', { id }),
+    cwd: id => call('hermes:terminal:cwd', { id }),
+    dispose: id => call('hermes:terminal:dispose', { id }),
+    detach: async () => true,
+    closeSaved: async () => false,
+    onState: () => () => undefined,
+    list: async () => [],
+    create: async () => ({ ok: false, id: null }),
+    start: options => call('hermes:terminal:start', options || {}),
+    write: (id, data) => call('hermes:terminal:write', { id, data: String(data ?? '') }),
+    resize: (id, size) => call('hermes:terminal:resize', { id, cols: size?.cols ?? 80, rows: size?.rows ?? 24 }),
+    close: id => call('hermes:terminal:dispose', { id }),
+    onData: (id, callback) => {
+      const remove = addSessionListener(TERMINAL_DATA, id, callback);
+      const replay = TERMINAL_REPLAY.get(id);
+      if (replay) {
+        TERMINAL_REPLAY.delete(id);
+        try { callback(replay, { replay: true }); } catch (error) { console.error('[hermesDesktop]', error); }
+      }
+      return remove;
+    },
+    onExit: (id, callback) => addSessionListener(TERMINAL_EXIT, id, callback)
+  };
+
   const gapStubs = {
     connections: connectionsBridge,
     gatewayService: {
@@ -490,12 +587,35 @@
     getOnBattery: async () => false,
     getSyncStatus: async () => null,
     getAudioWsUrl: async () => null,
-    getGatewayFileStreamUrl: async () => '',
+    getGatewayFileStreamUrl: payload => call('hermes:files:gateway-stream-url', payload || {}),
     getPluginWsUrl: async () => null,
-    getStagedFileForAttach: async () => null,
-    getStagedFileDisplayName: () => '',
-    getStagedMediaMime: () => '',
-    stageFileForAttach: async () => '',
+    getStagedFileForAttach: path => stagedFiles.get(path),
+    getStagedFileDisplayName: path => {
+      const known = stagedFiles.get(path);
+      return known && known.displayName ? known.displayName : undefined;
+    },
+    getStagedMediaMime: path => {
+      const known = stagedFiles.get(path);
+      return known && typeof known.mime === 'string' && /^(audio|video)\//.test(known.mime) ? known.mime : '';
+    },
+    stageFileForAttach: async file => {
+      if (!file) return '';
+      const path = typeof file.path === 'string' ? file.path : '';
+      if (path) {
+        stagedFiles.set(path, { install_id: 'desktop', path, profile_home: '', displayName: file.name || pathBaseName(path), mime: file.type || '' });
+        return path;
+      }
+      const bytes = file.arrayBuffer ? new Uint8Array(await file.arrayBuffer()) : new Uint8Array(file.data || []);
+      const stagedPath = await call('hermes:files:stage', {
+        name: file.name || 'attachment',
+        mime: file.type || undefined,
+        dataBase64: bytesToBase64(bytes)
+      });
+      if (stagedPath) {
+        stagedFiles.set(stagedPath, { install_id: 'desktop', path: stagedPath, profile_home: '', displayName: file.name || pathBaseName(stagedPath), mime: file.type || '' });
+      }
+      return stagedPath || '';
+    },
     preparedSubmissions: {
       list: async () => [],
       read: async () => null,
@@ -512,58 +632,65 @@
     openBrowserWindow: async () => ({ ok: false, windowId: null }),
     openWindow: async () => ({ ok: false, windowId: null }),
     readWindowBelow: async () => null,
-    watchPreviewFile: async filePath => ({ id: 'local-watch', path: typeof filePath === 'string' ? filePath : (filePath?.path || '') }),
-    stopPreviewFileWatch: async () => false,
-    onPreviewFileChanged: unsubscribe,
-    readFileDataUrl: async () => '',
-    readFileDataUrlForAttach: async () => '',
-    saveGatewayFile: async () => ({ saved: false }),
-    saveImageFromUrl: async () => false,
-    saveImageBuffer: async () => false,
-    saveTextFileAs: async () => false,
-    savePastedText: async () => false,
-    desktopPluginsRoot: async () => '',
-    adoptDesktopHalf: async () => ({ published: [], refused: [] }),
-    installDesktopPlugin: async () => ({ ok: false, error: 'Desktop plugins are managed by the local backend.' }),
-    removeDesktopPlugin: async () => ({ ok: false, error: 'Desktop plugins are managed by the local backend.' }),
-    reconcileDesktopPlugins: async () => [],
-    reconcileDesktopPluginsReport: async () => ({ published: [], refused: [] }),
-    probePluginRepo: async () => ({ ok: false, plugins: [] }),
-    pluginFiles: { read: async () => '', list: async () => [] },
-    terminal: {
-      attach: async () => false,
-      cwd: async () => null,
-      dispose: async () => false,
-      detach: async () => false,
-      closeSaved: async () => false,
-      onState: unsubscribe,
-      list: async () => [],
-      create: async () => ({ ok: false, id: null }),
-      start: async () => { throw new Error('Terminal is unavailable for this local profile.'); },
-      write: async () => false,
-      resize: async () => false,
-      close: async () => true,
-      onData: unsubscribe,
-      onExit: unsubscribe
+    watchPreviewFile: (url, options) => call('hermes:shell:watch-preview-file', { url, options }),
+    stopPreviewFileWatch: id => call('hermes:shell:stop-preview-watch', { id }),
+    onPreviewFileChanged: callback => on('preview-file-changed', callback),
+    readFileDataUrl: filePath => call('hermes:files:read-data-url', { path: filePath }),
+    readFileDataUrlForAttach: filePath => call('hermes:files:read-data-url-attach', { path: filePath }),
+    readFileText: (filePath, options) => call('hermes:files:read-text', { path: filePath, full: !!(options && options.full) }),
+    saveGatewayFile: payload => call('hermes:files:save-gateway-file', payload || {}),
+    saveImageFromUrl: url => call('hermes:shell:save-image-from-url', { url }),
+    saveImageBuffer: async (data, ext, name) => {
+      const result = await call('hermes:files:save-image-buffer', {
+        dataBase64: bytesToBase64(data),
+        ext: ext || 'png',
+        name: name || 'image'
+      });
+      return result && result.path ? result.path : '';
     },
+    saveTextFileAs: request => call('hermes:files:save-text-as', request || {}),
+    savePastedText: text => call('hermes:files:save-pasted-text', { text }),
+    desktopPluginsRoot: () => call('hermes:files:desktop-plugins-root'),
+    adoptDesktopHalf: payload => call('hermes:plugin:adopt', payload || {}),
+    installDesktopPlugin: payload => call('hermes:plugin:install', payload || {}),
+    removeDesktopPlugin: payload => call('hermes:plugin:remove', payload || {}),
+    reconcileDesktopPlugins: async () => {
+      const report = await call('hermes:plugin:reconcile');
+      return (report && report.published) || [];
+    },
+    reconcileDesktopPluginsReport: () => call('hermes:plugin:reconcile'),
+    probePluginRepo: payload => call('hermes:plugin:probe', payload || {}),
+    pluginFiles: {
+      read: async () => '',
+      list: async () => [],
+      request: (pluginId, labels) => call('hermes:plugin-files:request', { pluginId, labels }),
+      grants: pluginId => call('hermes:plugin-files:grants', { pluginId }),
+      revoke: (pluginId, folderId) => call('hermes:plugin-files:revoke', { pluginId, folderId }),
+      op: (pluginId, request) => call('hermes:plugin-files:op', { pluginId, request }),
+      onChanged: callback => on('plugin-files:changed', callback)
+    },
+    terminal: terminalBridge,
     git: {
       status: async () => ({ ok: false, branch: null, changes: [] }),
-      root: async () => null
+      root: path => call('hermes:shell:git-root', { path })
     },
-    gitRoot: async () => null,
+    gitRoot: path => call('hermes:shell:git-root', { path }),
     openSessionInTerminal: async () => false,
     openSessionWindow: async () => ({ ok: false }),
-    openDir: async () => false,
-    revealPath: async () => ({ ok: false, error: 'Path reveal is unavailable in this environment.' }),
-    selectPaths: safeArray,
-    selectSavePath: async () => null,
+    openDir: path => call('hermes:shell:open-dir', { path }),
+    revealPath: path => call('hermes:shell:reveal-path', { path }),
+    selectPaths: options => call('hermes:files:select-paths', options || {}),
+    selectSavePath: options => call('hermes:files:select-save-path', options || {}),
     onContextMenuSpellcheck: unsubscribe,
     contextMenuCopyImage: async () => false,
     contextMenuEdit: async () => false,
     contextMenuGuestAddWord: async () => false,
     contextMenuSpellcheck: async () => false,
-    resolveFavicon: async () => '',
-    requestMicrophoneAccess: async () => false,
+    resolveFavicon: url => call('hermes:shell:resolve-favicon', { url }),
+    requestMicrophoneAccess: () => call('hermes:shell:request-microphone-access'),
+    fetchLinkTitle: url => call('hermes:shell:fetch-link-title', { url }),
+    normalizePreviewTarget: (target, baseDir) => call('hermes:shell:normalize-preview-target', { target, baseDir }),
+    sanitizeWorkspaceCwd: cwd => call('hermes:shell:sanitize-workspace-cwd', { cwd }),
     setKeepAwake: async () => ({ ok: false }),
     minimizeToTray: { get: async () => ({ enabled: false, supported: false }), set: async () => ({ ok: false }), onChanged: unsubscribe },
     setTranslucency: async () => ({ ok: false }),
@@ -582,7 +709,7 @@
     },
     updates: {
       apply: async () => ({ ok: false, manual: true, command: 'hermex update', message: 'Hermex updates are managed by the automatic updater.' }),
-      check: async () => ({ supported: true, ok: true, reason: 'local', message: 'Hermex updates are managed by the automatic updater.' }),
+      check: () => call('hermes:updates:check'),
       onProgress: unsubscribe
     },
     updateHold: {
@@ -677,17 +804,17 @@
       openPermissionSettings: async () => undefined,
       setEnabled: async () => ({ ok: false })
     },
-    logsRoot: async () => '',
-    notifySupported: false,
+    logsRoot: () => call('hermes:files:logs-root'),
+    notifySupported: true,
     openPreviewInBrowser: async () => ({ ok: false }),
-    readClipboard: async () => '',
-    rootDir: async () => '',
-    readDir: async () => [],
-    renamePath: async () => ({ ok: false }),
-    trashPath: async () => ({ ok: false }),
-    watchDirectory: async () => ({ ok: false }),
-    writeTextFile: async () => ({ ok: false }),
-    saveClipboardImage: async () => false,
+    readClipboard: () => call('hermes:clipboard:read'),
+    rootDir: () => call('hermes:files:root-dir'),
+    readDir: path => call('hermes:files:read-dir', { path }),
+    renamePath: (path, newName) => call('hermes:files:rename', { path, newName }),
+    trashPath: path => call('hermes:files:trash', { path }),
+    watchDirectory: dir => call('hermes:shell:watch-directory', { dir }),
+    writeTextFile: (path, content) => call('hermes:files:write-text', { path, content }),
+    saveClipboardImage: () => call('hermes:clipboard:save-image'),
     reportRendererError: noopVoid,
     signalDeepLinkReady: noopVoid,
     setActiveConnectionRoute: async () => ({ ok: true }),
@@ -737,7 +864,9 @@
     },
     takeCrashRecoveryNotices: async () => [],
     getSecretStorageEncryption: async () => ({ on: false }),
-    writeClipboard: text => navigator.clipboard.writeText(text),
+    writeClipboard: text => call('hermes:clipboard:write', { text: String(text ?? '') }),
+    notifySupported: true,
+    getPathForFile: file => (file && typeof file.path === 'string' ? file.path : ''),
     oauthLoginConnectionConfig: async () => ({ ok: false, baseUrl: '', connected: false, error: 'Remote sign-in is unavailable for the embedded local profile.' }),
     oauthLogoutConnectionConfig: async () => ({ ok: true, connected: false }),
     quickEntry: {
@@ -796,10 +925,6 @@
   Object.assign(hermesDesktopBase.preparedSubmissions, {
     compareAndSet: async () => ({ ok: false }),
     update: async () => ({ ok: false })
-  });
-  Object.assign(hermesDesktopBase.pluginFiles, {
-    onChanged: () => () => undefined,
-    revoke: async () => ({ ok: true })
   });
   Object.assign(hermesDesktopBase.updates, {
     ackPendingRun: async () => ({ ok: true }),

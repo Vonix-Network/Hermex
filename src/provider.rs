@@ -32,6 +32,25 @@ pub use resilience::{
     ModelAlias, RetryPolicy, SkippedRoute,
 };
 
+/// Merge header layers case-insensitively: later layers replace earlier keys, and any
+/// `Authorization` spelling is emitted as `Authorization` (oracle: `agent/header_merge.py`).
+pub fn merge_headers_ci(layers: &[&[(String, String)]]) -> Vec<(String, String)> {
+    let mut merged: Vec<(String, String)> = Vec::new();
+    for layer in layers {
+        for (key, value) in *layer {
+            let lower = key.to_ascii_lowercase();
+            let canonical = if lower == "authorization" {
+                "Authorization".to_string()
+            } else {
+                key.clone()
+            };
+            merged.retain(|(existing, _)| existing.to_ascii_lowercase() != lower);
+            merged.push((canonical, value.clone()));
+        }
+    }
+    merged
+}
+
 /// Wire body cap. Sized to carry one 50 MiB inline audio clip (base64 + envelope) per
 /// the v1.0.4 Codex Responses multimodal limit.
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024 * 1024;

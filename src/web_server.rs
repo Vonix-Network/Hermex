@@ -2330,7 +2330,16 @@ fn stored_profile_sessions(state: &Arc<ServerState>) -> Vec<Value> {
     let home = state.config.profile.clone();
     crate::persistence::SessionStore::open(&home)
         .and_then(|store| store.list(200))
-        .map(|sessions| sessions.iter().map(session_info_json).collect())
+        .map(|sessions| {
+            sessions
+                .iter()
+                .map(|session| {
+                    let mut row = session_info_json(session);
+                    crate::web_sessions::apply_session_meta(&home, &mut row);
+                    row
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -2392,25 +2401,128 @@ fn profiles_route(state: &Arc<ServerState>, request: &Request) -> Response {
     )
 }
 
+fn skill_frontmatter_field(text: &str, key: &str) -> Option<String> {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return None;
+    }
+    let mut block_indent: Option<usize> = None;
+    let mut block_value = String::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if let Some(indent) = block_indent {
+            if line.trim().is_empty() {
+                block_value.push('\n');
+                continue;
+            }
+            if line.chars().take_while(|c| c.is_whitespace()).count() >= indent {
+                if !block_value.is_empty() {
+                    block_value.push(' ');
+                }
+                block_value.push_str(trimmed);
+                continue;
+            }
+            return Some(block_value.trim().to_owned());
+        }
+        if let Some((field, raw)) = trimmed.split_once(':') {
+            if field.trim() == key {
+                let value = raw.trim();
+                if matches!(value, "|" | ">" | "|-" | ">-") {
+                    block_indent = Some(line.len() - line.trim_start().len() + 2);
+                    continue;
+                }
+                return Some(value.trim_matches('"').trim_matches('\'').trim().to_owned());
+            }
+        }
+    }
+    if block_indent.is_some() && !block_value.is_empty() {
+        return Some(block_value.trim().to_owned());
+    }
+    None
+}
+
 fn skills_route(state: &Arc<ServerState>, request: &Request) -> Response {
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
-    let root = state.config.profile.home.join("skills");
-    let mut skills = Vec::new();
-    fn visit(dir: &std::path::Path, skills: &mut Vec<Value>) {
+    let profile = match crate::web_common::profile_for(&state.config.profile, request) {
+        Ok(profile) => profile,
+        Err(response) => return response,
+    };
+    let root = profile.home.join("skills");
+    let disabled: std::collections::BTreeSet<String> = crate::web_common::config_file(&profile)
+        .get("skills")
+        .and_then(|skills| skills.get("disabled"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let usage =
+        crate::web_common::read_json_file(&root.join(".usage.json")).unwrap_or_else(|| json!({}));
+    let bundled_names: std::collections::BTreeSet<String> =
+        std::fs::read_to_string(root.join(".bundled_manifest"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split(':').next())
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .collect();
+    let hub_lock = crate::web_common::read_json_file(&root.join(".hub").join("lock.json"))
+        .unwrap_or(Value::Null);
+    let mut hub_names: std::collections::BTreeSet<String> = hub_lock
+        .get("installed")
+        .and_then(Value::as_object)
+        .map(|installed| installed.keys().cloned().collect())
+        .unwrap_or_default();
+    if let Some(installed) = hub_lock.get("installed").and_then(Value::as_object) {
+        for entry in installed.values() {
+            if let Some(install_path) = entry.get("install_path").and_then(Value::as_str) {
+                if let Some(folder) = std::path::Path::new(install_path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                {
+                    hub_names.insert(folder.to_owned());
+                }
+            }
+        }
+    }
+    fn visit(
+        dir: &std::path::Path,
+        skills: &mut Vec<Value>,
+        disabled: &std::collections::BTreeSet<String>,
+        usage: &Value,
+        bundled_names: &std::collections::BTreeSet<String>,
+        hub_names: &std::collections::BTreeSet<String>,
+    ) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        let mut paths: Vec<std::path::PathBuf> =
+            entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
             if path.is_dir() {
-                visit(&path, skills);
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with('.'))
+                {
+                    continue;
+                }
+                visit(&path, skills, disabled, usage, bundled_names, hub_names);
             } else if path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
                 let Some(folder) = path.parent() else {
                     continue;
                 };
-                let name = folder
+                let dir_name = folder
                     .file_name()
                     .and_then(|value| value.to_str())
                     .unwrap_or("skill")
@@ -2422,26 +2534,52 @@ fn skills_route(state: &Arc<ServerState>, request: &Request) -> Response {
                     .unwrap_or("general")
                     .to_owned();
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
-                let description = text
-                    .lines()
-                    .find(|line| line.trim_start().starts_with("description:"))
-                    .map(|line| {
-                        line.split_once(':')
-                            .map(|(_, value)| value.trim().trim_matches('"').to_owned())
-                            .unwrap_or_default()
+                let name = skill_frontmatter_field(&text, "name")
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| dir_name.clone());
+                let description = skill_frontmatter_field(&text, "description").unwrap_or_default();
+                let locked = usage
+                    .get(&dir_name)
+                    .and_then(|record| record.get("locked"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let usage_count = usage
+                    .get(&dir_name)
+                    .map(|record| {
+                        ["use_count", "view_count", "patch_count"]
+                            .iter()
+                            .filter_map(|key| record.get(*key).and_then(Value::as_i64))
+                            .sum::<i64>()
                     })
-                    .unwrap_or_default();
+                    .unwrap_or(0);
+                let provenance = if hub_names.contains(&name) || hub_names.contains(&dir_name) {
+                    "hub"
+                } else if bundled_names.contains(&name) {
+                    "bundled"
+                } else {
+                    "agent"
+                };
                 skills.push(json!({
                     "name": name,
                     "category": category,
                     "description": description,
-                    "enabled": true,
-                    "provenance": if category == "hermex" { "bundled" } else { "bundled" },
+                    "enabled": !disabled.contains(&name),
+                    "locked": locked,
+                    "usage": usage_count,
+                    "provenance": provenance,
                 }));
             }
         }
     }
-    visit(&root, &mut skills);
+    let mut skills = Vec::new();
+    visit(
+        &root,
+        &mut skills,
+        &disabled,
+        &usage,
+        &bundled_names,
+        &hub_names,
+    );
     Response::json(200, &json!(skills))
 }
 
@@ -2737,7 +2875,7 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
     }
 
     let Some((provider_id, suffix)) = rest.split_once('/') else {
-        return Response::error(404, "not found");
+        return disconnect_oauth_provider(state, request, rest);
     };
     if provider_id.is_empty() || provider_id.contains('/') {
         return Response::error(404, "not found");
@@ -2748,11 +2886,14 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
             return method_not_allowed(&request.method, "GET");
         }
         let detail = format!("{provider_id} has no sign-in Hermes can run");
-        return match cli_login_profile(provider_id) {
-            Some(_profile) => {
-                Response::json(200, &json!({"provider": provider_id, "accounts": []}))
+        if cli_login_profile(provider_id).is_none() {
+            return oauth_detail(400, detail);
+        }
+        return match oauth_cli_account_rows(&state.config.profile, provider_id) {
+            Ok(accounts) => {
+                Response::json(200, &json!({"provider": provider_id, "accounts": accounts}))
             }
-            None => oauth_detail(400, detail),
+            Err(error) => oauth_detail(500, error.to_string()),
         };
     }
 
@@ -2767,7 +2908,11 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
         if cli_login_profile(provider_id).is_none() {
             return oauth_detail(400, detail);
         }
-        return oauth_detail(404, "No such account");
+        return match remove_oauth_cli_account(&state.config.profile, provider_id, entry_id) {
+            Ok(true) => Response::json(200, &json!({"ok": true, "provider": provider_id})),
+            Ok(false) => oauth_detail(404, "No such account"),
+            Err(error) => oauth_detail(500, error.to_string()),
+        };
     }
 
     if suffix == "start" {
@@ -2918,6 +3063,211 @@ fn oauth_cli_route(state: &Arc<ServerState>, request: &Request, rest: &str) -> R
     }
 
     Response::error(404, "not found")
+}
+
+fn oauth_cli_account_rows(home: &ProfileHome, provider_id: &str) -> Result<Vec<Value>, AppError> {
+    use crate::credential_pool::{load_pool, STATUS_DEAD, STATUS_EXHAUSTED};
+    let mut pool = load_pool(home, provider_id)?;
+    let current_id = pool
+        .peek(None, None)
+        .map(|entry| entry.id)
+        .filter(|id| !id.is_empty());
+    let now = crate::web_common::now_secs() as f64;
+    let rows = pool
+        .entries()
+        .iter()
+        .map(|entry| {
+            let reset = entry.last_error_reset_at.unwrap_or(0.0);
+            let state = if entry.last_status.as_deref() == Some(STATUS_DEAD) {
+                "signed_out"
+            } else if entry.last_status.as_deref() == Some(STATUS_EXHAUSTED) && reset > now {
+                "rate_limited"
+            } else if current_id.as_deref() == Some(entry.id.as_str()) {
+                "active"
+            } else {
+                "ready"
+            };
+            let reset_at = (state == "rate_limited").then_some(reset);
+            let login_dir = entry
+                .extra
+                .get("login_dir")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let can_sign_in = !login_dir.is_empty() && Path::new(login_dir).is_dir();
+            json!({
+                "id": entry.id,
+                "label": entry.label,
+                "state": state,
+                "reset_at": reset_at,
+                "can_sign_in": can_sign_in,
+            })
+        })
+        .collect();
+    Ok(rows)
+}
+
+fn remove_oauth_cli_account(
+    home: &ProfileHome,
+    provider_id: &str,
+    entry_id: &str,
+) -> Result<bool, AppError> {
+    use crate::credential_pool::load_pool;
+    let mut pool = load_pool(home, provider_id)?;
+    let login_dir = pool
+        .entries()
+        .iter()
+        .find(|entry| entry.id == entry_id)
+        .map(|entry| {
+            entry
+                .extra
+                .get("login_dir")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        });
+    let Some(login_dir) = login_dir else {
+        return Ok(false);
+    };
+    if pool.remove_id(entry_id).is_none() {
+        return Ok(false);
+    }
+    remove_owned_cli_login_dir(home, provider_id, &login_dir);
+    Ok(true)
+}
+
+fn remove_owned_cli_login_dir(home: &ProfileHome, provider_id: &str, login_dir: &str) {
+    if login_dir.is_empty() {
+        return;
+    }
+    let root = home.home.join("cli-logins").join(provider_id);
+    let Ok(root) = root.canonicalize() else {
+        return;
+    };
+    let Ok(dir) = Path::new(login_dir).canonicalize() else {
+        return;
+    };
+    if dir.parent() == Some(root.as_path()) && dir != root {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+fn oauth_provider_info(provider_id: &str) -> Option<(String, bool)> {
+    let (name, flow) = match provider_id {
+        "nous" => ("Nous Portal", "device_code"),
+        "openai-codex" => ("ChatGPT or Codex Subscription", "device_code"),
+        "qwen-oauth" => ("Qwen (legacy Qwen CLI login, discontinued)", "external"),
+        "minimax-oauth" => ("MiniMax (OAuth)", "device_code"),
+        "xai-oauth" => ("xAI Grok OAuth (SuperGrok / Premium+)", "device_code"),
+        "anthropic" => ("Anthropic Account", "external"),
+        "claude-code" => (
+            "Anthropic OAuth: Required Extra Usage Credits to Use Subscription",
+            "external",
+        ),
+        other => {
+            let profile = crate::provider::plugin::registered_external_profiles()
+                .into_iter()
+                .find(|profile| profile.provider_id == other)?;
+            let name = if profile.display_name.trim().is_empty() {
+                profile.provider_id.clone()
+            } else {
+                profile.display_name.clone()
+            };
+            return Some((name, false));
+        }
+    };
+    Some((
+        name.to_owned(),
+        flow != "external" || provider_id == "anthropic",
+    ))
+}
+
+fn disconnect_oauth_provider(
+    state: &Arc<ServerState>,
+    request: &Request,
+    provider_id: &str,
+) -> Response {
+    if request.method != "DELETE" {
+        return method_not_allowed(&request.method, "DELETE");
+    }
+    let Some((name, disconnectable)) = oauth_provider_info(provider_id) else {
+        let mut available: Vec<String> = [
+            "anthropic",
+            "claude-code",
+            "minimax-oauth",
+            "nous",
+            "openai-codex",
+            "qwen-oauth",
+            "xai-oauth",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(
+            crate::provider::plugin::registered_external_profiles()
+                .into_iter()
+                .map(|profile| profile.provider_id),
+        )
+        .collect();
+        available.sort();
+        available.dedup();
+        return oauth_detail(
+            400,
+            format!(
+                "Unknown provider: {provider_id}. Available: {}",
+                available.join(", ")
+            ),
+        );
+    };
+    if !disconnectable {
+        let hint = if provider_id == "claude-code" {
+            "Managed outside Hermes — run the disconnect command to remove it."
+        } else {
+            "Managed by that provider's CLI; remove it there."
+        };
+        return oauth_detail(
+            400,
+            format!("{name} cannot be disconnected automatically. {hint}"),
+        );
+    }
+    let home = &state.config.profile;
+    let mut store = match crate::credential_pool::read_auth_store(home) {
+        Ok(store) => store,
+        Err(error) => return oauth_detail(500, error.to_string()),
+    };
+    let mut cleared = false;
+    if let Some(providers) = store.get_mut("providers").and_then(Value::as_object_mut) {
+        if providers.remove(provider_id).is_some() {
+            cleared = true;
+        }
+    }
+    if let Some(pool) = store
+        .get_mut("credential_pool")
+        .and_then(Value::as_object_mut)
+    {
+        if pool.remove(provider_id).is_some() {
+            cleared = true;
+        }
+    }
+    if provider_id == "anthropic" {
+        let file = home.home.join(".anthropic_oauth.json");
+        if file.exists() {
+            if let Err(error) = fs::remove_file(&file) {
+                return oauth_detail(500, error.to_string());
+            }
+            cleared = true;
+        }
+    }
+    if cleared {
+        if let Err(error) = crate::credential_pool::write_auth_store(home, &store) {
+            return oauth_detail(500, error.to_string());
+        }
+    }
+    if !cleared {
+        return oauth_detail(
+            409,
+            format!("No stored credentials were removed for {name}."),
+        );
+    }
+    Response::json(200, &json!({"ok": true, "provider": provider_id}))
 }
 
 fn new_api_routes(state: &Arc<ServerState>, request: &Request) -> Option<Response> {
@@ -3610,7 +3960,18 @@ async fn list_sessions(state: &Arc<ServerState>, request: &Request) -> Response 
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
-    let limit = match query_u32(request, "limit", 50, 1, MAX_LIST_LIMIT) {
+    let archived = request
+        .query_param("archived")
+        .unwrap_or("exclude")
+        .to_owned();
+    if !matches!(archived.as_str(), "exclude" | "only" | "include") {
+        return Response::error(400, "archived must be one of: exclude, only, include");
+    }
+    let order = request.query_param("order").unwrap_or("created").to_owned();
+    if !matches!(order.as_str(), "created" | "recent") {
+        return Response::error(400, "order must be one of: created, recent");
+    }
+    let limit = match query_u32(request, "limit", 20, 0, MAX_LIST_LIMIT) {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -3618,17 +3979,108 @@ async fn list_sessions(state: &Arc<ServerState>, request: &Request) -> Response 
         Ok(value) => value,
         Err(response) => return response,
     };
-    let home = state.config.profile.clone();
+    let min_messages = match request.query_param("min_messages") {
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(value) => value.max(0),
+            Err(_) => return Response::error(400, "min_messages must be an integer"),
+        },
+        None => 0,
+    };
+    let home = match request
+        .query_param("profile")
+        .filter(|value| !value.trim().is_empty())
+    {
+        Some(name) => match state.config.profile.for_name(name.trim()) {
+            Ok(profile) => profile,
+            Err(_) => return Response::error(404, "profile not found"),
+        },
+        None => state.config.profile.clone(),
+    };
+    let source = request
+        .query_param("source")
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
+    let csv = |name: &str| -> Vec<String> {
+        request
+            .query_param(name)
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let sources = csv("sources");
+    let exclude_sources = csv("exclude_sources");
+    let meta = crate::web_sessions::load_meta(&home);
+    let home_for_rows = home.clone();
     let result = run_blocking(move || {
         if !home.state_path().try_exists()? {
             return Ok(Vec::new());
         }
         let store = SessionStore::open(&home)?;
-        store.list_page(limit, offset)
+        store.list(u32::MAX)
     })
     .await;
     match result {
-        Ok(sessions) => Response::json(200, &json!({ "sessions": sessions })),
+        Ok(sessions) => {
+            let mut filtered: Vec<(i64, String, Value)> = Vec::new();
+            for session in sessions {
+                if archived == "exclude" && session.archived {
+                    continue;
+                }
+                if archived == "only" && !session.archived {
+                    continue;
+                }
+                if session.message_count < min_messages {
+                    continue;
+                }
+                let source_value = meta
+                    .get(&session.id)
+                    .and_then(|entry| entry.get("source"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or("cli");
+                if let Some(expected) = source.as_deref() {
+                    if source_value != expected {
+                        continue;
+                    }
+                }
+                if !sources.is_empty() && !sources.iter().any(|item| item == source_value) {
+                    continue;
+                }
+                if exclude_sources.iter().any(|item| item == source_value) {
+                    continue;
+                }
+                let mut row = session_info_json(&session);
+                crate::web_sessions::apply_session_meta(&home_for_rows, &mut row);
+                let primary = if order == "recent" {
+                    session.last_active_at
+                } else {
+                    session.started_at
+                };
+                filtered.push((primary, session.id.clone(), row));
+            }
+            filtered.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
+            let total = filtered.len();
+            let rows: Vec<Value> = filtered
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .map(|(_, _, row)| row)
+                .collect();
+            Response::json(
+                200,
+                &json!({
+                    "sessions": rows,
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                    "storage": {},
+                }),
+            )
+        }
         Err(error) => internal_error(error),
     }
 }
@@ -3666,6 +4118,7 @@ async fn session_detail(state: &Arc<ServerState>, request: &Request, session_id:
         Err(response) => return response,
     };
     let home = state.config.profile.clone();
+    let meta_home = state.config.profile.clone();
     let session_id = session_id.to_owned();
     let result = run_blocking(move || {
         let store = SessionStore::open(&home)?;
@@ -3704,6 +4157,7 @@ async fn session_detail(state: &Arc<ServerState>, request: &Request, session_id:
             }
             let page = &messages[start..end];
             let mut body = session_info_json(&session);
+            crate::web_sessions::apply_session_meta(&meta_home, &mut body);
             if let Some(object) = body.as_object_mut() {
                 object.extend([
                     ("session".into(), json!(session)),

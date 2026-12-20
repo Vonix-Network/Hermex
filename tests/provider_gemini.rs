@@ -348,6 +348,134 @@ fn gemini_tool_calling_request_places_the_system_prompt_in_system_instruction() 
 }
 
 #[test]
+fn gemini_url_helpers_and_header_merge_match_oracle() {
+    use hermes_agent_rs::provider::merge_headers_ci;
+
+    assert_eq!(
+        gemini::DEFAULT_GEMINI_BASE_URL,
+        "https://generativelanguage.googleapis.com/v1beta"
+    );
+    assert_eq!(
+        gemini::VERTEX_EXPRESS_BASE_URL,
+        "https://aiplatform.googleapis.com/v1beta1/publishers/google"
+    );
+    assert!(gemini::is_gemini_studio_base_url(
+        "HTTPS://user:pass@Generativelanguage.GoogleAPIs.com.:443/path"
+    ));
+    assert!(gemini::is_gemini_studio_base_url(
+        "generativelanguage.googleapis.com"
+    ));
+    assert!(!gemini::is_gemini_studio_base_url(
+        "https://generativelanguage.googleapis.com.evil.example"
+    ));
+    assert!(!gemini::is_gemini_studio_base_url(""));
+    assert!(gemini::is_vertex_express_base_url(
+        "https://aiplatform.googleapis.com/v1beta1"
+    ));
+    assert!(gemini::is_vertex_express_base_url(
+        "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1"
+    ));
+    assert!(!gemini::is_vertex_express_base_url(
+        "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us/endpoints/openapi"
+    ));
+    assert!(!gemini::is_vertex_express_base_url(
+        "https://aiplatform.googleapis.com.evil.example/v1beta1"
+    ));
+
+    assert_eq!(
+        gemini::normalize_gemini_base_url(None::<&str>),
+        "https://generativelanguage.googleapis.com/v1beta"
+    );
+    assert_eq!(
+        gemini::normalize_gemini_base_url("https://generativelanguage.googleapis.com/"),
+        "https://generativelanguage.googleapis.com/v1beta"
+    );
+    assert_eq!(
+        gemini::normalize_gemini_base_url("https://generativelanguage.googleapis.com/OpenAI/"),
+        "https://generativelanguage.googleapis.com/v1beta"
+    );
+    assert_eq!(
+        gemini::normalize_gemini_base_url("http://localhost:4000/gemini"),
+        "http://localhost:4000/gemini/v1beta"
+    );
+    assert_eq!(
+        gemini::normalize_gemini_base_url("https://proxy.example/v1alpha"),
+        "https://proxy.example/v1alpha"
+    );
+    assert_eq!(
+        gemini::normalize_gemini_base_url("https://proxy.example/v1beta/extra"),
+        "https://proxy.example/v1beta/extra/v1beta"
+    );
+    assert_eq!(
+        gemini::normalize_gemini_base_url("https://aiplatform.googleapis.com"),
+        "https://aiplatform.googleapis.com/v1beta1/publishers/google"
+    );
+    assert_eq!(
+        gemini::normalize_gemini_base_url("https://aiplatform.googleapis.com/v1beta1/"),
+        "https://aiplatform.googleapis.com/v1beta1/publishers/google"
+    );
+    assert_eq!(
+        gemini::normalize_gemini_base_url(
+            "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global"
+        ),
+        "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/publishers/google"
+    );
+    assert_eq!(
+        gemini::normalize_gemini_base_url(
+            "https://aiplatform.googleapis.com/v1beta1/publishers/google"
+        ),
+        "https://aiplatform.googleapis.com/v1beta1/publishers/google"
+    );
+
+    assert!(gemini::is_native_gemini_base_url(
+        "https://generativelanguage.googleapis.com/v1beta"
+    ));
+    assert!(!gemini::is_native_gemini_base_url(
+        "https://generativelanguage.googleapis.com/v1beta/openai/"
+    ));
+    assert!(gemini::is_native_gemini_base_url(
+        "https://aiplatform.googleapis.com/v1beta1"
+    ));
+    assert!(!gemini::is_native_gemini_base_url(
+        "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/us/endpoints/openapi"
+    ));
+    assert!(gemini::is_gemini_openai_compat_base_url(
+        "https://generativelanguage.googleapis.com/v1beta/openai/"
+    ));
+    assert!(!gemini::is_gemini_openai_compat_base_url(
+        "https://generativelanguage.googleapis.com/v1beta"
+    ));
+    assert!(!gemini::is_gemini_openai_compat_base_url(
+        "https://proxy.example/openai"
+    ));
+    assert!(gemini::gemini_accepts_parameters_json_schema(
+        "https://generativelanguage.googleapis.com/v1beta/"
+    ));
+    assert!(!gemini::gemini_accepts_parameters_json_schema(
+        "https://generativelanguage.googleapis.com/v1beta1"
+    ));
+    assert!(!gemini::gemini_accepts_parameters_json_schema(
+        "https://generativelanguage.googleapis.com/v1"
+    ));
+
+    let base = vec![
+        ("x-test".to_string(), "1".to_string()),
+        ("authorization".to_string(), "Bearer old".to_string()),
+    ];
+    let auth = vec![
+        ("X-Test".to_string(), "2".to_string()),
+        ("AUTHORIZATION".to_string(), "Bearer new".to_string()),
+    ];
+    assert_eq!(
+        merge_headers_ci(&[&base, &auth]),
+        vec![
+            ("X-Test".to_string(), "2".to_string()),
+            ("Authorization".to_string(), "Bearer new".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn gemini_malformed_and_safety_blocked_responses_fail_closed() {
     let malformed_server =
         fixture_server(http_response("application/json", r#"{"candidates":[]}"#));

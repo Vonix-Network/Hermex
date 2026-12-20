@@ -10,9 +10,11 @@ use hermes_agent_rs::platforms::signal::{
     SignalMention, SIGNAL_MAX_MESSAGE_LENGTH,
 };
 use hermes_agent_rs::platforms::webhook::{
-    compose_email_message, extract_email_address, is_automated_sender, normalize_security,
-    render_prompt, route_from_chat_id, strip_html, verify_sender_authentication,
-    verify_webhook_signature, webhook_session_chat_id, EmailAdapter, WebhookAdapter, WebhookRoute,
+    batch_context, claim_replay_receipt, compose_email_message, extract_email_address,
+    is_automated_sender, normalize_security, release_replay_receipts, render_prompt,
+    route_from_chat_id, strip_html, validate_batch_config, verify_sender_authentication,
+    verify_webhook_signature, webhook_session_chat_id, EmailAdapter, QueuedEvent, WebhookAdapter,
+    WebhookRoute, LEDGER_FILENAME,
 };
 use hermes_agent_rs::platforms::whatsapp::{
     classify_bridge_message, format_message, normalize_whatsapp_id, sanitize_outbound_text,
@@ -454,6 +456,317 @@ fn webhook_request_auth_route_response_and_dedupe() {
         .deliver(&outbound(&log_chat, "hi"))
         .expect("log delivery");
     assert_eq!(ack.chunks, 1);
+}
+
+#[test]
+fn webhook_batch_config_validation_matches_oracle() {
+    let not_mapping = WebhookRoute::new("r", "x")
+        .with_cron_job("job")
+        .with_batch(json!([]));
+    assert_eq!(
+        validate_batch_config(&not_mapping).unwrap_err(),
+        "[webhook] Route 'r' batch must be a mapping (window_seconds, max_wait_seconds, max_events)."
+    );
+    let no_job = WebhookRoute::new("r", "x").with_batch(json!({}));
+    assert_eq!(
+        validate_batch_config(&no_job).unwrap_err(),
+        "[webhook] Route 'r' sets batch without cron_job. Batching queues events for one cron job run; agent routes use coalesce instead."
+    );
+    let bad_window = WebhookRoute::new("r", "x")
+        .with_cron_job("job")
+        .with_batch(json!({"window_seconds": 0}));
+    assert_eq!(
+        validate_batch_config(&bad_window).unwrap_err(),
+        "[webhook] Route 'r' batch.window_seconds must be a positive number, got 0."
+    );
+    let bad_wait = WebhookRoute::new("r", "x")
+        .with_cron_job("job")
+        .with_batch(json!({"max_wait_seconds": "fast"}));
+    assert_eq!(
+        validate_batch_config(&bad_wait).unwrap_err(),
+        "[webhook] Route 'r' batch.max_wait_seconds must be a positive number, got 'fast'."
+    );
+    let bad_events = WebhookRoute::new("r", "x")
+        .with_cron_job("job")
+        .with_batch(json!({"max_events": 201}));
+    assert_eq!(
+        validate_batch_config(&bad_events).unwrap_err(),
+        "[webhook] Route 'r' batch.max_events must be an integer from 1 to 200, got 201."
+    );
+    let bool_events = WebhookRoute::new("r", "x")
+        .with_cron_job("job")
+        .with_batch(json!({"max_events": true}));
+    assert_eq!(
+        validate_batch_config(&bool_events).unwrap_err(),
+        "[webhook] Route 'r' batch.max_events must be an integer from 1 to 200, got True."
+    );
+    let valid = WebhookRoute::new("r", "x")
+        .with_cron_job("job")
+        .with_batch(json!({"window_seconds": 1.5, "max_wait_seconds": 60, "max_events": 5}));
+    assert!(validate_batch_config(&valid).is_ok());
+    let mut adapter = WebhookAdapter::new(AdapterConfig::new("")).with_host("127.0.0.1");
+    adapter.add_route(
+        WebhookRoute::new("r", "x")
+            .with_secret("INSECURE_NO_AUTH")
+            .with_cron_job("job")
+            .with_batch(json!({"window_seconds": 1.5, "max_wait_seconds": 60, "max_events": 5})),
+    );
+    assert!(adapter.validate().is_ok());
+}
+
+#[test]
+fn webhook_batch_queue_status_flush_and_release() {
+    let clock = Arc::new(Mutex::new(100.0_f64));
+    let adapter_clock = Arc::clone(&clock);
+    let mut adapter = WebhookAdapter::new(AdapterConfig::new(""))
+        .with_host("127.0.0.1")
+        .with_rate_limit(100)
+        .with_clock(move || *adapter_clock.lock().expect("clock"));
+    adapter.add_route(
+        WebhookRoute::new("alerts", "Alert {data.n}")
+            .with_secret("INSECURE_NO_AUTH")
+            .with_cron_job("nightly")
+            .with_batch(json!({"window_seconds": 10, "max_wait_seconds": 30, "max_events": 3})),
+    );
+    adapter.add_route(
+        WebhookRoute::new("plain", "x")
+            .with_secret("INSECURE_NO_AUTH")
+            .with_deliver("log"),
+    );
+
+    let headers = |id: &str| {
+        vec![
+            ("X-Request-ID".to_string(), id.to_string()),
+            ("X-GitHub-Event".to_string(), "push".to_string()),
+        ]
+    };
+    let first = adapter.handle_request("alerts", &headers("d1"), br#"{"data":{"n":1}}"#);
+    assert_eq!(first.status, 202);
+    assert_eq!(first.body["status"], "queued");
+    assert_eq!(first.body["route"], "alerts");
+    assert_eq!(first.body["cron_job"], "nightly");
+    assert_eq!(first.body["event"], "push");
+    assert_eq!(first.body["delivery_id"], "d1");
+    assert_eq!(first.body["pending"], 1);
+    assert_eq!(first.body["running"], false);
+
+    *clock.lock().unwrap() = 105.0;
+    let second = adapter.handle_request("alerts", &headers("d2"), br#"{"data":{"n":2}}"#);
+    assert_eq!(second.status, 202);
+    assert_eq!(second.body["pending"], 2);
+    assert_eq!(second.body["running"], false);
+
+    let status = adapter.handle_batch_control("alerts", &[], br#"{"action":"status"}"#);
+    assert_eq!(status.status, 200);
+    assert_eq!(status.body["route"], "alerts");
+    assert_eq!(status.body["cron_job"], "nightly");
+    assert_eq!(status.body["pending"], 2);
+    assert_eq!(status.body["delivery_ids"], json!(["d1", "d2"]));
+    assert_eq!(status.body["running"], false);
+
+    let flush = adapter.handle_batch_control("alerts", &[], br#"{"action":"flush"}"#);
+    assert_eq!(flush.status, 200);
+    assert_eq!(flush.body["pending"], 0);
+    assert_eq!(flush.body["delivery_ids"], json!([]));
+    assert_eq!(flush.body["running"], true);
+    assert_eq!(flush.body["flushed"], 2);
+    assert_eq!(flush.body["started"], true);
+
+    let ready = adapter.take_ready_batch().expect("ready batch");
+    assert_eq!(ready.profile, "");
+    assert_eq!(ready.job_ref, "nightly");
+    assert_eq!(
+        ready
+            .events
+            .iter()
+            .map(|event| event.delivery_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["d1", "d2"]
+    );
+    assert_eq!(
+        batch_context(&ready.events),
+        "This run was triggered by 2 webhook events (not the schedule), queued together for one run. Handle every one of them.\n\n### Event 1 of 2: 'push' on route 'alerts' (delivery d1)\nAlert 1\n\n### Event 2 of 2: 'push' on route 'alerts' (delivery d2)\nAlert 2"
+    );
+    assert_eq!(
+        batch_context(&[QueuedEvent {
+            delivery_id: "solo".into(),
+            route_name: "alerts".into(),
+            event_type: "push".into(),
+            prompt: "body".into(),
+        }]),
+        "This run was triggered by webhook event 'push' on route 'alerts' (not the schedule).\n\nbody"
+    );
+
+    let third = adapter.handle_request("alerts", &headers("d3"), br#"{"data":{"n":3}}"#);
+    assert_eq!(third.status, 202);
+    assert_eq!(third.body["pending"], 1);
+    assert_eq!(third.body["running"], true);
+    let fourth = adapter.handle_request("alerts", &headers("d4"), br#"{"data":{"n":4}}"#);
+    assert_eq!(fourth.status, 202);
+    let fifth = adapter.handle_request("alerts", &headers("d5"), br#"{"data":{"n":5}}"#);
+    assert_eq!(fifth.status, 202);
+    assert_eq!(fifth.body["pending"], 3);
+    assert_eq!(fifth.body["running"], true);
+    let full = adapter.handle_request("alerts", &headers("d6"), br#"{"data":{"n":6}}"#);
+    assert_eq!(full.status, 429);
+    assert_eq!(full.body["status"], "error");
+    assert_eq!(full.body["error"], "Batch queue is full");
+    assert_eq!(full.body["pending"], 3);
+    assert_eq!(full.body["running"], true);
+    assert_eq!(full.body["delivery_id"], "d6");
+
+    adapter.finish_batch("", "nightly");
+    let second_ready = adapter.take_ready_batch().expect("second batch");
+    assert_eq!(
+        second_ready
+            .events
+            .iter()
+            .map(|event| event.delivery_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["d3", "d4", "d5"]
+    );
+    adapter.finish_batch("", "nightly");
+    let retried = adapter.handle_request("alerts", &headers("d6"), br#"{"data":{"n":6}}"#);
+    assert_eq!(retried.status, 202);
+    assert_eq!(retried.body["pending"], 1);
+    assert_eq!(retried.body["running"], false);
+
+    let empty_flush = adapter.handle_batch_control("alerts", &[], br#"{"action":"flush"}"#);
+    assert_eq!(empty_flush.body["started"], true);
+    assert_eq!(empty_flush.body["flushed"], 1);
+    let empty = adapter.handle_batch_control("alerts", &[], br#"{"action":"flush"}"#);
+    assert_eq!(empty.body["flushed"], 0);
+    assert_eq!(empty.body["started"], false);
+
+    let invalid = adapter.handle_batch_control("alerts", &[], br#"{"action":"nope"}"#);
+    assert_eq!(invalid.status, 400);
+    assert_eq!(
+        invalid.body,
+        json!({"error": "action must be 'status' or 'flush'"})
+    );
+    let missing = adapter.handle_batch_control("plain", &[], br#"{}"#);
+    assert_eq!(missing.status, 404);
+    assert_eq!(
+        missing.body,
+        json!({"error": "Route plain has no batch queue"})
+    );
+}
+
+#[test]
+fn webhook_batch_timer_respects_window_and_max_wait() {
+    let clock = Arc::new(Mutex::new(0.0_f64));
+    let adapter_clock = Arc::clone(&clock);
+    let mut adapter = WebhookAdapter::new(AdapterConfig::new(""))
+        .with_host("127.0.0.1")
+        .with_rate_limit(100)
+        .with_clock(move || *adapter_clock.lock().expect("clock"));
+    adapter.add_route(
+        WebhookRoute::new("alerts", "A {data.n}")
+            .with_secret("INSECURE_NO_AUTH")
+            .with_cron_job("nightly")
+            .with_batch(json!({"window_seconds": 10, "max_wait_seconds": 15, "max_events": 20})),
+    );
+    let headers = |id: &str| vec![("X-Request-ID".to_string(), id.to_string())];
+    assert_eq!(
+        adapter
+            .handle_request("alerts", &headers("t1"), br#"{"data":{"n":1}}"#)
+            .status,
+        202
+    );
+    *clock.lock().unwrap() = 8.0;
+    assert_eq!(
+        adapter
+            .handle_request("alerts", &headers("t2"), br#"{"data":{"n":2}}"#)
+            .status,
+        202
+    );
+    *clock.lock().unwrap() = 14.0;
+    adapter.flush_due_batches();
+    assert!(adapter.take_ready_batch().is_none());
+    *clock.lock().unwrap() = 15.0;
+    adapter.flush_due_batches();
+    let ready = adapter.take_ready_batch().expect("due after max_wait");
+    assert_eq!(ready.events.len(), 2);
+    adapter.finish_batch("", "nightly");
+}
+
+#[test]
+fn webhook_replay_receipts_are_durable_released_and_fail_closed() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!(
+        "hermes-webhook-replay-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let first = claim_replay_receipt(&root, "direct", "d", 100.0, 60.0).unwrap();
+    assert!(first.fresh);
+    assert_eq!(first.at, 100.0);
+    let replay = claim_replay_receipt(&root, "direct", "d", 110.0, 60.0).unwrap();
+    assert!(!replay.fresh);
+    assert_eq!(replay.at, 100.0);
+    release_replay_receipts(&root, "direct", &["d".to_string()]).unwrap();
+    let released = claim_replay_receipt(&root, "direct", "d", 120.0, 60.0).unwrap();
+    assert!(released.fresh);
+    let expired = claim_replay_receipt(&root, "direct", "d", 181.0, 60.0).unwrap();
+    assert!(expired.fresh);
+    assert_eq!(expired.at, 181.0);
+
+    let make_adapter = || {
+        let mut adapter = WebhookAdapter::new(AdapterConfig::new(""))
+            .with_host("127.0.0.1")
+            .with_rate_limit(100)
+            .with_replay_dir(root.clone());
+        adapter.add_route(
+            WebhookRoute::new("logonly", "x")
+                .with_secret("INSECURE_NO_AUTH")
+                .with_deliver("log")
+                .with_deliver_only(true),
+        );
+        adapter.add_route(
+            WebhookRoute::new("failonly", "x")
+                .with_secret("INSECURE_NO_AUTH")
+                .with_deliver("http")
+                .with_deliver_only(true),
+        );
+        adapter
+    };
+    let headers = |id: &str| vec![("X-Request-ID".to_string(), id.to_string())];
+    let mut adapter = make_adapter();
+    let delivered = adapter.handle_request("logonly", &headers("r1"), b"{}");
+    assert_eq!(delivered.status, 200);
+    assert_eq!(delivered.body["status"], "delivered");
+    assert!(root.join(LEDGER_FILENAME).is_file());
+    let duplicate = adapter.handle_request("logonly", &headers("r1"), b"{}");
+    assert_eq!(duplicate.status, 200);
+    assert_eq!(duplicate.body["status"], "duplicate");
+    drop(adapter);
+    let mut restarted = make_adapter();
+    let duplicate_after_restart = restarted.handle_request("logonly", &headers("r1"), b"{}");
+    assert_eq!(duplicate_after_restart.status, 200);
+    assert_eq!(duplicate_after_restart.body["status"], "duplicate");
+
+    let failed = restarted.handle_request("failonly", &headers("f1"), b"{}");
+    assert_eq!(failed.status, 502);
+    let retried = restarted.handle_request("failonly", &headers("f1"), b"{}");
+    assert_eq!(retried.status, 502);
+    drop(restarted);
+    let mut restarted_again = make_adapter();
+    let retried_after_restart = restarted_again.handle_request("failonly", &headers("f1"), b"{}");
+    assert_eq!(retried_after_restart.status, 502);
+
+    std::fs::write(root.join(LEDGER_FILENAME), b"not json").unwrap();
+    let mut broken = make_adapter();
+    let unavailable = broken.handle_request("logonly", &headers("r2"), b"{}");
+    assert_eq!(unavailable.status, 503);
+    assert_eq!(
+        unavailable.body,
+        json!({"error": "Replay receipt unavailable; retry this delivery"})
+    );
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

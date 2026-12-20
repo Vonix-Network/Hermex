@@ -16,7 +16,8 @@ const window = {
 vm.runInNewContext(fs.readFileSync(new URL('../../desktop/bridge/desktop-bridge.js', import.meta.url), 'utf8'), {
   window, localStorage: storage, location: { href: 'http://localhost' },
   document: { addEventListener() {}, documentElement: { dataset: {} } },
-  console: { error() {} }
+  console: { error() {} },
+  setInterval, clearInterval, setTimeout, clearTimeout, Uint8Array, Blob, URL, TextEncoder, TextDecoder, atob, btoa
 });
 const bridge = window.hermesDesktop;
 let count = 0;

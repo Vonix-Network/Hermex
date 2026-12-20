@@ -15,8 +15,9 @@ use hermes_agent_rs::skills_hub::{
     hub_lock_path, plan_install_bundle, verify_install, HubEntry, SkillLock, Source,
 };
 use hermes_agent_rs::skills_hub_install::{
-    audit_log_path, discard_quarantine, install_from_quarantine, quarantine_bundle,
-    uninstall_skill, SkillBundle,
+    audit_log_path, check_install_destination, discard_quarantine, install_from_quarantine,
+    install_skill_from_quarantine, quarantine_bundle, uninstall_skill, InstallDestination,
+    InstallSkillOutcome, SkillBundle,
 };
 use hermes_agent_rs::skills_sync::{
     dir_hash, discover_bundled_skills, ensure_bundled_skill, list_user_modified_bundled_skills,
@@ -451,6 +452,89 @@ fn hub_quarantine_install_uninstall_and_audit() {
     let discarded = quarantine_bundle(&skills, &bundle).expect("quarantine discard");
     discard_quarantine(&skills, &discarded);
     assert!(!discarded.parent().unwrap().exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn hub_install_destination_refusal_and_force_reinstall() {
+    let root = temp_dir("hub-destination");
+    let skills = root.join("skills");
+    fs::create_dir_all(&skills).unwrap();
+    let bundle = SkillBundle {
+        name: "acme".to_string(),
+        source: Source::Official,
+        identifier: "official/acme".to_string(),
+        trust_level: "builtin".to_string(),
+        files: BTreeMap::from([
+            ("SKILL.md".to_string(), b"# Hub Acme\n".to_vec()),
+            ("references/a.md".to_string(), b"ref".to_vec()),
+        ]),
+        metadata: serde_json::json!({"source_revision": "abc123"}),
+    };
+    write(&skills.join("acme").join("SKILL.md"), "# User Acme\n");
+    let staged = quarantine_bundle(&skills, &bundle).expect("quarantine");
+    let refused =
+        check_install_destination(&skills, "acme", "", false, false).expect("destination");
+    assert_eq!(
+        refused,
+        InstallDestination::UnmanagedExistent {
+            target: "acme".into(),
+            message: "Error: Hub does not manage the skill at 'acme'. Move it first or use --force to replace it and all its files.".into(),
+        }
+    );
+    let outcome = install_skill_from_quarantine(
+        &skills, &staged, "acme", "", &bundle, "safe", None, false, false,
+    )
+    .expect("checked install");
+    assert!(matches!(
+        outcome,
+        InstallSkillOutcome::RefusedUnmanaged { .. }
+    ));
+    assert_eq!(
+        fs::read_to_string(skills.join("acme").join("SKILL.md")).unwrap(),
+        "# User Acme\n"
+    );
+    assert!(staged.exists());
+
+    let forced = install_skill_from_quarantine(
+        &skills, &staged, "acme", "", &bundle, "safe", None, true, false,
+    )
+    .expect("forced install");
+    assert_eq!(forced, InstallSkillOutcome::Installed(skills.join("acme")));
+    assert_eq!(
+        fs::read_to_string(skills.join("acme").join("SKILL.md")).unwrap(),
+        "# Hub Acme\n"
+    );
+
+    let existing =
+        check_install_destination(&skills, "acme", "", false, false).expect("destination");
+    assert_eq!(
+        existing,
+        InstallDestination::AlreadyInstalled {
+            install_path: "acme".into(),
+            warning: "Warning: 'acme' is already installed at acme".into(),
+            hint: "Use --force to reinstall.".into(),
+        }
+    );
+    let restaged = quarantine_bundle(&skills, &bundle).expect("requarantine");
+    let noop = install_skill_from_quarantine(
+        &skills, &restaged, "acme", "", &bundle, "safe", None, false, false,
+    )
+    .expect("no-op install");
+    assert!(matches!(noop, InstallSkillOutcome::AlreadyInstalled { .. }));
+    assert!(restaged.exists());
+    assert_eq!(
+        check_install_destination(&skills, "acme", "", false, true).expect("reinstall allowed"),
+        InstallDestination::Proceed
+    );
+    let reinstalled = install_skill_from_quarantine(
+        &skills, &restaged, "acme", "", &bundle, "safe", None, false, true,
+    )
+    .expect("reinstall");
+    assert_eq!(
+        reinstalled,
+        InstallSkillOutcome::Installed(skills.join("acme"))
+    );
     let _ = fs::remove_dir_all(root);
 }
 

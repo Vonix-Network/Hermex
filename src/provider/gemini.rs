@@ -19,6 +19,134 @@ use super::{
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
+pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+pub const VERTEX_EXPRESS_BASE_URL: &str =
+    "https://aiplatform.googleapis.com/v1beta1/publishers/google";
+const GEMINI_STUDIO_HOST: &str = "generativelanguage.googleapis.com";
+const VERTEX_EXPRESS_HOST: &str = "aiplatform.googleapis.com";
+
+fn base_url_hostname(base_url: &str) -> String {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let candidate = if let Some(rest) = trimmed.strip_prefix("//") {
+        rest
+    } else if let Some(index) = trimmed.find("://") {
+        &trimmed[index + 3..]
+    } else {
+        trimmed
+    };
+    let authority = candidate.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    if host_port.starts_with('[') {
+        let Some(end) = host_port.find(']') else {
+            return String::new();
+        };
+        return host_port[1..end]
+            .to_ascii_lowercase()
+            .trim_end_matches('.')
+            .to_string();
+    }
+    let host = host_port.split(':').next().unwrap_or(host_port);
+    host.to_ascii_lowercase().trim_end_matches('.').to_string()
+}
+
+pub fn is_gemini_studio_base_url(base_url: &str) -> bool {
+    base_url_hostname(base_url) == GEMINI_STUDIO_HOST
+}
+
+pub fn is_vertex_express_base_url(base_url: &str) -> bool {
+    let normalized = base_url.trim().to_ascii_lowercase();
+    let host = base_url_hostname(&normalized);
+    let vertex = host == VERTEX_EXPRESS_HOST || host.ends_with(&format!("-{VERTEX_EXPRESS_HOST}"));
+    vertex && !normalized.contains("/endpoints/")
+}
+
+fn is_api_version_segment(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    if bytes.len() < 2 || !matches!(bytes[0], b'v' | b'V') {
+        return false;
+    }
+    let mut index = 1;
+    let digits_start = index;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+    }
+    if index == digits_start {
+        return false;
+    }
+    let rest = &bytes[index..];
+    if rest.len() >= 5 && rest[..5].eq_ignore_ascii_case(b"alpha") {
+        index += 5;
+    } else if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"beta") {
+        index += 4;
+    }
+    bytes[index..].iter().all(u8::is_ascii_digit)
+}
+
+fn strip_openai_suffix(value: &str) -> &str {
+    let Some(index) = value.len().checked_sub(7) else {
+        return value;
+    };
+    if value.is_char_boundary(index) && value[index..].eq_ignore_ascii_case("/openai") {
+        &value[..index]
+    } else {
+        value
+    }
+}
+
+pub fn normalize_gemini_base_url<'a>(base_url: impl Into<Option<&'a str>>) -> String {
+    let base_url = base_url.into();
+    let mut trimmed = base_url.unwrap_or("").trim().trim_end_matches('/');
+    trimmed = strip_openai_suffix(trimmed).trim_end_matches('/');
+    let owned;
+    if trimmed.is_empty() {
+        owned = DEFAULT_GEMINI_BASE_URL.to_string();
+    } else {
+        owned = trimmed.to_string();
+    }
+    if is_vertex_express_base_url(&owned) {
+        if owned.to_ascii_lowercase().ends_with("/publishers/google") {
+            return owned;
+        }
+        let has_version = is_api_version_segment(owned.rsplit('/').next().unwrap_or(""));
+        let mut completed = owned;
+        if !completed.to_ascii_lowercase().contains("/projects/") && !has_version {
+            completed.push_str("/v1beta1");
+        }
+        completed.push_str("/publishers/google");
+        return completed;
+    }
+    let last = owned.rsplit('/').next().unwrap_or("");
+    if is_api_version_segment(last) {
+        owned
+    } else {
+        format!("{owned}/v1beta")
+    }
+}
+
+pub fn is_native_gemini_base_url(base_url: &str) -> bool {
+    let normalized = base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+    if normalized.ends_with("/openai") {
+        return false;
+    }
+    is_gemini_studio_base_url(base_url) || is_vertex_express_base_url(base_url)
+}
+
+pub fn is_gemini_openai_compat_base_url(base_url: &str) -> bool {
+    let normalized = base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+    !normalized.is_empty() && is_gemini_studio_base_url(base_url) && normalized.ends_with("/openai")
+}
+
+pub fn gemini_accepts_parameters_json_schema(base_url: &str) -> bool {
+    base_url
+        .trim()
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+        .ends_with("/v1beta")
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct GeminiRequest<'a> {
     pub model: &'a str,

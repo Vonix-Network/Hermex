@@ -247,6 +247,134 @@ pub fn append_audit_log(
     }
 }
 
+/// Destination policy checked before fetching/installing into the skills tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallDestination {
+    /// The destination may be installed/replaced.
+    Proceed,
+    /// A hub-tracked install already exists; without `force`/`reinstall_existing` this is a no-op.
+    AlreadyInstalled {
+        install_path: String,
+        warning: String,
+        hint: String,
+    },
+    /// A `SKILL.md` exists at the destination but the hub lock does not own that path.
+    UnmanagedExistent { target: String, message: String },
+}
+
+/// Result of the checked install entry point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallSkillOutcome {
+    Installed(PathBuf),
+    AlreadyInstalled {
+        install_path: String,
+        warning: String,
+        hint: String,
+    },
+    RefusedUnmanaged {
+        target: String,
+        message: String,
+    },
+}
+
+fn install_relative_path(skill_name: &str, category: &str) -> Result<String, HubError> {
+    let safe_skill_name = validate_skill_name(skill_name)?;
+    let safe_category = if category.is_empty() {
+        String::new()
+    } else {
+        validate_install_parent_path(category)?
+    };
+    Ok(if safe_category.is_empty() {
+        safe_skill_name
+    } else {
+        format!("{safe_category}/{safe_skill_name}")
+    })
+}
+
+/// Port of `hermes_cli/skills_hub.py::_install_target_refusal`: refuse a pre-existing
+/// untracked `SKILL.md` unless `force`, otherwise treat an existing lock entry as a no-op
+/// unless `force` or `reinstall_existing`.
+pub fn check_install_destination(
+    skills_dir: &Path,
+    skill_name: &str,
+    category: &str,
+    force: bool,
+    reinstall_existing: bool,
+) -> Result<InstallDestination, HubError> {
+    let install_rel_path = install_relative_path(skill_name, category)?;
+    let safe_skill_name = validate_skill_name(skill_name)?;
+    let install_dir = resolve_lock_install_path(skills_dir, &install_rel_path, &safe_skill_name)?;
+    let lock = SkillLock::load(&hub_lock_path(skills_dir))?;
+    let existing = lock.get(&safe_skill_name);
+    let target = install_rel_path.as_str();
+    let tracked = existing
+        .and_then(|entry| entry.install_path.as_deref())
+        .is_some_and(|install_path| install_path == target);
+    if !force && !tracked && install_dir.join(SKILL_FILE).is_file() {
+        return Ok(InstallDestination::UnmanagedExistent {
+            target: target.to_string(),
+            message: format!(
+                "Error: Hub does not manage the skill at '{target}'. Move it first or use --force to replace it and all its files."
+            ),
+        });
+    }
+    if let Some(existing) = existing {
+        let install_path = existing.install_path.as_deref().unwrap_or(target);
+        let warning = format!(
+            "Warning: '{}' is already installed at {install_path}",
+            safe_skill_name
+        );
+        if !(force || reinstall_existing) {
+            return Ok(InstallDestination::AlreadyInstalled {
+                install_path: install_path.to_string(),
+                warning,
+                hint: "Use --force to reinstall.".to_string(),
+            });
+        }
+    }
+    Ok(InstallDestination::Proceed)
+}
+
+/// High-level checked install: applies destination refusal/no-op semantics before moving
+/// the quarantined bundle. Uses the low-level [`install_from_quarantine`] after the check.
+#[allow(clippy::too_many_arguments)]
+pub fn install_skill_from_quarantine(
+    skills_dir: &Path,
+    quarantine_path: &Path,
+    skill_name: &str,
+    category: &str,
+    bundle: &SkillBundle,
+    scan_verdict: &str,
+    scan_provenance: Option<JsonValue>,
+    force: bool,
+    reinstall_existing: bool,
+) -> Result<InstallSkillOutcome, HubError> {
+    match check_install_destination(skills_dir, skill_name, category, force, reinstall_existing)? {
+        InstallDestination::Proceed => install_from_quarantine(
+            skills_dir,
+            quarantine_path,
+            skill_name,
+            category,
+            bundle,
+            scan_verdict,
+            scan_provenance,
+        )
+        .map(InstallSkillOutcome::Installed),
+        InstallDestination::AlreadyInstalled {
+            install_path,
+            warning,
+            hint,
+        } => Ok(InstallSkillOutcome::AlreadyInstalled {
+            install_path,
+            warning,
+            hint,
+        }),
+        InstallDestination::UnmanagedExistent { target, message } => {
+            Ok(InstallSkillOutcome::RefusedUnmanaged { target, message })
+        }
+    }
+}
+
 /// Move a scanned skill from quarantine into the skills directory and record lock provenance.
 #[allow(clippy::too_many_arguments)]
 pub fn install_from_quarantine(

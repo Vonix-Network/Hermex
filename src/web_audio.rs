@@ -1,0 +1,218 @@
+//! Audio relay routes: transcription, client voice config, live sessions, ElevenLabs,
+//! TTS speak and warm-up leases. WebSocket upgrades answer typed 426 JSON errors.
+
+use crate::home::ProfileHome;
+use crate::web_common::{config_file, detail, json_body, require_method};
+use crate::web_server::{Request, Response};
+use serde_json::{json, Value};
+
+pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
+    let path = request.path.as_str();
+    if !path.starts_with("/api/audio/") {
+        return None;
+    }
+    Some(route(request, home, &path["/api/audio".len()..]))
+}
+
+fn route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
+    match rest {
+        "/transcribe" => {
+            if let Err(response) = require_method(request, &["POST"]) {
+                return response;
+            }
+            let body = match json_body(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let data_url = body
+                .get("data_url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !data_url.starts_with("data:") || !data_url.contains(',') {
+                return detail(400, "Invalid audio payload");
+            }
+            let (header, encoded) = data_url.split_at(data_url.find(',').unwrap_or(0));
+            let encoded = &encoded[1..];
+            if !header.contains(";base64") {
+                return detail(400, "Audio payload must be base64 encoded");
+            }
+            let mime = body
+                .get("mime_type")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    header
+                        .strip_prefix("data:")
+                        .and_then(|h| h.split(';').next())
+                })
+                .unwrap_or("audio/webm")
+                .split(';')
+                .next()
+                .unwrap_or("audio/webm")
+                .trim()
+                .to_ascii_lowercase();
+            if !(mime.starts_with("audio/") || mime == "video/webm") {
+                return detail(400, "Payload must be an audio recording");
+            }
+            use base64::Engine;
+            let bytes = match base64::engine::general_purpose::STANDARD.decode(encoded) {
+                Ok(bytes) => bytes,
+                Err(_) => return detail(400, "Audio payload is not valid base64"),
+            };
+            if bytes.is_empty() {
+                return detail(400, "Audio recording is empty");
+            }
+            if bytes.len() > 25 * 1024 * 1024 {
+                return detail(413, "Audio recording is too large");
+            }
+            detail(
+                400,
+                "No speech-to-text provider is configured for this profile.",
+            )
+        }
+        "/voice-config" => {
+            if let Err(response) = require_method(request, &["GET"]) {
+                return response;
+            }
+            let cfg = config_file(home);
+            let stt = cfg
+                .get("stt")
+                .and_then(|v| v.get("mode"))
+                .and_then(Value::as_str)
+                .unwrap_or("relay");
+            let tts = cfg
+                .get("tts")
+                .and_then(|v| v.get("mode"))
+                .and_then(Value::as_str)
+                .unwrap_or("relay");
+            Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "stt": {"mode": if stt == "client_direct" { "client_direct" } else { "relay" }},
+                    "tts": {"mode": if tts == "client_direct" { "client_direct" } else { "relay" }},
+                }),
+            )
+        }
+        "/voice-live/status" => {
+            if let Err(response) = require_method(request, &["GET"]) {
+                return response;
+            }
+            let cfg = config_file(home);
+            let selected = cfg
+                .get("voice")
+                .and_then(|v| v.get("live"))
+                .and_then(|v| v.get("engine"))
+                .and_then(Value::as_str)
+                .unwrap_or("off");
+            Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "selected": selected,
+                    "mode": selected,
+                    "engines": [],
+                    "greeting": "",
+                }),
+            )
+        }
+        "/voice-live/session" => {
+            if let Err(response) = require_method(request, &["POST"]) {
+                return response;
+            }
+            let body = json_body(request).unwrap_or_else(|_| json!({}));
+            let engine = body
+                .get("engine")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if engine.is_empty() {
+                return detail(400, "engine is required");
+            }
+            detail(503, "No live voice engine is configured for this profile.")
+        }
+        "/voice-live/release" => {
+            if let Err(response) = require_method(request, &["POST"]) {
+                return response;
+            }
+            let body = json_body(request).unwrap_or_else(|_| json!({}));
+            let engine = body
+                .get("engine")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if engine.is_empty() {
+                return detail(400, "engine is required");
+            }
+            Response::json(
+                200,
+                &json!({"ok": true, "engine": engine, "released": false}),
+            )
+        }
+        "/voice-live/gemini/models" => {
+            if let Err(response) = require_method(request, &["GET"]) {
+                return response;
+            }
+            Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "available": false,
+                    "models": [],
+                    "default": "models/gemini-2.5-flash-native-audio-preview-09-2025",
+                }),
+            )
+        }
+        "/elevenlabs/voices" => {
+            if let Err(response) = require_method(request, &["GET"]) {
+                return response;
+            }
+            Response::json(200, &json!({"available": false, "voices": []}))
+        }
+        "/speak" => {
+            if let Err(response) = require_method(request, &["POST"]) {
+                return response;
+            }
+            let body = match json_body(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let text = body
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if text.is_empty() {
+                return detail(400, "Text is required");
+            }
+            detail(
+                400,
+                "No text-to-speech provider is configured for this profile.",
+            )
+        }
+        "/tts-lease" | "/stt-lease" => {
+            if let Err(response) = require_method(request, &["POST"]) {
+                return response;
+            }
+            let body = match json_body(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let lease = body
+                .get("lease")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if lease.is_empty() {
+                return detail(400, "lease is required");
+            }
+            let active = body.get("active").and_then(Value::as_bool).unwrap_or(false);
+            Response::json(200, &json!({"ok": true, "lease": lease, "active": active}))
+        }
+        "/speak-stream" | "/transcribe-stream" => Response::json(
+            426,
+            &json!({"detail": "This endpoint is a WebSocket; connect with an Upgrade request.", "code": "upgrade_required"}),
+        ),
+        _ => detail(404, "not found"),
+    }
+}

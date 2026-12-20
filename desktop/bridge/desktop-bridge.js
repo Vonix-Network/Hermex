@@ -123,7 +123,7 @@
     cancelBootstrap: async () => ({ cancelled: false, ok: true }),
     getRemoteDisplayReason: async () => 'Hermex desktop uses the bundled local backend',
     getMachineProfile: async () => ({ platform: 'windows', hostname: 'localhost' }),
-    getVersion: async () => ({ version: '1.0.7', backendVersion: '1.0.7' }),
+    getVersion: async () => ({ version: '1.0.8', backendVersion: '1.0.8' }),
     getConnectionConfig: async () => loadConnectionConfig(),
     saveConnectionConfig: async payload => saveLocalConnectionConfig(payload),
     applyConnectionConfig: async payload => saveLocalConnectionConfig(payload),

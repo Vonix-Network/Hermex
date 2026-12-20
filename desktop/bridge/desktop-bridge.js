@@ -190,7 +190,40 @@
     };
   };
 
+  const normalizeSessionRows = sessions => (Array.isArray(sessions) ? sessions : [])
+    .filter(session => session && typeof session === 'object' && typeof session.id === 'string' && session.id.length > 0)
+    .map(session => ({
+      ...session,
+      title: typeof session.title === 'string' ? session.title : '',
+      profile: typeof session.profile === 'string' ? session.profile : 'default',
+      model: typeof session.model === 'string' ? session.model : '',
+      cwd: typeof session.cwd === 'string' ? session.cwd : null,
+      archived: Boolean(session.archived),
+      ended_at: session.ended_at === undefined ? null : session.ended_at,
+      input_tokens: typeof session.input_tokens === 'number' ? session.input_tokens : 0,
+      output_tokens: typeof session.output_tokens === 'number' ? session.output_tokens : 0,
+      message_count: typeof session.message_count === 'number' ? session.message_count : 0,
+    }));
+
   const normalizeApiValue = (path, value) => {
+    if (path.startsWith('/api/profiles/sessions/sidebar') && value && typeof value === 'object') {
+      for (const slice of ['recents', 'cron', 'messaging']) {
+        const entry = value[slice] && typeof value[slice] === 'object' ? value[slice] : {};
+        entry.sessions = normalizeSessionRows(entry.sessions);
+        value[slice] = entry;
+      }
+      if (!Array.isArray(value.errors)) value.errors = [];
+      return value;
+    }
+    if (path.startsWith('/api/profiles/sessions') && value && typeof value === 'object' && !path.includes('/pull-requests')) {
+      if ('sessions' in value || path.startsWith('/api/profiles/sessions?')) {
+        value.sessions = normalizeSessionRows(value.sessions);
+        if (typeof value.total !== 'number') value.total = value.sessions.length;
+        if (typeof value.offset !== 'number') value.offset = 0;
+        if (typeof value.has_more !== 'boolean') value.has_more = false;
+      }
+      return value;
+    }
     if (path.startsWith('/api/providers/custom-endpoints') && value && typeof value === 'object') {
       if (Array.isArray(value.endpoints)) value.endpoints = value.endpoints.map(normalizeCustomEndpoint);
       if (value.endpoint) value.endpoint = normalizeCustomEndpoint(value.endpoint);
@@ -200,21 +233,26 @@
       }
     }
     if (path.startsWith('/api/sessions') && value && typeof value === 'object' && Array.isArray(value.sessions)) {
-      value.sessions = value.sessions
-        .filter(session => session && typeof session.id === 'string' && session.id.length > 0)
-        .map(session => ({
-          ...session,
-          title: typeof session.title === 'string' ? session.title : '',
-          profile: typeof session.profile === 'string' ? session.profile : 'default',
-          model: typeof session.model === 'string' ? session.model : '',
-          cwd: typeof session.cwd === 'string' ? session.cwd : null,
-        }));
+      value.sessions = normalizeSessionRows(value.sessions);
     }
     return value;
   };
 
   const emptyApiValue = path => {
+    if (path.startsWith('/api/profiles/sessions/sidebar')) {
+      return { recents: { sessions: [] }, cron: { sessions: [] }, messaging: { sessions: [] }, errors: [] };
+    }
+    if (path.startsWith('/api/profiles/sessions/pull-requests')) {
+      return { pull_requests: {}, scanned: [] };
+    }
+    if (path.startsWith('/api/profiles/sessions')) {
+      return { sessions: [], total: 0, offset: 0, limit: 40, has_more: false };
+    }
+    if (path.startsWith('/api/profiles/sessions')) {
+      return { sessions: [], total: 0, offset: 0, limit: 40, has_more: false };
+    }
     if (path.startsWith('/api/profiles')) return { profiles: [], unfinished_deletes: [] };
+    if (path.startsWith('/api/sessions/search')) return { results: [] };
     if (path.startsWith('/api/sessions')) return { sessions: [], total: 0 };
     if (path.startsWith('/api/tools/terminal/backends')) return { backends: [] };
     if (path.startsWith('/api/config')) return { issues: [] };

@@ -28,7 +28,8 @@ if (bridge.includes("unsupported('Connection reconfiguration')")) {
 }
 requireMatch('custom endpoints normalize models/model_details arrays', /normalizeCustomEndpoint[\s\S]*?models:\s*Array\.isArray\(endpoint\.models\)\s*\?\s*endpoint\.models\s*:\s*\[\][\s\S]*?model_details:\s*Array\.isArray\(endpoint\.model_details\)\s*\?\s*endpoint\.model_details\s*:\s*\[\]/);
 requireMatch('custom endpoint validate structured fallback', /custom-endpoints\/validate[\s\S]*?models:\s*\[\],\s*model_details:\s*\[\]/);
-requireMatch('sessions normalize string id/title', /normalizeApiValue[\s\S]*?\/api\/sessions[\s\S]*?typeof session\.id === 'string'/);
+requireMatch('sessions normalize string id/title', /normalizeSessionRows[\s\S]*?typeof session\.id === 'string'/);
+requireMatch('profile sessions sidebar fallback shape', /\/api\/profiles\/sessions\/sidebar[\s\S]*?recents:\s*\{\s*sessions:\s*\[\]/);
 requireMatch('windowControls custom enabled', /windowControls:\s*\{\s*custom:\s*true/);
 requireMatch('event-like lazy stub returns unsubscribe function', /const eventLike = \/\^\(on\[A-Z\]\|subscribe\$|listen\$|watch\$\)\/[\s\S]*?eventLike \? \(\) => undefined : Promise\.resolve\(undefined\)/);
 requireMatch('api proxy maps hermes:api via Tauri bridge', /call\(channel, payload\)[\s\S]*?invoke\('hermes_bridge'/);

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Hermex Desktop documented as the full desktop product** (Windows 10/11 x64): upstream v1.0.8
+  renderer pin, frameless top bar/custom window controls, in-process loopback web + gateway,
+  clean exit with no background service, unified per-user Windows installer/MSIX (Desktop +
+  `hermex.exe` + bundled skills + helper scripts + launchers, WebView2 detection/bootstrap,
+  `%LOCALAPPDATA%\Programs\Hermex`, `.hermex` preserved on uninstall unless `-Purge`), tag-built
+  `hermex-desktop-windows.zip` + `.sha256`, and the desktop performance harness. README,
+  `desktop/README.md`, `desktop/ACCEPTANCE.md`, and `packaging/windows/README.md` now reflect
+  current state and remaining open items (Windows-host smoke, signing certificate, perf numbers,
+  remaining bridge/shell channels). `install.ps1` copies `conpty-helper.ps1`/README when present
+  and checks WebView2; `build-msix.ps1` stages bundled skills.
 - **README rebuilt** with the Hermex Agent banner (`assets/hermex-banner.png`): download/install for Windows, Desktop, and Linux, quick start, parity/status, build-from-source, security, and contributing sections; fixed the stale release-download link (now points at this repo's releases).
 
 ## v1.0.8-rs (upstream v1.0.8, commit a6a705983d77be85fa50121eb5f7768f4f6c321d)
@@ -94,7 +104,7 @@
 - Gateway: `session.close` and `session.detach` accept `reset_to_session_id` with the upstream
   validation contract (distinct same-owner replacement on close; paired `end_reason` and
   connection-held session on detach).
-- **Hermex Desktop (UI addition, preview):** single Windows executable (`hermex-desktop.exe`,
+- **Hermex Desktop (UI addition):** single Windows executable (`hermex-desktop.exe`,
   Tauri v2 shell + upstream **v1.0.7** React renderer embedded) with an in-process Hermex web server
   + gateway (`/api/ws` ticket auth), real `window.hermesDesktop` bridge, profile isolation
   (`HERMEX_HOME`/`.hermex`), curated OAuth provider cards, and `setup.status`/`setup.runtime_check`

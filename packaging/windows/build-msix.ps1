@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-Stage and pack Hermex (Hermes Agent Rust candidate) as a full-trust MSIX package.
+Stage and pack Hermex Desktop + CLI as a full-trust MSIX package.
 
 .DESCRIPTION
 Copies hermex.exe (renamed from the built hermes-agent-rs.exe), hermex-desktop.exe
-(the Tauri v2 desktop UI) and the Windows helper scripts into dist\msix\, validates
-packaging\windows\AppxManifest.xml,
+(the Tauri v2 desktop UI), the Windows helper scripts and the bundled skills tree
+into dist\msix\, validates packaging\windows\AppxManifest.xml,
 generates solid-color PNG logo assets with System.Drawing, patches the manifest
 Identity Version to match packaging\VERSION, locates MakeAppx.exe (Windows SDK
 or -MakeAppxPath), and packs dist\Hermex.msix. With -Sign, signs the package
@@ -128,11 +128,21 @@ $manifest.Save($manifestPath)
 
 Copy-Item -LiteralPath $Source -Destination (Join-Path $StageDir $ExeName) -Force
 Copy-Item -LiteralPath $DesktopSource -Destination (Join-Path $StageDir $DesktopExeName) -Force
-foreach ($extra in @("install.ps1", "uninstall.ps1", "hermex-tray.ps1", "start-hermex.cmd", "conpty-helper.ps1", "README.md")) {
+foreach ($extra in @("install.ps1", "uninstall.ps1", "hermex-tray.ps1", "start-hermex.cmd", "conpty-helper.ps1", "README.md", "MicrosoftEdgeWebView2Setup.exe")) {
     $path = Join-Path $PSScriptRoot $extra
     if (Test-Path -LiteralPath $path) {
         Copy-Item -LiteralPath $path -Destination (Join-Path $StageDir $extra) -Force
     }
+}
+
+$bundledSkills = @(
+    (Join-Path $PSScriptRoot "skills"),
+    (Join-Path $Root "skills")
+) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
+if ($bundledSkills) {
+    Copy-Item -LiteralPath $bundledSkills -Destination (Join-Path $StageDir "skills") -Recurse -Force
+} else {
+    Write-Warning "Bundled skills directory not found; MSIX package will not include skills."
 }
 
 Add-Type -AssemblyName System.Drawing

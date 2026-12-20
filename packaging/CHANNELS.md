@@ -14,9 +14,9 @@ and the installer's downgrade guard compares it with the installed stamp.
 | `dev`    | The tip of `main` at resolution time. | No release guarantee. The stamp remains the base release the build descends from. |
 
 Resolution precedence is: an explicit `--channel` on this invocation, then
-`stable`. This candidate does not persist a channel selection; `hermes update
---check` and `--plan` report the selected channel and never fetch artifacts or
-mutate the checkout.
+`stable`. Channel selection is not persisted; `hermes update --check` and
+`--plan` report the selected channel and never fetch artifacts or mutate the
+checkout.
 
 Unknown names are refused before any work:
 
@@ -27,7 +27,7 @@ error: invalid value 'nightly' for '--channel <CHANNEL>': invalid choice: 'night
 
 ## Downgrade guard
 
-Before replacing a binary, `scripts/install.sh` compares the candidate version
+Before replacing a binary, `scripts/install.sh` compares the new version
 with `$PREFIX/lib/hermes/VERSION`. A lower version is refused unless `--force`
 is passed. Moving from `beta` back to the matching `stable` base is not a
 downgrade: both carry the same stamp. A `dev` build carries its base stamp, so

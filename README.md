@@ -38,8 +38,8 @@ separate binary name, install directory, profile home, shortcuts, and scheduled-
 > **Current pin:** upstream Hermes **v1.0.8**
 > (commit [`a6a70598`](parity/UPSTREAM-PIN.json)) · **Latest Hermex release:**
 > [`v1.0.8-rs`](https://github.com/Vonix-Network/Hermex/releases/latest) ·
-> **Status:** usable preview — see [Parity and status](#parity-and-status) for what is
-> verified and what is still open.
+> **Status:** full Hermex Desktop + backend release line — see
+> [Parity and status](#parity-and-status) for verified scope and remaining open items.
 
 ## Highlights
 
@@ -71,7 +71,7 @@ extra assurance.
 | Platform | Package | Contents |
 | --- | --- | --- |
 | Windows x64 | `hermex-windows-x64.zip` | `hermex.exe`, PowerShell installer/uninstaller, tray + autostart launchers, MSIX manifest, bundled skills |
-| Windows x64 (desktop) | `hermex-desktop-windows.zip` | `hermex-desktop.exe` — place beside `install.ps1` for the unified Desktop + CLI install |
+| Windows x64 (desktop) | `hermex-desktop-windows.zip` | `hermex-desktop.exe` — Hermex Desktop Tauri v2 shell; place beside `install.ps1` for the unified Desktop + CLI install |
 | Linux x64 | `hermes-agent-rs-linux-x64.tar.gz` | `hermes-agent-rs` binary, packaging, bundled skills |
 
 ### Windows
@@ -100,8 +100,19 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 > start Hermex with `--port 9121`. Uninstalling keeps `.hermex`; only
 > `uninstall.ps1 -Purge` deletes the profile — and it deletes *only* `.hermex`.
 >
-> **Unsigned builds:** release binaries are not code-signed yet, so SmartScreen may warn.
-> Choose **More info → Run anyway** only if you trust the build and its checksum.
+> **Upgrade / reinstall:** extract a newer kit and run its `install.ps1`. Both binaries are
+> replaced (the previous copies are kept as `hermex.exe.prev` / `hermex-desktop.exe.prev`),
+> launchers, PATH entry and bundled skills refresh, and `.hermex` (config, sessions,
+> credentials, user-edited skills) is preserved. The installer also detects the Microsoft
+> Edge WebView2 Runtime and runs a bundled `MicrosoftEdgeWebView2Setup.exe` when present.
+>
+> **MSIX:** `packaging/windows/AppxManifest.xml` + `build-msix.ps1` build a full-trust MSIX
+> (`Vonix.Hermex`) containing Hermex Desktop, `hermex.exe`, helper scripts and bundled
+> skills; sign it with `-Sign -CertPath` and install per-user with `Add-AppxPackage`.
+>
+> **Unsigned builds:** release binaries are not code-signed yet; Authenticode/EV signing
+> awaits the external certificate, so SmartScreen may warn. Choose **More info → Run
+> anyway** only if you trust the build and its checksum.
 
 ### Linux
 
@@ -147,18 +158,29 @@ bridge socket, the ConPTY helper, and the dashboard port (`HERMEX_STATE_DIR`,
 
 ## Hermex Desktop
 
-`hermex-desktop.exe` is the desktop product: the upstream Hermes React/TypeScript
-renderer embedded in a **Tauri v2** Rust shell. It starts the Hermex web server and
-gateway in-process on loopback, maps the renderer's `window.hermesDesktop` bridge to
-Rust/Tauri commands, and uses only the isolated Hermex profile. Closing the app stops
-the desktop process and its embedded services — no background service or tray unless
-you opt in at install time (`-Tray` / `-Autostart`).
+`hermex-desktop.exe` is the Hermex Desktop product: the pinned upstream Hermes v1.0.8
+React/TypeScript renderer embedded in a **Tauri v2** Rust shell. It starts the Hermex web
+server and gateway in-process on loopback, maps the renderer's `window.hermesDesktop`
+bridge to Rust/Tauri commands, and uses only the isolated Hermex profile. The window is
+frameless with the upstream custom top bar/window controls, defaults to 1280×780
+(minimum 960×620) centered and clamped to the monitor work area, and closing it stops the
+desktop process and embedded services — no background service or tray unless you opt in
+at install time (`-Tray` / `-Autostart`).
 
-Desktop is a **preview**: provider setup, chat, and the core bridge work, with the
-remaining shell channels and polish tracked in
-[`desktop/ACCEPTANCE.md`](desktop/ACCEPTANCE.md) and
-[`docs/RELEASE-READINESS.md`](docs/RELEASE-READINESS.md). Architecture and build notes
-live in [`desktop/README.md`](desktop/README.md).
+**Supported platforms and packaging:** Hermex Desktop is packaged for Windows 10/11 x64
+with the Microsoft Edge WebView2 Runtime (detected by the installer; bootstrapper
+supported). One per-user install (`install.ps1`) or full-trust MSIX (`build-msix.ps1`)
+ships Desktop + backend/CLI + bundled skills + launchers in
+`%LOCALAPPDATA%\Programs\Hermex`; tag builds additionally publish
+`hermex-desktop-windows.zip` + `.sha256`. The backend/CLI also ships for Linux x64 via
+`hermes-agent-rs-linux-x64.tar.gz`. Release binaries are unsigned pending the external
+code-signing certificate; every asset ships with a SHA-256 checksum.
+
+Architecture, installer options and build notes live in
+[`desktop/README.md`](desktop/README.md); the verified checklist and remaining open items
+(Windows-host smoke, remaining bridge/shell channels, signing, performance numbers) are
+tracked in [`desktop/ACCEPTANCE.md`](desktop/ACCEPTANCE.md) and
+[`docs/RELEASE-READINESS.md`](docs/RELEASE-READINESS.md).
 
 ## Parity and status
 
@@ -170,7 +192,7 @@ Hermex is developed against a **pinned upstream oracle**, not against memory:
   ([`parity/`](parity/)).
 - **Plan of record:** [`PORT-CHECKLIST.md`](PORT-CHECKLIST.md) — every lane and item,
   closed only with reachable code, deterministic tests, a green gate, and recorded
-  evidence. [`PORT_STATUS.md`](PORT_STATUS.md) is the candidate ledger;
+  evidence. [`PORT_STATUS.md`](PORT_STATUS.md) is the port ledger;
   [`PORT-DECISIONS.md`](PORT-DECISIONS.md) records the architecture decisions (identity,
   isolation, dashboard, desktop, automation).
 - **Known gaps are written down:** the remaining v1.0.6–v1.0.8 backend delta items,
@@ -240,7 +262,7 @@ See [`docs/HARNESS.md`](docs/HARNESS.md) for harness coverage and
 | `docs/` | Release readiness, harness, desktop performance, and audit notes |
 | `PORT-CHECKLIST.md` | Plan of record, with evidence for every closed item |
 | `PORT-DECISIONS.md` | Architecture decision records |
-| `PORT_STATUS.md` | Candidate ledger and verification status |
+| `PORT_STATUS.md` | Port ledger and verification status |
 | `CHANGELOG.md` | Release notes — upstream deltas plus Hermex patches |
 
 ## Security notes

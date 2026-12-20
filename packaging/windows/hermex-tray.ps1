@@ -2,7 +2,7 @@ if (-not $env:HERMEX_HOME) { $env:HERMEX_HOME = Join-Path $env:USERPROFILE ".her
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Dependency-free Windows tray menu for Hermex (Hermes Agent Rust candidate).
+Dependency-free Windows tray menu for Hermex Desktop + CLI.
 
 .DESCRIPTION
 Shows a notification-area icon with a context menu:

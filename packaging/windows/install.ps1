@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Install the Hermex (Hermes Agent Rust candidate) distribution for the current Windows user.
+Install Hermex Desktop + CLI for the current Windows user.
 
 .DESCRIPTION
 Unified per-user install: copies hermex.exe (the bundled backend/CLI, renamed from the
@@ -10,6 +10,10 @@ adds that directory to the user PATH, creates %USERPROFILE%\.hermex with a best-
 current-user-only ACL, and creates Start Menu shortcuts. Hermex Desktop
 (hermex-desktop.exe) is the default launcher; the classic CLI / browser-dashboard
 launcher (start-hermex.cmd) and the tray menu remain available as separate shortcuts.
+
+Hermex Desktop requires the Microsoft Edge WebView2 Runtime. The installer detects it
+and, when missing, runs a bundled MicrosoftEdgeWebView2Setup.exe (place it beside
+install.ps1) silently; otherwise it warns with the install requirement.
 
 No background service, tray icon or autostart is installed by default. With -Autostart a
 per-user Scheduled Task (HermexGateway) starts `gateway run` at logon; with -Tray a
@@ -136,6 +140,18 @@ foreach ($name in @("hermex-tray.ps1", "start-hermex.cmd", "uninstall.ps1")) {
     Write-Host "Installed $to"
 }
 
+# Optional helper/docs shipped by the release kit (the local cross-build stage may omit them).
+foreach ($name in @("conpty-helper.ps1", "README.md")) {
+    $from = Join-Path $PSScriptRoot $name
+    $to = Join-Path $InstallDir $name
+    if (Test-Path -LiteralPath $from -PathType Leaf) {
+        if ($from.TrimEnd('\').ToLowerInvariant() -ne $to.TrimEnd('\').ToLowerInvariant()) {
+            Copy-Item -LiteralPath $from -Destination $to -Force
+        }
+        Write-Host "Installed $to"
+    }
+}
+
 # Bundled skills ship beside hermex.exe: the seeded copy in the profile is refreshed
 # from here on profile ensure, preserving user-edited skills.
 $InstallSkills = Join-Path $InstallDir "skills"
@@ -212,6 +228,36 @@ if ($icacls -and -not [string]::IsNullOrWhiteSpace($env:USERNAME)) {
     }
 } else {
     Write-Warning "icacls.exe is unavailable; could not restrict ACLs on $ProfileDir."
+}
+
+function Test-WebView2Installed {
+    $keys = @(
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    )
+    foreach ($key in $keys) {
+        try {
+            $item = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+            if ($item -and -not [string]::IsNullOrWhiteSpace([string]$item.pv)) {
+                return $true
+            }
+        } catch {}
+    }
+    return $false
+}
+
+if (-not (Test-WebView2Installed)) {
+    $webviewBootstrap = Join-Path $PSScriptRoot "MicrosoftEdgeWebView2Setup.exe"
+    if (Test-Path -LiteralPath $webviewBootstrap -PathType Leaf) {
+        Write-Host "WebView2 runtime not detected; installing from bundled $webviewBootstrap"
+        & $webviewBootstrap /silent /install | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "WebView2 bootstrapper exited with code $LASTEXITCODE; Hermex Desktop needs the Evergreen WebView2 Runtime."
+        }
+    } else {
+        Write-Warning "Microsoft Edge WebView2 Runtime was not detected. Hermex Desktop requires it; install the Evergreen runtime, or place MicrosoftEdgeWebView2Setup.exe beside install.ps1 and re-run."
+    }
 }
 
 # Start Menu shortcuts: Hermex Desktop is the default launcher; classic CLI/dashboard and

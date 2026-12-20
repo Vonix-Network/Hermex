@@ -37,6 +37,8 @@ fn install_script_installs_both_exes_with_opt_in_tray_and_autostart() {
     for needle in [
         "hermex-tray.ps1",
         "start-hermex.cmd",
+        "conpty-helper.ps1",
+        "README.md",
         "hermex.exe",
         "hermex-desktop.exe",
         "DesktopSource",
@@ -53,6 +55,9 @@ fn install_script_installs_both_exes_with_opt_in_tray_and_autostart() {
         ".hermex",
         "[switch]$Autostart",
         "[switch]$Tray",
+        "WebView2",
+        "MicrosoftEdgeWebView2Setup.exe",
+        "Could not restrict ACLs on ${ProfileDir}",
     ] {
         assert!(
             script.contains(needle),
@@ -204,6 +209,9 @@ fn build_msix_stages_assets_packs_with_makeappx_and_documents_add_appxpackage() 
         "CertPath",
         "DesktopSource",
         "hermex-desktop.exe",
+        "conpty-helper.ps1",
+        "MicrosoftEdgeWebView2Setup.exe",
+        "skills",
     ] {
         assert!(
             script.contains(needle),
@@ -244,6 +252,55 @@ fn build_script_stages_windows_zip() {
         script.contains("mkdir -p -- \"$STAGE_DIR\""),
         "build script must create the staging directory when dist/ is absent"
     );
+}
+
+#[test]
+fn workflows_pin_v1_0_8_and_name_release_artifacts_consistently() {
+    let desktop = read_repo_file(".github/workflows/desktop.yml");
+    for needle in [
+        "git clone --depth 1 --branch v1.0.8",
+        "tags: ['v*-rs']",
+        "hermex-desktop-windows.zip",
+        "hermex-desktop-windows.zip.sha256",
+        "gh release upload",
+        "embed-bridge.mjs",
+    ] {
+        assert!(
+            desktop.contains(needle),
+            "desktop.yml must contain {needle:?}"
+        );
+    }
+    let release = read_repo_file(".github/workflows/release.yml");
+    for needle in [
+        "hermes-agent-rs-linux-x64",
+        "artifact: hermex-windows-x64",
+        "matrix.artifact }}.zip.sha256",
+        "hermex-desktop-windows.zip",
+        "cargo test --all-targets --locked",
+    ] {
+        assert!(
+            release.contains(needle),
+            "release.yml must contain {needle:?}"
+        );
+    }
+    let manifest = read_repo_file("packaging/windows/AppxManifest.xml");
+    for needle in ["Version=\"1.0.8.0\"", "Hermex"] {
+        assert!(
+            manifest.contains(needle),
+            "AppxManifest.xml must contain {needle:?}"
+        );
+    }
+    let tauri_conf = read_repo_file("desktop/tauri/tauri.conf.json");
+    for needle in [
+        "network.vonix.hermex",
+        "\"version\": \"1.0.8\"",
+        "\"decorations\": false",
+    ] {
+        assert!(
+            tauri_conf.contains(needle),
+            "tauri.conf.json must contain {needle:?}"
+        );
+    }
 }
 
 #[test]

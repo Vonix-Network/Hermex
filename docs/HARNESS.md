@@ -46,6 +46,13 @@ node scripts/desktop/audit-bridge-contract.mjs
 node --check desktop/bridge/desktop-bridge.js
 ```
 
+Windows packaging and workflow contract checks (no Windows host or Wine needed):
+
+```bash
+CARGO_TARGET_DIR=$HOME/.hermes/profiles/murphy/cache/scratch/hermes-port-gate/target \
+CARGO_BUILD_JOBS=1 cargo test --offline --locked --test windows_packaging
+```
+
 ## Adding tests
 
 Add assertions in `scripts/harness/hermex_harness.py` next to the relevant section; every check should

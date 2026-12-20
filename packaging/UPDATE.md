@@ -1,8 +1,8 @@
 # Update safety contract
 
-This contract covers `scripts/install.sh` and the read-only update surface in
-this candidate. `hermes update --check` / `--plan` never fetch, replace, or
-restart anything; a live updater is not part of this build.
+This contract covers `scripts/install.sh` and the read-only update surface.
+`hermes update --check` / `--plan` never fetch, replace, or restart anything;
+the updater remains read-only until a live update channel is enabled.
 
 ## 1. Pause gate
 

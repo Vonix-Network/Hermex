@@ -5,14 +5,17 @@ Status: **unified per-user Windows kit. Installs both the Hermex Tauri v2 deskto
 `%LOCALAPPDATA%\Programs\Hermex`. Start Menu shortcut `Hermex` launches Hermex Desktop by
 default; the classic CLI/dashboard launcher (`start-hermex.cmd` → `Hermex CLI`) and tray
 menu remain available. No background service, tray icon or autostart is installed unless
-`-Autostart`/`-Tray` is passed explicitly.**
+`-Autostart`/`-Tray` is passed explicitly. Hermex Desktop requires the Microsoft Edge
+WebView2 Runtime; `install.ps1` detects it and runs a bundled
+`MicrosoftEdgeWebView2Setup.exe` when present (otherwise warns with the requirement).**
 
 The library and binary compile for `x86_64-pc-windows-gnu`; runtime shell selection,
 profile-home fallback (`USERPROFILE\.hermex`) and best-effort `icacls` profile ACLs
 exist. Runtime verification on a real Windows 10/11 host (install → launch desktop →
 chat → uninstall) is still an owner/Windows-agent follow-up; the Win32/WebView2/ACL
 behaviour of `hermex-desktop.exe` cannot be validated on Linux. See
-`docs/WINDOWS-PORT-AUDIT.md` and `desktop/ACCEPTANCE.md`.
+`docs/WINDOWS-PORT-AUDIT.md` and `desktop/ACCEPTANCE.md`. Release binaries remain
+unsigned until the external code-signing certificate is supplied.
 
 ## Why Hermex and an isolated profile
 
@@ -84,9 +87,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 `
 
 `install.ps1` copies both binaries to `%LOCALAPPDATA%\Programs\Hermex\` (keeping the
 previous copies as `hermex.exe.prev` / `hermex-desktop.exe.prev`), copies
-`hermex-tray.ps1`, `start-hermex.cmd` and `uninstall.ps1` there, adds
-`%LOCALAPPDATA%\Programs\Hermex` to the user `PATH`, creates `%USERPROFILE%\.hermex` if
-missing, and restricts its ACL with `icacls` (`/inheritance:r /grant:r <user>:(OI)(CI)F`).
+`hermex-tray.ps1`, `start-hermex.cmd`, `uninstall.ps1` (plus `conpty-helper.ps1` and
+`README.md` when present in the kit) there, adds `%LOCALAPPDATA%\Programs\Hermex` to the
+user `PATH`, creates `%USERPROFILE%\.hermex` if missing, and restricts its ACL with
+`icacls` (`/inheritance:r /grant:r <user>:(OI)(CI)F`). It detects the Microsoft Edge
+WebView2 Runtime and runs a bundled `MicrosoftEdgeWebView2Setup.exe` (`/silent /install`)
+when the runtime is missing.
 It creates Start Menu shortcuts in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Hermex`:
 
 | Shortcut | Target | Purpose |
@@ -147,9 +153,11 @@ declares two full-trust applications: `Application Id="Hermex"
 Executable="hermex-desktop.exe" EntryPoint="Windows.FullTrustApplication"` (desktop UI,
 display name `Hermex`) and `Application Id="HermexCLI" Executable="hermex.exe"
 EntryPoint="Windows.FullTrustApplication"` (backend/CLI, display name `Hermex CLI`).
-The script stages both exes and helper scripts into `dist\msix\`, generates solid-color
-PNG logos into `dist\msix\Assets\` with `System.Drawing`, validates the manifest XML,
-finds `MakeAppx.exe` (Windows SDK or `-MakeAppxPath`), and packs `dist\Hermex.msix`.
+The script stages both exes, helper scripts and the bundled `skills\` tree into
+`dist\msix\`, generates solid-color PNG logos into `dist\msix\Assets\` with
+`System.Drawing`, validates the manifest XML, finds `MakeAppx.exe` (Windows SDK or
+`-MakeAppxPath`), and packs `dist\Hermex.msix`. A `MicrosoftEdgeWebView2Setup.exe`
+beside the script is staged when present.
 Missing SDK exits 2 with a message naming the required component / `-MakeAppxPath`.
 
 ```powershell
@@ -177,8 +185,8 @@ remain open items.
 | Item | Ship? | Contract |
 |---|---|---|
 | `hermex.exe` | Yes | Release backend/CLI binary built by `scripts/windows-build.sh` (`x86_64-pc-windows-gnu`) as `hermes-agent-rs.exe` and staged as `hermex.exe`. Installed per-user under `%LOCALAPPDATA%\Programs\Hermex\hermex.exe` by `install.ps1`; previous copy kept as `.prev`. A machine-wide `%ProgramFiles%` install is not automated. |
-| `hermex-desktop.exe` | Yes | Tauri v2 desktop shell built by `.github/workflows/desktop.yml` (embedded upstream v1.0.7 React renderer, `renderer-dist/`). Installed beside `hermex.exe` by `install.ps1`; Start Menu `Hermex` launches it by default. Published as `hermex-desktop-windows.zip` + `.sha256` on tag builds. |
-| Runtime libraries | Verify on Windows | Rust links statically; `rusqlite` uses bundled SQLite compiled by MinGW (`libsqlite3` is not a runtime DLL), and `rustix` is Linux-only. Check `x86_64-w64-mingw32-objdump -p hermex.exe` on the release build and confirm only Windows system DLLs are imported; if `libgcc_s_seh-1.dll` or `libwinpthread-1.dll` appear, link the GNU runtime statically or ship them. Desktop requires the WebView2 runtime (bootstrapper bundled by Tauri `embedBootstrapper`). |
+| `hermex-desktop.exe` | Yes | Tauri v2 desktop shell built by `.github/workflows/desktop.yml` (embedded upstream v1.0.8 React renderer, `renderer-dist/`). Installed beside `hermex.exe` by `install.ps1`; Start Menu `Hermex` launches it by default. Published as `hermex-desktop-windows.zip` + `.sha256` on tag builds. |
+| Runtime libraries | Verify on Windows | Rust links statically; `rusqlite` uses bundled SQLite compiled by MinGW (`libsqlite3` is not a runtime DLL), and `rustix` is Linux-only. Check `x86_64-w64-mingw32-objdump -p hermex.exe` on the release build and confirm only Windows system DLLs are imported; if `libgcc_s_seh-1.dll` or `libwinpthread-1.dll` appear, link the GNU runtime statically or ship them. Desktop requires the Microsoft Edge WebView2 Runtime (Tauri bundle config uses `embedBootstrapper`; `install.ps1` detects the runtime and runs a bundled `MicrosoftEdgeWebView2Setup.exe` when present). |
 | Default config | Built-in, no `config.yaml` | `src/config_defaults.yaml` is compiled into the binary (`include_str!`). Do not ship credentials, `.env` or a pre-populated profile; first run creates the profile (`hermex setup`). |
 | Profile home | Created + ACL | `ProfileHome::resolve` reads `HERMEX_HOME`, else `HOME/.hermes` on unix, else (Windows) `USERPROFILE\.hermex` (`src/home.rs`). `home::ensure_private_tree` creates missing components, refuses symlinks/non-directories, and on Windows applies best-effort `icacls` owner-only ACLs to created/protected directories (unix keeps 0700 owner-only enforcement). `install.ps1` creates `%USERPROFILE%\.hermex` and restricts its ACL. |
 | Managed/default config overlay | Optional | POSIX builds read `$HERMES_MANAGED_DIR` or `/etc/hermes`. If machine-wide defaults are needed, set `HERMES_MANAGED_DIR` to `%PROGRAMDATA%\Hermes` and ACL it read-only for users; do not reuse `/etc/hermes`. |
@@ -188,7 +196,7 @@ remain open items.
 | CLI on PATH | Yes | `install.ps1` appends `%LOCALAPPDATA%\Programs\Hermex` to the user `PATH`; `hermex.exe --version`, `status`, `doctor` work from PowerShell and cmd. PowerShell completion is not shipped. |
 | Update / rollback helper | Missing | Linux swaps the binary only (`scripts/install.sh`, `packaging/UPDATE.md`, `packaging/CHANNELS.md`). Windows cannot overwrite a running `.exe`; the updater must rename the running binary or use a helper process, keep a previous copy, verify channel/version stamps. Authenticode signing belongs here. |
 | Uninstaller | Yes | `uninstall.ps1` removes Scheduled Task `HermexGateway`, Startup shortcuts (`Hermex.lnk`, `HermexTray.lnk`), Start Menu `Hermex` shortcuts, both `hermex.exe` and `hermex-desktop.exe` plus helper files, PATH entry; preserves `%USERPROFILE%\.hermex` by default, `-Purge` deletes it. |
-| Store / MSIX | Manifest + build script ship | `AppxManifest.xml` declares full-trust `Vonix.Hermex` with desktop (`Hermex` → `hermex-desktop.exe`) and CLI (`HermexCLI` → `hermex.exe`) applications; `build-msix.ps1` stages both exes/generates logos/packs `dist\Hermex.msix` via MakeAppx, with optional `-Sign` via signtool. Missing: Windows-host build/`Add-AppxPackage` proof and a real code-signing certificate / Partner Center publisher DN. |
+| Store / MSIX | Manifest + build script ship | `AppxManifest.xml` declares full-trust `Vonix.Hermex` with desktop (`Hermex` → `hermex-desktop.exe`) and CLI (`HermexCLI` → `hermex.exe`) applications; `build-msix.ps1` stages both exes, helper scripts and bundled skills, generates logos and packs `dist\Hermex.msix` via MakeAppx, with optional `-Sign` via signtool. Missing: Windows-host build/`Add-AppxPackage` proof and the external code-signing certificate / Partner Center publisher DN. |
 
 ## Current blockers / verification notes
 

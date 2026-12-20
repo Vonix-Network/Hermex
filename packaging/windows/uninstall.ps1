@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Uninstall the Hermex (Hermes Agent Rust candidate) distribution for the current Windows user.
+Uninstall Hermex Desktop + CLI for the current Windows user.
 
 .DESCRIPTION
 Removes the Scheduled Task HermexGateway, Startup-folder shortcuts, Start Menu

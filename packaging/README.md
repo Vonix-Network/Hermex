@@ -1,7 +1,9 @@
-# Hermes Agent (Rust candidate) — package README
+# Hermes Agent Rust — Linux binary package README
 
 This tarball contains a single native `hermes` binary and its systemd user
 unit. It does not contain a profile, credentials, or `config.yaml`.
+For a `hermex` command pointed at the isolated `~/.hermex` profile, use
+`packaging/linux/install.sh` from the source tree (it never touches `~/.hermes`).
 
 ## Install
 

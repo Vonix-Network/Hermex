@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.0.7-p2-rs
+
+- **Zero-error runtime harness (62/62 PASS)** — new `scripts/harness/hermex_harness.py` + `run.sh` +
+  `dev/test-harness.sh` + `docs/HARNESS.md`; covers CLI/profile seeding/isolation, dashboard auth,
+  config/env/model routes, OAuth catalog + error shapes, custom endpoints/validate, sessions/cron/
+  profiles/skills/toolsets/logs/analytics, gateway WebSocket JSON-RPC via Unix control-socket ticket
+  (`onboarding.*`, `shared_metrics.*`, `free_tier.*`, `billing.state`, `subscription.state`,
+  `vault.list`, `i18n.languages`), bridge/packaging static checks.
+- **Missing REST routes implemented**: `/api/providers/custom-endpoints` (GET/POST/PUT/DELETE/
+  activate/validate), `/api/cron/jobs`, `/api/profiles`, `/api/skills`, `/api/tools/toolsets`,
+  `/api/logs`, `/api/analytics/usage`.
+- **Gateway RPC fallbacks**: `billing.state`, `subscription.state` (+ preview/change/resume/upgrade),
+  `billing.charge*`, `vault.list`, `vault.sources`, `i18n.languages`, `i18n.catalog`.
+- **Bridge fixes**: local connection config (`get/save/apply/test/probeConnectionConfig` full
+  DesktopConnectionConfig shape; no `Connection reconfiguration` unsupported throw); custom-endpoint
+  arrays (`models`/`model_details`) + structured validate; session row normalization; explicit
+  screenshot/gatewayService undefined; sync theme setters; event-like lazy stubs return unsubscribe.
+- **Windows ACL regression fixed**: root-only `/inheritance:r /grant:r` + recursive explicit owner
+  file grant with `CREATE_NO_WINDOW`; `install.ps1` `${ProfileDir}` parse fix.
+- **Desktop UI**: frameless Tauri window + upstream v1.0.7 custom top bar/window controls/drag regions;
+  window default fit to monitor work area.
+- Tested: full runtime harness 62/62 PASS locally; Desktop CI build green; release gate/builds run in CI.
+
 ## v1.0.7-p1-rs
 
 - **Hermex Linux installer** (`packaging/linux/install.sh` / `uninstall.sh`): installs `hermex` command +

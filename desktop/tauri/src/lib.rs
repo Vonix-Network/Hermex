@@ -316,6 +316,13 @@ fn hermes_bridge(channel: String, payload: Value) -> Result<Value, String> {
             let home = std::path::PathBuf::from(profile_home());
             let _ = std::fs::create_dir_all(&home);
             let log = home.join("desktop-bridge.log");
+            // Bounded log: rotate once past 512 KiB so long-running installs cannot grow unbounded.
+            if let Ok(metadata) = std::fs::metadata(&log) {
+                if metadata.len() > 512 * 1024 {
+                    let rotated = home.join("desktop-bridge.log.1");
+                    let _ = std::fs::rename(&log, rotated);
+                }
+            }
             let line = format!("{}\n", payload);
             use std::io::Write;
             if let Ok(mut file) = std::fs::OpenOptions::new()

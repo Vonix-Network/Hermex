@@ -221,7 +221,11 @@
   for (const name of eventHooks) existingHooks[name] = eventStub;
 
   const makeStubNamespace = name => {
-    const callable = function () { return Promise.resolve(undefined); };
+    const leaf = String(name).split('.').pop() || '';
+    const eventLike = /^(on[A-Z]|subscribe$|listen$|watch$)/.test(leaf);
+    const callable = function () {
+      return eventLike ? () => undefined : Promise.resolve(undefined);
+    };
     return new Proxy(callable, {
       get(target, prop) {
         if (prop === 'then') return undefined;

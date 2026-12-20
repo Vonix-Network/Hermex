@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **README rebuilt** with the Hermex Agent banner (`assets/hermex-banner.png`): download/install for Windows, Desktop, and Linux, quick start, parity/status, build-from-source, security, and contributing sections; fixed the stale release-download link (now points at this repo's releases).
+>>>>>>> 405bb1265f0bb80d6820db98f1b0f26b890add6e
 ## v1.0.7-p2-rs
 
 - **Zero-error runtime harness (62/62 PASS)** — new `scripts/harness/hermex_harness.py` + `run.sh` +

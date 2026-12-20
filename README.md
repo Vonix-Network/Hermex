@@ -1,213 +1,283 @@
-# Hermes by Zeryn Agents — Rust (Hermex)
+<p align="center">
+  <img src="assets/hermex-banner.png" alt="Hermex Agent — Hermes Rust port by Zeryn Agents" width="100%">
+</p>
 
-A full **1:1+ (same and improved)** Rust implementation of Hermes Agent, built by **Zeryn Agents**. It keeps the feel, CLI surface, skills, and agent power of upstream Hermes while adding Hermex's stability, isolation, and performance improvements.
+<h1 align="center">Hermex Agent</h1>
 
-- **Upstream oracle:** pinned in [`parity/UPSTREAM-PIN.json`](parity/UPSTREAM-PIN.json) (currently Hermes **v1.0.7**, commit `364f6582025d4c9c85690e1030924699f175b02d`)
-- **Windows distribution name:** **Hermex** (`hermex.exe`) so it can be installed beside a normal Hermes installation without collisions
-- **Identity:** Hermes, an Agent by Zeryn Agents — a full 1:1+ (same and improved) version of Hermes Agent (ADR **D16**)
-- **Binary:** `hermes-agent-rs` (Linux) / `hermex.exe` (Windows)
-- **No Python runtime required:** standalone Rust binary
+<p align="center">
+  <strong>The Hermes Agent, rebuilt in Rust.</strong><br>
+  Fast, secure, and concurrent — a standalone agent framework by <strong>Zeryn Agents</strong>,
+  with no Python runtime required.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Vonix-Network/Hermex/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Vonix-Network/Hermex?label=release&color=d97706"></a>
+  <a href="https://github.com/Vonix-Network/Hermex/actions/workflows/release.yml"><img alt="Build and release workflow" src="https://img.shields.io/github/actions/workflow/status/Vonix-Network/Hermex/release.yml?label=build%20%2F%20gate&color=d97706"></a>
+  <img alt="Rust 1.82 or newer" src="https://img.shields.io/badge/Rust-1.82%2B-dea584?logo=rust&logoColor=white">
+  <img alt="Windows and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-334155">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-334155"></a>
+</p>
+
+<p align="center">
+  <a href="#download-and-install">Download</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#hermex-desktop">Desktop</a> ·
+  <a href="#parity-and-status">Parity &amp; status</a> ·
+  <a href="#building-from-source">Build from source</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
 
 ---
+
+Hermex is a **1:1+ Rust port of [Hermes Agent](https://github.com/NousResearch/hermes-agent)**:
+the same CLI surface, skills, and agent power as upstream, rebuilt as a native binary with
+stronger isolation, a local dashboard, a Tauri desktop app, and parity evidence tracked in-repo
+instead of claimed. It installs **beside** a normal Hermes installation without collisions —
+separate binary name, install directory, profile home, shortcuts, and scheduled-task identity.
+
+> **Current pin:** upstream Hermes **v1.0.7**
+> (commit [`364f6582`](parity/UPSTREAM-PIN.json)) · **Latest Hermex release:**
+> [`v1.0.7-p1-rs`](https://github.com/Vonix-Network/Hermex/releases/latest) ·
+> **Status:** usable preview — see [Parity and status](#parity-and-status) for what is
+> verified and what is still open.
 
 ## Highlights
 
-- **Full agent runtime in Rust** — session loop, tools, memory, skills, providers, gateway, MCP, persistence, cron, terminal/process, plugins, and parity-checked CLI families.
-- **Bundled skills** — upstream Hermes skills are bundled and seeded into the profile's `skills/` folder; the Hermex skill pack adds:
-  - `skills/hermex/hermex-agent` — Hermex operation hub
-  - `skills/hermex/hermes-plugin-to-rust` — convert Hermes Python plugins to Rust
-  - `skills/hermex/hermes-plugin-build` — build/test/package plugins and skills
-  - `skills/hermex/hermex-self-upgrade` — the upstream catch-up loop
-- **Working local dashboard** — `hermex dashboard` serves the server-rendered dashboard + API on loopback (`http://127.0.0.1:9120/dashboard`), with token bootstrap (`/dashboard?token=…` → session cookie), loopback-only binding and authenticated API.
-- **Hermex isolation (ADR D14/D18/D20)** — separate install dir, profile home, shortcuts, task name, MSIX identity, temp/socket prefixes; Windows profile home is `%USERPROFILE%\.hermex`. `HERMEX_HOME` always wins; on Windows Hermes' global `HERMES_HOME` is ignored so Hermex can never be redirected into an existing `.hermes` profile. `install.ps1`/`uninstall.ps1` preserve existing user PATH entries via the raw registry value.
-- **Parity evidence, not claims** — deterministic tests, captured oracle CLI corpus, obligations/inventory reconciliation, and ADR records live in this repo; see [Parity & Evidence](#parity--evidence).
+- **Full agent runtime in Rust** — session loop, tools, memory, skills, model providers,
+  gateway, MCP, persistence, cron, terminal/process control, and plugins in one binary.
+  `unsafe` code is forbidden by lint.
+- **No Python runtime** — a standalone native executable: `hermex.exe` on Windows,
+  `hermes-agent-rs` (installed as `hermex`) on Linux.
+- **Bundled skills** — upstream Hermes skills are seeded into your profile on first run,
+  plus the Hermex pack: operation hub, Python-plugin-to-Rust conversion, plugin
+  build/test/package, and the upstream self-upgrade loop.
+- **Local dashboard** — `hermex dashboard` serves an authenticated dashboard and API on
+  loopback only (`http://127.0.0.1:9120/dashboard` by default), bootstrapped with a
+  one-time token URL that sets a session cookie.
+- **Hermex Desktop** — the upstream React UI in a lightweight **Tauri v2** shell
+  (OS WebView2, no Electron runtime), with the web server and gateway running in-process.
+- **Real isolation from Hermes** — `HERMEX_HOME` always wins; on Windows the global
+  `HERMES_HOME` is ignored entirely, so Hermex can never be redirected into an existing
+  `.hermes` profile. Installers preserve your existing `PATH` entries.
+- **Parity evidence, not claims** — a pinned upstream oracle, a recorded CLI corpus,
+  obligations/coverage reconciliation, and an evidence-backed checklist live in this repo.
 
----
+## Download and install
 
-## Installing
+Prebuilt packages are on the [releases page](https://github.com/Vonix-Network/Hermex/releases/latest),
+each with a `.sha256` checksum file. Verify downloads before installing if you want the
+extra assurance.
 
-### Windows (Hermex package)
+| Platform | Package | Contents |
+| --- | --- | --- |
+| Windows x64 | `hermex-windows-x64.zip` | `hermex.exe`, PowerShell installer/uninstaller, tray + autostart launchers, MSIX manifest, bundled skills |
+| Windows x64 (desktop) | `hermex-desktop-windows.zip` | `hermex-desktop.exe` — place beside `install.ps1` for the unified Desktop + CLI install |
+| Linux x64 | `hermes-agent-rs-linux-x64.tar.gz` | `hermes-agent-rs` binary, packaging, bundled skills |
 
-1. Download `hermex-windows-x64.zip` from the [latest release](https://github.com/Vonix-Network/hermes-rust-port/releases).
-2. Verify with the adjacent `.sha256` file if desired.
-3. Extract the zip and run from PowerShell:
+### Windows
+
+1. Download `hermex-windows-x64.zip` (and `hermex-desktop-windows.zip` if you want the
+   desktop app) from the [latest release](https://github.com/Vonix-Network/Hermex/releases/latest).
+2. Extract the Windows zip. For the unified install, also extract
+   `hermex-desktop.exe` next to `install.ps1`.
+3. Run the installer from PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
-# optional: -Autostart (Scheduled Task HermexGateway) and/or -Tray (tray shortcut)
+# optional flags: -Autostart (Scheduled Task "HermexGateway") and/or -Tray (tray shortcut)
 ```
-
-Installed layout:
 
 | Item | Path |
 | --- | --- |
-| Install dir | `%LOCALAPPDATA%\Programs\Hermex\hermex.exe` |
+| Install directory | `%LOCALAPPDATA%\Programs\Hermex` |
 | Profile home | `%USERPROFILE%\.hermex` (override with `HERMEX_HOME`) |
 | Dashboard | `hermex dashboard --port 9120` → `http://127.0.0.1:9120/dashboard` |
-| Launchers | `Hermex` shortcut, `Hermex Tray` startup shortcut, Scheduled Task `HermexGateway` |
-| MSIX | `Vonix.Hermex` (`packaging/windows/AppxManifest.xml`) |
+| Shortcuts | `Hermex` (Desktop), `Hermex CLI`, optional `Hermex Tray` |
+| MSIX identity | `Vonix.Hermex` |
 
-> **Coexisting with a normal Hermes install:** Hermex uses distinct install/profile/launcher names and ignores `HERMES_HOME` on Windows. If your normal Hermes dashboard already uses port 9120, start Hermex with `--port 9121` (or stop the other dashboard first). Never run `uninstall.ps1 -Purge` unless you intend to delete `.hermex` (it deletes only `.hermex`).
+> **Coexisting with Hermes:** names, profile, and launchers are all distinct, and
+> `HERMES_HOME` is ignored on Windows. If your Hermes dashboard already uses port 9120,
+> start Hermex with `--port 9121`. Uninstalling keeps `.hermex`; only
+> `uninstall.ps1 -Purge` deletes the profile — and it deletes *only* `.hermex`.
 >
-> The binary is unsigned; SmartScreen may warn — choose **More info → Run anyway** if you trust the build.
+> **Unsigned builds:** release binaries are not code-signed yet, so SmartScreen may warn.
+> Choose **More info → Run anyway** only if you trust the build and its checksum.
 
 ### Linux
 
 ```bash
 tar -xzf hermes-agent-rs-linux-x64.tar.gz
 cd hermes-agent-rs-linux-x64
-./packaging/linux/install.sh --source "$PWD"   # installs `hermex` in ~/.local (profile ~/.hermex)
+./packaging/linux/install.sh --source "$PWD"   # installs `hermex` under ~/.local
 hermex --version
 ```
 
-Or run the binary directly: `./hermes-agent-rs --version`.
+The Linux installer uses an isolated `~/.hermex` profile and leaves `~/.hermes`
+untouched; uninstalling keeps `.hermex` unless you pass `--purge`. You can also run the
+binary directly: `./hermes-agent-rs --version`.
 
-Linux profiles default to `~/.hermes`; set `HERMEX_HOME=/path/to/profile` to run an isolated Hermex profile alongside another Hermes install. (On Unix, `HERMES_HOME` remains a fallback for oracle-parity tooling.)
-
----
-
-## Quick Start
+## Quick start
 
 ```bash
-hermex --help                  # full CLI (or hermes-agent-rs on Linux)
-hermex dashboard --port 9120   # starts the local dashboard and opens the tokenized URL
-hermex tools list --json       # tool catalogue / availability
+hermex --help                  # full CLI surface
+hermex dashboard --port 9120   # local dashboard (opens the tokenized URL)
+hermex tools list --json       # tool catalogue and availability
 hermex config show             # effective configuration
 hermex skills list             # installed skills
 ```
 
-The first run/official profile ensure seeds `SOUL.md` (with the Zeryn Agents identity) and copies bundled skills into `<profile>/skills` without overwriting user-edited skills.
+On first run, Hermex seeds your profile with `SOUL.md` (the Zeryn Agents identity) and
+copies the bundled skills into `<profile>/skills` — without overwriting skills you have
+edited. Configure your model provider from the dashboard or your profile config, then
+start a session from the CLI, dashboard, or desktop app.
 
-### Profile override
+### Profile location
 
 | Variable | Behaviour |
 | --- | --- |
-| `HERMEX_HOME` | Highest-priority profile directory (all platforms) |
-| `HERMES_HOME` | Unix fallback for oracle parity/tests; **ignored on Windows** |
-| default | `%USERPROFILE%\.hermex` (Windows) / `~/.hermes` (Unix) |
+| `HERMEX_HOME` | Highest-priority profile directory, on every platform |
+| `HERMES_HOME` | Unix fallback for upstream-parity tooling; **ignored on Windows** |
+| Default | `%USERPROFILE%\.hermex` (Windows) · `~/.hermex` via the Linux installer |
 
-Hermex-scoped overrides also exist for `HERMEX_STATE_DIR`, `HERMEX_CACHE_DIR`, `HERMEX_SCRATCH`, `HERMEX_DATA_DIR_SUFFIX`, `HERMEX_DESKTOP_BRIDGE_SOCKET`, `HERMEX_CONPTY_HELPER`, `HERMEX_IGNORE_USER_CONFIG`, and `HERMEX_DASHBOARD_PORT`.
+Hermex-scoped overrides also exist for state, cache, and scratch directories, the desktop
+bridge socket, the ConPTY helper, and the dashboard port (`HERMEX_STATE_DIR`,
+`HERMEX_CACHE_DIR`, `HERMEX_SCRATCH`, `HERMEX_DATA_DIR_SUFFIX`,
+`HERMEX_DESKTOP_BRIDGE_SOCKET`, `HERMEX_CONPTY_HELPER`, `HERMEX_IGNORE_USER_CONFIG`,
+`HERMEX_DASHBOARD_PORT`).
 
----
+## Hermex Desktop
 
-## Hermex Desktop (UI addition)
+`hermex-desktop.exe` is the desktop product: the upstream Hermes React/TypeScript
+renderer embedded in a **Tauri v2** Rust shell. It starts the Hermex web server and
+gateway in-process on loopback, maps the renderer's `window.hermesDesktop` bridge to
+Rust/Tauri commands, and uses only the isolated Hermex profile. Closing the app stops
+the desktop process and its embedded services — no background service or tray unless
+you opt in at install time (`-Tray` / `-Autostart`).
 
-`hermex-desktop.exe` is the Hermex desktop product: the upstream Hermes v1.0.7 React/TypeScript
-renderer embedded in a lightweight **Tauri v2** Rust shell (OS WebView2; no Electron runtime). It
-starts the Hermex web server and gateway in-process on loopback ephemeral ports, maps
-`window.hermesDesktop` to Rust/Tauri commands, and uses only the isolated Hermex profile
-(`HERMEX_HOME`/`.hermex`). Closing the app stops the desktop process and embedded services by default.
-The unified Windows installer (`packaging/windows/install.ps1` / MSIX) installs the desktop app + CLI
-(`hermex.exe`) together. See `desktop/README.md`, `desktop/ACCEPTANCE.md` and
-`docs/RELEASE-READINESS.md` for status/remaining items (preview: provider OAuth/chat binding etc.).
+Desktop is a **preview**: provider setup, chat, and the core bridge work, with the
+remaining shell channels and polish tracked in
+[`desktop/ACCEPTANCE.md`](desktop/ACCEPTANCE.md) and
+[`docs/RELEASE-READINESS.md`](docs/RELEASE-READINESS.md). Architecture and build notes
+live in [`desktop/README.md`](desktop/README.md).
 
-## Release naming
+## Parity and status
 
-| Situation | Tag / package version | Windows MSIX numeric |
+Hermex is developed against a **pinned upstream oracle**, not against memory:
+
+- **Pin:** [`parity/UPSTREAM-PIN.json`](parity/UPSTREAM-PIN.json) — currently Hermes
+  v1.0.7, commit `364f6582025d4c9c85690e1030924699f175b02d`.
+- **Recorded CLI corpus:** replays **18/18** against the v1.0.7 oracle
+  ([`parity/`](parity/)).
+- **Plan of record:** [`PORT-CHECKLIST.md`](PORT-CHECKLIST.md) — every lane and item,
+  closed only with reachable code, deterministic tests, a green gate, and recorded
+  evidence. [`PORT_STATUS.md`](PORT_STATUS.md) is the candidate ledger;
+  [`PORT-DECISIONS.md`](PORT-DECISIONS.md) records the architecture decisions (identity,
+  isolation, dashboard, desktop, automation).
+- **Known gaps are written down:** the remaining v1.0.6/v1.0.7 backend delta items,
+  desktop shell completeness, Windows-host install proof, container runtime proof, and
+  code signing are tracked openly in the checklist and
+  [`docs/RELEASE-READINESS.md`](docs/RELEASE-READINESS.md) rather than hidden.
+
+### Release naming
+
+| Situation | Tag | Meaning |
 | --- | --- | --- |
-| Upstream Hermes release port | `v1.0.7-rs` (package `1.0.7`) | `1.0.7.0` |
-| Local patch on that upstream | `v1.0.7-p1-rs`, `v1.0.7-p2-rs`, … (`1.0.7-p1`, …) | `1.0.7.1`, `1.0.7.2`, … |
-| Next upstream release | `v1.0.8-rs` (reset patch counter) | `1.0.8.0` |
+| Upstream release port | `v1.0.7-rs` | Rust port of upstream Hermes v1.0.7 |
+| Local patch on that upstream | `v1.0.7-p1-rs`, `v1.0.7-p2-rs`, … | Hermex fixes between upstream releases |
+| Next upstream release | `v1.0.8-rs` | Patch counter resets |
 
-- The `-rs` suffix marks the Rust port build; `-pN` marks local patches between upstream releases and never represents a new upstream version.
-- The release workflow triggers on `v*-rs` tags. `release` publishes assets only after both `build` and `gate` jobs pass.
-- `--version` prints the captured upstream oracle banner for CLI parity; authoritative package version is in `packaging/VERSION` / the release tag.
+The `-rs` suffix marks the Rust port; `-pN` never represents a new upstream version.
+Release assets publish only after both the build matrix and the full test gate pass in
+CI. Changes per release are in [`CHANGELOG.md`](CHANGELOG.md).
 
----
+## Building from source
 
-## Auto-updater
-
-The upstream catch-up automation lives in the **Vonix web app** scripts and runs a **single-lane OMP** coding agent when a new stable upstream Hermes GitHub release appears (tests, CI gate, and release publishing stay in GitHub Actions):
-
-- Script: `~/DEV/vonix-webapp/scripts/hermex-autoupdater.sh` (source: `Vonix-Network/vonix-webapp`, `scripts/`), scheduled by user systemd timer `hermex-autoupdater.timer` every 15 minutes.
-- Toggle command: `HermexAutoUpdater on|off|toggle|status|run` (installed at `~/.local/bin/HermexAutoUpdater`).
-- Idle ticks cost zero LLM tokens; local patch tags (`-pN-rs`) and `waived-*` upstream tags never trigger it.
-- When a run finishes, a clean summary is posted to Discord channel `hermex-updates` via the Vonix web app Discord bot. Full operator documentation: `~/DEV/vonix-webapp/docs/HERMEX-AUTO-UPDATER.md`.
-
----
-
-## Repository layout
-
-| Path | Contents |
-| --- | --- |
-| `src/` | Rust implementation (agent loop, CLI, gateway, tools, skills, providers, persistence, dashboard/web server, platform code) |
-| `tests/` | Deterministic unit/integration/parity suites (`cargo test --all-targets`) |
-| `skills/` | Bundled upstream skills + `skills/hermex/` pack |
-| `packaging/windows/` | `install.ps1`, `uninstall.ps1`, `hermex-tray.ps1`, `start-hermex.cmd`, `conpty-helper.ps1`, `AppxManifest.xml`, `build-msix.ps1`, README |
-| `scripts/parity/` | `gate.sh`, `verify-all.sh`, `docs-check.sh`, `record-cases.py`, `diff-cli.py`, obligations/coverage/port-map/reconcile/rules generators |
-| `parity/` | `UPSTREAM-PIN.json`, `AUDIT.md`, `RULES.md`, `OBLIGATIONS-RECONCILED.md`, `PORT-MAP.md`, `CLI-COVERAGE.md`, `SCHEMA-DIFF.md`, captured `app-cases/` corpus, inventory |
-| `PORT-CHECKLIST.md` | Plan of record: L0–L18 lanes, checked items with evidence (`ev:`) |
-| `PORT-DECISIONS.md` | ADRs (D1–D23: pin policy, isolation, identity, dashboard, automation) |
-| `PORT_STATUS.md` | Candidate ledger / verification status |
-| `PORTING.md` | Parity contract and oracle workflow |
-| `CHANGELOG.md` | Release notes (upstream delta + Hermex patches) |
-| `docs/` | Windows port audit, review notes, ADR drafts |
-| `.github/workflows/release.yml` | CI: `gate` + `build` (Linux/Windows) + `release` |
-
----
-
-## Building & testing
-
-Requirements: Rust toolchain (stable, 1.82+), Git; no Python needed to run the binary.
+Requirements: **Rust stable 1.82+** and Git. No Python is needed to build or run the
+binary (a few parity/harness scripts use it).
 
 ```bash
-# debug / release build
-cargo build --locked
-cargo build --release --locked
+git clone https://github.com/Vonix-Network/Hermex.git
+cd Hermex
 
-# full test suite (the CI gate job does exactly this on a clean runner)
+cargo build --release --locked
+./target/release/hermes-agent-rs --version
+```
+
+Run the same checks CI runs:
+
+```bash
 cargo fmt --all -- --check
 cargo check --all-targets --locked
 cargo test --all-targets --locked --no-fail-fast
 ```
 
-Parity verification against the pinned upstream oracle snapshot:
+> The full gate links 130+ test targets. On memory- or disk-constrained machines use
+> `CARGO_BUILD_JOBS=1` and `CARGO_PROFILE_TEST_DEBUG=0`; heavy gate runs are expected on
+> GitHub CI, with fmt + targeted tests for local iteration.
+
+Parity and runtime verification:
 
 ```bash
-# full gate (fmt, check, all-target tests) + CLI parity + standalone no-Python check
-scripts/parity/verify-all.sh
-
-# individual helpers
-scripts/parity/gate.sh --repo "$PWD" --target "$CARGO_TARGET_DIR"
-python3 scripts/parity/diff-cli.py --cases parity/app-cases --rust <binary>
-scripts/parity/docs-check.sh --upstream <oracle-path>
+scripts/parity/verify-all.sh        # gate + recorded CLI corpus + no-Python check
+scripts/harness/run.sh --binary target/release/hermes-agent-rs   # isolated-profile runtime harness
 ```
 
-> The full gate links 130+ test targets; on memory/disk-constrained hosts use `CARGO_BUILD_JOBS=1` and `CARGO_PROFILE_TEST_DEBUG=0` (the CI workflow does this, frees runner disk, and runs `--jobs 1`). Heavy gate runs are expected on GitHub CI; local update cycles use fmt + targeted tests.
+See [`docs/HARNESS.md`](docs/HARNESS.md) for harness coverage and
+[`PORTING.md`](PORTING.md) for the oracle/parity workflow.
 
-### GitHub CI
+## Repository layout
 
-| Job | Purpose |
+| Path | Contents |
 | --- | --- |
-| `gate` | fmt check, `cargo check --all-targets`, `cargo test --all-targets --locked --no-fail-fast --jobs 1` (debug=0, disk freed) |
-| `build` | Linux `hermes-agent-rs-linux-x64.tar.gz` and Windows `hermex-windows-x64.zip` (with `skills/` and packaging) |
-| `release` | Publishes GitHub release assets only when **both** `build` and `gate` succeed on a `v*-rs` tag |
-
----
-
-## Parity & evidence
-
-- **Current candidate verification:** `CLI_PARITY 18/18` against the v1.0.7 oracle, `DOCS_OK`, targeted v1.0.7 tests green; full gate pending CI.
-- **Checklist:** `PORT-CHECKLIST.md` records every lane and its closing evidence (`ev:` commit/tests). L18-01..05 (the v1.0.6 upstream runtime/CLI/gateway/tools/persistence delta) remain open; L20 tracks the v1.0.7 delta with the remaining unmapped backend surfaces recorded as reasoned gaps.
-- **Windows-host install smoke test:** tracked as owner follow-up under ADR D10; code is cross-built/CI-tested on `windows-latest`, actual install→launch proof runs on the owner's Windows machine.
-- **Container runtime proof:** deferred under ADR D11 (no Docker/Podman/Buildah on the build host); Dockerfile contract is static-tested.
-- **Key ADRs:** D1 oracle parity, D6–D8/D13/D17/D26 upstream pin progression, D10/D11 deferred host proofs, D12 host-path policy, D14/D15 Hermex identity split, D16 Zeryn Agents 1:1+ identity, D18 `HERMEX_HOME` isolation, D19 dashboard/launcher, D20 isolation audit, D21–D23 automation evolution, D24 desktop, D25 companion.
-
----
+| `src/` | Rust implementation — agent loop, CLI, gateway, tools, skills, providers, persistence, dashboard/web server, platform code |
+| `desktop/` | Tauri v2 desktop shell and the `window.hermesDesktop` bridge |
+| `tests/` | Deterministic unit, integration, and parity suites |
+| `skills/` | Bundled upstream skills plus the `skills/hermex/` pack |
+| `assets/` | Provider catalogue and project artwork (including the banner above) |
+| `packaging/` | Windows installer/MSIX, Linux installer, version and update contract |
+| `parity/` | Upstream pin, recorded CLI corpus, obligations, coverage, and audit evidence |
+| `scripts/` | Parity gate/verification, runtime harness, desktop and packaging helpers |
+| `docs/` | Release readiness, harness, desktop performance, and audit notes |
+| `PORT-CHECKLIST.md` | Plan of record, with evidence for every closed item |
+| `PORT-DECISIONS.md` | Architecture decision records |
+| `PORT_STATUS.md` | Candidate ledger and verification status |
+| `CHANGELOG.md` | Release notes — upstream deltas plus Hermex patches |
 
 ## Security notes
 
-- The dashboard binds to **loopback** by default and requires the startup token for `/dashboard` and `/api/*` (browser bootstrap: open the printed/`dashboard.url` tokenized URL; the server sets an HttpOnly session cookie). Unauthenticated `/dashboard` returns `401`.
-- Hermex does not read, write, lock, or change ACLs on `~/.hermes` unless you explicitly set `HERMEX_HOME` to it; `bundle_migration` only reads `.hermes` for opt-in import.
-- Secrets stay in environment files (`~/.hermes/...` profile `.env` / `~/.omp/.env` / `~/.config/hermex/autoupdater.env`, mode `0600`) and are never printed by the tooling.
-- `uninstall.ps1` without `-Purge` removes the app/task/shortcuts/PATH entry but keeps `.hermex`; `-Purge` deletes the `.hermex` profile.
-
----
+- The dashboard binds to **loopback** by default and requires its startup token for
+  `/dashboard` and `/api/*`; unauthenticated requests return `401`. The tokenized URL
+  bootstraps an HttpOnly session cookie once.
+- Hermex does not read, write, lock, or change ACLs on `~/.hermes` unless you explicitly
+  point `HERMEX_HOME` at it. Import from a Hermes profile is opt-in.
+- Secrets live in your profile `.env` (mode `0600` where the platform supports it) and
+  are never printed by the tooling. Never commit credentials to this repo.
+- Release archives ship with `.sha256` checksums; Windows binaries are currently
+  unsigned (see the install notes above).
 
 ## Contributing
 
-- **One shared checkout** — no per-agent folder worktrees; workers/lanes own non-colliding files.
-- **Plan of record** — claim and close work in `PORT-CHECKLIST.md`; a line closes only with reachable production code, deterministic tests/parity, green gate, and recorded evidence.
-- **Decisions are recorded** — new divergences/improvements go in `PORT-DECISIONS.md` as ADRs; changelog entries summarise upstream deltas + Hermex patches.
-- **Upstream updates** — follow `PORTING.md` / `skills/hermex/hermex-self-upgrade/SKILL.md`: fresh oracle snapshot, measure delta, Ln checklist + ADR, re-pin corpus/obligations, port with targeted tests, CI gate, tag `v<upstream>-rs`.
-- **Never** commit credentials or edit another profile's data/skills/cron; keep changes minimal, tested, and linked to checklist/ADR evidence.
+- **Plan of record first** — claim and close work in
+  [`PORT-CHECKLIST.md`](PORT-CHECKLIST.md); an item closes only with reachable production
+  code, deterministic tests/parity, a green gate, and recorded evidence.
+- **Record decisions** — divergences and improvements go in
+  [`PORT-DECISIONS.md`](PORT-DECISIONS.md) as ADRs, and every change gets a
+  [`CHANGELOG.md`](CHANGELOG.md) entry.
+- **Upstream updates** follow [`PORTING.md`](PORTING.md): fresh oracle snapshot, measure
+  the delta, checklist + ADR, re-pin corpus and obligations, port with targeted tests,
+  CI gate, then tag `v<upstream>-rs`.
+- **Keep it isolated** — never edit another profile's data, skills, or cron, and never
+  commit credentials. Changes stay minimal, tested, and linked to checklist/ADR evidence.
+
+## License
+
+[MIT](LICENSE), with the upstream fork notice: forks and redistributions need their own
+Google Cloud OAuth client and must not reuse Nous Research's client credentials. Hermex
+is an independent Zeryn Agents project and is not affiliated with or endorsed by Nous
+Research.
+
+---
+
+<p align="center">
+  <sub>Hermex Agent · Hermes Rust port by Zeryn Agents · Fast · Secure · Concurrent</sub>
+</p>

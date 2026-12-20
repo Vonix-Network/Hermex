@@ -14,6 +14,7 @@
 //! execution, or an external effect.
 #![allow(clippy::result_large_err)]
 
+mod compat;
 pub mod delta;
 
 use crate::agent::{tool_loop_cancelled, Agent, AgentToolOptions, ToolRoundCommitFence};
@@ -569,9 +570,26 @@ pub struct CanonicalProfilesResult {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionCreateParams {
     #[serde(default)]
     pub profile: Option<String>,
+    #[serde(default)]
+    pub cols: Option<i64>,
+    #[serde(default)]
+    pub messages: Option<Vec<Value>>,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub fast: Option<bool>,
+    #[serde(default)]
+    pub close_on_disconnect: bool,
+    #[serde(default)]
+    pub room_plumbing: bool,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
     #[serde(default)]
     pub request_id: Option<String>,
     #[serde(default = "default_source")]
@@ -2745,6 +2763,10 @@ struct SessionRecord {
     model: Option<String>,
     replay_epoch: String,
     messages: Vec<TranscriptMessage>,
+    /// Staged image paths for the next provider turn, in attach order.
+    attached_images: Vec<String>,
+    /// Staged audio/video paths for the next provider turn, in attach order.
+    attached_media: Vec<String>,
     events: VecDeque<StoredEvent>,
     event_bytes: usize,
     submissions: HashMap<String, StoredSubmission>,
@@ -2935,6 +2957,7 @@ struct GatewayState {
     controls: ControlPlane,
     control_bindings: BTreeMap<String, SessionHandle>,
     turns: Arc<TurnExecutor>,
+    compat: compat::CompatState,
 }
 
 #[derive(Debug)]
@@ -3375,6 +3398,7 @@ impl GatewayServer {
             controls: ControlPlane::new(),
             control_bindings: BTreeMap::new(),
             turns: Arc::new(TurnExecutor::new()),
+            compat: compat::CompatState::default(),
         }));
         Ok(GatewayRuntime {
             listener,
@@ -5524,6 +5548,46 @@ fn serde_field_hint(message: &str) -> String {
     "params".to_owned()
 }
 
+/// `session.create` is strict for non-desktop clients (unknown fields are a 4001 invalid-params
+/// error), while the canonical desktop/webapp payload may carry additive fields. The latter is
+/// parsed through the same struct after dropping fields this version does not know about.
+fn parse_session_create_params(
+    id: &JsonRpcId,
+    params: Option<Value>,
+) -> Result<SessionCreateParams, JsonRpcResponse> {
+    let value = match params {
+        None | Some(Value::Null) => Value::Object(Map::new()),
+        Some(value) => value,
+    };
+    let Some(object) = value.as_object() else {
+        return Err(error_response(
+            id.clone(),
+            -32602,
+            "invalid params: expected an object",
+            None,
+        ));
+    };
+    let source = object
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("cli");
+    if matches!(source, "desktop" | "webapp") {
+        let known: Option<Vec<String>> = serde_json::to_value(SessionCreateParams::default())
+            .ok()
+            .and_then(|default| default.as_object().cloned())
+            .map(|fields| fields.keys().cloned().collect());
+        let mut filtered = Map::new();
+        for (key, value) in object {
+            if known.as_ref().map_or(true, |known| known.contains(key)) {
+                filtered.insert(key.clone(), value.clone());
+            }
+        }
+        return serde_json::from_value(Value::Object(filtered))
+            .map_err(|error| invalid_params(id.clone(), error.to_string()));
+    }
+    serde_json::from_value(value).map_err(|error| invalid_params(id.clone(), error.to_string()))
+}
+
 fn typed_params<T: DeserializeOwned>(
     id: &JsonRpcId,
     params: Option<Value>,
@@ -5920,7 +5984,7 @@ fn dispatch_request(
             Ok(params) => state.profiles_list(id, params, connection),
             Err(error) => Err(error),
         },
-        "session.create" => match typed_params::<SessionCreateParams>(&id, request.params) {
+        "session.create" => match parse_session_create_params(&id, request.params) {
             Ok(params) => state.session_create(id, params, connection),
             Err(error) => Err(error),
         },
@@ -7128,6 +7192,8 @@ impl GatewayState {
                 model,
                 replay_epoch: random_epoch(),
                 messages: Vec::new(),
+                attached_images: Vec::new(),
+                attached_media: Vec::new(),
                 events: VecDeque::new(),
                 event_bytes: 0,
                 submissions: HashMap::new(),
@@ -10814,7 +10880,8 @@ const DEFAULT_KANBAN_LIMIT: u64 = 50;
 const MAX_KANBAN_LIMIT: u64 = 200;
 
 fn is_surface_method(method: &str) -> bool {
-    delta::is_delta_method(method)
+    compat::is_compat_method(method)
+        || delta::is_delta_method(method)
         || matches!(
             method,
             "cron.list"
@@ -10853,6 +10920,26 @@ fn dispatch_surface_request(
             }
         }
     };
+    if compat::is_compat_method(&method) {
+        let outcome = compat::dispatch(
+            state,
+            &config,
+            connection,
+            id.clone(),
+            &method,
+            request.params.unwrap_or(Value::Null),
+        );
+        return match outcome {
+            Ok((response, events)) => DispatchOutcome {
+                response: Some(response),
+                events,
+            },
+            Err(response) => DispatchOutcome {
+                response: Some(response),
+                events: Vec::new(),
+            },
+        };
+    }
     if delta::is_delta_method(&method) {
         let outcome = delta::dispatch(
             &method,
@@ -12104,6 +12191,7 @@ mod tests {
             controls: ControlPlane::new(),
             control_bindings: BTreeMap::new(),
             turns: Arc::new(TurnExecutor::new()),
+            compat: compat::CompatState::default(),
         }))
     }
 

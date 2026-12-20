@@ -1483,3 +1483,270 @@ async fn server_request_push_open_requests_and_owner_settlement_fixture() {
     closer.close(None).await.unwrap();
     harness.shutdown().await;
 }
+
+#[tokio::test]
+async fn session_create_desktop_payload_tolerates_canonical_additive_fields() {
+    let harness = Harness::start().await;
+    let mut socket = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut socket).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+
+    for (id, source) in [(1, "desktop"), (2, "webapp")] {
+        let created = call_ok(
+            &mut socket,
+            id,
+            "session.create",
+            json!({
+                "source": source,
+                "title": "canonical",
+                "cols": 120,
+                "messages": [],
+                "reasoning_effort": "high",
+                "fast": true,
+                "close_on_disconnect": false,
+                "room_plumbing": true,
+                "idempotency_key": format!("desktop-{id}")
+            }),
+        )
+        .await;
+        assert_eq!(created["info"]["source"], source);
+        assert!(created["session_id"].as_str().is_some());
+    }
+
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn desktop_compat_methods_dispatch_without_unknown_method_errors() {
+    let harness = Harness::start().await;
+    let mut socket = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut socket).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+
+    let approval = call_ok(
+        &mut socket,
+        1,
+        "config.get",
+        json!({"key": "approval_mode"}),
+    )
+    .await;
+    assert_eq!(approval["value"], "manual");
+
+    let set = call_ok(
+        &mut socket,
+        2,
+        "config.set",
+        json!({"key": "theme", "value": "dark"}),
+    )
+    .await;
+    assert_eq!(set, json!({"key": "theme", "value": "dark"}));
+    let theme = call_ok(&mut socket, 3, "config.get", json!({"key": "theme"})).await;
+    assert_eq!(theme["value"], "dark");
+
+    let density = call_ok(&mut socket, 4, "config.get", json!({"key": "density"})).await;
+    assert_eq!(density["value"], "off");
+    call_ok(
+        &mut socket,
+        5,
+        "config.set",
+        json!({"key": "density", "value": "toggle"}),
+    )
+    .await;
+    let density = call_ok(&mut socket, 6, "config.get", json!({"key": "density"})).await;
+    assert_eq!(density["value"], "on");
+
+    let tips = call_ok(&mut socket, 7, "display.in_app_tips", json!({})).await;
+    assert_eq!(tips["value"], false);
+    call_ok(
+        &mut socket,
+        8,
+        "config.set",
+        json!({"key": "display.in_app_tips", "value": "false"}),
+    )
+    .await;
+    let mode = call_ok(&mut socket, 9, "voice.voice_chat_mode", json!({})).await;
+    assert_eq!(mode["value"], "auto");
+
+    let model_error = call_error(
+        &mut socket,
+        10,
+        "config.set",
+        json!({"key": "model", "value": "anthropic/claude"}),
+    )
+    .await;
+    assert_eq!(model_error["code"], 4001);
+    let unknown = call_error(
+        &mut socket,
+        11,
+        "config.set",
+        json!({"key": "not.a.key", "value": "x"}),
+    )
+    .await;
+    assert_eq!(unknown["code"], 4002);
+
+    let projects = call_ok(&mut socket, 12, "projects.list", json!({})).await;
+    assert_eq!(projects["projects"], json!([]));
+    let created = call_ok(
+        &mut socket,
+        13,
+        "projects.create",
+        json!({"name": "Fixture Project", "path": harness.root.to_string_lossy()}),
+    )
+    .await;
+    let project_id = created["project"]["id"].as_str().unwrap().to_owned();
+    let projects = call_ok(&mut socket, 14, "projects.list", json!({})).await;
+    assert_eq!(projects["projects"].as_array().unwrap().len(), 1);
+    let deleted = call_ok(
+        &mut socket,
+        15,
+        "projects.delete",
+        json!({"id": project_id}),
+    )
+    .await;
+    assert_eq!(deleted["projects"], json!([]));
+
+    let session = call_ok(
+        &mut socket,
+        16,
+        "session.create",
+        json!({"source": "desktop", "title": "compat"}),
+    )
+    .await;
+    let session_id = session["session_id"].as_str().unwrap().to_owned();
+    let control = call_ok(
+        &mut socket,
+        17,
+        "session.control.read",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert!(control["control"]["revision"].as_str().is_some());
+    let model = call_ok(
+        &mut socket,
+        18,
+        "session.model",
+        json!({"session_id": session_id, "model": "openai/gpt-5"}),
+    )
+    .await;
+    assert_eq!(model["model"], "openai/gpt-5");
+    let pushed = next_json(&mut socket).await;
+    assert_eq!(pushed["method"], "event");
+    assert_eq!(pushed["params"]["payload"]["session_key"], session_id);
+    let breakdown = call_ok(
+        &mut socket,
+        19,
+        "session.context_breakdown",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(breakdown["message_count"], 0);
+
+    let roster = call_ok(&mut socket, 20, "subagent.roster", json!({})).await;
+    assert_eq!(roster["sessions"], json!([]));
+    let wake = call_ok(&mut socket, 21, "wake.status", json!({})).await;
+    assert_eq!(wake["listening"], false);
+    let pet = call_ok(&mut socket, 22, "pet.info", json!({})).await;
+    assert_eq!(pet["enabled"], false);
+
+    const GAP_METHODS: &[&str] = &[
+        "approval.pending",
+        "approval.received",
+        "approval.request",
+        "approval.respond",
+        "bot_delivery.list",
+        "browser.manage",
+        "clarify.lock",
+        "clarify.request",
+        "clarify.respond",
+        "cli.exec",
+        "client.activity",
+        "command.dispatch",
+        "commands.catalog",
+        "complete.path",
+        "config.get",
+        "config.set",
+        "connection.respond",
+        "connectors.connect",
+        "connectors.operation.status",
+        "connectors.operation.wake",
+        "cron.manage",
+        "diagnostics.share_nous",
+        "display.in_app_tips",
+        "display.in_app_tours",
+        "display.message_reactions",
+        "file.attach",
+        "handoff.fail",
+        "handoff.request",
+        "handoff.state",
+        "image.attach",
+        "image.attach_bytes",
+        "image.detach",
+        "image.generate",
+        "inbox.list",
+        "inbox.read",
+        "llm.oneshot",
+        "media.attach",
+        "media.attach_bytes",
+        "model.options",
+        "pet.cancel",
+        "pet.gallery",
+        "pet.generate",
+        "pet.generate.status",
+        "pet.hatch",
+        "pet.info",
+        "pet.info.meta",
+        "pet.remove",
+        "pet.rename",
+        "pet.select",
+        "pet.thumb",
+        "plugins.catalog.lookup",
+        "plugins.manage",
+        "preview.restart",
+        "projects.add_folder",
+        "projects.create",
+        "projects.delete",
+        "projects.list",
+        "projects.project_sessions",
+        "projects.set_agents",
+        "projects.tree",
+        "projects.update",
+        "prompt.recheck_detached_hold",
+        "reload.env",
+        "rollback.list",
+        "session.branch_stored",
+        "session.context_breakdown",
+        "session.control.read",
+        "session.model",
+        "session.rewind",
+        "session.updated",
+        "shared_metrics.desktop_connections",
+        "shared_metrics.desktop_daily",
+        "subagent.list",
+        "subagent.roster",
+        "subagent.tail",
+        "vault.add",
+        "vault.lock",
+        "vault.preview.fill",
+        "vault.remove",
+        "vault.source.set",
+        "vault.unlock",
+        "vault.update",
+        "voice.voice_chat_mode",
+        "wake.feed",
+        "wake.resume",
+        "wake.start",
+        "wake.status",
+        "wake.stop",
+    ];
+    for (offset, method) in GAP_METHODS.iter().enumerate() {
+        let frame = call(&mut socket, 100 + offset as i64, method, json!({})).await;
+        assert_ne!(
+            frame["error"]["code"], -32601,
+            "{method} is still unknown: {frame}"
+        );
+    }
+
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}

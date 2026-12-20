@@ -323,12 +323,25 @@ fn restrict_windows_acl(path: &Path) {
     let Some(user) = windows_user_name() else {
         return;
     };
-    let grant = format!("{user}:(OI)(CI)F");
+    let dir_grant = format!("{user}:(OI)(CI)F");
     let _ = Command::new("icacls")
         .arg(path)
         .arg("/inheritance:r")
         .arg("/grant:r")
-        .arg(grant)
+        .arg(dir_grant)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status();
+    // `/inheritance:r /T` strips inherited ACEs from files and leaves them with empty DACLs;
+    // constrain inheritance on the root directory only, then add an explicit owner grant for all
+    // existing descendants (inheritance covers new files created later).
+    let file_grant = format!("{user}:F");
+    let _ = Command::new("icacls")
+        .arg(path)
+        .arg("/grant")
+        .arg(file_grant)
         .arg("/T")
         .arg("/Q")
         .arg("/C")

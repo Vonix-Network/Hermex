@@ -174,7 +174,24 @@
       summary: async () => ({ agent_installed: true, code_removal_allowed: false, gui_installed: true, hermes_home: '', native_removal_instructions: null, packaged_app_paths: [], platform: 'windows', source_built_artifacts: [], userdata_dir: '', userdata_exists: true })
     }
   };
+  const normalizeCustomEndpoint = endpoint => {
+    if (!endpoint || typeof endpoint !== 'object') return endpoint;
+    return {
+      ...endpoint,
+      models: Array.isArray(endpoint.models) ? endpoint.models : [],
+      model_details: Array.isArray(endpoint.model_details) ? endpoint.model_details : [],
+    };
+  };
+
   const normalizeApiValue = (path, value) => {
+    if (path.startsWith('/api/providers/custom-endpoints') && value && typeof value === 'object') {
+      if (Array.isArray(value.endpoints)) value.endpoints = value.endpoints.map(normalizeCustomEndpoint);
+      if (value.endpoint) value.endpoint = normalizeCustomEndpoint(value.endpoint);
+      if (Array.isArray(value.models) || 'reachable' in value || 'model_details' in value) {
+        if (!Array.isArray(value.models)) value.models = [];
+        if (!Array.isArray(value.model_details)) value.model_details = [];
+      }
+    }
     if (path.startsWith('/api/sessions') && value && typeof value === 'object' && Array.isArray(value.sessions)) {
       value.sessions = value.sessions
         .filter(session => session && typeof session.id === 'string' && session.id.length > 0)
@@ -203,6 +220,16 @@
     if (path.startsWith('/api/model/options')) return { providers: [], model: null, provider: null };
     if (path.startsWith('/api/model/info')) return { provider: null, model: null, context_window: null };
     if (path.startsWith('/api/model/auxiliary')) return { tasks: {} };
+    if (path.startsWith('/api/providers/custom-endpoints/validate')) {
+      return {
+        ok: false,
+        reachable: false,
+        message: 'Custom endpoint validation is not available in this build.',
+        models: [],
+        model_details: [],
+        resolved_base_url: '',
+      };
+    }
     if (path.startsWith('/api/providers/custom-endpoints')) {
       return { current: { base_url: '', model: '', provider: '' }, endpoints: [] };
     }

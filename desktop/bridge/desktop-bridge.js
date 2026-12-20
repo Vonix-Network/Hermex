@@ -188,6 +188,9 @@
     if (path.startsWith('/api/model/options')) return { providers: [], model: null, provider: null };
     if (path.startsWith('/api/model/info')) return { provider: null, model: null, context_window: null };
     if (path.startsWith('/api/model/auxiliary')) return { tasks: {} };
+    if (path.startsWith('/api/providers/custom-endpoints')) {
+      return { current: { base_url: '', model: '', provider: '' }, endpoints: [] };
+    }
     if (path.startsWith('/api/providers/oauth')) return { providers: [] };
     return {};
   };

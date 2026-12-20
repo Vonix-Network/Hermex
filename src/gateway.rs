@@ -3570,6 +3570,60 @@ fn random_epoch() -> String {
 #[cfg(windows)]
 const WINDOWS_CONTROL_PEER_ID: u32 = 0;
 
+fn onboarding_marker_path(home: &Path) -> std::path::PathBuf {
+    home.join(".onboarding.json")
+}
+
+fn read_onboarding_marker(home: &Path) -> Value {
+    std::fs::read_to_string(onboarding_marker_path(home))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}))
+}
+
+fn onboarding_state_snapshot(home: &Path, configured: bool) -> Value {
+    if configured {
+        return json!({
+            "run": false,
+            "eligible": false,
+            "started": true,
+            "session_id": null,
+            "run_id": "hermex-onboarding",
+            "step": "preferences",
+        });
+    }
+    let marker = read_onboarding_marker(home);
+    let done = marker.get("done").and_then(Value::as_bool).unwrap_or(false);
+    let started = marker
+        .get("started")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let step = marker
+        .get("step")
+        .and_then(Value::as_str)
+        .unwrap_or("preferences")
+        .to_owned();
+    if done {
+        json!({
+            "run": false,
+            "eligible": false,
+            "started": true,
+            "session_id": null,
+            "run_id": "hermex-onboarding",
+            "step": step,
+        })
+    } else {
+        json!({
+            "run": true,
+            "eligible": true,
+            "started": started,
+            "session_id": null,
+            "run_id": "hermex-onboarding",
+            "step": step,
+        })
+    }
+}
+
 /// Loose provider-configured probe used by `setup.status` / `setup.runtime_check`.
 /// Returns true when the profile's config.yaml declares a non-empty model.provider.
 fn profile_has_provider_config(profile_home: &Path) -> bool {
@@ -5559,6 +5613,58 @@ fn dispatch_request(
                 Vec::new(),
             ))
         }
+        "onboarding.state" => {
+            let configured = profile_has_provider_config(&state.config.profile_home);
+            let snapshot = onboarding_state_snapshot(&state.config.profile_home, configured);
+            Ok((success_response(id, snapshot), Vec::new()))
+        }
+        "onboarding.set_run" => {
+            let params = request.params.as_ref();
+            let run = params
+                .and_then(|value| value.get("run"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let step = params
+                .and_then(|value| value.get("step"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let mark_offered = params
+                .and_then(|value| value.get("mark_profile_offered"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut marker = read_onboarding_marker(&state.config.profile_home);
+            if let Some(object) = marker.as_object_mut() {
+                object.insert("started".to_owned(), json!(true));
+                object.insert("run".to_owned(), json!(run));
+                object.insert("done".to_owned(), json!(!run));
+                if let Some(step) = step {
+                    object.insert("step".to_owned(), json!(step));
+                }
+                if mark_offered {
+                    object.insert("profile_build_offered".to_owned(), json!(true));
+                }
+            }
+            let _ = std::fs::write(
+                onboarding_marker_path(&state.config.profile_home),
+                serde_json::to_vec_pretty(&marker).unwrap_or_default(),
+            );
+            let configured = profile_has_provider_config(&state.config.profile_home);
+            let snapshot = onboarding_state_snapshot(&state.config.profile_home, configured);
+            Ok((success_response(id, snapshot), Vec::new()))
+        }
+        "onboarding.start" => Ok((
+            success_response(
+                id,
+                json!({
+                    "session_id": "hermex-onboarding",
+                    "stored_session_id": "hermex-onboarding",
+                    "resumed": false,
+                    "run_id": "hermex-onboarding",
+                }),
+            ),
+            Vec::new(),
+        )),
+        "onboarding.skip" => Ok((success_response(id, json!({"skipped": true})), Vec::new())),
         "setup.runtime_check" => {
             let configured = profile_has_provider_config(&state.config.profile_home);
             let requested = request

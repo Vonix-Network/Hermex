@@ -2610,6 +2610,7 @@ pub struct GatewayProviderConfig {
     pub model: String,
     pub provider_timeout: Duration,
     pub turn_timeout: Duration,
+    pub api_key: Option<String>,
 }
 
 impl GatewayProviderConfig {
@@ -2619,7 +2620,13 @@ impl GatewayProviderConfig {
             model: model.into(),
             provider_timeout: Duration::from_secs(5),
             turn_timeout: Duration::from_secs(60),
+            api_key: None,
         }
+    }
+
+    pub fn with_api_key(mut self, api_key: Option<String>) -> Self {
+        self.api_key = api_key;
+        self
     }
 
     pub fn with_timeouts(mut self, provider_timeout: Duration, turn_timeout: Duration) -> Self {
@@ -9598,7 +9605,8 @@ impl GatewayState {
             .name("hermes-gw-suggest".to_owned())
             .spawn(move || {
                 let provider_impl = LocalOpenAiProvider::new(&provider.base_url, &provider.model)
-                    .with_timeout(provider.provider_timeout);
+                    .with_timeout(provider.provider_timeout)
+                    .with_api_key(provider.api_key.clone());
                 let request = ProviderConversationRequest {
                     model: &provider.model,
                     messages: &messages,
@@ -10229,7 +10237,8 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
         runtime,
     )?;
     let provider = LocalOpenAiProvider::new(&job.provider.base_url, &job.provider.model)
-        .with_timeout(job.provider.provider_timeout);
+        .with_timeout(job.provider.provider_timeout)
+        .with_api_key(job.provider.api_key.clone());
     let tool_round_fence: Arc<dyn ToolRoundCommitFence> = Arc::new(GatewayToolRoundFence {
         state: Arc::clone(&job.state),
         session_id: job.session_id.clone(),

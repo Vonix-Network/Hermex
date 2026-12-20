@@ -344,6 +344,41 @@ pub fn configured_provider_route(home: &ProfileHome) -> Option<ProviderRoute> {
     crate::provider::route(&config, None, None).ok()
 }
 
+/// Resolve the provider credential (profile `.env` then `auth.json`) for a provider id.
+pub fn configured_provider_api_key(home: &ProfileHome, provider: &str) -> Option<String> {
+    use crate::provider::auth::{
+        resolve_provider_credential, MapEnvironment, ProviderCredentialRequest,
+    };
+    let mut map = MapEnvironment::new();
+    if let Ok(text) = std::fs::read_to_string(home.home.join(".env")) {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = trimmed.split_once('=') {
+                let key = key.trim();
+                let value = value.trim();
+                if !key.is_empty() && !value.is_empty() {
+                    map = map.with(key, value);
+                }
+            }
+        }
+    }
+    for (key, value) in std::env::vars() {
+        map = map.with(key, value);
+    }
+    let request = ProviderCredentialRequest {
+        provider,
+        env: &map,
+        home: Some(home),
+        qwen_token_path: None,
+    };
+    resolve_provider_credential(&request)
+        .ok()
+        .map(|credential| credential.key.expose().to_owned())
+}
+
 fn default_provider_factory() -> ProviderFactory {
     Arc::new(|route| default_provider_registry().resolve(route))
 }

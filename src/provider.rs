@@ -1021,6 +1021,7 @@ pub struct LocalOpenAiProvider {
     base_url: String,
     model: String,
     timeout: Duration,
+    api_key: Option<String>,
 }
 
 impl LocalOpenAiProvider {
@@ -1029,11 +1030,17 @@ impl LocalOpenAiProvider {
             base_url: base_url.into(),
             model: model.into(),
             timeout: Duration::from_secs(5),
+            api_key: None,
         }
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    pub fn with_api_key(mut self, api_key: Option<String>) -> Self {
+        self.api_key = api_key;
         self
     }
 }
@@ -1237,10 +1244,16 @@ impl LocalOpenAiProvider {
         stream
             .set_write_timeout(Some(self.timeout))
             .map_err(|error| ProviderError::from_io("write timeout setup", error))?;
+        let authorization = self
+            .api_key
+            .as_deref()
+            .map(|key| format!("Authorization: Bearer {key}\r\n"))
+            .unwrap_or_default();
         let request_head = format!(
-            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
             endpoint.request_path(),
             endpoint.host_header(),
+            authorization,
             body.len()
         );
         stream

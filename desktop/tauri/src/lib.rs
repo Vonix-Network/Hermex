@@ -92,7 +92,9 @@ fn start_backend() -> Result<BackendInfo, String> {
             if base_url.trim().is_empty() || route.model.trim().is_empty() {
                 return None;
             }
-            Some(GatewayProviderConfig::new(base_url, route.model))
+            let api_key =
+                hermes_agent_rs::web_server::configured_provider_api_key(&home, &route.provider);
+            Some(GatewayProviderConfig::new(base_url, route.model).with_api_key(api_key))
         });
     let config = GatewayConfig {
         bind_addr: "127.0.0.1:0"

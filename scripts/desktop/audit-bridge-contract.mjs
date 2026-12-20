@@ -32,6 +32,10 @@ requireMatch('sessions normalize string id/title', /normalizeSessionRows[\s\S]*?
 requireMatch('profile sessions sidebar fallback shape', /\/api\/profiles\/sessions\/sidebar[\s\S]*?recents:\s*\{\s*sessions:\s*\[\]/);
 requireMatch('windowControls custom enabled', /windowControls:\s*\{\s*custom:\s*true/);
 requireMatch('explicit event stub returns unsubscribe function', /const eventStub = \(\) => \(\) => undefined/);
+
+if (/desktop preview|not available in this build|unsupported\(/.test(bridge)) {
+  failures.push('preview wording / unsupported placeholder found in desktop-bridge.js');
+}
 requireMatch('api proxy maps hermes:api via Tauri bridge', /call\(channel, payload\)[\s\S]*?invoke\('hermes_bridge'/);
 
 // Optional upstream root scan: informational unless upstream path available.

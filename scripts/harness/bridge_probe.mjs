@@ -29,9 +29,25 @@ async function check(name, test) {
   }
 }
 const plain = value => JSON.parse(JSON.stringify(value));
-for (const name of ['screenshot', 'gatewayService', 'connections', 'terminal', 'stageFileForAttach', 'then', 'unknownFeature']) {
+await check('screenshot absent on Windows', () => assert.equal(bridge.screenshot, undefined));
+for (const name of ['gatewayService', 'connections', 'terminal', 'stageFileForAttach']) {
+  await check(`${name} is explicit bridge member`, () => assert.ok(['object', 'function'].includes(typeof bridge[name])));
+}
+for (const name of ['then', 'unknownFeature']) {
   await check(name, () => assert.equal(bridge[name], undefined));
 }
+await check('connections registry list/save', async () => {
+  const registry = await bridge.connections.list();
+  assert.ok(Array.isArray(registry.connections));
+  const saved = await bridge.connections.save({ id: 'work', name: 'Work', kind: 'local' });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.registry.primary, 'work');
+});
+await check('gatewayService exposes typed methods', async () => {
+  const state = await bridge.gatewayService.get();
+  assert.equal(typeof state.enabled, 'boolean');
+  assert.equal(typeof bridge.gatewayService.onChanged(() => {}), 'function');
+});
 for (const name of ['setNativeTheme', 'setTitleBarTheme']) {
   await check(name, () => assert.equal(bridge[name](), undefined));
 }
@@ -58,7 +74,7 @@ await check('secret storage capability', async () => assert.equal((await bridge.
 await check('local connection apply', async () => {
   await bridge.applyConnectionConfig({ mode: 'local', profile: 'work' });
   assert.equal((await bridge.getConnectionConfig()).profile, 'work');
-  await assert.rejects(bridge.applyConnectionConfig({ mode: 'ssh' }), /not available/);
+  await assert.rejects(bridge.applyConnectionConfig({ mode: 'ssh' }), /not (available|supported)/);
 });
 reply = { hermesIpc: 'not-found', message: 'backend returned 404' };
 for (const [request, expected] of [

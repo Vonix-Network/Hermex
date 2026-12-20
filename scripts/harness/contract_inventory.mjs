@@ -92,8 +92,10 @@ const gateway = [path.join(repo, 'src/gateway.rs'),
     .map(name => path.join(repo, 'src/gateway', name))].map(read).join('\n');
 const methods = new Set([...gateway.matchAll(/((?:"[a-z][\w.]*"\s*\|\s*)*"[a-z][\w.]*")\s*=>/g)]
   .flatMap(match => [...match[1].matchAll(/"([^"]+)"/g)].map(item => item[1])));
-const web = ['web_server', 'web_media', 'web_fs', 'web_git', 'ui_preferences']
-  .map(name => read(path.join(repo, 'src', name + '.rs'))).join('\n');
+const webFiles = ['ui_preferences', ...fs.readdirSync(path.join(repo, 'src'))
+  .filter(name => /^web_.*\.rs$/.test(name) || name === 'web_server.rs')
+  .map(name => name.replace(/\.rs$/, ''))];
+const web = [...new Set(webFiles)].map(name => read(path.join(repo, 'src', name + '.rs'))).join('\n');
 const paths = new Set([...web.matchAll(/"(\/api\/[\w/.-]+)"/g)].map(match => match[1]));
 const dynamicPaths = [
   '/api/sessions/{param}',

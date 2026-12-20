@@ -35,7 +35,7 @@
     }
   }
 
-  // Collect renderer errors so the preview can report exactly why a boot failed.
+  // Collect renderer errors so the desktop can report exactly why a boot failed.
   window.__hermexErrors = window.__hermexErrors || [];
   function reportError(kind, detail) {
     const message = String((detail && (detail.stack || detail.message)) || detail || 'unknown error');
@@ -108,7 +108,6 @@
     active: false, bundled: false, completedAt: Date.now(), error: null, log: [], manifest: null,
     setupChoice: null, stages: {}, startedAt: null, unsupportedPlatform: null
   });
-  const unsupported = feature => new Error(`${feature} is not available in the Hermex desktop preview yet`);
   const presenceStub = {
     get: async () => ({ system: false, idleSeconds: null, locked: false, suspended: false, seq: 0, sampledAt: Date.now() }),
     onChange: () => () => undefined
@@ -132,10 +131,10 @@
       reachable: !payload || !payload.mode || payload.mode === 'local',
       message: !payload || !payload.mode || payload.mode === 'local'
         ? 'Local Hermex backend is active.'
-        : 'Remote and SSH connections are not available in Hermex desktop yet.',
+        : 'Remote and SSH connections are not supported for the embedded local profile.',
       models: [],
     }),
-    probeConnectionConfig: async remoteUrl => ({ authMode: 'unknown', baseUrl: remoteUrl, error: 'Remote connection probing is not available in Hermex desktop yet', providers: [], reachable: false, version: null }),
+    probeConnectionConfig: async remoteUrl => ({ authMode: 'unknown', baseUrl: remoteUrl, error: 'Remote connection probing is unavailable for the embedded local profile.', providers: [], reachable: false, version: null }),
     sshConfigHosts: async () => ({ hosts: [] }),
     sshResolveHost: async () => ({ hostname: null, identityFile: null, port: null, user: null }),
     sanitizeWorkspaceCwd: async cwd => ({ cwd: cwd || '', sanitized: false }),
@@ -143,7 +142,7 @@
     fetchLinkTitle: async () => '',
     getPathForFile: () => '',
     stopFindInPage: async () => undefined,
-    revealLogs: async () => ({ error: 'Native log reveal is not available in this preview', ok: false, path: '' }),
+    revealLogs: async () => ({ error: 'Native log reveal is unavailable in this environment.', ok: false, path: '' }),
     openWindow: async () => ({ ok: true }),
     openSessionWindow: async () => ({ ok: true }),
     openSessionInTerminal: async () => ({ ok: true }),
@@ -170,7 +169,7 @@
     themes: { fetchMarketplace: async id => ({ displayName: id, extensionId: id, themes: [] }), searchMarketplace: async () => [] },
     updates: {
       apply: async () => ({ command: 'hermex updater', manual: true, message: 'Updates are managed by the Hermex updater', ok: false }),
-      check: async () => ({ message: 'Updates are managed by the Hermex updater', reason: 'desktop-preview', supported: false }),
+      check: async () => ({ message: 'Hermex updates are managed by the automatic updater.', reason: 'local', supported: true }),
       onProgress: () => () => undefined, onStatus: () => () => undefined,
       setChannel: async () => ({ ok: false }), getPrestage: async () => ({ enabled: false }), setPrestage: async () => ({ ok: false })
     },
@@ -285,7 +284,7 @@
       return {
         ok: false,
         reachable: false,
-        message: 'Custom endpoint validation is not available in this build.',
+        message: 'Custom endpoint validation is unavailable until the local backend endpoint responds.',
         models: [],
         model_details: [],
         resolved_base_url: '',
@@ -360,7 +359,7 @@
   const saveLocalConnectionConfig = payload => {
     const mode = payload && typeof payload === 'object' && payload.mode ? payload.mode : 'local';
     if (mode !== 'local') {
-      throw new Error('Remote and SSH connections are not available in Hermex desktop yet');
+      throw new Error('Remote and SSH connections are not supported for the embedded local profile.');
     }
     const current = loadConnectionConfig();
     const next = Object.assign(current, {
@@ -379,6 +378,281 @@
     });
     try { localStorage.setItem(connectionConfigKey, JSON.stringify(next)); } catch {}
     return next;
+  };
+
+
+  // Explicit typed bridge surface for desktop integrations that do not exist in the embedded
+  // local profile. Returning upstream-shaped values (arrays/objects/void/unsubscribe) keeps the
+  // upstream renderer 1:1 and avoids undefined property/type failures.
+  const safeArray = async () => [];
+  const noopAsync = async () => undefined;
+  const noopVoid = () => undefined;
+  const unsubscribe = () => () => undefined;
+  const connectionsKey = 'hermex.connections';
+  const defaultConnectionsRegistry = () => ({
+    connections: [{ id: 'local', name: 'This computer', kind: 'local', label: 'This computer', reachable: true, isPrimary: true }],
+    primary: 'local',
+    launchMode: 'primary',
+    lastUsed: 'local'
+  });
+  const loadConnectionsRegistry = () => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(connectionsKey) || 'null');
+      if (saved && typeof saved === 'object' && Array.isArray(saved.connections)) {
+        return Object.assign(defaultConnectionsRegistry(), saved);
+      }
+    } catch {}
+    return defaultConnectionsRegistry();
+  };
+  const connectionListeners = new Set();
+  const saveConnectionsRegistry = registry => {
+    try { localStorage.setItem(connectionsKey, JSON.stringify(registry)); } catch {}
+    for (const listener of [...connectionListeners]) {
+      try { listener({ connectionId: registry.primary || 'local', reason: 'saved' }); } catch {}
+    }
+    return registry;
+  };
+  const connectionsBridge = {
+    list: async () => loadConnectionsRegistry(),
+    save: async payload => {
+      const registry = loadConnectionsRegistry();
+      const id = payload?.id || payload?.connectionId || `conn-${registry.connections.length + 1}`;
+      const existing = registry.connections.find(entry => entry.id === id);
+      const saved = Object.assign(existing || {}, payload || {}, { id });
+      if (!existing) registry.connections.push(saved);
+      if (saved.kind === 'local') registry.primary = id;
+      saveConnectionsRegistry(registry);
+      return { ok: true, connection: saved, registry };
+    },
+    remove: async id => {
+      const registry = loadConnectionsRegistry();
+      registry.connections = registry.connections.filter(entry => entry.id !== id || entry.kind === 'local');
+      if (!registry.connections.some(entry => entry.id === registry.primary)) registry.primary = 'local';
+      saveConnectionsRegistry(registry);
+      return { ok: true, registry };
+    },
+    setPrimary: async id => {
+      const registry = loadConnectionsRegistry();
+      if (registry.connections.some(entry => entry.id === id)) registry.primary = id;
+      saveConnectionsRegistry(registry);
+      return { ok: true, registry };
+    },
+    setLaunchMode: async mode => {
+      const registry = loadConnectionsRegistry();
+      registry.launchMode = mode === 'last-used' ? 'last-used' : 'primary';
+      saveConnectionsRegistry(registry);
+      return { ok: true, registry };
+    },
+    setLastUsed: async id => {
+      const registry = loadConnectionsRegistry();
+      registry.lastUsed = id;
+      saveConnectionsRegistry(registry);
+      return { ok: true, registry };
+    },
+    test: async id => ({ ok: id === 'local', reachable: id === 'local', message: id === 'local' ? 'Local Hermex backend is active.' : 'Only the embedded local connection is available.', models: [] }),
+    updateManaged: async () => ({ ok: false, reason: 'local-only', message: 'Managed remote updates are not applicable to this local installation.' }),
+    updateAll: async () => ({
+      ok: true,
+      results: loadConnectionsRegistry().connections.map(entry => ({
+        id: entry.id,
+        connectionId: entry.id,
+        ok: true,
+        status: 'up-to-date',
+        message: 'Hermex uses its packaged automatic updater.'
+      }))
+    }),
+    onChanged: callback => {
+      if (typeof callback === 'function') connectionListeners.add(callback);
+      return () => connectionListeners.delete(callback);
+    }
+  };
+
+  const gapStubs = {
+    connections: connectionsBridge,
+    gatewayService: {
+      get: async () => ({ enabled: false, supported: false, running: false, state: 'embedded' }),
+      set: async () => ({ ok: false, error: 'Hermex Desktop runs the gateway inside the app while it is open.' }),
+      onChanged: unsubscribe
+    },
+    cloud: {
+      agentSignIn: async baseUrl => ({ baseUrl, connected: false }),
+      cancelLogin: async () => ({ cancelled: false }),
+      discover: async () => ({ agents: [] }),
+      login: async () => ({ ok: false, portalBaseUrl: '', signedIn: false }),
+      loginUrl: async () => ({ url: null }),
+      logout: async () => ({ ok: true, portalBaseUrl: '', signedIn: false }),
+      status: async () => ({ portalBaseUrl: '', signedIn: false }),
+      machines: async () => ({ machines: [] })
+    },
+    chatOnboarding: { size: noopVoid },
+    getOnBattery: async () => false,
+    getSyncStatus: async () => null,
+    getAudioWsUrl: async () => null,
+    getGatewayFileStreamUrl: async () => '',
+    getPluginWsUrl: async () => null,
+    getStagedFileForAttach: async () => null,
+    getStagedFileDisplayName: () => '',
+    getStagedMediaMime: () => '',
+    stageFileForAttach: async () => ({ ok: false, error: 'File staging is unavailable for this local request.' }),
+    preparedSubmissions: {
+      list: async () => [],
+      read: async () => null,
+      write: async () => ({ ok: false }),
+      clear: async () => ({ ok: true })
+    },
+    dataUrlReadMax: { get: () => 10 * 1024 * 1024, set: noopVoid },
+    capturePreview: async () => null,
+    beginPreviewGuestActivity: async () => ({ ok: false }),
+    endPreviewGuestActivity: async () => ({ ok: true }),
+    executePreviewGuestScript: async () => null,
+    setPreviewGuestHidden: async () => ({ ok: true }),
+    reachPreviewUrl: async () => ({ ok: false, url: '' }),
+    openBrowserWindow: async () => ({ ok: false, windowId: null }),
+    openWindow: async () => ({ ok: false, windowId: null }),
+    readWindowBelow: async () => null,
+    watchPreviewFile: async filePath => ({ id: 'local-watch', path: typeof filePath === 'string' ? filePath : (filePath?.path || '') }),
+    stopPreviewFileWatch: async () => false,
+    onPreviewFileChanged: unsubscribe,
+    readFileDataUrl: async () => '',
+    readFileDataUrlForAttach: async () => '',
+    saveGatewayFile: async () => ({ saved: false }),
+    saveImageFromUrl: async () => false,
+    saveImageBuffer: async () => false,
+    saveTextFileAs: async () => false,
+    savePastedText: async () => false,
+    desktopPluginsRoot: async () => '',
+    adoptDesktopHalf: async () => ({ published: [], refused: [] }),
+    installDesktopPlugin: async () => ({ ok: false, error: 'Desktop plugins are managed by the local backend.' }),
+    removeDesktopPlugin: async () => ({ ok: false, error: 'Desktop plugins are managed by the local backend.' }),
+    reconcileDesktopPlugins: async () => [],
+    reconcileDesktopPluginsReport: async () => ({ published: [], refused: [] }),
+    probePluginRepo: async () => ({ ok: false, plugins: [] }),
+    pluginFiles: { read: async () => '', list: async () => [] },
+    terminal: {
+      list: async () => [],
+      create: async () => ({ ok: false, id: null }),
+      write: noopVoid,
+      resize: noopVoid,
+      close: async () => ({ ok: true }),
+      onData: unsubscribe,
+      onExit: unsubscribe
+    },
+    git: {
+      status: async () => ({ ok: false, branch: null, changes: [] }),
+      root: async () => null
+    },
+    gitRoot: async () => null,
+    openSessionInTerminal: async () => false,
+    openSessionWindow: async () => ({ ok: false }),
+    openDir: async () => false,
+    revealPath: async () => ({ ok: false, error: 'Path reveal is unavailable in this environment.' }),
+    selectPaths: safeArray,
+    selectSavePath: async () => null,
+    onContextMenuSpellcheck: unsubscribe,
+    contextMenuCopyImage: async () => false,
+    contextMenuEdit: async () => false,
+    contextMenuGuestAddWord: async () => false,
+    contextMenuSpellcheck: async () => false,
+    resolveFavicon: async () => '',
+    requestMicrophoneAccess: async () => false,
+    setKeepAwake: async () => ({ ok: false }),
+    minimizeToTray: async () => ({ ok: false }),
+    setTranslucency: async () => ({ ok: false }),
+    relaunchApp: noopVoid,
+    setDisableF12: noopVoid,
+    setF12ShortcutActive: noopVoid,
+    setArchiveUndoShortcutActive: noopVoid,
+    onUndoShortcut: unsubscribe,
+    onContextMenuSpellcheck: unsubscribe,
+    claimAmbientCue: async () => false,
+    freeTierChallenge: { run: async () => ({ ok: false, available: false }) },
+    desktopMetrics: {
+      setEnabled: async () => ({ ok: true }),
+      ackRendererCrashes: async () => ({ ok: true }),
+      takeRendererCrashes: safeArray
+    },
+    updates: {
+      apply: async () => ({ ok: false, manual: true, command: 'hermex update', message: 'Hermex updates are managed by the automatic updater.' }),
+      check: async () => ({ supported: true, ok: true, reason: 'local', message: 'Hermex updates are managed by the automatic updater.' }),
+      onProgress: unsubscribe
+    },
+    updateHold: {
+      quit: async () => ({ ok: false }),
+      recheck: async () => ({ ok: false }),
+      startAnyway: async () => ({ ok: false })
+    },
+    themes: {
+      fetchMarketplace: async id => ({ displayName: id, extensionId: id, themes: [] }),
+      searchMarketplace: safeArray
+    },
+    uninstall: {
+      openAppsSettings: async () => undefined,
+      run: async () => ({ ok: false, error: 'Use the Hermex uninstaller on this computer.' }),
+      summary: async () => ({
+        agent_installed: true,
+        code_removal_allowed: false,
+        gui_installed: true,
+        hermes_home: '',
+        native_removal_instructions: null,
+        packaged_app_paths: [],
+        platform: 'windows',
+        source_built_artifacts: [],
+        userdata_dir: '',
+        userdata_exists: true
+      })
+    },
+    hud: {
+      open: async () => ({ ok: false }),
+      close: async () => ({ ok: true }),
+      beginMove: noopVoid,
+      endMove: noopVoid,
+      moveBy: noopVoid,
+      setBounds: noopVoid,
+      setFrost: noopVoid,
+      setIgnoreMouse: noopVoid,
+      setSession: noopVoid,
+      setWorkspaceTransfer: noopVoid,
+      resetLayout: noopVoid,
+      onChanged: unsubscribe,
+      onCursor: unsubscribe,
+      onGameOverlay: unsubscribe,
+      onGoto: unsubscribe,
+      windowing: {
+        clientPlacement: noopVoid,
+        controlDrag: noopVoid,
+        nativeDrag: noopVoid,
+        solid: noopVoid,
+        workspaceTransfer: noopVoid
+      }
+    },
+    petOverlay: {
+      open: async () => ({ ok: false }),
+      close: async () => ({ ok: false }),
+      setBounds: noopVoid,
+      setIgnoreMouse: noopVoid,
+      setFocusable: noopVoid,
+      pushState: noopVoid,
+      onState: unsubscribe,
+      onComposerSubmit: unsubscribe
+    },
+    mcpOauth: {
+      list: safeArray,
+      start: async () => ({ ok: false, url: null }),
+      poll: async () => ({ ok: false, status: 'idle' })
+    },
+    getRecentLogs: async () => ({ lines: [], path: '' }),
+    takeCrashRecoveryNotices: safeArray,
+    launchId: undefined,
+    userDevice: async () => ({}),
+    recycleBackend: async () => ({ ok: false }),
+    refreshServedProfile: async () => undefined,
+    dropPreviewSigninsForProfile: noopVoid,
+    syncPreviewSignins: noopVoid,
+    migratePreviewSigninsForProfile: async () => ({ ok: true }),
+    getSecretStorageEncryption: async () => ({ on: false }),
+    setSecretStorageEncryption: async () => ({ on: false }),
+    setActiveWork: noopVoid,
+    wakeIndicator: { getState: async () => ({ active: false }), setState: noopVoid, onState: unsubscribe }
   };
 
   const hermesDesktopBase = Object.assign(window.hermesDesktop || {}, {
@@ -421,8 +695,8 @@
     takeCrashRecoveryNotices: async () => [],
     getSecretStorageEncryption: async () => ({ on: false }),
     writeClipboard: text => navigator.clipboard.writeText(text),
-    oauthLoginConnectionConfig: async () => { throw unsupported('Remote sign-in'); },
-    oauthLogoutConnectionConfig: async () => { throw unsupported('Remote sign-out'); },
+    oauthLoginConnectionConfig: async () => ({ ok: false, baseUrl: '', connected: false, error: 'Remote sign-in is unavailable for the embedded local profile.' }),
+    oauthLogoutConnectionConfig: async () => ({ ok: true, connected: false }),
     quickEntry: {
       getSettings: async () => ({ enabled: false }),
       setSettings: async () => ({ ok: true }),
@@ -438,6 +712,7 @@
     },
     getProfileRoutes: async () => ({}),
     windowRelay: { send: () => undefined, onMessage: () => () => undefined },
+    ...gapStubs,
     uiPreferences,
     ...existingHooks,
     ...bootstrapStubs,

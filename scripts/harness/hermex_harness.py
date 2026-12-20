@@ -304,8 +304,28 @@ def main() -> int:
         check("/api/providers/custom-endpoints 200 endpoints array", status == 200 and isinstance(endpoints, list), f"status={status} body={str(body)[:140]}")
         if isinstance(endpoints, list):
             check("custom endpoints entries carry models/model_details arrays", all(isinstance(e.get("models"), list) and isinstance(e.get("model_details", []), list) for e in endpoints), str(endpoints)[:160])
-        status, body, _ = api.request("POST", "/api/providers/custom-endpoints/validate", {"base_url": "http://127.0.0.1:1/v1", "model": "test"})
-        check("/api/providers/custom-endpoints/validate models array", isinstance(body, dict) and isinstance(body.get("models"), list), f"status={status} body={str(body)[:160]}")
+        # live validation against an in-process mock OpenAI-compatible /v1/models server
+        import http.server, threading
+        class MockModels(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                payload = json.dumps({"data": [{"id": "mock-model-a"}, {"id": "mock-model-b"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            def log_message(self, *args):
+                pass
+        mock = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockModels)
+        mock_port = mock.server_address[1]
+        threading.Thread(target=mock.serve_forever, daemon=True).start()
+        try:
+            status, body, _ = api.request("POST", "/api/providers/custom-endpoints/validate", {"base_url": f"http://127.0.0.1:{mock_port}/v1", "api_key": "sk-test"})
+            check("custom-endpoints/validate live probe finds models", status == 200 and isinstance(body, dict) and body.get("ok") is True and body.get("reachable") is True and body.get("models") == ["mock-model-a", "mock-model-b"] and isinstance(body.get("model_details"), list), f"status={status} body={str(body)[:200]}")
+            status, body, _ = api.request("POST", "/api/providers/custom-endpoints/validate", {"base_url": "http://127.0.0.1:1/v1"})
+            check("custom-endpoints/validate unreachable structured error", status == 200 and isinstance(body, dict) and body.get("ok") is False and body.get("reachable") is False and body.get("models") == [] and body.get("model_details") == [], f"status={status} body={str(body)[:200]}")
+        finally:
+            mock.shutdown()
 
         # sessions/cron/profiles/skills/tools/settings surface (shape checks)
         status, body, _ = api.request("GET", "/api/sessions?limit=5&offset=0&min_messages=0&archived=exclude&order=recent")
@@ -395,7 +415,7 @@ def main() -> int:
                     "shared_metrics.status", "shared_metrics.set",
                     "free_tier.status", "free_tier.ack_notice",
                     "billing.state", "subscription.state",
-                    "vault.list", "i18n.languages",
+                    "vault.list", "i18n.languages", "__chat_smoke",
                 ]
                 probe = subprocess.run(
                     ["node", str(probe_script), f"ws://127.0.0.1:{gw_port}/api/ws", ticket, *methods],
@@ -423,6 +443,8 @@ def main() -> int:
                                 check(f"RPC {method} typed state", isinstance(result, dict), str(result)[:180])
                             elif method == "subscription.state":
                                 check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("ok"), bool), str(result)[:180])
+                            elif method == "__chat_smoke":
+                                check("RPC session.create(desktop)+prompt.submit accepted (no invalid_params)", isinstance(result, dict) and isinstance(result.get("session_id"), str) and bool(result.get("session_id")), str(result)[:180])
                             elif method == "vault.list":
                                 check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("items"), list), str(result)[:180])
                             else:

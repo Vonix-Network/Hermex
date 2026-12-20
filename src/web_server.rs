@@ -1915,16 +1915,119 @@ fn custom_endpoints_route(state: &Arc<ServerState>, request: &Request) -> Respon
             Ok(body) => body,
             Err(response) => return response,
         };
-        let base_url = body.get("base_url").and_then(Value::as_str).unwrap_or("");
+        let base_url = body
+            .get("base_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if base_url.is_empty() {
+            return Response::json(
+                200,
+                &json!({
+                    "ok": false,
+                    "reachable": false,
+                    "message": "Enter the endpoint URL first.",
+                    "models": [],
+                    "model_details": [],
+                    "resolved_base_url": "",
+                }),
+            );
+        }
+        if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+            return Response::json(
+                200,
+                &json!({
+                    "ok": false,
+                    "reachable": false,
+                    "message": "Endpoint URL must start with http:// or https://.",
+                    "models": [],
+                    "model_details": [],
+                    "resolved_base_url": base_url,
+                }),
+            );
+        }
+        let api_key = body
+            .get("api_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let trimmed = base_url.trim_end_matches('/').to_owned();
+        let candidates = if trimmed.ends_with("/v1") {
+            vec![format!("{trimmed}/models")]
+        } else {
+            vec![format!("{trimmed}/v1/models"), format!("{trimmed}/models")]
+        };
+        let transport = crate::provider::auth::HttpOAuthTransport;
+        let mut last_error = String::new();
+        for url in &candidates {
+            match transport.get(url, api_key.as_deref(), std::time::Duration::from_secs(6)) {
+                Ok(response) if (200..300).contains(&response.status) => {
+                    let parsed: Option<Value> = serde_json::from_slice(&response.body).ok();
+                    let mut models: Vec<String> = Vec::new();
+                    if let Some(value) = parsed {
+                        if let Some(data) = value.get("data").and_then(Value::as_array) {
+                            for item in data {
+                                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                                    if !id.trim().is_empty() && !models.iter().any(|m| m == id) {
+                                        models.push(id.to_owned());
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(list) = value.get("models").and_then(Value::as_array) {
+                            for item in list {
+                                let id = item
+                                    .as_str()
+                                    .or_else(|| item.get("id").and_then(Value::as_str))
+                                    .or_else(|| item.get("name").and_then(Value::as_str));
+                                if let Some(id) = id {
+                                    if !id.trim().is_empty() && !models.iter().any(|m| m == id) {
+                                        models.push(id.to_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let details: Vec<Value> = models
+                        .iter()
+                        .map(|id| json!({"id": id, "label": id, "context_length": null}))
+                        .collect();
+                    let message = if models.is_empty() {
+                        format!("Connected to {url}, but no models were returned.")
+                    } else {
+                        format!("Connected to {url}: found {} model(s).", models.len())
+                    };
+                    return Response::json(
+                        200,
+                        &json!({
+                            "ok": true,
+                            "reachable": true,
+                            "message": message,
+                            "models": models,
+                            "model_details": details,
+                            "resolved_base_url": trimmed,
+                        }),
+                    );
+                }
+                Ok(response) => {
+                    last_error = format!("{url} returned HTTP {}", response.status);
+                }
+                Err(error) => {
+                    last_error = error.to_string();
+                }
+            }
+        }
         return Response::json(
             200,
             &json!({
                 "ok": false,
                 "reachable": false,
-                "message": "Custom endpoint validation requires a live network probe (not available in this build).",
+                "message": if last_error.is_empty() { "Could not reach the endpoint.".to_owned() } else { format!("Could not reach the endpoint: {last_error}") },
                 "models": [],
                 "model_details": [],
-                "resolved_base_url": base_url,
+                "resolved_base_url": trimmed,
             }),
         );
     }

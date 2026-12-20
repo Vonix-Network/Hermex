@@ -36,6 +36,25 @@ function rpc(method, params = {}) {
 socket.addEventListener('open', async () => {
   try {
     for (const method of methods) {
+      if (method === '__chat_smoke') {
+        try {
+          const created = await rpc('session.create', { source: 'desktop', profile: 'default', cols: 96, fast: false });
+          if (!created || !created.result) {
+            out.results[method] = { ok: false, error: created && created.error ? created.error : 'session.create failed' };
+            continue;
+          }
+          const sessionId = created.result.session_id || created.result.id;
+          const submitted = await rpc('prompt.submit', { session_id: sessionId, text: 'hello', input_id: 'harness-input-1', surface: 'desktop' });
+          if (submitted && Object.prototype.hasOwnProperty.call(submitted, 'result')) {
+            out.results[method] = { ok: true, result: { session_id: sessionId, admission: submitted.result } };
+          } else {
+            out.results[method] = { ok: false, error: submitted && submitted.error ? submitted.error : submitted };
+          }
+        } catch (error) {
+          out.results[method] = { ok: false, error: String(error && error.message || error) };
+        }
+        continue;
+      }
       const reply = await rpc(method, { sessionless: method.startsWith('onboarding.') || method.startsWith('shared_metrics.') || method.startsWith('free_tier.') ? true : undefined });
       if (reply && Object.prototype.hasOwnProperty.call(reply, 'result')) {
         out.results[method] = { ok: true, result: reply.result };

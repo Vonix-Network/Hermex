@@ -569,7 +569,6 @@ pub struct CanonicalProfilesResult {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SessionCreateParams {
     #[serde(default)]
     pub profile: Option<String>,
@@ -6986,17 +6985,20 @@ impl GatewayState {
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
         self.authorize(connection, &id, "session:create")?;
         self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
-        if !["cli", "tui", "gui", "acp", "tool", "oneshot"].contains(&params.source.as_str()) {
+        if ![
+            "cli", "tui", "gui", "acp", "tool", "oneshot", "desktop", "webapp",
+        ]
+        .contains(&params.source.as_str())
+        {
             return Err(invalid_params(id, "source is not supported"));
         }
-        if params.api_key.is_some()
-            || params.client_env.is_some()
-            || params.provider.is_some()
-            || params.base_url.is_some()
-        {
+        // Desktop / canonical session.create may carry provider/model override hints; the gateway
+        // uses its configured provider route, so tolerate (ignore) those fields instead of rejecting
+        // the whole session create with invalid_params. Only an explicit client_env map is refused.
+        if params.client_env.is_some() {
             return Err(invalid_params(
                 id,
-                "provider, base_url, api_key, and client_env are unsupported by this candidate",
+                "client_env is unsupported by this candidate",
             ));
         }
         let client = match params.client.as_ref() {

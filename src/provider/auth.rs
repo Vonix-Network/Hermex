@@ -714,6 +714,55 @@ impl OAuthHttp for HttpOAuthTransport {
     }
 }
 
+impl HttpOAuthTransport {
+    /// Minimal GET JSON transport for endpoint validation/discovery (verified TLS for https).
+    pub fn get(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        timeout: Duration,
+    ) -> Result<HttpResponse, OAuthError> {
+        let parsed = parse_http_url(url)?;
+        let auth = bearer
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| format!("Authorization: Bearer {value}\r\n"))
+            .unwrap_or_default();
+        let request = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs/1.0.8\r\nAccept: application/json\r\n{}Connection: close\r\n\r\n",
+            parsed.request_target, parsed.authority, auth
+        );
+        let addresses = (parsed.host.as_str(), parsed.port)
+            .to_socket_addrs()
+            .map_err(|error| OAuthError::new(format!("cannot resolve {url}: {error}")))?;
+        let mut last_error = None;
+        let mut tcp = None;
+        for address in addresses {
+            match TcpStream::connect_timeout(&address, timeout) {
+                Ok(stream) => {
+                    tcp = Some(stream);
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let tcp = tcp.ok_or_else(|| {
+            OAuthError::new(format!(
+                "cannot connect to {url}: {}",
+                last_error
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "no address resolved".into())
+            ))
+        })?;
+        let mut stream = HttpStream::establish(parsed.secure, tcp, &parsed.host, timeout, None)
+            .map_err(|error| OAuthError::new(format!("cannot establish {url}: {error}")))?;
+        stream
+            .write_all(request.as_bytes())
+            .and_then(|()| stream.flush())
+            .map_err(|error| OAuthError::new(format!("cannot send request to {url}: {error}")))?;
+        read_http_response(BufReader::new(stream), url)
+    }
+}
+
 struct ParsedHttpUrl {
     secure: bool,
     host: String,

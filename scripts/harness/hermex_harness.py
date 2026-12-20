@@ -183,7 +183,7 @@ def main() -> int:
         print("\n=== CLI / profile ===")
         result = run_cli(binary, env, ["--version"])
         check("--version succeeds", result.returncode == 0, result.stderr.strip()[:180])
-        check("--version mentions Hermes v1.0.7", "Hermes Agent v1.0.7" in result.stdout, result.stdout.splitlines()[0] if result.stdout else "")
+        check("--version mentions Hermes v1.0.8", "Hermes Agent v1.0.8" in result.stdout, result.stdout.splitlines()[0] if result.stdout else "")
 
         result = run_cli(binary, env, ["--help"])
         check("--help succeeds", result.returncode == 0 and len(result.stdout) > 2000, f"{len(result.stdout)} chars")
@@ -313,24 +313,26 @@ def main() -> int:
         if isinstance(body, dict) and isinstance(body.get("sessions"), list):
             check("session rows have string id", all(isinstance(s.get("id"), str) and s.get("id") for s in body["sessions"]), str(body["sessions"])[:140])
 
-        for label, path, kind in [
-            ("cron jobs array", "/api/cron/jobs", list),
-            ("profiles array", "/api/profiles", None),
-            ("skills array", "/api/skills", None),
-            ("toolsets array", "/api/tools/toolsets", None),
-            ("logs shape", "/api/logs", dict),
-            ("analytics shape", "/api/analytics/usage?days=7", dict),
-        ]:
-            status, body, _ = api.request("GET", path)
-            if status == 200:
-                if kind is list:
-                    check(f"{label} 200 list", isinstance(body, list) or (isinstance(body, dict) and any(isinstance(v, list) for v in body.values())), str(body)[:140])
-                elif kind is dict:
-                    check(f"{label} 200 object", isinstance(body, dict), str(body)[:140])
-                else:
-                    check(f"{label} 200", body is not None, str(body)[:140])
-            else:
-                bad(f"{label} 200", f"status={status} body={str(body)[:140]}")
+        status, skills_body, _ = api.request("GET", "/api/skills")
+        check("skills 200 array", status == 200 and isinstance(skills_body, list) and len(skills_body) >= 40, f"status={status} count={len(skills_body) if isinstance(skills_body, list) else None}")
+        status, toolsets_body, _ = api.request("GET", "/api/tools/toolsets")
+        check("toolsets 200 array", status == 200 and isinstance(toolsets_body, list), f"status={status} body={str(toolsets_body)[:140]}")
+        status, logs_body, _ = api.request("GET", "/api/logs")
+        check("logs 200 {file,lines[]}", status == 200 and isinstance(logs_body, dict) and isinstance(logs_body.get("file"), str) and isinstance(logs_body.get("lines"), list), f"status={status} body={str(logs_body)[:140]}")
+        status, analytics_body, _ = api.request("GET", "/api/analytics/usage?days=7")
+        check("analytics 200 typed arrays", status == 200 and isinstance(analytics_body, dict) and isinstance(analytics_body.get("by_model"), list) and isinstance(analytics_body.get("daily"), list) and isinstance((analytics_body.get("skills") or {}).get("top_skills"), list) and isinstance(analytics_body.get("totals"), dict), f"status={status} body={str(analytics_body)[:140]}")
+        status, profiles_body, _ = api.request("GET", "/api/profiles")
+        prof0 = (profiles_body.get("profiles") or [{}])[0] if isinstance(profiles_body, dict) else {}
+        check("profiles 200 typed profile", status == 200 and isinstance(profiles_body, dict) and isinstance(profiles_body.get("profiles"), list) and isinstance(prof0.get("has_env"), bool) and isinstance(prof0.get("skill_count"), int), str(profiles_body)[:140])
+        status, side_body, _ = api.request("GET", "/api/profiles/sessions/sidebar")
+        recents = (side_body.get("recents") or {}) if isinstance(side_body, dict) else {}
+        check("profiles/sessions/sidebar shape", status == 200 and isinstance(side_body, dict) and isinstance(recents.get("sessions"), list) and isinstance((side_body.get("cron") or {}).get("sessions"), list) and isinstance((side_body.get("messaging") or {}).get("sessions"), list), f"status={status} body={str(side_body)[:140]}")
+        status, ps_body, _ = api.request("GET", "/api/profiles/sessions")
+        check("profiles/sessions list shape", status == 200 and isinstance(ps_body, dict) and isinstance(ps_body.get("sessions"), list), f"status={status} body={str(ps_body)[:140]}")
+        status, pr_body, _ = api.request("POST", "/api/profiles/sessions/pull-requests", {"ids": []})
+        check("profiles/sessions/pull-requests shape", status == 200 and isinstance(pr_body, dict) and isinstance(pr_body.get("pull_requests"), dict) and isinstance(pr_body.get("scanned"), list), f"status={status} body={str(pr_body)[:140]}")
+        status, cron_body, _ = api.request("GET", "/api/cron/jobs")
+        check("cron jobs array 200 list", status == 200 and isinstance(cron_body, list), f"status={status} body={str(cron_body)[:140]}")
 
         # logout delete env
         status, body, _ = api.request("DELETE", "/api/env", {"key": "OPENROUTER_API_KEY"})

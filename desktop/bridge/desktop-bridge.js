@@ -206,6 +206,12 @@
     }));
 
   const normalizeApiValue = (path, value) => {
+    if (path.startsWith('/api/skills') && value && !Array.isArray(value) && Array.isArray(value.skills)) {
+      return value.skills;
+    }
+    if (path.startsWith('/api/tools/toolsets') && value && !Array.isArray(value) && Array.isArray(value.toolsets)) {
+      return value.toolsets;
+    }
     if (path.startsWith('/api/profiles/sessions/sidebar') && value && typeof value === 'object') {
       for (const slice of ['recents', 'cron', 'messaging']) {
         const entry = value[slice] && typeof value[slice] === 'object' ? value[slice] : {};
@@ -255,13 +261,23 @@
     if (path.startsWith('/api/sessions/search')) return { results: [] };
     if (path.startsWith('/api/sessions')) return { sessions: [], total: 0 };
     if (path.startsWith('/api/tools/terminal/backends')) return { backends: [] };
+    if (path.startsWith('/api/tools/toolsets')) return [];
     if (path.startsWith('/api/config')) return { issues: [] };
-    if (path.startsWith('/api/skills')) return { skills: [] };
+    if (path.startsWith('/api/skills')) return [];
     if (path.startsWith('/api/cron/jobs')) {
       return path.includes('/runs') ? { runs: [] } : [];
     }
     if (path.startsWith('/api/cron/delivery-targets')) return { targets: [] };
     if (path.startsWith('/api/cron')) return { jobs: [] };
+    if (path.startsWith('/api/logs')) return { file: '', lines: [] };
+    if (path.startsWith('/api/analytics/usage')) {
+      return {
+        by_model: [], daily: [], period_days: 30,
+        skills: { summary: { distinct_skills_used: 0, total_skill_actions: 0, total_skill_edits: 0, total_skill_loads: 0 }, top_skills: [] },
+        tools: [],
+        totals: { total_actual_cost: 0, total_api_calls: null, total_cache_read: null, total_estimated_cost: 0, total_input: null, total_output: null, total_reasoning: null, total_sessions: 0 }
+      };
+    }
     if (path.startsWith('/api/model/options')) return { providers: [], model: null, provider: null };
     if (path.startsWith('/api/model/info')) return { provider: null, model: null, context_window: null };
     if (path.startsWith('/api/model/auxiliary')) return { tasks: {} };

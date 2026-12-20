@@ -2064,18 +2064,86 @@ fn cron_jobs_route(request: &Request) -> Response {
     }
 }
 
+fn session_info_json(summary: &crate::persistence::SessionSummary) -> Value {
+    json!({
+        "id": summary.id,
+        "title": summary.title.clone().unwrap_or_default(),
+        "profile": summary.profile,
+        "model": summary.model,
+        "started_at": summary.started_at,
+        "ended_at": summary.ended_at,
+        "end_reason": summary.end_reason,
+        "archived": summary.archived,
+        "message_count": summary.message_count,
+        "last_active_at": summary.last_active_at,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cwd": null,
+        "git_branch": null,
+        "git_repo_root": null,
+        "project_id": null,
+    })
+}
+
+fn stored_profile_sessions(state: &Arc<ServerState>) -> Vec<Value> {
+    let home = state.config.profile.clone();
+    crate::persistence::SessionStore::open(&home)
+        .and_then(|store| store.list(200))
+        .map(|sessions| sessions.iter().map(session_info_json).collect())
+        .unwrap_or_default()
+}
+
+fn profiles_sessions_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    if request.method != "GET" && request.method != "POST" {
+        return method_not_allowed(&request.method, "GET, POST");
+    }
+    let path = request.path.as_str();
+    if path.starts_with("/api/profiles/sessions/sidebar") {
+        let rows = stored_profile_sessions(state);
+        return Response::json(
+            200,
+            &json!({
+                "recents": {"sessions": rows},
+                "cron": {"sessions": []},
+                "messaging": {"sessions": []},
+                "errors": [],
+            }),
+        );
+    }
+    if path.starts_with("/api/profiles/sessions/pull-requests") {
+        return Response::json(200, &json!({"pull_requests": {}, "scanned": []}));
+    }
+    let rows = stored_profile_sessions(state);
+    let total = rows.len();
+    Response::json(
+        200,
+        &json!({
+            "sessions": rows,
+            "total": total,
+            "offset": 0,
+            "limit": 40,
+            "has_more": false,
+        }),
+    )
+}
+
 fn profiles_route(state: &Arc<ServerState>, request: &Request) -> Response {
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
     let home = &state.config.profile;
     let route = configured_provider_route(home);
+    let skill_count = std::fs::read_dir(home.home.join("skills"))
+        .map(|entries| entries.flatten().count())
+        .unwrap_or(0);
     let profile = json!({
         "name": home.name,
         "is_default": true,
         "path": home.home.to_string_lossy(),
         "model": route.as_ref().map(|route| route.model.clone()).unwrap_or_default(),
         "provider": route.as_ref().map(|route| route.provider.clone()).unwrap_or_default(),
+        "has_env": home.home.join(".env").is_file(),
+        "skill_count": skill_count,
     });
     Response::json(
         200,
@@ -2133,14 +2201,14 @@ fn skills_route(state: &Arc<ServerState>, request: &Request) -> Response {
         }
     }
     visit(&root, &mut skills);
-    Response::json(200, &json!({"skills": skills}))
+    Response::json(200, &json!(skills))
 }
 
 fn toolsets_route(request: &Request) -> Response {
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
-    Response::json(200, &json!({"toolsets": []}))
+    Response::json(200, &json!([]))
 }
 
 fn logs_route(state: &Arc<ServerState>, request: &Request) -> Response {
@@ -2150,10 +2218,8 @@ fn logs_route(state: &Arc<ServerState>, request: &Request) -> Response {
     Response::json(
         200,
         &json!({
-            "logs": [],
+            "file": state.config.profile.home.join("logs").to_string_lossy(),
             "lines": [],
-            "files": [],
-            "path": state.config.profile.home.join("logs").to_string_lossy(),
         }),
     )
 }
@@ -2168,7 +2234,31 @@ fn analytics_route(request: &Request) -> Response {
         .unwrap_or(30);
     Response::json(
         200,
-        &json!({"days": days, "rows": [], "totals": {}, "sessions": []}),
+        &json!({
+            "by_model": [],
+            "daily": [],
+            "period_days": days,
+            "skills": {
+                "summary": {
+                    "distinct_skills_used": 0,
+                    "total_skill_actions": 0,
+                    "total_skill_edits": 0,
+                    "total_skill_loads": 0,
+                },
+                "top_skills": [],
+            },
+            "tools": [],
+            "totals": {
+                "total_actual_cost": 0.0,
+                "total_api_calls": null,
+                "total_cache_read": null,
+                "total_estimated_cost": 0.0,
+                "total_input": null,
+                "total_output": null,
+                "total_reasoning": null,
+                "total_sessions": 0,
+            },
+        }),
     )
 }
 
@@ -2639,6 +2729,8 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
         custom_endpoints_route(state, request)
     } else if request.path == "/api/cron/jobs" || request.path == "/api/cron/jobs/" {
         cron_jobs_route(request)
+    } else if request.path.starts_with("/api/profiles/sessions") {
+        profiles_sessions_route(state, request)
     } else if request.path == "/api/profiles" || request.path == "/api/profiles/" {
         profiles_route(state, request)
     } else if request.path == "/api/skills" || request.path == "/api/skills/" {

@@ -1535,6 +1535,232 @@ fn status_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
     )
 }
 
+fn model_option_from_env(
+    home: &std::path::Path,
+    current_provider: Option<&str>,
+    current_model: Option<&str>,
+) -> Vec<Value> {
+    let env = read_profile_env(home);
+    let rows = [
+        (
+            "OPENROUTER_API_KEY",
+            "openrouter",
+            "OpenRouter",
+            "openrouter/auto",
+        ),
+        (
+            "FIREWORKS_API_KEY",
+            "fireworks",
+            "Fireworks AI",
+            "accounts/fireworks/models/llama-v3p3-70b-instruct",
+        ),
+        ("OPENAI_API_KEY", "openai", "OpenAI", "gpt-4o-mini"),
+        (
+            "GEMINI_API_KEY",
+            "gemini",
+            "Google Gemini",
+            "gemini-2.5-flash",
+        ),
+        (
+            "GOOGLE_API_KEY",
+            "gemini",
+            "Google Gemini",
+            "gemini-2.5-flash",
+        ),
+        ("XAI_API_KEY", "xai", "xAI Grok", "grok-4-fast"),
+        (
+            "ANTHROPIC_API_KEY",
+            "anthropic",
+            "Anthropic",
+            "claude-sonnet-4-5",
+        ),
+        (
+            "NOUS_API_KEY",
+            "nous",
+            "Nous Portal",
+            "Hermes-3-Llama-3.1-70B",
+        ),
+    ];
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut providers = Vec::new();
+    for (env_key, slug, name, default_model) in rows {
+        if env
+            .get(env_key)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+            && seen.insert(slug.to_owned())
+        {
+            let is_current = current_provider == Some(slug);
+            providers.push(json!({
+                "slug": slug,
+                "name": name,
+                "models": [default_model],
+                "total_models": 1,
+                "is_current": is_current,
+                "auth_type": "api_key",
+                "authenticated": true,
+                "key_env": env_key,
+                "source": "api_key",
+            }));
+        }
+    }
+    if let Some(provider) = current_provider {
+        if !provider.is_empty() && seen.insert(provider.to_owned()) {
+            let model = current_model.unwrap_or("").to_owned();
+            let models: Vec<Value> = if model.is_empty() {
+                vec![]
+            } else {
+                vec![json!(model)]
+            };
+            providers.push(json!({
+                "slug": provider,
+                "name": provider,
+                "models": models,
+                "total_models": models.len(),
+                "is_current": true,
+                "auth_type": "api_key",
+                "authenticated": true,
+                "source": "config",
+            }));
+        }
+    }
+    providers
+}
+
+fn model_default_for_provider(slug: &str) -> &'static str {
+    match slug {
+        "openrouter" => "openrouter/auto",
+        "fireworks" => "accounts/fireworks/models/llama-v3p3-70b-instruct",
+        "openai" => "gpt-4o-mini",
+        "gemini" => "gemini-2.5-flash",
+        "xai" => "grok-4-fast",
+        "anthropic" => "claude-sonnet-4-5",
+        "nous" => "Hermes-3-Llama-3.1-70B",
+        _ => "",
+    }
+}
+
+fn model_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
+    use crate::config_store::{ConfigLayer, ConfigStore, OnReadError};
+    let home = &state.config.profile;
+    let route = configured_provider_route(home);
+    let current_provider = route.as_ref().map(|route| route.provider.clone());
+    let current_model = route.as_ref().map(|route| route.model.clone());
+    match (request.path.as_str(), request.method.as_str()) {
+        ("/api/model/options", "GET") | ("/api/model/options", "HEAD") => {
+            let rows = model_option_from_env(
+                &home.home,
+                current_provider.as_deref(),
+                current_model.as_deref(),
+            );
+            let model = current_model.or_else(|| {
+                rows.first()
+                    .and_then(|row| row.get("models"))
+                    .and_then(Value::as_array)
+                    .and_then(|models| models.first())
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+            let provider = current_provider.or_else(|| {
+                rows.first()
+                    .and_then(|row| row.get("slug"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+            Response::json(
+                200,
+                &json!({
+                    "providers": rows,
+                    "model": model,
+                    "provider": provider,
+                }),
+            )
+        }
+        ("/api/model/recommended-default", "GET") | ("/api/model/recommended-default", "HEAD") => {
+            let provider = query_param(&request.path, "provider").unwrap_or_default();
+            Response::json(
+                200,
+                &json!({
+                    "provider": provider,
+                    "model": model_default_for_provider(&provider),
+                    "free_tier": null,
+                }),
+            )
+        }
+        ("/api/model/info", "GET") | ("/api/model/info", "HEAD") => Response::json(
+            200,
+            &json!({
+                "provider": current_provider,
+                "model": current_model,
+                "context_window": null,
+            }),
+        ),
+        ("/api/model/set", "POST") => {
+            let body = match oauth_json_body(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let Some(provider) = body.get("provider").and_then(Value::as_str) else {
+                return Response::error(400, "provider is required");
+            };
+            let Some(model) = body.get("model").and_then(Value::as_str) else {
+                return Response::error(400, "model is required");
+            };
+            let store = ConfigStore::for_home(home.home.clone());
+            let mut raw = match store.read(ConfigLayer::Raw, OnReadError::Empty, false, true) {
+                Ok(value) => value,
+                Err(error) => return Response::error(500, &error.to_string()),
+            };
+            if !matches!(raw, serde_yaml::Value::Mapping(_)) {
+                raw = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+            }
+            let mut json_value = serde_json::to_value(&raw).unwrap_or_else(|_| json!({}));
+            let Some(root) = json_value.as_object_mut() else {
+                return Response::error(500, "config root is not an object");
+            };
+            let model_section = root.entry("model".to_owned()).or_insert_with(|| json!({}));
+            if !model_section.is_object() {
+                *model_section = json!({});
+            }
+            if let Some(section) = model_section.as_object_mut() {
+                section.insert("provider".to_owned(), json!(provider));
+                section.insert("default".to_owned(), json!(model));
+            }
+            let new_raw = match serde_yaml::to_value(&json_value) {
+                Ok(value) => value,
+                Err(error) => return Response::error(500, &error.to_string()),
+            };
+            match crate::config::atomic_write(&store.config_path(), &new_raw) {
+                Ok(()) => {
+                    store.invalidate();
+                    Response::json(
+                        200,
+                        &json!({"ok": true, "provider": provider, "model": model}),
+                    )
+                }
+                Err(error) => Response::error(500, &error.to_string()),
+            }
+        }
+        _ => Response::error(404, "not found"),
+    }
+}
+
+fn query_param(path: &str, key: &str) -> Option<String> {
+    let (_, query) = path.split_once('?')?;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name == key {
+            return Some(
+                value
+                    .replace("%20", " ")
+                    .replace("%2F", "/")
+                    .replace("%2f", "/"),
+            );
+        }
+    }
+    None
+}
+
 fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response {
     if request.method != "GET" && request.method != "HEAD" {
         return method_not_allowed(&request.method, "GET, HEAD");
@@ -1994,6 +2220,8 @@ async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -
             .unwrap_or_else(|| Response::error(404, "not found"))
     } else if request.path == "/api/ui-preferences" {
         crate::ui_preferences::handle(request, &state.config.profile)
+    } else if request.path.starts_with("/api/model/") {
+        model_api_route(state, request)
     } else if request.path == "/api/config" || request.path.starts_with("/api/config/") {
         config_api_route(state, request)
     } else if request.path == "/api/env" || request.path == "/api/env/reveal" {

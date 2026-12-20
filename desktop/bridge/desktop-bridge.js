@@ -180,7 +180,14 @@
     if (path.startsWith('/api/tools/terminal/backends')) return { backends: [] };
     if (path.startsWith('/api/config')) return { issues: [] };
     if (path.startsWith('/api/skills')) return { skills: [] };
+    if (path.startsWith('/api/cron/jobs')) {
+      return path.includes('/runs') ? { runs: [] } : [];
+    }
+    if (path.startsWith('/api/cron/delivery-targets')) return { targets: [] };
     if (path.startsWith('/api/cron')) return { jobs: [] };
+    if (path.startsWith('/api/model/options')) return { providers: [], model: null, provider: null };
+    if (path.startsWith('/api/model/info')) return { provider: null, model: null, context_window: null };
+    if (path.startsWith('/api/model/auxiliary')) return { tasks: {} };
     if (path.startsWith('/api/providers/oauth')) return { providers: [] };
     return {};
   };
@@ -242,6 +249,22 @@
       factor: () => 1,
       setPercent: async () => undefined,
       onChanged: () => () => undefined
+    },
+    // Windows preload does not expose screenshot capture (darwin only); our lazy Proxy must not
+    // make it truthy or the composer screenshot hook registers listeners and then calls non-functions.
+    screenshot: undefined,
+    quickEntry: {
+      getSettings: async () => ({ enabled: false }),
+      setSettings: async () => ({ ok: true }),
+      submit: async () => ({ ok: false }),
+      ackSubmit: () => undefined,
+      dismiss: () => undefined,
+      listWindows: async () => [],
+      captureWindow: async () => null,
+      releaseWindow: async () => undefined,
+      pushState: () => undefined,
+      onState: () => () => undefined,
+      onSubmit: () => () => undefined
     },
     getProfileRoutes: async () => ({}),
     windowRelay: { send: () => undefined, onMessage: () => () => undefined },

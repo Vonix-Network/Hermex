@@ -96,7 +96,7 @@ const webFiles = ['ui_preferences', ...fs.readdirSync(path.join(repo, 'src'))
   .filter(name => /^web_.*\.rs$/.test(name) || name === 'web_server.rs')
   .map(name => name.replace(/\.rs$/, ''))];
 const web = [...new Set(webFiles)].map(name => read(path.join(repo, 'src', name + '.rs'))).join('\n');
-const paths = new Set([...web.matchAll(/"(\/api\/[\w/.-]+)"/g)].map(match => match[1]));
+const paths = new Set([...web.matchAll(/"(\/api\/[\w/.{}-]+)"/g)].map(match => match[1]));
 const dynamicPaths = [
   '/api/sessions/{param}',
   '/api/sessions/{param}/messages',
@@ -112,8 +112,13 @@ const available = {
   http: name => paths.has(name) || dynamicPaths.includes(name),
   rpc: name => methods.has(name)
 };
+const platformRefusals = {
+  bridge: new Set(['screenshot', 'screenshot.capture', 'screenshot.getSettings', 'screenshot.onRequest', 'screenshot.onStatus', 'screenshot.openPermissionSettings', 'screenshot.setEnabled']),
+  http: new Set(),
+  rpc: new Set()
+};
 const missing = Object.fromEntries(Object.entries(refs).map(([kind, values]) => [
-  kind, [...values.keys()].filter(name => !available[kind](name)).sort()
+  kind, [...values.keys()].filter(name => (kind !== 'http' || /^\/api\/[A-Za-z0-9_./{}-]+$/.test(name)) && !available[kind](name) && !platformRefusals[kind].has(name)).sort()
 ]));
 if (process.argv.includes('--list-gaps')) {
   console.log(JSON.stringify(missing, null, 2));

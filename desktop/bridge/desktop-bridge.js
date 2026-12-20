@@ -154,7 +154,8 @@
       login: async () => ({ ok: false, portalBaseUrl: '', signedIn: false }),
       loginUrl: async () => ({ url: null }),
       logout: async () => ({ ok: true, portalBaseUrl: '', signedIn: false }),
-      status: async () => ({ portalBaseUrl: '', signedIn: false })
+      status: async () => ({ portalBaseUrl: '', signedIn: false }),
+      machines: async () => ({ machines: [] })
     },
     profile: {
       getDefault: async () => null,
@@ -556,7 +557,7 @@
     resolveFavicon: async () => '',
     requestMicrophoneAccess: async () => false,
     setKeepAwake: async () => ({ ok: false }),
-    minimizeToTray: async () => ({ ok: false }),
+    minimizeToTray: { get: async () => ({ enabled: false, supported: false }), set: async () => ({ ok: false }), onChanged: unsubscribe },
     setTranslucency: async () => ({ ok: false }),
     relaunchApp: noopVoid,
     setDisableF12: noopVoid,
@@ -633,7 +634,9 @@
       setFocusable: noopVoid,
       pushState: noopVoid,
       onState: unsubscribe,
-      onComposerSubmit: unsubscribe
+      onComposerSubmit: unsubscribe,
+      control: async () => ({ ok: false }),
+      onControl: unsubscribe
     },
     mcpOauth: {
       list: safeArray,
@@ -642,7 +645,7 @@
     },
     getRecentLogs: async () => ({ lines: [], path: '' }),
     takeCrashRecoveryNotices: safeArray,
-    launchId: undefined,
+    launchId: 'hermex-desktop-local',
     userDevice: async () => ({}),
     recycleBackend: async () => ({ ok: false }),
     refreshServedProfile: async () => undefined,
@@ -652,7 +655,39 @@
     getSecretStorageEncryption: async () => ({ on: false }),
     setSecretStorageEncryption: async () => ({ on: false }),
     setActiveWork: noopVoid,
-    wakeIndicator: { getState: async () => ({ active: false }), setState: noopVoid, onState: unsubscribe }
+    wakeIndicator: { getState: async () => ({ active: false }), setState: noopVoid, onState: unsubscribe },
+    clearProfileBackend: async () => ({ ok: false, error: 'Profile backend routing is local-only in Hermex Desktop.' }),
+    confirmClearProfileBackend: async () => ({ ok: false }),
+    confirmSetProfileBackend: async () => ({ ok: false }),
+    setProfileBackend: async () => ({ ok: false, error: 'Profile backend routing is local-only in Hermex Desktop.' }),
+    cloudSignInDone: noopVoid,
+    requestCloudSignIn: async () => ({ ok: false, started: false }),
+    takeCloudSignInRequest: async () => null,
+    hudModifier: {
+      getSettings: async () => ({ enabled: false }),
+      onStatus: unsubscribe,
+      openPermissionSettings: async () => undefined,
+      setEnabled: async () => ({ ok: false })
+    },
+    logsRoot: async () => '',
+    notifySupported: false,
+    openPreviewInBrowser: async () => ({ ok: false }),
+    readClipboard: async () => '',
+    rootDir: async () => '',
+    readDir: async () => [],
+    renamePath: async () => ({ ok: false }),
+    trashPath: async () => ({ ok: false }),
+    watchDirectory: async () => ({ ok: false }),
+    writeTextFile: async () => ({ ok: false }),
+    saveClipboardImage: async () => false,
+    reportRendererError: noopVoid,
+    signalDeepLinkReady: noopVoid,
+    setActiveConnectionRoute: async () => ({ ok: true }),
+    revalidateConnection: async () => ({ ok: false }),
+    relayOwnerId: '',
+    setPreviewShortcutActive: noopVoid,
+    transferSource: '',
+    profile: { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is managed by the Hermex CLI.' }) }
   };
 
   const hermesDesktopBase = Object.assign(window.hermesDesktop || {}, {
@@ -741,6 +776,31 @@
     __hermex: { call, on, emit }
   });
   window.hermesDesktop = hermesDesktopBase;
+  Object.assign(hermesDesktopBase.quickEntry, {
+    onLateResult: () => () => undefined,
+    onShown: () => () => undefined
+  });
+  Object.assign(hermesDesktopBase.mcpOauth, {
+    cancel: async () => ({ ok: true }),
+    listen: () => () => undefined,
+    wait: async () => ({ ok: false, status: 'idle' })
+  });
+  Object.assign(hermesDesktopBase.preparedSubmissions, {
+    compareAndSet: async () => ({ ok: false }),
+    update: async () => ({ ok: false })
+  });
+  Object.assign(hermesDesktopBase.pluginFiles, {
+    onChanged: () => () => undefined,
+    revoke: async () => ({ ok: true })
+  });
+  Object.assign(hermesDesktopBase.updates, {
+    ackPendingRun: async () => ({ ok: true }),
+    onPendingRun: () => () => undefined,
+    takePendingRun: async () => null
+  });
+  if (hermesDesktopBase.profile) {
+    Object.assign(hermesDesktopBase.profile, { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is managed by the Hermex CLI.' }) });
+  }
 
   // Frameless window drag support: Electron hit-tests `-webkit-app-region: drag`; WebView2 does not,
   // so mirror the upstream titlebar drag regions (computed app-region + portal/classic titlebar

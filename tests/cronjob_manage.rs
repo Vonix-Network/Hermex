@@ -912,6 +912,82 @@ fn catalogue_count_and_tool_listing_expose_the_new_dispatch_path() {
 }
 
 #[test]
+fn jitter_create_update_clear_and_invalid_rejection() {
+    let home = temp_home("jitter");
+    let runtime = runtime_for(&home);
+    let created = call_ok(
+        &runtime,
+        json!({
+            "action":"create",
+            "prompt":"digest",
+            "schedule":"30m",
+            "timezone":"UTC",
+            "jitter_seconds":120
+        }),
+    );
+    let id = created["job_id"].as_str().unwrap().to_owned();
+    let stored_job = |home: &ProfileHome| -> Value {
+        read_store(home)["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job["id"] == id.as_str())
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(stored_job(&home)["jitter_seconds"], json!(120));
+
+    // Updating jitter persists the new bounded value.
+    call_ok(
+        &runtime,
+        json!({"action":"update","job_id":id,"jitter_seconds":90}),
+    );
+    assert_eq!(stored_job(&home)["jitter_seconds"], json!(90));
+
+    // Invalid numeric values are rejected before any mutation.
+    let before = fs::read(store_path(&home)).unwrap();
+    for (value, expected) in [
+        (
+            json!(3601),
+            "jitter_seconds must be between 0 and 3600 (0 = no jitter), got 3601.",
+        ),
+        (
+            json!(-1),
+            "jitter_seconds must be between 0 and 3600 (0 = no jitter), got -1.",
+        ),
+    ] {
+        let (_, body) = call(
+            &runtime,
+            json!({"action":"update","job_id":id,"jitter_seconds":value}),
+        );
+        assert_eq!(body["success"], json!(false), "{body}");
+        assert_eq!(body["error"].as_str().unwrap(), expected);
+        assert_eq!(fs::read(store_path(&home)).unwrap(), before);
+    }
+
+    // 0 clears the key, matching "omit = no jitter".
+    call_ok(
+        &runtime,
+        json!({"action":"update","job_id":id,"jitter_seconds":0}),
+    );
+    assert!(stored_job(&home).get("jitter_seconds").is_none());
+
+    let plain = call_ok(
+        &runtime,
+        json!({"action":"create","prompt":"plain","schedule":"30m","timezone":"UTC"}),
+    );
+    let plain_id = plain["job_id"].as_str().unwrap();
+    let stored = read_store(&home);
+    let plain_job = stored["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["id"] == plain_id)
+        .unwrap();
+    assert!(plain_job.get("jitter_seconds").is_none());
+}
+
+#[test]
 fn errors_never_include_secret_shaped_values() {
     let home = temp_home("redaction");
     let runtime = runtime_for(&home);

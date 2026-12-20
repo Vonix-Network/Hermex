@@ -10,9 +10,10 @@ use chrono::Timelike;
 use hermes_agent_rs::cron::monitor::{self, notepad};
 use hermes_agent_rs::cron::{
     effective_job_state, inject_context_from, next_cron_run, normalize_context_from,
-    normalize_grace_minutes, normalize_repeat_value, normalize_timezone, parse_cron_expr,
-    parse_schedule, pause_refusal, resume_past_oneshot_refusal, validate_pause_request,
-    validate_schedule_knobs, RunStatus, ScheduleKind, Scheduler, Zone, INVALID_SCHEDULE_MESSAGE,
+    normalize_grace_minutes, normalize_jitter_seconds, normalize_repeat_value, normalize_timezone,
+    parse_cron_expr, parse_schedule, pause_refusal, resume_past_oneshot_refusal, spread_holds,
+    spread_offset_seconds, validate_pause_request, validate_schedule_knobs, RunStatus,
+    ScheduleKind, Scheduler, Zone, INVALID_SCHEDULE_MESSAGE, MAX_JITTER_SECONDS,
     ONESHOT_GRACE_SECONDS, PAUSED_REASON_DEFAULT,
 };
 use hermes_agent_rs::home::ProfileHome;
@@ -611,6 +612,210 @@ fn schedule_knob_validation_matches_oracle() {
          missed); this job's schedule kind is 'interval'."
     );
     validate_schedule_knobs("cron", None, Some(&json!(5))).unwrap();
+}
+
+#[test]
+fn jitter_seconds_normalization_matches_oracle() {
+    assert_eq!(MAX_JITTER_SECONDS, 3600);
+    for empty in [
+        None,
+        Some(json!("")),
+        Some(json!("  ")),
+        Some(json!(0)),
+        Some(json!("0")),
+    ] {
+        assert_eq!(normalize_jitter_seconds(empty.as_ref()).unwrap(), None);
+    }
+    for (value, expected) in [
+        (json!(1), 1),
+        (json!(3600), 3600),
+        (json!("120"), 120),
+        (json!(45.0), 45),
+    ] {
+        assert_eq!(
+            normalize_jitter_seconds(Some(&value)).unwrap(),
+            Some(expected)
+        );
+    }
+    assert_eq!(
+        normalize_jitter_seconds(Some(&json!(true))).unwrap_err(),
+        "jitter_seconds must be a whole number of seconds, not a boolean."
+    );
+    assert_eq!(
+        normalize_jitter_seconds(Some(&json!("5m"))).unwrap_err(),
+        "jitter_seconds must be a whole number of seconds, not '5m'."
+    );
+    assert_eq!(
+        normalize_jitter_seconds(Some(&json!(1.5))).unwrap_err(),
+        "jitter_seconds must be a whole number of seconds, not 1.5."
+    );
+    assert_eq!(
+        normalize_jitter_seconds(Some(&json!(3601))).unwrap_err(),
+        "jitter_seconds must be between 0 and 3600 (0 = no jitter), got 3601."
+    );
+    assert_eq!(
+        normalize_jitter_seconds(Some(&json!(-1))).unwrap_err(),
+        "jitter_seconds must be between 0 and 3600 (0 = no jitter), got -1."
+    );
+}
+
+fn jitter_job(id: &str, expr: &str, instant: &str, jitter: i64) -> Value {
+    let mut value = job(id, json!({"kind": "cron", "expr": expr, "display": expr}));
+    value["timezone"] = json!("UTC");
+    value["next_run_at"] = json!(instant);
+    value["jitter_seconds"] = json!(jitter);
+    value
+}
+
+#[test]
+fn spread_offset_is_deterministic_bounded_and_late_only() {
+    let home = temp_home("spread");
+    let slot = "2026-12-17T09:00:00+00:00";
+    let mut offsets = Vec::new();
+    for index in 0..8 {
+        let value = jitter_job(&format!("spread-{index}"), "0 9 * * *", slot, 300);
+        let map = value.as_object().unwrap();
+        let offset = spread_offset_seconds(&home, map, slot);
+        assert!((0..=300).contains(&offset), "{offset}");
+        assert_eq!(offset, spread_offset_seconds(&home, map, slot));
+        offsets.push(offset);
+    }
+    assert!(offsets.iter().any(|offset| *offset > 0));
+    assert_eq!(
+        offsets
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            > 1,
+        true
+    );
+    // The salt is persisted with owner-only permissions and reused across calls.
+    let salt = home.home.join("cron/spread_salt");
+    assert_eq!(fs::read_to_string(&salt).unwrap().trim().len(), 32);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&salt).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // Offset is keyed on the canonical UTC instant, not the input offset spelling.
+    let value = jitter_job("canonical", "0 9 * * *", "2026-12-17T04:00:00-05:00", 300);
+    let map = value.as_object().unwrap();
+    assert_eq!(
+        spread_offset_seconds(&home, map, "2026-12-17T04:00:00-05:00"),
+        spread_offset_seconds(&home, map, slot)
+    );
+
+    // Short cadence clamps the offset to grace - 60s (1m cadence => 60s bound).
+    let every_minute = jitter_job("minute", "* * * * *", slot, 3600);
+    assert!(spread_offset_seconds(&home, every_minute.as_object().unwrap(), slot) <= 60);
+    // Irregular cadence gets half the anchored gap: 0,5 * * * * at 09:00 => 5m gap => 90s cap.
+    let irregular = jitter_job("irregular", "0,5 * * * *", slot, 3600);
+    assert!(spread_offset_seconds(&home, irregular.as_object().unwrap(), slot) <= 90);
+
+    // Opt-out, one-shots, intervals and manual fires never spread.
+    for mut value in [
+        jitter_job("zero", "0 9 * * *", slot, 0),
+        jitter_job("once", "0 9 * * *", slot, 300),
+        jitter_job("interval", "0 9 * * *", slot, 300),
+        jitter_job("manual", "0 9 * * *", slot, 300),
+    ] {
+        match value["id"].as_str().unwrap() {
+            "zero" => {}
+            "once" => {
+                value["schedule"] = json!({"kind": "once", "run_at": slot, "display": "once"})
+            }
+            "interval" => {
+                value["schedule"] =
+                    json!({"kind": "interval", "minutes": 60, "display": "every 60m"})
+            }
+            "manual" => value["manual_run_at"] = json!(slot),
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            spread_offset_seconds(&home, value.as_object().unwrap(), slot),
+            0,
+            "{value}"
+        );
+    }
+
+    // spread_holds uses elapsed UTC time: across the 2026-11-01 NY DST rollback,
+    // 01:59 EDT -> 01:00:30 EST is +90 real seconds.
+    let dst = jitter_job("dst-job", "0 2 * * *", "2026-11-01T01:59:00-04:00", 60);
+    let dst_map = dst.as_object().unwrap();
+    let due = chrono::DateTime::parse_from_rfc3339("2026-11-01T01:59:00-04:00")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let now = chrono::DateTime::parse_from_rfc3339("2026-11-01T01:00:30-05:00")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert_eq!(now.signed_duration_since(due).num_seconds(), 90);
+    assert!(!spread_holds(&home, dst_map, due, now));
+}
+
+#[test]
+fn scheduler_holds_jittered_cron_until_offset_and_keeps_once_exact() {
+    let home = temp_home("jitter-tick");
+    install_script(&home, "ok.sh", "#!/usr/bin/env bash\necho jittered\n");
+    let slot = (chrono::Utc::now() + chrono::Duration::minutes(5))
+        .with_second(0)
+        .unwrap()
+        .with_nanosecond(0)
+        .unwrap();
+    let slot_text = slot.to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    let mut chosen = None;
+    for index in 0..64 {
+        let mut value = jitter_job(&format!("tick-{index}"), "* * * * *", &slot_text, 300);
+        value["script"] = json!("ok.sh");
+        value["no_agent"] = json!(true);
+        let map = value.as_object().unwrap();
+        let offset = spread_offset_seconds(&home, map, &slot_text);
+        if offset > 0 {
+            chosen = Some((value, offset));
+            break;
+        }
+    }
+    let (cron_job, offset) = chosen.expect("one of 64 ids has a nonzero spread offset");
+    write_jobs(&home, json!([cron_job]));
+
+    let scheduler = Scheduler::new(home.clone());
+    let held = scheduler
+        .tick(slot + chrono::Duration::seconds(offset - 1))
+        .unwrap();
+    assert_eq!(
+        held.fired, 0,
+        "job fired before its spread offset: {held:?}"
+    );
+    let fired = scheduler
+        .tick(slot + chrono::Duration::seconds(offset))
+        .unwrap();
+    assert_eq!(fired.fired, 1, "{fired:?}");
+    assert_eq!(fired.runs[0].status, RunStatus::Ok);
+
+    // One-shot reminders stay exact even with jitter_seconds set.
+    let once_home = temp_home("jitter-once");
+    install_script(&once_home, "ok.sh", "#!/usr/bin/env bash\necho once\n");
+    let once_slot = (chrono::Utc::now() + chrono::Duration::minutes(5))
+        .with_second(0)
+        .unwrap()
+        .with_nanosecond(0)
+        .unwrap();
+    let once_text = once_slot.to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    let mut once = job(
+        "once-jitter",
+        json!({"kind": "once", "run_at": once_text, "display": "once"}),
+    );
+    once["script"] = json!("ok.sh");
+    once["no_agent"] = json!(true);
+    once["timezone"] = json!("UTC");
+    once["next_run_at"] = json!(once_text);
+    once["jitter_seconds"] = json!(300);
+    write_jobs(&once_home, json!([once]));
+    let once_scheduler = Scheduler::new(once_home);
+    assert_eq!(once_scheduler.tick(once_slot).unwrap().fired, 1);
 }
 
 #[test]

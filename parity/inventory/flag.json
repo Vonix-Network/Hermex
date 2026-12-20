@@ -1,6 +1,6 @@
 {
  "family": "flag",
- "total": 2514,
+ "total": 2527,
  "items": [
   {
    "id": "flag:acp_adapter/entry.py#--check",
@@ -198,7 +198,7 @@
    "id": "flag:cron/scheduler.py#--ack-file",
    "family": "flag",
    "name": "--ack-file",
-   "site": "cron/scheduler.py:4251",
+   "site": "cron/scheduler.py:4212",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -206,7 +206,7 @@
    "id": "flag:cron/scheduler.py#--external-worker-file",
    "family": "flag",
    "name": "--external-worker-file",
-   "site": "cron/scheduler.py:4250",
+   "site": "cron/scheduler.py:4211",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1950,7 +1950,7 @@
    "id": "flag:gateway/run.py#--config",
    "family": "flag",
    "name": "--config",
-   "site": "gateway/run.py:4836",
+   "site": "gateway/run.py:4801",
    "unit": "acp_adapter/",
    "detail": "-c"
   },
@@ -1958,7 +1958,7 @@
    "id": "flag:gateway/run.py#--verbose",
    "family": "flag",
    "name": "--verbose",
-   "site": "gateway/run.py:4837",
+   "site": "gateway/run.py:4802",
    "unit": "acp_adapter/",
    "detail": "-v"
   },
@@ -2414,7 +2414,7 @@
    "id": "flag:hermes_cli/post_update.py#--scope",
    "family": "flag",
    "name": "--scope",
-   "site": "hermes_cli/post_update.py:381",
+   "site": "hermes_cli/post_update.py:391",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3190,7 +3190,7 @@
    "id": "flag:hermes_cli/subcommands/cloud.py#cloud transfer/--agent",
    "family": "flag",
    "name": "--agent",
-   "site": "hermes_cli/subcommands/cloud.py:29",
+   "site": "hermes_cli/subcommands/cloud.py:31",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3198,7 +3198,23 @@
    "id": "flag:hermes_cli/subcommands/cloud.py#cloud transfer/--new",
    "family": "flag",
    "name": "--new",
-   "site": "hermes_cli/subcommands/cloud.py:30",
+   "site": "hermes_cli/subcommands/cloud.py:32",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/cloud.py#cloud transfer/--only",
+   "family": "flag",
+   "name": "--only",
+   "site": "hermes_cli/subcommands/cloud.py:35",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/cloud.py#cloud transfer/--replace",
+   "family": "flag",
+   "name": "--replace",
+   "site": "hermes_cli/subcommands/cloud.py:37",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3206,7 +3222,7 @@
    "id": "flag:hermes_cli/subcommands/cloud.py#cloud transfer/--yes",
    "family": "flag",
    "name": "--yes",
-   "site": "hermes_cli/subcommands/cloud.py:32",
+   "site": "hermes_cli/subcommands/cloud.py:39",
    "unit": "acp_adapter/",
    "detail": "-y"
   },
@@ -3214,7 +3230,7 @@
    "id": "flag:hermes_cli/subcommands/cloud.py#cloud undo/--agent",
    "family": "flag",
    "name": "--agent",
-   "site": "hermes_cli/subcommands/cloud.py:35",
+   "site": "hermes_cli/subcommands/cloud.py:43",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3222,7 +3238,15 @@
    "id": "flag:hermes_cli/subcommands/cloud.py#cloud undo/--archive",
    "family": "flag",
    "name": "--archive",
-   "site": "hermes_cli/subcommands/cloud.py:36",
+   "site": "hermes_cli/subcommands/cloud.py:47",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/cloud.py#cloud undo/--transfer",
+   "family": "flag",
+   "name": "--transfer",
+   "site": "hermes_cli/subcommands/cloud.py:45",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3230,7 +3254,7 @@
    "id": "flag:hermes_cli/subcommands/cloud.py#cloud undo/--yes",
    "family": "flag",
    "name": "--yes",
-   "site": "hermes_cli/subcommands/cloud.py:38",
+   "site": "hermes_cli/subcommands/cloud.py:48",
    "unit": "acp_adapter/",
    "detail": "-y"
   },
@@ -3486,7 +3510,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron cancel/--reason",
    "family": "flag",
    "name": "--reason",
-   "site": "hermes_cli/subcommands/cron.py:219",
+   "site": "hermes_cli/subcommands/cron.py:224",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3494,7 +3518,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron cancel/<job_id>",
    "family": "flag",
    "name": "<job_id>",
-   "site": "hermes_cli/subcommands/cron.py:218",
+   "site": "hermes_cli/subcommands/cron.py:223",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3502,7 +3526,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron create/--continuity",
    "family": "flag",
    "name": "--continuity",
-   "site": "hermes_cli/subcommands/cron.py:124",
+   "site": "hermes_cli/subcommands/cron.py:127",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3535,6 +3559,14 @@
    "family": "flag",
    "name": "--interpreter",
    "site": "hermes_cli/subcommands/cron.py:112",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/cron.py#cron create/--jitter-seconds",
+   "family": "flag",
+   "name": "--jitter-seconds",
+   "site": "hermes_cli/subcommands/cron.py:124",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3574,7 +3606,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron create/--paused-reason",
    "family": "flag",
    "name": "--paused-reason",
-   "site": "hermes_cli/subcommands/cron.py:133",
+   "site": "hermes_cli/subcommands/cron.py:136",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3662,7 +3694,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--add-skill",
    "family": "flag",
    "name": "--add-skill",
-   "site": "hermes_cli/subcommands/cron.py:149",
+   "site": "hermes_cli/subcommands/cron.py:152",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3670,7 +3702,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--agent",
    "family": "flag",
    "name": "--agent",
-   "site": "hermes_cli/subcommands/cron.py:162",
+   "site": "hermes_cli/subcommands/cron.py:165",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3678,7 +3710,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--continuity",
    "family": "flag",
    "name": "--continuity",
-   "site": "hermes_cli/subcommands/cron.py:164",
+   "site": "hermes_cli/subcommands/cron.py:167",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3686,7 +3718,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--deliver",
    "family": "flag",
    "name": "--deliver",
-   "site": "hermes_cli/subcommands/cron.py:140",
+   "site": "hermes_cli/subcommands/cron.py:143",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3694,7 +3726,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--failure-deliver",
    "family": "flag",
    "name": "--failure-deliver",
-   "site": "hermes_cli/subcommands/cron.py:141",
+   "site": "hermes_cli/subcommands/cron.py:144",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3702,7 +3734,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--grace-minutes",
    "family": "flag",
    "name": "--grace-minutes",
-   "site": "hermes_cli/subcommands/cron.py:199",
+   "site": "hermes_cli/subcommands/cron.py:202",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3710,7 +3742,15 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--interpreter",
    "family": "flag",
    "name": "--interpreter",
-   "site": "hermes_cli/subcommands/cron.py:193",
+   "site": "hermes_cli/subcommands/cron.py:196",
+   "unit": "hermes_cli/subcommands/cron.py",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--jitter-seconds",
+   "family": "flag",
+   "name": "--jitter-seconds",
+   "site": "hermes_cli/subcommands/cron.py:205",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3718,7 +3758,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--model",
    "family": "flag",
    "name": "--model",
-   "site": "hermes_cli/subcommands/cron.py:178",
+   "site": "hermes_cli/subcommands/cron.py:181",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3726,7 +3766,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--monitor-script",
    "family": "flag",
    "name": "--monitor-script",
-   "site": "hermes_cli/subcommands/cron.py:170",
+   "site": "hermes_cli/subcommands/cron.py:173",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3734,7 +3774,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--monitor-url",
    "family": "flag",
    "name": "--monitor-url",
-   "site": "hermes_cli/subcommands/cron.py:173",
+   "site": "hermes_cli/subcommands/cron.py:176",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3742,7 +3782,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--name",
    "family": "flag",
    "name": "--name",
-   "site": "hermes_cli/subcommands/cron.py:139",
+   "site": "hermes_cli/subcommands/cron.py:142",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3750,7 +3790,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--no-agent",
    "family": "flag",
    "name": "--no-agent",
-   "site": "hermes_cli/subcommands/cron.py:158",
+   "site": "hermes_cli/subcommands/cron.py:161",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3758,7 +3798,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--no-continuity",
    "family": "flag",
    "name": "--no-continuity",
-   "site": "hermes_cli/subcommands/cron.py:168",
+   "site": "hermes_cli/subcommands/cron.py:171",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3766,7 +3806,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--pin",
    "family": "flag",
    "name": "--pin",
-   "site": "hermes_cli/subcommands/cron.py:183",
+   "site": "hermes_cli/subcommands/cron.py:186",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3774,7 +3814,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--prompt",
    "family": "flag",
    "name": "--prompt",
-   "site": "hermes_cli/subcommands/cron.py:138",
+   "site": "hermes_cli/subcommands/cron.py:141",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3782,7 +3822,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--provider",
    "family": "flag",
    "name": "--provider",
-   "site": "hermes_cli/subcommands/cron.py:187",
+   "site": "hermes_cli/subcommands/cron.py:190",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3790,7 +3830,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--reasoning-effort",
    "family": "flag",
    "name": "--reasoning-effort",
-   "site": "hermes_cli/subcommands/cron.py:189",
+   "site": "hermes_cli/subcommands/cron.py:192",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3798,7 +3838,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--remove-skill",
    "family": "flag",
    "name": "--remove-skill",
-   "site": "hermes_cli/subcommands/cron.py:151",
+   "site": "hermes_cli/subcommands/cron.py:154",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3806,7 +3846,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--repeat",
    "family": "flag",
    "name": "--repeat",
-   "site": "hermes_cli/subcommands/cron.py:144",
+   "site": "hermes_cli/subcommands/cron.py:147",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3814,7 +3854,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--schedule",
    "family": "flag",
    "name": "--schedule",
-   "site": "hermes_cli/subcommands/cron.py:137",
+   "site": "hermes_cli/subcommands/cron.py:140",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3822,7 +3862,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--script",
    "family": "flag",
    "name": "--script",
-   "site": "hermes_cli/subcommands/cron.py:154",
+   "site": "hermes_cli/subcommands/cron.py:157",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3830,7 +3870,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--skill",
    "family": "flag",
    "name": "--skill",
-   "site": "hermes_cli/subcommands/cron.py:147",
+   "site": "hermes_cli/subcommands/cron.py:150",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3838,7 +3878,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--timezone",
    "family": "flag",
    "name": "--timezone",
-   "site": "hermes_cli/subcommands/cron.py:196",
+   "site": "hermes_cli/subcommands/cron.py:199",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3846,7 +3886,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--unpin",
    "family": "flag",
    "name": "--unpin",
-   "site": "hermes_cli/subcommands/cron.py:185",
+   "site": "hermes_cli/subcommands/cron.py:188",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3854,7 +3894,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/--workdir",
    "family": "flag",
    "name": "--workdir",
-   "site": "hermes_cli/subcommands/cron.py:175",
+   "site": "hermes_cli/subcommands/cron.py:178",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3862,7 +3902,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron edit/<job_id>",
    "family": "flag",
    "name": "<job_id>",
-   "site": "hermes_cli/subcommands/cron.py:136",
+   "site": "hermes_cli/subcommands/cron.py:139",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3870,7 +3910,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron incidents/--state",
    "family": "flag",
    "name": "--state",
-   "site": "hermes_cli/subcommands/cron.py:237",
+   "site": "hermes_cli/subcommands/cron.py:242",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3878,7 +3918,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron incidents/[incident_action]",
    "family": "flag",
    "name": "[incident_action]",
-   "site": "hermes_cli/subcommands/cron.py:239",
+   "site": "hermes_cli/subcommands/cron.py:244",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3886,7 +3926,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron incidents/[incident_id]",
    "family": "flag",
    "name": "[incident_id]",
-   "site": "hermes_cli/subcommands/cron.py:242",
+   "site": "hermes_cli/subcommands/cron.py:247",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3894,7 +3934,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron notepad/<job_id>",
    "family": "flag",
    "name": "<job_id>",
-   "site": "hermes_cli/subcommands/cron.py:247",
+   "site": "hermes_cli/subcommands/cron.py:252",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3902,7 +3942,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron notepad/[key]",
    "family": "flag",
    "name": "[key]",
-   "site": "hermes_cli/subcommands/cron.py:251",
+   "site": "hermes_cli/subcommands/cron.py:256",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3910,7 +3950,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron notepad/[notepad_action]",
    "family": "flag",
    "name": "[notepad_action]",
-   "site": "hermes_cli/subcommands/cron.py:248",
+   "site": "hermes_cli/subcommands/cron.py:253",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3918,7 +3958,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron notepad/[value]",
    "family": "flag",
    "name": "[value]",
-   "site": "hermes_cli/subcommands/cron.py:252",
+   "site": "hermes_cli/subcommands/cron.py:257",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3926,7 +3966,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron pause/<job_id>",
    "family": "flag",
    "name": "<job_id>",
-   "site": "hermes_cli/subcommands/cron.py:205",
+   "site": "hermes_cli/subcommands/cron.py:210",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3934,7 +3974,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron remove/<job_id>",
    "family": "flag",
    "name": "<job_id>",
-   "site": "hermes_cli/subcommands/cron.py:224",
+   "site": "hermes_cli/subcommands/cron.py:229",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3942,7 +3982,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron resume/--at",
    "family": "flag",
    "name": "--at",
-   "site": "hermes_cli/subcommands/cron.py:209",
+   "site": "hermes_cli/subcommands/cron.py:214",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3950,7 +3990,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron resume/<job_id>",
    "family": "flag",
    "name": "<job_id>",
-   "site": "hermes_cli/subcommands/cron.py:208",
+   "site": "hermes_cli/subcommands/cron.py:213",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3958,7 +3998,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron run/<job_id>",
    "family": "flag",
    "name": "<job_id>",
-   "site": "hermes_cli/subcommands/cron.py:213",
+   "site": "hermes_cli/subcommands/cron.py:218",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -3966,7 +4006,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron runs/--limit",
    "family": "flag",
    "name": "--limit",
-   "site": "hermes_cli/subcommands/cron.py:232",
+   "site": "hermes_cli/subcommands/cron.py:237",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -3974,7 +4014,7 @@
    "id": "flag:hermes_cli/subcommands/cron.py#cron runs/[job_id]",
    "family": "flag",
    "name": "[job_id]",
-   "site": "hermes_cli/subcommands/cron.py:231",
+   "site": "hermes_cli/subcommands/cron.py:236",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "positional"
   },
@@ -4238,7 +4278,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway attach/--timeout",
    "family": "flag",
    "name": "--timeout",
-   "site": "hermes_cli/subcommands/gateway.py:165",
+   "site": "hermes_cli/subcommands/gateway.py:166",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4246,7 +4286,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway enroll/--connector-url",
    "family": "flag",
    "name": "--connector-url",
-   "site": "hermes_cli/subcommands/gateway.py:316",
+   "site": "hermes_cli/subcommands/gateway.py:325",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4254,7 +4294,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway enroll/--gateway-id",
    "family": "flag",
    "name": "--gateway-id",
-   "site": "hermes_cli/subcommands/gateway.py:320",
+   "site": "hermes_cli/subcommands/gateway.py:329",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4262,7 +4302,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway enroll/--token",
    "family": "flag",
    "name": "--token",
-   "site": "hermes_cli/subcommands/gateway.py:313",
+   "site": "hermes_cli/subcommands/gateway.py:322",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4270,7 +4310,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway enroll/--wake-url",
    "family": "flag",
    "name": "--wake-url",
-   "site": "hermes_cli/subcommands/gateway.py:323",
+   "site": "hermes_cli/subcommands/gateway.py:332",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4278,7 +4318,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway ensure/--timeout",
    "family": "flag",
    "name": "--timeout",
-   "site": "hermes_cli/subcommands/gateway.py:147",
+   "site": "hermes_cli/subcommands/gateway.py:148",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4286,7 +4326,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway install/--no-start-now",
    "family": "flag",
    "name": "--no-start-now",
-   "site": "hermes_cli/subcommands/gateway.py:241",
+   "site": "hermes_cli/subcommands/gateway.py:250",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4294,7 +4334,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway install/--no-start-on-login",
    "family": "flag",
    "name": "--no-start-on-login",
-   "site": "hermes_cli/subcommands/gateway.py:245",
+   "site": "hermes_cli/subcommands/gateway.py:254",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4302,7 +4342,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway install/--run-as-user",
    "family": "flag",
    "name": "--run-as-user",
-   "site": "hermes_cli/subcommands/gateway.py:237",
+   "site": "hermes_cli/subcommands/gateway.py:246",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4310,7 +4350,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway migrate/--detached-ack",
    "family": "flag",
    "name": "--detached-ack",
-   "site": "hermes_cli/subcommands/gateway.py:301",
+   "site": "hermes_cli/subcommands/gateway.py:310",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4318,15 +4358,39 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#gateway migrate/--expect",
    "family": "flag",
    "name": "--expect",
-   "site": "hermes_cli/subcommands/gateway.py:298",
+   "site": "hermes_cli/subcommands/gateway.py:307",
    "unit": "acp_adapter/",
    "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/gateway.py#gateway relaunch-decision/<generation>",
+   "family": "flag",
+   "name": "<generation>",
+   "site": "hermes_cli/subcommands/gateway.py:217",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/gateway.py#gateway relaunch-decision/<phase>",
+   "family": "flag",
+   "name": "<phase>",
+   "site": "hermes_cli/subcommands/gateway.py:218",
+   "unit": "acp_adapter/",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/gateway.py#gateway relaunch-decision/<script>",
+   "family": "flag",
+   "name": "<script>",
+   "site": "hermes_cli/subcommands/gateway.py:216",
+   "unit": "acp_adapter/",
+   "detail": "positional"
   },
   {
    "id": "flag:hermes_cli/subcommands/gateway.py#proxy start/--host",
    "family": "flag",
    "name": "--host",
-   "site": "hermes_cli/subcommands/gateway.py:345",
+   "site": "hermes_cli/subcommands/gateway.py:354",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4334,7 +4398,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#proxy start/--port",
    "family": "flag",
    "name": "--port",
-   "site": "hermes_cli/subcommands/gateway.py:347",
+   "site": "hermes_cli/subcommands/gateway.py:356",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4342,7 +4406,7 @@
    "id": "flag:hermes_cli/subcommands/gateway.py#proxy start/--provider",
    "family": "flag",
    "name": "--provider",
-   "site": "hermes_cli/subcommands/gateway.py:343",
+   "site": "hermes_cli/subcommands/gateway.py:352",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -6198,7 +6262,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills audit/[name]",
    "family": "flag",
    "name": "[name]",
-   "site": "hermes_cli/subcommands/skills.py:86",
+   "site": "hermes_cli/subcommands/skills.py:88",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6230,7 +6294,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills check/[name]",
    "family": "flag",
    "name": "[name]",
-   "site": "hermes_cli/subcommands/skills.py:77",
+   "site": "hermes_cli/subcommands/skills.py:79",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6238,7 +6302,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills diff/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "hermes_cli/subcommands/skills.py:117",
+   "site": "hermes_cli/subcommands/skills.py:119",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6246,7 +6310,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills inspect/<identifier>",
    "family": "flag",
    "name": "<identifier>",
-   "site": "hermes_cli/subcommands/skills.py:67",
+   "site": "hermes_cli/subcommands/skills.py:69",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6278,7 +6342,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills list/--source",
    "family": "flag",
    "name": "--source",
-   "site": "hermes_cli/subcommands/skills.py:70",
+   "site": "hermes_cli/subcommands/skills.py:72",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -6286,7 +6350,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills publish/--repo",
    "family": "flag",
    "name": "--repo",
-   "site": "hermes_cli/subcommands/skills.py:152",
+   "site": "hermes_cli/subcommands/skills.py:154",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -6294,7 +6358,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills publish/--to",
    "family": "flag",
    "name": "--to",
-   "site": "hermes_cli/subcommands/skills.py:150",
+   "site": "hermes_cli/subcommands/skills.py:152",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -6302,7 +6366,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills publish/<skill_path>",
    "family": "flag",
    "name": "<skill_path>",
-   "site": "hermes_cli/subcommands/skills.py:149",
+   "site": "hermes_cli/subcommands/skills.py:151",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6310,7 +6374,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills repair-official/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "hermes_cli/subcommands/skills.py:142",
+   "site": "hermes_cli/subcommands/skills.py:144",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6318,7 +6382,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills reset/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "hermes_cli/subcommands/skills.py:99",
+   "site": "hermes_cli/subcommands/skills.py:101",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6350,7 +6414,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills snapshot export/<output>",
    "family": "flag",
    "name": "<output>",
-   "site": "hermes_cli/subcommands/skills.py:159",
+   "site": "hermes_cli/subcommands/skills.py:161",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6358,7 +6422,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills snapshot import/<input>",
    "family": "flag",
    "name": "<input>",
-   "site": "hermes_cli/subcommands/skills.py:162",
+   "site": "hermes_cli/subcommands/skills.py:164",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6366,7 +6430,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills tap add/<repo>",
    "family": "flag",
    "name": "<repo>",
-   "site": "hermes_cli/subcommands/skills.py:169",
+   "site": "hermes_cli/subcommands/skills.py:171",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6374,7 +6438,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills tap remove/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "hermes_cli/subcommands/skills.py:171",
+   "site": "hermes_cli/subcommands/skills.py:173",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6390,7 +6454,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills uninstall/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "hermes_cli/subcommands/skills.py:91",
+   "site": "hermes_cli/subcommands/skills.py:93",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -6406,7 +6470,7 @@
    "id": "flag:hermes_cli/subcommands/skills.py#skills update/[name]",
    "family": "flag",
    "name": "[name]",
-   "site": "hermes_cli/subcommands/skills.py:80",
+   "site": "hermes_cli/subcommands/skills.py:82",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": "positional"
   },
@@ -7038,9 +7102,25 @@
    "id": "flag:hermes_cli/subcommands/webhook.py#webhook remove/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "hermes_cli/subcommands/webhook.py:67",
+   "site": "hermes_cli/subcommands/webhook.py:74",
    "unit": "hermes_cli/subcommands/webhook.py",
    "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/webhook.py#webhook subscribe/--batch-max",
+   "family": "flag",
+   "name": "--batch-max",
+   "site": "hermes_cli/subcommands/webhook.py:67",
+   "unit": "hermes_cli/subcommands/webhook.py",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/webhook.py#webhook subscribe/--batch-window",
+   "family": "flag",
+   "name": "--batch-window",
+   "site": "hermes_cli/subcommands/webhook.py:63",
+   "unit": "hermes_cli/subcommands/webhook.py",
+   "detail": null
   },
   {
    "id": "flag:hermes_cli/subcommands/webhook.py#webhook subscribe/--cron-job",
@@ -7158,7 +7238,7 @@
    "id": "flag:hermes_cli/subcommands/webhook.py#webhook test/--payload",
    "family": "flag",
    "name": "--payload",
-   "site": "hermes_cli/subcommands/webhook.py:71",
+   "site": "hermes_cli/subcommands/webhook.py:78",
    "unit": "hermes_cli/subcommands/webhook.py",
    "detail": null
   },
@@ -7166,7 +7246,15 @@
    "id": "flag:hermes_cli/subcommands/webhook.py#webhook test/<name>",
    "family": "flag",
    "name": "<name>",
-   "site": "hermes_cli/subcommands/webhook.py:70",
+   "site": "hermes_cli/subcommands/webhook.py:77",
+   "unit": "hermes_cli/subcommands/webhook.py",
+   "detail": "positional"
+  },
+  {
+   "id": "flag:hermes_cli/subcommands/webhook.py#webhook/<name>",
+   "family": "flag",
+   "name": "<name>",
+   "site": "hermes_cli/subcommands/webhook.py:83",
    "unit": "hermes_cli/subcommands/webhook.py",
    "detail": "positional"
   },
@@ -7350,7 +7438,7 @@
    "id": "flag:hermes_cli/venv_sync.py#--check",
    "family": "flag",
    "name": "--check",
-   "site": "hermes_cli/venv_sync.py:856",
+   "site": "hermes_cli/venv_sync.py:983",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -7358,7 +7446,7 @@
    "id": "flag:hermes_cli/venv_sync.py#--json",
    "family": "flag",
    "name": "--json",
-   "site": "hermes_cli/venv_sync.py:859",
+   "site": "hermes_cli/venv_sync.py:986",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -7366,7 +7454,7 @@
    "id": "flag:hermes_cli/venv_sync.py#--project-root",
    "family": "flag",
    "name": "--project-root",
-   "site": "hermes_cli/venv_sync.py:855",
+   "site": "hermes_cli/venv_sync.py:982",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -7374,7 +7462,7 @@
    "id": "flag:hermes_cli/windows_package_update_gateways.py#cancel/--record",
    "family": "flag",
    "name": "--record",
-   "site": "hermes_cli/windows_package_update_gateways.py:181",
+   "site": "hermes_cli/windows_package_update_gateways.py:312",
    "unit": "hermes_cli/windows_package_update_gateways.py",
    "detail": null
   },
@@ -7382,7 +7470,7 @@
    "id": "flag:hermes_cli/windows_package_update_gateways.py#pause/--owner-pid",
    "family": "flag",
    "name": "--owner-pid",
-   "site": "hermes_cli/windows_package_update_gateways.py:178",
+   "site": "hermes_cli/windows_package_update_gateways.py:308",
    "unit": "hermes_cli/windows_package_update_gateways.py",
    "detail": null
   },
@@ -7390,7 +7478,15 @@
    "id": "flag:hermes_cli/windows_package_update_gateways.py#pause/--record",
    "family": "flag",
    "name": "--record",
-   "site": "hermes_cli/windows_package_update_gateways.py:179",
+   "site": "hermes_cli/windows_package_update_gateways.py:309",
+   "unit": "hermes_cli/windows_package_update_gateways.py",
+   "detail": null
+  },
+  {
+   "id": "flag:hermes_cli/windows_package_update_gateways.py#pause/--wait-seconds",
+   "family": "flag",
+   "name": "--wait-seconds",
+   "site": "hermes_cli/windows_package_update_gateways.py:310",
    "unit": "hermes_cli/windows_package_update_gateways.py",
    "detail": null
   },
@@ -7398,7 +7494,7 @@
    "id": "flag:hermes_cli/windows_store_update.py#--hwnd",
    "family": "flag",
    "name": "--hwnd",
-   "site": "hermes_cli/windows_store_update.py:72",
+   "site": "hermes_cli/windows_store_update.py:82",
    "unit": "hermes_cli/windows_store_update.py",
    "detail": null
   },
@@ -7406,7 +7502,7 @@
    "id": "flag:hermes_cli/windows_store_update.py#--mode",
    "family": "flag",
    "name": "--mode",
-   "site": "hermes_cli/windows_store_update.py:71",
+   "site": "hermes_cli/windows_store_update.py:81",
    "unit": "hermes_cli/windows_store_update.py",
    "detail": null
   },
@@ -13094,7 +13190,7 @@
    "id": "flag:pm/environments.py#--format",
    "family": "flag",
    "name": "--format",
-   "site": "pm/environments.py:851",
+   "site": "pm/environments.py:866",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13630,7 +13726,7 @@
    "id": "flag:scripts/check#--base",
    "family": "flag",
    "name": "--base",
-   "site": "scripts/check:310",
+   "site": "scripts/check:314",
    "unit": null,
    "detail": null
   },
@@ -13638,7 +13734,7 @@
    "id": "flag:scripts/check#--commit",
    "family": "flag",
    "name": "--commit",
-   "site": "scripts/check:314",
+   "site": "scripts/check:318",
    "unit": null,
    "detail": null
   },
@@ -13646,7 +13742,7 @@
    "id": "flag:scripts/check#--install-hook",
    "family": "flag",
    "name": "--install-hook",
-   "site": "scripts/check:315",
+   "site": "scripts/check:319",
    "unit": null,
    "detail": null
   },
@@ -13654,7 +13750,7 @@
    "id": "flag:scripts/check#--only",
    "family": "flag",
    "name": "--only",
-   "site": "scripts/check:309",
+   "site": "scripts/check:313",
    "unit": null,
    "detail": null
   },
@@ -13662,7 +13758,7 @@
    "id": "flag:scripts/check#--staged",
    "family": "flag",
    "name": "--staged",
-   "site": "scripts/check:312",
+   "site": "scripts/check:316",
    "unit": null,
    "detail": null
   },
@@ -13670,7 +13766,7 @@
    "id": "flag:scripts/check#--uninstall-hook",
    "family": "flag",
    "name": "--uninstall-hook",
-   "site": "scripts/check:317",
+   "site": "scripts/check:321",
    "unit": null,
    "detail": null
   },
@@ -13734,7 +13830,7 @@
    "id": "flag:scripts/check_desktop_design_tokens.py#--list",
    "family": "flag",
    "name": "--list",
-   "site": "scripts/check_desktop_design_tokens.py:1367",
+   "site": "scripts/check_desktop_design_tokens.py:1480",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13742,7 +13838,7 @@
    "id": "flag:scripts/check_desktop_design_tokens.py#--write-baseline",
    "family": "flag",
    "name": "--write-baseline",
-   "site": "scripts/check_desktop_design_tokens.py:1368",
+   "site": "scripts/check_desktop_design_tokens.py:1481",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13750,7 +13846,7 @@
    "id": "flag:scripts/check_desktop_design_tokens.py#--write-docs",
    "family": "flag",
    "name": "--write-docs",
-   "site": "scripts/check_desktop_design_tokens.py:1369",
+   "site": "scripts/check_desktop_design_tokens.py:1482",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13790,7 +13886,7 @@
    "id": "flag:scripts/check_no_tmp_literals.py#--all",
    "family": "flag",
    "name": "--all",
-   "site": "scripts/check_no_tmp_literals.py:284",
+   "site": "scripts/check_no_tmp_literals.py:286",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13798,7 +13894,7 @@
    "id": "flag:scripts/check_no_tmp_literals.py#--base",
    "family": "flag",
    "name": "--base",
-   "site": "scripts/check_no_tmp_literals.py:283",
+   "site": "scripts/check_no_tmp_literals.py:285",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13806,7 +13902,7 @@
    "id": "flag:scripts/check_no_tmp_literals.py#--print-baseline",
    "family": "flag",
    "name": "--print-baseline",
-   "site": "scripts/check_no_tmp_literals.py:285",
+   "site": "scripts/check_no_tmp_literals.py:287",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13814,7 +13910,7 @@
    "id": "flag:scripts/check_no_tmp_literals.py#--strict-baseline",
    "family": "flag",
    "name": "--strict-baseline",
-   "site": "scripts/check_no_tmp_literals.py:286",
+   "site": "scripts/check_no_tmp_literals.py:288",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -13822,7 +13918,7 @@
    "id": "flag:scripts/check_no_tmp_literals.py#[paths...]",
    "family": "flag",
    "name": "[paths...]",
-   "site": "scripts/check_no_tmp_literals.py:282",
+   "site": "scripts/check_no_tmp_literals.py:284",
    "unit": "acp_adapter/",
    "detail": "positional"
   },
@@ -14038,7 +14134,7 @@
    "id": "flag:scripts/ci/check_backend_imports.py#--root",
    "family": "flag",
    "name": "--root",
-   "site": "scripts/ci/check_backend_imports.py:234",
+   "site": "scripts/ci/check_backend_imports.py:580",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14507,10 +14603,18 @@
    "detail": "positional"
   },
   {
+   "id": "flag:scripts/ci/language_packs_pin.py#--dry-run",
+   "family": "flag",
+   "name": "--dry-run",
+   "site": "scripts/ci/language_packs_pin.py:261",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
    "id": "flag:scripts/ci/lint_baseline.py#--repo",
    "family": "flag",
    "name": "--repo",
-   "site": "scripts/ci/lint_baseline.py:736",
+   "site": "scripts/ci/lint_baseline.py:816",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14518,7 +14622,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#--ruff-bin",
    "family": "flag",
    "name": "--ruff-bin",
-   "site": "scripts/ci/lint_baseline.py:737",
+   "site": "scripts/ci/lint_baseline.py:817",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14526,7 +14630,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#--ty-bin",
    "family": "flag",
    "name": "--ty-bin",
-   "site": "scripts/ci/lint_baseline.py:738",
+   "site": "scripts/ci/lint_baseline.py:818",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14534,7 +14638,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#--ty-python",
    "family": "flag",
    "name": "--ty-python",
-   "site": "scripts/ci/lint_baseline.py:739",
+   "site": "scripts/ci/lint_baseline.py:819",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14542,7 +14646,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#diff/--base-ref",
    "family": "flag",
    "name": "--base-ref",
-   "site": "scripts/ci/lint_baseline.py:761",
+   "site": "scripts/ci/lint_baseline.py:841",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14550,7 +14654,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#diff/--base-sha",
    "family": "flag",
    "name": "--base-sha",
-   "site": "scripts/ci/lint_baseline.py:760",
+   "site": "scripts/ci/lint_baseline.py:840",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14558,7 +14662,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#diff/--baseline-dir",
    "family": "flag",
    "name": "--baseline-dir",
-   "site": "scripts/ci/lint_baseline.py:763",
+   "site": "scripts/ci/lint_baseline.py:843",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14566,7 +14670,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#diff/--fail-on-new-ty",
    "family": "flag",
    "name": "--fail-on-new-ty",
-   "site": "scripts/ci/lint_baseline.py:766",
+   "site": "scripts/ci/lint_baseline.py:846",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14574,7 +14678,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#diff/--head-ref",
    "family": "flag",
    "name": "--head-ref",
-   "site": "scripts/ci/lint_baseline.py:762",
+   "site": "scripts/ci/lint_baseline.py:842",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14582,7 +14686,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#diff/--out-dir",
    "family": "flag",
    "name": "--out-dir",
-   "site": "scripts/ci/lint_baseline.py:764",
+   "site": "scripts/ci/lint_baseline.py:844",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14590,7 +14694,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#diff/--ty-exclude-prefix",
    "family": "flag",
    "name": "--ty-exclude-prefix",
-   "site": "scripts/ci/lint_baseline.py:768",
+   "site": "scripts/ci/lint_baseline.py:848",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14598,7 +14702,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#diff/--ty-gate",
    "family": "flag",
    "name": "--ty-gate",
-   "site": "scripts/ci/lint_baseline.py:765",
+   "site": "scripts/ci/lint_baseline.py:845",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14606,7 +14710,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#diff/--ty-ignore-rule",
    "family": "flag",
    "name": "--ty-ignore-rule",
-   "site": "scripts/ci/lint_baseline.py:767",
+   "site": "scripts/ci/lint_baseline.py:847",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14614,7 +14718,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#generate/--out-dir",
    "family": "flag",
    "name": "--out-dir",
-   "site": "scripts/ci/lint_baseline.py:755",
+   "site": "scripts/ci/lint_baseline.py:835",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14622,7 +14726,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#generate/--ty-version",
    "family": "flag",
    "name": "--ty-version",
-   "site": "scripts/ci/lint_baseline.py:756",
+   "site": "scripts/ci/lint_baseline.py:836",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14630,7 +14734,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#key/--base-sha",
    "family": "flag",
    "name": "--base-sha",
-   "site": "scripts/ci/lint_baseline.py:750",
+   "site": "scripts/ci/lint_baseline.py:830",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14638,7 +14742,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#key/--ty-version",
    "family": "flag",
    "name": "--ty-version",
-   "site": "scripts/ci/lint_baseline.py:751",
+   "site": "scripts/ci/lint_baseline.py:831",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14646,7 +14750,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#ty-gate/--base",
    "family": "flag",
    "name": "--base",
-   "site": "scripts/ci/lint_baseline.py:772",
+   "site": "scripts/ci/lint_baseline.py:852",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -14654,7 +14758,7 @@
    "id": "flag:scripts/ci/lint_baseline.py#ty-gate/--head",
    "family": "flag",
    "name": "--head",
-   "site": "scripts/ci/lint_baseline.py:773",
+   "site": "scripts/ci/lint_baseline.py:853",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -15038,7 +15142,7 @@
    "id": "flag:scripts/code_health/guard_runner.py#--only",
    "family": "flag",
    "name": "--only",
-   "site": "scripts/code_health/guard_runner.py:504",
+   "site": "scripts/code_health/guard_runner.py:508",
    "unit": "scripts/code_health/",
    "detail": null
   },
@@ -15046,7 +15150,7 @@
    "id": "flag:scripts/code_health/guard_runner.py#--root",
    "family": "flag",
    "name": "--root",
-   "site": "scripts/code_health/guard_runner.py:503",
+   "site": "scripts/code_health/guard_runner.py:507",
    "unit": "scripts/code_health/",
    "detail": null
   },
@@ -15054,7 +15158,7 @@
    "id": "flag:scripts/code_health/guard_runner.py#[files...]",
    "family": "flag",
    "name": "[files...]",
-   "site": "scripts/code_health/guard_runner.py:505",
+   "site": "scripts/code_health/guard_runner.py:509",
    "unit": "scripts/code_health/",
    "detail": "positional"
   },
@@ -15766,7 +15870,7 @@
    "id": "flag:scripts/pre_push.py#--base",
    "family": "flag",
    "name": "--base",
-   "site": "scripts/pre_push.py:940",
+   "site": "scripts/pre_push.py:941",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -15774,7 +15878,7 @@
    "id": "flag:scripts/pre_push.py#--dry-run",
    "family": "flag",
    "name": "--dry-run",
-   "site": "scripts/pre_push.py:944",
+   "site": "scripts/pre_push.py:945",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -15782,7 +15886,7 @@
    "id": "flag:scripts/pre_push.py#--files",
    "family": "flag",
    "name": "--files",
-   "site": "scripts/pre_push.py:942",
+   "site": "scripts/pre_push.py:943",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -15790,7 +15894,7 @@
    "id": "flag:scripts/pre_push.py#--from-stdin",
    "family": "flag",
    "name": "--from-stdin",
-   "site": "scripts/pre_push.py:943",
+   "site": "scripts/pre_push.py:944",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -15798,7 +15902,7 @@
    "id": "flag:scripts/pre_push.py#--head",
    "family": "flag",
    "name": "--head",
-   "site": "scripts/pre_push.py:941",
+   "site": "scripts/pre_push.py:942",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -15806,7 +15910,7 @@
    "id": "flag:scripts/pre_push.py#--repo",
    "family": "flag",
    "name": "--repo",
-   "site": "scripts/pre_push.py:939",
+   "site": "scripts/pre_push.py:940",
    "unit": "acp_adapter/",
    "detail": null
   },

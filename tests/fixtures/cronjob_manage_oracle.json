@@ -109,6 +109,10 @@
         "type": "string",
         "description_sha256": "dfcb48e76bcb096232bd7c9268c808765ad0af82d95fb01ad0edbfbb2e4b0a27"
       },
+      "jitter_seconds": {
+        "type": "integer",
+        "description_sha256": "81e67c48855d54634d26e73c3645b9e46c1c1d4f3ceb253a3dd17be62204988c"
+      },
       "attach_to_session": {
         "type": "boolean",
         "description_sha256": "b9f61ea2bfe6c6565e07fb748ca577ea8b104829f461fb365c3322d7ef7c4638"

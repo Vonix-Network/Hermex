@@ -29,7 +29,7 @@ def rust_subcommands(cli_rs: Path) -> dict[str, list[str]]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--upstream", default=__import__("os").environ.get("HERMES_UPSTREAM", str(__import__("pathlib").Path.home() / "DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.7")))
+    ap.add_argument("--upstream", default=__import__("os").environ.get("HERMES_UPSTREAM", str(__import__("pathlib").Path.home() / "DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8")))
     ap.add_argument("--rust", default=".")
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--check", action="store_true")

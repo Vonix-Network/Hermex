@@ -1,16 +1,15 @@
 usage: hermes cloud [-h] {list,transfer,undo} ...
 
-List your Hermes Cloud agents, move this Hermes into one (replacing it, or a
-new one created for it), and undo a move. Uses this install's Nous sign-in
-(hermes auth add nous).
+List your Hermes Cloud agents, copy this computer's agents into one (beside
+the agents already there, or into a new one created for them), and undo that.
+Uses this install's Nous sign-in (hermes auth add nous).
 
 positional arguments:
   {list,transfer,undo}
     list                List your Hermes Cloud agents
-    transfer            Replace a cloud agent with this Hermes, or create a
-                        new one for it
-    undo                Put a cloud agent back the way it was before a
-                        transfer
+    transfer            Copy this computer's agents into a cloud machine,
+                        beside the agents already there
+    undo                Undo a transfer to a cloud agent
 
 options:
   -h, --help            show this help message and exit

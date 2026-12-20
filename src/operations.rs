@@ -5,9 +5,9 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const RELEASE_VERSION: &str = "1.0.7";
+pub const RELEASE_VERSION: &str = "1.0.8";
 pub const RELEASE_DATE: &str = "2026.9.24";
-pub const UPSTREAM_COMMIT: &str = "364f6582025d4c9c85690e1030924699f175b02d";
+pub const UPSTREAM_COMMIT: &str = "a6a705983d77be85fa50121eb5f7768f4f6c321d";
 /// Latest `_config_version` stamp in the pinned oracle's DEFAULT_CONFIG
 /// (`hermes_cli/config_defaults.py`, `"_config_version": 59`).
 pub const LATEST_CONFIG_VERSION: u64 = 59;

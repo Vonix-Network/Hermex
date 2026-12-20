@@ -1,7 +1,7 @@
 ---
 name: hermes-plugin-build
 description: "Build and validate a Hermes plugin in the Zeryn Agents Hermes 1:1+ Rust port."
-version: 1.0.7
+version: 1.0.8
 author: Zeryn Agents (Hermex)
 license: MIT
 platforms: [linux, macos, windows]

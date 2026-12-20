@@ -1,14 +1,17 @@
-usage: hermes webhook [-h] {subscribe,add,list,ls,remove,rm,test} ...
+usage: hermes webhook [-h]
+                      {subscribe,add,list,ls,remove,rm,test,pending,flush} ...
 
 Create, list, and remove webhook subscriptions for event-driven agent
 activation
 
 positional arguments:
-  {subscribe,add,list,ls,remove,rm,test}
+  {subscribe,add,list,ls,remove,rm,test,pending,flush}
     subscribe (add)     Create a webhook subscription
     list (ls)           List all dynamic subscriptions
     remove (rm)         Remove a subscription
     test                Send a test POST to a webhook route
+    pending             Show events queued for a batched cron route
+    flush               Run a batched cron route's queued events now
 
 options:
   -h, --help            show this help message and exit

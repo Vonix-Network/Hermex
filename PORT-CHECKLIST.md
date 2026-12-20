@@ -1,13 +1,13 @@
-# Hermes Agent v1.0.7 → Rust: Remaining-Work Checklist
+# Hermes Agent v1.0.8 → Rust: Remaining-Work Checklist
 
-This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.7 (upstream Python)
-to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta; L18 carries the v1.0.6 delta; L20 carries the v1.0.7 delta. It is the plan of record: work is claimed here, crossed off
+This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.8 (upstream Python)
+to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta; L18 carries the v1.0.6 delta; L20 carries the v1.0.7 delta; L21 carries the v1.0.8 delta. It is the plan of record: work is claimed here, crossed off
 here, and each line names the evidence that closes it. `PORT_STATUS.md` stays the candidate
 ledger; this file is the ordered work.
 
-- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.7`
-  (tag `v1.0.7` → commit `364f6582025d4c9c85690e1030924699f175b02d`, tree
-  `43e5675f9ad701c640527a14715c027db17c3482`)
+- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8`
+  (tag `v1.0.8` → commit `a6a705983d77be85fa50121eb5f7768f4f6c321d`, tree
+  `0226d3eb1179b675d4cc54ea522c58d9244c3b04`)
 - **Candidate:** `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
   (branch `port/full-v1.0.3-completion`)
 - **Parity oracle tool:** `rust-anything` 5.3.0 (`npm i -g rust-anything`), workflow skill at
@@ -49,24 +49,23 @@ rust-anything app replay <repo> && rust-anything obligations <repo> --check   # 
 
 ## Measured scope (from the pinned source, not estimates)
 
-`rust-anything obligations /…/hermes-agent-upstream-v1.0.3 --lang python` on 2026-12-13:
+`rust-anything obligations /…/hermes-agent-upstream-v1.0.8 --lang python` on 2026-12-20:
 
-| Family | Count | Completeness |
-|---|---|---|
-| exports | 46,463 | partial (260 sites unread, PowerShell) |
-| commands | 540 | partial (1,166 sites unenumerated) |
-| flags | 2,418 | partial (1,081 sites unenumerated) |
-| HTTP routes | 461 | partial (694 sites unenumerated) |
-| environment variables | 562 | partial (1,484 sites unenumerated) |
+| Family | Count |
+|---|---|
+| exports | 49,547 |
+| commands | 567 |
+| flags | 2,527 |
+| HTTP routes | 477 |
+| environment variables | 577 |
+| error paths | 12,571 |
 
 Raw inventory: `parity/inventory/{command,flag,route,env}.json`, summary
-`parity/OBLIGATIONS.summary.json`. CLI family coverage baseline: **11 of 64** upstream
-`hermes_cli/subcommands/*.py` modules have a Rust front-door command of the same name
-(`parity/CLI-COVERAGE.md`, regenerate with `scripts/parity/cli-coverage.py --write`).
+`parity/OBLIGATIONS.summary.json`. CLI family coverage is tracked in
+`parity/CLI-COVERAGE.md` (regenerate with `scripts/parity/cli-coverage.py --write`).
 
-Python source under management (excluding `tests/`): ≈1.10M LOC across 3,700 modules; Rust
-candidate today: 49,909 LOC across 44 modules. Counts bound the work; they are not a completion
-percentage.
+Python source under management (v1.0.8, excluding `tests/`): 3,483,546 LOC across 14,364 tracked
+Python files. Counts bound the work; they are not a completion percentage.
 
 ## Progress
 
@@ -76,6 +75,7 @@ percentage.
 | L17 | v1.0.5 catch-up | 8 | 8 |
 | L18 | v1.0.6 catch-up | 6 | 1 |
 | L20 | v1.0.7 catch-up | 6 | 3 |
+| L21 | v1.0.8 catch-up | 6 | 3 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 9 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
@@ -93,7 +93,7 @@ percentage.
 | L14 | Install, update, packaging, release channels | 6 | 6 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
 | L19 | Desktop UI parity: Tauri v2 shell + upstream React renderer (D24) | 6 | 1 |
-| **Total** | | **206** | **193** |
+| **Total** | | **212** | **196** |
 
 ---
 
@@ -310,6 +310,65 @@ merged-tree gate per the "How a line is closed" rules.
   **evidence:** `src/persistence.rs`, `src/dashboard.rs`, `src/cli.rs`; upstream
   `persistence/sqlite/_schema_ddl.py`, `hermes_cli/web_routers/status.py`,
   `hermes_cli/subcommands/gateway.py`.
+
+---
+
+## L21 — v1.0.8 catch-up
+
+Oracle: the v1.0.8 checkout at `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8`
+(commit `a6a705983d77be85fa50121eb5f7768f4f6c321d`, tree
+`0226d3eb1179b675d4cc54ea522c58d9244c3b04`). Every item below closes only on a passing
+merged-tree gate per the "How a line is closed" rules. L21 is a bounded adoption lane under D27;
+delta surfaces without a concurrent Rust subsystem are reasoned gaps, not stubs.
+
+- [x] **L21-01 Oracle, parity records and version identity** — refreshed read-only snapshot,
+  re-pinned `UPSTREAM-PIN.json`, obligations inventory (`v1.0.8-inline-obligations`), CLI
+  coverage, reconciliation, port map, RULES, `packaging/VERSION`, Appx manifest, provider
+  catalog, `--version` help asset and front-door install path to v1.0.8 (D27).
+  **evidence:** `tests/version_v108.rs`, `tests/cli_frontdoor.rs`, `tests/packaging.rs`,
+  `parity/UPSTREAM-PIN.json`, `scripts/parity/*`.
+- [x] **L21-02 Cron jitter scheduler** — `jitter_seconds` validation (0..3600, string/float
+  coercion, exact refusal text), create/update/clear persistence in the `cronjob` tool schema and
+  store, per-job spread salt (`cron/spread_salt`, 0600), stable hash-derived offsets bounded by
+  `grace - 60s`, UTC elapsed-time hold, and exact one-shot/manual/interval behavior.
+  **evidence:** `src/cron.rs` (`normalize_jitter_seconds`, `spread_offset_seconds`,
+  `spread_holds`, `job_due`), `src/tools/cron.rs`, `tests/cron_model.rs`
+  (`jitter_seconds_normalization_matches_oracle`, `spread_offset_is_deterministic_bounded_and_late_only`,
+  `scheduler_holds_jittered_cron_until_offset_and_keeps_once_exact`), `tests/cronjob_manage.rs`
+  (`jitter_create_update_clear_and_invalid_rejection`), `tests/fixtures/cronjob_manage_oracle.json`.
+  **gap:** CLI `cron create/edit --jitter-seconds` and `cron show` Jitter row have no Rust front
+  door (same as existing `cron create/edit` gap); scheduler dispatch has no missed-run lateness
+  classification that consumes `_spread_seconds`.
+- [x] **L21-03 CLI help and recorded corpus refresh** — re-captured changed v1.0.8 help assets
+  (`top`, `cloud`, `gateway`, `webhook`, `version`) and refreshed the 18-case corpus
+  (`example-001`, `002`, `007`, `013`) from the v1.0.8 oracle; corpus replays 18/18.
+  **evidence:** `src/cli/help/*.txt`, `parity/app-cases/*`, `parity/cli-parity.json`,
+  `scripts/parity/diff-cli.py`.
+- [ ] **L21-04 Webhook event batching** — upstream adds `--batch-window`/`--batch-max` (requires
+  `--cron-job`, validation text, route `batch` object, list display) and `pending`/`flush`
+  subcommands plus `/batch` status/flush queue semantics. The Rust webhook adapter is a pure
+  request handler with no gateway HTTP listener or queued-event store, and `webhook` CLI is an
+  intercepted refusal; recorded as a reasoned gap rather than a stub.
+  **evidence:** upstream `hermes_cli/webhook.py`, `gateway/platforms/webhook_batch.py`; Rust
+  `src/platforms/webhook.rs`, `src/cli/FAMILIES.md`.
+- [ ] **L21-05 Cloud, Gateway and Skills CLI delta** — upstream cloud `--only`/`--replace`/
+  `--transfer`/`--archive` help and workflow, gateway `ensure --no-replace` + `relaunch-decision`,
+  and skills-hub `--force` target/overwrite refusal semantics. Rust `cloud`/`gateway` families
+  remain captured-help/refusal surfaces, `skills install/update` returns hub-unavailable, and
+  `skills_hub.rs` has no overwrite-refusal entry point; recorded as reasoned gaps.
+  **evidence:** upstream `hermes_cli/cloud.py`, `gateway/windows_startup.py`,
+  `hermes_cli/skills_hub.py`; Rust `src/cli/FAMILIES.md`, `src/cli/skills.rs`,
+  `src/skills_hub.rs`.
+- [ ] **L21-06 Model picker, gateway Windows update and remaining backend delta** — upstream adds
+  `google/gemini-helium` to OpenRouter/Vertex lists, `DeepSeek-Flash` to MiniMax lists with
+  relisted-model ownership metadata, plugin media/overrides/deps and session-rules/projects/web
+  changes, plus Windows update/ACL/relaunch surfaces. Rust provider catalog has no static picker
+  model lists (`assets/provider_catalog.json` is provider-level), and Windows update/ACL changes
+  require real Windows verification per `AGENTS.md` (Wine/GNU cannot validate ACLs, services,
+  handles or Store update). Recorded as reasoned gap.
+  **evidence:** upstream `hermes_cli/models_catalog_static.py`, `hermes_cli/update_cmd_windows.py`,
+  `hermes_cli/update_windows_acl.py`, `windows_store_update.py`; Rust `src/provider/catalog.rs`,
+  `assets/provider_catalog.json`.
 
 ---
 

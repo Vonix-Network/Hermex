@@ -23,6 +23,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -73,6 +74,12 @@ pub const PAUSED_REASON_DEFAULT: &str = "Created paused; awaiting operator appro
 /// `grace_minutes` bounds (`0` = never catch up).
 pub const MIN_GRACE_MINUTES: i64 = 0;
 pub const MAX_GRACE_MINUTES: i64 = 24 * 60;
+
+/// `jitter_seconds` bound: a cron slot starts a fixed 0..N seconds late.
+pub const MAX_JITTER_SECONDS: i64 = 3600;
+const SPREAD_TICK_SLACK_SECONDS: i64 = 60;
+const SPREAD_MIN_GRACE_SECONDS: i64 = 120;
+const SPREAD_MAX_GRACE_SECONDS: i64 = 7200;
 
 /// How long `cancel` waits for a signalled worker to publish its terminal
 /// record before it records the cancellation itself.
@@ -1601,6 +1608,229 @@ pub fn validate_schedule_knobs(
     Ok(())
 }
 
+/// Validate a job's `jitter_seconds` (0 / empty clears; stored as an absent key).
+pub fn normalize_jitter_seconds(value: Option<&Value>) -> Result<Option<i64>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if matches!(value, Value::Null) {
+        return Ok(None);
+    }
+    if matches!(value, Value::Bool(_)) {
+        return Err("jitter_seconds must be a whole number of seconds, not a boolean.".to_owned());
+    }
+    let seconds = match value {
+        Value::String(text) => {
+            if text.trim().is_empty() {
+                return Ok(None);
+            }
+            if !text.trim().bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(format!(
+                    "jitter_seconds must be a whole number of seconds, not {}.",
+                    python_repr(text)
+                ));
+            }
+            text.trim().parse::<i64>().map_err(|_| {
+                format!(
+                    "jitter_seconds must be a whole number of seconds, not {}.",
+                    python_repr(text)
+                )
+            })?
+        }
+        Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                value
+            } else if let Some(value) = number.as_f64() {
+                if !value.is_finite() || value.fract() != 0.0 {
+                    return Err(format!(
+                        "jitter_seconds must be a whole number of seconds, not {number}."
+                    ));
+                }
+                value as i64
+            } else {
+                return Err(format!(
+                    "jitter_seconds must be a whole number of seconds, not {number}."
+                ));
+            }
+        }
+        other => {
+            return Err(format!(
+                "jitter_seconds must be a whole number of seconds, not {other}."
+            ))
+        }
+    };
+    if !(0..=MAX_JITTER_SECONDS).contains(&seconds) {
+        return Err(format!(
+            "jitter_seconds must be between 0 and {MAX_JITTER_SECONDS} (0 = no jitter), got {seconds}."
+        ));
+    }
+    Ok((seconds != 0).then_some(seconds))
+}
+
+fn spread_salt(home: &ProfileHome) -> String {
+    let dir = store::cron_dir(home);
+    #[cfg(unix)]
+    if store::ensure_private_dir(&dir).is_err() {
+        return String::new();
+    }
+    #[cfg(not(unix))]
+    if fs::create_dir_all(&dir).is_err() {
+        return String::new();
+    }
+    let path = dir.join("spread_salt");
+    let created = {
+        use std::fs::OpenOptions;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(&path).ok().map(|mut file| {
+            use std::io::Write;
+            let mut bytes = [0u8; 16];
+            OsRng.fill_bytes(&mut bytes);
+            let mut text = String::with_capacity(32);
+            for byte in bytes {
+                use std::fmt::Write as _;
+                let _ = write!(text, "{byte:02x}");
+            }
+            let _ = file.write_all(text.as_bytes());
+        })
+    };
+    let _ = created;
+    match fs::read_to_string(&path) {
+        Ok(text) => text.trim_start_matches('\u{feff}').trim().to_owned(),
+        Err(_) => String::new(),
+    }
+}
+
+fn spread_grace_seconds(
+    home: &ProfileHome,
+    job: &Map<String, Value>,
+    instant: DateTime<Utc>,
+) -> i64 {
+    if let Some(minutes) = normalize_grace_minutes(job.get("grace_minutes"))
+        .ok()
+        .flatten()
+    {
+        return minutes.saturating_mul(60).max(SPREAD_MIN_GRACE_SECONDS);
+    }
+    if let Some(expr) = job
+        .get("schedule")
+        .and_then(Value::as_object)
+        .and_then(|schedule| schedule.get("expr"))
+        .and_then(Value::as_str)
+    {
+        if let Ok(parsed) = parse_cron_expr(expr) {
+            let zone = zone_for_job(home, job);
+            if let Some(next) = parsed.next_after(instant, &zone) {
+                let gap = next.signed_duration_since(instant).num_seconds();
+                if gap > 0 {
+                    return SPREAD_MIN_GRACE_SECONDS.max((gap / 2).min(SPREAD_MAX_GRACE_SECONDS));
+                }
+            }
+        }
+    }
+    // Croniter cannot bound this slot (malformed expr / overflow): fall back to the
+    // schedule period, exactly like `_compute_grace_seconds`.
+    match schedule_cadence_seconds(home, job) {
+        Some(period) => SPREAD_MIN_GRACE_SECONDS.max((period / 2).min(SPREAD_MAX_GRACE_SECONDS)),
+        None => SPREAD_MIN_GRACE_SECONDS,
+    }
+}
+
+fn schedule_cadence_seconds(home: &ProfileHome, job: &Map<String, Value>) -> Option<i64> {
+    match schedule_kind(job) {
+        "interval" => interval_minutes(job).map(|minutes| minutes.saturating_mul(60)),
+        "cron" => {
+            let expr = job
+                .get("schedule")
+                .and_then(Value::as_object)
+                .and_then(|schedule| schedule.get("expr"))
+                .and_then(Value::as_str)?;
+            let parsed = parse_cron_expr(expr).ok()?;
+            let zone = zone_for_job(home, job);
+            let first = parsed.next_after(Utc::now(), &zone)?;
+            let second = parsed.next_after(first, &zone)?;
+            let gap = second.signed_duration_since(first).num_seconds();
+            (gap > 0).then_some(gap)
+        }
+        _ => None,
+    }
+}
+
+fn python_utc_iso(instant: DateTime<Utc>) -> String {
+    let base = instant.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let micros = instant.timestamp_subsec_micros();
+    if micros == 0 {
+        format!("{base}+00:00")
+    } else {
+        format!("{base}.{micros:06}+00:00")
+    }
+}
+
+/// Fixed late-only start offset (seconds) for one cron slot of an opted-in
+/// job, deterministic in (profile salt, job id, nominal UTC slot).
+pub fn spread_offset_seconds(home: &ProfileHome, job: &Map<String, Value>, instant: &str) -> i64 {
+    let Some(jitter_value) = job.get("jitter_seconds").filter(|value| truthy(value)) else {
+        return 0;
+    };
+    let jitter = match jitter_value {
+        Value::Number(number) => number.as_f64().unwrap_or(0.0) as i64,
+        Value::String(text) => text.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    };
+    if jitter <= 0 {
+        return 0;
+    }
+    if schedule_kind(job) != "cron" || job.get("manual_run_at") == job.get("next_run_at") {
+        return 0;
+    }
+    let zone = zone_for_job(home, job);
+    let trimmed = instant.trim();
+    let time_part = trimmed
+        .split_once('T')
+        .or_else(|| trimmed.split_once('t'))
+        .map(|(_, time)| time)
+        .unwrap_or("");
+    if !(time_part.ends_with('Z')
+        || time_part.ends_with('z')
+        || time_part.contains('+')
+        || time_part.contains('-'))
+    {
+        return 0;
+    }
+    let Ok(parsed_instant) = parse_stored_iso(trimmed, &zone) else {
+        return 0;
+    };
+    let canonical = python_utc_iso(parsed_instant);
+    let grace = spread_grace_seconds(home, job, parsed_instant);
+    let cap = grace - SPREAD_TICK_SLACK_SECONDS;
+    let bound = jitter.min(cap.max(0));
+    let id = job.get("id").and_then(Value::as_str).unwrap_or("");
+    let key = format!("{}|{}|{}", spread_salt(home), id, canonical);
+    let digest = Sha256::digest(key.as_bytes());
+    let prefix: [u8; 8] = match digest[..8].try_into() {
+        Ok(bytes) => bytes,
+        Err(_) => return 0,
+    };
+    (u64::from_be_bytes(prefix) % (bound as u64 + 1)) as i64
+}
+
+/// True while an opted-in job's due slot is still inside its spread offset.
+pub fn spread_holds(
+    home: &ProfileHome,
+    job: &Map<String, Value>,
+    due_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> bool {
+    let raw = job.get("next_run_at").and_then(Value::as_str).unwrap_or("");
+    let offset = spread_offset_seconds(home, job, raw);
+    offset > 0 && now.signed_duration_since(due_at) < ChronoDuration::seconds(offset)
+}
+
 /// Accept a job id or a list of ids; anything else is None.
 pub fn normalize_context_from(value: Option<&Value>) -> Option<Vec<String>> {
     let value = value?;
@@ -2018,7 +2248,7 @@ fn job_due(home: &ProfileHome, job: &Map<String, Value>, now: DateTime<Utc>) -> 
     };
     let zone = zone_for_job(home, job);
     match parse_stored_iso(next_run_at, &zone) {
-        Ok(instant) => instant <= now,
+        Ok(instant) => instant <= now && !spread_holds(home, job, instant, now),
         Err(_) => false,
     }
 }

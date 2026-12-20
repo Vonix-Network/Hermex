@@ -63,7 +63,8 @@ positional arguments:
     backup              Back up Hermes home directory to a zip file
     checkpoints         Inspect / prune / clear ~/.hermes/checkpoints/
     import              Restore a Hermes backup from a zip file
-    cloud               Move this Hermes into a Hermes Cloud agent
+    cloud               Copy this computer's agents into a Hermes Cloud
+                        machine
     config              View and edit configuration
     skin                List, switch, and tweak skins
     console             Open the safe Hermes command console

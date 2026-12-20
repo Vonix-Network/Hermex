@@ -9,13 +9,13 @@
   "oracle_exit": 0,
   "rust_exit": 0,
   "oracle_stdout_head": [
-   "Hermes Agent v1.0.7 (2026.9.24) \u00b7 stable \u00b7 local 364f6582025d",
-   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.7",
+   "Hermes Agent v1.0.8 (2026.9.24) \u00b7 stable \u00b7 local a6a705983d77",
+   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8",
    "Install method: git"
   ],
   "rust_stdout_head": [
-   "Hermes Agent v1.0.7 (2026.9.24) \u00b7 stable \u00b7 local 364f6582025d",
-   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.7",
+   "Hermes Agent v1.0.8 (2026.9.24) \u00b7 stable \u00b7 local a6a705983d77",
+   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8",
    "Install method: git"
   ]
  },
@@ -253,12 +253,12 @@
   "rust_exit": 0,
   "oracle_stdout_head": [
    "usage: hermes gateway [-h] [--accept-hooks]",
-   "                      {run,ensure,attach,service-status,tickets,start,stop,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll} ...",
+   "                      {run,ensure,attach,service-status,tickets,start,stop,relaunch-decision,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll} ...",
    ""
   ],
   "rust_stdout_head": [
    "usage: hermes gateway [-h] [--accept-hooks]",
-   "                      {run,ensure,attach,service-status,tickets,start,stop,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll} ...",
+   "                      {run,ensure,attach,service-status,tickets,start,stop,relaunch-decision,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll} ...",
    ""
   ]
  },

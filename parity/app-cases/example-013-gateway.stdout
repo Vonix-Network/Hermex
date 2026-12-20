@@ -1,10 +1,10 @@
 usage: hermes gateway [-h] [--accept-hooks]
-                      {run,ensure,attach,service-status,tickets,start,stop,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll} ...
+                      {run,ensure,attach,service-status,tickets,start,stop,relaunch-decision,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll} ...
 
 Manage the messaging gateway (Telegram, Discord, WhatsApp, Weixin, and more)
 
 positional arguments:
-  {run,ensure,attach,service-status,tickets,start,stop,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll}
+  {run,ensure,attach,service-status,tickets,start,stop,relaunch-decision,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll}
     run                 Run gateway in foreground (recommended for WSL and
                         Docker)
     ensure              Ensure a local runtime without installing or replacing
@@ -17,6 +17,8 @@ positional arguments:
                         client that reaches the gateway over SSH
     start               Start the installed systemd/launchd background service
     stop                Stop gateway service
+    relaunch-decision   (internal) the Windows login item asks whether to
+                        launch the gateway
     restart             Restart gateway service
     status              Show gateway status
     install             Install gateway as a systemd/launchd background

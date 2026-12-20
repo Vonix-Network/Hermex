@@ -3,7 +3,43 @@
 ## Unreleased
 
 - **README rebuilt** with the Hermex Agent banner (`assets/hermex-banner.png`): download/install for Windows, Desktop, and Linux, quick start, parity/status, build-from-source, security, and contributing sections; fixed the stale release-download link (now points at this repo's releases).
->>>>>>> 405bb1265f0bb80d6820db98f1b0f26b890add6e
+
+## v1.0.8-rs (upstream v1.0.8, commit a6a705983d77be85fa50121eb5f7768f4f6c321d)
+
+- Re-pinned oracle/parity/version identity to upstream v1.0.8 (tag object
+  `23d9d59566e36e5ac6c611ec73328ed4af73762c`, commit
+  `a6a705983d77be85fa50121eb5f7768f4f6c321d`, tree
+  `0226d3eb1179b675d4cc54ea522c58d9244c3b04`; D27) and opened L21 (6 delta items). Upstream delta
+  v1.0.7→v1.0.8: 2,089 commits; 2,159 files (+121,288/−20,507), or 1,643 files (+92,443/−15,949)
+  excluding `apps/desktop`; 691 backend/runtime Python files (+34,623/−7,593); Python LOC
+  3,444,187→3,483,546 across 14,364 tracked `.py` files. Candidate version `1.0.8` across Cargo,
+  packaging, Appx manifest, provider catalog, ACP, CLI and help assets; refreshed obligations
+  (`v1.0.8-inline-obligations`: 49,547 exports, 567 commands, 2,527 flags, 477 routes, 577 env),
+  CLI coverage (26/65), reconciliation, port map and RULES; re-captured changed v1.0.8 help
+  assets (`top`, `cloud`, `gateway`, `webhook`, `version`) and corpus cases (`example-001`,
+  `002`, `007`, `013`; 18/18 replay).
+- Cron jitter (L21-02): ported `jitter_seconds` validation (`0..3600`, string/float coercion, exact
+  refusal text), `cronjob` tool schema create/update/clear store persistence, per-home
+  `cron/spread_salt` (0600), deterministic hash-derived offsets bounded by `grace - 60s`, UTC
+  elapsed hold, malformed-cron cadence fallback, and exact one-shot/manual/interval behavior
+  (`src/cron.rs`, `src/tools/cron.rs`, `tests/cron_model.rs`, `tests/cronjob_manage.rs`, oracle
+  fixture). CLI `cron create/edit --jitter-seconds`/show display and missed-run lateness
+  classification consuming `_spread_seconds` remain gaps (L21-02 note).
+- Remaining v1.0.8 delta is recorded as reasoned L21 gaps rather than stubs: webhook
+  batching/`--batch-window`/`--batch-max`/`pending`/`flush` (L21-04); cloud `--only`/`--replace`/
+  `--transfer`/`--archive`, gateway `ensure --no-replace`/`relaunch-decision`, skills `--force`
+  overwrite refusal (L21-05); model picker `google/gemini-helium`/`DeepSeek-Flash` lists,
+  plugin/session/projects/runtime changes, and Windows update/ACL/relaunch surfaces (L21-06).
+  Windows update/ACL/relaunch changes cannot be validated by Wine/GNU and require a real Windows
+  runner or VM per `AGENTS.md`.
+- Other Hermex improvements included since `v1.0.7-p2-rs`: native Rust secure-input plugin
+  with desktop secret prompt and Discord modal (`b1f9ff7`); desktop profile-session sidebar/list
+  fallback shapes and row normalization (`3bdddf4`); desktop skills/toolset array, logs/analytics/
+  profile shapes and profile session routes (`46a4d8f`); Hermex README banner (`405bb12`,
+  merged in `4aee0f1`). Preserved identity/isolation/launcher patches (D14/D16/D18/D20) and
+  `v1.0.7-p2-rs` fixes remain intact. Desktop lane (`desktop/**`,
+  `.github/workflows/desktop.yml`) is untouched and still embeds the upstream v1.0.7 renderer.
+
 ## v1.0.7-p2-rs
 
 - **Zero-error runtime harness (62/62 PASS)** — new `scripts/harness/hermex_harness.py` + `run.sh` +

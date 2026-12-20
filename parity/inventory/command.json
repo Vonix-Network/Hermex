@@ -1,6 +1,6 @@
 {
  "family": "command",
- "total": 566,
+ "total": 567,
  "items": [
   {
    "id": "command:agent/lsp/cli.py#lsp",
@@ -510,7 +510,7 @@
    "id": "command:hermes_cli/subcommands/cloud.py#cloud list",
    "family": "command",
    "name": "cloud list",
-   "site": "hermes_cli/subcommands/cloud.py:19",
+   "site": "hermes_cli/subcommands/cloud.py:20",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -518,7 +518,7 @@
    "id": "command:hermes_cli/subcommands/cloud.py#cloud transfer",
    "family": "command",
    "name": "cloud transfer",
-   "site": "hermes_cli/subcommands/cloud.py:21",
+   "site": "hermes_cli/subcommands/cloud.py:22",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -526,7 +526,7 @@
    "id": "command:hermes_cli/subcommands/cloud.py#cloud undo",
    "family": "command",
    "name": "cloud undo",
-   "site": "hermes_cli/subcommands/cloud.py:34",
+   "site": "hermes_cli/subcommands/cloud.py:42",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -806,7 +806,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron cancel",
    "family": "command",
    "name": "cron cancel",
-   "site": "hermes_cli/subcommands/cron.py:216",
+   "site": "hermes_cli/subcommands/cron.py:221",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -822,7 +822,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron doctor",
    "family": "command",
    "name": "cron doctor",
-   "site": "hermes_cli/subcommands/cron.py:254",
+   "site": "hermes_cli/subcommands/cron.py:259",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -830,7 +830,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron edit",
    "family": "command",
    "name": "cron edit",
-   "site": "hermes_cli/subcommands/cron.py:135",
+   "site": "hermes_cli/subcommands/cron.py:138",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -838,7 +838,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron incidents",
    "family": "command",
    "name": "cron incidents",
-   "site": "hermes_cli/subcommands/cron.py:235",
+   "site": "hermes_cli/subcommands/cron.py:240",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -854,7 +854,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron notepad",
    "family": "command",
    "name": "cron notepad",
-   "site": "hermes_cli/subcommands/cron.py:245",
+   "site": "hermes_cli/subcommands/cron.py:250",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -862,7 +862,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron pause",
    "family": "command",
    "name": "cron pause",
-   "site": "hermes_cli/subcommands/cron.py:204",
+   "site": "hermes_cli/subcommands/cron.py:209",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -870,7 +870,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron remove",
    "family": "command",
    "name": "cron remove",
-   "site": "hermes_cli/subcommands/cron.py:222",
+   "site": "hermes_cli/subcommands/cron.py:227",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "aliases: rm, delete"
   },
@@ -878,7 +878,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron resume",
    "family": "command",
    "name": "cron resume",
-   "site": "hermes_cli/subcommands/cron.py:207",
+   "site": "hermes_cli/subcommands/cron.py:212",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -886,7 +886,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron run",
    "family": "command",
    "name": "cron run",
-   "site": "hermes_cli/subcommands/cron.py:212",
+   "site": "hermes_cli/subcommands/cron.py:217",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -894,7 +894,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron runs",
    "family": "command",
    "name": "cron runs",
-   "site": "hermes_cli/subcommands/cron.py:229",
+   "site": "hermes_cli/subcommands/cron.py:234",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": "aliases: history"
   },
@@ -902,7 +902,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron status",
    "family": "command",
    "name": "cron status",
-   "site": "hermes_cli/subcommands/cron.py:227",
+   "site": "hermes_cli/subcommands/cron.py:232",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -910,7 +910,7 @@
    "id": "command:hermes_cli/subcommands/cron.py#cron tick",
    "family": "command",
    "name": "cron tick",
-   "site": "hermes_cli/subcommands/cron.py:256",
+   "site": "hermes_cli/subcommands/cron.py:261",
    "unit": "hermes_cli/subcommands/cron.py",
    "detail": null
   },
@@ -1062,7 +1062,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway attach",
    "family": "command",
    "name": "gateway attach",
-   "site": "hermes_cli/subcommands/gateway.py:151",
+   "site": "hermes_cli/subcommands/gateway.py:152",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1070,7 +1070,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway enroll",
    "family": "command",
    "name": "gateway enroll",
-   "site": "hermes_cli/subcommands/gateway.py:305",
+   "site": "hermes_cli/subcommands/gateway.py:314",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1086,7 +1086,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway install",
    "family": "command",
    "name": "gateway install",
-   "site": "hermes_cli/subcommands/gateway.py:231",
+   "site": "hermes_cli/subcommands/gateway.py:240",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1094,7 +1094,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway list",
    "family": "command",
    "name": "gateway list",
-   "site": "hermes_cli/subcommands/gateway.py:265",
+   "site": "hermes_cli/subcommands/gateway.py:274",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1102,7 +1102,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway migrate",
    "family": "command",
    "name": "gateway migrate",
-   "site": "hermes_cli/subcommands/gateway.py:279",
+   "site": "hermes_cli/subcommands/gateway.py:288",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1110,7 +1110,15 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway migrate-legacy",
    "family": "command",
    "name": "gateway migrate-legacy",
-   "site": "hermes_cli/subcommands/gateway.py:269",
+   "site": "hermes_cli/subcommands/gateway.py:278",
+   "unit": "acp_adapter/",
+   "detail": null
+  },
+  {
+   "id": "command:hermes_cli/subcommands/gateway.py#gateway relaunch-decision",
+   "family": "command",
+   "name": "gateway relaunch-decision",
+   "site": "hermes_cli/subcommands/gateway.py:214",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1118,7 +1126,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway restart",
    "family": "command",
    "name": "gateway restart",
-   "site": "hermes_cli/subcommands/gateway.py:212",
+   "site": "hermes_cli/subcommands/gateway.py:221",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1126,7 +1134,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway service-status",
    "family": "command",
    "name": "gateway service-status",
-   "site": "hermes_cli/subcommands/gateway.py:170",
+   "site": "hermes_cli/subcommands/gateway.py:171",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1134,7 +1142,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway setup",
    "family": "command",
    "name": "gateway setup",
-   "site": "hermes_cli/subcommands/gateway.py:267",
+   "site": "hermes_cli/subcommands/gateway.py:276",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1142,7 +1150,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway start",
    "family": "command",
    "name": "gateway start",
-   "site": "hermes_cli/subcommands/gateway.py:199",
+   "site": "hermes_cli/subcommands/gateway.py:200",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1150,7 +1158,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway status",
    "family": "command",
    "name": "gateway status",
-   "site": "hermes_cli/subcommands/gateway.py:223",
+   "site": "hermes_cli/subcommands/gateway.py:232",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1158,7 +1166,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway stop",
    "family": "command",
    "name": "gateway stop",
-   "site": "hermes_cli/subcommands/gateway.py:207",
+   "site": "hermes_cli/subcommands/gateway.py:208",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1166,7 +1174,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway tickets",
    "family": "command",
    "name": "gateway tickets",
-   "site": "hermes_cli/subcommands/gateway.py:178",
+   "site": "hermes_cli/subcommands/gateway.py:179",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1174,7 +1182,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#gateway uninstall",
    "family": "command",
    "name": "gateway uninstall",
-   "site": "hermes_cli/subcommands/gateway.py:255",
+   "site": "hermes_cli/subcommands/gateway.py:264",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1182,7 +1190,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#proxy",
    "family": "command",
    "name": "proxy",
-   "site": "hermes_cli/subcommands/gateway.py:334",
+   "site": "hermes_cli/subcommands/gateway.py:343",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1190,7 +1198,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#proxy providers",
    "family": "command",
    "name": "proxy providers",
-   "site": "hermes_cli/subcommands/gateway.py:350",
+   "site": "hermes_cli/subcommands/gateway.py:359",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1198,7 +1206,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#proxy start",
    "family": "command",
    "name": "proxy start",
-   "site": "hermes_cli/subcommands/gateway.py:342",
+   "site": "hermes_cli/subcommands/gateway.py:351",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -1206,7 +1214,7 @@
    "id": "command:hermes_cli/subcommands/gateway.py#proxy status",
    "family": "command",
    "name": "proxy status",
-   "site": "hermes_cli/subcommands/gateway.py:349",
+   "site": "hermes_cli/subcommands/gateway.py:358",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -2198,7 +2206,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills audit",
    "family": "command",
    "name": "skills audit",
-   "site": "hermes_cli/subcommands/skills.py:85",
+   "site": "hermes_cli/subcommands/skills.py:87",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2214,7 +2222,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills check",
    "family": "command",
    "name": "skills check",
-   "site": "hermes_cli/subcommands/skills.py:75",
+   "site": "hermes_cli/subcommands/skills.py:77",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2222,7 +2230,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills config",
    "family": "command",
    "name": "skills config",
-   "site": "hermes_cli/subcommands/skills.py:174",
+   "site": "hermes_cli/subcommands/skills.py:176",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2230,7 +2238,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills diff",
    "family": "command",
    "name": "skills diff",
-   "site": "hermes_cli/subcommands/skills.py:112",
+   "site": "hermes_cli/subcommands/skills.py:114",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2238,7 +2246,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills inspect",
    "family": "command",
    "name": "skills inspect",
-   "site": "hermes_cli/subcommands/skills.py:65",
+   "site": "hermes_cli/subcommands/skills.py:67",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2254,7 +2262,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills list",
    "family": "command",
    "name": "skills list",
-   "site": "hermes_cli/subcommands/skills.py:69",
+   "site": "hermes_cli/subcommands/skills.py:71",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2262,7 +2270,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills list-modified",
    "family": "command",
    "name": "skills list-modified",
-   "site": "hermes_cli/subcommands/skills.py:104",
+   "site": "hermes_cli/subcommands/skills.py:106",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2270,7 +2278,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills opt-in",
    "family": "command",
    "name": "skills opt-in",
-   "site": "hermes_cli/subcommands/skills.py:129",
+   "site": "hermes_cli/subcommands/skills.py:131",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2278,7 +2286,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills opt-out",
    "family": "command",
    "name": "skills opt-out",
-   "site": "hermes_cli/subcommands/skills.py:119",
+   "site": "hermes_cli/subcommands/skills.py:121",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2286,7 +2294,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills publish",
    "family": "command",
    "name": "skills publish",
-   "site": "hermes_cli/subcommands/skills.py:148",
+   "site": "hermes_cli/subcommands/skills.py:150",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2294,7 +2302,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills repair-official",
    "family": "command",
    "name": "skills repair-official",
-   "site": "hermes_cli/subcommands/skills.py:136",
+   "site": "hermes_cli/subcommands/skills.py:138",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2302,7 +2310,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills reset",
    "family": "command",
    "name": "skills reset",
-   "site": "hermes_cli/subcommands/skills.py:94",
+   "site": "hermes_cli/subcommands/skills.py:96",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2318,7 +2326,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills snapshot",
    "family": "command",
    "name": "skills snapshot",
-   "site": "hermes_cli/subcommands/skills.py:155",
+   "site": "hermes_cli/subcommands/skills.py:157",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2326,7 +2334,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills snapshot export",
    "family": "command",
    "name": "skills snapshot export",
-   "site": "hermes_cli/subcommands/skills.py:158",
+   "site": "hermes_cli/subcommands/skills.py:160",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2334,7 +2342,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills snapshot import",
    "family": "command",
    "name": "skills snapshot import",
-   "site": "hermes_cli/subcommands/skills.py:160",
+   "site": "hermes_cli/subcommands/skills.py:162",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2342,7 +2350,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills tap",
    "family": "command",
    "name": "skills tap",
-   "site": "hermes_cli/subcommands/skills.py:165",
+   "site": "hermes_cli/subcommands/skills.py:167",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2350,7 +2358,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills tap add",
    "family": "command",
    "name": "skills tap add",
-   "site": "hermes_cli/subcommands/skills.py:168",
+   "site": "hermes_cli/subcommands/skills.py:170",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2358,7 +2366,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills tap list",
    "family": "command",
    "name": "skills tap list",
-   "site": "hermes_cli/subcommands/skills.py:167",
+   "site": "hermes_cli/subcommands/skills.py:169",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2366,7 +2374,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills tap remove",
    "family": "command",
    "name": "skills tap remove",
-   "site": "hermes_cli/subcommands/skills.py:170",
+   "site": "hermes_cli/subcommands/skills.py:172",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2382,7 +2390,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills uninstall",
    "family": "command",
    "name": "skills uninstall",
-   "site": "hermes_cli/subcommands/skills.py:89",
+   "site": "hermes_cli/subcommands/skills.py:91",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2398,7 +2406,7 @@
    "id": "command:hermes_cli/subcommands/skills.py#skills update",
    "family": "command",
    "name": "skills update",
-   "site": "hermes_cli/subcommands/skills.py:79",
+   "site": "hermes_cli/subcommands/skills.py:81",
    "unit": "hermes_cli/subcommands/skills.py",
    "detail": null
   },
@@ -2574,7 +2582,7 @@
    "id": "command:hermes_cli/subcommands/webhook.py#webhook list",
    "family": "command",
    "name": "webhook list",
-   "site": "hermes_cli/subcommands/webhook.py:64",
+   "site": "hermes_cli/subcommands/webhook.py:71",
    "unit": "hermes_cli/subcommands/webhook.py",
    "detail": "aliases: ls"
   },
@@ -2582,7 +2590,7 @@
    "id": "command:hermes_cli/subcommands/webhook.py#webhook remove",
    "family": "command",
    "name": "webhook remove",
-   "site": "hermes_cli/subcommands/webhook.py:66",
+   "site": "hermes_cli/subcommands/webhook.py:73",
    "unit": "hermes_cli/subcommands/webhook.py",
    "detail": "aliases: rm"
   },
@@ -2598,7 +2606,7 @@
    "id": "command:hermes_cli/subcommands/webhook.py#webhook test",
    "family": "command",
    "name": "webhook test",
-   "site": "hermes_cli/subcommands/webhook.py:69",
+   "site": "hermes_cli/subcommands/webhook.py:76",
    "unit": "hermes_cli/subcommands/webhook.py",
    "detail": null
   },
@@ -2702,7 +2710,7 @@
    "id": "command:hermes_cli/windows_package_update_gateways.py#cancel",
    "family": "command",
    "name": "cancel",
-   "site": "hermes_cli/windows_package_update_gateways.py:180",
+   "site": "hermes_cli/windows_package_update_gateways.py:311",
    "unit": "hermes_cli/windows_package_update_gateways.py",
    "detail": null
   },
@@ -2710,7 +2718,7 @@
    "id": "command:hermes_cli/windows_package_update_gateways.py#pause",
    "family": "command",
    "name": "pause",
-   "site": "hermes_cli/windows_package_update_gateways.py:177",
+   "site": "hermes_cli/windows_package_update_gateways.py:307",
    "unit": "hermes_cli/windows_package_update_gateways.py",
    "detail": null
   },
@@ -3982,7 +3990,7 @@
    "id": "command:scripts/ci/lint_baseline.py#diff",
    "family": "command",
    "name": "diff",
-   "site": "scripts/ci/lint_baseline.py:759",
+   "site": "scripts/ci/lint_baseline.py:839",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3990,7 +3998,7 @@
    "id": "command:scripts/ci/lint_baseline.py#generate",
    "family": "command",
    "name": "generate",
-   "site": "scripts/ci/lint_baseline.py:754",
+   "site": "scripts/ci/lint_baseline.py:834",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -3998,7 +4006,7 @@
    "id": "command:scripts/ci/lint_baseline.py#key",
    "family": "command",
    "name": "key",
-   "site": "scripts/ci/lint_baseline.py:749",
+   "site": "scripts/ci/lint_baseline.py:829",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4006,7 +4014,7 @@
    "id": "command:scripts/ci/lint_baseline.py#ty-gate",
    "family": "command",
    "name": "ty-gate",
-   "site": "scripts/ci/lint_baseline.py:771",
+   "site": "scripts/ci/lint_baseline.py:851",
    "unit": "acp_adapter/",
    "detail": null
   },
@@ -4014,7 +4022,7 @@
    "id": "command:scripts/ci/lint_baseline.py#ty-pin",
    "family": "command",
    "name": "ty-pin",
-   "site": "scripts/ci/lint_baseline.py:746",
+   "site": "scripts/ci/lint_baseline.py:826",
    "unit": "acp_adapter/",
    "detail": null
   },

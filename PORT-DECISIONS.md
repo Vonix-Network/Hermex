@@ -540,3 +540,31 @@ concurrent Rust subsystem are recorded as reasoned L20 gaps instead of invented 
 
 **Revisit when:** upstream publishes v1.0.8, or the desktop lane re-pins its renderer to v1.0.7
 under a separate ADR.
+
+## D27 — Pin moved from v1.0.7 to v1.0.8 (successor target, owner-directed)
+
+**Status:** accepted (L21-01..06, all lanes)
+
+The active oracle is v1.0.8 (tag object `23d9d59566e36e5ac6c611ec73328ed4af73762c`, commit
+`a6a705983d77be85fa50121eb5f7768f4f6c321d`, tree
+`0226d3eb1179b675d4cc54ea522c58d9244c3b04`) at
+`~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8`. Earlier lanes keep their v1.0.3–v1.0.7
+evidence; L21 carries the v1.0.8 delta. The candidate version is `1.0.8` (no local patch suffix);
+release tag `v1.0.8-rs` stays with the release owner. Desktop UI work remains under D24; the
+desktop lane still pins the upstream v1.0.7 renderer and `.github/workflows/desktop.yml` is not
+re-pinned here. Hermex identity/isolation/launcher improvements (D14/D16/D18/D20, commits
+`b1f9ff7`, `8c91085`, `405bb12`, `4aee0f1`) are preserved.
+
+**Why:** upstream tagged v1.0.8; the updater task directs the port to adopt it. Delta
+v1.0.7→v1.0.8: 2,089 commits; 2,159 files (+121,288/−20,507), or 1,643 files (+92,443/−15,949)
+excluding `apps/desktop`; 691 backend/runtime Python modules changed (+34,623/−7,593) excluding
+tests and desktop; Python LOC 3,444,187→3,483,546 (14,364 tracked `.py` files).
+
+**Cost:** every oracle-derived asset and parity record must be regenerated from the v1.0.8 tree;
+the full v1.0.8 runtime delta is larger than one release window, so changed surfaces without a
+concurrent Rust subsystem are recorded as reasoned L21 gaps instead of invented stubs. Windows
+update/ACL/relaunch surfaces in the delta cannot be validated by Wine/GNU and require a real
+Windows runner or VM.
+
+**Revisit when:** upstream publishes v1.0.9, or the desktop lane re-pins its renderer to v1.0.8
+under a separate ADR.

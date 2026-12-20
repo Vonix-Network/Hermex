@@ -24,9 +24,9 @@ use super::{
 use crate::cron::lifecycle_guard::check_gateway_lifecycle_for_home;
 use crate::cron::store::{cron_dir, read_jobs, retire_paused_drafts, save_jobs, store_guard};
 use crate::cron::{
-    compute_next_run, immutable_update_field, parse_iso_instant, parse_stored_iso, profile_zone,
-    validate_pause_options, zone_for_job, ParsedInstant, RunStatus, Scheduler, Zone,
-    ONESHOT_GRACE_SECONDS,
+    compute_next_run, immutable_update_field, normalize_jitter_seconds, parse_iso_instant,
+    parse_stored_iso, profile_zone, validate_pause_options, zone_for_job, ParsedInstant, RunStatus,
+    Scheduler, Zone, ONESHOT_GRACE_SECONDS,
 };
 use crate::home::ProfileHome;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -82,6 +82,7 @@ const DESC_CONTINUITY: &str = "True = each run sees the job's own previous outpu
 const DESC_ENABLED_TOOLSETS: &str = "Optional toolset names to restrict the job's agent to (e.g. [\"web\", \"terminal\"]) — cuts token overhead. Infer from the prompt. Omit for all default tools. [] = an explicit zero-tool allowlist (the job's agent gets no toolsets, MCP servers included unless named); it is preserved as [], never widened back to the default.";
 const DESC_WORKDIR: &str = "Optional absolute existing path to run the job from: injects that directory's AGENTS.md/context files and anchors terminal/file tools there. On update, '' clears.";
 const DESC_TIMEZONE: &str = "Optional IANA zone (e.g. 'America/New_York') the cron expression is read in, instead of the profile's. On update, '' clears.";
+const DESC_JITTER_SECONDS: &str = "Optional: each cron slot starts a fixed 0..N seconds late (max 3600), so jobs sharing a schedule don't all fire at once. One-shots and manual runs stay exact. On update, 0 clears.";
 const DESC_ATTACH_TO_SESSION: &str = "True = the job's delivery is CONTINUABLE — the user can reply and the agent has the brief in context (threads on thread-capable platforms, mirrored into the DM elsewhere). Use for conversational recurring jobs (briefings); leave unset for fire-and-forget alerts. Scope: the job's own conversation only — the origin chat, the home-channel fallback when deliver='origin' captured no origin (script-created jobs), a user-written bare platform target (deliver='slack' — that platform's home channel), or the job's single explicit platform:chat target (this flag is the only way to attach an explicit target). Broadcast targets are never attached; no effect when deliver='local'.";
 const DESC_PAUSED: &str = "Create only: persist disabled atomically. Resume to schedule; explicit run remains available. Default false.";
 const DESC_PAUSED_REASON: &str = "Create only: auditable reason; requires paused=true.";
@@ -158,6 +159,11 @@ fn cronjob_schema() -> ToolSchema {
         )
         .property_documented("workdir", PropertySchema::plain_string(), DESC_WORKDIR)
         .property_documented("timezone", PropertySchema::plain_string(), DESC_TIMEZONE)
+        .property_documented(
+            "jitter_seconds",
+            PropertySchema::integer_unbounded(),
+            DESC_JITTER_SECONDS,
+        )
         .property_documented(
             "attach_to_session",
             PropertySchema::boolean(),
@@ -444,6 +450,10 @@ fn create_action(home: &ProfileHome, arguments: &Value) -> Result<Value, ToolErr
         Ok(parsed) => parsed,
         Err(error) => return Ok(cron_error(error)),
     };
+    let jitter_seconds = match normalize_jitter_seconds(arguments.get("jitter_seconds")) {
+        Ok(value) => value,
+        Err(error) => return Ok(cron_error(error)),
+    };
 
     let mut repeat = arguments.get("repeat").and_then(Value::as_i64);
     repeat = normalize_repeat(repeat);
@@ -598,6 +608,9 @@ fn create_action(home: &ProfileHome, arguments: &Value) -> Result<Value, ToolErr
     }
     if let Some(value) = timezone {
         job.insert("timezone".to_owned(), json!(value));
+    }
+    if let Some(value) = jitter_seconds {
+        job.insert("jitter_seconds".to_owned(), json!(value));
     }
     if let Some(value) = arguments.get("catch_up").and_then(Value::as_bool) {
         job.insert("catch_up".to_owned(), json!(value));
@@ -980,6 +993,9 @@ fn update_action(
         .and_then(Value::as_str)
         .map(str::trim)
         .map(str::to_owned);
+    let jitter_present = arguments
+        .get("jitter_seconds")
+        .is_some_and(|value| !value.is_null());
 
     let schedule_present = arguments.get("schedule").is_some();
     let parsed_schedule = if schedule_present {
@@ -1002,7 +1018,15 @@ fn update_action(
     } else {
         None
     };
-    if timezone_present || schedule_present {
+    let jitter_seconds = if jitter_present {
+        match normalize_jitter_seconds(arguments.get("jitter_seconds")) {
+            Ok(value) => Some(value),
+            Err(error) => return Ok(cron_error(error)),
+        }
+    } else {
+        None
+    };
+    if timezone_present || schedule_present || jitter_present {
         changed = true;
     }
 
@@ -1033,6 +1057,16 @@ fn update_action(
             }
             None => {
                 updated.remove("timezone");
+            }
+        }
+    }
+    if let Some(jitter) = jitter_seconds {
+        match jitter {
+            Some(value) => {
+                updated.insert("jitter_seconds".to_owned(), json!(value));
+            }
+            None => {
+                updated.remove("jitter_seconds");
             }
         }
     }

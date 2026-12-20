@@ -1,4 +1,4 @@
-//! Web media routes (v1.0.7 `hermes_cli/web_routers/files.py`):
+//! Web media routes (v1.0.8 `hermes_cli/web_routers/files.py`):
 //!
 //! - `GET /api/media?path=` — gateway-local image as a base64 data URL, confined to the
 //!   resolved `images`, `screenshots` and `cache` roots under the profile home.

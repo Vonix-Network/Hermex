@@ -341,7 +341,49 @@ impl WebServer {
 
 pub fn configured_provider_route(home: &ProfileHome) -> Option<ProviderRoute> {
     let config = crate::config::load(home, false).ok()?;
-    crate::provider::route(&config, None, None).ok()
+    if let Ok(route) = crate::provider::route(&config, None, None) {
+        return Some(route);
+    }
+    // Catalog API-key providers (openrouter, fireworks, xai, openai, ...) are not in the small
+    // deterministic default registry; resolve them with the catalog base URL + model so the
+    // embedded gateway can drive real OpenAI-compatible turns with a saved bearer credential.
+    let model_value = config.get("model");
+    let (configured_model, configured_provider) = match model_value {
+        Some(serde_yaml::Value::Mapping(map)) => (
+            map.get(serde_yaml::Value::String("default".into()))
+                .or_else(|| map.get(serde_yaml::Value::String("model".into())))
+                .and_then(serde_yaml::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            map.get(serde_yaml::Value::String("provider".into()))
+                .and_then(serde_yaml::Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase(),
+        ),
+        Some(serde_yaml::Value::String(single)) => (single.clone(), String::new()),
+        _ => (String::new(), String::new()),
+    };
+    if configured_provider.is_empty() {
+        return None;
+    }
+    let entry = crate::provider::catalog::find(&configured_provider)?;
+    if entry.base_url.trim().is_empty() {
+        return None;
+    }
+    let model = if configured_model.trim().is_empty() {
+        entry.default_model.clone().unwrap_or_default()
+    } else {
+        configured_model
+    };
+    if model.trim().is_empty() {
+        return None;
+    }
+    Some(ProviderRoute {
+        provider: configured_provider,
+        model,
+        base_url: Some(entry.base_url.clone()),
+    })
 }
 
 /// Resolve the provider credential (profile `.env` then `auth.json`) for a provider id.
@@ -1677,7 +1719,10 @@ fn model_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
             )
         }
         ("/api/model/recommended-default", "GET") | ("/api/model/recommended-default", "HEAD") => {
-            let provider = query_param(&request.path, "provider").unwrap_or_default();
+            let provider = request
+                .query_param("provider")
+                .map(str::to_owned)
+                .unwrap_or_default();
             Response::json(
                 200,
                 &json!({

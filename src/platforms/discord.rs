@@ -59,6 +59,12 @@ pub enum InteractionOutcome {
     /// A command that is not in `known_commands`. The caller posts
     /// [`RefusalPayload::response_body`] back to Discord.
     Refusal(RefusalPayload),
+    /// A secure-input button clicked by the person the agent asked: answer Discord
+    /// with [`SecretFormModal::response_body`] (interaction callback type 9).
+    Modal(SecretFormModal),
+    /// The requester submitted the secret modal. Save the value with
+    /// `secure_input::answer_request` and answer ephemerally; never log it.
+    SecretSubmitted(SecretSubmission),
 }
 
 impl InteractionOutcome {
@@ -68,6 +74,119 @@ impl InteractionOutcome {
             _ => None,
         }
     }
+}
+
+/// The modal form a secure-input button opens. Carries no secret (none exists yet).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretFormModal {
+    pub request_id: String,
+    pub name: String,
+}
+
+/// The secret typed into the modal by its requester. `value` redacts its `Debug` output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretSubmission {
+    pub request_id: String,
+    pub name: String,
+    pub value: crate::config::SecretValue,
+}
+
+/// A secure-form card registered by [`DiscordAdapter::begin_secret_form`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretForm {
+    pub request_id: String,
+    pub name: String,
+    pub reason: String,
+    pub requester_id: String,
+    pub channel_id: String,
+}
+
+/// Why a secure-form card was refused before sending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SecretFormError {
+    InvalidId(&'static str),
+    InvalidValue(String),
+    TooMany,
+}
+
+impl std::fmt::Display for SecretFormError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidId(field) => write!(formatter, "{field} is not a Discord id"),
+            Self::InvalidValue(reason) => formatter.write_str(reason),
+            Self::TooMany => formatter.write_str("too many secure forms are waiting"),
+        }
+    }
+}
+
+impl std::error::Error for SecretFormError {}
+
+/// Discord interaction custom-id namespace for the secure-input form.
+pub const SECURE_INPUT_CUSTOM_PREFIX: &str = "hermes_secure_input";
+pub const SECURE_INPUT_OPEN_PREFIX: &str = "hermes_secure_input:open:";
+pub const SECURE_INPUT_VALUE_PREFIX: &str = "hermes_secure_input:value:";
+/// Discord's modal text-input cap. The plugin store accepts more; the modal cannot send more.
+pub const SECURE_INPUT_MODAL_MAX_VALUE: usize = 4000;
+const MAX_PENDING_SECRET_FORMS: usize = 16;
+const SECURE_INPUT_MODAL_TEXT_LIMIT: usize = 45;
+const SECURE_INPUT_REASON_LIMIT: usize = 300;
+
+impl SecretFormModal {
+    /// Discord interaction callback body (`type: 9` = MODAL). The input's own custom_id names
+    /// the same request so the submit can be matched without trusting client state.
+    pub fn response_body(&self) -> Value {
+        let title = format!("Secure input: {}", self.name);
+        let title: String = title.chars().take(SECURE_INPUT_MODAL_TEXT_LIMIT).collect();
+        json!({
+            "type": 9,
+            "data": {
+                "custom_id": format!("{SECURE_INPUT_VALUE_PREFIX}{}", self.request_id),
+                "title": title,
+                "components": [{
+                    "type": 1,
+                    "components": [{
+                        "type": 4,
+                        "custom_id": format!("{SECURE_INPUT_VALUE_PREFIX}{}", self.request_id),
+                        "label": "Secret value",
+                        "style": 1,
+                        "min_length": 1,
+                        "max_length": SECURE_INPUT_MODAL_MAX_VALUE,
+                        "required": true,
+                        "placeholder": "Type or paste the secret; it is not posted in chat"
+                    }]
+                }]
+            }
+        })
+    }
+}
+
+/// Ephemeral confirmation (callback type 4, `flags: 64`) sent after the modal submit.
+pub fn secret_form_saved_response(name: &str) -> Value {
+    json!({
+        "type": 4,
+        "data": {
+            "content": format!("Saved securely. Hermes sees only {{{{secret:{name}}}}} — the value was not posted in chat."),
+            "flags": 64
+        }
+    })
+}
+
+/// Message PATCH body that closes the prompt card after the secret was saved.
+pub fn secret_form_closed_patch(name: &str) -> Value {
+    json!({
+        "content": format!("Answered privately — the secure form for {name} is closed."),
+        "embeds": [],
+        "components": []
+    })
+}
+
+/// Message PATCH body when the form timed out unanswered.
+pub fn secret_form_expired_patch(name: &str) -> Value {
+    json!({
+        "content": format!("Secure form for {name} expired. Ask Hermes to request it again."),
+        "embeds": [],
+        "components": []
+    })
 }
 
 /// The interaction callback payload for a refused command: an ephemeral
@@ -93,6 +212,7 @@ pub struct DiscordAdapter {
     config: AdapterConfig,
     seen: BoundedLru,
     deliveries: DeliveryLedger,
+    secret_forms: VecDeque<SecretForm>,
 }
 
 impl DiscordAdapter {
@@ -102,6 +222,7 @@ impl DiscordAdapter {
             config,
             seen: BoundedLru::new(capacity),
             deliveries: DeliveryLedger::new(capacity),
+            secret_forms: VecDeque::new(),
         }
     }
 
@@ -109,10 +230,16 @@ impl DiscordAdapter {
         &self.config
     }
 
-    /// Shape one slash interaction. Admission (allowlists, DM opt-in, bot
-    /// author, dedupe) runs before command recognition, so an unauthorized
-    /// channel gets silence rather than a refusal that leaks the command list.
+    /// Shape one interaction. Component/modal interactions in the secure-input namespace are
+    /// handled by [`Self::begin_secret_form`]'s state machine; type 2 (APPLICATION_COMMAND)
+    /// keeps the existing slash-command path.
     pub fn handle_interaction(&mut self, payload: &Value) -> InteractionOutcome {
+        if matches!(
+            payload.get("type").and_then(Value::as_u64),
+            Some(3) | Some(5)
+        ) {
+            return self.handle_secret_form_interaction(payload);
+        }
         let Some(parsed) = parse_interaction(payload) else {
             return InteractionOutcome::Ignore;
         };
@@ -133,6 +260,205 @@ impl DiscordAdapter {
             InteractionOutcome::Refusal(RefusalPayload {
                 text: self.unknown_command_text(&parsed.command),
             })
+        }
+    }
+
+    /// Register a secure-form card and return the Discord message body to POST to
+    /// `/channels/{channel_id}/messages`. The card names the variable and reason; no secret is
+    /// stored here until the requester submits the modal.
+    pub fn begin_secret_form(
+        &mut self,
+        request_id: &str,
+        name: &str,
+        reason: &str,
+        requester_id: &str,
+        channel_id: &str,
+    ) -> Result<Value, SecretFormError> {
+        if request_id.is_empty()
+            || request_id.len() > 64
+            || !request_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        {
+            return Err(SecretFormError::InvalidValue(
+                "request id is malformed".to_owned(),
+            ));
+        }
+        crate::secure_input::check_name(name).map_err(SecretFormError::InvalidValue)?;
+        if !is_discord_id(requester_id) {
+            return Err(SecretFormError::InvalidId("requester id"));
+        }
+        if !is_discord_id(channel_id) {
+            return Err(SecretFormError::InvalidId("channel id"));
+        }
+        if self.secret_forms.len() >= MAX_PENDING_SECRET_FORMS {
+            return Err(SecretFormError::TooMany);
+        }
+        self.secret_forms
+            .retain(|form| form.request_id != request_id);
+        let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+        let reason: String = reason.chars().take(SECURE_INPUT_REASON_LIMIT).collect();
+        let form = SecretForm {
+            request_id: request_id.to_owned(),
+            name: name.to_owned(),
+            reason: reason.clone(),
+            requester_id: requester_id.to_owned(),
+            channel_id: channel_id.to_owned(),
+        };
+        let description = if reason.is_empty() {
+            "The agent needs this secret to continue.".to_owned()
+        } else {
+            reason
+        };
+        let body = json!({
+            "content": format!(
+                "<@{requester_id}> — Hermes is asking for **{name}**. Use the button to open a private form; the value is never posted in this channel."
+            ),
+            "allowed_mentions": {"users": [requester_id]},
+            "embeds": [{
+                "title": format!("Hermes is asking for {name}"),
+                "description": description,
+                "color": 15_844_367_u32
+            }],
+            "components": [{
+                "type": 1,
+                "components": [{
+                    "type": 2,
+                    "style": 1,
+                    "label": "Enter secret privately",
+                    "custom_id": format!("{SECURE_INPUT_OPEN_PREFIX}{request_id}")
+                }]
+            }]
+        });
+        self.secret_forms.push_back(form);
+        Ok(body)
+    }
+
+    /// Pending secure-form cards waiting for a button click or modal submit.
+    pub fn pending_secret_forms(&self) -> usize {
+        self.secret_forms.len()
+    }
+
+    fn handle_secret_form_interaction(&mut self, payload: &Value) -> InteractionOutcome {
+        let Some(object) = payload.as_object() else {
+            return InteractionOutcome::Ignore;
+        };
+        let interaction_type = object.get("type").and_then(Value::as_u64);
+        let Some(data) = object.get("data").and_then(Value::as_object) else {
+            return InteractionOutcome::Ignore;
+        };
+        let Some(custom_id) = data.get("custom_id").and_then(Value::as_str) else {
+            return InteractionOutcome::Ignore;
+        };
+        let (kind, request_id) =
+            if let Some(rest) = custom_id.strip_prefix(SECURE_INPUT_OPEN_PREFIX) {
+                ("open", rest)
+            } else if let Some(rest) = custom_id.strip_prefix(SECURE_INPUT_VALUE_PREFIX) {
+                ("value", rest)
+            } else {
+                return InteractionOutcome::Ignore;
+            };
+        let Some(raw_id) = id_field(object.get("id")) else {
+            return InteractionOutcome::Ignore;
+        };
+        let Some(channel_id) = id_field(object.get("channel_id")) else {
+            return InteractionOutcome::Ignore;
+        };
+        if !is_discord_id(&raw_id) || !is_discord_id(&channel_id) {
+            return InteractionOutcome::Ignore;
+        }
+        let member = object.get("member").and_then(Value::as_object);
+        let user = member
+            .and_then(|member| member.get("user"))
+            .and_then(Value::as_object)
+            .or_else(|| object.get("user").and_then(Value::as_object));
+        let Some(user) = user else {
+            return InteractionOutcome::Ignore;
+        };
+        let Some(author_id) = id_field(user.get("id")) else {
+            return InteractionOutcome::Ignore;
+        };
+        let author_is_bot = user.get("bot").and_then(Value::as_bool).unwrap_or(false);
+        if author_is_bot || author_id == self.config.bot_user_id {
+            return InteractionOutcome::Ignore;
+        }
+        if self.seen.seen(&raw_id) {
+            return InteractionOutcome::Ignore;
+        }
+        let guild_id = object
+            .get("guild_id")
+            .and_then(id_value)
+            .filter(|value| is_discord_id(value));
+        let inbound = InboundMessage {
+            platform: "discord".into(),
+            guild_id: guild_id.clone(),
+            channel_id: channel_id.clone(),
+            parent_channel_id: object
+                .get("channel")
+                .and_then(Value::as_object)
+                .and_then(|channel| channel.get("parent_id"))
+                .and_then(id_value)
+                .filter(|value| is_discord_id(value)),
+            author_id: author_id.clone(),
+            author_name: author_id.clone(),
+            text: String::new(),
+            attachments: Vec::new(),
+            reply_to: None,
+            raw_id,
+            is_direct: guild_id.is_none(),
+        };
+        if !self.admitted(&inbound) {
+            return InteractionOutcome::Ignore;
+        }
+        let Some(form) = self
+            .secret_forms
+            .iter()
+            .find(|form| form.request_id == request_id)
+            .cloned()
+        else {
+            return InteractionOutcome::Refusal(RefusalPayload {
+                text: "This secure form is no longer open. Ask Hermes to request it again."
+                    .to_owned(),
+            });
+        };
+        if form.requester_id != author_id || form.channel_id != channel_id {
+            return InteractionOutcome::Refusal(RefusalPayload {
+                text: "Only the person the agent asked can use this secure form.".to_owned(),
+            });
+        }
+        match (interaction_type, kind) {
+            (Some(3), "open") => InteractionOutcome::Modal(SecretFormModal {
+                request_id: form.request_id,
+                name: form.name,
+            }),
+            (Some(5), "value") => {
+                let Some(value) = modal_text_value(data, custom_id) else {
+                    return InteractionOutcome::Refusal(RefusalPayload {
+                        text: "Not saved: the value is empty.".to_owned(),
+                    });
+                };
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    return InteractionOutcome::Refusal(RefusalPayload {
+                        text: "Not saved: the value is empty.".to_owned(),
+                    });
+                }
+                if trimmed.chars().count() > SECURE_INPUT_MODAL_MAX_VALUE {
+                    return InteractionOutcome::Refusal(RefusalPayload {
+                        text: format!(
+                            "Not saved: the value is longer than {SECURE_INPUT_MODAL_MAX_VALUE} characters."
+                        ),
+                    });
+                }
+                self.secret_forms
+                    .retain(|pending| pending.request_id != form.request_id);
+                InteractionOutcome::SecretSubmitted(SecretSubmission {
+                    request_id: form.request_id,
+                    name: form.name,
+                    value: crate::config::SecretValue::new(trimmed.to_owned()),
+                })
+            }
+            _ => InteractionOutcome::Ignore,
         }
     }
 
@@ -691,6 +1017,23 @@ fn parse_interaction(raw: &Value) -> Option<ParsedInteraction> {
         command,
         author_is_bot: user.get("bot").and_then(Value::as_bool).unwrap_or(false),
     })
+}
+
+/// Extract the text value of the modal input whose `custom_id` matches (Discord action-row shape).
+fn modal_text_value(data: &Map<String, Value>, custom_id: &str) -> Option<String> {
+    let rows = data.get("components")?.as_array()?;
+    for row in rows {
+        let components = row.get("components").and_then(Value::as_array)?;
+        for component in components {
+            if component.get("custom_id").and_then(Value::as_str) == Some(custom_id) {
+                return component
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+        }
+    }
+    None
 }
 
 fn parse_attachments(value: Option<&Value>) -> Vec<InboundAttachment> {

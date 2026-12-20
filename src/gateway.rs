@@ -3261,6 +3261,32 @@ impl InteractiveControlOpener for GatewayTurnOpener {
         let mut state = self.state.lock().map_err(|_| TurnError::Unavailable)?;
         state.withdraw_bound_clarify(binding, request_id, reason)
     }
+
+    fn open_secret(
+        &self,
+        binding: &TurnBinding,
+        prompt: &SecretPrompt,
+        timeout: std::time::Duration,
+    ) -> Result<PendingTurn, TurnError> {
+        if binding.subject() != self.subject || binding.session() != self.session_id {
+            return Err(TurnError::Denied);
+        }
+        let mut state = self.state.lock().map_err(|_| TurnError::Unavailable)?;
+        state.open_bound_secret(binding, prompt, timeout)
+    }
+
+    fn withdraw_secret(
+        &self,
+        binding: &TurnBinding,
+        request_id: &str,
+        reason: CancelReason,
+    ) -> Result<(), TurnError> {
+        if binding.subject() != self.subject || binding.session() != self.session_id {
+            return Err(TurnError::Denied);
+        }
+        let mut state = self.state.lock().map_err(|_| TurnError::Unavailable)?;
+        state.withdraw_bound_secret(binding, request_id, reason)
+    }
 }
 
 pub struct GatewayRuntime {
@@ -6561,6 +6587,164 @@ impl GatewayState {
     /// best-effort and idempotent: a closed session, a rebound generation, or an already
     /// terminal control leaves nothing to withdraw. It never settles a turn.
     fn withdraw_bound_clarify(
+        &mut self,
+        binding: &TurnBinding,
+        request_id: &str,
+        reason: CancelReason,
+    ) -> Result<(), TurnError> {
+        if binding.profile() != self.config.profile_id {
+            return Err(TurnError::Denied);
+        }
+        let Some(handle) = self.control_bindings.get(binding.session()).cloned() else {
+            return Ok(());
+        };
+        if handle.generation() != binding.generation() {
+            return Ok(());
+        }
+        let result = match self
+            .controls
+            .cancel(&handle, request_id, reason, unix_timestamp_ms())
+        {
+            Ok(_) => Ok(()),
+            Err(
+                ControlError::UnknownRequest
+                | ControlError::AlreadySettled
+                | ControlError::Expired
+                | ControlError::SessionClosed
+                | ControlError::Denied,
+            ) => Ok(()),
+            Err(_) => Err(TurnError::Unavailable),
+        };
+        self.forget_pending_control(binding, request_id);
+        result
+    }
+
+    /// Create a pending one-string `secret` control for a bound turn and register its pending
+    /// turn before the request frame can be answered. Mirrors [`Self::open_bound_clarify`]:
+    /// same profile/owner/generation/admission checks, same attached-viewer delivery.
+    fn open_bound_secret(
+        &mut self,
+        binding: &TurnBinding,
+        prompt: &SecretPrompt,
+        timeout: std::time::Duration,
+    ) -> Result<PendingTurn, TurnError> {
+        if binding.profile() != self.config.profile_id {
+            return Err(TurnError::Denied);
+        }
+        let session = self
+            .sessions
+            .get(binding.session())
+            .ok_or(TurnError::SessionClosed)?;
+        if session.owner_subject != binding.subject() {
+            return Err(TurnError::Denied);
+        }
+        if session.execution_generation != binding.execution_generation() {
+            return Err(TurnError::SessionClosed);
+        }
+        let handle = self
+            .control_bindings
+            .get(binding.session())
+            .cloned()
+            .ok_or(TurnError::SessionClosed)?;
+        if handle.generation() != binding.generation() {
+            return Err(TurnError::SessionClosed);
+        }
+        self.turns.validate(binding)?;
+        // A gateway-owned turn is associated with its admission. Once that admission has a
+        // terminal claim, no new control may open for it.
+        let pending_admission = match self.sessions.get(binding.session()) {
+            Some(session) => match session.active_turn.as_ref() {
+                Some(turn) => {
+                    if turn.execution_generation != binding.execution_generation() {
+                        return Err(TurnError::SessionClosed);
+                    }
+                    if session.submissions.values().any(|submission| {
+                        submission.receipt.admission_id == turn.admission_id
+                            && submission.receipt.status == "terminal"
+                    }) {
+                        return Err(TurnError::Cancelled);
+                    }
+                    Some(turn.admission_id.clone())
+                }
+                None => None,
+            },
+            None => return Err(TurnError::SessionClosed),
+        };
+        let targets = self
+            .connections
+            .iter()
+            .filter(|(_, record)| {
+                record.subject == binding.subject()
+                    && record.profile_id == self.config.profile_id
+                    && record.answers_server_requests
+                    && record.attached_sessions.contains(binding.session())
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        if targets.is_empty() {
+            return Err(TurnError::Unavailable);
+        }
+        let now_ms = unix_timestamp_ms();
+        let ttl_ms = timeout.as_millis().max(1).min(u64::MAX as u128) as u64;
+        let view = self
+            .controls
+            .request_secret(&handle, prompt.clone(), now_ms, Some(ttl_ms))?;
+        let pending = match self.turns.register(binding, &view.id, timeout) {
+            Ok(pending) => pending,
+            Err(error) => {
+                let _ = self
+                    .controls
+                    .cancel(&handle, &view.id, CancelReason::ViewerError, now_ms);
+                return Err(error);
+            }
+        };
+        let frame = match view.frame() {
+            Ok(frame) => frame,
+            Err(_) => {
+                let _ = self
+                    .controls
+                    .cancel(&handle, &view.id, CancelReason::ViewerError, now_ms);
+                let _ = self
+                    .turns
+                    .cancel_turn(binding, &view.id, CancelReason::ViewerError);
+                return Err(TurnError::Unavailable);
+            }
+        };
+        let mut delivered = 0;
+        for id in targets {
+            let Some(record) = self.connections.get(&id) else {
+                continue;
+            };
+            if record.outbound.try_send(frame.clone()).is_ok() {
+                delivered += 1;
+            }
+        }
+        if delivered == 0 {
+            let _ = self
+                .controls
+                .cancel(&handle, &view.id, CancelReason::ViewerError, now_ms);
+            let _ = self
+                .turns
+                .cancel_turn(binding, &view.id, CancelReason::ViewerError);
+            return Err(TurnError::Unavailable);
+        }
+        if let Some(admission_id) = pending_admission {
+            if let Some(session) = self.sessions.get_mut(binding.session()) {
+                if let Some(turn) = session.active_turn.as_mut() {
+                    if turn.admission_id == admission_id
+                        && turn.execution_generation == binding.execution_generation()
+                    {
+                        turn.pending_controls.insert(view.id.clone());
+                    }
+                }
+            }
+        }
+        Ok(pending)
+    }
+
+    /// Retire one secret control whose bound turn ended without an answer. Best-effort and
+    /// idempotent, mirroring [`Self::withdraw_bound_clarify`]; it never settles a turn.
+    fn withdraw_bound_secret(
         &mut self,
         binding: &TurnBinding,
         request_id: &str,
@@ -10521,11 +10705,16 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
     };
     let code_config =
         CodeExecutionConfig::from_env().with_default_workspace_root(home.home.join("execute-code"));
-    let registry = gateway_registry_for_toolsets_with_code_config(&job.toolsets, code_config)
-        .map_err(|error| AppError::Gateway(format!("capability registry unavailable: {error}")))?;
+    let mut registry = gateway_registry_for_toolsets_with_code_config(&job.toolsets, code_config)
+        .map_err(|error| {
+        AppError::Gateway(format!("capability registry unavailable: {error}"))
+    })?;
+    crate::secure_input::register_if_installed(&mut registry, &home.home)
+        .map_err(|error| AppError::Gateway(format!("secure-input plugin unavailable: {error}")))?;
     let runtime = ToolRuntime::from_registry_with_limits(registry, DispatchLimits::default())
         .map_err(|error| AppError::Gateway(format!("tool runtime unavailable: {error}")))?
-        .with_interactive_host(host);
+        .with_interactive_host(host)
+        .with_profile_home(Arc::new(home.clone()));
     let agent = Agent::open_with_registry_and_tools(
         home,
         job.provider.route(),

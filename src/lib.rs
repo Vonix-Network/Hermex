@@ -45,6 +45,7 @@ pub mod redial_backoff;
 pub mod remote_power;
 pub mod report_export;
 pub mod secret_port;
+pub mod secure_input;
 pub mod session_rules;
 pub mod shared_metrics;
 pub mod skill_linter;

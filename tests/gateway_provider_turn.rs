@@ -2045,3 +2045,128 @@ async fn plaintext_remote_or_credential_bearing_provider_routes_are_rejected() {
     assert!(error.to_string().contains("loopback"));
     let _ = fs::remove_dir_all(root);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interactive_secret_round_trip_saves_privately_and_returns_reference() {
+    let server = fixture_server(vec![
+        fixture_response(tool_call_body(
+            &[(
+                "call_secret",
+                "request_secret",
+                r#"{"name":"GITHUB_TOKEN","reason":"Create the release"}"#,
+            )],
+            None,
+        )),
+        fixture_response(final_body("done")),
+    ]);
+    let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
+    // Install the secure-input plugin manifest into the profile: the tool registers on a
+    // `clarify` session without the client negotiating a new toolset.
+    let plugin_dir = harness.root.join("plugins").join("secure-input");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.yaml"),
+        "name: secure-input\nversion: \"1.0.0\"\n",
+    )
+    .unwrap();
+
+    let (mut viewer, session_id, _created) =
+        connect_session(&harness, Some(json!(["clarify"]))).await;
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "please ask", "input_id": "secret-1"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started");
+    let start = next_event(&mut viewer).await;
+    assert_eq!(start["params"]["type"], "message.start");
+
+    let frame = loop {
+        let frame = next_json(&mut viewer).await;
+        if frame["method"] == "secret" {
+            break frame;
+        }
+        assert_eq!(frame["jsonrpc"], "2.0", "unexpected frame {frame}");
+    };
+    let request_id = frame["id"].as_str().expect("secret request id").to_owned();
+    assert!(request_id.starts_with("srq-"));
+    assert_eq!(frame["params"]["session_id"], session_id);
+    assert_eq!(frame["params"]["kind"], "secret");
+    assert_eq!(frame["params"]["env_var"], "GITHUB_TOKEN");
+    assert_eq!(frame["params"]["prompt"], "Create the release");
+
+    // The provider turn and its parked tool worker are off the gateway event loop.
+    assert_eq!(
+        call_ok(&mut viewer, 4, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+
+    // A second authenticated session cannot settle this turn, even with the exact id.
+    let (mut foreign, _foreign_session, _) = connect_session(&harness, None).await;
+    answer(&mut foreign, &request_id, json!({"value": "ghp_foreign"})).await;
+    assert_eq!(
+        call_ok(&mut viewer, 5, "ping", json!({})).await,
+        json!({"pong": true})
+    );
+
+    answer(
+        &mut viewer,
+        &request_id,
+        json!({"value": "ghp_gateway_secret_123456"}),
+    )
+    .await;
+
+    let complete = next_event(&mut viewer).await;
+    assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["payload"]["text"], "done");
+    assert_eq!(complete["params"]["payload"]["status"], "complete");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+    let definitions = requests[0]["tools"].as_array().expect("tools array");
+    let names = definitions
+        .iter()
+        .filter_map(|definition| definition["function"]["name"].as_str())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"clarify"), "{names:?}");
+    assert!(names.contains(&"request_secret"), "{names:?}");
+    assert!(names.contains(&"list_secrets"), "{names:?}");
+
+    let tool_content = requests[1]["messages"][2]["content"]
+        .as_str()
+        .expect("tool result content");
+    let result: Value = serde_json::from_str(tool_content).expect("tool result JSON");
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["secret_ref"], "{{secret:GITHUB_TOKEN}}");
+    assert!(
+        !tool_content.contains("ghp_gateway_secret_123456"),
+        "{tool_content}"
+    );
+
+    let _ = wait_durable(&harness.root, 3);
+    let (durable_id, durable) = durable_session(&harness.root);
+    assert_eq!(
+        durable.messages[2].tool_name.as_deref(),
+        Some("request_secret")
+    );
+    assert!(!durable.messages[2]
+        .content
+        .contains("ghp_gateway_secret_123456"));
+    assert!(durable.messages[2]
+        .content
+        .contains("{{secret:GITHUB_TOKEN}}"));
+
+    let (resolved, missing) = hermes_agent_rs::secure_input::resolve(
+        &harness.root,
+        "Bearer {{secret:GITHUB_TOKEN}}",
+        &durable_id,
+        None,
+    );
+    assert_eq!(resolved, "Bearer ghp_gateway_secret_123456");
+    assert!(missing.is_empty());
+    harness.shutdown().await;
+}

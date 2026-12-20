@@ -173,6 +173,10 @@ pub const PRODUCTION_PROBE_TOOLS: &[&str] = &[
 /// [`CODE_EXECUTION_TOOLSET`] and never implies it.
 pub const CLARIFY_TOOLSET: &str = "clarify";
 
+/// Optional secure-input plugin toolset (`request_secret`, `list_secrets`). Registered under a
+/// gateway turn when the plugin is installed in the profile, or explicitly negotiated.
+pub const SECURE_INPUT_TOOLSET: &str = "secure_input";
+
 /// Oracle-named tools that have a real handler only behind the explicit
 /// [`CODE_EXECUTION_TOOLSET`] capability. They are absent from
 /// [`production_registry`] and from the `clarify` surface.
@@ -2100,11 +2104,13 @@ impl ToolRuntime {
     pub fn production_for_home(home: crate::home::ProfileHome) -> Self {
         let arc = Arc::new(home);
         let desktop = DesktopBridgeConfig::new(arc.home.join("desktop-bridge"));
-        let registry = production_registry_with_root_and_web_and_desktop(
+        let mut registry = production_registry_with_root_and_web_and_desktop(
             None,
             WebProviderConfig::from_env(),
             desktop,
         );
+        crate::secure_input::register_if_installed(&mut registry, &arc.home)
+            .expect("secure-input plugin registrations are valid");
         let runtime = Self::from_registry_with_limits(registry, DispatchLimits::default())
             .expect("production registry and limits are valid");
         let mut runtime = runtime;
@@ -2164,6 +2170,14 @@ impl ToolRuntime {
     /// `not available in this execution context` error without blocking.
     pub fn with_interactive_host(mut self, host: InteractiveToolHost) -> Self {
         self.interactive = Some(Arc::new(host));
+        self
+    }
+
+    /// Bind this runtime to a profile home without building the full production registry.
+    /// Gateway capability turns use this so profile-scoped plugin tools (secure_input) resolve
+    /// their store from the session's profile.
+    pub fn with_profile_home(mut self, home: Arc<crate::home::ProfileHome>) -> Self {
+        self.profile_home = Some(home);
         self
     }
 
@@ -2682,7 +2696,7 @@ impl ToolRuntime {
                 ),
             ));
         }
-        let arguments = match serde_json::from_str::<Map<String, Value>>(request.arguments) {
+        let mut arguments = match serde_json::from_str::<Map<String, Value>>(request.arguments) {
             Ok(arguments) => arguments,
             Err(_) => {
                 return Err((
@@ -2697,6 +2711,19 @@ impl ToolRuntime {
                 ));
             }
         };
+        if let Some(home) = self.profile_home.as_ref() {
+            if let Err(message) = crate::secure_input::intercept_arguments(
+                &tool_name,
+                &mut arguments,
+                &home.home,
+                request.session.as_deref(),
+            ) {
+                return Err((
+                    tool_name,
+                    ToolError::new(ToolErrorCode::HandlerError, message),
+                ));
+            }
+        }
         if let Err(error) = tool.schema.validate(&arguments) {
             return Err((
                 tool_name,
@@ -2779,7 +2806,7 @@ impl ToolRuntime {
             .deadline
             .checked_add(grace)
             .unwrap_or(context.deadline);
-        let outcome = loop {
+        let mut outcome = loop {
             if cancel.is_cancelled() {
                 context.cancel.cancel();
                 break self.error_outcome(
@@ -2813,6 +2840,13 @@ impl ToolRuntime {
                 Err(RecvTimeoutError::Timeout) => {}
             }
         };
+        if let Some(home) = context.profile_home.as_ref() {
+            let clean = crate::secure_input::scrub_text(&home.home, &outcome.content, None);
+            if clean != outcome.content {
+                outcome.content = clean;
+                outcome.redacted = true;
+            }
+        }
         if cleanup_join {
             // The handler contract for these tools is deadline-unwindable:
             // every wait polls the shared cancellation token/remaining
@@ -3141,6 +3175,8 @@ pub fn gateway_registry_for_toolsets_with_code_config(
             register_clarify_tool(&mut registry)?;
         } else if toolset == CODE_EXECUTION_TOOLSET {
             register_code_execution_tool(&mut registry, code_config.clone())?;
+        } else if toolset == SECURE_INPUT_TOOLSET {
+            crate::secure_input::register_interactive_tools(&mut registry)?;
         } else {
             return Err(RegistryError::UnsupportedToolset(toolset.clone()));
         }

@@ -1,0 +1,12 @@
+name: secure-input
+version: "1.0.0"
+manifest_version: 2
+description: "Ask the user for a password, API key or token through a secure form: a masked secret prompt in Hermex Desktop or a private modal on Discord. The agent receives only a {{secret:NAME}} reference; values are substituted into terminal and execute_code just before they run and scrubbed from tool output."
+kind: standalone
+transport: in_process
+entrypoint: __init__.py
+capabilities: [tools.override]
+provides_tools: [request_secret, list_secrets]
+provides_hooks: [pre_tool_call, transform_terminal_output, transform_tool_result]
+requires_env: []
+optional_env: []

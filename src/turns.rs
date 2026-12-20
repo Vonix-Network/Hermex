@@ -20,7 +20,9 @@
 //! gateway only calls [`TurnExecutor::settle`], never [`PendingTurn::wait`].
 
 use crate::clarify::{self, NormalizedQuestion};
-use crate::controls::{CancelReason, ClarifyPrompt, ClarifyQuestion, ControlError, ControlOutcome};
+use crate::controls::{
+    CancelReason, ClarifyPrompt, ClarifyQuestion, ControlError, ControlOutcome, SecretPrompt,
+};
 use crate::tools::CancelToken;
 use std::collections::HashMap;
 use std::fmt::{Debug, Display, Formatter};
@@ -154,6 +156,26 @@ impl From<TurnWait> for ClarifyAsk {
     }
 }
 
+/// Result of one secret-prompt round trip. `Unavailable` is the oracle's `undelivered` case: no
+/// viewer took the request; it is never reported as an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SecretAsk {
+    Settled(ControlOutcome),
+    TimedOut,
+    Cancelled(CancelReason),
+    Unavailable,
+}
+
+impl From<TurnWait> for SecretAsk {
+    fn from(wait: TurnWait) -> Self {
+        match wait {
+            TurnWait::Settled(outcome) => Self::Settled(outcome),
+            TurnWait::TimedOut => Self::TimedOut,
+            TurnWait::Cancelled(reason) => Self::Cancelled(reason),
+        }
+    }
+}
+
 /// The surface-side opener that atomically creates a control and registers its pending turn.
 ///
 /// Implementations must register the turn before the request frame can be answered. The
@@ -170,6 +192,23 @@ pub trait InteractiveControlOpener: Send + Sync {
     /// shutdown) so a late viewer answer cannot settle a turn nobody waits on. Implementations
     /// must be idempotent: an already-terminal, expired, or closed control is not an error.
     fn withdraw_clarify(
+        &self,
+        binding: &TurnBinding,
+        request_id: &str,
+        reason: CancelReason,
+    ) -> Result<(), TurnError>;
+
+    /// Create a pending one-string secret prompt control and its pending turn atomically.
+    fn open_secret(
+        &self,
+        binding: &TurnBinding,
+        prompt: &SecretPrompt,
+        timeout: Duration,
+    ) -> Result<PendingTurn, TurnError>;
+
+    /// Retire a secret control whose turn ended without an owner answer. Idempotent like
+    /// [`Self::withdraw_clarify`].
+    fn withdraw_secret(
         &self,
         binding: &TurnBinding,
         request_id: &str,
@@ -285,6 +324,42 @@ impl InteractiveToolHost {
                 Ok((shown, wait.into()))
             }
             Err(TurnError::Unavailable) => Ok((shown, ClarifyAsk::Unavailable)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Ask the bound viewer for one secret through the `secret` server request. The prompt copy is
+    /// redacted before it leaves this seam; the returned outcome carries the opaque
+    /// [`crate::controls::SecretValue`] and is never logged. `Unavailable` means no viewer took
+    /// the request; the caller reports `no_form` and must not synthesize a value.
+    pub fn ask_secret(
+        &self,
+        prompt: &SecretPrompt,
+        timeout: Duration,
+        cancel: Option<&CancelToken>,
+    ) -> Result<SecretAsk, TurnError> {
+        self.executor.validate(&self.binding)?;
+        let prompt = SecretPrompt {
+            kind: prompt.kind,
+            prompt: (self.redact)(&prompt.prompt),
+            env_var: prompt.env_var.clone(),
+            label: prompt.label.as_deref().map(|label| (self.redact)(label)),
+        };
+        let timeout = timeout.clamp(MIN_INTERACTIVE_TIMEOUT, MAX_INTERACTIVE_TIMEOUT);
+        match self.opener.open_secret(&self.binding, &prompt, timeout) {
+            Ok(pending) => {
+                let wait = pending.wait(cancel);
+                if let TurnWait::Cancelled(reason) = &wait {
+                    let _ =
+                        self.opener
+                            .withdraw_secret(&self.binding, pending.request_id(), *reason);
+                    let _ = self
+                        .executor
+                        .cancel_turn(&self.binding, pending.request_id(), *reason);
+                }
+                Ok(wait.into())
+            }
+            Err(TurnError::Unavailable) => Ok(SecretAsk::Unavailable),
             Err(error) => Err(error),
         }
     }

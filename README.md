@@ -56,8 +56,11 @@ Installed layout:
 ```bash
 tar -xzf hermes-agent-rs-linux-x64.tar.gz
 cd hermes-agent-rs-linux-x64
-./hermes-agent-rs --version
+./packaging/linux/install.sh --source "$PWD"   # installs `hermex` in ~/.local (profile ~/.hermex)
+hermex --version
 ```
+
+Or run the binary directly: `./hermes-agent-rs --version`.
 
 Linux profiles default to `~/.hermes`; set `HERMEX_HOME=/path/to/profile` to run an isolated Hermex profile alongside another Hermes install. (On Unix, `HERMES_HOME` remains a fallback for oracle-parity tooling.)
 

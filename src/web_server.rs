@@ -3100,14 +3100,43 @@ const GAP_ROUTE_TEMPLATES: &[&str] = &[
     "/api/webhooks/{param}/enabled",
 ];
 
+fn gap_segment_matches(segment: &str, template: &str) -> bool {
+    if template == "{param}" {
+        return !segment.is_empty();
+    }
+    if let Some(index) = template.find("{param}") {
+        let prefix = &template[..index];
+        let suffix = &template[index + "{param}".len()..];
+        return segment.len() >= prefix.len() + suffix.len()
+            && segment.starts_with(prefix)
+            && segment.ends_with(suffix);
+    }
+    segment == template
+}
+
+fn gap_route_matches(path: &str, template: &str) -> bool {
+    let path_parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let template_parts: Vec<&str> = template.trim_matches('/').split('/').collect();
+    path_parts.len() == template_parts.len()
+        && path_parts
+            .iter()
+            .zip(template_parts.iter())
+            .all(|(segment, expected)| gap_segment_matches(segment, expected))
+}
+
 fn gap_route_response(request: &Request) -> Response {
     let path = request
         .path
         .split('?')
         .next()
         .unwrap_or(request.path.as_str());
-    let _ = GAP_ROUTE_TEMPLATES.len();
     let method = request.method.as_str();
+    if !GAP_ROUTE_TEMPLATES
+        .iter()
+        .any(|template| gap_route_matches(path, template))
+    {
+        return Response::error(404, "not found");
+    }
     if method == "OPTIONS" {
         return Response::json(200, &json!({"ok": true}));
     }

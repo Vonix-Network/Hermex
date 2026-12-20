@@ -7057,12 +7057,17 @@ impl GatewayState {
             return Err(invalid_params(id, "source is not supported"));
         }
         // Desktop / canonical session.create may carry provider/model override hints; the gateway
-        // uses its configured provider route, so tolerate (ignore) those fields instead of rejecting
-        // the whole session create with invalid_params. Only an explicit client_env map is refused.
-        if params.client_env.is_some() {
+        // uses its configured provider route, so tolerate (ignore) those fields for desktop/webapp
+        // sources while keeping the strict rejection for CLI/TUI/GUI callers.
+        if params.client_env.is_some()
+            || (!matches!(params.source.as_str(), "desktop" | "webapp")
+                && (params.provider.is_some()
+                    || params.base_url.is_some()
+                    || params.api_key.is_some()))
+        {
             return Err(invalid_params(
                 id,
-                "client_env is unsupported by this candidate",
+                "provider, base_url, api_key, and client_env are unsupported by this candidate",
             ));
         }
         let client = match params.client.as_ref() {

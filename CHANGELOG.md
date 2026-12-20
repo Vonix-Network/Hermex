@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.0.7-p1-rs
+
+- **Hermex Linux installer** (`packaging/linux/install.sh` / `uninstall.sh`): installs `hermex` command +
+  bundled skills under `~/.local` with isolated `HERMEX_HOME=~/.hermex`; keeps `~/.hermes` untouched;
+  uninstall keeps `.hermex` unless `--purge`. Verified locally on host.
+- **Desktop provider/config APIs**: `/api/config` GET/PUT (merged read, deep-merge, `unset`, atomic
+  YAML), `/api/config/{defaults,issues,schema}`, `/api/env` GET/PUT/DELETE + `/api/env/reveal`
+  (profile `.env`, 0600 atomic, symlink refusal), `/api/status`, `/api/providers/validate`.
+- **Built-in device-code OAuth**: `/api/providers/oauth/nous/start` and `/xai-oauth/start` (device
+  authorization, background token poller saving to `auth.json`, poll status, DELETE cancel).
+- **Credential-aware embedded gateway turns**: `LocalOpenAiProvider` Bearer auth, `GatewayProviderConfig`
+  API key, desktop resolves `configured_provider_route` + `configured_provider_api_key`
+  (profile `.env`/`auth.json`/env) into the embedded gateway.
+- Still open (tracked): openai-codex/minimax OAuth flows, full settings/model/custom-endpoint routes,
+  real chat e2e with saved credential, remaining shell/bridge channels, signing cert, perf/soak,
+  Windows-host smoke, residual L18/L20 gaps.
+
 ## v1.0.7-rs (upstream v1.0.7, commit 364f6582025d4c9c85690e1030924699f175b02d)
 - Re-pinned oracle/parity/version identity to upstream v1.0.7 (tag object
   `af27ee1fbc1509659c91463628c3d25b3684e2c2`, commit

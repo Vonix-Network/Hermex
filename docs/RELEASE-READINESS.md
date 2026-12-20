@@ -31,7 +31,7 @@ desktop v12 testing are marked with their source.
 - [ ] **Shell features**: native window controls, menus/tray/menu bar, notifications (click routing),
       file dialogs/attachments, clipboard, external links, deep links/relaunch, single-instance,
       terminal/PTY (Windows ConPTY), preview pane/pop-outs, updater UI. Tray/autostart opt-in only.
-- [ ] **Lifetime/display**: default window must fit common 100%–125% scaled displays (v10 showed
+- [x] **Lifetime/display**: default window must fit common 100%–125% scaled displays (v10 showed
       1818×1102 physical window on a 1536×864 logical/1920×1080 screen — bottom off-screen); clamp
       default size to monitor work area and persist bounds. Closed app exits process + embedded
       services (verified v8); no background service/tray by default.

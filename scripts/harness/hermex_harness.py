@@ -264,6 +264,14 @@ def main() -> int:
         check("/api/config/defaults object", status == 200 and isinstance(body, dict), f"status={status}")
         status, body, _ = api.request("GET", "/api/config/issues")
         check("/api/config/issues has issues array", status == 200 and isinstance(body, dict) and isinstance(body.get("issues"), list), str(body)[:160])
+        status, body, _ = api.request("GET", "/api/config/schema")
+        fields = body.get("fields") if isinstance(body, dict) else None
+        check("/api/config/schema exposes editable configuration fields",
+              status == 200 and isinstance(fields, dict) and bool(fields)
+              and isinstance(body.get("category_order"), list)
+              and all(isinstance(field, dict) and isinstance(field.get("type"), str)
+                      and isinstance(field.get("description"), str)
+                      and field.get("category") in body["category_order"] for field in fields.values()))
 
         # env
         status, body, _ = api.request("PUT", "/api/env", {"key": "OPENROUTER_API_KEY", "value": "sk-harness-test"})
@@ -326,6 +334,26 @@ def main() -> int:
             check("custom-endpoints/validate unreachable structured error", status == 200 and isinstance(body, dict) and body.get("ok") is False and body.get("reachable") is False and body.get("models") == [] and body.get("model_details") == [], f"status={status} body={str(body)[:200]}")
         finally:
             mock.shutdown()
+
+        status, saved, _ = api.request("POST", "/api/providers/custom-endpoints", {
+            "id": "harness-endpoint", "name": "Harness endpoint", "model": "harness-model",
+            "base_url": "http://127.0.0.1:1/v1", "models": ["harness-model"],
+        })
+        check("custom endpoint save returns typed endpoint",
+              status == 200 and isinstance(saved, dict) and isinstance(saved.get("endpoints"), list)
+              and any(isinstance(row, dict) and row.get("id") == "harness-endpoint"
+                      and row.get("models") == ["harness-model"] for row in saved["endpoints"]))
+        status, active, _ = api.request("POST", "/api/providers/custom-endpoints/harness-endpoint/activate")
+        check("custom endpoint activation returns selected model",
+              status == 200 and active == {"ok": True, "provider": "custom", "model": "harness-model"})
+        status, deleted, _ = api.request("DELETE", "/api/providers/custom-endpoints/harness-endpoint")
+        check("custom endpoint delete removes saved row",
+              status == 200 and isinstance(deleted, dict) and deleted.get("endpoints") == [])
+        status, _, _ = api.request("POST", "/api/providers/custom-endpoints/harness-endpoint/activate")
+        check("deleted custom endpoint cannot be activated", status == 404)
+        status, restored, _ = api.request("PUT", "/api/config", {"config": config_after})
+        check("restore config after custom endpoint lifecycle",
+              status == 200 and isinstance(restored, dict) and restored.get("ok") is True)
 
         # sessions/cron/profiles/skills/tools/settings surface (shape checks)
         status, body, _ = api.request("GET", "/api/sessions?limit=5&offset=0&min_messages=0&archived=exclude&order=recent")

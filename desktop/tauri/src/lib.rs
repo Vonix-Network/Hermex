@@ -6,8 +6,7 @@
 //!   * the Hermex gateway runtime (loopback, ephemeral port, ticket-authenticated `/api/ws`).
 //! The `hermes_bridge` Tauri command maps the renderer's `window.hermesDesktop` calls onto those
 //! in-process services. Closing the app terminates the process (and both services) by default.
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::sync::{mpsc, Arc, OnceLock};
 use std::time::Duration;
 
@@ -15,12 +14,12 @@ use hermes_agent_rs::gateway::{
     GatewayConfig, GatewayProviderConfig, GatewayServer, TicketPurpose, TicketStore,
 };
 use hermes_agent_rs::home::ProfileHome;
-use hermes_agent_rs::web_server::{WebServer, WebServerConfig};
+use hermes_agent_rs::web_server::{DesktopApi, WebServer, WebServerConfig};
 use serde_json::{json, Value};
 
 struct BackendInfo {
     web_addr: SocketAddr,
-    web_token: String,
+    web_api: DesktopApi,
     gateway_addr: SocketAddr,
     tickets: Arc<TicketStore>,
 }
@@ -70,7 +69,7 @@ fn start_backend() -> Result<BackendInfo, String> {
 
     // ---- Hermex web server (REST API) ----
     let profile_for_web = home.clone();
-    let (web_tx, web_rx) = mpsc::channel::<Result<(SocketAddr, String), String>>();
+    let (web_tx, web_rx) = mpsc::channel::<Result<(SocketAddr, DesktopApi), String>>();
     std::thread::spawn(move || {
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -93,14 +92,14 @@ fn start_backend() -> Result<BackendInfo, String> {
                 }
             };
             let addr = server.local_addr();
-            let token = server.token().to_owned();
-            if web_tx.send(Ok((addr, token))).is_err() {
+            let api = server.desktop_api();
+            if web_tx.send(Ok((addr, api))).is_err() {
                 return;
             }
             let _ = server.run().await;
         });
     });
-    let (web_addr, web_token) = web_rx
+    let (web_addr, web_api) = web_rx
         .recv_timeout(Duration::from_secs(20))
         .map_err(|error| format!("web server start timeout: {error}"))?
         .map_err(|error| format!("web server start failed: {error}"))?;
@@ -172,7 +171,7 @@ fn start_backend() -> Result<BackendInfo, String> {
 
     Ok(BackendInfo {
         web_addr,
-        web_token,
+        web_api,
         gateway_addr,
         tickets,
     })
@@ -215,107 +214,9 @@ fn mint_ws_url(info: &BackendInfo) -> Result<String, String> {
     ))
 }
 
-fn decode_chunked(input: &str) -> String {
-    let mut out = String::new();
-    let mut rest = input;
-    loop {
-        let Some(line_end) = rest.find("\r\n") else {
-            break;
-        };
-        let size_text = rest[..line_end].split(';').next().unwrap_or("").trim();
-        let Ok(size) = usize::from_str_radix(size_text, 16) else {
-            break;
-        };
-        rest = &rest[line_end + 2..];
-        if size == 0 {
-            break;
-        }
-        if rest.len() < size {
-            out.push_str(rest);
-            break;
-        }
-        out.push_str(&rest[..size]);
-        rest = &rest[size..];
-        if let Some(stripped) = rest.strip_prefix("\r\n") {
-            rest = stripped;
-        }
-    }
-    out
-}
-
-fn http_api_proxy(info: &BackendInfo, payload: &Value) -> Result<Value, String> {
-    let path = payload
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "api request missing path".to_owned())?;
-    let method = payload
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or("GET")
-        .to_ascii_uppercase();
-    let body = match payload.get("body") {
-        Some(Value::Null) | None => String::new(),
-        Some(value) => serde_json::to_string(value).unwrap_or_default(),
-    };
-    let mut stream = TcpStream::connect(info.web_addr)
-        .map_err(|error| format!("api connect failed: {error}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        info.web_addr,
-        info.web_token,
-        body.len(),
-        body
-    );
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|error| format!("api write failed: {error}"))?;
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|error| format!("api read failed: {error}"))?;
-    let text = String::from_utf8_lossy(&raw);
-    let split = text
-        .find("\r\n\r\n")
-        .ok_or_else(|| "api response had no header terminator".to_owned())?;
-    let head = &text[..split];
-    let mut body_text = text[split + 4..].to_owned();
-    let status = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .unwrap_or(0);
-    if head
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked")
-    {
-        body_text = decode_chunked(&body_text);
-    }
-    if status == 404 {
-        return Ok(json!({
-            "hermesIpc": "not-found",
-            "message": format!("not found: {path}"),
-        }));
-    }
-    if !(200..300).contains(&status) {
-        return Ok(json!({
-            "hermesIpc": "error",
-            "message": format!("backend returned {status} for {path}: {}", body_text.chars().take(200).collect::<String>()),
-        }));
-    }
-    let parsed: Value = if body_text.trim().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_str(&body_text).map_err(|error| format!("invalid API response: {error}"))?
-    };
-    Ok(json!({ "hermesIpc": "ok", "value": parsed }))
-}
-
 /// Transport for `window.hermesDesktop` bridge calls.
 #[tauri::command]
-fn hermes_bridge(
+async fn hermes_bridge(
     channel: String,
     payload: Value,
     window: tauri::WebviewWindow,
@@ -330,7 +231,17 @@ fn hermes_bridge(
         }
         "hermes:api" => {
             let info = backend()?;
-            http_api_proxy(info, &payload)
+            let target = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or("api request missing path")?;
+            let method = payload
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET");
+            info.web_api
+                .request(method, target, payload.get("body"))
+                .await
         }
         "hermes:window-control" => {
             let action = payload
@@ -393,9 +304,7 @@ fn hermes_bridge(
             }
             Ok(json!({ "ok": true, "log": log.to_string_lossy() }))
         }
-        _ => Err(format!(
-            "HERMEX_DESKTOP_UNIMPLEMENTED: bridge channel '{channel}' payload={payload}"
-        )),
+        _ => Err("HERMEX_DESKTOP_UNIMPLEMENTED: unknown bridge channel".into()),
     }
 }
 

@@ -99,6 +99,7 @@ const dynamicPaths = [
   '/api/sessions/{param}',
   '/api/sessions/{param}/messages',
   '/api/providers/custom-endpoints/{param}',
+  '/api/providers/custom-endpoints/{param}/activate',
   '/api/providers/custom-endpoints/validate',
   '/api/providers/oauth/{param}/start',
   '/api/providers/oauth/sessions/{param}',

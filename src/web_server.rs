@@ -205,6 +205,15 @@ impl WebServerRuntime {
         &self.state.token
     }
 
+    /// In-process access for the trusted desktop command. The network listener
+    /// continues to authenticate its own callers independently.
+    pub fn desktop_api(&self) -> DesktopApi {
+        DesktopApi {
+            state: Arc::clone(&self.state),
+            permits: Arc::new(Semaphore::new(self.state.config.max_connections.max(1))),
+        }
+    }
+
     pub fn shutdown_handle(&self) -> ShutdownToken {
         ShutdownToken {
             sender: self.shutdown_sender.clone(),
@@ -262,6 +271,81 @@ impl WebServerRuntime {
         children.abort_all();
         while children.join_next().await.is_some() {}
         result
+    }
+}
+
+pub struct DesktopApi {
+    state: Arc<ServerState>,
+    permits: Arc<Semaphore>,
+}
+
+impl DesktopApi {
+    pub async fn request(
+        &self,
+        method: &str,
+        target: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
+        let _permit = self
+            .permits
+            .try_acquire()
+            .map_err(|_| "desktop API is busy")?;
+        if method.is_empty()
+            || method.len() > 32
+            || !method.bytes().all(is_token_byte)
+            || target.len() > MAX_TARGET_BYTES
+            || target
+                .bytes()
+                .any(|byte| byte.is_ascii_control() || byte == b' ')
+        {
+            return Err("invalid desktop API request".into());
+        }
+        let head = format!(
+            "{} {target} HTTP/1.1\r\nContent-Type: application/json",
+            method.to_ascii_uppercase()
+        );
+        let parsed = parse_head(head.as_bytes()).map_err(|error| error.message)?;
+        if !parsed.path.starts_with("/api/") {
+            return Err("desktop API requests require an /api/ path".into());
+        }
+        let body = match body.filter(|value| !value.is_null()) {
+            Some(value) => serde_json::to_vec(value).map_err(|error| error.to_string())?,
+            None => Vec::new(),
+        };
+        if body.len() > self.state.config.max_body_bytes {
+            return Err("desktop API request body too large".into());
+        }
+        let request = Request {
+            method: parsed.method,
+            path: parsed.path,
+            query: parsed.query,
+            version: parsed.version,
+            headers: parsed.headers,
+            body,
+            keep_alive: false,
+        };
+        let response = dispatch(&self.state, &request, AuthKind::Bearer).await;
+        if response.status == 404 {
+            return Ok(
+                json!({"hermesIpc": "not-found", "message": "API route or resource not found"}),
+            );
+        }
+        if !(200..300).contains(&response.status) {
+            let detail = String::from_utf8_lossy(&response.body)
+                .chars()
+                .take(200)
+                .collect::<String>();
+            return Ok(
+                json!({"hermesIpc": "error", "message": format!("backend returned {}: {detail}", response.status)}),
+            );
+        }
+        let value: Value = if request.method == "HEAD" || response.body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&response.body)
+                .map_err(|error| format!("invalid API response: {error}"))?
+        };
+        Ok(json!({"hermesIpc": "ok", "value": value}))
     }
 }
 
@@ -1048,8 +1132,11 @@ async fn write_response(
 // ---------------------------------------------------------------------------
 
 async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
+    // Headers and body are separate writes. Avoid waiting for a delayed ACK
+    // before sending the body of a small response.
+    let _ = stream.set_nodelay(true);
     let mut conn = Conn::new(stream);
-    for _ in 0..MAX_REQUESTS_PER_CONNECTION {
+    for remaining in (0..MAX_REQUESTS_PER_CONNECTION).rev() {
         let head = match conn
             .read_head(state.config.max_header_bytes, state.config.read_timeout)
             .await
@@ -1197,8 +1284,10 @@ async fn serve_connection(stream: TcpStream, state: Arc<ServerState>) {
         }
 
         let response = dispatch(&state, &request, authentication).await;
-        let keep_alive =
-            request.keep_alive && !response.close_connection && request.version == "HTTP/1.1";
+        let keep_alive = remaining > 0
+            && request.keep_alive
+            && !response.close_connection
+            && request.version == "HTTP/1.1";
         if write_response(
             &mut conn,
             &response,
@@ -1463,10 +1552,57 @@ fn config_api_route(state: &Arc<ServerState>, request: &Request) -> Response {
             Response::json(200, &json!({"issues": []}))
         }
         ("/api/config/schema", "GET") | ("/api/config/schema", "HEAD") => {
-            Response::json(200, &json!({"fields": [], "sections": []}))
+            let mut fields = serde_json::Map::new();
+            let defaults = match serde_json::to_value(crate::config::default_config()) {
+                Ok(value) => value,
+                Err(error) => return internal_error(AppError::Config(error.to_string())),
+            };
+            collect_config_fields(&defaults, "", &mut fields);
+            let categories: std::collections::BTreeSet<_> = fields
+                .values()
+                .filter_map(|field| field["category"].as_str())
+                .collect();
+            Response::json(
+                200,
+                &json!({"fields": fields, "category_order": categories}),
+            )
         }
         _ => Response::error(404, "not found"),
     }
+}
+
+fn collect_config_fields(value: &Value, path: &str, fields: &mut serde_json::Map<String, Value>) {
+    if let Some(children) = value.as_object() {
+        for (key, value) in children {
+            if key.starts_with('_') || key.contains('.') {
+                continue;
+            }
+            let child = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            collect_config_fields(value, &child, fields);
+        }
+        return;
+    }
+    let kind = match value {
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::Array(_) => "list",
+        _ => "string",
+    };
+    let category = path
+        .split_once('.')
+        .map_or("general", |(category, _)| category);
+    fields.insert(
+        path.to_owned(),
+        json!({
+            "type": kind,
+            "category": category,
+            "description": path.replace('.', " / ").replace('_', " "),
+        }),
+    );
 }
 
 fn remove_config_path(value: &mut Value, keys: &[String]) {
@@ -2988,15 +3124,11 @@ async fn list_sessions(state: &Arc<ServerState>, request: &Request) -> Response 
     };
     let home = state.config.profile.clone();
     let result = run_blocking(move || {
-        let store = SessionStore::open(&home)?;
-        let fetch = limit.saturating_add(offset).min(1_000);
-        let mut sessions = store.list(fetch)?;
-        if offset as usize >= sessions.len() {
-            sessions.clear();
-        } else {
-            sessions.drain(..offset as usize);
+        if !home.state_path().try_exists()? {
+            return Ok(Vec::new());
         }
-        Ok(sessions)
+        let store = SessionStore::open(&home)?;
+        store.list_page(limit, offset)
     })
     .await;
     match result {

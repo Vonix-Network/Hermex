@@ -1216,6 +1216,10 @@ impl SessionStore {
     }
 
     pub fn list(&self, limit: u32) -> Result<Vec<SessionSummary>, AppError> {
+        self.list_page(limit, 0)
+    }
+
+    pub fn list_page(&self, limit: u32, offset: u32) -> Result<Vec<SessionSummary>, AppError> {
         self.read_transaction(|connection| {
             let mut statement = connection.prepare(
                 "SELECT s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
@@ -1227,9 +1231,9 @@ impl SessionStore {
                  GROUP BY s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
                           s.end_reason, s.archived
                  ORDER BY last_active_at DESC, s.started_at DESC, s.id DESC
-                 LIMIT ?1",
+                 LIMIT ?1 OFFSET ?2",
             )?;
-            let rows = statement.query_map(params![limit], session_summary_from_row)?;
+            let rows = statement.query_map(params![limit, offset], session_summary_from_row)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
         })
     }

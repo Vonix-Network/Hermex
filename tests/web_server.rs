@@ -92,6 +92,38 @@ fn base_config(home: &ProfileHome) -> WebServerConfig {
     config
 }
 
+#[tokio::test]
+async fn desktop_api_preserves_json_status_and_bounds() {
+    let (home, root) = temp_home("desktop-api");
+    let mut config = base_config(&home);
+    config.max_body_bytes = 32;
+    let runtime = WebServer::new(config).bind().await.unwrap();
+    let api = runtime.desktop_api();
+    let health = api.request("get", "/api/health", None).await.unwrap();
+    assert_eq!(health["hermesIpc"], "ok");
+    assert_eq!(health["value"]["status"], "ok");
+    let list = api
+        .request("GET", "/api/sessions?offset=2", None)
+        .await
+        .unwrap();
+    assert_eq!(list["value"]["sessions"], json!([]));
+    assert!(!home.state_path().exists());
+    let missing = api.request("GET", "/api/missing", None).await.unwrap();
+    assert_eq!(missing["hermesIpc"], "not-found");
+    let bad = api
+        .request("GET", "/api/sessions?offset=invalid", None)
+        .await
+        .unwrap();
+    assert_eq!(bad["hermesIpc"], "error");
+    assert!(api.request("GET", "/dashboard", None).await.is_err());
+    assert!(api
+        .request("PUT", "/api/config", Some(&json!("a".repeat(40))))
+        .await
+        .is_err());
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn mock_route() -> ProviderRoute {
     ProviderRoute {
         provider: "mock".to_owned(),
@@ -335,6 +367,29 @@ async fn request_raw(addr: SocketAddr, raw: &[u8]) -> HttpResponse {
     let mut stream = TcpStream::connect(addr).await.expect("connect");
     write_all(&mut stream, raw).await;
     parse_response(&read_to_end(&mut stream).await)
+}
+
+#[tokio::test]
+async fn last_response_advertises_connection_close() {
+    let (home, _) = temp_home("keep-alive-budget");
+    let harness = Harness::start(base_config(&home)).await;
+    let mut socket = RawStream::connect(harness.addr).await;
+    let request = format!(
+        "HEAD /api/health HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\r\n",
+        harness.token
+    );
+    for _ in 0..99 {
+        socket.send(request.as_bytes()).await;
+        let response = parse_response(&socket.read_until(b"\r\n\r\n").await);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.header("connection"), Some("keep-alive"));
+    }
+    socket.send(request.as_bytes()).await;
+    let response = parse_response(&socket.read_until(b"\r\n\r\n").await);
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("connection"), Some("close"));
+    assert!(read_to_end(&mut socket.stream).await.is_empty());
+    harness.stop().await;
 }
 
 fn get(path: &str, token: &str) -> Vec<u8> {

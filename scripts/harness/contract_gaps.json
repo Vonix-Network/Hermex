@@ -325,7 +325,6 @@
     "/api/profiles/{param}/export/download",
     "/api/profiles/{param}/setup-command",
     "/api/profiles/{param}/soul",
-    "/api/providers/custom-endpoints/{param}/activate",
     "/api/providers/oauth/nous/handoff",
     "/api/providers/oauth/{param}/accounts",
     "/api/providers/oauth/{param}/accounts/{param}",

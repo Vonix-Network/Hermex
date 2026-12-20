@@ -163,12 +163,12 @@ fn backend() -> Result<&'static BackendInfo, String> {
     }
 }
 
-fn connection_value(info: &BackendInfo) -> Value {
+fn connection_value(info: &BackendInfo, window: &tauri::WebviewWindow) -> Value {
     json!({
         "baseUrl": format!("http://{}", info.web_addr),
-        "customWindowControls": false,
-        "isFullscreen": false,
-        "isMaximized": false,
+        "customWindowControls": true,
+        "isFullscreen": window.is_fullscreen().unwrap_or(false),
+        "isMaximized": window.is_maximized().unwrap_or(false),
         "nativeOverlayWidth": 0,
         "windowButtonPosition": null,
         "mode": "local",
@@ -293,10 +293,14 @@ fn http_api_proxy(info: &BackendInfo, payload: &Value) -> Result<Value, String> 
 
 /// Transport for `window.hermesDesktop` bridge calls.
 #[tauri::command]
-fn hermes_bridge(channel: String, payload: Value) -> Result<Value, String> {
+fn hermes_bridge(
+    channel: String,
+    payload: Value,
+    window: tauri::WebviewWindow,
+) -> Result<Value, String> {
     match channel.as_str() {
         "hermes:connection" | "hermes:connection:for" | "hermes:connection:revalidate" => {
-            Ok(connection_value(backend()?))
+            Ok(connection_value(backend()?, &window))
         }
         "hermes:gateway:ws-url" | "hermes:gateway:ws-url-for" => {
             let info = backend()?;
@@ -305,6 +309,39 @@ fn hermes_bridge(channel: String, payload: Value) -> Result<Value, String> {
         "hermes:api" => {
             let info = backend()?;
             http_api_proxy(info, &payload)
+        }
+        "hermes:window-control" => {
+            let action = payload
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| {
+                    payload
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            match action.as_str() {
+                "minimize" => window.minimize().map_err(|error| error.to_string())?,
+                "toggle-maximize" => {
+                    if window.is_maximized().unwrap_or(false) {
+                        window.unmaximize().map_err(|error| error.to_string())?;
+                    } else {
+                        window.maximize().map_err(|error| error.to_string())?;
+                    }
+                }
+                "close" => window.close().map_err(|error| error.to_string())?,
+                "start-dragging" => window.start_dragging().map_err(|error| error.to_string())?,
+                "state" => {
+                    return Ok(json!({
+                        "ok": true,
+                        "isMaximized": window.is_maximized().unwrap_or(false),
+                        "isFullscreen": window.is_fullscreen().unwrap_or(false),
+                    }));
+                }
+                other => return Err(format!("unknown window-control action: {other}")),
+            }
+            Ok(json!({"ok": true}))
         }
         "hermes:app:version" => Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),

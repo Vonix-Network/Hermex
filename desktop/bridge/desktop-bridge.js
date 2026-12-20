@@ -294,7 +294,7 @@
       try { call('hermes:log-error', { kind: 'log', message: String(line) }).catch(() => {}); } catch {}
     },
     windowControls: {
-      custom: false,
+      custom: true,
       minimize: () => call('hermes:window-control', 'minimize'),
       toggleMaximize: () => call('hermes:window-control', 'toggle-maximize'),
       close: () => call('hermes:window-control', 'close')
@@ -313,4 +313,42 @@
       return stub;
     }
   });
+
+  // Frameless window drag support: Electron hit-tests `-webkit-app-region: drag`; WebView2 does not,
+  // so mirror the upstream titlebar drag regions (computed app-region + portal/classic titlebar
+  // elements + the 6px top edge/rail top strip) onto Tauri start_dragging.
+  const interactiveSelector = 'button, a, input, textarea, select, [role="button"], [contenteditable="true"], [data-window-controls], [data-no-drag]';
+  const isDragRegion = target => {
+    if (!(target instanceof Element)) return false;
+    let node = target;
+    while (node && node !== document.documentElement) {
+      const cls = typeof node.className === 'string' ? node.className : '';
+      if (cls.includes('[-webkit-app-region:no-drag]')) return false;
+      if (cls.includes('[-webkit-app-region:drag]')) return true;
+      const cs = getComputedStyle(node);
+      const region = cs.webkitAppRegion || cs.getPropertyValue('-webkit-app-region') || cs.getPropertyValue('app-region');
+      if (region) return String(region).trim() === 'drag';
+      node = node.parentElement;
+    }
+    const el = target;
+    if (el.closest('[data-window-controls], [data-titlebar-tools], .portal-session-tab-title, .portal-session-tab, .portal-nav-header, [data-slot="global-nav"], [data-slot="portal-session-tab"]')) {
+      return !el.closest(interactiveSelector);
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.top <= 8 || (rect.left <= 320 && rect.top <= 80 && el.closest('[data-shell="portal"]'))) {
+      return !el.closest(interactiveSelector);
+    }
+    return false;
+  };
+  document.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || event.isPrimary === false) return;
+    if (!isDragRegion(event.target)) return;
+    event.preventDefault();
+    call('hermes:window-control', 'start-dragging').catch(() => {});
+  }, true);
+  document.addEventListener('dblclick', event => {
+    if (!isDragRegion(event.target)) return;
+    event.preventDefault();
+    call('hermes:window-control', 'toggle-maximize').catch(() => {});
+  }, true);
 })();

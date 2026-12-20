@@ -11,7 +11,9 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::time::Duration;
 
-use hermes_agent_rs::gateway::{GatewayConfig, GatewayServer, TicketPurpose, TicketStore};
+use hermes_agent_rs::gateway::{
+    GatewayConfig, GatewayProviderConfig, GatewayServer, TicketPurpose, TicketStore,
+};
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::web_server::{WebServer, WebServerConfig};
 use serde_json::{json, Value};
@@ -84,7 +86,14 @@ fn start_backend() -> Result<BackendInfo, String> {
     // ---- Hermex gateway (WebSocket /api/ws) ----
     let gw_dir = home.home.join("desktop-gateway");
     std::fs::create_dir_all(&gw_dir).map_err(|error| format!("gateway dir failed: {error}"))?;
-    let gateway_provider = hermes_agent_rs::web_server::configured_provider_route(&home);
+    let gateway_provider =
+        hermes_agent_rs::web_server::configured_provider_route(&home).and_then(|route| {
+            let base_url = route.base_url?;
+            if base_url.trim().is_empty() || route.model.trim().is_empty() {
+                return None;
+            }
+            Some(GatewayProviderConfig::new(base_url, route.model))
+        });
     let config = GatewayConfig {
         bind_addr: "127.0.0.1:0"
             .parse()

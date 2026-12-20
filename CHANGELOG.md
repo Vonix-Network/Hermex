@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **README rebuilt** with the Hermex Agent banner (`assets/hermex-banner.png`): download/install for Windows, Desktop, and Linux, quick start, parity/status, build-from-source, security, and contributing sections; fixed the stale release-download link (now points at this repo's releases).
+
 ## v1.0.7-p1-rs
 
 - **Hermex Linux installer** (`packaging/linux/install.sh` / `uninstall.sh`): installs `hermex` command +

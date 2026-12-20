@@ -41,8 +41,30 @@ fn profile_home() -> String {
 }
 
 fn start_backend() -> Result<BackendInfo, String> {
-    let home =
-        ProfileHome::resolve(None).map_err(|error| format!("profile resolve failed: {error}"))?;
+    let home = {
+        #[cfg(windows)]
+        {
+            ProfileHome::resolve(None)
+                .map_err(|error| format!("profile resolve failed: {error}"))?
+        }
+        #[cfg(not(windows))]
+        {
+            // Desktop Hermex never shares a profile with upstream Hermes on Unix either: default
+            // to the isolated ~/.hermex unless HERMEX_HOME explicitly points elsewhere.
+            let user_home = std::env::var_os("HOME");
+            let hermex_home = std::env::var_os("HERMEX_HOME")
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    user_home.as_ref().map(|home| {
+                        std::path::PathBuf::from(home)
+                            .join(".hermex")
+                            .into_os_string()
+                    })
+                });
+            ProfileHome::resolve_from(None, hermex_home, user_home)
+                .map_err(|error| format!("profile resolve failed: {error}"))?
+        }
+    };
     home.ensure()
         .map_err(|error| format!("profile ensure failed: {error}"))?;
 

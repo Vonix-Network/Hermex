@@ -336,6 +336,144 @@ def main() -> int:
         status, body, _ = api.request("DELETE", "/api/env", {"key": "OPENROUTER_API_KEY"})
         check("/api/env DELETE ok", status == 200 and isinstance(body, dict) and body.get("ok") is True, str(body)[:120])
 
+        # ----------------------------------------------------------- Gateway RPC surface
+        print("\n=== Gateway WebSocket JSON-RPC ===")
+        gw_port = free_port()
+        gw_sock = hermex_home / "gateway.sock"
+        gw_ready = hermex_home / "gateway.ready.json"
+        gw_log = temp_root / "gateway.log"
+        gw_file = gw_log.open("w", encoding="utf-8")
+        gw = subprocess.Popen(
+            [binary, "gateway", "--bind", f"127.0.0.1:{gw_port}", "--control-socket", str(gw_sock), "--readiness", str(gw_ready)],
+            env=env,
+            stdout=gw_file,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+        ready = None
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if gw.poll() is not None:
+                break
+            if gw_ready.is_file():
+                try:
+                    ready = json.loads(gw_ready.read_text(encoding="utf-8"))
+                    if isinstance(ready, dict) and ready.get("state") == "ready":
+                        break
+                except Exception:  # noqa: BLE001
+                    pass
+            time.sleep(0.2)
+        check("gateway starts state=ready", isinstance(ready, dict) and ready.get("state") == "ready", gw_log.read_text(encoding="utf-8", errors="replace")[-240:])
+        if isinstance(ready, dict) and ready.get("state") == "ready":
+            ticket = None
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as unix:
+                    unix.settimeout(5)
+                    unix.connect(str(gw_sock))
+                    unix.sendall(json.dumps({
+                        "protocol": 1, "id": 1, "verb": "session-ticket",
+                        "params": {"profile_id": "default", "instance_id": ready.get("instance_id", "gateway-foundation"), "purpose": "interactive"},
+                    }).encode("utf-8") + b"\n")
+                    reply = b""
+                    while b"\n" not in reply:
+                        chunk = unix.recv(4096)
+                        if not chunk:
+                            break
+                        reply += chunk
+                ticket_reply = json.loads(reply.split(b"\n", 1)[0].decode("utf-8"))
+                ticket = (ticket_reply.get("result") or {}).get("ticket") if isinstance(ticket_reply, dict) else None
+                check("gateway control socket mints session ticket", bool(ticket), str(ticket_reply)[:180])
+            except Exception as error:  # noqa: BLE001
+                bad("gateway control socket mints session ticket", repr(error))
+            if ticket:
+                probe_script = Path(__file__).with_name("gateway_probe.mjs")
+                methods = [
+                    "onboarding.state", "onboarding.set_run",
+                    "shared_metrics.status", "shared_metrics.set",
+                    "free_tier.status", "free_tier.ack_notice",
+                    "billing.state", "subscription.status",
+                    "vault.list", "i18n.languages",
+                ]
+                probe = subprocess.run(
+                    ["node", str(probe_script), f"ws://127.0.0.1:{gw_port}/api/ws", ticket, *methods],
+                    env=env, capture_output=True, text=True, timeout=30,
+                )
+                probe_payload = None
+                try:
+                    probe_payload = json.loads(probe.stdout.strip().splitlines()[-1])
+                except Exception as error:  # noqa: BLE001
+                    bad("gateway websocket probe output parses", f"{error} stdout={probe.stdout[-200:]} stderr={probe.stderr[-200:]}")
+                if isinstance(probe_payload, dict):
+                    check("gateway websocket JSON-RPC probe connected", probe_payload.get("ok") is True, str(probe_payload.get("error", ""))[:180])
+                    results = probe_payload.get("results") or {}
+                    for method in methods:
+                        entry = results.get(method) or {}
+                        if entry.get("ok"):
+                            result = entry.get("result")
+                            if method in ("onboarding.state", "onboarding.set_run"):
+                                check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("run"), bool) and isinstance(result.get("eligible"), bool), str(result)[:180])
+                            elif method == "shared_metrics.status":
+                                check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("enabled"), bool), str(result)[:180])
+                            elif method == "free_tier.status":
+                                check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("has_guest"), bool), str(result)[:180])
+                            elif method == "billing.state":
+                                check(f"RPC {method} typed state", isinstance(result, dict), str(result)[:180])
+                            elif method == "vault.list":
+                                check(f"RPC {method} typed state", isinstance(result, dict) and isinstance(result.get("items"), list), str(result)[:180])
+                            else:
+                                check(f"RPC {method} ok", result is not None, str(result)[:120])
+                        else:
+                            bad(f"RPC {method} available", str(entry.get("error"))[:200])
+            # stop gateway
+            try:
+                os.killpg(os.getpgid(gw.pid), signal.SIGTERM)
+                gw.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                try:
+                    os.killpg(os.getpgid(gw.pid), signal.SIGKILL)
+                except Exception:  # noqa: BLE001
+                    pass
+            gw_file.close()
+            with socket.socket() as probe:
+                probe.settimeout(0.5)
+                gw_port_free = probe.connect_ex(("127.0.0.1", gw_port)) != 0
+            check("gateway stops cleanly and frees port", gw_port_free, f"port={gw_port}")
+        else:
+            try:
+                os.killpg(os.getpgid(gw.pid), signal.SIGTERM)
+            except Exception:  # noqa: BLE001
+                pass
+            gw_file.close()
+
+        # ------------------------------------------------------- Desktop bridge static contracts
+        print("\n=== Desktop bridge / packaging static checks ===")
+        repo_root = Path(__file__).resolve().parents[2]
+        bridge_path = repo_root / "desktop" / "bridge" / "desktop-bridge.js"
+        if bridge_path.is_file():
+            node_check = subprocess.run(["node", "--check", str(bridge_path)], capture_output=True, text=True)
+            check("desktop-bridge.js syntax ok", node_check.returncode == 0, node_check.stderr.strip()[:180])
+            audit_script = repo_root / "scripts" / "desktop" / "audit-bridge-contract.mjs"
+            if audit_script.is_file():
+                audit = subprocess.run(["node", str(audit_script)], cwd=repo_root, capture_output=True, text=True, timeout=120)
+                check("bridge contract audit script passes", audit.returncode == 0, (audit.stdout + audit.stderr)[-300:])
+            else:
+                skip("bridge contract audit script", "scripts/desktop/audit-bridge-contract.mjs not present yet")
+        else:
+            skip("desktop bridge static checks", "desktop bridge not present in this checkout")
+        install_ps1 = repo_root / "packaging" / "windows" / "install.ps1"
+        if install_ps1.is_file():
+            ps1_text = install_ps1.read_text(encoding="utf-8", errors="replace")
+            check("install.ps1 has no bare $ProfileDir: interpolation", "$ProfileDir:" not in ps1_text.replace("${ProfileDir}:", ""))
+        tauri_conf = repo_root / "desktop" / "tauri" / "tauri.conf.json"
+        if tauri_conf.is_file():
+            try:
+                conf = json.loads(tauri_conf.read_text(encoding="utf-8"))
+                window0 = (conf.get("app", {}).get("windows") or [{}])[0]
+                check("tauri.conf window frameless (decorations=false)", window0.get("decorations") is False, str(window0)[:160])
+            except Exception as error:  # noqa: BLE001
+                bad("tauri.conf.json parses", repr(error))
+
         # clean shutdown
         os.killpg(os.getpgid(server.pid), signal.SIGTERM)
         try:

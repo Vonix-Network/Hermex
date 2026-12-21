@@ -1,10 +1,15 @@
 //! Audio relay routes: transcription, client voice config, live sessions, ElevenLabs,
-//! TTS speak and warm-up leases. WebSocket upgrades answer typed 426 JSON errors.
+//! TTS speak and warm-up leases. Speech synthesis uses the configured provider in
+//! `src/speech.rs`; WebSocket upgrades answer typed 426 JSON errors.
 
 use crate::home::ProfileHome;
-use crate::web_common::{config_file, detail, json_body, require_method};
+use crate::speech::{
+    ElevenLabsClient, SpeechError, SpeechRequest, TtsConfig, DEFAULT_ELEVENLABS_BASE_URL,
+};
+use crate::web_common::{config_file, detail, env_value, json_body, require_method};
 use crate::web_server::{Request, Response};
 use serde_json::{json, Value};
+use std::time::Duration;
 
 pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     let path = request.path.as_str();
@@ -185,10 +190,44 @@ fn route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
             if text.is_empty() {
                 return detail(400, "Text is required");
             }
-            detail(
-                400,
-                "No text-to-speech provider is configured for this profile.",
-            )
+            let config = tts_config(home);
+            let provider = match config.provider() {
+                Ok(provider) => provider,
+                Err(error) => return speak_failure(error),
+            };
+            let voice = body
+                .get("voice_id")
+                .or_else(|| body.get("voice"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            let speed = body.get("speed").and_then(Value::as_f64);
+            let mut speech = SpeechRequest::new(text);
+            if let Some(voice) = voice {
+                speech = speech.with_voice(voice);
+            }
+            if let Some(speed) = speed {
+                speech = speech.with_speed(speed as f32);
+            }
+            match provider.synthesize(&speech) {
+                Ok(audio) => {
+                    use base64::Engine;
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(&audio.bytes);
+                    let data_url = format!("data:{};base64,{encoded}", audio.mime);
+                    Response::json(
+                        200,
+                        &json!({
+                            "ok": true,
+                            "data_url": data_url,
+                            "audio": encoded,
+                            "mime": audio.mime,
+                            "mime_type": audio.mime,
+                            "duration_hint_ms": audio.duration_hint_ms,
+                        }),
+                    )
+                }
+                Err(error) => speak_failure(error),
+            }
         }
         "/tts-lease" | "/stt-lease" => {
             if let Err(response) = require_method(request, &["POST"]) {

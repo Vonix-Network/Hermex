@@ -379,6 +379,192 @@ async fn local_models_audio_files_and_cloud_shapes() {
 }
 
 #[tokio::test]
+async fn implemented_gap_families_return_real_state_and_typed_unavailable() {
+    let (home, root) = temp_home("gap-families");
+    let runtime = WebServer::new(config(&home)).bind().await.unwrap();
+    let api = runtime.desktop_api();
+
+    let speak = api
+        .request("POST", "/api/audio/speak", Some(&json!({"text": "hello"})))
+        .await
+        .unwrap();
+    assert!(ok_message(&speak).contains("No text-to-speech provider is configured"));
+
+    let voices = api
+        .request("GET", "/api/audio/elevenlabs/voices", None)
+        .await
+        .unwrap();
+    assert_eq!(voices["value"]["available"], false);
+    assert_eq!(voices["value"]["voices"], json!([]));
+
+    let transcribe = api
+        .request(
+            "POST",
+            "/api/audio/transcribe",
+            Some(&json!({"data_url": "data:audio/wav;base64,AAAA"})),
+        )
+        .await
+        .unwrap();
+    assert!(ok_message(&transcribe).contains("No speech-to-text provider"));
+
+    let doctor = api
+        .request("POST", "/api/ops/doctor", Some(&json!({})))
+        .await
+        .unwrap();
+    assert_eq!(doctor["value"]["ok"], true);
+    assert_eq!(doctor["value"]["completed"], true);
+    assert!(home.home.join("logs/doctor.result").exists());
+
+    let security = api
+        .request("POST", "/api/ops/security-audit", Some(&json!({})))
+        .await
+        .unwrap();
+    assert_eq!(
+        security["value"]["report"]["schema"],
+        "hermes-rs/security-audit@1"
+    );
+
+    let prompt = api
+        .request("POST", "/api/ops/prompt-size", Some(&json!({})))
+        .await
+        .unwrap();
+    assert!(prompt["value"]["system_prompt"]["bytes"].as_u64().unwrap() > 0);
+    assert!(prompt["value"]["tools"]["count"].as_u64().unwrap() > 0);
+
+    let packed = api
+        .request("POST", "/api/ops/transfer/pack", Some(&json!({})))
+        .await
+        .unwrap();
+    assert_eq!(packed["value"]["status"], "ready");
+    let archive = packed["value"]["archive"].as_str().unwrap().to_owned();
+    assert!(std::path::Path::new(&archive).is_file());
+    let packed_status = api
+        .request("GET", "/api/ops/transfer/profiles/status", None)
+        .await
+        .unwrap();
+    assert_eq!(packed_status["value"]["status"], "ready");
+    let discarded = api
+        .request("POST", "/api/ops/transfer/pack/discard", Some(&json!({})))
+        .await
+        .unwrap();
+    assert_eq!(discarded["value"]["ok"], true);
+    assert_eq!(discarded["value"]["discarded"], true);
+    assert!(!std::path::Path::new(&archive).exists());
+    let undo = api
+        .request("POST", "/api/ops/transfer/profiles/undo", Some(&json!({})))
+        .await
+        .unwrap();
+    assert!(ok_message(&undo).contains("No pending transfer changes"));
+
+    let created = api
+        .request(
+            "POST",
+            "/api/mcp/servers",
+            Some(&json!({"name": "local-stdio", "command": "echo"})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["value"]["name"], "local-stdio");
+    let probe = api
+        .request(
+            "POST",
+            "/api/mcp/servers/local-stdio/test",
+            Some(&json!({})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(probe["value"]["ok"], false);
+    assert!(probe["value"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("stdio MCP servers require the Hermes MCP runtime"));
+    let bad_callback = api
+        .request("GET", "/api/mcp/oauth/callback?state=missing", None)
+        .await
+        .unwrap();
+    assert!(ok_message(&bad_callback).contains("Invalid OAuth callback state"));
+
+    let relay = api
+        .request("GET", "/api/messaging/relay", None)
+        .await
+        .unwrap();
+    assert_eq!(relay["value"]["enabled"], false);
+    assert_eq!(relay["value"]["platforms"].as_array().unwrap().len(), 3);
+    let first = api
+        .request("GET", "/api/messaging/platforms/signature", None)
+        .await
+        .unwrap();
+    let second = api
+        .request("GET", "/api/messaging/platforms/signature", None)
+        .await
+        .unwrap();
+    assert_eq!(first["value"]["signature"], second["value"]["signature"]);
+
+    let computer = api
+        .request("GET", "/api/tools/computer-use/status", None)
+        .await
+        .unwrap();
+    assert_eq!(computer["value"]["available"], false);
+    assert_eq!(computer["value"]["enabled"], false);
+    let grant = api
+        .request(
+            "POST",
+            "/api/tools/computer-use/permissions/grant",
+            Some(&json!({})),
+        )
+        .await
+        .unwrap();
+    assert!(ok_message(&grant).contains("desktop app"));
+
+    let models = api
+        .request(
+            "GET",
+            "/api/tools/toolsets/custom/models?provider=openrouter",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(models["value"]["provider"], "openrouter");
+    assert_eq!(models["value"]["has_models"], false);
+    let missing_key = api
+        .request(
+            "POST",
+            "/api/tools/toolsets/custom/post-setup",
+            Some(&json!({})),
+        )
+        .await
+        .unwrap();
+    assert!(ok_message(&missing_key).contains("key is required"));
+    let no_hook = api
+        .request(
+            "POST",
+            "/api/tools/toolsets/custom/post-setup",
+            Some(&json!({"key": "install"})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_hook["hermesIpc"], "not-found");
+
+    let memory_start = api
+        .request(
+            "POST",
+            "/api/memory/providers/builtin/oauth/start",
+            Some(&json!({})),
+        )
+        .await
+        .unwrap();
+    assert!(ok_message(&memory_start).contains("OAuth sign-in is not implemented"));
+    let memory_status = api
+        .request("GET", "/api/memory/providers/builtin/oauth/status", None)
+        .await
+        .unwrap();
+    assert_eq!(memory_status["value"]["status"], "unsupported");
+
+    drop(runtime);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn skills_cron_existing_routes_still_resolve() {
     let (home, root) = temp_home("existing");
     let runtime = WebServer::new(config(&home)).bind().await.unwrap();

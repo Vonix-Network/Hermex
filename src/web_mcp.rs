@@ -1,10 +1,14 @@
-//! MCP server configuration routes (`/api/mcp/*`): CRUD, enable toggle, tool filters and
-//! structured probe/auth stubs where no MCP runtime is available.
+//! MCP server configuration routes (`/api/mcp/*`): CRUD, enable toggle, tool filters,
+//! bounded HTTP probes for streamable-HTTP servers and a persisted OAuth flow store.
 
 use crate::home::ProfileHome;
-use crate::web_common::{config_file, config_set, detail, json_body, profile_for, require_method};
+use crate::web_common::{
+    config_file, config_set, detail, json_body, now_secs, profile_for, random_hex, read_json_file,
+    require_method, write_json_file,
+};
 use crate::web_server::{Request, Response};
 use serde_json::{json, Map, Value};
+use std::time::Duration;
 
 fn servers_map(home: &ProfileHome) -> Map<String, Value> {
     config_file(home)
@@ -84,15 +88,11 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     if let Some(tail) = rest.strip_prefix("servers/") {
         return Some(server_route(request, &profile, tail));
     }
-    if rest == "oauth/callback/" || rest.starts_with("oauth/callback/") {
-        return Some(detail(400, "Invalid OAuth callback state"));
+    if rest == "oauth/callback" || rest.starts_with("oauth/callback/") {
+        return Some(oauth_callback(request, &profile));
     }
     if let Some(flow_id) = rest.strip_prefix("oauth/flows/") {
-        return Some(match request.method.as_str() {
-            "DELETE" => detail(404, format!("OAuth flow '{flow_id}' not found")),
-            "GET" | "HEAD" => detail(404, format!("OAuth flow '{flow_id}' not found")),
-            _ => detail(405, "Method Not Allowed"),
-        });
+        return Some(oauth_flow_route(request, &profile, flow_id));
     }
     None
 }
@@ -327,9 +327,50 @@ fn server_route(request: &Request, home: &ProfileHome, tail: &str) -> Response {
             {
                 return detail(400, "stdio servers authenticate via env keys, not OAuth");
             }
-            detail(
-                503,
-                "MCP OAuth authorization is not configured for this profile.",
+            let endpoint = match discover_authorization_endpoint(cfg) {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    return detail(
+                        503,
+                        format!("MCP OAuth authorization is unavailable: {error}"),
+                    )
+                }
+            };
+            let flow_id = random_hex(12);
+            let state = random_hex(12);
+            let client_id = cfg
+                .get("oauth")
+                .and_then(|oauth| oauth.get("client_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("hermes");
+            let redirect_uri = "hermes://mcp/oauth/callback";
+            let separator = if endpoint.contains('?') { '&' } else { '?' };
+            let auth_url = format!(
+                "{endpoint}{separator}response_type=code&client_id={client_id}&state={state}&redirect_uri={redirect_uri}"
+            );
+            let flow = json!({
+                "id": flow_id,
+                "server": name,
+                "state": state,
+                "auth_url": auth_url,
+                "status": "pending",
+                "created_at": now_secs(),
+            });
+            let mut flows = read_flows(home);
+            flows.insert(flow_id.clone(), flow.clone());
+            if let Err(error) = write_flows(home, &flows) {
+                return detail(500, error);
+            }
+            Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "flow_id": flow_id,
+                    "server": name,
+                    "state": state,
+                    "auth_url": auth_url,
+                    "flow": flow,
+                }),
             )
         }
         Some(_) => detail(404, "not found"),

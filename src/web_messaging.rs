@@ -189,17 +189,33 @@ fn platform_enabled(home: &ProfileHome, id: &str) -> bool {
 }
 
 fn signature(home: &ProfileHome) -> String {
+    use std::hash::{Hash, Hasher};
     let values: Vec<Value> = PLATFORMS
         .iter()
         .map(|platform| {
+            let states: Vec<Value> = platform
+                .env
+                .iter()
+                .map(|(key, required)| {
+                    json!({
+                        "key": key,
+                        "required": required,
+                        "set": !env_value(home, key).unwrap_or_default().trim().is_empty(),
+                    })
+                })
+                .collect();
             json!({
                 "id": platform.id,
                 "enabled": platform_enabled(home, platform.id),
-                "set": platform.env.iter().filter(|(key, _)| env_value(home, key).is_some()).count(),
+                "env": states,
             })
         })
         .collect();
-    crate::web_common::random_hex(8) + &format!("{}", values.len())
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&values)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    format!("{:016x}{}", hasher.finish(), values.len())
 }
 
 fn platform_payload(home: &ProfileHome, def: &PlatformDef) -> Value {
@@ -282,7 +298,7 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     match rest {
         "platforms" => Some(platforms_get(request, &profile)),
         "platforms/signature" => Some(signature_get(request, &profile)),
-        "relay" => Some(relay_status(request)),
+        "relay" => Some(relay_status(request, &profile)),
         "telegram/onboarding/start" => Some(telegram_start(request)),
         _ => {
             if let Some(tail) = rest.strip_prefix("platforms/") {
@@ -453,13 +469,61 @@ fn catalog_install(request: &Request, name: &str) -> Response {
     )
 }
 
-fn relay_status(request: &Request) -> Response {
+fn relay_status(request: &Request, home: &ProfileHome) -> Response {
     if let Err(response) = require_method(request, &["GET"]) {
         return response;
     }
+    let cfg = config_file(home);
+    let section = cfg
+        .get("relay")
+        .or_else(|| cfg.get("messaging").and_then(|m| m.get("relay")))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let enabled = section
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let links: Vec<Value> = section
+        .get("links")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| match row {
+                    Value::String(platform) => platform_def(platform).map(|def| {
+                        json!({
+                            "platform": def.id,
+                            "enabled": platform_enabled(home, def.id),
+                            "configured": platform_payload(home, def).get("configured").cloned().unwrap_or(json!(false)),
+                        })
+                    }),
+                    Value::Object(_) => Some(row.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let platforms: Vec<Value> = PLATFORMS
+        .iter()
+        .filter(|def| matches!(def.id, "telegram" | "discord" | "slack"))
+        .map(|def| {
+            let payload = platform_payload(home, def);
+            json!({
+                "id": def.id,
+                "name": def.name,
+                "enabled": payload["enabled"],
+                "configured": payload["configured"],
+                "linked": links.iter().any(|link| link.get("platform").and_then(Value::as_str) == Some(def.id)),
+            })
+        })
+        .collect();
     Response::json(
         200,
-        &json!({"enabled": false, "links": [], "platforms": []}),
+        &json!({
+            "enabled": enabled,
+            "account": section.get("account").cloned().unwrap_or(Value::Null),
+            "links": links,
+            "platforms": platforms,
+        }),
     )
 }
 
@@ -497,7 +561,7 @@ fn telegram_start(request: &Request) -> Response {
     }
     detail(
         503,
-        "Telegram onboarding requires the Hermes setup service.",
+        "Telegram onboarding requires the Hermes setup service (TELEGRAM_ONBOARDING_URL is not configured).",
     )
 }
 

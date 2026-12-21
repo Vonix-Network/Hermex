@@ -42,8 +42,8 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     match rest {
         "terminal/backends" => Some(terminal_backends_get(request, &profile)),
         "terminal/backend" => Some(terminal_backend_put(request, &profile)),
-        "computer-use/status" => Some(computer_use_status(request)),
-        "computer-use/permissions/grant" => Some(computer_use_grant(request)),
+        "computer-use/status" => Some(computer_use_status(request, &profile)),
+        "computer-use/permissions/grant" => Some(computer_use_grant(request, &profile)),
         _ => None,
     }
 }
@@ -111,7 +111,10 @@ fn toolsets(request: &Request, home: &ProfileHome, tail: &str) -> Response {
             if let Err(response) = require_method(request, &["GET"]) {
                 return response;
             }
-            let body = config_get(&config_file(home), &format!("{base}.model"))
+            let cfg = config_file(home);
+            let toolset = cfg
+                .get("toolsets")
+                .and_then(|toolsets| toolsets.get(name))
                 .cloned()
                 .unwrap_or(Value::Null);
             Response::json(200, &json!({"name": name, "models": [], "current": body}))
@@ -127,10 +130,15 @@ fn toolsets(request: &Request, home: &ProfileHome, tail: &str) -> Response {
             let Some(model) = body.get("model").and_then(Value::as_str) else {
                 return detail(400, "model is required");
             };
-            match config_set(home, &format!("{base}.model"), json!(model)) {
-                Ok(()) => Response::json(200, &json!({"ok": true, "name": name, "model": model})),
-                Err(error) => detail(500, error),
+            if let Err(error) = config_set(home, &format!("{base}.model"), json!(model)) {
+                return detail(500, error);
             }
+            if let Some(provider) = body.get("provider").and_then(Value::as_str) {
+                if let Err(error) = config_set(home, &format!("{base}.provider"), json!(provider)) {
+                    return detail(500, error);
+                }
+            }
+            Response::json(200, &json!({"ok": true, "name": name, "model": model}))
         }
         Some("provider") => {
             if let Err(response) = require_method(request, &["PUT", "POST"]) {
@@ -179,7 +187,27 @@ fn toolsets(request: &Request, home: &ProfileHome, tail: &str) -> Response {
             if let Err(response) = require_method(request, &["POST"]) {
                 return response;
             }
-            Response::json(200, &json!({"ok": true, "name": name}))
+            let body = json_body(request).unwrap_or_else(|_| json!({}));
+            let key = body.get("key").and_then(Value::as_str).unwrap_or("").trim();
+            if key.is_empty() {
+                return detail(400, "key is required");
+            }
+            let cfg = config_file(home);
+            let hook = cfg
+                .get("toolsets")
+                .and_then(|toolsets| toolsets.get(name))
+                .and_then(|toolset| toolset.get("post_setup"))
+                .and_then(|hooks| hooks.get(key));
+            if hook.is_none() {
+                return detail(
+                    404,
+                    format!("No post-setup hook '{key}' is configured for toolset '{name}'."),
+                );
+            }
+            detail(
+                501,
+                format!("Running the post-setup hook '{key}' for toolset '{name}' is not implemented in this build."),
+            )
         }
         Some(_) => detail(404, "not found"),
     }
@@ -249,35 +277,42 @@ fn terminal_backend_put(request: &Request, home: &ProfileHome) -> Response {
     }
 }
 
-fn computer_use_status(request: &Request) -> Response {
+fn computer_use_status(request: &Request, home: &ProfileHome) -> Response {
     if let Err(response) = require_method(request, &["GET"]) {
         return response;
     }
+    let cfg = config_file(home);
+    let section = cfg
+        .get("computer_use")
+        .or_else(|| cfg.get("computer-use"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let enabled = section
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let permissions = section
+        .get("permissions")
+        .cloned()
+        .unwrap_or_else(|| json!({"screen_recording": false, "accessibility": false}));
     Response::json(
         200,
         &json!({
             "available": false,
-            "enabled": false,
+            "enabled": enabled,
             "platform": std::env::consts::OS,
-            "permissions": {
-                "screen_recording": false,
-                "accessibility": false,
-            },
-            "detail": "Computer-use permissions are not configured for this profile.",
+            "permissions": permissions,
+            "detail": "Computer-use control is not available in this build; permissions must be granted in the desktop app.",
         }),
     )
 }
 
-fn computer_use_grant(request: &Request) -> Response {
+fn computer_use_grant(request: &Request, _home: &ProfileHome) -> Response {
     if let Err(response) = require_method(request, &["POST"]) {
         return response;
     }
-    Response::json(
-        200,
-        &json!({
-            "ok": false,
-            "granted": false,
-            "detail": "Computer-use permissions are not configured for this profile.",
-        }),
+    detail(
+        501,
+        "Granting computer-use permissions requires the desktop app's OS permission prompts.",
     )
 }

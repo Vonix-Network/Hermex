@@ -2,7 +2,7 @@
 //! typed signed-out payload the desktop expects instead of an empty or undefined body.
 
 use crate::home::ProfileHome;
-use crate::web_common::{detail, json_body, require_method};
+use crate::web_common::{detail, require_method};
 use crate::web_server::{Request, Response};
 use serde_json::json;
 
@@ -46,54 +46,9 @@ fn route(request: &Request, path: &str) -> Response {
             &json!({"detail": {"code": "nous_sign_in_required", "message": "Sign in with Nous to use Hermes Cloud."}}),
         );
     }
-    match path {
-        "/api/cloud/machines" => Response::json(
-            200,
-            &json!({
-                "portalBaseUrl": "https://portal.nousresearch.com",
-                "accounts": [],
-                "canDisconnect": true,
-                "self": {"machineId": null},
-            }),
-        ),
-        "/api/cloud/machines/refresh" => {
-            let body = json_body(request).unwrap_or_else(|_| json!({}));
-            let account_id = body
-                .get("accountId")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            Response::json(
-                200,
-                &json!({
-                    "account": account_id,
-                    "machines": [],
-                    "state": "idle",
-                    "error": null,
-                    "errorCode": null,
-                    "listedAt": null,
-                }),
-            )
-        }
-        "/api/cloud/agents" => Response::json(200, &json!({"agents": [], "orgs": []})),
-        _ if path.starts_with("/api/cloud/agents/") => {
-            let tail = &path["/api/cloud/agents/".len()..];
-            let parts: Vec<&str> = tail.split('/').collect();
-            let id = parts.first().copied().unwrap_or("");
-            if id.is_empty() {
-                return detail(400, "agent id is required");
-            }
-            match parts.get(1).copied() {
-                Some("start") => Response::json(
-                    200,
-                    &json!({"ok": true, "agent_id": id, "state": "starting"}),
-                ),
-                Some("connect") => {
-                    detail(502, "The cloud agent did not answer the connect request.")
-                }
-                Some("token") => Response::json(200, &json!({"token": null, "expires_at": null})),
-                _ => detail(404, "not found"),
-            }
-        }
-        _ => detail(404, "not found"),
-    }
+    let _ = (request, path);
+    detail(
+        503,
+        "Hermes Cloud API access is not available in this build; use the Hermes Cloud portal or CLI.",
+    )
 }

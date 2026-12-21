@@ -359,7 +359,7 @@ fn desktop_plugins(request: &Request, home: &ProfileHome, rest: &str) -> Respons
             if let Err(response) = require_method(request, &["POST"]) {
                 return response;
             }
-            Response::json(200, &json!({"touched": [], "refused": []}))
+            reconcile_desktop_plugins(&root)
         }
         "/adopt" => {
             if let Err(response) = require_method(request, &["POST"]) {
@@ -466,6 +466,67 @@ fn desktop_plugins(request: &Request, home: &ProfileHome, rest: &str) -> Respons
         }
         _ => detail(404, "Not a desktop plugin path"),
     }
+}
+
+fn reconcile_desktop_plugins(root: &Path) -> Response {
+    let mut touched: Vec<Value> = Vec::new();
+    let mut refused: Vec<Value> = Vec::new();
+    if let Err(error) = fs::create_dir_all(root) {
+        return detail(500, error.to_string());
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return detail(500, "Unable to read the desktop plugin directory.");
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            fs::symlink_metadata(entry.path())
+                .map(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
+                .unwrap_or(false)
+        })
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    for name in names {
+        if !is_contained_relative(Path::new(&name)) {
+            refused.push(json!({"name": name, "reason": "invalid plugin folder name"}));
+            continue;
+        }
+        let dir = root.join(&name);
+        let manifest = dir.join(".hermes-package.json");
+        let plugin = dir.join("plugin.js");
+        if !plugin.is_file() {
+            refused.push(json!({
+                "name": name,
+                "path": dir.to_string_lossy(),
+                "reason": "missing plugin.js",
+            }));
+            continue;
+        }
+        let manifest_value = fs::read_to_string(&manifest)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        match manifest_value {
+            Some(value) if value.is_object() => {
+                touched.push(json!({
+                    "name": name,
+                    "path": dir.to_string_lossy(),
+                    "package": value,
+                }));
+            }
+            Some(_) => refused.push(json!({
+                "name": name,
+                "path": dir.to_string_lossy(),
+                "reason": ".hermes-package.json must be an object",
+            })),
+            None => refused.push(json!({
+                "name": name,
+                "path": dir.to_string_lossy(),
+                "reason": "missing or invalid .hermes-package.json",
+            })),
+        }
+    }
+    Response::json(200, &json!({"touched": touched, "refused": refused}))
 }
 
 // ── gateway connections ────────────────────────────────────────────────

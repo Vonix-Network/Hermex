@@ -225,7 +225,12 @@ fn provider_subroute(request: &Request, home: &ProfileHome, rest: &str) -> Respo
             }
             Response::json(
                 200,
-                &json!({"ok": false, "status": "unavailable", "authorized": false}),
+                &json!({
+                    "ok": false,
+                    "status": "unsupported",
+                    "authorized": false,
+                    "detail": format!("OAuth sign-in is not implemented for memory provider '{name}' in this build."),
+                }),
             )
         }
         _ => detail(404, "not found"),

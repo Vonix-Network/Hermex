@@ -924,7 +924,7 @@ impl PtyBackend {
         let shell = super::local::shell_path();
         let spec_json = conpty_spec_json(spec, self.size, &shell);
         let started = Instant::now();
-        let output = Command::new("powershell.exe")
+        let output = crate::util::hidden_command("powershell.exe")
             .arg("-NoProfile")
             .arg("-ExecutionPolicy")
             .arg("Bypass")

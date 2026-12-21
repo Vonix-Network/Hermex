@@ -329,7 +329,7 @@ pub fn dispose(id: &str) -> bool {
         #[cfg(windows)]
         {
             let pid = session.pid;
-            let _ = Command::new("taskkill")
+            let _ = crate::util::hidden_command("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -476,7 +476,7 @@ fn spawn_linux_pty(
     let slave_out = slave.try_clone().map_err(|e| e.to_string())?;
     let slave_err = slave.try_clone().map_err(|e| e.to_string())?;
 
-    let mut cmd = Command::new(shell);
+    let mut cmd = crate::util::hidden_command(shell);
     if shell.ends_with("bash")
         || shell.ends_with("zsh")
         || shell.ends_with("fish")
@@ -806,7 +806,7 @@ fn spawn_windows_conpty(
     String,
 > {
     let script = helper_path()?;
-    let mut child = Command::new("powershell.exe")
+    let mut child = crate::util::hidden_command("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",

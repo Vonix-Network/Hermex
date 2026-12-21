@@ -4518,3 +4518,14 @@ pub mod path_containment {
         }
     }
 }
+
+/// Spawn a child process without opening a console window on Windows.
+pub fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}

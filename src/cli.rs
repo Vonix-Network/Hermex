@@ -944,7 +944,7 @@ fn dashboard_command(home: &ProfileHome, args: DashboardArgs) -> Result<String, 
 fn open_dashboard_browser(url: &str) {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd")
+        let _ = crate::util::hidden_command("cmd")
             .args(["/C", "start", "", url])
             .spawn();
     }

@@ -1356,7 +1356,7 @@ fn shell_command() -> Command {
     }
     #[cfg(not(unix))]
     {
-        let mut command = Command::new("cmd");
+        let mut command = crate::util::hidden_command("cmd");
         command.arg("/C");
         command
     }

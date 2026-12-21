@@ -866,7 +866,18 @@
     logsRoot: () => call('hermes:files:logs-root'),
     notifySupported: () => call('hermes:notify:supported'),
     openPreviewInBrowser: url => call('hermes:open-external', { url }).then(() => undefined),
-    readClipboard: () => call('hermes:clipboard:read'),
+    readClipboard: async () => {
+      try {
+        const value = await call('hermes:clipboard:read');
+        if (typeof value === 'string' && value.length) return value;
+      } catch {}
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+          return await navigator.clipboard.readText();
+        }
+      } catch {}
+      return '';
+    },
     rootDir: () => call('hermes:files:root-dir'),
     readDir: path => call('hermes:files:read-dir', { path }),
     renamePath: (path, newName) => call('hermes:files:rename', { path, newName }),
@@ -942,7 +953,19 @@
     },
     takeCrashRecoveryNotices: async () => [],
     getSecretStorageEncryption: async () => ({ on: false }),
-    writeClipboard: text => call('hermes:clipboard:write', { text: String(text ?? '') }),
+    writeClipboard: async text => {
+      const value = String(text ?? '');
+      try {
+        if (await call('hermes:clipboard:write', { text: value })) return true;
+      } catch {}
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(value);
+          return true;
+        }
+      } catch {}
+      return false;
+    },
     notifySupported: () => call('hermes:notify:supported'),
     getPathForFile: file => (file && typeof file.path === 'string' ? file.path : ''),
     oauthLoginConnectionConfig: async () => ({ ok: false, baseUrl: '', connected: false, error: 'Remote sign-in is unavailable for the embedded local profile.' }),

@@ -272,7 +272,7 @@ fn register_protocol_windows(protocol: &str) {
     let exe = executable_path();
     let root = format!("HKCU\\Software\\Classes\\{protocol}");
     let run = |args: &[&str]| {
-        let _ = Command::new("reg")
+        let _ = crate::util::hidden_command("reg")
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -326,7 +326,7 @@ fn register_protocol_linux(protocol: &str) {
     if std::fs::write(&path, entry).is_err() {
         return;
     }
-    let _ = Command::new("xdg-mime")
+    let _ = crate::util::hidden_command("xdg-mime")
         .args(["default", &file_name, &format!("x-scheme-handler/{protocol}")])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

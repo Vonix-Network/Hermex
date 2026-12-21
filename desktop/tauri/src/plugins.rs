@@ -170,7 +170,7 @@ fn prepare_source(payload: &Value, prefix: &str) -> Result<(PathBuf, Option<Path
     }
     args.push(repo.clone());
     args.push(workspace.to_string_lossy().into_owned());
-    let output = Command::new("git").args(&args).output().map_err(|e| {
+    let output = crate::util::hidden_command("git").args(&args).output().map_err(|e| {
         json!({ "ok": false, "error": format!("git clone failed: {e}") })
     })?;
     if !output.status.success() {
@@ -183,7 +183,7 @@ fn prepare_source(payload: &Value, prefix: &str) -> Result<(PathBuf, Option<Path
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
     {
-        let head = Command::new("git")
+        let head = crate::util::hidden_command("git")
             .args(["-C", &workspace.to_string_lossy(), "rev-parse", "HEAD"])
             .output()
             .ok()
@@ -223,7 +223,7 @@ pub fn probe_plugin_repo(payload: &Value) -> Value {
         .to_string();
     let desktop = desktop_half.is_some();
     let plugin_name = plugin_name_for(desktop_half.as_deref().unwrap_or(&source), &name_hint);
-    let sha = Command::new("git")
+    let sha = crate::util::hidden_command("git")
         .args(["-C", &source.to_string_lossy(), "rev-parse", "HEAD"])
         .output()
         .ok()

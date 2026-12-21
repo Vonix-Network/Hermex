@@ -20,7 +20,7 @@ fn staged_path(name: &str) -> Result<PathBuf, String> {
 }
 
 fn which(cmd: &str) -> bool {
-    Command::new(cmd)
+    crate::util::hidden_command(cmd)
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -30,7 +30,7 @@ fn which(cmd: &str) -> bool {
 }
 
 fn run_with_stdin(cmd: &str, args: &[&str], input: &[u8]) -> bool {
-    let Ok(mut child) = Command::new(cmd)
+    let Ok(mut child) = crate::util::hidden_command(cmd)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -87,7 +87,7 @@ pub fn read_clipboard() -> String {
             ("xsel", vec!["--clipboard", "--output"]),
         ] {
             if which(cmd) {
-                if let Ok(output) = Command::new(cmd).args(&args).output() {
+                if let Ok(output) = crate::util::hidden_command(cmd).args(&args).output() {
                     if output.status.success() {
                         return String::from_utf8_lossy(&output.stdout).into_owned();
                     }
@@ -98,7 +98,7 @@ pub fn read_clipboard() -> String {
     }
     #[cfg(windows)]
     {
-        Command::new("powershell.exe")
+        crate::util::hidden_command("powershell.exe")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -131,7 +131,7 @@ pub fn save_clipboard_image() -> String {
             ("wl-paste", vec!["--type", "image/png"]),
         ] {
             if which(cmd) {
-                if let Ok(output) = Command::new(cmd).args(&args).output() {
+                if let Ok(output) = crate::util::hidden_command(cmd).args(&args).output() {
                     if output.status.success()
                         && !output.stdout.is_empty()
                         && std::fs::write(&target, &output.stdout).is_ok()
@@ -153,7 +153,7 @@ $img = [System.Windows.Forms.Clipboard]::GetImage()
 if ($null -eq $img) { exit 2 }
 $img.Save($env:HERMEX_CLIP_IMAGE, [System.Drawing.Imaging.ImageFormat]::Png)
 "#;
-        let status = Command::new("powershell.exe")
+        let status = crate::util::hidden_command("powershell.exe")
             .args(["-NoProfile", "-STA", "-Command", script])
             .env("HERMEX_CLIP_IMAGE", &target)
             .status();
@@ -190,7 +190,7 @@ pub fn open_external(payload: &Value) -> Result<Value, String> {
     validate_external_url(url)?;
     #[cfg(target_os = "linux")]
     {
-        Command::new("xdg-open")
+        crate::util::hidden_command("xdg-open")
             .arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -200,7 +200,7 @@ pub fn open_external(payload: &Value) -> Result<Value, String> {
     }
     #[cfg(windows)]
     {
-        Command::new("powershell.exe")
+        crate::util::hidden_command("powershell.exe")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -236,7 +236,7 @@ pub fn notify(payload: &Value) -> bool {
         if !which("notify-send") {
             return false;
         }
-        Command::new("notify-send")
+        crate::util::hidden_command("notify-send")
             .arg(title)
             .arg(body)
             .stdout(Stdio::null())
@@ -258,7 +258,7 @@ $texts.Item(1).AppendChild($template.CreateTextNode($env:HERMEX_NOTIFY_BODY)) | 
 $toast = New-Object Windows.UI.Notifications.ToastNotification $template
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Hermex').Show($toast)
 "#;
-        Command::new("powershell.exe")
+        crate::util::hidden_command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("HERMEX_NOTIFY_TITLE", title)
             .env("HERMEX_NOTIFY_BODY", body)
@@ -315,7 +315,7 @@ pub fn fetch_bytes(url: &str, max: usize) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "linux")]
     {
         let limit = max.max(1024).to_string();
-        let output = Command::new("curl")
+        let output = crate::util::hidden_command("curl")
             .args([
                 "-fsSL",
                 "--max-time",
@@ -348,7 +348,7 @@ $ms = New-Object System.IO.MemoryStream
 $stream.CopyTo($ms)
 [Convert]::ToBase64String($ms.ToArray())
 "#;
-        let output = Command::new("powershell.exe")
+        let output = crate::util::hidden_command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("HERMEX_FETCH_URL", url)
             .output()
@@ -485,7 +485,7 @@ pub fn updates_check() -> Value {
 }
 
 fn spawn_detached(cmd: &str, args: &[&str], envs: &[(&str, &str)]) -> Result<(), String> {
-    let mut command = Command::new(cmd);
+    let mut command = crate::util::hidden_command(cmd);
     command
         .args(args)
         .stdin(Stdio::null())

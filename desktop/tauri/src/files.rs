@@ -477,7 +477,7 @@ if (Test-Path -LiteralPath $p -PathType Container) {
   [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p,'OnlyErrorDialogs','SendToRecycleBin')
 }
 "#;
-    let status = Command::new("powershell.exe")
+    let status = crate::util::hidden_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("HERMEX_TRASH_PATH", path)
         .status()
@@ -533,7 +533,7 @@ fn dialog_filter(filters: &Value) -> String {
 
 #[cfg(target_os = "linux")]
 fn run_picker(cmd: &str, args: &[String]) -> Option<Vec<String>> {
-    let output = Command::new(cmd).args(args).output().ok()?;
+    let output = crate::util::hidden_command(cmd).args(args).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -572,7 +572,7 @@ fn select_paths_blocking(options: &Value) -> Vec<String> {
     #[cfg(target_os = "linux")]
     {
         // Prefer zenity, fall back to kdialog.
-        let zenity = std::process::Command::new("zenity")
+        let zenity = crate::util::hidden_command("zenity")
             .arg("--version")
             .output()
             .map(|o| o.status.success())
@@ -625,7 +625,7 @@ fn select_paths_blocking(options: &Value) -> Vec<String> {
                 return paths;
             }
         }
-        let kdialog = std::process::Command::new("kdialog")
+        let kdialog = crate::util::hidden_command("kdialog")
             .arg("--version")
             .output()
             .map(|o| o.status.success())
@@ -695,7 +695,7 @@ if ($opt.directories) {
 }
 $result | ConvertTo-Json -Compress
 "#;
-        if let Ok(output) = Command::new("powershell.exe")
+        if let Ok(output) = crate::util::hidden_command("powershell.exe")
             .args(["-NoProfile", "-STA", "-Command", script])
             .env("HERMEX_DIALOG_OPTIONS", spec.to_string())
             .output()
@@ -742,7 +742,7 @@ fn select_save_blocking(options: &Value) -> Option<String> {
 
     #[cfg(target_os = "linux")]
     {
-        let zenity = std::process::Command::new("zenity")
+        let zenity = crate::util::hidden_command("zenity")
             .arg("--version")
             .output()
             .map(|o| o.status.success())
@@ -757,7 +757,7 @@ fn select_save_blocking(options: &Value) -> Option<String> {
             }
             return run_picker("zenity", &args).and_then(|mut paths| paths.drain(..).next());
         }
-        let kdialog = std::process::Command::new("kdialog")
+        let kdialog = crate::util::hidden_command("kdialog")
             .arg("--version")
             .output()
             .map(|o| o.status.success())
@@ -799,7 +799,7 @@ foreach ($f in $opt.filters) {
 if ($filters.Count -gt 0) { $dlg.Filter = ($filters -join "|") }
 if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dlg.FileName } else { "" }
 "#;
-        if let Ok(output) = Command::new("powershell.exe")
+        if let Ok(output) = crate::util::hidden_command("powershell.exe")
             .args(["-NoProfile", "-STA", "-Command", script])
             .env("HERMEX_DIALOG_OPTIONS", spec.to_string())
             .output()

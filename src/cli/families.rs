@@ -3045,11 +3045,11 @@ fn temporary_log() -> Result<LogFile, AppError> {
 fn spawn_shell(command: &str, root: &Path, log: &LogFile) -> Result<std::process::Child, AppError> {
     let output = fs::OpenOptions::new().append(true).open(log.path())?;
     let mut process = if cfg!(windows) {
-        let mut process = Command::new("cmd");
+        let mut process = crate::util::hidden_command("cmd");
         process.arg("/C").arg(format!("{command} 2>&1"));
         process
     } else {
-        let mut process = Command::new("sh");
+        let mut process = crate::util::hidden_command("sh");
         process.arg("-c").arg(format!("{command} 2>&1"));
         process
     };

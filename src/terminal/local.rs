@@ -405,7 +405,7 @@ pub(crate) fn kill_group_now(pid: u32) {
 /// Terminate a Windows process tree (the closest safe equivalent of a POSIX process group).
 #[cfg(windows)]
 fn taskkill_tree(pid: u32) {
-    let _ = Command::new("taskkill")
+    let _ = crate::util::hidden_command("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

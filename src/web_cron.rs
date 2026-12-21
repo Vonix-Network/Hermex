@@ -285,6 +285,11 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     let rest = &path["/api/cron/".len()..];
     match rest {
         "delivery-targets" => Some(delivery_targets(request, &profile)),
+        _ if rest.starts_with("delivery-targets/") => Some(delivery_target_route(
+            request,
+            &profile,
+            &rest["delivery-targets/".len()..],
+        )),
         "blueprints" => Some(blueprints(request)),
         "blueprints/instantiate" => Some(instantiate_blueprint(request, &profile)),
         "fire" => Some(fire(request, &profile)),
@@ -297,19 +302,117 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     }
 }
 
+fn delivery_target_rows(profile: &ProfileHome) -> Vec<Value> {
+    let mut rows = vec![json!({
+        "id": "local",
+        "name": "Local",
+        "home_env_var": null,
+        "home_target_set": true,
+    })];
+    if let Some(custom) = crate::web_common::config_file(profile)
+        .get("cron")
+        .and_then(|cron| cron.get("delivery_targets"))
+        .and_then(Value::as_object)
+    {
+        let mut entries: Vec<(&String, &Value)> = custom.iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        for (id, target) in entries {
+            if id == "local" {
+                continue;
+            }
+            let name = target
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(id.as_str());
+            rows.push(json!({
+                "id": id,
+                "name": name,
+                "home_env_var": target.get("home_env_var").cloned().unwrap_or(Value::Null),
+                "home_target_set": target
+                    .get("home_target_set")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+            }));
+        }
+    }
+    rows
+}
+
 fn delivery_targets(request: &Request, profile: &ProfileHome) -> Response {
     if let Err(response) = require_method(request, &["GET"]) {
         return response;
     }
-    let _ = profile;
-    Response::json(
-        200,
-        &json!({
-            "targets": [
-                {"id": "local", "name": "Local", "home_env_var": null, "home_target_set": true},
-            ],
-        }),
-    )
+    Response::json(200, &json!({"targets": delivery_target_rows(profile)}))
+}
+
+fn delivery_target_route(request: &Request, profile: &ProfileHome, id: &str) -> Response {
+    let id = id.trim();
+    if id.is_empty() || id.contains('/') || id.contains("..") {
+        return detail(404, "Unknown delivery target");
+    }
+    match request.method.as_str() {
+        "GET" | "HEAD" => match delivery_target_rows(profile)
+            .into_iter()
+            .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+        {
+            Some(target) => Response::json(200, &json!({"target": target})),
+            None => detail(404, format!("Unknown delivery target: {id}")),
+        },
+        "PUT" | "POST" => {
+            if id == "local" {
+                return detail(
+                    400,
+                    "The local delivery target is built in and cannot be edited.",
+                );
+            }
+            let body = match json_body(request) {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            let Some(name) = body
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                return detail(400, "name is required");
+            };
+            let mut target = Map::new();
+            target.insert("name".to_owned(), json!(name));
+            if let Some(value) = body.get("home_env_var") {
+                target.insert("home_env_var".to_owned(), value.clone());
+            }
+            if let Some(value) = body.get("home_target_set").and_then(Value::as_bool) {
+                target.insert("home_target_set".to_owned(), json!(value));
+            }
+            let key = format!("cron.delivery_targets.{id}");
+            if let Err(error) = crate::web_common::config_set(profile, &key, Value::Object(target))
+            {
+                return detail(500, error);
+            }
+            Response::json(200, &json!({"ok": true, "id": id, "name": name}))
+        }
+        "DELETE" => {
+            if id == "local" {
+                return detail(
+                    400,
+                    "The local delivery target is built in and cannot be removed.",
+                );
+            }
+            let exists = delivery_target_rows(profile)
+                .iter()
+                .any(|row| row.get("id").and_then(Value::as_str) == Some(id));
+            if !exists {
+                return detail(404, format!("Unknown delivery target: {id}"));
+            }
+            let key = format!("cron.delivery_targets.{id}");
+            if let Err(error) = crate::web_common::config_unset(profile, &key) {
+                return detail(500, error);
+            }
+            Response::json(200, &json!({"ok": true, "id": id}))
+        }
+        _ => detail(405, "Method Not Allowed"),
+    }
 }
 
 fn blueprints(request: &Request) -> Response {

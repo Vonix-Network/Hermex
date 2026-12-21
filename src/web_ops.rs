@@ -154,7 +154,11 @@ fn ops_route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
             if let Err(response) = crate::web_common::require_method(request, &["POST"]) {
                 return response;
             }
-            spawn(&profile, "doctor", &["doctor"])
+            local_report_action(
+                &profile,
+                "doctor",
+                crate::operations::doctor_preflight(&profile, false),
+            )
         }
         "/security-audit" => {
             if let Err(response) = crate::web_common::require_method(request, &["POST"]) {
@@ -284,11 +288,8 @@ fn ops_route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
                 &["import", &path.to_string_lossy(), "--force", "--keep-host"],
             )
         }
-        "/transfer/pack" => detail(
-            503,
-            "Profile transfer packaging is not enabled for this profile.",
-        ),
-        "/transfer/pack/discard" => Response::json(200, &json!({"ok": true})),
+        "/transfer/pack" => transfer_pack(request, &profile),
+        "/transfer/pack/discard" => transfer_discard(request, &profile),
         "/transfer/profiles" => match request.method.as_str() {
             "GET" => Response::json(
                 200,

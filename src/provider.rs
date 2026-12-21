@@ -1487,14 +1487,14 @@ pub fn resolve_route_with_base_url(
             "no provider is configured; pass --provider mock for a local deterministic run".into(),
         ));
     }
-    let default_model = registry.default_model(&provider)?;
+    let model = if model.is_empty() {
+        registry.default_model(&provider)?.to_owned()
+    } else {
+        model
+    };
     let route = ProviderRoute {
         provider,
-        model: if model.is_empty() {
-            default_model.into()
-        } else {
-            model
-        },
+        model,
         base_url: (!base_url.is_empty()).then_some(base_url),
     };
     registry.validate_route(&route)?;

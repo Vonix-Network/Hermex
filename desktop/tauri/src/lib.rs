@@ -23,6 +23,7 @@ mod instance;
 mod native;
 mod plugins;
 mod shell;
+mod ssh;
 mod terminal;
 mod util;
 mod watchers;
@@ -307,6 +308,7 @@ async fn hermes_bridge(
             "singleBinary": true,
         })),
         "hermes:events:drain" => Ok(json!(events::drain())),
+        "hermes:ssh:probe" => Ok(ssh::probe(&payload)),
         "hermes:open-external" => shell::open_external(&payload),
         "hermes:notify" => Ok(json!(shell::notify(&payload))),
         "hermes:notify:supported" => Ok(json!(shell::notify_supported())),

@@ -83,10 +83,16 @@ await check('project directory round trip', async () => {
 });
 await check('crash notices', async () => assert.deepEqual(plain(await bridge.takeCrashRecoveryNotices()), []));
 await check('secret storage capability', async () => assert.equal((await bridge.getSecretStorageEncryption()).on, false));
-await check('local connection apply', async () => {
+await check('local/ssh connection apply with target flavor', async () => {
+  await bridge.applyConnectionConfig({ mode: 'ssh', sshHost: 'vibegonex@192.168.0.78', sshRemoteFlavor: 'hermex', sshRemoteHermesPath: '~/.hermex' });
+  const ssh = await bridge.getConnectionConfig();
+  assert.equal(ssh.mode, 'ssh');
+  assert.equal(ssh.sshHost, 'vibegonex@192.168.0.78');
+  assert.equal(ssh.sshRemoteFlavor, 'hermex');
+  assert.equal(ssh.sshRemoteHermesPath, '~/.hermex');
   await bridge.applyConnectionConfig({ mode: 'local', profile: 'work' });
   assert.equal((await bridge.getConnectionConfig()).profile, 'work');
-  await assert.rejects(bridge.applyConnectionConfig({ mode: 'ssh' }), /not (available|supported)/);
+  assert.equal((await bridge.getConnectionConfig()).mode, 'local');
 });
 reply = { hermesIpc: 'not-found', message: 'backend returned 404' };
 for (const [request, expected] of [

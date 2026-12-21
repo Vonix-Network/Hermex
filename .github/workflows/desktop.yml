@@ -29,6 +29,9 @@ jobs:
         run: |
           git clone --depth 1 --branch v1.0.8 https://github.com/NousResearch/hermes-agent.git upstream
 
+      - name: Patch renderer — Hermex/Hermes SSH target flavor toggle
+        run: node repo/desktop/scripts/patch-renderer-ssh-flavor.mjs "$GITHUB_WORKSPACE/upstream"
+
       - name: Install Node 26
         uses: actions/setup-node@v4
         with:

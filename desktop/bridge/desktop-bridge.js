@@ -161,14 +161,34 @@
     getConnectionConfig: async () => loadConnectionConfig(),
     saveConnectionConfig: async payload => saveLocalConnectionConfig(payload),
     applyConnectionConfig: async payload => saveLocalConnectionConfig(payload),
-    testConnectionConfig: async payload => ({
-      ok: !payload || !payload.mode || payload.mode === 'local',
-      reachable: !payload || !payload.mode || payload.mode === 'local',
-      message: !payload || !payload.mode || payload.mode === 'local'
-        ? 'Local Hermex backend is active.'
-        : 'Remote and SSH connections are not supported for the embedded local profile.',
-      models: [],
-    }),
+    testConnectionConfig: async payload => {
+      const mode = payload && payload.mode;
+      if (mode === 'ssh') {
+        try {
+          const result = await call('hermes:ssh:probe', payload);
+          const ok = Boolean(result && result.ok);
+          return {
+            ok,
+            reachable: ok,
+            message: (result && (result.message || result.error)) || (ok ? 'SSH target reachable.' : 'SSH target unreachable.'),
+            version: (result && result.version) || null,
+            flavor: (result && result.flavor) || normalizeSshFlavor(payload && payload.sshRemoteFlavor),
+            home: (result && result.home) || '',
+            models: [],
+          };
+        } catch (error) {
+          return { ok: false, reachable: false, message: String(error && error.message ? error.message : error), models: [] };
+        }
+      }
+      return {
+        ok: !payload || !mode || mode === 'local',
+        reachable: !payload || !mode || mode === 'local',
+        message: !payload || !mode || mode === 'local'
+          ? 'Local Hermex backend is active.'
+          : 'Only local and SSH connections are handled by the embedded profile.',
+        models: [],
+      };
+    },
     probeConnectionConfig: async remoteUrl => ({ authMode: 'unknown', baseUrl: remoteUrl, error: 'Remote connection probing is unavailable for the embedded local profile.', providers: [], reachable: false, version: null }),
     sshConfigHosts: async () => ({ hosts: [] }),
     sshResolveHost: async () => ({ hostname: null, identityFile: null, port: null, user: null }),
@@ -388,6 +408,7 @@
     sshKeyPath: '',
     sshRemoteHermesPath: '',
     sshRemoteProfile: '',
+    sshRemoteFlavor: 'auto',
   });
   const loadConnectionConfig = () => {
     let saved = {};
@@ -395,16 +416,17 @@
       const raw = localStorage.getItem(connectionConfigKey);
       if (raw) saved = JSON.parse(raw) || {};
     } catch {}
-    return Object.assign(defaultConnectionConfig(), saved, { mode: 'local' });
+    return Object.assign(defaultConnectionConfig(), saved, { mode: saved && saved.mode === 'ssh' ? 'ssh' : 'local' });
   };
+  const normalizeSshFlavor = value => (value === 'hermes' || value === 'hermex' ? value : 'auto');
   const saveLocalConnectionConfig = payload => {
     const mode = payload && typeof payload === 'object' && payload.mode ? payload.mode : 'local';
-    if (mode !== 'local') {
-      throw new Error('Remote and SSH connections are not supported for the embedded local profile.');
+    if (mode !== 'local' && mode !== 'ssh') {
+      throw new Error('Only local and SSH connections are handled by the embedded profile; use a URL connection for remote dashboards.');
     }
     const current = loadConnectionConfig();
     const next = Object.assign(current, {
-      mode: 'local',
+      mode: mode === 'ssh' ? 'ssh' : 'local',
       profile: payload && payload.profile !== undefined ? payload.profile : current.profile,
       remoteAuthMode: (payload && payload.remoteAuthMode) || current.remoteAuthMode,
       remoteUrl: (payload && payload.remoteUrl) || '',
@@ -415,6 +437,7 @@
       sshKeyPath: (payload && payload.sshKeyPath) || '',
       sshRemoteHermesPath: (payload && payload.sshRemoteHermesPath) || '',
       sshRemoteProfile: (payload && payload.sshRemoteProfile) || '',
+      sshRemoteFlavor: normalizeSshFlavor(payload && payload.sshRemoteFlavor !== undefined ? payload.sshRemoteFlavor : current.sshRemoteFlavor),
       envOverride: false,
     });
     try { localStorage.setItem(connectionConfigKey, JSON.stringify(next)); } catch {}

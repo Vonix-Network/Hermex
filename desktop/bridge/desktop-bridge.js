@@ -640,7 +640,22 @@
     },
     preparedSubmissions: {
       list: async () => [],
-      read: async () => null,
+      read: async () => JSON.stringify(readPreparedJournal()),
+      update: async (key, entry) => {
+        const journal = readPreparedJournal();
+        if (entry === null || entry === undefined) delete journal[key];
+        else journal[key] = String(entry);
+        writePreparedJournal(journal);
+      },
+      compareAndSet: async (key, expected, entry) => {
+        const journal = readPreparedJournal();
+        const current = Object.prototype.hasOwnProperty.call(journal, key) ? journal[key] : null;
+        if (current !== expected) return { applied: false, current };
+        if (entry === null || entry === undefined) delete journal[key];
+        else journal[key] = String(entry);
+        writePreparedJournal(journal);
+        return { applied: true, current: entry === null || entry === undefined ? null : String(entry) };
+      },
       write: async () => ({ ok: false }),
       clear: async () => ({ ok: true })
     },
@@ -844,7 +859,7 @@
     signalDeepLinkReady: () => call('hermes:deep-link-ready'),
     setActiveConnectionRoute: async () => ({ ok: true }),
     revalidateConnection: async () => ({ ok: false }),
-    relayOwnerId: '',
+    relayOwnerId: async () => '',
     setPreviewShortcutActive: noopVoid,
     transferSource: '',
     profile: { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is managed by the Hermex CLI.' }) }
@@ -965,10 +980,6 @@
     cancel: async () => ({ ok: true }),
     listen: () => () => undefined,
     wait: async () => ({ ok: false, status: 'idle' })
-  });
-  Object.assign(hermesDesktopBase.preparedSubmissions, {
-    compareAndSet: async () => ({ ok: false }),
-    update: async () => ({ ok: false })
   });
   Object.assign(hermesDesktopBase.updates, {
     ackPendingRun: async () => ({ ok: true }),

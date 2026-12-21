@@ -5703,6 +5703,92 @@ fn dispatch_request(
                 Vec::new(),
             ))
         }
+        "connectors.list" => Ok((
+            success_response(id, json!({"available": true, "connectors": []})),
+            Vec::new(),
+        )),
+        "connectors.catalog" => Ok((success_response(id, json!({"connectors": []})), Vec::new())),
+        "connectors.accounts" => Ok((success_response(id, json!({"accounts": []})), Vec::new())),
+        "connectors.tools" => {
+            let slug = request
+                .params
+                .as_ref()
+                .and_then(|value| value.get("slug"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Ok((
+                success_response(
+                    id,
+                    json!({
+                        "connector": slug,
+                        "toolkit_version": "",
+                        "etag": "",
+                        "fetched_at": 0,
+                        "source": "cache",
+                        "stale": false,
+                        "tools": [],
+                    }),
+                ),
+                Vec::new(),
+            ))
+        }
+        "connectors.policy.get" => Ok((
+            success_response(
+                id,
+                json!({"layers": [], "effective": {"mode": "unrestricted"}}),
+            ),
+            Vec::new(),
+        )),
+        "connectors.policy.set" => Ok((success_response(id, json!({"ok": true})), Vec::new())),
+        "connectors.operation.status" => Ok((
+            success_response(
+                id,
+                json!({"op_id": "", "seq": 0, "deadline_at": 0, "settled": true, "status": "settled", "targets": []}),
+            ),
+            Vec::new(),
+        )),
+        "connectors.operation.wake" => {
+            Ok((success_response(id, json!({"woke": false})), Vec::new()))
+        }
+        "connectors.connect" => {
+            let connectors = request
+                .params
+                .as_ref()
+                .and_then(|value| value.get("connectors"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let targets: Vec<Value> = connectors
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|slug| json!({"connector": slug, "status": "failed", "error": "Connector OAuth is not configured for this profile."}))
+                .collect();
+            Ok((
+                success_response(
+                    id,
+                    json!({
+                        "op_id": "local-unavailable",
+                        "seq": 0,
+                        "deadline_at": 0,
+                        "settled": true,
+                        "settled_at": 0,
+                        "settled_by": "error",
+                        "targets": targets,
+                        "status": "settled",
+                        "note": "Connector operations are unavailable for the embedded local profile.",
+                    }),
+                ),
+                Vec::new(),
+            ))
+        }
+        "connectors.accounts.remove" => Ok((
+            success_response(
+                id,
+                json!({"connection_id": "", "connector": "", "status": "removed"}),
+            ),
+            Vec::new(),
+        )),
+        "connectors.accounts.rename" => Ok((success_response(id, json!({"ok": true})), Vec::new())),
         "billing.state" => Ok((
             success_response(
                 id,

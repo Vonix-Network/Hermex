@@ -9,6 +9,109 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+
+fn configured_server_url(home: &ProfileHome) -> Option<String> {
+    let cfg = config_file(home);
+    let from_config = cfg
+        .get("local_models")
+        .and_then(|section| {
+            section
+                .get("server_url")
+                .or_else(|| section.get("base_url"))
+                .or_else(|| section.get("server_base_url"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    from_config.or_else(|| {
+        env_value(home, "OLLAMA_HOST")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                if value.starts_with("http://") || value.starts_with("https://") {
+                    value
+                } else {
+                    format!("http://{value}")
+                }
+            })
+    })
+}
+
+struct Probe {
+    url: String,
+    running: bool,
+    models: Vec<Value>,
+    error: Option<String>,
+}
+
+fn probe_server(home: &ProfileHome) -> Probe {
+    let configured = configured_server_url(home);
+    let url = configured
+        .clone()
+        .unwrap_or_else(|| "http://127.0.0.1:11434".to_owned());
+    let base = url.trim_end_matches('/').to_owned();
+    let target = format!("{base}/api/tags");
+    match crate::web_http::request_json("GET", &target, &[], None, PROBE_TIMEOUT, 2 * 1024 * 1024) {
+        Ok(response) if response.is_success() => match response.json() {
+            Ok(body) => {
+                let mut models = Vec::new();
+                if let Some(rows) = body.get("models").and_then(Value::as_array) {
+                    for row in rows {
+                        let id = row
+                            .get("name")
+                            .or_else(|| row.get("model"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        let bytes = row.get("size").and_then(Value::as_u64).unwrap_or_default();
+                        models.push(json!({
+                            "model_id": id,
+                            "name": id,
+                            "bytes": bytes,
+                            "size": human_gb(bytes),
+                            "runtime": "ollama",
+                        }));
+                    }
+                }
+                models.sort_by(|a, b| {
+                    a.get("model_id")
+                        .and_then(Value::as_str)
+                        .cmp(&b.get("model_id").and_then(Value::as_str))
+                });
+                Probe {
+                    url: base,
+                    running: true,
+                    models,
+                    error: None,
+                }
+            }
+            Err(error) => Probe {
+                url: base,
+                running: false,
+                models: Vec::new(),
+                error: Some(error),
+            },
+        },
+        Ok(response) => Probe {
+            url: base,
+            running: false,
+            models: Vec::new(),
+            error: Some(format!("server returned HTTP {}", response.status)),
+        },
+        Err(error) => Probe {
+            url: base,
+            running: false,
+            models: Vec::new(),
+            error: Some(error),
+        },
+    }
+}
+
 pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     let path = request.path.as_str();
     if !path.starts_with("/api/local-models/") {
@@ -393,7 +496,21 @@ fn route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
             if model_id.is_empty() {
                 return detail(422, "model_id is required");
             }
-            detail(404, format!("{model_id} is not downloaded"))
+            let staged = staged_rows()
+                .iter()
+                .any(|row| row.get("model_id").and_then(Value::as_str) == Some(model_id));
+            let probe = probe_server(home);
+            let remote = probe
+                .models
+                .iter()
+                .any(|row| row.get("model_id").and_then(Value::as_str) == Some(model_id));
+            if !staged && !remote {
+                return detail(404, format!("{model_id} is not downloaded"));
+            }
+            if !probe.running {
+                return detail(409, "local server is not running");
+            }
+            Response::json(200, &json!({"ok": true, "active_model_id": model_id}))
         }
         "/download-browsed" => {
             if let Err(response) = require_method(request, &["POST"]) {

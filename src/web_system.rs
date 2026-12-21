@@ -918,7 +918,9 @@ fn gateway_connections(request: &Request, home: &ProfileHome, rest: &str) -> Res
                     }
                     Response::json(200, &answer(&registry, None))
                 }
-                Some("oauth") => detail(404, "OAuth is not available for this connection."),
+                Some("oauth") => {
+                    gateway_connection_oauth(request, home, &id, parts.get(2).copied())
+                }
                 Some("test") => {
                     if let Err(response) = require_method(request, &["POST"]) {
                         return response;
@@ -957,6 +959,98 @@ fn gateway_connections(request: &Request, home: &ProfileHome, rest: &str) -> Res
 }
 
 // ── delegation ─────────────────────────────────────────────────────────
+
+fn gateway_connection_oauth(
+    request: &Request,
+    home: &ProfileHome,
+    id: &str,
+    action: Option<&str>,
+) -> Response {
+    let registry = read_registry(home);
+    let entry = registry
+        .get("connections")
+        .and_then(Value::as_array)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+        })
+        .cloned();
+    let Some(entry) = entry else {
+        return detail(404, format!("No connection with id \"{id}\"."));
+    };
+    match action {
+        None => match request.method.as_str() {
+            "GET" | "HEAD" => {
+                let pending = entry
+                    .get("pendingAttemptIds")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let completed = entry
+                    .get("completedAttemptIds")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                Response::json(
+                    200,
+                    &json!({
+                        "signedIn": entry.get("signedIn").and_then(Value::as_bool).unwrap_or(false),
+                        "pending": !pending.is_empty(),
+                        "pendingAttemptIds": pending,
+                        "completedAttemptIds": completed,
+                        "connectionId": id,
+                    }),
+                )
+            }
+            "DELETE" => {
+                let mut registry = read_registry(home);
+                if let Some(entries) = registry
+                    .get_mut("connections")
+                    .and_then(Value::as_array_mut)
+                {
+                    if let Some(entry) = entries
+                        .iter_mut()
+                        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+                    {
+                        if let Some(object) = entry.as_object_mut() {
+                            object.insert("signedIn".to_owned(), json!(false));
+                            object.insert("pendingAttemptIds".to_owned(), json!([]));
+                            object.insert("completedAttemptIds".to_owned(), json!([]));
+                        }
+                    }
+                }
+                if let Err(error) = write_registry(home, &registry) {
+                    return detail(503, error);
+                }
+                Response::json(
+                    200,
+                    &json!({"ok": true, "signedIn": false, "connectionId": id}),
+                )
+            }
+            _ => detail(405, "Method Not Allowed"),
+        },
+        Some("start") => {
+            if let Err(response) = require_method(request, &["POST"]) {
+                return response;
+            }
+            detail(
+                503,
+                "Gateway connection OAuth requires the remote gateway's OAuth handshake, which this build does not implement.",
+            )
+        }
+        Some("complete") => {
+            if let Err(response) = require_method(request, &["POST"]) {
+                return response;
+            }
+            detail(
+                503,
+                "Gateway connection OAuth completion requires the remote gateway's OAuth handshake, which this build does not implement.",
+            )
+        }
+        Some(_) => detail(404, "not found"),
+    }
+}
 
 fn routing_payload(home: &ProfileHome) -> Value {
     let cfg = config_file(home);

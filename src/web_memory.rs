@@ -214,9 +214,11 @@ fn provider_subroute(request: &Request, home: &ProfileHome, rest: &str) -> Respo
             if let Err(response) = require_method(request, &["POST"]) {
                 return response;
             }
-            Response::json(
-                200,
-                &json!({"ok": false, "error": format!("OAuth is unavailable for memory provider '{name}'.")}),
+            detail(
+                501,
+                format!(
+                    "OAuth sign-in is not implemented for memory provider '{name}' in this build."
+                ),
             )
         }
         (Some("oauth"), Some("status")) => {

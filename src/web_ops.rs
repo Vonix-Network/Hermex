@@ -164,7 +164,7 @@ fn ops_route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
             if let Err(response) = crate::web_common::require_method(request, &["POST"]) {
                 return response;
             }
-            spawn(&profile, "security-audit", &["security", "audit"])
+            local_report_action(&profile, "security-audit", security_audit_report(&profile))
         }
         "/backup" => {
             if let Err(response) = crate::web_common::require_method(request, &["POST"]) {
@@ -298,17 +298,44 @@ fn ops_route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
                     "host": std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_owned()),
                 }),
             ),
-            _ => detail(503, "Profile transfer is not enabled for this profile."),
+            _ => detail(
+                503,
+                "Profile transfer between hosts is not enabled for this profile.",
+            ),
         },
-        "/transfer/profiles/status" => detail(404, "Unknown action"),
-        "/transfer/profiles/undo" => Response::json(
-            200,
-            &json!({"ok": true, "removed": [], "failed": [], "lines": []}),
-        ),
-        "/prompt-size" => Response::json(
-            200,
-            &json!({"ok": true, "bytes": 0, "lines": 0, "chars": 0}),
-        ),
+        "/transfer/profiles/status" => transfer_status(request, &profile),
+        "/transfer/profiles/undo" => transfer_undo(request, &profile),
+        "/prompt-size" => {
+            if let Err(response) = crate::web_common::require_method(request, &["POST", "GET"]) {
+                return response;
+            }
+            let body = json_body(request).unwrap_or_else(|_| json!({}));
+            let platform = request
+                .query_param("platform")
+                .map(str::to_owned)
+                .or_else(|| {
+                    body.get("platform")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| "cli".to_owned());
+            match crate::cli::families::prompt_size(
+                &profile,
+                false,
+                crate::cli::families::PromptSizeArgs {
+                    platform,
+                    json: true,
+                },
+            ) {
+                Ok(text) => match serde_json::from_str::<Value>(&text) {
+                    Ok(value) => Response::json(200, &value),
+                    Err(error) => {
+                        detail(500, format!("prompt-size produced invalid JSON: {error}"))
+                    }
+                },
+                Err(error) => detail(500, error.to_string()),
+            }
+        }
         "/dump" => {
             if let Err(response) = crate::web_common::require_method(request, &["POST"]) {
                 return response;
@@ -336,6 +363,290 @@ fn ops_route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
         }
         _ => detail(404, "not found"),
     }
+}
+
+fn local_report_action(
+    profile: &ProfileHome,
+    name: &str,
+    result: Result<String, crate::error::AppError>,
+) -> Response {
+    match result {
+        Ok(text) => {
+            let exit_code = if text.contains("\"status\": \"attention_required\"")
+                || text.contains("\"status\":\"attention_required\"")
+            {
+                1
+            } else {
+                0
+            };
+            if let Err(error) = record_action_output(profile, name, &text, exit_code) {
+                return detail(500, error);
+            }
+            let report = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!(text));
+            Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "name": name,
+                    "pid": Value::Null,
+                    "completed": true,
+                    "exit_code": exit_code,
+                    "report": report,
+                }),
+            )
+        }
+        Err(error) => detail(500, error.to_string()),
+    }
+}
+
+fn check_secret_file(path: &Path, id: &str, findings: &mut Vec<Value>) -> Value {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            findings.push(json!({
+                "id": format!("{id}-symlink"),
+                "severity": "high",
+                "path": path.to_string_lossy(),
+                "detail": "File is a symlink.",
+            }));
+            json!({"status": "attention_required", "path": path.to_string_lossy(), "symlink": true})
+        }
+        Ok(metadata) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = metadata.permissions().mode() & 0o777;
+                let private = mode & 0o077 == 0;
+                if !private {
+                    findings.push(json!({
+                        "id": format!("{id}-permissions"),
+                        "severity": "medium",
+                        "path": path.to_string_lossy(),
+                        "detail": format!("File mode is {mode:o}; expected 600."),
+                    }));
+                }
+                return json!({
+                    "status": if private { "ok" } else { "attention_required" },
+                    "path": path.to_string_lossy(),
+                    "mode": format!("{mode:o}"),
+                    "private": private,
+                });
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = metadata;
+                json!({"status": "ok", "path": path.to_string_lossy()})
+            }
+        }
+        Err(_) => json!({"status": "missing", "path": path.to_string_lossy()}),
+    }
+}
+
+fn security_audit_report(profile: &ProfileHome) -> Result<String, crate::error::AppError> {
+    let mut checks = Map::new();
+    let mut findings: Vec<Value> = Vec::new();
+    let env_path = profile.env_path();
+    let env_check = check_secret_file(&env_path, "env-file", &mut findings);
+    checks.insert("env_file".to_owned(), env_check);
+    let config_path = profile.config_path();
+    let config_check = check_secret_file(&config_path, "config-file", &mut findings);
+    checks.insert("config_file".to_owned(), config_check);
+    let hooks = crate::web_common::config_file(profile)
+        .get("hooks")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    checks.insert(
+        "hooks".to_owned(),
+        json!({"status": "ok", "count": hooks.len(), "approved": hooks.iter().filter(|hook| hook.get("approved").and_then(Value::as_bool) == Some(true)).count()}),
+    );
+    let status = if findings.is_empty() {
+        "ok"
+    } else {
+        "attention_required"
+    };
+    let report = json!({
+        "schema": "hermes-rs/security-audit@1",
+        "command": "security-audit",
+        "mode": "local",
+        "external_effects": false,
+        "mutations": [],
+        "status": status,
+        "checks": Value::Object(checks),
+        "findings": findings,
+        "notes": [
+            "local filesystem checks only; online supply-chain (OSV) audit was not run"
+        ]
+    });
+    serde_json::to_string_pretty(&report)
+        .map_err(|error| crate::error::AppError::Config(error.to_string()))
+}
+
+fn transfer_state_path(profile: &ProfileHome) -> PathBuf {
+    profile.root.join("transfer-state.json")
+}
+
+fn read_transfer_state(profile: &ProfileHome) -> Value {
+    fs::read_to_string(transfer_state_path(profile))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+fn write_transfer_state(profile: &ProfileHome, state: &Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(state).map_err(|error| error.to_string())?;
+    crate::web_common::atomic_write_text(&transfer_state_path(profile), &text)
+}
+
+fn transfer_pack(request: &Request, profile: &ProfileHome) -> Response {
+    if let Err(response) = crate::web_common::require_method(request, &["POST"]) {
+        return response;
+    }
+    let body = json_body(request).unwrap_or_else(|_| json!({}));
+    let selected = body
+        .get("profile")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| profile.name.clone());
+    let root = crate::web_common::root_of(profile);
+    let exports = profile.root.join("exports");
+    if let Err(error) = fs::create_dir_all(&exports) {
+        return detail(500, error.to_string());
+    }
+    let archive = exports.join(format!(
+        "transfer-{}-{}.tar.gz",
+        selected.replace(['/', '\\', '.'], "_"),
+        crate::web_common::random_hex(4)
+    ));
+    let archive = match crate::profile_lifecycle::export_profile(&root, &selected, &archive) {
+        Ok(path) => path,
+        Err(error) => {
+            let message = error.to_string();
+            if message.to_ascii_lowercase().contains("unknown profile") {
+                return detail(404, message);
+            }
+            return detail(500, message);
+        }
+    };
+    let state = json!({
+        "kind": "pack",
+        "status": "ready",
+        "profile": selected,
+        "archive": archive.to_string_lossy(),
+        "created_at": now_secs(),
+    });
+    if let Err(error) = write_transfer_state(profile, &state) {
+        return detail(500, error);
+    }
+    Response::json(
+        200,
+        &json!({
+            "ok": true,
+            "status": "ready",
+            "profile": selected,
+            "profiles": [selected],
+            "archive": archive.to_string_lossy(),
+        }),
+    )
+}
+
+fn transfer_discard(request: &Request, profile: &ProfileHome) -> Response {
+    if let Err(response) = crate::web_common::require_method(request, &["POST"]) {
+        return response;
+    }
+    let state = read_transfer_state(profile);
+    let archive = state
+        .get("archive")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    let discarded = match archive {
+        Some(path) if path.is_file() => match fs::remove_file(&path) {
+            Ok(()) => true,
+            Err(error) => return detail(500, error.to_string()),
+        },
+        _ => false,
+    };
+    if let Err(error) = write_transfer_state(profile, &json!({})) {
+        return detail(500, error);
+    }
+    Response::json(200, &json!({"ok": true, "discarded": discarded}))
+}
+
+fn transfer_status(request: &Request, profile: &ProfileHome) -> Response {
+    if let Err(response) = crate::web_common::require_method(request, &["GET"]) {
+        return response;
+    }
+    let state = read_transfer_state(profile);
+    if state
+        .as_object()
+        .map(|object| object.is_empty())
+        .unwrap_or(true)
+    {
+        return Response::json(200, &json!({"ok": true, "status": "idle", "active": false}));
+    }
+    Response::json(
+        200,
+        &json!({
+            "ok": true,
+            "status": state.get("status").cloned().unwrap_or_else(|| json!("idle")),
+            "active": false,
+            "state": state,
+        }),
+    )
+}
+
+fn transfer_undo(request: &Request, profile: &ProfileHome) -> Response {
+    if let Err(response) = crate::web_common::require_method(request, &["POST"]) {
+        return response;
+    }
+    let state = read_transfer_state(profile);
+    let entries = state
+        .get("undo")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if entries.is_empty() {
+        return detail(409, "No pending transfer changes to undo.");
+    }
+    let mut removed: Vec<String> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    for entry in entries {
+        let Some(path) = entry
+            .get("created")
+            .or_else(|| entry.get("path"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let path = PathBuf::from(path);
+        if !path.exists() {
+            lines.push(format!("Already absent: {}", path.to_string_lossy()));
+            continue;
+        }
+        match fs::remove_file(&path).or_else(|_| fs::remove_dir_all(&path)) {
+            Ok(()) => {
+                lines.push(format!("Removed {}", path.to_string_lossy()));
+                removed.push(path.to_string_lossy().to_string());
+            }
+            Err(error) => {
+                failed.push(json!({"path": path.to_string_lossy(), "error": error.to_string()}));
+            }
+        }
+    }
+    let mut next = state.clone();
+    if let Some(object) = next.as_object_mut() {
+        object.remove("undo");
+    }
+    if let Err(error) = write_transfer_state(profile, &next) {
+        return detail(500, error);
+    }
+    Response::json(
+        200,
+        &json!({"ok": failed.is_empty(), "removed": removed, "failed": failed, "lines": lines}),
+    )
 }
 
 fn upload_path(profile: &ProfileHome, upload_id: &str) -> PathBuf {

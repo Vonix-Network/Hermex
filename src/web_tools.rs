@@ -1,9 +1,7 @@
 //! Toolset configuration, terminal backend selection and computer-use status routes.
 
 use crate::home::ProfileHome;
-use crate::web_common::{
-    config_file, config_get, config_set, detail, json_body, profile_for, require_method,
-};
+use crate::web_common::{config_file, config_set, detail, json_body, profile_for, require_method};
 use crate::web_server::{Request, Response};
 use serde_json::{json, Value};
 
@@ -116,8 +114,79 @@ fn toolsets(request: &Request, home: &ProfileHome, tail: &str) -> Response {
                 .get("toolsets")
                 .and_then(|toolsets| toolsets.get(name))
                 .cloned()
-                .unwrap_or(Value::Null);
-            Response::json(200, &json!({"name": name, "models": [], "current": body}))
+                .unwrap_or_else(|| json!({}));
+            let provider = request
+                .query_param("provider")
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    toolset
+                        .get("provider")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
+            let current = toolset.get("model").cloned().unwrap_or(Value::Null);
+            let mut models: Vec<Value> = toolset
+                .get("models")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| match row {
+                            Value::String(id) => Some(json!({"id": id, "label": id})),
+                            Value::Object(_) => Some(row.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if models.is_empty() {
+                if let Some(provider) = provider.as_deref() {
+                    if let Some(rows) = cfg
+                        .get("providers")
+                        .and_then(|providers| providers.get(provider))
+                        .and_then(|row| row.get("models"))
+                        .and_then(Value::as_array)
+                    {
+                        models = rows
+                            .iter()
+                            .filter_map(|row| match row {
+                                Value::String(id) => Some(json!({"id": id, "label": id})),
+                                Value::Object(_) => Some(row.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    if models.is_empty() {
+                        let main_provider = cfg
+                            .get("model")
+                            .and_then(|model| model.get("provider"))
+                            .and_then(Value::as_str);
+                        let main_model = cfg
+                            .get("model")
+                            .and_then(|model| model.get("default"))
+                            .and_then(Value::as_str);
+                        if main_provider == Some(provider) {
+                            if let Some(model) = main_model.filter(|value| !value.is_empty()) {
+                                models.push(json!({"id": model, "label": model}));
+                            }
+                        }
+                    }
+                }
+            }
+            let default = models
+                .first()
+                .and_then(|row| row.get("id").and_then(Value::as_str).map(str::to_owned));
+            Response::json(
+                200,
+                &json!({
+                    "name": name,
+                    "provider": provider,
+                    "models": models,
+                    "has_models": !models.is_empty(),
+                    "default": default,
+                    "current": current,
+                }),
+            )
         }
         Some("model") => {
             if let Err(response) = require_method(request, &["PUT", "POST"]) {

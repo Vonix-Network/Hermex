@@ -11,6 +11,122 @@ use crate::web_server::{Request, Response};
 use serde_json::{json, Value};
 use std::time::Duration;
 
+fn tts_section(home: &ProfileHome) -> Value {
+    config_file(home)
+        .get("tts")
+        .cloned()
+        .unwrap_or_else(|| json!({}))
+}
+
+fn tts_config(home: &ProfileHome) -> TtsConfig {
+    let tts = tts_section(home);
+    let provider = tts
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let timeout_secs = tts
+        .get("timeout_seconds")
+        .or_else(|| tts.get("timeout"))
+        .and_then(Value::as_f64)
+        .filter(|value| *value > 0.0 && *value <= 300.0)
+        .unwrap_or(45.0);
+    match provider.as_str() {
+        "" => TtsConfig::disabled("No text-to-speech provider is configured for this profile."),
+        "disabled" => TtsConfig::disabled(
+            tts.get("disabled_hint")
+                .and_then(Value::as_str)
+                .unwrap_or("Text-to-speech is disabled for this profile."),
+        ),
+        "elevenlabs" => {
+            let key = env_value(home, "ELEVENLABS_API_KEY").unwrap_or_default();
+            let mut config =
+                TtsConfig::elevenlabs(key).with_timeout(Duration::from_secs_f64(timeout_secs));
+            if let Some(voice_id) = tts
+                .get("voice_id")
+                .or_else(|| tts.get("elevenlabs").and_then(|v| v.get("voice_id")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                config = config.with_voice_id(voice_id);
+            }
+            if let Some(model_id) = tts
+                .get("model_id")
+                .or_else(|| tts.get("elevenlabs").and_then(|v| v.get("model_id")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                config = config.with_model_id(model_id);
+            }
+            if let Some(output_format) = tts
+                .get("output_format")
+                .or_else(|| tts.get("elevenlabs").and_then(|v| v.get("output_format")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                config = config.with_output_format(output_format);
+            }
+            if let Some(base_url) = tts
+                .get("base_url")
+                .or_else(|| tts.get("elevenlabs").and_then(|v| v.get("base_url")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                config = config.with_base_url(base_url);
+            }
+            config
+        }
+        other => {
+            let entry = tts
+                .get("providers")
+                .and_then(|providers| providers.get(other));
+            let command = entry
+                .and_then(|value| value.get("command"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            match command {
+                Some(command) => {
+                    let mut config = TtsConfig::command(command)
+                        .with_timeout(Duration::from_secs_f64(timeout_secs));
+                    if let Some(output_format) = entry
+                        .and_then(|value| value.get("output_format"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        config = config.with_output_format(output_format);
+                    }
+                    config
+                }
+                None => TtsConfig::disabled(format!(
+                    "TTS provider '{other}' has no command configured."
+                )),
+            }
+        }
+    }
+}
+
+fn speak_failure(error: SpeechError) -> Response {
+    match error {
+        SpeechError::Disabled { hint } => detail(400, hint),
+        SpeechError::MissingApiKey { env_var } => detail(
+            400,
+            format!("{env_var} is not configured for this profile."),
+        ),
+        SpeechError::InvalidRequest(message) => detail(400, message),
+        SpeechError::InvalidVoiceId(voice_id) => {
+            detail(400, format!("Invalid voice_id '{voice_id}'"))
+        }
+        other => detail(502, other.to_string()),
+    }
+}
+
 pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     let path = request.path.as_str();
     if !path.starts_with("/api/audio/") {
@@ -172,7 +288,37 @@ fn route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
             if let Err(response) = require_method(request, &["GET"]) {
                 return response;
             }
-            Response::json(200, &json!({"available": false, "voices": []}))
+            let Some(key) = env_value(home, "ELEVENLABS_API_KEY")
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+            else {
+                return Response::json(200, &json!({"available": false, "voices": []}));
+            };
+            let tts = tts_section(home);
+            let base_url = tts
+                .get("base_url")
+                .or_else(|| tts.get("elevenlabs").and_then(|v| v.get("base_url")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(DEFAULT_ELEVENLABS_BASE_URL);
+            let client = ElevenLabsClient::new(key, base_url).with_timeout(Duration::from_secs(10));
+            match client.list_voices() {
+                Ok(voices) => {
+                    let rows: Vec<Value> = voices
+                        .into_iter()
+                        .map(|voice| {
+                            json!({
+                                "voice_id": voice.voice_id,
+                                "name": voice.name,
+                                "labels": voice.labels,
+                            })
+                        })
+                        .collect();
+                    Response::json(200, &json!({"available": true, "voices": rows}))
+                }
+                Err(error) => detail(502, format!("ElevenLabs voices request failed: {error}")),
+            }
         }
         "/speak" => {
             if let Err(response) = require_method(request, &["POST"]) {

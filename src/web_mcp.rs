@@ -10,6 +10,194 @@ use crate::web_server::{Request, Response};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
+const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const FLOWS_FILE: &str = "mcp_oauth_flows.json";
+
+fn flows_path(home: &ProfileHome) -> std::path::PathBuf {
+    home.home.join(FLOWS_FILE)
+}
+
+fn read_flows(home: &ProfileHome) -> Map<String, Value> {
+    read_json_file(&flows_path(home))
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn write_flows(home: &ProfileHome, flows: &Map<String, Value>) -> Result<(), String> {
+    write_json_file(&flows_path(home), &Value::Object(flows.clone()))
+}
+
+fn header_pairs(cfg: &Value) -> Vec<(String, String)> {
+    cfg.get("headers")
+        .and_then(Value::as_object)
+        .map(|headers| {
+            headers
+                .iter()
+                .filter_map(|(key, value)| {
+                    let text = value.as_str()?;
+                    if key.trim().is_empty() || text.is_empty() {
+                        None
+                    } else {
+                        Some((key.clone(), text.to_owned()))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_rpc_body(response: &crate::web_http::HttpResult) -> Result<Value, String> {
+    if let Ok(value) = response.json() {
+        return Ok(value);
+    }
+    let text = response.text();
+    let mut parsed = None;
+    for line in text.lines() {
+        let line = line.trim();
+        let payload = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
+        if payload.starts_with('{') {
+            if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                parsed = Some(value);
+            }
+        }
+    }
+    parsed.ok_or_else(|| "server did not return a JSON-RPC response".to_owned())
+}
+
+fn rpc_call(
+    url: &str,
+    headers: &[(String, String)],
+    payload: &Value,
+) -> Result<(crate::web_http::HttpResult, Value), String> {
+    let borrowed: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let response = crate::web_http::request_json(
+        "POST",
+        url,
+        &borrowed,
+        Some(payload),
+        PROBE_TIMEOUT,
+        2 * 1024 * 1024,
+    )?;
+    if !response.is_success() {
+        return Err(format!("MCP server returned HTTP {}", response.status));
+    }
+    let body = parse_rpc_body(&response)?;
+    if let Some(error) = body.get("error") {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("JSON-RPC error");
+        return Err(message.to_owned());
+    }
+    Ok((response, body))
+}
+
+fn probe_http_server(cfg: &Value) -> Result<Vec<Value>, String> {
+    let url = cfg
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Server has no HTTP URL".to_owned())?;
+    let mut headers = vec![(
+        "Accept".to_owned(),
+        "application/json, text/event-stream".to_owned(),
+    )];
+    headers.extend(header_pairs(cfg));
+    let init = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "hermes-web", "version": "1.0"}
+        }
+    });
+    let (response, body) = rpc_call(url, &headers, &init)?;
+    if let Some(session) = response.header("mcp-session-id") {
+        headers.push(("mcp-session-id".to_owned(), session.to_owned()));
+    }
+    headers.push(("MCP-Protocol-Version".to_owned(), "2025-03-26".to_owned()));
+    let initialized = body
+        .get("result")
+        .cloned()
+        .ok_or_else(|| "MCP initialize returned no result".to_owned())?;
+    let _ = initialized;
+    let list = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {}
+    });
+    let (_, list_body) = rpc_call(url, &headers, &list)?;
+    let tools = list_body
+        .get("result")
+        .and_then(|result| result.get("tools"))
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let name = row.get("name").and_then(Value::as_str)?.to_owned();
+                    Some(json!({
+                        "name": name,
+                        "description": row.get("description").cloned().unwrap_or(Value::Null),
+                        "inputSchema": row.get("inputSchema").cloned().unwrap_or(Value::Null),
+                    }))
+                })
+                .collect::<Vec<Value>>()
+        })
+        .unwrap_or_default();
+    Ok(tools)
+}
+
+fn discover_authorization_endpoint(cfg: &Value) -> Result<String, String> {
+    if let Some(url) = cfg
+        .get("oauth")
+        .and_then(|oauth| oauth.get("authorization_url"))
+        .or_else(|| cfg.get("authorization_url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Ok(url.to_owned());
+    }
+    let server_url = cfg
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Server has no HTTP URL".to_owned())?;
+    let base = server_url.trim_end_matches('/');
+    let well_known = format!("{base}/.well-known/oauth-authorization-server");
+    let response = crate::web_http::request_json(
+        "GET",
+        &well_known,
+        &[("Accept", "application/json")],
+        None,
+        PROBE_TIMEOUT,
+        512 * 1024,
+    )?;
+    if !response.is_success() {
+        return Err(format!(
+            "OAuth metadata discovery returned HTTP {}",
+            response.status
+        ));
+    }
+    let body = response
+        .json()
+        .map_err(|error| format!("OAuth metadata was not JSON: {error}"))?;
+    body.get("authorization_endpoint")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "OAuth metadata did not advertise an authorization endpoint".to_owned())
+}
+
 fn servers_map(home: &ProfileHome) -> Map<String, Value> {
     config_file(home)
         .get("mcp_servers")
@@ -300,15 +488,31 @@ fn server_route(request: &Request, home: &ProfileHome, tail: &str) -> Response {
             let Some(cfg) = servers.get(name) else {
                 return detail(404, format!("Server '{name}' not found"));
             };
-            let _ = cfg;
-            Response::json(
-                200,
-                &json!({
-                    "ok": false,
-                    "error": "No MCP probe runner is configured for this profile.",
-                    "tools": [],
-                }),
-            )
+            let has_url = cfg
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty());
+            if !has_url {
+                return Response::json(
+                    200,
+                    &json!({
+                        "ok": false,
+                        "name": name,
+                        "error": "stdio MCP servers require the Hermes MCP runtime and cannot be probed over HTTP.",
+                        "tools": [],
+                    }),
+                );
+            }
+            match probe_http_server(cfg) {
+                Ok(tools) => {
+                    Response::json(200, &json!({"ok": true, "name": name, "tools": tools}))
+                }
+                Err(error) => Response::json(
+                    200,
+                    &json!({"ok": false, "name": name, "error": error, "tools": []}),
+                ),
+            }
         }
         Some("auth") => {
             if let Err(response) = require_method(request, &["POST"]) {
@@ -375,4 +579,81 @@ fn server_route(request: &Request, home: &ProfileHome, tail: &str) -> Response {
         }
         Some(_) => detail(404, "not found"),
     }
+}
+
+fn oauth_flow_route(request: &Request, home: &ProfileHome, flow_id: &str) -> Response {
+    let flow_id = flow_id.trim().trim_end_matches('/');
+    if flow_id.is_empty() || flow_id.contains('/') || flow_id.contains("..") {
+        return detail(404, "OAuth flow not found");
+    }
+    match request.method.as_str() {
+        "GET" | "HEAD" => match read_flows(home).get(flow_id) {
+            Some(flow) => Response::json(200, flow),
+            None => detail(404, format!("OAuth flow '{flow_id}' not found")),
+        },
+        "DELETE" => {
+            let mut flows = read_flows(home);
+            if flows.remove(flow_id).is_none() {
+                return detail(404, format!("OAuth flow '{flow_id}' not found"));
+            }
+            match write_flows(home, &flows) {
+                Ok(()) => Response::json(200, &json!({"ok": true, "id": flow_id})),
+                Err(error) => detail(500, error),
+            }
+        }
+        _ => detail(405, "Method Not Allowed"),
+    }
+}
+
+fn oauth_callback(request: &Request, home: &ProfileHome) -> Response {
+    if let Err(response) = require_method(request, &["GET", "POST"]) {
+        return response;
+    }
+    let state = request
+        .query_param("state")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            json_body(request).ok().and_then(|body| {
+                body.get("state")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            })
+        });
+    let Some(state) = state else {
+        return detail(400, "Invalid OAuth callback state");
+    };
+    let mut flows = read_flows(home);
+    let flow_id = flows.iter().find_map(|(id, flow)| {
+        (flow.get("state").and_then(Value::as_str) == Some(state.as_str())).then(|| id.clone())
+    });
+    let Some(flow_id) = flow_id else {
+        return detail(400, "Invalid OAuth callback state");
+    };
+    let Some(flow) = flows.remove(&flow_id) else {
+        return detail(400, "Invalid OAuth callback state");
+    };
+    if let Err(error) = write_flows(home, &flows) {
+        return detail(500, error);
+    }
+    let server = flow
+        .get("server")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let code_present = request
+        .query_param("code")
+        .is_some_and(|code| !code.trim().is_empty());
+    Response::json(
+        200,
+        &json!({
+            "ok": true,
+            "flow_id": flow_id,
+            "server": server,
+            "code_received": code_present,
+        }),
+    )
 }

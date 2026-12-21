@@ -6,6 +6,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const RELEASE_VERSION: &str = "1.0.8";
+
+/// Display/update-compare version for this build. Release workflows inject the git tag via
+/// `HERMEX_BUILD_TAG` (e.g. `v1.0.8-p7-rs`); source builds fall back to the upstream version.
+pub fn build_version() -> &'static str {
+    match option_env!("HERMEX_BUILD_TAG") {
+        Some(tag) if tag.starts_with('v') && tag.len() > 1 => &tag[1..],
+        Some(tag) if !tag.is_empty() && tag != "main" && tag != "HEAD" => tag,
+        _ => RELEASE_VERSION,
+    }
+}
 pub const RELEASE_DATE: &str = "2026.9.24";
 pub const UPSTREAM_COMMIT: &str = "a6a705983d77be85fa50121eb5f7768f4f6c321d";
 /// Latest `_config_version` stamp in the pinned oracle's DEFAULT_CONFIG

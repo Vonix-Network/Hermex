@@ -402,19 +402,22 @@ pub fn save_image_from_url(payload: &Value) -> Result<bool, String> {
     Ok(result.get("saved").and_then(|v| v.as_bool()).unwrap_or(false))
 }
 
-fn parse_version(text: &str) -> Option<Vec<u64>> {
+fn parse_version(text: &str) -> Option<(Vec<u64>, u64)> {
     let trimmed = text.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed
-        .split(['-', '+'])
-        .next()
-        .unwrap_or(trimmed);
+    let mut segments = trimmed.split(['-', '+']);
+    let core = segments.next().unwrap_or(trimmed);
     let parts: Option<Vec<u64>> = core.split('.').map(|p| p.parse::<u64>().ok()).collect();
-    parts.filter(|p| !p.is_empty())
+    let parts = parts.filter(|p| !p.is_empty())?;
+    let patch = segments
+        .filter_map(|segment| segment.strip_prefix('p'))
+        .find_map(|digits| digits.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some((parts, patch))
 }
 
 fn version_gt(latest: &str, current: &str) -> Option<bool> {
-    let a = parse_version(latest)?;
-    let b = parse_version(current)?;
+    let (a, ap) = parse_version(latest)?;
+    let (b, bp) = parse_version(current)?;
     let len = a.len().max(b.len());
     for i in 0..len {
         let av = a.get(i).copied().unwrap_or(0);
@@ -423,11 +426,11 @@ fn version_gt(latest: &str, current: &str) -> Option<bool> {
             return Some(av > bv);
         }
     }
-    Some(false)
+    Some(ap > bp)
 }
 
 pub fn updates_check() -> Value {
-    let current = env!("CARGO_PKG_VERSION");
+    let current = hermes_agent_rs::operations::build_version();
     let fetched_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -463,8 +466,8 @@ pub fn updates_check() -> Value {
                 "supported": true,
                 "ok": true,
                 "updateAvailable": available,
-                "latestTag": tag,
                 "currentVersion": current,
+                "latestTag": if available { tag.clone() } else { String::new() },
                 "releaseUrl": html_url,
                 "mechanism": "external",
                 "fetchedAt": fetched_at,

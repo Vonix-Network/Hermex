@@ -72,6 +72,8 @@ jobs:
     needs: renderer
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      HERMEX_BUILD_TAG: ${{ github.ref_name }}
     # Write access is only used by the tag-only release-asset step below.
     permissions:
       contents: write

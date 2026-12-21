@@ -1104,7 +1104,7 @@ telemetry:
   shared_metrics:
     enabled: false
     send: false
-    endpoint: https://telemetry.nousresearch.com/v1/telemetry
+    endpoint: https://vonix.network/api/hermes/telemetry
 doctor:
   live_probe_timeout: 10
 updates:

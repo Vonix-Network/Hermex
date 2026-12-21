@@ -20,6 +20,8 @@ jobs:
           - os: windows-latest
             artifact: hermex-windows-x64
     runs-on: ${{ matrix.os }}
+    env:
+      HERMEX_BUILD_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
 

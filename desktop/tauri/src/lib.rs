@@ -301,8 +301,8 @@ async fn hermes_bridge(
             Ok(json!({"ok": true}))
         }
         "hermes:app:version" => Ok(json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "backendVersion": hermes_agent_rs::operations::RELEASE_VERSION,
+            "version": hermes_agent_rs::operations::build_version(),
+            "backendVersion": hermes_agent_rs::operations::build_version(),
             "branding": "Hermes by Zeryn Agents",
             "singleBinary": true,
         })),

@@ -1116,18 +1116,24 @@ fn update_route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
             if let Err(response) = crate::web_common::require_method(request, &["GET", "POST"]) {
                 return response;
             }
+            let current = crate::operations::build_version();
             Response::json(
                 200,
                 &json!({
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "latest_version": env!("CARGO_PKG_VERSION"),
+                    "install_method": "standalone",
+                    "current_version": current,
+                    "version": current,
+                    "latest_version": current,
+                    "behind": 0,
                     "update_available": false,
                     "applyable": false,
+                    "can_apply": false,
                     "channel_selectable": false,
                     "channel": "stable",
-                    "update_command": "",
-                    "message": "Updates are managed by the installation method on this host.",
+                    "update_command": null,
+                    "message": "Hermex updates are delivered by the Hermex desktop release installer; this backend build is current.",
                     "commits_behind": 0,
+                    "commits": [],
                 }),
             )
         }

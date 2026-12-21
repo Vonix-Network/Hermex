@@ -220,10 +220,7 @@ pub(crate) fn dispatch(
         "connectors.operation.status" => connectors_op(&params, "status"),
         "connectors.operation.wake" => Ok(json!({"status": "ok"})),
         "cron.manage" => cron_manage(config, connection, &id, &params),
-        "diagnostics.share_nous" => Ok(json!({
-            "ok": false,
-            "error": "diagnostics sharing is not configured in this build"
-        })),
+        "diagnostics.share_nous" => Ok(share_diagnostics_to_vonix(config, &params)),
         "display.in_app_tips" => display_toggle_get(state, "display.in_app_tips"),
         "display.in_app_tours" => display_toggle_get(state, "display.in_app_tours"),
         "display.message_reactions" => display_toggle_get(state, "display.message_reactions"),
@@ -4587,4 +4584,131 @@ fn session_context_breakdown(
 
 fn message_role(message: &TranscriptMessage) -> &str {
     message.role.as_str()
+}
+
+/// Upload a redacted diagnostics bundle to Vonix (never Nous). Uses a configurable
+/// `HERMEX_DIAGNOSTICS_BASE_URL` (default `https://vonix.network`) and the standard
+/// `POST /api/diagnostics/upload-url` -> `PUT <uploadUrl>` flow exposed by the Vonix
+/// diagnostics service.
+fn share_diagnostics_to_vonix(config: &GatewayConfig, params: &Map<String, Value>) -> Value {
+    let base = std::env::var("HERMEX_DIAGNOSTICS_BASE_URL")
+        .or_else(|_| std::env::var("HERMES_DIAGNOSTICS_BASE_URL"))
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "https://vonix.network".to_owned());
+    let base = base.trim_end_matches('/').to_owned();
+    let mut log_lines = Vec::new();
+    for name in [
+        "desktop-bridge.log",
+        "desktop.log",
+        "gateway.log",
+        "errors.log",
+    ] {
+        let path = config.profile_home.join(name);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let tail: Vec<&str> = text.lines().rev().take(200).collect();
+            log_lines.extend(tail.into_iter().rev().map(|line| line.to_owned()));
+        }
+    }
+    let redact_line = |line: &str| -> String {
+        let upper = line.to_ascii_uppercase();
+        if ["API_KEY", "TOKEN=", "SECRET", "PASSWORD", "AUTHORIZATION:"]
+            .iter()
+            .any(|needle| upper.contains(needle))
+        {
+            "[redacted]".to_owned()
+        } else {
+            line.to_owned()
+        }
+    };
+    let bundle = serde_json::json!({
+        "schema": "hermex-diagnostics/1",
+        "created_at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        "version": crate::operations::build_version(),
+        "backend_version": crate::operations::build_version(),
+        "platform": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "error_context": params.get("error_context").and_then(Value::as_str).unwrap_or(""),
+        "extra_files": params.get("extra_files").cloned().unwrap_or(Value::Null),
+        "recent_logs": log_lines.iter().map(|line| redact_line(line)).collect::<Vec<_>>(),
+    });
+    let bundle_bytes = serde_json::to_vec(&bundle).unwrap_or_else(|_| b"{}".to_vec());
+    let upload_request = serde_json::to_vec(&serde_json::json!({
+        "contentType": "application/json",
+        "sizeBytes": bundle_bytes.len(),
+    }))
+    .unwrap_or_else(|_| b"{}".to_vec());
+    let timeout = std::time::Duration::from_secs(30);
+    let upload_url_endpoint = format!("{base}/api/diagnostics/upload-url");
+    let response = match crate::web_http::request(
+        "POST",
+        &upload_url_endpoint,
+        &[
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &upload_request,
+        timeout,
+        1024 * 1024,
+    ) {
+        Ok(response) => response,
+        Err(error) => {
+            return serde_json::json!({
+                "ok": false,
+                "error": format!("Vonix diagnostics upload-url failed: {error}"),
+            });
+        }
+    };
+    if !response.is_success() {
+        return serde_json::json!({
+            "ok": false,
+            "error": format!("Vonix diagnostics upload-url returned HTTP {}", response.status),
+        });
+    }
+    let info = match response.json() {
+        Ok(Value::Object(info)) => info,
+        _ => {
+            return serde_json::json!({
+                "ok": false,
+                "error": "Vonix diagnostics upload-url returned invalid JSON",
+            });
+        }
+    };
+    let upload_url = info.get("uploadUrl").and_then(Value::as_str).unwrap_or("");
+    if upload_url.is_empty() {
+        return serde_json::json!({
+            "ok": false,
+            "error": "Vonix diagnostics upload-url response missing uploadUrl",
+        });
+    }
+    let put = match crate::web_http::request(
+        "PUT",
+        upload_url,
+        &[("Content-Type", "application/json")],
+        &bundle_bytes,
+        std::time::Duration::from_secs(60),
+        256 * 1024,
+    ) {
+        Ok(response) if response.is_success() => response,
+        Ok(response) => {
+            return serde_json::json!({
+                "ok": false,
+                "error": format!("Vonix diagnostics bundle upload returned HTTP {}", response.status),
+            });
+        }
+        Err(error) => {
+            return serde_json::json!({
+                "ok": false,
+                "error": format!("Vonix diagnostics bundle upload failed: {error}"),
+            });
+        }
+    };
+    let _ = put;
+    serde_json::json!({
+        "ok": true,
+        "upload_id": info.get("id").and_then(Value::as_str).unwrap_or(""),
+        "view_url": info.get("viewUrl").and_then(Value::as_str).unwrap_or(""),
+        "expires_at": info.get("expiresAt").and_then(Value::as_str),
+        "destination": "vonix",
+    })
 }

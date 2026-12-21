@@ -171,7 +171,6 @@
     fetchLinkTitle: async () => '',
     getPathForFile: () => '',
     stopFindInPage: async () => undefined,
-    revealLogs: async () => ({ error: 'Native log reveal is unavailable in this environment.', ok: false, path: '' }),
     openWindow: async () => ({ ok: true }),
     openSessionWindow: async () => ({ ok: true }),
     openSessionInTerminal: async () => ({ ok: true }),
@@ -197,13 +196,6 @@
       set: async () => ({ ok: true })
     },
     themes: { fetchMarketplace: async id => ({ displayName: id, extensionId: id, themes: [] }), searchMarketplace: async () => [] },
-    updates: {
-      apply: async () => ({ command: 'hermex updater', manual: true, message: 'Updates are managed by the Hermex updater', ok: false }),
-      check: async () => ({ message: 'Hermex updates are managed by the automatic updater; in-app update checks are not wired.', reason: 'local', supported: false }),
-      onProgress: () => () => undefined, onStatus: () => () => undefined,
-      setChannel: async () => ({ ok: false }), getPrestage: async () => ({ enabled: false }), setPrestage: async () => ({ ok: false }),
-      ackPendingRun: async () => ({ ok: true }), onPendingRun: () => () => undefined, takePendingRun: async () => null
-    },
     updateHold: { quit: async () => ({ ok: false }), recheck: async () => ({ ok: false }), startAnyway: async () => ({ ok: false }) },
     uninstall: {
       openAppsSettings: async () => undefined,
@@ -361,6 +353,15 @@
   existingHooks.onPreviewFileChanged = callback => on('preview-file-changed', callback);
   existingHooks.onWindowStateChanged = callback => on('window-state-changed', callback);
   existingHooks.onExternalOpenFailed = callback => on('external-open-failed', callback);
+  existingHooks.onDeepLink = callback => on('hermes:deep-link', callback);
+  existingHooks.onClosePreviewRequested = callback => on('close-preview-requested', callback);
+  existingHooks.onNotificationActivate = callback => on('notification-activate', callback);
+  existingHooks.onNotificationAction = callback => on('notification-action', callback);
+  existingHooks.onOpenUpdatesRequested = callback => on('open-updates-requested', callback);
+  existingHooks.onOpenFolderRequested = callback => on('open-folder-requested', callback);
+  existingHooks.onUndoShortcut = callback => on('undo-shortcut', callback);
+  existingHooks.onF12Shortcut = callback => on('f12-shortcut', callback);
+  existingHooks.onBackendExit = callback => on('backend-exit', callback);
 
   const connectionConfigKey = 'hermex.connectionConfig';
   const defaultConnectionConfig = () => ({
@@ -566,7 +567,28 @@
     onExit: (id, callback) => addSessionListener(TERMINAL_EXIT, id, callback)
   };
 
+  const minimizeToTrayListeners = new Set();
+  const minimizeToTrayStatus = () => {
+    let enabled = false;
+    try { enabled = localStorage.getItem('hermex.minimizeToTray') === '1'; } catch {}
+    return { enabled, available: false };
+  };
+  const minimizeToTray = {
+    get: async () => minimizeToTrayStatus(),
+    set: async enabled => {
+      try { localStorage.setItem('hermex.minimizeToTray', enabled ? '1' : '0'); } catch {}
+      const status = minimizeToTrayStatus();
+      for (const cb of [...minimizeToTrayListeners]) { try { cb(status); } catch {} }
+      return status;
+    },
+    onChanged: callback => {
+      if (typeof callback === 'function') minimizeToTrayListeners.add(callback);
+      return () => minimizeToTrayListeners.delete(callback);
+    }
+  };
   const gapStubs = {
+    minimizeToTray,
+    revealLogs: () => call('hermes:logs:reveal'),
     connections: connectionsBridge,
     gatewayService: {
       get: async () => ({ enabled: false, supported: false, running: false, state: 'embedded' }),
@@ -692,7 +714,6 @@
     normalizePreviewTarget: (target, baseDir) => call('hermes:shell:normalize-preview-target', { target, baseDir }),
     sanitizeWorkspaceCwd: cwd => call('hermes:shell:sanitize-workspace-cwd', { cwd }),
     setKeepAwake: async () => ({ ok: false }),
-    minimizeToTray: { get: async () => ({ enabled: false, supported: false }), set: async () => ({ ok: false }), onChanged: unsubscribe },
     setTranslucency: async () => ({ ok: false }),
     relaunchApp: noopVoid,
     setDisableF12: noopVoid,
@@ -708,9 +729,13 @@
       takeRendererCrashes: safeArray
     },
     updates: {
-      apply: async () => ({ ok: false, manual: true, command: 'hermex update', message: 'Hermex updates are managed by the automatic updater.' }),
+      apply: async () => ({ ok: false, manual: true, command: 'hermes update', message: 'Run `hermes update` to update this installation.' }),
       check: () => call('hermes:updates:check'),
-      onProgress: unsubscribe
+      onProgress: unsubscribe,
+      onStatus: unsubscribe,
+      setChannel: async () => { throw new Error('Update channels require a source checkout.'); },
+      getPrestage: async () => ({ enabled: false, supported: false }),
+      setPrestage: async () => ({ enabled: false, supported: false })
     },
     updateHold: {
       quit: async () => ({ ok: false }),
@@ -738,7 +763,7 @@
       })
     },
     hud: {
-      open: async () => ({ ok: false }),
+      open: async () => ({ ok: false, error: 'HUD windows require the Electron desktop shell.' }),
       close: async () => ({ ok: true }),
       beginMove: noopVoid,
       endMove: noopVoid,
@@ -762,8 +787,8 @@
       }
     },
     petOverlay: {
-      open: async () => ({ ok: false }),
-      close: async () => ({ ok: false }),
+      open: async () => ({ ok: false, error: 'Overlay windows require the Electron desktop shell.' }),
+      close: async () => ({ ok: true }),
       setBounds: noopVoid,
       setIgnoreMouse: noopVoid,
       setFocusable: noopVoid,
@@ -778,7 +803,7 @@
       start: async () => ({ ok: false, url: null }),
       poll: async () => ({ ok: false, status: 'idle' })
     },
-    getRecentLogs: async () => ({ lines: [], path: '' }),
+    getRecentLogs: () => call('hermes:logs:recent'),
     takeCrashRecoveryNotices: safeArray,
     launchId: 'hermex-desktop-local',
     userDevice: async () => ({}),
@@ -805,8 +830,8 @@
       setEnabled: async () => ({ ok: false })
     },
     logsRoot: () => call('hermes:files:logs-root'),
-    notifySupported: true,
-    openPreviewInBrowser: async () => ({ ok: false }),
+    notifySupported: () => call('hermes:notify:supported'),
+    openPreviewInBrowser: url => call('hermes:open-external', { url }).then(() => undefined),
     readClipboard: () => call('hermes:clipboard:read'),
     rootDir: () => call('hermes:files:root-dir'),
     readDir: path => call('hermes:files:read-dir', { path }),
@@ -816,7 +841,7 @@
     writeTextFile: (path, content) => call('hermes:files:write-text', { path, content }),
     saveClipboardImage: () => call('hermes:clipboard:save-image'),
     reportRendererError: noopVoid,
-    signalDeepLinkReady: noopVoid,
+    signalDeepLinkReady: () => call('hermes:deep-link-ready'),
     setActiveConnectionRoute: async () => ({ ok: true }),
     revalidateConnection: async () => ({ ok: false }),
     relayOwnerId: '',
@@ -849,23 +874,42 @@
     screenshot: undefined,
     gatewayService: undefined,
     settings: {
-      getDefaultProjectDir: async () => ({
-        defaultLabel: 'Server workspace',
-        dir: localStorage.getItem('hermex.defaultProjectDir'),
-        resolvedCwd: ''
-      }),
+      getDefaultProjectDir: async () => {
+        try {
+          const native = await call('hermes:setting:defaultProjectDir:get');
+          if (native && typeof native === 'object' && 'dir' in native) return native;
+        } catch {}
+        return { defaultLabel: 'Server workspace', dir: localStorage.getItem('hermex.defaultProjectDir'), resolvedCwd: '' };
+      },
       setDefaultProjectDir: async dir => {
         const value = dir?.trim() || null;
         if (value) localStorage.setItem('hermex.defaultProjectDir', value);
         else localStorage.removeItem('hermex.defaultProjectDir');
-        return { ok: true };
+        try {
+          const native = await call('hermes:setting:defaultProjectDir:set', { dir: value });
+          if (native && typeof native === 'object' && 'dir' in native) return native;
+        } catch {}
+        return { ok: true, dir: value };
       },
-      pickDefaultProjectDir: async () => ({ canceled: true, dir: null })
+      pickDefaultProjectDir: async () => {
+        try {
+          const picked = await call('hermes:files:select-paths', {
+            title: 'Choose default project directory',
+            defaultPath: localStorage.getItem('hermex.defaultProjectDir') || undefined,
+            directories: true,
+            multiple: false
+          });
+          const dir = Array.isArray(picked) && typeof picked[0] === 'string' ? picked[0] : null;
+          return { canceled: !dir, dir };
+        } catch {
+          return { canceled: true, dir: null };
+        }
+      }
     },
     takeCrashRecoveryNotices: async () => [],
     getSecretStorageEncryption: async () => ({ on: false }),
     writeClipboard: text => call('hermes:clipboard:write', { text: String(text ?? '') }),
-    notifySupported: true,
+    notifySupported: () => call('hermes:notify:supported'),
     getPathForFile: file => (file && typeof file.path === 'string' ? file.path : ''),
     oauthLoginConnectionConfig: async () => ({ ok: false, baseUrl: '', connected: false, error: 'Remote sign-in is unavailable for the embedded local profile.' }),
     oauthLogoutConnectionConfig: async () => ({ ok: true, connected: false }),

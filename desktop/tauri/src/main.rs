@@ -8,8 +8,9 @@
 fn main() {
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let first = args.get(1).and_then(|value| value.to_str()).unwrap_or("");
-    if args.len() <= 1 || first == "desktop" || first == "--desktop" {
-        if args.len() > 1 {
+    let deep_link = first.starts_with("hermes://") || first.starts_with("hermes-dev://");
+    if args.len() <= 1 || first == "desktop" || first == "--desktop" || deep_link {
+        if args.len() > 1 && (first == "desktop" || first == "--desktop") {
             args.drain(1..2);
         }
         hermex_desktop_lib::run();

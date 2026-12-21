@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 
 mod events;
 mod files;
+mod instance;
+mod native;
 mod plugins;
 mod shell;
 mod terminal;
@@ -327,7 +329,13 @@ async fn hermes_bridge(
         "hermes:shell:reveal-path" => Ok(shell::reveal_path(&payload)),
         "hermes:shell:open-dir" => Ok(shell::open_dir(&payload)),
         "hermes:shell:git-root" => Ok(shell::git_root(&payload)),
-        "hermes:updates:check" => Ok(shell::updates_check()),
+        "hermes:updates:check" => Ok(native::updates_status()),
+        "hermes:logs:recent" => Ok(native::logs_recent()),
+        "hermes:logs:reveal" => Ok(native::logs_reveal()),
+        "hermes:setting:defaultProjectDir:get" => Ok(native::default_project_dir_get()),
+        "hermes:setting:defaultProjectDir:set" => native::default_project_dir_set(&payload),
+        "hermes:setting:defaultProjectDir:pick" => Ok(native::default_project_dir_pick()),
+        "hermes:deep-link-ready" => Ok(instance::mark_deep_link_ready()),
         "hermes:files:read-data-url" => Ok(files::read_data_url(&payload, false)),
         "hermes:files:read-data-url-attach" => Ok(files::read_data_url(&payload, true)),
         "hermes:files:read-text" => Ok(files::read_text(&payload)),
@@ -493,6 +501,10 @@ fn fit_window_to_work_area(window: &tauri::WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // A second launch hands its deep link to the running instance and exits.
+    if matches!(instance::acquire(), instance::InstanceRole::Forwarded) {
+        return;
+    }
     // Start the embedded Hermex services before the window loads so the renderer can connect
     // immediately. A failure is recorded and surfaced to the bridge (connection calls error).
     let _ = backend();
@@ -500,13 +512,17 @@ pub fn run() {
         .setup(|app| {
             use tauri::Manager;
             events::set_emitter(app.handle().clone());
+            instance::set_app(app.handle().clone());
+            instance::register_protocol();
+            instance::deliver_initial_deep_link();
             if let Some(window) = app.get_webview_window("main") {
                 fit_window_to_work_area(&window);
                 let tracked = window.clone();
                 window.on_window_event(move |event| match event {
                     tauri::WindowEvent::Resized(_)
                     | tauri::WindowEvent::Moved(_)
-                    | tauri::WindowEvent::Focused(_) => {
+                    | tauri::WindowEvent::Focused(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. } => {
                         events::push("window-state-changed", window_state_value(&tracked));
                     }
                     tauri::WindowEvent::CloseRequested { .. } => {

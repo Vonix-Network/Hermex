@@ -78,6 +78,7 @@ pub mod web_cron;
 pub mod web_files;
 pub mod web_fs;
 pub mod web_git;
+pub mod web_http;
 pub mod web_local_models;
 pub mod web_mcp;
 pub mod web_media;

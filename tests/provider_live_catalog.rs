@@ -3,9 +3,15 @@
 use hermes_agent_rs::provider::catalog;
 use hermes_agent_rs::provider::Usage;
 use serde_json::json;
+use std::sync::Mutex;
+
+static LIVE_CATALOG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn live_catalog_pricing_context_and_capabilities_override_static_fallback() {
+    let _guard = LIVE_CATALOG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     catalog::clear_live_catalog();
     let payload = json!({
         "data": [{
@@ -61,6 +67,9 @@ fn live_catalog_pricing_context_and_capabilities_override_static_fallback() {
 
 #[test]
 fn fetch_failure_backoff_suppresses_until_window_elapses() {
+    let _guard = LIVE_CATALOG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     catalog::clear_live_catalog();
     assert!(!catalog::live_fetch_suppressed("openrouter"));
     catalog::cache_live_fetch_failure("openrouter", std::time::Duration::from_secs(60));

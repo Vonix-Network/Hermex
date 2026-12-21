@@ -312,7 +312,7 @@ merged-tree gate per the "How a line is closed" rules.
   command dispatch remains a stub, so `/memory`/`/skills` review runs in the CLI REPL only.
   **evidence:** `src/config_defaults.yaml`, `src/provider/gemini.rs`, `src/provider.rs`,
   `src/write_approval.rs`, `src/tools/memory.rs`, `src/tools/skills.rs`, `src/cli/repl.rs`,
-  `tests/write_approval.rs` (12 passed), `tests/provider_gemini.rs`
+  `tests/write_approval.rs` (13 passed), `tests/provider_gemini.rs`
   (`gemini_url_helpers_and_header_merge_match_oracle`), `tests/tools_mem_parity.rs`,
   `tests/profile_tools.rs`, `tests/skills_parity.rs`, `tests/config_semantics.rs`;
   upstream `agent/gemini_urls.py`, `approval/write_approval.py`,

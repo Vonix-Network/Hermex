@@ -9507,7 +9507,8 @@ impl GatewayState {
         {
             return Err(quota_response(id, "text quota exceeded"));
         }
-        let gateway_capability = !session.toolsets.is_empty();
+        let gateway_capability =
+            !session.toolsets.is_empty() || matches!(session.source.as_str(), "desktop" | "webapp");
         if let Some(provider) = self.config.provider.clone().filter(|_| gateway_capability) {
             return self.prompt_submit_gateway_turn(
                 id,

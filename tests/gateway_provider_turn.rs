@@ -692,6 +692,53 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_empty_toolset_session_uses_provider_turn() {
+    let server = fixture_server(vec![fixture_response(final_body("desktop-hello"))]);
+    let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
+    let mut viewer = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut viewer).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let _ = call_ok(
+        &mut viewer,
+        1,
+        "client.capabilities",
+        json!({"server_requests": true}),
+    )
+    .await;
+    let created = call_ok(
+        &mut viewer,
+        2,
+        "session.create",
+        json!({"source": "desktop", "title": "desktop-chat"}),
+    )
+    .await;
+    let session_id = created["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "hello desktop", "input_id": "desktop-1"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started", "{receipt}");
+    let start = next_event(&mut viewer).await;
+    assert_eq!(start["params"]["type"], "message.start");
+    let complete = next_event(&mut viewer).await;
+    assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["payload"]["text"], "desktop-hello");
+    assert_eq!(complete["params"]["payload"]["status"], "complete");
+    let (requests, _raw_requests) = server.finish_with_raw();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["messages"][0]["content"], "hello desktop");
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gateway_route_owns_the_provider_turn_and_emits_the_existing_lifecycle() {
     let server = fixture_server(vec![fixture_response(final_body("hello-runtime"))]);
     let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;

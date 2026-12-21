@@ -398,6 +398,33 @@ fn skills_patch_stages_unified_diff_and_replays() {
 }
 
 #[test]
+fn skills_pending_diff_treats_crlf_and_lf_lines_as_changed() {
+    let home = temp_home("skill-crlf-diff");
+    let runtime = ToolRuntime::production_for_home(home.clone());
+    let crlf =
+        skill_content("crlf-skill", "CRLF skill.", "line one\nline two").replace('\n', "\r\n");
+    let created = skill(
+        &runtime,
+        json!({"action":"create","name":"crlf-skill","content":crlf}),
+    );
+    assert_eq!(created["success"], json!(true), "{created}");
+    write_approval::set_write_approval(&home, SKILLS, true).unwrap();
+
+    let lf = crlf.replace("\r\n", "\n");
+    let staged = skill(
+        &runtime,
+        json!({"action":"edit","name":"crlf-skill","content":lf}),
+    );
+    assert_eq!(staged["staged"], json!(true), "{staged}");
+    let id = staged["pending_id"].as_str().unwrap().to_owned();
+    let diff = write_approval::handle_pending_subcommand(&home, SKILLS, &["diff", &id]).unwrap();
+    assert!(diff.contains("-line one\r\n"), "{diff:?}");
+    assert!(diff.contains("-line two\r\n"), "{diff:?}");
+    assert!(diff.contains("+line one\n"), "{diff:?}");
+    assert!(diff.contains("+line two\n"), "{diff:?}");
+}
+
+#[test]
 fn skills_batch_stages_folds_and_approves() {
     let home = temp_home("skill-batch");
     write_approval::set_write_approval(&home, SKILLS, true).unwrap();

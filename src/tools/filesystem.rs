@@ -1021,9 +1021,38 @@ fn write_file_handler(
     Ok(Value::Object(result))
 }
 
+/// Python `str.splitlines(keepends=True)`: every line keeps its terminator (so a
+/// CRLF line and an LF line compare unequal) and the final un-terminated line is kept.
+fn split_lines_keepends(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        let end = match ch {
+            '\r' => {
+                if matches!(chars.peek(), Some((_, '\n'))) {
+                    let (next_index, next_char) = chars.next().unwrap();
+                    next_index + next_char.len_utf8()
+                } else {
+                    index + ch.len_utf8()
+                }
+            }
+            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}'
+            | '\u{2029}' => index + ch.len_utf8(),
+            _ => continue,
+        };
+        lines.push(&text[start..end]);
+        start = end;
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
 pub(crate) fn unified_diff(old: &str, new: &str, rel: &str) -> String {
-    let old_lines: Vec<&str> = old.lines().collect();
-    let new_lines: Vec<&str> = new.lines().collect();
+    let old_lines = split_lines_keepends(old);
+    let new_lines = split_lines_keepends(new);
     let header = format!("--- a/{rel}\n+++ b/{rel}\n");
     if old_lines.len().saturating_mul(new_lines.len()) > 4_000_000 {
         return format!("{header}@@ diff omitted for large file @@\n");
@@ -1135,9 +1164,18 @@ pub(crate) fn unified_diff(old: &str, new: &str, rel: &str) -> String {
         ));
         for op in &ops[start_idx..end_idx] {
             match op {
-                Op::Equal(old_index, _) => out.push_str(&format!(" {}\n", old_lines[*old_index])),
-                Op::Delete(old_index) => out.push_str(&format!("-{}\n", old_lines[*old_index])),
-                Op::Insert(new_index) => out.push_str(&format!("+{}\n", new_lines[*new_index])),
+                Op::Equal(old_index, _) => {
+                    out.push(' ');
+                    out.push_str(old_lines[*old_index]);
+                }
+                Op::Delete(old_index) => {
+                    out.push('-');
+                    out.push_str(old_lines[*old_index]);
+                }
+                Op::Insert(new_index) => {
+                    out.push('+');
+                    out.push_str(new_lines[*new_index]);
+                }
             }
         }
     }

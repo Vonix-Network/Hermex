@@ -1,12 +1,13 @@
-//! Local Models status/catalog/jobs/actions. No runtime or model server is bundled
-//! with this build; every route returns the typed idle/signed-out rows upstream uses.
+//! Local Models status/catalog/jobs/actions backed by the profile config and an
+//! optional Ollama-compatible server probed with a bounded timeout.
 
 use crate::home::ProfileHome;
-use crate::web_common::{config_file, detail, json_body, require_method};
+use crate::web_common::{config_file, detail, env_value, json_body, require_method};
 use crate::web_server::{Request, Response};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
     let path = request.path.as_str();
@@ -50,6 +51,10 @@ fn human_gb(bytes: u64) -> String {
 fn models_dir() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
     Path::new(&home).join(".hermes").join("models")
+}
+
+fn jobs_path(home: &ProfileHome) -> std::path::PathBuf {
+    home.home.join("local_models_jobs.json")
 }
 
 fn staged_rows() -> Vec<Value> {
@@ -97,7 +102,19 @@ fn route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let models = staged_rows();
+            let probe = probe_server(home);
+            let mut models = probe.models;
+            if !probe.running {
+                models = staged_rows();
+            }
+            let runtime_backend = if probe.running {
+                Some("ollama".to_owned())
+            } else {
+                section
+                    .get("runtime_backend")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
             Response::json(
                 200,
                 &json!({
@@ -105,10 +122,11 @@ fn route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
                     "tag": null,
                     "configured_tag": null,
                     "update_available": false,
-                    "runtime_installed": false,
-                    "runtime_backend": null,
-                    "server_running": false,
-                    "server_base_url": null,
+                    "runtime_installed": probe.running,
+                    "runtime_backend": runtime_backend,
+                    "server_running": probe.running,
+                    "server_base_url": configured_server_url(home).or_else(|| probe.running.then(|| probe.url.clone())),
+                    "server_error": probe.error,
                     "active_model_id": null,
                     "loaded_models": {},
                     "loading": {},
@@ -142,25 +160,80 @@ fn route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
             if let Err(response) = require_method(request, &["GET"]) {
                 return response;
             }
-            Response::json(200, &json!({"models": []}))
+            let cfg = config_file(home);
+            let models = cfg
+                .get("local_models")
+                .and_then(|section| section.get("catalog"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            Response::json(200, &json!({"models": models}))
         }
         "/jobs" => {
             if let Err(response) = require_method(request, &["GET"]) {
                 return response;
             }
-            Response::json(200, &json!({"jobs": []}))
+            let jobs = crate::web_common::read_json_file(&jobs_path(home))
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default();
+            Response::json(200, &json!({"jobs": jobs}))
         }
         "/search" => {
             if let Err(response) = require_method(request, &["GET"]) {
                 return response;
             }
-            Response::json(200, &json!({"hits": []}))
+            let query = request
+                .query_param("q")
+                .or_else(|| request.query_param("query"))
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let probe = probe_server(home);
+            let mut hits = probe.models;
+            if hits.is_empty() {
+                hits = staged_rows();
+            }
+            if !query.is_empty() {
+                hits.retain(|row| {
+                    let haystack = row
+                        .get("model_id")
+                        .or_else(|| row.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    haystack.contains(&query)
+                });
+            }
+            Response::json(200, &json!({"hits": hits}))
         }
         "/search/files" => {
             if let Err(response) = require_method(request, &["GET"]) {
                 return response;
             }
-            Response::json(200, &json!({"files": []}))
+            let query = request
+                .query_param("q")
+                .or_else(|| request.query_param("query"))
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let mut files: Vec<Value> = staged_rows()
+                .into_iter()
+                .filter(|row| {
+                    query.is_empty()
+                        || row
+                            .get("model_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .contains(&query)
+                })
+                .collect();
+            files.sort_by(|a, b| {
+                a.get("path")
+                    .and_then(Value::as_str)
+                    .cmp(&b.get("path").and_then(Value::as_str))
+            });
+            Response::json(200, &json!({"files": files}))
         }
         "/runtime/install" => {
             if let Err(response) = require_method(request, &["POST"]) {
@@ -194,30 +267,30 @@ fn route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
                 return response;
             }
             let body = json_body(request).unwrap_or_else(|_| json!({}));
-            if body
+            let job_id = body
                 .get("job_id")
                 .and_then(Value::as_str)
-                .map(str::is_empty)
-                .unwrap_or(true)
-            {
+                .map(str::trim)
+                .unwrap_or("");
+            if job_id.is_empty() {
                 return detail(422, "job_id is required");
             }
-            Response::json(200, &json!({"ok": true, "paused": false}))
+            detail(404, format!("job not found: {job_id}"))
         }
         "/download/resume" => {
             if let Err(response) = require_method(request, &["POST"]) {
                 return response;
             }
             let body = json_body(request).unwrap_or_else(|_| json!({}));
-            if body
+            let job_id = body
                 .get("job_id")
                 .and_then(Value::as_str)
-                .map(str::is_empty)
-                .unwrap_or(true)
-            {
+                .map(str::trim)
+                .unwrap_or("");
+            if job_id.is_empty() {
                 return detail(422, "job_id is required");
             }
-            Response::json(200, &json!({"ok": true, "resumed": false}))
+            detail(404, format!("job not found: {job_id}"))
         }
         "/quickstart" => {
             if let Err(response) = require_method(request, &["POST"]) {
@@ -242,13 +315,70 @@ fn route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
             if !matches!(action.as_str(), "start" | "stop") {
                 return detail(400, "action must be 'stop' or 'start'");
             }
-            Response::json(200, &json!({"ok": true, "action": action}))
+            let probe = probe_server(home);
+            if action == "start" {
+                if probe.running {
+                    return Response::json(
+                        200,
+                        &json!({"ok": true, "action": "start", "already_running": true, "server_base_url": probe.url}),
+                    );
+                }
+                return detail(
+                    503,
+                    "No local model runtime is installed for this profile. Start the Ollama-compatible server externally or configure local_models.server_url.",
+                );
+            }
+            if !probe.running {
+                return detail(409, "local server is not running");
+            }
+            detail(
+                409,
+                format!(
+                    "The local model server at {} is externally managed and cannot be stopped from Hermes.",
+                    probe.url
+                ),
+            )
         }
         "/eject" => {
             if let Err(response) = require_method(request, &["POST"]) {
                 return response;
             }
-            detail(409, "local server is not running")
+            let probe = probe_server(home);
+            if !probe.running {
+                return detail(409, "local server is not running");
+            }
+            let body = json_body(request).unwrap_or_else(|_| json!({}));
+            let model_id = body
+                .get("model_id")
+                .or_else(|| body.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if model_id.is_empty() {
+                return detail(422, "model_id is required");
+            }
+            let target = format!("{}/api/generate", probe.url);
+            match crate::web_http::request_json(
+                "POST",
+                &target,
+                &[],
+                Some(&json!({"model": model_id, "keep_alive": 0})),
+                Duration::from_secs(5),
+                1024 * 1024,
+            ) {
+                Ok(response) if response.is_success() => Response::json(
+                    200,
+                    &json!({"ok": true, "ejected": model_id, "model_id": model_id}),
+                ),
+                Ok(response) => detail(
+                    502,
+                    format!(
+                        "Local model server rejected the eject request with HTTP {}.",
+                        response.status
+                    ),
+                ),
+                Err(error) => detail(502, format!("Local model server request failed: {error}")),
+            }
         }
         "/activate" => {
             if let Err(response) = require_method(request, &["POST"]) {
@@ -299,12 +429,44 @@ fn route(request: &Request, home: &ProfileHome, rest: &str) -> Response {
             if path.is_empty() || !path.to_ascii_lowercase().ends_with(".gguf") {
                 return detail(422, "Pick a .gguf model file");
             }
-            if !Path::new(path).is_file() {
+            let source = Path::new(path);
+            if !source.is_file() {
                 return detail(422, "Pick a .gguf model file");
             }
-            detail(
-                503,
-                "Local model sideloading is not enabled for this profile.",
+            let Some(file_name) = source.file_name().and_then(|name| name.to_str()) else {
+                return detail(422, "Pick a .gguf model file");
+            };
+            let dir = models_dir();
+            if let Err(error) = fs::create_dir_all(&dir) {
+                return detail(500, error.to_string());
+            }
+            let dest = dir.join(file_name);
+            if dest.exists() {
+                return detail(409, format!("{file_name} is already staged"));
+            }
+            let linked = fs::hard_link(source, &dest).is_ok() || {
+                #[cfg(unix)]
+                {
+                    std::os::unix::fs::symlink(source, &dest).is_ok()
+                }
+                #[cfg(not(unix))]
+                {
+                    false
+                }
+            };
+            if !linked {
+                return detail(
+                    500,
+                    "Could not stage the model file in the local models directory.",
+                );
+            }
+            Response::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "model_id": file_name.trim_end_matches(".gguf"),
+                    "path": dest.to_string_lossy(),
+                }),
             )
         }
         _ => {

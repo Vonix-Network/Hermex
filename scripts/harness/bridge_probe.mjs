@@ -44,6 +44,17 @@ await check('connections registry list/save', async () => {
   assert.equal(saved.ok, true);
   assert.equal(saved.registry.primary, 'work');
 });
+await check('preparedSubmissions journal roundtrip', async () => {
+  const initial = JSON.parse(await bridge.preparedSubmissions.read());
+  assert.equal(typeof initial, 'object');
+  assert.equal(Array.isArray(initial), false);
+  await bridge.preparedSubmissions.update('k1', JSON.stringify({ id: '1' }));
+  const after = await bridge.preparedSubmissions.compareAndSet('k1', JSON.stringify({ id: '1' }), null);
+  assert.equal(after.applied, true);
+  assert.equal(after.current, null);
+  const cleared = JSON.parse(await bridge.preparedSubmissions.read());
+  assert.equal('k1' in cleared, false);
+});
 await check('gatewayService exposes typed methods', async () => {
   const state = await bridge.gatewayService.get();
   assert.equal(typeof state.enabled, 'boolean');

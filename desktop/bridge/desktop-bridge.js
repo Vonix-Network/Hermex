@@ -586,6 +586,19 @@
       return () => minimizeToTrayListeners.delete(callback);
     }
   };
+  const preparedJournalKey = 'hermes.desktop.preparedSubmissions.v1';
+  const readPreparedJournal = () => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(preparedJournalKey) || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+  const writePreparedJournal = journal => {
+    try { localStorage.setItem(preparedJournalKey, JSON.stringify(journal)); } catch {}
+  };
+
   const gapStubs = {
     minimizeToTray,
     revealLogs: () => call('hermes:logs:reveal'),

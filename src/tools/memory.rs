@@ -14,9 +14,13 @@
 //! Deliberate fail-closed divergences from the oracle, documented in the
 //! port result: secret-like payloads are rejected with the runtime redaction
 //! shapes (the oracle additionally runs a prompt-injection threat scan that
-//! has no Rust equivalent in this lane, and approval staging gates), and an
+//! has no Rust equivalent in this lane), and an
 //! oversized-entry drifted file refuses writes instead of taking a `.bak`
 //! snapshot. Typography-folded span locating is ported.
+//!
+//! Writes are gated by `memory.write_approval` via `write_approval`: when on,
+//! the validated write is pinned and staged under `pending/memory/` for
+//! `/memory pending|approve|reject` review instead of touching the store.
 
 use super::profile::{
     atomic_write_private, bound_home, char_len, ensure_real_dir, read_bounded_text, secret_like,
@@ -453,6 +457,67 @@ fn legacy_missing_old_text(action: &str, current: &[String], limit: usize) -> Va
     })
 }
 
+fn stage_legacy_write(
+    home: &ProfileHome,
+    target: &str,
+    action: &str,
+    content: &str,
+    old_text: &str,
+    matched_entry: Option<&str>,
+) -> Option<Value> {
+    let decision = crate::write_approval::evaluate_gate(home, crate::write_approval::MEMORY);
+    if decision.allow {
+        return None;
+    }
+    if decision.blocked {
+        return Some(error_payload(&decision.message));
+    }
+    let label = if target == "user" {
+        "user profile"
+    } else {
+        "memory"
+    };
+    let (summary, detail) = match action {
+        "add" => (format!("add to {label}"), content.trim().to_owned()),
+        "remove" => (format!("remove from {label}"), old_text.trim().to_owned()),
+        "patch" => (
+            format!("patch in {label}"),
+            format!(
+                "entry matching: {old_text}\nspan '{old_text}' becomes: {content} (rest of the entry is kept)"
+            ),
+        ),
+        _ => (
+            format!("{action} in {label}"),
+            if old_text.trim().is_empty() {
+                content.trim().to_owned()
+            } else {
+                format!(
+                    "entry matching: {old_text}\nwhole entry becomes: {content}"
+                )
+            },
+        ),
+    };
+    let clipped: String = detail.chars().take(120).collect();
+    let stage_summary = format!("{summary}: {clipped}");
+    let mut payload = json!({
+        "action": action,
+        "target": target,
+        "content": content,
+        "old_text": old_text,
+    });
+    if let Some(entry) = matched_entry {
+        payload["matched_entry"] = json!(entry);
+    }
+    let record = crate::write_approval::stage_write(
+        home,
+        crate::write_approval::MEMORY,
+        payload,
+        &stage_summary,
+        &crate::write_approval::current_origin(),
+    );
+    Some(crate::write_approval::staged_response(&record, &decision))
+}
+
 /// Apply the legacy (flat single-op) call. Returns the final response payload.
 fn run_legacy(
     home: &ProfileHome,
@@ -460,6 +525,8 @@ fn run_legacy(
     action: &str,
     content: &str,
     old_text: &str,
+    gated: bool,
+    matched_entry: Option<&str>,
 ) -> Value {
     if action.is_empty() {
         return error_payload(MISSING_OPERATIONS);
@@ -510,6 +577,7 @@ fn run_legacy(
     let mut working = current.clone();
     let mut message = String::new();
     let mut extra = Map::new();
+    let mut staged_pin: Option<String> = matched_entry.map(str::to_owned);
     match action {
         "add" => {
             let content = content.trim();
@@ -545,30 +613,44 @@ fn run_legacy(
             if lookup.trim().is_empty() {
                 return error_payload("old_text cannot be empty.");
             }
-            let index = match find_unique_match(&current, lookup) {
-                MatchOutcome::Found(index) => index,
-                MatchOutcome::Ambiguous => {
-                    return json!({
-                        "success": false,
-                        "error": format!("Multiple entries matched '{lookup}'. Be more specific."),
-                        "matches": ambiguous_matches(&current, lookup),
-                    });
-                }
-                MatchOutcome::None => {
-                    let (error, closest) = no_match_message(&current, lookup, action);
-                    let mut payload = json!({
-                        "success": false,
-                        "error": error,
-                        "current_entries": current,
-                    });
-                    if !closest.is_empty() {
-                        payload["closest_entries"] = json!(closest);
+            let index = if let Some(pin) = matched_entry {
+                match working.iter().position(|entry| entry == pin) {
+                    Some(found) => found,
+                    None => {
+                        return error_payload(&format!(
+                            "Entry changed since it was staged, so this write was not applied: '{pin}' is no longer in memory as reviewed. Recreate the change against the current entry or reject it; the pending record has been preserved."
+                        ));
                     }
-                    return payload;
+                }
+            } else {
+                match find_unique_match(&current, lookup) {
+                    MatchOutcome::Found(index) => index,
+                    MatchOutcome::Ambiguous => {
+                        return json!({
+                            "success": false,
+                            "error": format!("Multiple entries matched '{lookup}'. Be more specific."),
+                            "matches": ambiguous_matches(&current, lookup),
+                        });
+                    }
+                    MatchOutcome::None => {
+                        let (error, closest) = no_match_message(&current, lookup, action);
+                        let mut payload = json!({
+                            "success": false,
+                            "error": error,
+                            "current_entries": current,
+                        });
+                        if !closest.is_empty() {
+                            payload["closest_entries"] = json!(closest);
+                        }
+                        return payload;
+                    }
                 }
             };
             if action == "remove" {
                 let removed = working.remove(index);
+                if staged_pin.is_none() {
+                    staged_pin = Some(removed.clone());
+                }
                 message = "Entry removed.".to_owned();
                 extra.insert("removed_entry".to_owned(), json!(removed));
             } else {
@@ -576,6 +658,9 @@ fn run_legacy(
                     return error_payload(&format!("new_text cannot be empty. {PATCH_DROP_HINT}"));
                 }
                 let entry = current[index].clone();
+                if staged_pin.is_none() {
+                    staged_pin = Some(entry.clone());
+                }
                 let occurrences = span_occurrences(&entry, lookup);
                 if occurrences > 1 {
                     return error_payload(&format!(
@@ -613,6 +698,18 @@ fn run_legacy(
     }
 
     if working != current {
+        if gated {
+            if let Some(staged) = stage_legacy_write(
+                home,
+                target,
+                action,
+                content,
+                old_text,
+                staged_pin.as_deref(),
+            ) {
+                return staged;
+            }
+        }
         let dir = home.home.join("memories");
         if let Err(error) = ensure_real_dir(&dir) {
             return error_payload(&format!("Refusing to write: {error}. Nothing was written."));
@@ -638,7 +735,71 @@ fn run_legacy(
 }
 
 /// Apply a non-empty batch atomically against the final budget.
-fn run_batch(home: &ProfileHome, target: &str, raw_ops: &[Value]) -> Value {
+fn stage_batch_write(
+    home: &ProfileHome,
+    target: &str,
+    raw_ops: &[Value],
+    ops: &[Op],
+    matched: &[Option<String>],
+) -> Option<Value> {
+    let decision = crate::write_approval::evaluate_gate(home, crate::write_approval::MEMORY);
+    if decision.allow {
+        return None;
+    }
+    if decision.blocked {
+        return Some(error_payload(&decision.message));
+    }
+    let label = if target == "user" {
+        "user profile"
+    } else {
+        "memory"
+    };
+    let summary = format!("apply {} op(s) to {label}", ops.len());
+    let mut detail_lines: Vec<String> = Vec::with_capacity(ops.len());
+    let mut payload_ops: Vec<Value> = Vec::with_capacity(ops.len());
+    for (index, (raw, op)) in raw_ops.iter().zip(ops.iter()).enumerate() {
+        let mut object = raw.as_object().cloned().unwrap_or_default();
+        let action = op.action.as_str();
+        match action {
+            "replace" | "remove" | "patch" => {
+                if let Some(Some(entry)) = matched.get(index) {
+                    object.insert("matched_entry".to_owned(), json!(entry));
+                }
+                if action == "remove" {
+                    detail_lines.push(format!("- remove: {}", op.old_text.trim()));
+                } else if action == "patch" {
+                    detail_lines.push(format!(
+                        "- patch span '{}' -> '{}' (rest of the entry is kept)",
+                        op.old_text.trim(),
+                        op.content.trim()
+                    ));
+                } else {
+                    detail_lines.push(format!("- {}: {}", action, op.content.trim()));
+                }
+            }
+            _ => detail_lines.push(format!("- {action}: {}", op.content.trim())),
+        }
+        payload_ops.push(Value::Object(object));
+    }
+    let detail = detail_lines.join("\n");
+    let clipped: String = detail.chars().take(120).collect();
+    let stage_summary = format!("{summary}: {clipped}");
+    let payload = json!({
+        "action": "batch",
+        "target": target,
+        "operations": payload_ops,
+    });
+    let record = crate::write_approval::stage_write(
+        home,
+        crate::write_approval::MEMORY,
+        payload,
+        &stage_summary,
+        &crate::write_approval::current_origin(),
+    );
+    Some(crate::write_approval::staged_response(&record, &decision))
+}
+
+fn run_batch(home: &ProfileHome, target: &str, raw_ops: &[Value], gated: bool) -> Value {
     let limit = limits_for(target);
     let current = match load_entries(home, target) {
         Ok(entries) => entries,
@@ -873,6 +1034,11 @@ fn run_batch(home: &ProfileHome, target: &str, raw_ops: &[Value]) -> Value {
     }
 
     if working != current {
+        if gated {
+            if let Some(staged) = stage_batch_write(home, target, raw_ops, &ops, &matched) {
+                return staged;
+            }
+        }
         let dir = home.home.join("memories");
         if let Err(error) = ensure_real_dir(&dir) {
             return error_payload(&format!("Refusing to write: {error}. Nothing was written."));
@@ -930,26 +1096,31 @@ fn run_batch(home: &ProfileHome, target: &str, raw_ops: &[Value]) -> Value {
 fn memory_handler(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
     context.check()?;
     let home = bound_home(context)?;
+    Ok(memory_request(&home, arguments, true))
+}
 
+/// Core memory tool body. `gated` is false only when replaying an approved
+/// pending write (`apply_memory_pending`) so the gate is not re-entered.
+fn memory_request(home: &ProfileHome, arguments: &Value, gated: bool) -> Value {
     // Target validation happens before any store access or operation checks.
     let target_value = arguments.get("target");
     if target_value.is_none() || matches!(target_value, Some(Value::Null)) {
-        return Ok(error_payload(MISSING_TARGET));
+        return error_payload(MISSING_TARGET);
     }
     let target = match target_value.and_then(Value::as_str) {
         Some(target) if matches!(target, "memory" | "user") => target.to_owned(),
         Some(target) => {
-            return Ok(error_payload(&format!(
+            return error_payload(&format!(
                 "Invalid memory target '{target}'. Use 'memory' or 'user'."
-            )));
+            ));
         }
         None => {
             let rendered = target_value
                 .map(|value| value.to_string().trim_matches('"').to_owned())
                 .unwrap_or_default();
-            return Ok(error_payload(&format!(
+            return error_payload(&format!(
                 "Invalid memory target '{rendered}'. Use 'memory' or 'user'."
-            )));
+            ));
         }
     };
 
@@ -959,22 +1130,22 @@ fn memory_handler(context: &ToolContext, arguments: &Value) -> Result<Value, Too
             if let Some(object) = op.as_object() {
                 if let Some(nested) = object.get("target") {
                     if !nested.is_null() && nested.as_str() != Some(target.as_str()) {
-                        return Ok(error_payload(&format!(
+                        return error_payload(&format!(
                             "Operation {} names a different target than the one at the top level. One call writes one store: retry with separate calls for different stores. Nothing was written or staged.",
                             index + 1
-                        )));
+                        ));
                     }
                 }
             }
         }
     }
 
-    if !store_enabled(&home, &target) {
-        return Ok(json!({
+    if !store_enabled(home, &target) {
+        return json!({
             "success": false,
             "error": format!("Built-in {} writes are disabled in memory config.", label_for(&target)),
             "target": target,
-        }));
+        });
     }
 
     // Decide batch vs legacy the way Python truthiness does: an empty `operations`
@@ -987,9 +1158,9 @@ fn memory_handler(context: &ToolContext, arguments: &Value) -> Result<Value, Too
         Some(Value::String(s)) if s.is_empty() => None,
         Some(Value::Number(n)) if n.as_f64() == Some(0.0) => None,
         Some(_) => {
-            return Ok(error_payload(
+            return error_payload(
                 "operations must be a list of {action, content?, old_text?} objects.",
-            ));
+            );
         }
         _ => None,
     };
@@ -1001,9 +1172,9 @@ fn memory_handler(context: &ToolContext, arguments: &Value) -> Result<Value, Too
                 .and_then(Value::as_str)
                 == Some("replace")
         }) {
-            return Ok(error_payload(REPLACE_REMOVED));
+            return error_payload(REPLACE_REMOVED);
         }
-        return Ok(run_batch(&home, &target, list));
+        return run_batch(home, &target, list, gated);
     }
 
     let action = arguments
@@ -1028,5 +1199,61 @@ fn memory_handler(context: &ToolContext, arguments: &Value) -> Result<Value, Too
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    Ok(run_legacy(&home, &target, &action, &content, &old_text))
+    let matched_entry = arguments
+        .get("matched_entry")
+        .and_then(Value::as_str)
+        .filter(|entry| !entry.is_empty());
+    run_legacy(
+        home,
+        &target,
+        &action,
+        &content,
+        &old_text,
+        gated,
+        matched_entry,
+    )
+}
+
+fn payload_destructive_ops(payload: &Value) -> Vec<&Value> {
+    if payload.get("action").and_then(Value::as_str) == Some("batch") {
+        payload
+            .get("operations")
+            .and_then(Value::as_array)
+            .map(|ops| {
+                ops.iter()
+                    .filter(|op| {
+                        op.get("action")
+                            .and_then(Value::as_str)
+                            .map(|action| matches!(action, "replace" | "remove" | "patch"))
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        payload
+            .get("action")
+            .and_then(Value::as_str)
+            .filter(|action| matches!(*action, "replace" | "remove" | "patch"))
+            .map(|_| vec![payload])
+            .unwrap_or_default()
+    }
+}
+
+/// Replay an approved pending payload without re-entering the gate. Destructive
+/// operations must carry a pinned `matched_entry`; pre-pinning records are
+/// refused rather than applied against potentially different entries.
+pub(crate) fn apply_memory_pending(home: &ProfileHome, payload: &Value) -> Value {
+    let unpinned = payload_destructive_ops(payload).into_iter().any(|op| {
+        op.get("matched_entry")
+            .and_then(Value::as_str)
+            .map(str::is_empty)
+            .unwrap_or(true)
+    });
+    if unpinned {
+        return error_payload(
+            "This destructive pending write predates entry pinning and cannot be verified; nothing was applied. Reject it and recreate the change.",
+        );
+    }
+    memory_request(home, payload, false)
 }

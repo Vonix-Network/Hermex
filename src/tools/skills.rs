@@ -4,7 +4,11 @@
 //! Fail-closed divergences: profile `skills/` root only (no external/project/
 //! plugin tiers); symlinks are refused; secret-like content is rejected before
 //! disk; patch matching is exact-substring (no fuzzy similarity tiers or
-//! read-before-write guard); no approval staging or mutation ledger.
+//! read-before-write guard); no mutation ledger.
+//!
+//! `skills.write_approval` gates every `skill_manage` write: when on, a
+//! validated flat call or batch is staged under `pending/skills/` for
+//! `/skills pending|diff|approve|reject` review instead of touching disk.
 
 use super::profile::{atomic_write_private, bound_home, char_len, ensure_real_dir, secret_like};
 use super::{
@@ -1960,13 +1964,181 @@ fn batch_handler(home: &crate::home::ProfileHome, root: &Path, arguments: &Value
     json!({"success": true, "operations_applied": results.len(), "results": results})
 }
 
+fn run_skill_manage_ungated(home: &crate::home::ProfileHome, arguments: &Value) -> Value {
+    let root = root_of(home);
+    match arguments.get("operations") {
+        Some(v) if !v.is_null() => batch_handler(home, &root, arguments),
+        _ => flat_handler(home, &root, arguments),
+    }
+}
+
+fn stage_skill_write(home: &crate::home::ProfileHome, arguments: &Value) -> Value {
+    let decision = crate::write_approval::evaluate_gate(home, crate::write_approval::SKILLS);
+    if decision.allow {
+        return run_skill_manage_ungated(home, arguments);
+    }
+    if decision.blocked {
+        return err(&decision.message);
+    }
+    let root = root_of(home);
+    let is_batch = matches!(arguments.get("operations"), Some(v) if !v.is_null());
+    if is_batch {
+        let Some(operations) = arguments.get("operations").and_then(Value::as_array) else {
+            return err("operations must be a non-empty array.");
+        };
+        if operations.is_empty() {
+            return err("operations must be a non-empty array.");
+        }
+        if operations.len() > 20 {
+            return err("operations is capped at 20 ops per call.");
+        }
+        let default_name = arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let has_delete = operations
+            .iter()
+            .any(|op| op.get("action").and_then(Value::as_str) == Some("delete"));
+        let (payload, gist) = if has_delete {
+            if operations.len() != 1 {
+                return err("delete must be the SOLE op in its call — it doesn't compose with other ops' rollback.");
+            }
+            let op = &operations[0];
+            let nm = op
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or(default_name);
+            let Some(nm) = nm else {
+                return err("operations[0] (delete) needs a 'name'.");
+            };
+            (
+                crate::write_approval::flat_skill_payload("delete", nm, op),
+                crate::write_approval::skill_gist("delete", nm, "", "", "", ""),
+            )
+        } else {
+            let actions = match batch_validate(&root, operations, default_name) {
+                Ok(actions) => actions,
+                Err(error) => return err(&error),
+            };
+            if let Err(error) = check_clobber(operations, &actions) {
+                return err(&error);
+            }
+            let acts: Vec<&str> = actions.iter().map(|(action, _)| action.as_str()).collect();
+            let names: BTreeSet<&str> = actions.iter().map(|(_, name)| name.as_str()).collect();
+            let joined_names: Vec<&str> = names.into_iter().collect();
+            let gist = format!(
+                "batch({} ops: {}) on {}",
+                operations.len(),
+                acts.join(", "),
+                joined_names.join(", ")
+            );
+            (json!({"action": "batch", "operations": operations}), gist)
+        };
+        let record = crate::write_approval::stage_write(
+            home,
+            crate::write_approval::SKILLS,
+            payload,
+            &gist,
+            &crate::write_approval::current_origin(),
+        );
+        let mut response = crate::write_approval::staged_response(&record, &decision);
+        response["gist"] = json!(gist);
+        return response;
+    }
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    // The oracle gates only known actions; an unknown action fails normally instead
+    // of staging something approval could never apply.
+    if !matches!(
+        action,
+        "create" | "edit" | "patch" | "delete" | "write_file" | "remove_file"
+    ) {
+        return run_skill_manage_ungated(home, arguments);
+    }
+    let name = arguments.get("name").and_then(Value::as_str).unwrap_or("");
+    let gist = crate::write_approval::skill_gist(
+        action,
+        name,
+        arguments
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        arguments
+            .get("file_path")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        arguments
+            .get("old_string")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        arguments
+            .get("new_string")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    );
+    let payload = crate::write_approval::flat_skill_payload(action, name, arguments);
+    let record = crate::write_approval::stage_write(
+        home,
+        crate::write_approval::SKILLS,
+        payload,
+        &gist,
+        &crate::write_approval::current_origin(),
+    );
+    let mut response = crate::write_approval::staged_response(&record, &decision);
+    response["gist"] = json!(gist);
+    response
+}
+
+/// Skill install directory for `/skills diff` base lookup.
+pub(crate) fn installed_skill_dir(home: &crate::home::ProfileHome, name: &str) -> Option<PathBuf> {
+    find_skill(&root_of(home), name).map(|entry| entry.dir)
+}
+
+/// Replay an approved skill pending payload through the normal handler with the
+/// write gate bypassed.
+pub(crate) fn apply_skill_pending(home: &crate::home::ProfileHome, payload: &Value) -> Value {
+    let mut arguments = Map::new();
+    let action = payload.get("action").cloned().unwrap_or_else(|| json!(""));
+    let name = payload.get("name").cloned().unwrap_or_else(|| json!(""));
+    arguments.insert("action".to_owned(), action);
+    arguments.insert("name".to_owned(), name);
+    for key in [
+        "content",
+        "category",
+        "file_path",
+        "file_content",
+        "old_string",
+        "new_string",
+        "absorbed_into",
+    ] {
+        if let Some(value) = payload.get(key) {
+            if !value.is_null() {
+                arguments.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+    if let Some(replace_all) = payload.get("replace_all") {
+        arguments.insert("replace_all".to_owned(), replace_all.clone());
+    }
+    if let Some(operations) = payload.get("operations") {
+        if !operations.is_null() {
+            arguments.insert("operations".to_owned(), operations.clone());
+        }
+    }
+    run_skill_manage_ungated(home, &Value::Object(arguments))
+}
+
 fn skill_manage_handler(context: &ToolContext, arguments: &Value) -> Result<Value, ToolError> {
     context.check()?;
     let home = bound_home(context)?;
-    let root = root_of(&home);
-    let value = match arguments.get("operations") {
-        Some(v) if !v.is_null() => batch_handler(&home, &root, arguments),
-        _ => flat_handler(&home, &root, arguments),
-    };
+    let value =
+        if crate::write_approval::write_approval_enabled(&home, crate::write_approval::SKILLS) {
+            stage_skill_write(&home, arguments)
+        } else {
+            run_skill_manage_ungated(&home, arguments)
+        };
     Ok(value)
 }

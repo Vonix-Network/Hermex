@@ -1021,7 +1021,7 @@ fn write_file_handler(
     Ok(Value::Object(result))
 }
 
-fn unified_diff(old: &str, new: &str, rel: &str) -> String {
+pub(crate) fn unified_diff(old: &str, new: &str, rel: &str) -> String {
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
     let header = format!("--- a/{rel}\n+++ b/{rel}\n");

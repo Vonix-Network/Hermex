@@ -256,7 +256,7 @@ fn handle_slash(
     let output = match name {
         "exit" | "quit" => return Ok(SlashOutcome::Exit),
         "help" => {
-            "Slash commands:\n  /help                 Show this help\n  /exit, /quit          Leave the REPL\n  /clear                Clear the screen\n  /history              Show input history\n  /model [provider/model] Show or set the default model\n  /models               List configured providers\n  /sessions             List recent sessions\n  /resume <session-id>  Resume a session\n  /new                  Start a new session\n  /status               Show profile and model status\n  /doctor               Show doctor preflight checks\n  /update               Show update guidance\n  /config               Show config path\n".to_owned()
+            "Slash commands:\n  /help                 Show this help\n  /exit, /quit          Leave the REPL\n  /clear                Clear the screen\n  /history              Show input history\n  /model [provider/model] Show or set the default model\n  /models               List configured providers\n  /sessions             List recent sessions\n  /resume <session-id>  Resume a session\n  /new                  Start a new session\n  /status               Show profile and model status\n  /doctor               Show doctor preflight checks\n  /update               Show update guidance\n  /config               Show config path\n  /memory [pending|approve|reject|approval]  Review pending memory writes\n  /skills pending|diff|approve|reject|approval  Review pending skill writes\n".to_owned()
         }
         "clear" => {
             if std::io::stdout().is_terminal() {
@@ -341,6 +341,43 @@ fn handle_slash(
         }
         "config" => format!("{}\n", home.config_path().display()),
         "version" => format!("hermes {}\n", crate::operations::RELEASE_VERSION),
+        "memory" => {
+            let args: Vec<&str> = argument.split_whitespace().collect();
+            let body = crate::write_approval::handle_pending_subcommand(
+                home,
+                crate::write_approval::MEMORY,
+                &args,
+            )
+            .unwrap_or_else(|| {
+                "Unknown /memory subcommand. Use: pending, approve, reject, approval.".to_owned()
+            });
+            format!("{body}\n")
+        }
+        "skills" => {
+            let args: Vec<&str> = argument.split_whitespace().collect();
+            const REVIEW_WORDS: [&str; 9] = [
+                "pending", "approve", "apply", "reject", "deny", "drop", "diff", "approval",
+                "mode",
+            ];
+            let is_review = args
+                .first()
+                .map(|word| REVIEW_WORDS.contains(&word.to_ascii_lowercase().as_str()))
+                .unwrap_or(false);
+            if is_review {
+                let body = crate::write_approval::handle_pending_subcommand(
+                    home,
+                    crate::write_approval::SKILLS,
+                    &args,
+                )
+                .unwrap_or_else(|| {
+                    "Unknown /skills subcommand. Use: pending, diff, approve, reject, approval."
+                        .to_owned()
+                });
+                format!("{body}\n")
+            } else {
+                "Unknown command: /skills. Type /help for commands.\n".to_owned()
+            }
+        }
         other => format!("Unknown command: /{other}. Type /help for commands.\n"),
     };
     Ok(SlashOutcome::Continue(output))

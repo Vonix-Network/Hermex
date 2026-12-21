@@ -301,14 +301,22 @@ merged-tree gate per the "How a line is closed" rules.
   pairing store, placeholder-token log prefix removal, config placeholder/default deltas.
   Implemented: Gemini/Vertex URL helpers and checks in `src/provider/gemini.rs`; shared
   case-insensitive `merge_headers_ci` in `src/provider.rs` used by provider request and plugin
-  outbound header builders. Config defaults (`ssh_sync_files`, `ssh_passthrough_env`,
-  `prompt_suggestions`, model catalog URL) are ported; approval pending store, payload-too-large
-  classifier, per-profile pairing store and log-prefix removal have no concurrent Rust subsystem
-  and remain recorded gaps.
+  outbound header builders; write-approval gate + pending store (`src/write_approval.rs`) wired
+  into `memory` and `skill_manage` (`src/tools/memory.rs`, `src/tools/skills.rs`) with CLI REPL
+  `/memory` and `/skills` review subcommands (`src/cli/repl.rs`). Config defaults
+  (`ssh_sync_files`, `ssh_passthrough_env`, `prompt_suggestions`, model catalog URL) are ported.
+  Payload-too-large classifier, per-profile pairing store and log-prefix removal have no
+  concurrent Rust subsystem and remain recorded gaps. Write-approval divergences: foreground
+  memory writes stage instead of prompting inline (no interactive tool-time approval callback);
+  `current_origin()` is `foreground` (no background-review provenance); gateway `slash.exec`
+  command dispatch remains a stub, so `/memory`/`/skills` review runs in the CLI REPL only.
   **evidence:** `src/config_defaults.yaml`, `src/provider/gemini.rs`, `src/provider.rs`,
-  `tests/provider_gemini.rs` (`gemini_url_helpers_and_header_merge_match_oracle`);
-  upstream `agent/gemini_urls.py`, `approval/write_approval.py`, `agent/header_merge.py`,
-  `agent/error_classifier.py`.
+  `src/write_approval.rs`, `src/tools/memory.rs`, `src/tools/skills.rs`, `src/cli/repl.rs`,
+  `tests/write_approval.rs` (12 passed), `tests/provider_gemini.rs`
+  (`gemini_url_helpers_and_header_merge_match_oracle`), `tests/tools_mem_parity.rs`,
+  `tests/profile_tools.rs`, `tests/skills_parity.rs`, `tests/config_semantics.rs`;
+  upstream `agent/gemini_urls.py`, `approval/write_approval.py`,
+  `hermes_cli/write_approval_commands.py`, `agent/header_merge.py`, `agent/error_classifier.py`.
 - [ ] **L20-06 Persistence, dashboard auth and CLI `gateway migrate` delta** — schema
   `transcript_mark`, carried-copy compaction display dedupe, `include_hidden` session filtering,
   dashboard auth-provider issuers/loopback gate, `gateway migrate` flags. No matching Rust schemas,

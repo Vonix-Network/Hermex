@@ -60,6 +60,10 @@ mod skills;
 mod todo;
 mod web;
 
+pub(crate) use filesystem::unified_diff;
+pub(crate) use memory::apply_memory_pending;
+pub(crate) use skills::{apply_skill_pending, installed_skill_dir};
+
 pub use catalogue::{
     catalogue_class_counts, oracle_tool, oracle_tools, ORACLE_COMMIT, ORACLE_TAG, ORACLE_TOOLS,
     ORACLE_TOOL_COUNT,

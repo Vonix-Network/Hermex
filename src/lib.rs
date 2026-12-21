@@ -93,4 +93,5 @@ pub mod web_system;
 pub mod web_tools;
 pub mod web_webapp;
 pub mod web_webhooks;
+pub mod write_approval;
 pub use error::AppError;

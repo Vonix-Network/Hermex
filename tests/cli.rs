@@ -15,6 +15,12 @@ use std::thread::{self, JoinHandle};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn run_cli(args: &[&str]) -> Result<String, String> {
     let args = args.iter().map(OsString::from).collect::<Vec<_>>();
     cli::parse(args)
@@ -121,7 +127,7 @@ fn cli_final_body(content: &str) -> String {
 
 #[test]
 fn project_cli_reaches_the_profile_bound_project_tool() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("project-cli");
     std::env::set_var("HERMEX_HOME", &root);
 
@@ -196,7 +202,7 @@ fn unsupported_provider_fails_closed() {
 
 #[test]
 fn local_chat_persists_in_the_selected_profile() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("chat");
     let alpha = ProfileHome::resolve_from(Some("alpha"), Some(root.clone().into_os_string()), None)
         .unwrap();
@@ -290,7 +296,7 @@ fn gateway_cli_requires_provider_base_and_model_together() {
 
 #[test]
 fn gateway_issue_ticket_rejects_unprotected_cli_handoff_without_exposing_a_token() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("ticket-output");
     std::env::set_var("HERMEX_HOME", &root);
     let cli = cli::parse([
@@ -314,7 +320,7 @@ fn gateway_issue_ticket_rejects_unprotected_cli_handoff_without_exposing_a_token
 #[cfg(unix)]
 #[test]
 fn profile_marker_and_random_temp_paths_do_not_follow_symlinks() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     use std::os::unix::fs::symlink;
 
     let root = temp_home("profile-file-safety");
@@ -376,7 +382,7 @@ fn profile_root_validation_rejects_a_symlinked_configured_root() {
 
 #[test]
 fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("tools-cli");
     std::env::set_var("HERMEX_HOME", &root);
 
@@ -601,7 +607,7 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
 
 #[test]
 fn chat_tools_flag_executes_the_bounded_loop_and_persists_once() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("chat-tools");
     std::env::set_var("HERMEX_HOME", &root);
     let server = cli_fixture_server(vec![
@@ -661,12 +667,13 @@ fn chat_tools_flag_executes_the_bounded_loop_and_persists_once() {
     assert_eq!(resumed.messages[3].content, "cli tool done");
 
     std::env::remove_var("HERMEX_HOME");
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn chat_tools_default_path_does_not_advertise_or_run_clarify() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("chat-tools-clarify-default");
     std::env::set_var("HERMEX_HOME", &root);
     let server = cli_fixture_server(vec![
@@ -725,7 +732,7 @@ fn chat_tools_default_path_does_not_advertise_or_run_clarify() {
 
 #[test]
 fn chat_tools_executes_todo_list_and_reads_its_state_in_the_same_turn() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("chat-tools-todo");
     std::env::set_var("HERMEX_HOME", &root);
     let server = cli_fixture_server(vec![
@@ -789,7 +796,7 @@ fn chat_tools_executes_todo_list_and_reads_its_state_in_the_same_turn() {
 
 #[test]
 fn unexpanded_config_preserves_environment_references_while_load_resolves_them() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("config-unexpanded");
     std::env::set_var("HERMEX_HOME", &root);
     std::env::set_var("HERMES_RS_EXPANSION_FIXTURE", "resolved-value");
@@ -837,7 +844,7 @@ mcp_servers:
 
 #[test]
 fn mcp_cli_validates_profile_config_and_requires_explicit_enablement() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("mcp-cli");
     std::env::set_var("HERMEX_HOME", &root);
     std::env::remove_var("FIXTURE_MCP_TOKEN");
@@ -922,7 +929,7 @@ mcp_servers:
 
 #[test]
 fn plugin_cli_validates_registers_and_requires_explicit_consent() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("plugin-cli");
     std::env::set_var("HERMEX_HOME", &root);
     let plugin_dir = root.join("fixture-plugin");
@@ -1047,7 +1054,7 @@ requires_env:
 
 #[test]
 fn operational_preflights_are_local_deterministic_and_profile_scoped() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("operational-preflight");
     std::env::set_var("HERMEX_HOME", &root);
 
@@ -1092,7 +1099,7 @@ fn operational_preflights_are_local_deterministic_and_profile_scoped() {
 
 #[test]
 fn update_and_pm_effects_fail_closed_without_touching_output_paths() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("operational-refusal");
     std::env::set_var("HERMEX_HOME", &root);
 
@@ -1115,7 +1122,7 @@ fn update_and_pm_effects_fail_closed_without_touching_output_paths() {
 
 #[test]
 fn doctor_rejects_malformed_config_without_emitting_config_values() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("operational-malformed");
     std::env::set_var("HERMEX_HOME", &root);
     fs::write(
@@ -1135,7 +1142,7 @@ fn doctor_rejects_malformed_config_without_emitting_config_values() {
 #[cfg(unix)]
 #[test]
 fn doctor_rejects_symlinked_profile_files() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     use std::os::unix::fs::symlink;
 
     let root = temp_home("operational-symlink");
@@ -1153,7 +1160,7 @@ fn doctor_rejects_symlinked_profile_files() {
 
 #[test]
 fn config_check_reports_version_missing_keys_and_emits_no_values() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("config-check");
     std::env::set_var("HERMEX_HOME", &root);
     fs::write(
@@ -1233,7 +1240,7 @@ fn config_check_reports_version_missing_keys_and_emits_no_values() {
 
 #[test]
 fn ignored_user_config_refuses_writes_and_never_reads_the_user_file() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("config-ignored");
     std::env::set_var("HERMEX_HOME", &root);
     let malformed = "model: [unclosed\nsecret_marker: leaked\n";
@@ -1323,7 +1330,7 @@ fn ignored_user_config_refuses_writes_and_never_reads_the_user_file() {
 
 #[test]
 fn config_edit_and_migrate_use_the_editor_and_migration_ladder() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("config-edit-migrate");
     std::env::set_var("HERMEX_HOME", &root);
     fs::write(root.join("config.yaml"), "_config_version: 1\nmodel: {}\n").unwrap();
@@ -1337,7 +1344,8 @@ fn config_edit_and_migrate_use_the_editor_and_migration_ladder() {
         "migration did not keep a backup"
     );
 
-    std::env::set_var("EDITOR", "true");
+    let noop_editor = if cfg!(windows) { "where.exe" } else { "true" };
+    std::env::set_var("EDITOR", noop_editor);
     run_cli(&["hermes", "config", "edit"]).unwrap();
     assert!(root.join("config.yaml").is_file());
     std::env::remove_var("EDITOR");
@@ -1347,7 +1355,7 @@ fn config_edit_and_migrate_use_the_editor_and_migration_ladder() {
 
 #[test]
 fn update_branch_is_trimmed_and_option_like_values_fail_closed() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("update-branch");
     std::env::set_var("HERMEX_HOME", &root);
 
@@ -1373,7 +1381,7 @@ fn update_branch_is_trimmed_and_option_like_values_fail_closed() {
 #[cfg(unix)]
 #[test]
 fn config_check_rejects_a_symlinked_config_without_following_it() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     use std::os::unix::fs::symlink;
 
     let root = temp_home("config-check-symlink");

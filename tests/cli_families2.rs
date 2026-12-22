@@ -342,13 +342,19 @@ fn pm_local_lifecycle_and_bundle_refusal() {
 
     let env = success(&home.run(&["pm", "env", "requests"]));
     let env_json: Value = serde_json::from_str(&env).unwrap();
-    assert!(env_json["HERMES_PM_ENV_REQUESTS"]
+    let env_value = env_json["HERMES_PM_ENV_REQUESTS"]
         .as_str()
-        .unwrap()
-        .contains("environments/requests"));
+        .expect("HERMES_PM_ENV_REQUESTS");
+    assert!(
+        Path::new(env_value).ends_with(Path::new("environments").join("requests")),
+        "{env_value}"
+    );
 
     let environment = success(&home.run(&["pm", "environment", "cli", "--extra", "root"]));
-    assert!(environment.trim().ends_with("bin/python"), "{environment}");
+    assert!(
+        Path::new(environment.trim()).ends_with(Path::new("bin").join("python")),
+        "{environment}"
+    );
     let both = home.run(&[
         "pm",
         "environment",

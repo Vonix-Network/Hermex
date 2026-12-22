@@ -9,7 +9,8 @@ decoy profile, launches the exact extracted hermex-desktop.exe, and checks that:
   * a visible, responding top-level window with a nonzero handle appears whose title
     contains "Hermex"
   * an msedgewebview2.exe descendant process exists and was created after launch
-  * the launched process exits cleanly after close
+  * WM_CLOSE posted to the exact matched main window handle destroys that handle and the
+    launched process then exits 0 without forced cleanup
   * the decoy HERMES_HOME directory tree is byte-for-byte unchanged
 
 This smoke does NOT test renderer DOM, chat, or desktop functionality; it only proves the
@@ -22,7 +23,9 @@ param(
 
     [string]$Sha256Path = "",
 
-    [int]$TimeoutSeconds = 90
+    [int]$TimeoutSeconds = 90,
+
+    [int]$CloseTimeoutSeconds = 30
 )
 
 Set-StrictMode -Version Latest
@@ -32,6 +35,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUN
     throw 'This desktop smoke may only run on a GitHub-hosted Windows runner.'
 }
 if ($TimeoutSeconds -lt 10) { throw '-TimeoutSeconds must be >= 10' }
+if ($CloseTimeoutSeconds -lt 10) { throw '-CloseTimeoutSeconds must be >= 10' }
 
 function Write-Step([string]$Message) {
     Write-Host ""
@@ -118,6 +122,41 @@ public static class HermexDesktopSmokeNative
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    private const uint WM_CLOSE = 0x0010;
+
+    public static bool IsNativeWindowValid(long handle)
+    {
+        if (handle == 0) return false;
+        return IsWindow(new IntPtr(handle));
+    }
+
+    public static bool IsIntendedWindow(long handle, int targetProcessId, string requiredTitle)
+    {
+        if (handle == 0) return false;
+        IntPtr hWnd = new IntPtr(handle);
+        if (!IsWindow(hWnd) || !IsWindowVisible(hWnd)) return false;
+        uint ownerPid;
+        GetWindowThreadProcessId(hWnd, out ownerPid);
+        if (ownerPid != (uint)targetProcessId) return false;
+        int length = GetWindowTextLength(hWnd);
+        if (length <= 0) return false;
+        StringBuilder title = new StringBuilder(length + 1);
+        GetWindowText(hWnd, title, title.Capacity);
+        return title.ToString().Contains(requiredTitle);
+    }
+
+    public static bool PostCloseMessage(long handle)
+    {
+        if (!IsNativeWindowValid(handle)) return false;
+        return PostMessage(new IntPtr(handle), WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+    }
 
     public static string[] GetVisibleWindows(int targetProcessId)
     {
@@ -263,16 +302,26 @@ try {
     Assert-Condition ($script:LaunchedProcess.Responding) "hermex-desktop.exe process is responding"
     Assert-Condition ($null -ne $matchedWebView) "msedgewebview2.exe descendant launched after app start (pid $matchedWebViewPid)"
 
-    Write-Step "Close launched process"
-    try { [void]$script:LaunchedProcess.CloseMainWindow() } catch {}
-    $closeDeadline = (Get-Date).AddSeconds(10)
+    Write-Step "Close intended main window and verify clean exit"
+    $intendedWindowHandle = [long]$matchedWindow.Handle
+    Assert-Condition ([HermexDesktopSmokeNative]::IsIntendedWindow($intendedWindowHandle, $rootProcessId, "Hermex")) "exact main window handle $intendedWindowHandle still belongs to the launched process and displays 'Hermex' before close"
+    $closePosted = [HermexDesktopSmokeNative]::PostCloseMessage($intendedWindowHandle)
+    Assert-Condition $closePosted "WM_CLOSE posted to exact main window handle $intendedWindowHandle"
+    $windowClosed = $false
+    $closeDeadline = (Get-Date).AddSeconds($CloseTimeoutSeconds)
     while ((Get-Date) -lt $closeDeadline) {
+        if (-not [HermexDesktopSmokeNative]::IsNativeWindowValid($intendedWindowHandle)) { $windowClosed = $true }
         $script:LaunchedProcess.Refresh()
         if ($script:LaunchedProcess.HasExited) { break }
         Start-Sleep -Milliseconds 200
     }
-    Assert-Condition ($script:LaunchedProcess.HasExited) "launched hermex-desktop.exe exited after a window close without forced cleanup"
-    Assert-Condition ($script:LaunchedProcess.ExitCode -eq 0) "hermex-desktop.exe exited successfully"
+    if (-not [HermexDesktopSmokeNative]::IsNativeWindowValid($intendedWindowHandle)) { $windowClosed = $true }
+    $script:LaunchedProcess.Refresh()
+    $cleanExitObserved = [bool]$script:LaunchedProcess.HasExited
+    $cleanExitCode = if ($cleanExitObserved) { [int]$script:LaunchedProcess.ExitCode } else { $null }
+    Assert-Condition $windowClosed "intended main window handle $intendedWindowHandle was destroyed after WM_CLOSE"
+    Assert-Condition $cleanExitObserved "launched hermex-desktop.exe exited after window close without forced cleanup"
+    Assert-Condition ($cleanExitCode -eq 0) "hermex-desktop.exe exited successfully (exit code $cleanExitCode)"
     $remaining = @(Get-Process -Id $rootProcessId -ErrorAction SilentlyContinue)
     Assert-Condition ($remaining.Count -eq 0) "launched process is no longer running"
     Start-Sleep -Milliseconds 500

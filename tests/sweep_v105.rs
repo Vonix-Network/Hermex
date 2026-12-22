@@ -437,7 +437,7 @@ fn pm_dependency_environment_refusal_gates_repair() {
     let binary = env!("CARGO_BIN_EXE_hermes-agent-rs");
     let state = temp_dir("install-state");
     let refused = std::process::Command::new(binary)
-        .env("HERMES_HOME", &home.root)
+        .env("HERMEX_HOME", &home.root)
         .env("HERMES_INSTALL_STATE_DIR", &state)
         .args(["pm", "repair"])
         .output()
@@ -456,7 +456,7 @@ fn pm_dependency_environment_refusal_gates_repair() {
 
     // A relative named state folder is ignored and does not trigger the refusal.
     let relative = std::process::Command::new(binary)
-        .env("HERMES_HOME", &home.root)
+        .env("HERMEX_HOME", &home.root)
         .env("HERMES_INSTALL_STATE_DIR", "relative/state")
         .args(["pm", "repair"])
         .output()

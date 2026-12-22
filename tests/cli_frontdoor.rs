@@ -45,7 +45,7 @@ impl TempHome {
 
     fn run(&self, args: &[&str]) -> Output {
         Command::new(HERMES)
-            .env("HERMES_HOME", &self.root)
+            .env("HERMEX_HOME", &self.root)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .args(args)
             .output()
@@ -59,12 +59,16 @@ impl Drop for TempHome {
     }
 }
 
+fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    lf(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    lf(&String::from_utf8_lossy(&output.stderr))
 }
 
 fn success(output: &Output) -> String {
@@ -90,9 +94,11 @@ fn version_matches_v108_oracle() {
     let text = success(&output);
     assert_eq!(
         text,
-        include_str!("../parity/app-cases/example-001-version.stdout")
+        lf(include_str!(
+            "../parity/app-cases/example-001-version.stdout"
+        ))
     );
-    assert_eq!(text, frontdoor::version_text());
+    assert_eq!(text, lf(frontdoor::version_text()));
     assert_eq!(frontdoor::INSTALL_DIR, V108_INSTALL_DIR);
     assert!(text.contains("Hermes Agent v1.0.8 (2026.9.24)"));
     assert!(text.contains(&format!("Install directory: {V108_INSTALL_DIR}\n")));
@@ -106,9 +112,9 @@ fn top_level_help_matches_v108_oracle() {
     let text = success(&output);
     assert_eq!(
         text,
-        include_str!("../parity/app-cases/example-002-help.stdout")
+        lf(include_str!("../parity/app-cases/example-002-help.stdout"))
     );
-    assert_eq!(text, frontdoor::top_help());
+    assert_eq!(text, lf(frontdoor::top_help()));
 }
 
 #[test]
@@ -156,10 +162,11 @@ fn command_help_matches_v108_corpus() {
     for (command, expected) in cases {
         let output = home.run(&[command, "--help"]);
         let text = success(&output);
-        assert_eq!(text, *expected, "{command} --help");
+        assert_eq!(text, lf(expected), "{command} --help");
+        let expected_help = frontdoor::command_help(command).map(lf);
         assert_eq!(
             Some(text.as_str()),
-            frontdoor::command_help(command),
+            expected_help.as_deref(),
             "{command} --help front-door text"
         );
     }
@@ -171,20 +178,23 @@ fn changed_v108_help_assets_match_oracle() {
     let home = TempHome::new("changed-help");
     let worktree = home.run(&["worktree", "--help"]);
     let worktree = success(&worktree);
-    assert_eq!(worktree, WORKTREE_HELP);
+    assert_eq!(worktree, lf(WORKTREE_HELP));
     let prune = home.run(&["worktree", "prune", "--help"]);
     let prune = success(&prune);
-    assert_eq!(prune, WORKTREE_PRUNE_HELP);
+    assert_eq!(prune, lf(WORKTREE_PRUNE_HELP));
     let auto_update = home.run(&["plugins", "auto-update", "--help"]);
     let auto_update = success(&auto_update);
-    assert_eq!(auto_update, PLUGINS_AUTO_UPDATE_HELP);
+    assert_eq!(auto_update, lf(PLUGINS_AUTO_UPDATE_HELP));
     let connectors = home.run(&["connectors", "--help"]);
     let connectors = success(&connectors);
-    assert_eq!(connectors, frontdoor::command_help("connectors").unwrap());
+    assert_eq!(
+        connectors,
+        lf(frontdoor::command_help("connectors").unwrap())
+    );
     assert!(connectors.contains("enable,disable"), "{connectors}");
     let machines = home.run(&["machines", "--help"]);
     let machines = success(&machines);
-    assert_eq!(machines, frontdoor::command_help("machines").unwrap());
+    assert_eq!(machines, lf(frontdoor::command_help("machines").unwrap()));
 }
 
 #[test]
@@ -194,12 +204,14 @@ fn tools_list_and_plugins_list_match_v108_outputs() {
     let tools = success(&home.run(&["tools", "list"]));
     assert_eq!(
         tools,
-        include_str!("../parity/app-cases/example-003-tools.stdout")
+        lf(include_str!("../parity/app-cases/example-003-tools.stdout"))
     );
     let plugins = success(&home.run(&["plugins", "list"]));
     assert_eq!(
         plugins,
-        include_str!("../parity/app-cases/example-010-plugins.stdout")
+        lf(include_str!(
+            "../parity/app-cases/example-010-plugins.stdout"
+        ))
     );
 
     // The front door stops before clap only for the exact bare list command;

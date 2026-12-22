@@ -405,16 +405,16 @@ fn config_store_recover_uses_newest_good_backup() {
         .unwrap();
     assert_eq!(get(&recovered, &["a"]).and_then(Value::as_i64), Some(30));
     let _guard = lock_env();
-    let saved_home = std::env::var_os("HERMES_HOME");
-    std::env::set_var("HERMES_HOME", &root);
+    let saved_home = std::env::var_os("HERMEX_HOME");
+    std::env::set_var("HERMEX_HOME", &root);
     let active = ConfigStore::active();
     let recovered = active
         .read(ConfigLayer::Raw, OnReadError::Recover, false, false)
         .unwrap();
     assert_eq!(get(&recovered, &["a"]).and_then(Value::as_i64), Some(30));
     match saved_home {
-        Some(value) => std::env::set_var("HERMES_HOME", value),
-        None => std::env::remove_var("HERMES_HOME"),
+        Some(value) => std::env::set_var("HERMEX_HOME", value),
+        None => std::env::remove_var("HERMEX_HOME"),
     }
 }
 

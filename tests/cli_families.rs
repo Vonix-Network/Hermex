@@ -45,7 +45,7 @@ impl TempHome {
 
     fn run(&self, args: &[&str]) -> Output {
         Command::new(HERMES)
-            .env("HERMES_HOME", &self.root)
+            .env("HERMEX_HOME", &self.root)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .arg("--profile")
             .arg("alpha")
@@ -56,7 +56,7 @@ impl TempHome {
 
     fn run_stdin(&self, args: &[&str], input: &str) -> Output {
         let mut child = Command::new(HERMES)
-            .env("HERMES_HOME", &self.root)
+            .env("HERMEX_HOME", &self.root)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .arg("--profile")
             .arg("alpha")
@@ -77,7 +77,7 @@ impl TempHome {
 
     fn run_with_env(&self, args: &[&str], key: &str, value: &str) -> Output {
         Command::new(HERMES)
-            .env("HERMES_HOME", &self.root)
+            .env("HERMEX_HOME", &self.root)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .env(key, value)
             .arg("--profile")
@@ -95,11 +95,11 @@ impl Drop for TempHome {
 }
 
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
 }
 
 fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n")
 }
 
 fn success(output: &Output) -> String {

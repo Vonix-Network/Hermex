@@ -517,7 +517,7 @@ fn model_set_accepts_an_alias_and_aliases_lists_it() {
 
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_hermes-agent-rs"))
-            .env("HERMES_HOME", &root)
+            .env("HERMEX_HOME", &root)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .arg("--profile")
             .arg("alpha")

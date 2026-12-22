@@ -54,7 +54,7 @@ impl Sandbox {
 
     fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
         Command::new(HERMES)
-            .env("HERMES_HOME", &self.home)
+            .env("HERMEX_HOME", &self.home)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .current_dir(cwd)
             .args(args)
@@ -118,12 +118,16 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    lf(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    lf(&String::from_utf8_lossy(&output.stderr))
 }
 
 fn success(output: &Output) -> String {
@@ -141,12 +145,14 @@ fn json(output: &Output) -> Value {
 }
 
 fn touch_old(path: &Path, days: u32) {
-    let stamp = format!("{days} days ago");
-    let status = Command::new("touch")
-        .args(["-d", &stamp, path.to_str().unwrap()])
-        .status()
-        .expect("touch failed to start");
-    assert!(status.success());
+    let stamp = std::time::SystemTime::now()
+        - std::time::Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("open tree path for mtime update")
+        .set_modified(stamp)
+        .expect("set tree mtime");
 }
 
 #[test]
@@ -178,7 +184,7 @@ fn worktree_help_matches_captured_oracle_text() {
             stderr(&output)
         );
         assert!(output.stderr.is_empty(), "stderr: {}", stderr(&output));
-        assert_eq!(stdout(&output), expected, "help mismatch for {args:?}");
+        assert_eq!(stdout(&output), lf(expected), "help mismatch for {args:?}");
     }
 }
 

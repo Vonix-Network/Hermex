@@ -50,87 +50,115 @@ mod paths {
     use super::*;
     use hermes_agent_rs::util::paths::{self, PathError};
 
+    fn abs(posix: &str) -> String {
+        if cfg!(windows) {
+            format!("C:\\{}", posix.trim_start_matches('/').replace('/', "\\"))
+        } else {
+            posix.to_owned()
+        }
+    }
+
+    fn abs_path(posix: &str) -> PathBuf {
+        PathBuf::from(abs(posix))
+    }
+
+    fn user_home() -> PathBuf {
+        abs_path("/home/u")
+    }
+
+    fn default_home_name() -> &'static str {
+        if cfg!(windows) {
+            ".hermex"
+        } else {
+            ".hermes"
+        }
+    }
+
     #[test]
     fn default_layout_uses_dot_hermes_under_user_home() {
         let env = lookup(&[]);
-        let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/u/.hermes"));
+        let home = user_home();
+        let layout = paths::resolve(&env, &home, None).unwrap();
+        let expected_home = home.join(default_home_name());
+        assert_eq!(layout.home, expected_home);
         assert_eq!(layout.root, layout.home);
         assert_eq!(layout.profile, None);
-        assert_eq!(layout.state_dir, PathBuf::from("/home/u/.hermes/state"));
-        assert_eq!(layout.cache_dir, PathBuf::from("/home/u/.hermes/cache"));
+        assert_eq!(layout.state_dir, expected_home.join("state"));
+        assert_eq!(layout.cache_dir, expected_home.join("cache"));
         assert_eq!(
             layout.scratch_dir,
-            PathBuf::from("/home/u/.hermes/cache/scratch")
+            expected_home.join("cache").join("scratch")
         );
-        assert_eq!(
-            layout.config_path,
-            PathBuf::from("/home/u/.hermes/config.yaml")
-        );
-        assert_eq!(layout.env_path, PathBuf::from("/home/u/.hermes/.env"));
-        assert_eq!(
-            layout.sessions_dir,
-            PathBuf::from("/home/u/.hermes/sessions")
-        );
+        assert_eq!(layout.config_path, expected_home.join("config.yaml"));
+        assert_eq!(layout.env_path, expected_home.join(".env"));
+        assert_eq!(layout.sessions_dir, expected_home.join("sessions"));
     }
 
     #[test]
     fn data_dir_suffix_only_affects_the_platform_default() {
+        let home = user_home();
         let env = lookup(&[("HERMES_DATA_DIR_SUFFIX", "-dev")]);
-        let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/u/.hermes-dev"));
+        let layout = paths::resolve(&env, &home, None).unwrap();
+        assert_eq!(
+            layout.home,
+            home.join(format!("{}-dev", default_home_name()))
+        );
 
+        let srv_home = abs("/srv/hermes");
         let env = lookup(&[
             ("HERMES_DATA_DIR_SUFFIX", "-dev"),
-            ("HERMES_HOME", "/srv/hermes"),
+            ("HERMES_HOME", srv_home.as_str()),
         ]);
-        let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/srv/hermes"));
+        let layout = paths::resolve(&env, &home, None).unwrap();
+        assert_eq!(layout.home, abs_path("/srv/hermes"));
     }
 
     #[test]
     fn hermes_home_env_wins_over_default_and_profile_suffix_is_split() {
-        let env = lookup(&[("HERMES_HOME", "/srv/hermes/profiles/work")]);
-        let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/srv/hermes/profiles/work"));
-        assert_eq!(layout.root, PathBuf::from("/srv/hermes"));
+        let profile_home = abs("/srv/hermes/profiles/work");
+        let env = lookup(&[("HERMES_HOME", profile_home.as_str())]);
+        let layout = paths::resolve(&env, &user_home(), None).unwrap();
+        assert_eq!(layout.home, abs_path("/srv/hermes/profiles/work"));
+        assert_eq!(layout.root, abs_path("/srv/hermes"));
         assert_eq!(layout.profile.as_deref(), Some("work"));
         assert_eq!(
             layout.state_dir,
-            PathBuf::from("/srv/hermes/profiles/work/state")
+            abs_path("/srv/hermes/profiles/work/state")
         );
     }
 
     #[test]
     fn home_expansion_uses_the_injected_environment_only() {
-        let env = lookup(&[("HOME", "/home/injected"), ("NAME", "work")]);
-        let layout = paths::resolve(&env, Path::new("/home/real"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/real/.hermes"));
+        let real_home = abs_path("/home/real");
+        let injected = abs("/home/injected");
+        let env = lookup(&[("HOME", &injected), ("NAME", "work")]);
+        let layout = paths::resolve(&env, &real_home, None).unwrap();
+        assert_eq!(layout.home, real_home.join(default_home_name()));
 
-        let env = lookup(&[("HOME", "/home/injected"), ("NAME", "work")]);
-        let layout =
-            paths::resolve(&env, Path::new("/home/real"), Some("~/profiles/$NAME")).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/real/profiles/work"));
+        let env = lookup(&[("HOME", &injected), ("NAME", "work")]);
+        let layout = paths::resolve(&env, &real_home, Some("~/profiles/$NAME")).unwrap();
+        assert_eq!(layout.home, real_home.join("profiles").join("work"));
 
-        let env = lookup(&[("HOME", "/home/injected"), ("NAME", "work")]);
-        let layout = paths::resolve(&env, Path::new("/home/real"), Some("${HOME}/h")).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/injected/h"));
+        let env = lookup(&[("HOME", &injected), ("NAME", "work")]);
+        let layout = paths::resolve(&env, &real_home, Some("${HOME}/h")).unwrap();
+        assert_eq!(layout.home, Path::new(&injected).join("h"));
 
-        let env = lookup(&[("HOME", "/home/injected")]);
-        let layout = paths::resolve(&env, Path::new("/home/real"), Some("%HOME%/win")).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/injected/win"));
+        let env = lookup(&[("HOME", &injected)]);
+        let layout = paths::resolve(&env, &real_home, Some("%HOME%/win")).unwrap();
+        assert_eq!(layout.home, Path::new(&injected).join("win"));
     }
 
     #[test]
     fn relative_and_undefined_homes_are_refused() {
+        let home = user_home();
         let env = lookup(&[]);
         assert_eq!(
-            paths::resolve(&env, Path::new("/home/u"), Some("relative/dir")),
+            paths::resolve(&env, &home, Some("relative/dir")),
             Err(PathError::Relative("home", PathBuf::from("relative/dir")))
         );
         let env = lookup(&[]);
         assert_eq!(
-            paths::resolve(&env, Path::new("/home/u"), Some("${MISSING}/x")),
+            paths::resolve(&env, &home, Some("${MISSING}/x")),
             Err(PathError::UndefinedVariable("MISSING".into()))
         );
         let env = lookup(&[]);
@@ -139,99 +167,95 @@ mod paths {
 
     #[test]
     fn whitespace_only_hermes_home_is_unset() {
+        let home = user_home();
         let env = lookup(&[("HERMES_HOME", "   ")]);
-        let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/u/.hermes"));
+        let layout = paths::resolve(&env, &home, None).unwrap();
+        assert_eq!(layout.home, home.join(default_home_name()));
     }
 
     #[test]
     fn state_cache_and_scratch_precedence_table() {
-        let cases: [(&[(&str, &str)], &str, &str, &str); 5] = [
+        let home = user_home();
+        let default_home = home.join(default_home_name());
+        let xdg_state = abs("/xdg/state");
+        let xdg_cache = abs("/xdg/cache");
+        let explicit_state = abs("/explicit/state");
+        let explicit_cache = abs("/explicit/cache");
+        let explicit_scratch = abs("/explicit/scratch");
+        let s = abs("/s");
+        let c = abs("/c");
+        let sc = abs("/sc");
+        let cases: [(&[(&str, &str)], PathBuf, PathBuf, PathBuf); 5] = [
             (
                 &[],
-                "/home/u/.hermes/state",
-                "/home/u/.hermes/cache",
-                "/home/u/.hermes/cache/scratch",
+                default_home.join("state"),
+                default_home.join("cache"),
+                default_home.join("cache").join("scratch"),
             ),
             (
                 &[
-                    ("XDG_STATE_HOME", "/xdg/state"),
-                    ("XDG_CACHE_HOME", "/xdg/cache"),
+                    ("XDG_STATE_HOME", &xdg_state),
+                    ("XDG_CACHE_HOME", &xdg_cache),
                 ],
-                "/xdg/state/hermes",
-                "/xdg/cache/hermes",
-                "/xdg/cache/hermes/scratch",
+                abs_path("/xdg/state/hermes"),
+                abs_path("/xdg/cache/hermes"),
+                abs_path("/xdg/cache/hermes/scratch"),
             ),
             (
                 &[
-                    ("XDG_STATE_HOME", "/xdg/state"),
-                    ("XDG_CACHE_HOME", "/xdg/cache"),
-                    ("HERMES_STATE_DIR", "/explicit/state"),
+                    ("XDG_STATE_HOME", &xdg_state),
+                    ("XDG_CACHE_HOME", &xdg_cache),
+                    ("HERMES_STATE_DIR", &explicit_state),
                 ],
-                "/explicit/state",
-                "/xdg/cache/hermes",
-                "/xdg/cache/hermes/scratch",
+                abs_path("/explicit/state"),
+                abs_path("/xdg/cache/hermes"),
+                abs_path("/xdg/cache/hermes/scratch"),
             ),
             (
                 &[
                     ("XDG_STATE_HOME", "relative/ignored"),
-                    ("XDG_CACHE_HOME", "/xdg/cache"),
-                    ("HERMES_CACHE_DIR", "/explicit/cache"),
-                    ("HERMES_SCRATCH", "/explicit/scratch"),
+                    ("XDG_CACHE_HOME", &xdg_cache),
+                    ("HERMES_CACHE_DIR", &explicit_cache),
+                    ("HERMES_SCRATCH", &explicit_scratch),
                 ],
-                "/home/u/.hermes/state",
-                "/explicit/cache",
-                "/explicit/scratch",
+                default_home.join("state"),
+                abs_path("/explicit/cache"),
+                abs_path("/explicit/scratch"),
             ),
             (
                 &[
-                    ("HERMES_STATE_DIR", "/s"),
-                    ("HERMES_CACHE_DIR", "/c"),
-                    ("HERMES_SCRATCH", "/sc"),
+                    ("HERMES_STATE_DIR", s.as_str()),
+                    ("HERMES_CACHE_DIR", c.as_str()),
+                    ("HERMES_SCRATCH", sc.as_str()),
                 ],
-                "/s",
-                "/c",
-                "/sc",
+                abs_path("/s"),
+                abs_path("/c"),
+                abs_path("/sc"),
             ),
         ];
         for (env_pairs, state, cache, scratch_dir) in cases {
             let env = lookup(env_pairs);
-            let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-            assert_eq!(
-                layout.state_dir,
-                PathBuf::from(state),
-                "state for {env_pairs:?}"
-            );
-            assert_eq!(
-                layout.cache_dir,
-                PathBuf::from(cache),
-                "cache for {env_pairs:?}"
-            );
-            assert_eq!(
-                layout.scratch_dir,
-                PathBuf::from(scratch_dir),
-                "scratch for {env_pairs:?}"
-            );
+            let layout = paths::resolve(&env, &home, None).unwrap();
+            assert_eq!(layout.state_dir, state, "state for {env_pairs:?}");
+            assert_eq!(layout.cache_dir, cache, "cache for {env_pairs:?}");
+            assert_eq!(layout.scratch_dir, scratch_dir, "scratch for {env_pairs:?}");
         }
     }
 
     #[test]
     fn explicit_home_beats_env_and_dot_components_are_applied() {
-        let env = lookup(&[("HERMES_HOME", "/from/env")]);
-        let layout = paths::resolve(
-            &env,
-            Path::new("/home/u"),
-            Some("/from/override/../explicit"),
-        )
-        .unwrap();
-        assert_eq!(layout.home, PathBuf::from("/from/explicit"));
-        assert_eq!(layout.root, PathBuf::from("/from/explicit"));
+        let from_env = abs("/from/env");
+        let env = lookup(&[("HERMES_HOME", from_env.as_str())]);
+        let layout =
+            paths::resolve(&env, &user_home(), Some(&abs("/from/override/../explicit"))).unwrap();
+        assert_eq!(layout.home, abs_path("/from/explicit"));
+        assert_eq!(layout.root, abs_path("/from/explicit"));
     }
 
     #[test]
     fn relative_dir_overrides_are_refused() {
         let env = lookup(&[("HERMES_SCRATCH", "relative")]);
-        let error = paths::resolve(&env, Path::new("/home/u"), None).unwrap_err();
+        let error = paths::resolve(&env, &user_home(), None).unwrap_err();
         assert_eq!(
             error,
             PathError::Relative("HERMES_SCRATCH", PathBuf::from("relative"))
@@ -240,16 +264,17 @@ mod paths {
 
     #[test]
     fn profile_home_matches_the_layout_rules() {
+        let root = abs_path("/srv/h");
         assert_eq!(
-            paths::profile_home(Path::new("/srv/h"), "default").unwrap(),
-            PathBuf::from("/srv/h")
+            paths::profile_home(&root, "default").unwrap(),
+            abs_path("/srv/h")
         );
         assert_eq!(
-            paths::profile_home(Path::new("/srv/h"), "work").unwrap(),
-            PathBuf::from("/srv/h/profiles/work")
+            paths::profile_home(&root, "work").unwrap(),
+            abs_path("/srv/h/profiles/work")
         );
-        assert!(paths::profile_home(Path::new("/srv/h"), "../escape").is_err());
-        assert!(paths::profile_home(Path::new("/srv/h"), "").is_err());
+        assert!(paths::profile_home(&root, "../escape").is_err());
+        assert!(paths::profile_home(&root, "").is_err());
     }
 }
 

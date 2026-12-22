@@ -848,7 +848,7 @@ fn run_cli(args: &[&str]) -> Result<String, String> {
 fn project_cli_keeps_the_human_and_json_split() {
     let _guard = ENV_LOCK.lock().expect("env lock");
     let root = temp_base("project-cli");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
 
     let created = run_cli(&[
         "hermes",
@@ -871,6 +871,6 @@ fn project_cli_keeps_the_human_and_json_split() {
     assert!(human.contains("NAME"), "{human}");
     assert!(human.contains("CLI Project"), "{human}");
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
     let _ = fs::remove_dir_all(&root);
 }

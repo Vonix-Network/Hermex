@@ -224,6 +224,7 @@ jobs:
       # any FAIL or SKIP. Stream + redact output while preserving that exit code.
       - name: Run runtime harness (redacted streamed output)
         env:
+          HERMEX_BUNDLED_SKILLS: ${{ github.workspace }}/skills
           NO_COLOR: "1"
           PYTHONUNBUFFERED: "1"
         run: |

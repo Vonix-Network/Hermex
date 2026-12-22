@@ -964,9 +964,7 @@ mod url_safety {
 
 mod dirs {
     use super::*;
-    use hermes_agent_rs::util::dirs::{
-        dir_mode, ensure_private_dir, ensure_private_dir_repair, DirError,
-    };
+    use hermes_agent_rs::util::dirs::{dir_mode, ensure_private_dir, DirError};
 
     #[test]
     fn creates_the_whole_tree_owner_only() {
@@ -987,6 +985,8 @@ mod dirs {
     #[cfg(unix)]
     #[test]
     fn refuses_and_then_repairs_a_group_readable_state_dir() {
+        use hermes_agent_rs::util::dirs::ensure_private_dir_repair;
+
         let dir = scratch("dirs-repair");
         let target = dir.join("state");
         fs::create_dir(&target).unwrap();

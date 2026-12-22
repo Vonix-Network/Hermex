@@ -14,11 +14,36 @@ use hermes_agent_rs::profile_lifecycle::{
 use serde_json::json;
 use serde_yaml::Value;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+fn set_private_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn set_private_mode(_path: &Path, _mode: u32) {}
+
+#[cfg(unix)]
+fn assert_private_mode(path: &Path, expected: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, expected, "{}", path.display());
+}
+
+#[cfg(not(unix))]
+fn assert_private_mode(path: &Path, _expected: u32) {
+    let metadata = fs::symlink_metadata(path).unwrap();
+    assert!(
+        !metadata.permissions().readonly(),
+        "{} must remain writable",
+        path.display()
+    );
+}
 
 fn temp_root(label: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -28,7 +53,7 @@ fn temp_root(label: &str) -> PathBuf {
     ));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    set_private_mode(&root, 0o700);
     root
 }
 
@@ -40,16 +65,12 @@ fn launch_home(root: &Path) -> ProfileHome {
     }
 }
 
-fn mode(path: &Path) -> u32 {
-    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
-}
-
 fn write_private(path: &Path, text: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    set_private_mode(path, 0o600);
 }
 
 fn yaml(text: &str) -> Value {
@@ -80,20 +101,20 @@ providers:
     let worker = create_profile(&root, "Worker", Some(&launch)).unwrap();
     assert_eq!(worker.name, "worker");
     assert_eq!(worker.home, root.join("profiles/worker"));
-    assert_eq!(mode(&worker.home), 0o700);
+    assert_private_mode(&worker.home, 0o700);
     for &directory in PROFILE_DIRS {
         assert!(
             worker.home.join(directory).is_dir(),
             "missing layout dir {directory}"
         );
-        assert_eq!(mode(&worker.home.join(directory)), 0o700, "{directory}");
+        assert_private_mode(&worker.home.join(directory), 0o700);
     }
-    assert_eq!(mode(&worker.config_path()), 0o600);
+    assert_private_mode(&worker.config_path(), 0o600);
     assert_eq!(
         fs::read_to_string(worker.env_path()).unwrap(),
         PLACEHOLDER_ENV
     );
-    assert_eq!(mode(&worker.env_path()), 0o600);
+    assert_private_mode(&worker.env_path(), 0o600);
 
     let seeded = read_yaml(&worker.config_path());
     assert_eq!(
@@ -427,7 +448,7 @@ voice:
     let restored = import_profile(&restored_root, &archive, Some("restored")).unwrap();
     assert_eq!(restored.name, "restored");
     assert!(restored.home.is_dir());
-    assert_eq!(mode(&restored.home), 0o700);
+    assert_private_mode(&restored.home, 0o700);
     for &directory in PROFILE_DIRS {
         assert!(restored.home.join(directory).is_dir(), "{directory}");
     }

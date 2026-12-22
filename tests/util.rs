@@ -6,11 +6,19 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static SCRATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+fn set_fixture_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("fixture mode");
+}
+
+#[cfg(not(unix))]
+fn set_fixture_mode(_path: &Path, _mode: u32) {}
 
 fn scratch(tag: &str) -> PathBuf {
     let base = match option_env!("CARGO_TARGET_TMPDIR") {
@@ -21,7 +29,7 @@ fn scratch(tag: &str) -> PathBuf {
     let path = base.join(format!("util-{tag}-{}-{sequence}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).expect("scratch directory");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("scratch mode");
+    set_fixture_mode(&path, 0o700);
     path
 }
 
@@ -552,7 +560,6 @@ mod atomic {
     use super::*;
     use hermes_agent_rs::util::atomic::{write_atomic, write_atomic_if_absent, write_atomic_with};
     use std::io::{self, Write};
-    use std::os::unix::fs::PermissionsExt;
 
     fn temp_files(dir: &Path) -> Vec<PathBuf> {
         fs::read_dir(dir)
@@ -573,8 +580,14 @@ mod atomic {
         let target = dir.join("config.yaml");
         write_atomic(&target, b"first").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"first");
-        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        let metadata = fs::metadata(&target).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(not(unix))]
+        assert!(!metadata.permissions().readonly());
         assert!(temp_files(&dir).is_empty());
     }
 
@@ -633,7 +646,6 @@ mod path_safety {
         has_traversal_component, has_unsafe_path_chars, refuse_windows_form, validate_relative,
         validate_within_dir, PathSafetyError,
     };
-    use std::os::unix::fs::symlink;
 
     #[test]
     fn traversal_and_windows_forms_are_refused() {
@@ -698,8 +710,11 @@ mod path_safety {
         assert_eq!(validate_relative("").unwrap(), PathBuf::new());
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlink_escape_is_refused_even_for_a_new_leaf() {
+        use std::os::unix::fs::symlink;
+
         let dir = scratch("path-safety");
         let root = dir.join("root");
         let outside = dir.join("outside");
@@ -731,9 +746,9 @@ mod path_safety {
         let dir = scratch("path-safety-traversal");
         let root = dir.join("root");
         fs::create_dir_all(root.join("sub")).unwrap();
-        let attempt = root.join("sub").join("..").join("..").join("outside");
+        let attempt = Path::new("sub/../../outside");
         assert_eq!(
-            validate_within_dir(&attempt, &root),
+            validate_within_dir(attempt, &root),
             Err(PathSafetyError::Traversal)
         );
     }
@@ -741,7 +756,7 @@ mod path_safety {
     #[test]
     fn missing_root_is_an_io_error() {
         let dir = scratch("path-safety-root");
-        let error = validate_within_dir(&dir.join("x"), &dir.join("missing")).unwrap_err();
+        let error = validate_within_dir(Path::new("x"), &dir.join("missing")).unwrap_err();
         assert!(matches!(error, PathSafetyError::Io(_)));
     }
 }
@@ -952,7 +967,6 @@ mod dirs {
     use hermes_agent_rs::util::dirs::{
         dir_mode, ensure_private_dir, ensure_private_dir_repair, DirError,
     };
-    use std::os::unix::fs::{symlink, PermissionsExt};
 
     #[test]
     fn creates_the_whole_tree_owner_only() {
@@ -970,12 +984,13 @@ mod dirs {
         assert!(!ensure_private_dir(&target).unwrap().repaired);
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_and_then_repairs_a_group_readable_state_dir() {
         let dir = scratch("dirs-repair");
         let target = dir.join("state");
         fs::create_dir(&target).unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        set_fixture_mode(&target, 0o755);
         assert_eq!(
             ensure_private_dir(&target),
             Err(DirError::WorldAccessible {
@@ -989,8 +1004,11 @@ mod dirs {
         assert_eq!(dir_mode(&target).unwrap(), 0o700);
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_a_symlinked_state_dir() {
+        use std::os::unix::fs::symlink;
+
         let dir = scratch("dirs-symlink");
         let real = dir.join("real");
         let link = dir.join("link");

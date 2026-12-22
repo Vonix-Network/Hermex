@@ -62,6 +62,45 @@ fn shell_quote_test(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Publish a fake CLI without leaving a write descriptor in the test process.
+///
+/// Writing directly from a multithreaded test process races with concurrent forks:
+/// a child forked during the write inherits the descriptor until exec, and another
+/// test executing the same script in that window gets ETXTBSY. The writer child owns
+/// the descriptor and exits before the script is published to the backend.
+#[cfg(unix)]
+fn write_fixture_executable(path: &Path, contents: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create fixture parent");
+    }
+    let mut writer = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("cat > \"$1\"")
+        .arg("sh")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn fixture writer");
+    let mut stdin = writer.stdin.take().expect("fixture writer stdin");
+    stdin
+        .write_all(contents.as_bytes())
+        .expect("write fake CLI");
+    drop(stdin);
+    let status = writer.wait().expect("wait for fixture writer");
+    assert!(status.success(), "fixture writer failed: {status}");
+}
+
+#[cfg(not(unix))]
+fn write_fixture_executable(path: &Path, contents: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create fixture parent");
+    }
+    fs::write(path, contents).expect("write fixture file");
+}
+
 /// Write a fake CLI that records one `@@CALL` block of argv per invocation, then emits the
 /// scripted streams and exit status. `sleep_seconds` keeps the process alive for timeout tests.
 fn fake_cli(
@@ -90,7 +129,8 @@ fn fake_cli(
         stdout = shell_quote_test(&stdout_path.to_string_lossy()),
         stderr = shell_quote_test(&stderr_path.to_string_lossy()),
     );
-    let path = fixture.file(&format!("bin/{name}"), &script);
+    let path = fixture.path(&format!("bin/{name}"));
+    write_fixture_executable(&path, &script);
     #[cfg(unix)]
     {
         let mut permissions = fs::metadata(&path).expect("fake metadata").permissions();

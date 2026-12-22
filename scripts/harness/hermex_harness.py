@@ -159,20 +159,48 @@ class LoopbackProviderFixture:
                 fixture.headers.append(str(self.headers))
                 if self.path == "/v1/chat/completions":
                     try:
-                        fixture.requests.append(json.loads(raw.decode("utf-8")))
+                        request = json.loads(raw.decode("utf-8"))
                     except (UnicodeDecodeError, json.JSONDecodeError):
-                        fixture.requests.append({"_invalid_json": True})
-                    payload = json.dumps({
-                        "choices": [{
-                            "message": {"content": fixture.content},
-                            "finish_reason": "stop",
-                        }]
-                    }).encode("utf-8")
+                        request = {"_invalid_json": True}
+                    fixture.requests.append(request)
                     self.send_response(200)
+                    if isinstance(request, dict) and request.get("stream") is True:
+                        midpoint = max(1, len(fixture.content) // 2)
+                        chunks = [
+                            chunk
+                            for chunk in (fixture.content[:midpoint], fixture.content[midpoint:])
+                            if chunk
+                        ]
+                        events = [
+                            {
+                                "choices": [{
+                                    "delta": {"content": chunk},
+                                    "finish_reason": None,
+                                }]
+                            }
+                            for chunk in chunks
+                        ]
+                        events.append({
+                            "choices": [{"delta": {}, "finish_reason": "stop"}]
+                        })
+                        body = "".join(
+                            f"data: {json.dumps(event)}\n\n" for event in events
+                        ) + "data: [DONE]\n\n"
+                        payload = body.encode("utf-8")
+                        content_type = "text/event-stream"
+                    else:
+                        payload = json.dumps({
+                            "choices": [{
+                                "message": {"content": fixture.content},
+                                "finish_reason": "stop",
+                            }]
+                        }).encode("utf-8")
+                        content_type = "application/json"
                 else:
                     payload = json.dumps({"error": "not found"}).encode("utf-8")
+                    content_type = "application/json"
                     self.send_response(404)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(payload)))
                 self.send_header("Connection", "close")
                 self.end_headers()
@@ -550,10 +578,16 @@ def main() -> int:
                                 check("RPC desktop create and submit return started admission", isinstance(session_id, str) and bool(session_id) and isinstance(admission, dict) and isinstance(admission.get("admission_id"), str) and admission.get("ref") == {"profile_id": "default", "session_id": session_id} and admission.get("status") == "started" and admission.get("outcome") is None and admission.get("execution_generation") == 1, str(result)[:300])
                                 events = result.get("events") if isinstance(result.get("events"), list) else []
                                 event_types = [frame.get("type") for frame in events if isinstance(frame, dict)]
+                                delta_events = [frame for frame in events if isinstance(frame, dict) and frame.get("type") == "message.delta"]
+                                delta_payloads = [frame.get("payload") if isinstance(frame.get("payload"), dict) else {} for frame in delta_events]
+                                delta_text = "".join(payload.get("text") if isinstance(payload.get("text"), str) else "" for payload in delta_payloads)
+                                expected_event_types = ["message.start", *(["message.delta"] * len(delta_events)), "message.complete"]
+                                start = events[0] if events and isinstance(events[0], dict) else {}
+                                start_payload = start.get("payload") if isinstance(start.get("payload"), dict) else {}
                                 terminal = result.get("terminal") if isinstance(result.get("terminal"), dict) else {}
                                 terminal_payload = terminal.get("payload") if isinstance(terminal.get("payload"), dict) else {}
                                 admission_id = admission.get("admission_id") if isinstance(admission, dict) else None
-                                check("RPC desktop provider turn emits complete lifecycle", event_types == ["message.start", "message.complete"] and all(isinstance(frame, dict) and frame.get("admission_id") == admission_id for frame in events) and len(events) == 2 and events[0].get("seq") == 1 and events[0].get("execution_generation") == 1 and events[0].get("payload", {}).get("turn_id") == admission_id and terminal.get("seq") == 2 and terminal.get("execution_generation") == 1 and terminal.get("admission_id") == admission_id and terminal_payload.get("status") == "complete" and terminal_payload.get("text") == DESKTOP_PROVIDER_REPLY and terminal_payload.get("failure_reason") is None, str(result.get("events", result.get("terminal")))[:300])
+                                check("RPC desktop provider turn emits streamed complete lifecycle", len(delta_events) >= 2 and event_types == expected_event_types and len(events) == len(delta_events) + 2 and [frame.get("seq") for frame in events] == list(range(1, len(events) + 1)) and all(isinstance(frame, dict) and frame.get("admission_id") == admission_id and frame.get("execution_generation") == 1 for frame in events) and all(isinstance(payload.get("text"), str) and bool(payload.get("text")) for payload in delta_payloads) and delta_text == DESKTOP_PROVIDER_REPLY and start.get("seq") == 1 and start_payload.get("turn_id") == admission_id and terminal.get("seq") == len(events) and terminal.get("execution_generation") == 1 and terminal.get("admission_id") == admission_id and terminal_payload.get("status") == "complete" and terminal_payload.get("text") == DESKTOP_PROVIDER_REPLY and terminal_payload.get("failure_reason") is None, str(result.get("events", result.get("terminal")))[:300])
                                 replay = result.get("replay") if isinstance(result.get("replay"), dict) else {}
                                 check("RPC submit replay returns terminal complete admission", isinstance(admission, dict) and replay.get("admission_id") == admission.get("admission_id") and replay.get("ref") == admission.get("ref") and replay.get("status") == "terminal" and replay.get("outcome") == "complete" and replay.get("execution_generation") == admission.get("execution_generation"), str(replay)[:240])
                                 resumed = result.get("resumed") if isinstance(result.get("resumed"), dict) else {}
@@ -562,12 +596,13 @@ def main() -> int:
                                 check("RPC session.resume returns persisted desktop transcript", resumed_info.get("source") == "desktop" and resumed.get("running") is False and resumed.get("execution_generation") == 1 and resumed.get("message_count") == 2 and len(resumed_messages) == 2 and resumed_messages[0].get("role") == "user" and resumed_messages[0].get("text") == DESKTOP_PROVIDER_PROMPT and resumed_messages[1].get("role") == "assistant" and resumed_messages[1].get("text") == DESKTOP_PROVIDER_REPLY, str(resumed)[:300])
                                 since = result.get("since") if isinstance(result.get("since"), dict) else {}
                                 since_events = since.get("events") if isinstance(since.get("events"), list) else []
-                                check("RPC session.events.since replays complete lifecycle", since.get("count") == 2 and [frame.get("type") for frame in since_events if isinstance(frame, dict)] == ["message.start", "message.complete"] and [frame.get("seq") for frame in since_events if isinstance(frame, dict)] == [1, 2] and all(isinstance(frame, dict) and frame.get("admission_id") == admission_id for frame in since_events), str(since)[:240])
+                                expected_seqs = list(range(1, len(events) + 1))
+                                check("RPC session.events.since replays streamed lifecycle", since.get("count") == len(events) and len(since_events) == len(events) and [frame.get("type") for frame in since_events if isinstance(frame, dict)] == expected_event_types and [frame.get("seq") for frame in since_events if isinstance(frame, dict)] == expected_seqs and all(isinstance(frame, dict) and frame.get("admission_id") == admission_id for frame in since_events), str(since)[:240])
                                 fixture_requests = provider_fixture.requests if provider_fixture is not None else []
                                 fixture_headers = "\n".join(provider_fixture.headers) if provider_fixture is not None else ""
                                 fixture_request = fixture_requests[0] if fixture_requests and isinstance(fixture_requests[0], dict) else {}
                                 fixture_messages = fixture_request.get("messages") if isinstance(fixture_request.get("messages"), list) else []
-                                check("loopback provider receives exactly one desktop turn request", len(fixture_requests) == 1 and fixture_request.get("model") == DESKTOP_PROVIDER_MODEL and bool(fixture_messages) and fixture_messages[0].get("role") == "user" and fixture_messages[0].get("content") == DESKTOP_PROVIDER_PROMPT and fixture_request.get("stream") is False, str(fixture_requests)[:300])
+                                check("loopback provider receives exactly one streamed desktop turn request", len(fixture_requests) == 1 and fixture_request.get("model") == DESKTOP_PROVIDER_MODEL and bool(fixture_messages) and fixture_messages[0].get("role") == "user" and fixture_messages[0].get("content") == DESKTOP_PROVIDER_PROMPT and fixture_request.get("stream") is True, str(fixture_requests)[:300])
                                 check("loopback provider request carries no credential headers", bool(fixture_headers) and "authorization:" not in fixture_headers.lower() and "cookie:" not in fixture_headers.lower(), fixture_headers[:200])
                                 persisted_status, sessions_body, _ = api.request("GET", "/api/sessions?limit=5&offset=0&min_messages=0&order=recent")
                                 session_rows = sessions_body.get("sessions") if isinstance(sessions_body, dict) and isinstance(sessions_body.get("sessions"), list) else []

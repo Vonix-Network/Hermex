@@ -18,7 +18,7 @@ mod compat;
 pub mod delta;
 mod vault;
 
-use crate::agent::{tool_loop_cancelled, Agent, AgentToolOptions, ToolRoundCommitFence};
+use crate::agent::{tool_loop_cancelled, Agent, AgentToolOptions, ToolRoundCommitFence, TurnEvent};
 use crate::config;
 use crate::controls::{
     ApprovalPrompt, CancelReason, ClarifyPrompt, ControlError, ControlPlane, ControlView,
@@ -2823,6 +2823,9 @@ struct GatewayTurnJob {
     cancel: CancelToken,
     profile_home: PathBuf,
     toolsets: Vec<String>,
+    /// Desktop renders live provider text from `message.delta`; other routes keep the
+    /// buffered provider contract unchanged.
+    stream_deltas: bool,
 }
 
 struct GatewayTurnAdmission {
@@ -9627,6 +9630,7 @@ impl GatewayState {
         let execution_generation = session.execution_generation.saturating_add(1);
         let durable_session_id = session.durable_session_id.clone();
         let title = session.title.clone();
+        let stream_deltas = session.source == "desktop";
         let admission_id = format!("admission-{}", self.next_admission);
         self.next_admission += 1;
         let text_bytes = params.text.len();
@@ -9645,6 +9649,7 @@ impl GatewayState {
             cancel: cancel.clone(),
             profile_home: self.config.profile_home.clone(),
             toolsets: session.toolsets.clone(),
+            stream_deltas,
         };
         let (start_tx, start_rx) = std::sync::mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
@@ -10555,6 +10560,7 @@ impl GatewayState {
             let title = session.title.clone();
             let subject = session.owner_subject.clone();
             let toolsets = session.toolsets.clone();
+            let stream_deltas = session.source == "desktop";
             let text = correction.text;
             let text_bytes = text.len();
             self.total_text_bytes = self.total_text_bytes.saturating_add(text_bytes);
@@ -10617,6 +10623,7 @@ impl GatewayState {
                 cancel,
                 profile_home: self.config.profile_home.clone(),
                 toolsets,
+                stream_deltas,
             };
             job
         };
@@ -10901,12 +10908,61 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
         defer_final_assistant_commit: true,
         tool_round_fence: Some(tool_round_fence),
     };
-    agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage(
-        &job.durable_session_id,
-        &job.text,
-        &provider,
-        &options,
-    )
+    if job.stream_deltas {
+        agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage_streaming(
+            &job.durable_session_id,
+            &job.text,
+            &provider,
+            &options,
+            &mut |event| emit_gateway_delta(job, event),
+        )
+    } else {
+        agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage(
+            &job.durable_session_id,
+            &job.text,
+            &provider,
+            &options,
+        )
+    }
+}
+
+/// Forward one provider text delta to attached desktop viewers as `message.delta`.
+///
+/// The gateway lock serializes this with cancellation, redirect claims, and turn settlement;
+/// a delta is appended only while this exact admission/generation is still the live turn and
+/// has not already been claimed terminal.
+fn emit_gateway_delta(job: &GatewayTurnJob, event: TurnEvent) -> Result<(), AppError> {
+    let TurnEvent::TextDelta { text } = event else {
+        return Ok(());
+    };
+    if text.is_empty() {
+        return Ok(());
+    }
+    let mut state = match job.state.lock() {
+        Ok(state) => state,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let admitted = state.sessions.get(&job.session_id).is_some_and(|session| {
+        session.execution_generation == job.execution_generation
+            && session.active_turn.as_ref().is_some_and(|turn| {
+                turn.admission_id == job.admission_id
+                    && turn.execution_generation == job.execution_generation
+                    && !turn.cancel.is_cancelled()
+            })
+            && !session.submissions.values().any(|submission| {
+                submission.receipt.admission_id == job.admission_id
+                    && submission.receipt.status == "terminal"
+            })
+    });
+    if admitted {
+        state.emit_session_event(
+            &job.session_id,
+            "message.delta",
+            json!({"text": text}),
+            Some(job.admission_id.clone()),
+        );
+    }
+    Ok(())
 }
 
 fn event_frame(event: CanonicalReplayEvent) -> GatewayEvent {

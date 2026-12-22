@@ -359,6 +359,7 @@ fn agent_system_prompt_uses_oracle_identity_and_output_rules() {
     assert!(prompt.text.contains("PROJECT-CONTEXT"));
     assert!(prompt.text.contains("MEMORY (your personal notes)"));
     assert!(prompt.text.contains("profile fact: runs arch linux"));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove prompt test home");
 }
 
@@ -527,6 +528,7 @@ fn tool_turn_events_are_typed_and_match_the_non_streaming_transcript() {
         "streaming and non-streaming turns must persist the same transcript"
     );
 
+    drop(agent);
     fs::remove_dir_all(root).expect("remove stream test home");
 }
 
@@ -563,6 +565,7 @@ fn text_streaming_uses_the_provider_sse_path() {
     assert_eq!(roles(&resumed.messages), ["user", "assistant"]);
     assert_eq!(resumed.messages[1].content, "Hello world");
 
+    drop(agent);
     fs::remove_dir_all(root).expect("remove SSE test home");
 }
 
@@ -609,6 +612,7 @@ fn provider_error_mid_round_emits_error_and_never_fabricates_an_answer() {
     let resumed = agent.resume(&session).expect("resume error transcript");
     assert_eq!(roles(&resumed.messages), ["user", "assistant", "tool"]);
 
+    drop(agent);
     fs::remove_dir_all(root).expect("remove error test home");
 }
 
@@ -680,6 +684,8 @@ fn cancellation_during_a_provider_call_commits_no_assistant_row_and_stays_resuma
     assert_eq!(content, "recovered");
     let _ = recovery.finish();
 
+    drop(store);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove cancel test home");
 }
 
@@ -753,6 +759,7 @@ fn tool_round_cap_refuses_the_over_limit_round_before_any_second_round_event() {
     let resumed = agent.resume(&session).expect("resume cap transcript");
     assert_eq!(roles(&resumed.messages), ["user", "assistant", "tool"]);
 
+    drop(agent);
     fs::remove_dir_all(root).expect("remove cap test home");
 }
 

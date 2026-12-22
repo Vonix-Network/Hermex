@@ -7,10 +7,12 @@ Runs the actual packaging/windows/install.ps1 and installed uninstall.ps1 from a
 locally built hermex-windows-x64.zip on a disposable windows-latest runner.
 
 The harness isolates USERPROFILE/HOME/LOCALAPPDATA/APPDATA and the profile/PATH
-values it writes. Windows shell known folders (Start Menu/Startup) and the HKCU
-user PATH registry value cannot be redirected by environment variables, so the
-harness refuses pre-existing Hermex artifacts on the host, snapshots the user PATH,
-and restores/removes runner-scoped artifacts in a finally block.
+values it writes. Shell known folders (Start Menu/Startup) resolve under the
+isolated profile/APPDATA and their sandbox directories are created before the
+installer runs. The HKCU user PATH registry value cannot be redirected by
+environment variables, so the harness refuses pre-existing Hermex artifacts on
+the host, snapshots the user PATH, and restores/removes runner-scoped artifacts
+in a finally block.
 
 Covered:
   * archive extraction and actual install.ps1 (default discovery + explicit flags)
@@ -46,7 +48,6 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUN
 }
 
 $script:Failures = 0
-$script:CreatedStartMenuHermes = $false
 $script:HadScheduledTask = $false
 $script:ExitCode = 0
 
@@ -241,18 +242,26 @@ if (-not (Test-Path -LiteralPath $script:ScriptHost -PathType Leaf)) {
 $TempBase = if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
 $SandboxRoot = Join-Path $TempBase ("hermex-install-smoke-" + [guid]::NewGuid().ToString("N"))
 $SandboxHome = Join-Path $SandboxRoot "home"
-$SandboxLocalAppData = Join-Path $SandboxRoot "LocalAppData"
-$SandboxAppData = Join-Path $SandboxRoot "AppData"
+$SandboxLocalAppData = Join-Path $SandboxHome "AppData\Local"
+$SandboxAppData = Join-Path $SandboxHome "AppData\Roaming"
 $HermexInstallDir = Join-Path $SandboxLocalAppData "Programs\Hermex"
 $HermesInstallDir = Join-Path $SandboxLocalAppData "Programs\Hermes"
 $HermexHomeDir = Join-Path $SandboxHome ".hermex"
 $HermesHomeDir = Join-Path $SandboxHome ".hermes"
+$SandboxProgramsDir = Join-Path $SandboxAppData "Microsoft\Windows\Start Menu\Programs"
+$SandboxStartupDir = Join-Path $SandboxProgramsDir "Startup"
+$SandboxStartMenuHermex = Join-Path $SandboxProgramsDir "Hermex"
+$SandboxStartMenuHermes = Join-Path $SandboxProgramsDir "Hermes"
+$SandboxStartupHermex = Join-Path $SandboxStartupDir "Hermex.lnk"
+$SandboxStartupHermexTray = Join-Path $SandboxStartupDir "HermexTray.lnk"
 $ExtractDir = Join-Path $SandboxRoot "kit"
 
 $RealProgramsDir = [Environment]::GetFolderPath("Programs")
 $RealStartupDir = [Environment]::GetFolderPath("Startup")
+if ([string]::IsNullOrWhiteSpace($RealProgramsDir) -or [string]::IsNullOrWhiteSpace($RealStartupDir)) {
+    throw "Could not resolve host shell known folders before simulating environment (Programs='$RealProgramsDir', Startup='$RealStartupDir')"
+}
 $RealStartMenuHermex = Join-Path $RealProgramsDir "Hermex"
-$RealStartMenuHermes = Join-Path $RealProgramsDir "Hermes"
 $RealStartupHermex = Join-Path $RealStartupDir "Hermex.lnk"
 $RealStartupHermexTray = Join-Path $RealStartupDir "HermexTray.lnk"
 
@@ -288,7 +297,7 @@ $script:StartMenuHermesSnapshotBefore = $null
 
 try {
     Write-Step "Prepare isolated environment and dummy Hermes coexistence markers"
-    foreach ($dir in @($SandboxHome, $SandboxLocalAppData, $SandboxAppData, $HermesInstallDir, $HermesHomeDir)) {
+    foreach ($dir in @($SandboxHome, $SandboxLocalAppData, $SandboxAppData, $SandboxProgramsDir, $SandboxStartupDir, $HermesInstallDir, $HermesHomeDir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
 
@@ -301,12 +310,11 @@ try {
     Set-Content -LiteralPath $hermesHomeMarker -Value $markerToken -Encoding ASCII
     Set-Content -LiteralPath $hermesHomeConfig -Value "sentinel: $markerToken`n" -Encoding ASCII
 
-    if (-not (Test-Path -LiteralPath $RealStartMenuHermes)) {
-        New-Item -ItemType Directory -Force -Path $RealStartMenuHermes | Out-Null
-        Set-Content -LiteralPath (Join-Path $RealStartMenuHermes "hermes-dummy-marker.txt") -Value $markerToken -Encoding ASCII
-        $script:CreatedStartMenuHermes = $true
+    if (-not (Test-Path -LiteralPath $SandboxStartMenuHermes)) {
+        New-Item -ItemType Directory -Force -Path $SandboxStartMenuHermes | Out-Null
+        Set-Content -LiteralPath (Join-Path $SandboxStartMenuHermes "hermes-dummy-marker.txt") -Value $markerToken -Encoding ASCII
     }
-    $script:StartMenuHermesSnapshotBefore = Get-TreeSnapshot $RealStartMenuHermes
+    $script:StartMenuHermesSnapshotBefore = Get-TreeSnapshot $SandboxStartMenuHermes
     $hermesInstallSnapshotBefore = Get-TreeSnapshot $HermesInstallDir
     $hermesHomeSnapshotBefore = Get-TreeSnapshot $HermesHomeDir
 
@@ -355,13 +363,13 @@ try {
     Assert-Condition (Test-Path -LiteralPath $HermexHomeDir -PathType Container) "installer created isolated .hermex profile directory"
     Assert-Condition ((Get-TreeSnapshot $HermesInstallDir) -eq $hermesInstallSnapshotBefore) "installer left dummy Hermes install directory unchanged"
     Assert-Condition ((Get-TreeSnapshot $HermesHomeDir) -eq $hermesHomeSnapshotBefore) "installer left dummy .hermes profile unchanged"
-    Assert-Condition ((Get-TreeSnapshot $RealStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "installer left dummy Hermes Start Menu folder unchanged"
+    Assert-Condition ((Get-TreeSnapshot $SandboxStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "installer left dummy Hermes Start Menu folder unchanged"
 
     foreach ($shortcut in @("Hermex.lnk", "Hermex CLI.lnk", "Hermex Tray.lnk")) {
-        Assert-Condition (Test-Path -LiteralPath (Join-Path $RealStartMenuHermex $shortcut) -PathType Leaf) "Start Menu shortcut created: $shortcut"
+        Assert-Condition (Test-Path -LiteralPath (Join-Path $SandboxStartMenuHermex $shortcut) -PathType Leaf) "Start Menu shortcut created: $shortcut"
     }
-    Assert-Condition (-not (Test-Path -LiteralPath $RealStartupHermex)) "default install did not create Startup Hermex.lnk"
-    Assert-Condition (-not (Test-Path -LiteralPath $RealStartupHermexTray)) "default install did not create Startup HermexTray.lnk"
+    Assert-Condition (-not (Test-Path -LiteralPath $SandboxStartupHermex)) "default install did not create Startup Hermex.lnk"
+    Assert-Condition (-not (Test-Path -LiteralPath $SandboxStartupHermexTray)) "default install did not create Startup HermexTray.lnk"
     Assert-Condition (-not (Test-ScheduledTaskExists "HermexGateway")) "default install did not register HermexGateway Scheduled Task"
 
     $installedEntries = @(Get-PathEntries (Get-UserPathRaw))
@@ -387,7 +395,7 @@ try {
 
     Assert-Condition ((Get-TreeSnapshot $HermesHomeDir) -eq $hermesHomeSnapshotBefore) "installed CLI ignored HERMES_HOME and left dummy .hermes unchanged"
     Assert-Condition ((Get-TreeSnapshot $HermesInstallDir) -eq $hermesInstallSnapshotBefore) "installed CLI left dummy Hermes install directory unchanged"
-    Assert-Condition ((Get-TreeSnapshot $RealStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "installed CLI left dummy Hermes Start Menu folder unchanged"
+    Assert-Condition ((Get-TreeSnapshot $SandboxStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "installed CLI left dummy Hermes Start Menu folder unchanged"
 
     Write-Step "Deterministic reinstall of the same candidate (NOT an older-version upgrade)"
     $profileMarker = Join-Path $HermexHomeDir "smoke-user-marker.txt"
@@ -407,16 +415,16 @@ try {
     Assert-Condition ((Get-PathEntryCount $reinstalledEntries $HermexInstallDir) -eq 1) "reinstall did not duplicate Hermex PATH entry"
     Assert-Condition ((Get-TreeSnapshot $HermesInstallDir) -eq $hermesInstallSnapshotBefore) "reinstall left dummy Hermes install directory unchanged"
     Assert-Condition ((Get-TreeSnapshot $HermesHomeDir) -eq $hermesHomeSnapshotBefore) "reinstall left dummy .hermes profile unchanged"
-    Assert-Condition ((Get-TreeSnapshot $RealStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "reinstall left dummy Hermes Start Menu folder unchanged"
+    Assert-Condition ((Get-TreeSnapshot $SandboxStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "reinstall left dummy Hermes Start Menu folder unchanged"
 
     Write-Step "Uninstall without -Purge preserves .hermex and dummy Hermes"
     $installedUninstall = Join-Path $HermexInstallDir "uninstall.ps1"
     Invoke-ScriptInSandbox -ScriptPath $installedUninstall -WorkingDirectory $SandboxRoot
 
     Assert-Condition (-not (Test-Path -LiteralPath $HermexInstallDir)) "uninstall removed install directory"
-    Assert-Condition (-not (Test-Path -LiteralPath $RealStartMenuHermex)) "uninstall removed Start Menu Hermex folder"
-    Assert-Condition (-not (Test-Path -LiteralPath $RealStartupHermex)) "uninstall left no Startup Hermex.lnk"
-    Assert-Condition (-not (Test-Path -LiteralPath $RealStartupHermexTray)) "uninstall left no Startup HermexTray.lnk"
+    Assert-Condition (-not (Test-Path -LiteralPath $SandboxStartMenuHermex)) "uninstall removed Start Menu Hermex folder"
+    Assert-Condition (-not (Test-Path -LiteralPath $SandboxStartupHermex)) "uninstall left no Startup Hermex.lnk"
+    Assert-Condition (-not (Test-Path -LiteralPath $SandboxStartupHermexTray)) "uninstall left no Startup HermexTray.lnk"
     Assert-Condition (-not (Test-ScheduledTaskExists "HermexGateway")) "uninstall left no HermexGateway Scheduled Task"
     $keptEntries = @(Get-PathEntries (Get-UserPathRaw))
     Assert-Condition ((Get-PathEntryCount $keptEntries $HermexInstallDir) -eq 0) "uninstall removed Hermex directory from user PATH"
@@ -426,7 +434,7 @@ try {
     Assert-Condition ((Get-Content -LiteralPath $profileMarker -Raw).Trim() -eq $profileMarkerValue) "preserved .hermex marker content unchanged"
     Assert-Condition ((Get-TreeSnapshot $HermesInstallDir) -eq $hermesInstallSnapshotBefore) "keep-uninstall left dummy Hermes install directory unchanged"
     Assert-Condition ((Get-TreeSnapshot $HermesHomeDir) -eq $hermesHomeSnapshotBefore) "keep-uninstall left dummy .hermes profile unchanged"
-    Assert-Condition ((Get-TreeSnapshot $RealStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "keep-uninstall left dummy Hermes Start Menu folder unchanged"
+    Assert-Condition ((Get-TreeSnapshot $SandboxStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "keep-uninstall left dummy Hermes Start Menu folder unchanged"
 
     Write-Step "Reinstall current candidate, then uninstall with -Purge"
     Invoke-ScriptInSandbox -ScriptPath $kitInstall -Arguments @("-Source", $kitHermexExe, "-DesktopSource", $kitDesktopExe) -WorkingDirectory $ExtractDir
@@ -443,13 +451,13 @@ try {
 
     Assert-Condition (-not (Test-Path -LiteralPath $HermexInstallDir)) "purge-uninstall removed install directory"
     Assert-Condition (-not (Test-Path -LiteralPath $HermexHomeDir)) "uninstall -Purge removed .hermex profile"
-    Assert-Condition (-not (Test-Path -LiteralPath $RealStartMenuHermex)) "purge-uninstall removed Start Menu Hermex folder"
+    Assert-Condition (-not (Test-Path -LiteralPath $SandboxStartMenuHermex)) "purge-uninstall removed Start Menu Hermex folder"
     $purgedEntries = @(Get-PathEntries (Get-UserPathRaw))
     Assert-Condition ((Get-PathEntryCount $purgedEntries $HermexInstallDir) -eq 0) "purge-uninstall removed Hermex directory from user PATH"
     Assert-Condition ((Get-PathEntryCount $purgedEntries $HermesInstallDir) -eq 1) "purge-uninstall preserved dummy Hermes PATH entry"
     Assert-Condition ((Get-TreeSnapshot $HermesInstallDir) -eq $hermesInstallSnapshotBefore) "purge-uninstall left dummy Hermes install directory unchanged"
     Assert-Condition ((Get-TreeSnapshot $HermesHomeDir) -eq $hermesHomeSnapshotBefore) "purge-uninstall left dummy .hermes profile unchanged"
-    Assert-Condition ((Get-TreeSnapshot $RealStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "purge-uninstall left dummy Hermes Start Menu folder unchanged"
+    Assert-Condition ((Get-TreeSnapshot $SandboxStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "purge-uninstall left dummy Hermes Start Menu folder unchanged"
 
     Write-Step "Result"
     Write-Host "PASS: Windows install/uninstall smoke completed"
@@ -481,9 +489,6 @@ try {
             try { Remove-Item -LiteralPath $path -Force } catch { Write-Warning "Cleanup failed for ${path}: $($_.Exception.Message)" }
         }
     }
-    if ($script:CreatedStartMenuHermes -and (Test-Path -LiteralPath $RealStartMenuHermes)) {
-        try { Remove-Item -LiteralPath $RealStartMenuHermes -Recurse -Force } catch { Write-Warning "Cleanup failed for ${RealStartMenuHermes}: $($_.Exception.Message)" }
-    }
     if ((-not $script:HadScheduledTask) -and (Test-ScheduledTaskExists "HermexGateway")) {
         try { Unregister-ScheduledTask -TaskName "HermexGateway" -Confirm:$false } catch { Write-Warning "Cleanup failed for scheduled task HermexGateway: $($_.Exception.Message)" }
     }
@@ -493,7 +498,7 @@ try {
 
     Write-Host ""
     Write-Host "Known limitations / follow-up:"
-    Write-Host "- Hosted disposable windows-latest only; Start Menu/Startup known folders and HKCU user PATH are runner-scoped and restored in finally rather than redirected by env."
+    Write-Host "- Hosted disposable windows-latest only; Start Menu/Startup known folders are isolated under the sandbox profile/APPDATA, while HKCU user PATH is runner-scoped and restored in finally."
     Write-Host "- hermex-desktop.exe is a CI-built fixture for install/copy/remove only; real Tauri desktop build, WebView2, launch and desktop chat are not exercised."
     Write-Host "- Reinstall is a deterministic same-candidate repeat install verifying .prev and preserved state; it is NOT an upgrade from an older release."
     Write-Host "- Code signing/Authenticode, MSIX, -Autostart/-Tray opt-in paths, real Hermes installation, and provider/network flows remain follow-up coverage."

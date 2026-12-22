@@ -12,12 +12,13 @@ use crate::error::AppError;
 use crate::home::{
     ensure_private_tree, normalize_profile_name, validate_profile_name, ProfileHome,
 };
+use flate2::bufread::MultiGzDecoder;
 use serde_json::Value as JsonValue;
 use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
@@ -1820,120 +1821,65 @@ impl<W: Write> Write for GzipWriter<W> {
     }
 }
 
-fn gunzip(input: &[u8]) -> Result<Vec<u8>, AppError> {
-    if !input.starts_with(&[0x1f, 0x8b]) {
-        return Ok(input.to_vec());
-    }
-    let mut output = Vec::new();
-    let mut position = 0;
-    while position < input.len() {
-        if !input[position..].starts_with(&[0x1f, 0x8b]) {
-            return Err(AppError::InvalidInput(
-                "trailing bytes after a gzip member".to_owned(),
-            ));
-        }
-        position += 10;
-        if position > input.len() {
-            return Err(AppError::InvalidInput("truncated gzip header".to_owned()));
-        }
-        let flags = input[position - 7];
-        if input[position - 10 + 2] != 8 {
-            return Err(AppError::InvalidInput(
-                "profile archive is not deflate-compressed".to_owned(),
-            ));
-        }
-        if flags & 0x04 != 0 {
-            if position + 2 > input.len() {
-                return Err(AppError::InvalidInput(
-                    "truncated gzip extra field".to_owned(),
-                ));
-            }
-            let extra = u16::from_le_bytes([input[position], input[position + 1]]) as usize;
-            position += 2 + extra;
-        }
-        if flags & 0x08 != 0 {
-            position = skip_gzip_string(input, position)?;
-        }
-        if flags & 0x10 != 0 {
-            position = skip_gzip_string(input, position)?;
-        }
-        if flags & 0x02 != 0 {
-            position += 2;
-        }
-        if position > input.len() {
-            return Err(AppError::InvalidInput("truncated gzip header".to_owned()));
-        }
-        let member_start = output.len();
-        loop {
-            if position + 5 > input.len() {
-                return Err(AppError::InvalidInput("truncated deflate block".to_owned()));
-            }
-            let header = input[position];
-            position += 1;
-            if header & 0x06 != 0 {
-                return Err(AppError::InvalidInput(
-                    "profile archive uses a compressed deflate block; only stored blocks are supported"
-                        .to_owned(),
-                ));
-            }
-            let length = u16::from_le_bytes([input[position], input[position + 1]]) as usize;
-            let inverse = u16::from_le_bytes([input[position + 2], input[position + 3]]);
-            position += 4;
-            if inverse != !(length as u16) {
-                return Err(AppError::InvalidInput(
-                    "deflate stored block length is corrupt".to_owned(),
-                ));
-            }
-            if position + length > input.len() {
-                return Err(AppError::InvalidInput("truncated deflate data".to_owned()));
-            }
-            output.extend_from_slice(&input[position..position + length]);
-            position += length;
-            if header & 1 != 0 {
-                break;
-            }
-        }
-        if position + 8 > input.len() {
-            return Err(AppError::InvalidInput("truncated gzip trailer".to_owned()));
-        }
-        let expected_crc = u32::from_le_bytes([
-            input[position],
-            input[position + 1],
-            input[position + 2],
-            input[position + 3],
-        ]);
-        let expected_size = u32::from_le_bytes([
-            input[position + 4],
-            input[position + 5],
-            input[position + 6],
-            input[position + 7],
-        ]);
-        position += 8;
-        let member = &output[member_start..];
-        if crc32_update(0, member) != expected_crc {
-            return Err(AppError::InvalidInput(
-                "profile archive gzip checksum mismatch".to_owned(),
-            ));
-        }
-        if (member.len() as u32) != expected_size {
-            return Err(AppError::InvalidInput(
-                "profile archive gzip length mismatch".to_owned(),
-            ));
-        }
-    }
-    Ok(output)
+/// Compressed archive cap enforced before decoding (also bounds raw tar input).
+pub const MAX_PROFILE_ARCHIVE_COMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+/// Decoded archive cap enforced while streaming through the gzip decoder.
+pub const MAX_PROFILE_ARCHIVE_DECODED_BYTES: u64 = 512 * 1024 * 1024;
+
+fn compressed_limit_error(limit: u64) -> AppError {
+    AppError::InvalidInput(format!(
+        "profile archive exceeds the {limit}-byte compressed limit"
+    ))
 }
 
-fn skip_gzip_string(input: &[u8], mut position: usize) -> Result<usize, AppError> {
-    while position < input.len() {
-        if input[position] == 0 {
-            return Ok(position + 1);
-        }
-        position += 1;
-    }
-    Err(AppError::InvalidInput(
-        "truncated gzip header string".to_owned(),
+fn decoded_limit_error(limit: u64) -> AppError {
+    AppError::InvalidInput(format!(
+        "profile archive expands beyond the {limit}-byte decoded limit"
     ))
+}
+
+fn read_profile_archive<R: Read + Seek>(
+    mut reader: R,
+    max_compressed: u64,
+    max_decoded: u64,
+) -> Result<Vec<u8>, AppError> {
+    let compressed_len = reader.seek(SeekFrom::End(0))?;
+    if compressed_len > max_compressed {
+        return Err(compressed_limit_error(max_compressed));
+    }
+    reader.seek(SeekFrom::Start(0))?;
+    let mut magic = [0u8; 2];
+    let is_gzip = match reader.read_exact(&mut magic) {
+        Ok(()) => magic == [0x1f, 0x8b],
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => false,
+        Err(error) => return Err(error.into()),
+    };
+    reader.seek(SeekFrom::Start(0))?;
+    if !is_gzip {
+        let mut bytes = Vec::new();
+        reader.take(max_decoded + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max_decoded {
+            return Err(decoded_limit_error(max_decoded));
+        }
+        return Ok(bytes);
+    }
+    let compressed = reader.take(max_compressed + 1);
+    let mut decoder = MultiGzDecoder::new(BufReader::new(compressed));
+    let mut bytes = Vec::new();
+    {
+        let mut bounded = (&mut decoder).take(max_decoded + 1);
+        bounded.read_to_end(&mut bytes).map_err(|error| {
+            AppError::InvalidInput(format!("invalid gzip profile archive: {error}"))
+        })?;
+    }
+    if bytes.len() as u64 > max_decoded {
+        return Err(decoded_limit_error(max_decoded));
+    }
+    let limited = decoder.into_inner().into_inner();
+    if limited.limit() == 0 {
+        return Err(compressed_limit_error(max_compressed));
+    }
+    Ok(bytes)
 }
 
 // ── Tar reader and import ────────────────────────────────────────────────
@@ -2266,14 +2212,18 @@ pub fn import_profile(
     archive: &Path,
     name: Option<&str>,
 ) -> Result<ProfileHome, AppError> {
-    let bytes = fs::read(archive).map_err(|error| {
+    let file = File::open(archive).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             AppError::InvalidInput(format!("Archive not found: {}", archive.display()))
         } else {
             AppError::Io(error)
         }
     })?;
-    let bytes = gunzip(&bytes)?;
+    let bytes = read_profile_archive(
+        file,
+        MAX_PROFILE_ARCHIVE_COMPRESSED_BYTES,
+        MAX_PROFILE_ARCHIVE_DECODED_BYTES,
+    )?;
     let entries = read_tar(&bytes)?;
     let archive_root = entries
         .iter()
@@ -2368,11 +2318,34 @@ Specify a different name: hermes profile import <archive> --name <name>"
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::{Cursor, Write};
 
     #[test]
     fn normalize_matches_the_oracle_default_alias() {
         assert_eq!(normalize_profile_name(" Default ").unwrap(), "default");
         assert_eq!(normalize_profile_name("Work").unwrap(), "work");
         assert!(normalize_profile_name("   ").is_err());
+    }
+
+    #[test]
+    fn archive_decoder_enforces_the_decoded_limit_and_checksum() {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&[b'a'; 4096]).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let limit_error = read_profile_archive(Cursor::new(compressed.clone()), 64 * 1024, 1024)
+            .unwrap_err()
+            .to_string();
+        assert!(limit_error.contains("decoded limit"), "{limit_error}");
+
+        let mut corrupt = compressed;
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0xff;
+        let checksum_error = read_profile_archive(Cursor::new(corrupt), 64 * 1024, 1024 * 1024)
+            .unwrap_err()
+            .to_string();
+        assert!(checksum_error.contains("gzip"), "{checksum_error}");
     }
 }

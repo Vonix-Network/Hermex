@@ -1,6 +1,7 @@
 //! Profile lifecycle, model seeding, scrubbed export/import, managed scope, and the shared-profile
 //! warning. Every fixture lives in its own private temp root; no real profile is touched.
 
+use base64::Engine as _;
 use hermes_agent_rs::config;
 use hermes_agent_rs::home::{normalize_profile_name, ProfileHome};
 use hermes_agent_rs::persistence::SessionStore;
@@ -9,7 +10,7 @@ use hermes_agent_rs::profile_lifecycle::{
     export_profile, import_profile, install_id, is_env_managed, is_key_managed, launch_model_seed,
     load_managed_env_from, managed_config_keys, pinned_terminal_backend_from, process_identity,
     rename_profile, shared_profile_warning, shared_profile_warning_for, use_profile,
-    PLACEHOLDER_ENV, PROFILE_DIRS,
+    MAX_PROFILE_ARCHIVE_COMPRESSED_BYTES, PLACEHOLDER_ENV, PROFILE_DIRS,
 };
 use serde_json::json;
 use serde_yaml::Value;
@@ -497,6 +498,98 @@ voice:
         .unwrap_err()
         .to_string();
     assert!(exists_error.contains("already exists"), "{exists_error}");
+}
+
+const COMPRESSED_FIXTURE_CONFIG: &str = "\
+_config_version: 59
+# nonsecret profile fixture for compressed gzip import
+_config_version: 59
+# nonsecret profile fixture for compressed gzip import
+_config_version: 59
+# nonsecret profile fixture for compressed gzip import
+_config_version: 59
+# nonsecret profile fixture for compressed gzip import
+";
+
+/// Standard GNU tar `w:gz` archive (compressed deflate blocks) with one `sample/config.yaml`.
+const COMPRESSED_GZIP_FIXTURE_BASE64: &str = "\
+H4sIADkKKmsC/+3RsQrCMBCA4cx9igN3TbUV9GVKqWkJNE1IWlGf3lLBxVVE9P+W/7jhlku1C73ZNH5obbe+1q5Xb6dne62X6tfqoiye87LP812+VaLVB0xprKOI+lPV4/PV2cRk/XCU8pCtZPBDMk00o4ToW9sbae1lnOJcH6XxLkSTkjlJd7NBrAs+jtnPn1IAAAAAAAAAAAAAAAAA8EXuFHiK1AAoAAA=";
+
+/// The same tar payload split across two compressed gzip members.
+const COMPRESSED_CONCATENATED_FIXTURE_BASE64: &str = "\
+H4sIAAAAAAAA/92RwQrCMAyGd95TBLxrq5ugLzNKTUehbUrSDfXpHRO87OhQ8bt84T8kgV9MzAF3lpLz/fZmYqhWR00clZqtllZN27zmOdf6oPcVqPVfWTJIMQzwiVO/SPdsvhuRxVM6Q3uqN5AoCVrGApnJ+YDg/LUMPJkYLMXMKIIX6O8+g4+ZuNR/v+rbXb3DA+YJqTToAwAAH4sIAAAAAAAA/+3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAA8GYL6OVEGCQAAA==";
+
+#[test]
+fn import_profile_reads_standard_compressed_gzip_members() {
+    let root = temp_root("compressed-import");
+    let archive = root.join("compressed.tar.gz");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(COMPRESSED_GZIP_FIXTURE_BASE64)
+        .unwrap();
+    fs::write(&archive, &bytes).unwrap();
+
+    let profile = import_profile(&root, &archive, Some("compressed")).unwrap();
+    assert_eq!(profile.name, "compressed");
+    assert_eq!(
+        fs::read_to_string(profile.config_path()).unwrap(),
+        COMPRESSED_FIXTURE_CONFIG
+    );
+
+    let inferred_root = temp_root("compressed-import-inferred");
+    let inferred = import_profile(&inferred_root, &archive, None).unwrap();
+    assert_eq!(inferred.name, "sample");
+    assert_eq!(
+        fs::read_to_string(inferred.config_path()).unwrap(),
+        COMPRESSED_FIXTURE_CONFIG
+    );
+}
+
+#[test]
+fn import_profile_reads_concatenated_compressed_gzip_members() {
+    let root = temp_root("concatenated-import");
+    let archive = root.join("concatenated.tar.gz");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(COMPRESSED_CONCATENATED_FIXTURE_BASE64)
+        .unwrap();
+    fs::write(&archive, &bytes).unwrap();
+
+    let profile = import_profile(&root, &archive, Some("concatenated")).unwrap();
+    assert_eq!(profile.name, "concatenated");
+    assert_eq!(
+        fs::read_to_string(profile.config_path()).unwrap(),
+        COMPRESSED_FIXTURE_CONFIG
+    );
+}
+
+#[test]
+fn import_profile_rejects_corrupt_gzip_and_oversized_archives() {
+    let root = temp_root("corrupt-gzip");
+    let archive = root.join("corrupt.tar.gz");
+    let mut bytes = base64::engine::general_purpose::STANDARD
+        .decode(COMPRESSED_GZIP_FIXTURE_BASE64)
+        .unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xFF;
+    fs::write(&archive, &bytes).unwrap();
+
+    let corrupt = import_profile(&root, &archive, Some("corrupt"))
+        .unwrap_err()
+        .to_string();
+    assert!(corrupt.contains("gzip"), "{corrupt}");
+    assert!(!root.join("profiles/corrupt").exists());
+
+    let oversized_root = temp_root("compressed-limit");
+    let oversized_archive = oversized_root.join("oversized.tar.gz");
+    let sparse = fs::File::create(&oversized_archive).unwrap();
+    sparse
+        .set_len(MAX_PROFILE_ARCHIVE_COMPRESSED_BYTES + 1)
+        .unwrap();
+    drop(sparse);
+    let oversized = import_profile(&oversized_root, &oversized_archive, Some("oversized"))
+        .unwrap_err()
+        .to_string();
+    assert!(oversized.contains("compressed limit"), "{oversized}");
+    assert!(!oversized_root.join("profiles/oversized").exists());
 }
 
 #[test]

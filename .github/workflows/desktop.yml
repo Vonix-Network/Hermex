@@ -2,14 +2,16 @@ name: desktop
 
 on:
   workflow_dispatch:
+  pull_request:
   push:
-    branches: [port/full-v1.0.4-rs]
+    branches: [main, ci/full-hermex-verification, port/full-v1.0.4-rs]
     # Tag pushes always run this workflow (GitHub skips paths filters for tag refs) so the
     # desktop artifact is attached to every v<upstream>-rs release.
     tags: ['v*-rs']
     paths:
       - 'desktop/**'
       - 'packaging/**'
+      - 'scripts/harness/windows-desktop-smoke.ps1'
       - '.github/workflows/desktop.yml'
 
 permissions:
@@ -124,6 +126,13 @@ jobs:
             dist/hermex-desktop-windows.zip
             dist/hermex-desktop-windows.zip.sha256
           if-no-files-found: error
+
+      - name: Smoke packaged desktop launch (Windows)
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -File scripts/harness/windows-desktop-smoke.ps1 `
+            -ArchivePath dist/hermex-desktop-windows.zip `
+            -Sha256Path dist/hermex-desktop-windows.zip.sha256
 
       # Tag-only: attach hermex-desktop-windows.zip (+ .sha256) to the same GitHub release
       # that release.yml publishes. Uses the preinstalled `gh` CLI instead of

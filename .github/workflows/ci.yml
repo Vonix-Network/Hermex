@@ -85,13 +85,15 @@ jobs:
           set -euo pipefail
           cargo build --locked --bin hermes-agent-rs
           test -x target/debug/hermes-agent-rs
-          sha256sum target/debug/hermes-agent-rs
+          (cd target/debug && sha256sum hermes-agent-rs > hermes-agent-rs.sha256)
 
       - name: Upload Linux test binary
         uses: actions/upload-artifact@v4
         with:
           name: hermex-linux-bin
-          path: target/debug/hermes-agent-rs
+          path: |
+            target/debug/hermes-agent-rs
+            target/debug/hermes-agent-rs.sha256
           if-no-files-found: error
           retention-days: 1
 
@@ -179,8 +181,13 @@ jobs:
           BIN="$(realpath "$BIN")"
           chmod +x "$BIN"
           test -x "$BIN"
+          (cd "$(dirname "$BIN")" && sha256sum -c hermes-agent-rs.sha256)
           echo "HERMEX_BIN=$BIN" >> "$GITHUB_ENV"
-          sha256sum "$BIN" | tee "$RUNNER_TEMP/hermex-binary.sha256"
+
+      - name: Replay recorded Hermes CLI cases
+        run: |
+          python3 scripts/parity/diff-cli.py --recorded --rust "$HERMEX_BIN"
+          scripts/parity/no-python-check.sh "$HERMEX_BIN"
 
       - name: Install Node 26 (upstream engine requirement)
         uses: actions/setup-node@v4

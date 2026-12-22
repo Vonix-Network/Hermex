@@ -105,10 +105,11 @@ mod paths {
         );
 
         let srv_home = abs("/srv/hermes");
-        let env = lookup(&[
+        let entries = [
             ("HERMES_DATA_DIR_SUFFIX", "-dev"),
             ("HERMES_HOME", srv_home.as_str()),
-        ]);
+        ];
+        let env = lookup(&entries);
         let layout = paths::resolve(&env, &home, None).unwrap();
         assert_eq!(layout.home, abs_path("/srv/hermes"));
     }
@@ -116,7 +117,8 @@ mod paths {
     #[test]
     fn hermes_home_env_wins_over_default_and_profile_suffix_is_split() {
         let profile_home = abs("/srv/hermes/profiles/work");
-        let env = lookup(&[("HERMES_HOME", profile_home.as_str())]);
+        let entries = [("HERMES_HOME", profile_home.as_str())];
+        let env = lookup(&entries);
         let layout = paths::resolve(&env, &user_home(), None).unwrap();
         assert_eq!(layout.home, abs_path("/srv/hermes/profiles/work"));
         assert_eq!(layout.root, abs_path("/srv/hermes"));
@@ -131,19 +133,21 @@ mod paths {
     fn home_expansion_uses_the_injected_environment_only() {
         let real_home = abs_path("/home/real");
         let injected = abs("/home/injected");
-        let env = lookup(&[("HOME", &injected), ("NAME", "work")]);
+        let entries = [("HOME", injected.as_str()), ("NAME", "work")];
+        let env = lookup(&entries);
         let layout = paths::resolve(&env, &real_home, None).unwrap();
         assert_eq!(layout.home, real_home.join(default_home_name()));
 
-        let env = lookup(&[("HOME", &injected), ("NAME", "work")]);
+        let env = lookup(&entries);
         let layout = paths::resolve(&env, &real_home, Some("~/profiles/$NAME")).unwrap();
         assert_eq!(layout.home, real_home.join("profiles").join("work"));
 
-        let env = lookup(&[("HOME", &injected), ("NAME", "work")]);
+        let env = lookup(&entries);
         let layout = paths::resolve(&env, &real_home, Some("${HOME}/h")).unwrap();
         assert_eq!(layout.home, Path::new(&injected).join("h"));
 
-        let env = lookup(&[("HOME", &injected)]);
+        let entries = [("HOME", injected.as_str())];
+        let env = lookup(&entries);
         let layout = paths::resolve(&env, &real_home, Some("%HOME%/win")).unwrap();
         assert_eq!(layout.home, Path::new(&injected).join("win"));
     }
@@ -245,9 +249,10 @@ mod paths {
     #[test]
     fn explicit_home_beats_env_and_dot_components_are_applied() {
         let from_env = abs("/from/env");
-        let env = lookup(&[("HERMES_HOME", from_env.as_str())]);
-        let layout =
-            paths::resolve(&env, &user_home(), Some(&abs("/from/override/../explicit"))).unwrap();
+        let entries = [("HERMES_HOME", from_env.as_str())];
+        let env = lookup(&entries);
+        let explicit = abs("/from/override/../explicit");
+        let layout = paths::resolve(&env, &user_home(), Some(&explicit)).unwrap();
         assert_eq!(layout.home, abs_path("/from/explicit"));
         assert_eq!(layout.root, abs_path("/from/explicit"));
     }

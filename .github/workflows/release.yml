@@ -47,6 +47,20 @@ jobs:
           tar -czf "dist/${{ matrix.artifact }}.tar.gz" -C dist "${{ matrix.artifact }}"
           sha256sum "dist/${{ matrix.artifact }}.tar.gz" > "dist/${{ matrix.artifact }}.tar.gz.sha256"
 
+      - name: Verify packaged Linux CLI against recorded Hermes fixtures
+        if: runner.os == 'Linux'
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          sha256sum -c "dist/$ARTIFACT.tar.gz.sha256"
+          extracted="$(mktemp -d)"
+          trap 'rm -rf -- "$extracted"' EXIT
+          tar -xzf "dist/$ARTIFACT.tar.gz" -C "$extracted"
+          binary="$extracted/$ARTIFACT/hermes-agent-rs"
+          python3 scripts/parity/diff-cli.py --recorded --rust "$binary"
+          scripts/parity/no-python-check.sh "$binary"
+
       - name: Build release (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

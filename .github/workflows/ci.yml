@@ -1,0 +1,276 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - ci/full-hermex-verification
+
+# One run per PR/branch; cancel superseded PR and verification-branch runs, never main.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main') }}
+
+# Read-only for every job; also safe for pull_request runs from forks.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  RUST_BACKTRACE: "1"
+  # Tests and harness are hermetic; never inject live provider credentials.
+  OPENROUTER_API_KEY: ""
+  OPENAI_API_KEY: ""
+  ANTHROPIC_API_KEY: ""
+  NOUS_API_KEY: ""
+  DEEPSEEK_API_KEY: ""
+  GEMINI_API_KEY: ""
+
+jobs:
+  fmt:
+    name: Rust fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  test-linux:
+    name: Test all targets (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space (runner disk is tiny for 130+ test links)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/chromium-browser /opt/google/chrome /usr/lib/jvm /opt/az || true
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      # One `cargo test --all-targets` builds and runs every locked target; no
+      # separate `cargo check` step (it would duplicate compilation metadata).
+      - name: Test all locked targets
+        run: cargo test --all-targets --locked --no-fail-fast
+
+      # Reuse the test target dir; this only links the normal CLI binary needed
+      # by the runtime harness (dependencies are already built above).
+      - name: Build CLI binary for runtime harness
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin hermes-agent-rs
+          test -x target/debug/hermes-agent-rs
+          sha256sum target/debug/hermes-agent-rs
+
+      - name: Upload Linux test binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermex-linux-bin
+          path: target/debug/hermes-agent-rs
+          if-no-files-found: error
+          retention-days: 1
+
+  test-windows:
+    name: Test all targets (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space
+        shell: pwsh
+        run: |
+          $targets = @(
+            'C:\Android',
+            'C:\Program Files (x86)\Android',
+            'C:\Program Files\Google\Chrome',
+            'C:\Program Files (x86)\Microsoft\Edge',
+            "$env:LOCALAPPDATA\NuGet\Cache",
+            "$env:USERPROFILE\.nuget\packages"
+          )
+          foreach ($target in $targets) {
+            if (Test-Path -LiteralPath $target) {
+              Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Get-PSDrive C | Select-Object Name, @{Name='UsedGB';Expression={[math]::Round($_.Used / 1GB, 2)}}, @{Name='FreeGB';Expression={[math]::Round($_.Free / 1GB, 2)}} | Format-Table -AutoSize
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      # `--all-targets` covers lib, bins, examples, benches and integration
+      # tests; --no-fail-fast reports every failing target in one run.
+      - name: Test all locked targets
+        run: cargo test --all-targets --locked --no-fail-fast
+
+  runtime-harness:
+    name: Linux runtime harness (exact test binary)
+    needs: test-linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned oracle (NousResearch/hermes-agent v1.0.8)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v1.0.8 https://github.com/NousResearch/hermes-agent.git upstream
+
+      - name: Verify oracle commit pin
+        run: |
+          set -euo pipefail
+          actual="$(git -C upstream rev-parse HEAD)"
+          expected="a6a705983d77be85fa50121eb5f7768f4f6c321d"
+          echo "oracle v1.0.8 HEAD: $actual"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::NousResearch/hermes-agent v1.0.8 resolved to $actual, expected $expected" >&2
+            exit 1
+          fi
+          test -d upstream/apps/desktop/src
+
+      - name: Download exact Linux test binary
+        uses: actions/download-artifact@v4
+        with:
+          name: hermex-linux-bin
+          path: bin
+
+      - name: Verify downloaded binary
+        run: |
+          set -euo pipefail
+          count="$(find bin -type f -name hermes-agent-rs | wc -l)"
+          test "$count" -eq 1
+          BIN="$(find bin -type f -name hermes-agent-rs -print -quit)"
+          BIN="$(realpath "$BIN")"
+          chmod +x "$BIN"
+          test -x "$BIN"
+          echo "HERMEX_BIN=$BIN" >> "$GITHUB_ENV"
+          sha256sum "$BIN" | tee "$RUNNER_TEMP/hermex-binary.sha256"
+
+      - name: Install Node 26 (upstream engine requirement)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Install explicit TypeScript dependency for harness
+        run: |
+          set -euo pipefail
+          TS_DIR="$RUNNER_TEMP/hermex-typescript"
+          rm -rf "$TS_DIR"
+          mkdir -p "$TS_DIR"
+          printf '{"name":"hermex-ci-typescript","private":true}\n' > "$TS_DIR/package.json"
+          (
+            cd "$TS_DIR"
+            npm install --no-audit --no-fund --ignore-scripts --save-exact typescript@6.0.3
+          )
+          TS_MODULE="$TS_DIR/node_modules/typescript"
+          HERMEX_TYPESCRIPT="$TS_MODULE" node -e '
+            const ts = require(process.env.HERMEX_TYPESCRIPT);
+            if (ts.version !== "6.0.3") {
+              console.error("unexpected TypeScript version: " + ts.version);
+              process.exit(1);
+            }
+            console.log("typescript " + ts.version);
+          '
+          {
+            echo "HERMEX_TYPESCRIPT=$TS_MODULE"
+            echo "HERMES_UPSTREAM_SRC=$GITHUB_WORKSPACE/upstream/apps/desktop/src"
+          } >> "$GITHUB_ENV"
+          echo "$TS_DIR/node_modules/.bin" >> "$GITHUB_PATH"
+
+      # scripts/harness/hermex_harness.py is authoritative and exits nonzero on
+      # any FAIL or SKIP. Stream + redact output while preserving that exit code.
+      - name: Run runtime harness (redacted streamed output)
+        env:
+          NO_COLOR: "1"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/hermex-harness.redacted.log"
+          python3 scripts/harness/hermex_harness.py --binary "$HERMEX_BIN" 2>&1 \
+            | sed -E -u \
+                -e 's#([Bb]earer[[:space:]]+)[A-Za-z0-9._~+/=-]+#\1[REDACTED]#g' \
+                -e 's#((token|api[_-]?key|secret|password|authorization|ticket)[[:space:]]*[=:][[:space:]]*"?)[A-Za-z0-9._~+/=-]+#\1[REDACTED]#Ig' \
+                -e 's#(sk-)[A-Za-z0-9_-]{4,}#\1[REDACTED]#g' \
+                -e 's#(gh[pousr]_|github_pat_)[A-Za-z0-9_]+#[REDACTED]#g' \
+                -e 's#(https?://)[^/@[:space:]]+@#\1[REDACTED]@#g' \
+            | tee "$LOG"
+          echo "redacted harness log: $LOG"
+
+  all-checks-pass:
+    name: All required checks pass
+    needs:
+      - fmt
+      - test-linux
+      - test-windows
+      - runtime-harness
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify exact required job results
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          expected = {"fmt", "test-linux", "test-windows", "runtime-harness"}
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          problems = []
+
+          if set(needs) != expected:
+              missing = sorted(expected - set(needs))
+              unexpected = sorted(set(needs) - expected)
+              problems.append(f"job set mismatch missing={missing} unexpected={unexpected}")
+
+          for job in sorted(expected & set(needs)):
+              result = (needs.get(job) or {}).get("result")
+              print(f"{job}: {result}")
+              if result != "success":
+                  problems.append(f"{job}={result}")
+
+          if problems:
+              print("::error::required CI checks did not all succeed: " + ", ".join(problems))
+              sys.exit(1)
+          print(f"all {len(expected)} required jobs succeeded")
+          PY

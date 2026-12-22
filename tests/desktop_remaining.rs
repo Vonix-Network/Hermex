@@ -264,6 +264,25 @@ fn desktop_launch_env_and_deep_link_registration_match_contract() {
 }
 
 #[test]
+fn desktop_preview_bridge_absent_host_fails_closed() {
+    let (home, root) = temp_home("preview-absent");
+    let state_dir = home.home.join("desktop-bridge");
+    fs::create_dir_all(&state_dir).unwrap();
+    let runtime = ToolRuntime::production_for_home(home);
+    let outcome = runtime.dispatch(DispatchRequest::new(
+        "drive_preview",
+        &json!({"action": "elements"}).to_string(),
+    ));
+    assert!(
+        outcome.content.contains("unsupported_host"),
+        "missing host must fail closed: {}",
+        outcome.content
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
 fn desktop_preview_bridge_relays_host_socket_call() {
     // Unix socket paths cap at SUN_LEN (~108 bytes), so keep this root under /tmp.
     let root = PathBuf::from(format!(
@@ -273,7 +292,6 @@ fn desktop_preview_bridge_relays_host_socket_call() {
     ));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();

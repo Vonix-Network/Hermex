@@ -68,15 +68,43 @@ export async function connectRenderer(port, selectTarget) {
 
 export async function submitPrompt(renderer, prompt, selector = '[data-slot="composer-rich-input"]') {
   try {
-    await waitFor(() => renderer.evaluate(`(() => {
+    const rect = await waitFor(() => renderer.evaluate(`(() => {
       const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})]
         .filter(candidate => candidate.isContentEditable || candidate.tagName === 'TEXTAREA');
       const el = candidates.find(candidate => candidate.getClientRects().length) || candidates[0];
       if (!el || !el.getClientRects().length) return false;
       window.__hermexComposerTarget = el;
-      el.focus();
+      const box = el.getBoundingClientRect();
+      return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+    })()`), 'visible chat composer');
+    let focused = await renderer.evaluate(`(() => {
+      const el = window.__hermexComposerTarget;
+      el?.focus();
       return document.activeElement === el;
-    })()`), 'visible, focused chat composer');
+    })()`);
+    if (!focused) {
+      await renderer.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect.x, y: rect.y });
+      await renderer.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect.x, y: rect.y, button: 'left', buttons: 1, clickCount: 1 });
+      await renderer.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect.x, y: rect.y, button: 'left', buttons: 1, clickCount: 1 });
+      await pause(150);
+      focused = await renderer.evaluate(`(() => {
+        const el = window.__hermexComposerTarget;
+        if (document.activeElement !== el) el?.focus();
+        return document.activeElement === el;
+      })()`);
+    }
+    if (!focused) {
+      await renderer.evaluate(`(() => {
+        const el = window.__hermexComposerTarget;
+        if (!el) return false;
+        el.click();
+        el.focus();
+        return document.activeElement === el;
+      })()`);
+      await pause(100);
+      focused = await renderer.evaluate('document.activeElement === window.__hermexComposerTarget');
+    }
+    if (!focused) throw new Error('visible, focused chat composer was not reachable');
   } catch (error) {
     const diag = await renderer.evaluate(`(() => ({
       active: document.activeElement?.outerHTML?.slice(0, 200) || '',

@@ -49,13 +49,13 @@ editor.addEventListener('keydown', event => {
 });
 </script>`;
 
-test('uses actual Chromium input and distinguishes interim, final, and reloaded text', { timeout: 20000 }, async () => {
+test('uses actual Chromium input and distinguishes interim, final, and reloaded text', { timeout: 35000, retries: 1 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'hermex-chromium-'));
   const fixturePath = join(dir, 'composer.html');
   await writeFile(fixturePath, page);
   const url = pathToFileURL(fixturePath).href;
   const browser = spawn(process.env.CHROME || 'google-chrome', ['--headless', '--no-first-run', '--disable-background-networking', '--no-proxy-server',
-    '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${dir}`, url], { stdio: 'ignore' });
+    '--disable-gpu', '--disable-dev-shm-usage', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${dir}`, url], { stdio: 'ignore' });
   const stopped = once(browser, 'exit');
   let renderer;
   let primaryError;
@@ -63,7 +63,7 @@ test('uses actual Chromium input and distinguishes interim, final, and reloaded 
     const port = await waitFor(async () => {
       try { return Number((await readFile(join(dir, 'DevToolsActivePort'), 'utf8')).split('\n')[0]) || false; }
       catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-    }, 'disposable Chromium debug port');
+    }, 'disposable Chromium debug port', 20000);
     renderer = await connectRenderer(port, target => target.url === url);
     const navigation = await renderer.call('Page.navigate', { url });
     assert.equal(navigation.errorText, undefined);

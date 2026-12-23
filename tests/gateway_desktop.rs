@@ -274,7 +274,15 @@ async fn ready_profile_session_prompt_replay_and_cleanup_fixture() {
     .await;
     let session_id = created["session_id"].as_str().unwrap().to_owned();
     assert_eq!(session_id, "session-1");
-    assert_eq!(created["stored_session_id"], session_id);
+    let stored_session_id = created["stored_session_id"].as_str().unwrap();
+    assert!(
+        stored_session_id.starts_with("gateway-"),
+        "{stored_session_id}"
+    );
+    assert!(
+        stored_session_id.ends_with("-session-1"),
+        "{stored_session_id}"
+    );
     assert_eq!(created["messages"], json!([]));
     assert_eq!(created["message_count"], 0);
     assert_eq!(created["running"], false);

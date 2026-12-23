@@ -8216,7 +8216,7 @@ impl GatewayState {
             live_message_count: session.messages.len() as u64,
             running,
             turn_started_at: session.active_turn.as_ref().map(|turn| turn.started_at),
-            stored_session_id: session.id.clone(),
+            stored_session_id: session.durable_session_id.clone(),
             session_key: session.id.clone(),
             execution_generation: session.execution_generation,
             revision: session.revision,
@@ -10216,7 +10216,7 @@ impl GatewayState {
         let pending = Self::pending_admissions(session);
         Ok(CanonicalSnapshot {
             session_id: session.id.clone(),
-            stored_session_id: session.id.clone(),
+            stored_session_id: session.durable_session_id.clone(),
             messages: if omit_messages {
                 Vec::new()
             } else {

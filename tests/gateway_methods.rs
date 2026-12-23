@@ -254,7 +254,15 @@ async fn session_info_active_list_and_usage_report_live_state() {
     )
     .await;
     assert_eq!(info["session_key"], session_id);
-    assert_eq!(info["stored_session_id"], session_id);
+    let stored_session_id = info["stored_session_id"].as_str().unwrap();
+    assert!(
+        stored_session_id.starts_with("gateway-"),
+        "{stored_session_id}"
+    );
+    assert!(
+        stored_session_id.ends_with(&format!("-{session_id}")),
+        "{stored_session_id}"
+    );
     assert_eq!(info["source"], "tui");
     assert_eq!(info["lazy"], false);
     assert_eq!(info["profile_id"], "default");

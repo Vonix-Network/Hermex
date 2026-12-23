@@ -8743,6 +8743,52 @@ impl GatewayState {
         .join("\n")
     }
 
+    /// TUI `/context` (`gateway/session_tui_reads.py::_context` and Main's
+    /// `_format_live_context_output`): live transcript counts in the fixed role order, the
+    /// resolved model, and the provider line. This gateway hosts no resident agent or context
+    /// compressor, so breakdown and usage lines are omitted rather than fabricated.
+    fn session_context_output(&self, session: &SessionRecord) -> String {
+        const ROLES: [&str; 4] = ["user", "assistant", "tool", "system"];
+        let counts = ROLES.map(|role| {
+            session
+                .messages
+                .iter()
+                .filter(|message| message.role == role)
+                .count()
+        });
+        let mut lines = vec![
+            if session.messages.is_empty() {
+                "Conversation is empty (no messages yet).".to_owned()
+            } else {
+                format!("Conversation: {} messages", session.messages.len())
+            },
+            format!(
+                "  {}",
+                ROLES
+                    .iter()
+                    .zip(counts)
+                    .map(|(role, count)| format!("{role}: {count}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ];
+        if let Some(model) = session
+            .model
+            .as_deref()
+            .or_else(|| {
+                self.config
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.as_str())
+            })
+            .filter(|model| !model.is_empty())
+        {
+            lines.push(format!("Model: {model}"));
+        }
+        lines.push("Provider: auto".to_owned());
+        lines.join("\n")
+    }
+
     /// `slash.exec`: live-owned slash commands answer from gateway state. Mirrors the oracle's
     /// session admission (`gateway/session_commands.py::execute_command`): every command requires
     /// `session:read`, the requested profile, an existing session and session ownership. Commands
@@ -8784,6 +8830,10 @@ impl GatewayState {
         match name.as_str() {
             "status" => Ok((
                 success_response(id, json!({"output": self.session_status_output(session)})),
+                Vec::new(),
+            )),
+            "context" => Ok((
+                success_response(id, json!({"output": self.session_context_output(session)})),
                 Vec::new(),
             )),
             _ => Err(method_not_available_response(

@@ -2058,3 +2058,73 @@ async fn slash_exec_serves_live_status_and_interrupt_admission_replaces_the_acti
     socket.close(None).await.unwrap();
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slash_exec_context_reports_live_conversation_counts_and_model() {
+    let fixture = fixture_server(vec![FixtureResponse {
+        body: final_body("context answer"),
+        delay: Duration::ZERO,
+    }]);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+
+    let empty = call_ok(
+        &mut socket,
+        2,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/context"}),
+    )
+    .await;
+    assert_eq!(
+        empty["output"].as_str().unwrap(),
+        "Conversation is empty (no messages yet).\n  user: 0, assistant: 0, tool: 0, system: 0\nModel: gateway-core-fixture\nProvider: auto"
+    );
+
+    // Bare command and extra arguments resolve to the same live read.
+    let bare = call_ok(
+        &mut socket,
+        3,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "context details"}),
+    )
+    .await;
+    assert_eq!(bare["output"], empty["output"]);
+
+    let receipt = call_ok(
+        &mut socket,
+        4,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": "hello", "input_id": "ctx-turn"}),
+    )
+    .await;
+    assert!(receipt["admission_id"].is_string());
+    let start = next_event(&mut socket).await;
+    assert_eq!(start["params"]["type"], "message.start");
+    let complete = next_event(&mut socket).await;
+    assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["payload"]["text"], "context answer");
+
+    let populated = call_ok(
+        &mut socket,
+        5,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/context"}),
+    )
+    .await;
+    assert_eq!(
+        populated["output"].as_str().unwrap(),
+        "Conversation: 2 messages\n  user: 1, assistant: 1, tool: 0, system: 0\nModel: gateway-core-fixture\nProvider: auto"
+    );
+
+    fixture.wait_for_requests(1);
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}

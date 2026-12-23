@@ -1852,6 +1852,59 @@ async fn prompt_suggestion_emits_after_a_cached_second_turn() {
     harness.shutdown().await;
 }
 
+#[tokio::test]
+async fn session_create_refuses_unknown_and_off_route_persistent_reasoning() {
+    let provider = GatewayProviderConfig::new("http://127.0.0.1:9/v1", "gpt-6.3-astra");
+    let harness = Harness::start(Some(provider)).await;
+    let mut socket = connect_ready(&harness).await;
+
+    let unknown = call_error(
+        &mut socket,
+        1,
+        "session.create",
+        json!({"source": "tui", "reasoning": "galaxy"}),
+    )
+    .await;
+    assert_error_reason(&unknown, 4001, "invalid_params");
+    assert_eq!(unknown["data"]["field"], "reasoning");
+    assert!(unknown["data"]["details"]
+        .as_str()
+        .unwrap()
+        .contains("not a known effort level"));
+
+    let persistent = call_error(
+        &mut socket,
+        2,
+        "session.create",
+        json!({"source": "desktop", "reasoning": "persistent"}),
+    )
+    .await;
+    assert_error_reason(&persistent, 4001, "invalid_params");
+    assert_eq!(persistent["data"]["field"], "reasoning");
+    assert!(persistent["data"]["details"]
+        .as_str()
+        .unwrap()
+        .contains("current model: gpt-6.3-astra"));
+
+    let high = create_session(
+        &mut socket,
+        3,
+        json!({"source": "tui", "reasoning": "high"}),
+    )
+    .await;
+    let none = create_session(
+        &mut socket,
+        4,
+        json!({"source": "desktop", "reasoning": "none"}),
+    )
+    .await;
+    assert_eq!(high, "session-1");
+    assert_eq!(none, "session-2");
+
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn slash_exec_serves_live_status_and_interrupt_admission_replaces_the_active_turn() {
     let fixture = fixture_server(vec![

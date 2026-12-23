@@ -18,7 +18,10 @@ mod compat;
 pub mod delta;
 mod vault;
 
-use crate::agent::{tool_loop_cancelled, Agent, AgentToolOptions, ToolRoundCommitFence, TurnEvent};
+use crate::agent::{
+    persistent_rejection, tool_loop_cancelled, Agent, AgentToolOptions, ReasoningConfig,
+    ToolRoundCommitFence, TurnEvent,
+};
 use crate::config;
 use crate::controls::{
     ApprovalPrompt, CancelReason, ClarifyPrompt, ControlError, ControlPlane, ControlView,
@@ -5567,6 +5570,38 @@ fn serde_field_hint(message: &str) -> String {
     "params".to_owned()
 }
 
+/// v1.0.6 `gateway/session_policy.py::_apply_launch_overrides`: an explicit
+/// `reasoning` launch level must name the shared effort vocabulary, and
+/// `persistent` must be supported by the route this gateway session runs on.
+fn validate_session_reasoning(
+    id: &JsonRpcId,
+    params: &SessionCreateParams,
+    provider: Option<&GatewayProviderConfig>,
+) -> Result<(), JsonRpcResponse> {
+    let Some(reasoning) = params.reasoning.as_deref() else {
+        return Ok(());
+    };
+    if ReasoningConfig::parse(&Value::String(reasoning.to_owned())).is_none() {
+        return Err(invalid_params_field(
+            id.clone(),
+            "reasoning",
+            &format!("not a known effort level: {reasoning:?}"),
+        ));
+    }
+    let model = provider
+        .map(|route| route.model.as_str())
+        .or(params.model.as_deref())
+        .unwrap_or("");
+    let (provider_name, base_url) = match provider {
+        Some(route) => ("custom", Some(route.base_url.as_str())),
+        None => ("", None),
+    };
+    if let Some(refusal) = persistent_rejection(reasoning, provider_name, model, base_url, None) {
+        return Err(invalid_params_field(id.clone(), "reasoning", &refusal));
+    }
+    Ok(())
+}
+
 /// `session.create` is strict for non-desktop clients (unknown fields are a 4001 invalid-params
 /// error), while the canonical desktop/webapp payload may carry additive fields. The latter is
 /// parsed through the same struct after dropping fields this version does not know about.
@@ -7158,6 +7193,7 @@ impl GatewayState {
         {
             return Err(invalid_params(id, "source is not supported"));
         }
+        validate_session_reasoning(&id, &params, self.config.provider.as_ref())?;
         // Desktop / canonical session.create may carry provider/model override hints; the gateway
         // uses its configured provider route, so tolerate (ignore) those fields for desktop/webapp
         // sources while keeping the strict rejection for CLI/TUI/GUI callers.

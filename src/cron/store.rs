@@ -199,6 +199,55 @@ fn windows_user_name() -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
+/// Build the exact domain-qualified identities the current Windows account may
+/// appear under in `icacls` output. An already-qualified `user` is kept as-is;
+/// otherwise both `USERDOMAIN\user` and `COMPUTERNAME\user` are accepted. Only
+/// when no domain is available does the bare account name become an exact-match
+/// fallback.
+#[cfg(any(windows, test))]
+fn windows_user_identities_from(
+    user: &str,
+    user_domain: Option<&str>,
+    computer_name: Option<&str>,
+) -> Vec<String> {
+    let user = user.trim();
+    if user.is_empty() {
+        return Vec::new();
+    }
+    if user.contains('\\') {
+        return vec![user.to_owned()];
+    }
+    let mut identities = Vec::new();
+    for domain in [user_domain, computer_name].into_iter().flatten() {
+        let domain = domain.trim();
+        if domain.is_empty() || domain.contains('\\') {
+            continue;
+        }
+        let identity = format!("{domain}\\{user}");
+        if !identities
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&identity))
+        {
+            identities.push(identity);
+        }
+    }
+    if identities.is_empty() {
+        identities.push(user.to_owned());
+    }
+    identities
+}
+
+#[cfg(windows)]
+fn windows_user_identities() -> Vec<String> {
+    let user = std::env::var("USERNAME")
+        .ok()
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_default();
+    let user_domain = std::env::var("USERDOMAIN").ok();
+    let computer_name = std::env::var("COMPUTERNAME").ok();
+    windows_user_identities_from(&user, user_domain.as_deref(), computer_name.as_deref())
+}
+
 #[cfg(windows)]
 fn restrict_windows_private_acl(path: &Path, directory: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -246,10 +295,15 @@ fn is_trusted_windows_acl_principal(principal: &str) -> bool {
 #[cfg(any(windows, test))]
 fn validate_windows_acl_output(
     path_text: &str,
-    user: &str,
+    user_identities: &[String],
     output_text: &str,
 ) -> Result<(), String> {
-    let user_account = user.rsplit('\\').next().unwrap_or(user).trim();
+    if user_identities
+        .iter()
+        .all(|identity| identity.trim().is_empty())
+    {
+        return Err("current Windows user is unavailable".to_owned());
+    }
     let mut owner_allow = false;
     for raw in output_text.lines() {
         let line = raw.trim();
@@ -279,8 +333,11 @@ fn validate_windows_acl_output(
         if is_trusted_windows_acl_principal(principal) {
             continue;
         }
-        let account = principal.rsplit('\\').next().unwrap_or(principal).trim();
-        if account.eq_ignore_ascii_case(user_account) {
+        let current_user = user_identities.iter().any(|identity| {
+            let identity = identity.trim();
+            !identity.is_empty() && principal.eq_ignore_ascii_case(identity)
+        });
+        if current_user {
             owner_allow = true;
         } else {
             return Err(format!("Windows ACL grants access to '{principal}'"));
@@ -297,8 +354,10 @@ fn validate_windows_private_acl(path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    let user =
-        windows_user_name().ok_or_else(|| "current Windows user is unavailable".to_owned())?;
+    let user_identities = windows_user_identities();
+    if user_identities.is_empty() {
+        return Err("current Windows user is unavailable".to_owned());
+    }
     let output = Command::new("icacls")
         .arg(path)
         .stdin(Stdio::null())
@@ -315,7 +374,7 @@ fn validate_windows_private_acl(path: &Path) -> Result<(), String> {
     }
     let path_text = path.to_string_lossy();
     let output_text = String::from_utf8_lossy(&output.stdout);
-    validate_windows_acl_output(&path_text, &user, &output_text)
+    validate_windows_acl_output(&path_text, &user_identities, &output_text)
 }
 
 #[cfg(unix)]
@@ -823,11 +882,19 @@ pub(crate) fn write_private_json(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_windows_acl_output;
+    use super::{validate_windows_acl_output, windows_user_identities_from};
 
     const ACL_PATH: &str = r"C:\Users\RUNNER~1\AppData\Local\Temp\hermes\profiles\alpha";
     const RUNNER_USER: &str = "runneradmin";
     const RUNNER_PRINCIPAL: &str = r"RUNNER-PC\runneradmin";
+    const RUNNER_DOMAIN_PRINCIPAL: &str = r"CONTOSO\runneradmin";
+
+    fn runner_identities() -> Vec<String> {
+        vec![
+            RUNNER_PRINCIPAL.to_owned(),
+            RUNNER_DOMAIN_PRINCIPAL.to_owned(),
+        ]
+    }
 
     fn acl_line(principal: &str, permissions: &str) -> String {
         format!("{principal}:{permissions}")
@@ -857,7 +924,7 @@ mod tests {
             acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
         ]);
         assert_eq!(
-            validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output),
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output),
             Ok(())
         );
     }
@@ -870,7 +937,31 @@ mod tests {
             acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
         ]);
         assert_eq!(
-            validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output),
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn windows_acl_accepts_computer_or_domain_qualified_current_user() {
+        for principal in [RUNNER_PRINCIPAL, RUNNER_DOMAIN_PRINCIPAL] {
+            let output = acl_output(&[
+                acl_line(r"NT AUTHORITY\SYSTEM", "(OI)(CI)(F)"),
+                acl_line(principal, "(OI)(CI)(F)"),
+            ]);
+            assert_eq!(
+                validate_windows_acl_output(ACL_PATH, &runner_identities(), &output),
+                Ok(()),
+                "{principal}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_acl_matches_current_user_fully_qualified_and_case_insensitive() {
+        let output = acl_output(&[acl_line(r"contoso\RUNNERADMIN", "(OI)(CI)(F)")]);
+        assert_eq!(
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output),
             Ok(())
         );
     }
@@ -881,7 +972,8 @@ mod tests {
             acl_line(r"NT AUTHORITY\SYSTEM", "(OI)(CI)(F)"),
             acl_line(r"BUILTIN\Administrators", "(OI)(CI)(F)"),
         ]);
-        let error = validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output).unwrap_err();
+        let error =
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output).unwrap_err();
         assert!(error.contains("no current-user allow entry"), "{error}");
     }
 
@@ -891,8 +983,48 @@ mod tests {
             acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
             acl_line(r"RUNNER-PC\alice", "(OI)(CI)(F)"),
         ]);
-        let error = validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output).unwrap_err();
+        let error =
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output).unwrap_err();
         assert!(error.contains("alice"), "{error}");
+    }
+
+    #[test]
+    fn windows_acl_rejects_same_user_from_other_domain() {
+        let output = acl_output(&[
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+            acl_line(r"OTHERDOMAIN\runneradmin", "(OI)(CI)(F)"),
+        ]);
+        let error =
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output).unwrap_err();
+        assert!(error.contains(r"OTHERDOMAIN\runneradmin"), "{error}");
+    }
+
+    #[test]
+    fn windows_acl_rejects_unqualified_user_as_current_user() {
+        let output = acl_output(&[
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+            acl_line(RUNNER_USER, "(OI)(CI)(F)"),
+        ]);
+        let error =
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output).unwrap_err();
+        assert!(error.contains(RUNNER_USER), "{error}");
+    }
+
+    #[test]
+    fn windows_acl_rejects_domain_prefixed_trusted_principal_names() {
+        for principal in [
+            r"OTHERDOMAIN\NT AUTHORITY\SYSTEM",
+            r"OTHERDOMAIN\BUILTIN\Administrators",
+            r"NT AUTHORITY\SYSTEM2",
+        ] {
+            let output = acl_output(&[
+                acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+                acl_line(principal, "(OI)(CI)(F)"),
+            ]);
+            let error = validate_windows_acl_output(ACL_PATH, &runner_identities(), &output)
+                .expect_err(principal);
+            assert!(error.contains("grants access"), "{principal}: {error}");
+        }
     }
 
     #[test]
@@ -909,8 +1041,8 @@ mod tests {
                 acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
                 acl_line(principal, "(OI)(CI)(F)"),
             ]);
-            let error =
-                validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output).expect_err(principal);
+            let error = validate_windows_acl_output(ACL_PATH, &runner_identities(), &output)
+                .expect_err(principal);
             assert!(error.contains("grants access"), "{principal}: {error}");
         }
     }
@@ -928,8 +1060,8 @@ mod tests {
                 acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
                 acl_line(principal, permissions),
             ]);
-            let error =
-                validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output).expect_err(principal);
+            let error = validate_windows_acl_output(ACL_PATH, &runner_identities(), &output)
+                .expect_err(principal);
             assert!(!error.is_empty(), "{principal}: {error}");
         }
     }
@@ -942,7 +1074,47 @@ mod tests {
             acl_line(r"RUNNER-PC\alice", "(OI)(CI)(DENY)"),
         ]);
         assert_eq!(
-            validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output),
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn windows_user_identities_include_domain_and_computer_name() {
+        let identities =
+            windows_user_identities_from(RUNNER_USER, Some("CONTOSO"), Some("RUNNER-PC"));
+        assert_eq!(
+            identities,
+            vec![
+                RUNNER_DOMAIN_PRINCIPAL.to_owned(),
+                RUNNER_PRINCIPAL.to_owned(),
+            ]
+        );
+        let duplicate =
+            windows_user_identities_from(RUNNER_USER, Some("RUNNER-PC"), Some("runner-pc"));
+        assert_eq!(duplicate, vec![RUNNER_PRINCIPAL.to_owned()]);
+    }
+
+    #[test]
+    fn windows_user_identities_preserve_already_qualified_user() {
+        let identities = windows_user_identities_from(
+            RUNNER_DOMAIN_PRINCIPAL,
+            Some("RUNNER-PC"),
+            Some("RUNNER-PC"),
+        );
+        assert_eq!(identities, vec![RUNNER_DOMAIN_PRINCIPAL.to_owned()]);
+    }
+
+    #[test]
+    fn windows_user_identities_require_exact_bare_match_without_domain() {
+        let identities = windows_user_identities_from(RUNNER_USER, None, None);
+        assert_eq!(identities, vec![RUNNER_USER.to_owned()]);
+        let other_domain = acl_output(&[acl_line(r"OTHERDOMAIN\runneradmin", "(OI)(CI)(F)")]);
+        let error = validate_windows_acl_output(ACL_PATH, &identities, &other_domain).unwrap_err();
+        assert!(error.contains(r"OTHERDOMAIN\runneradmin"), "{error}");
+        let bare = acl_output(&[acl_line(RUNNER_USER, "(OI)(CI)(F)")]);
+        assert_eq!(
+            validate_windows_acl_output(ACL_PATH, &identities, &bare),
             Ok(())
         );
     }

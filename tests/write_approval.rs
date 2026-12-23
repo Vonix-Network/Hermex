@@ -709,3 +709,66 @@ fn provenance_scopes_memory_and_skill_staging_origin() {
         "{listed}"
     );
 }
+
+#[test]
+fn inline_choice_gate_allows_blocks_and_never_bypasses_staging() {
+    let off = temp_home("inline-off");
+    let off_decision = write_approval::evaluate_gate_with_choice(&off, MEMORY, Some(false));
+    assert!(off_decision.allow);
+    assert!(!off_decision.blocked);
+    assert!(!off_decision.stage);
+
+    let memory = temp_home("inline-memory");
+    write_approval::set_write_approval(&memory, MEMORY, true).unwrap();
+
+    let allowed = write_approval::evaluate_gate_with_choice(&memory, MEMORY, Some(true));
+    assert!(allowed.allow);
+    assert!(!allowed.blocked);
+    assert!(!allowed.stage);
+    assert!(allowed.message.is_empty());
+
+    let denied = write_approval::evaluate_gate_with_choice(&memory, MEMORY, Some(false));
+    assert!(!denied.allow);
+    assert!(denied.blocked);
+    assert!(!denied.stage);
+    assert_eq!(
+        denied.message,
+        "Memory write denied by user. The change was not saved."
+    );
+
+    let absent = write_approval::evaluate_gate_with_choice(&memory, MEMORY, None);
+    assert!(!absent.allow);
+    assert!(!absent.blocked);
+    assert!(absent.stage);
+    assert!(
+        absent
+            .message
+            .starts_with("Staged for approval (memory.write_approval is on). Not yet saved — "),
+        "{}",
+        absent.message
+    );
+
+    let skills = temp_home("inline-skills");
+    write_approval::set_write_approval(&skills, SKILLS, true).unwrap();
+    let skill_allowed = write_approval::evaluate_gate_with_choice(&skills, SKILLS, Some(true));
+    assert!(!skill_allowed.allow);
+    assert!(!skill_allowed.blocked);
+    assert!(skill_allowed.stage);
+    assert!(
+        skill_allowed
+            .message
+            .starts_with("Staged for approval (skills.write_approval is on). Not yet saved — "),
+        "{}",
+        skill_allowed.message
+    );
+
+    let background = temp_home("inline-background");
+    write_approval::set_write_approval(&background, MEMORY, true).unwrap();
+    let guard = write_approval::set_write_origin(&background, write_approval::BACKGROUND_REVIEW);
+    let background_allowed =
+        write_approval::evaluate_gate_with_choice(&background, MEMORY, Some(true));
+    assert!(!background_allowed.allow);
+    assert!(!background_allowed.blocked);
+    assert!(background_allowed.stage);
+    drop(guard);
+}

@@ -9,11 +9,13 @@
 //! to the full entry they matched, stages the replay payload, and returns
 //! `{success: true, staged: true, pending_id, message}`.
 //!
-//! Rust has no interactive inline-approval callback, so a gated foreground
-//! memory write stages (the oracle prompts inline on an interactive CLI and
-//! stages everywhere else). Skill writes always stage, matching the oracle.
-//! Write-origin provenance (`foreground` vs `background_review`) is tracked
-//! per profile so background-review writes keep their distinct pending tag.
+//! The gate carries the oracle's inline memory decision mapping, but Rust has
+//! no interactive inline-approval callback wired into the tool dispatcher yet:
+//! `evaluate_gate` passes no choice, so a gated foreground memory write stages
+//! (the oracle prompts inline on an interactive CLI and stages everywhere
+//! else). Skill writes always stage, matching the oracle. Write-origin
+//! provenance (`foreground` vs `background_review`) is tracked per profile so
+//! background-review writes keep their distinct pending tag.
 
 use crate::config;
 use crate::error::AppError;
@@ -387,10 +389,17 @@ fn staged(home: &ProfileHome, subsystem: &str) -> GateDecision {
     }
 }
 
-/// Gate off → allow; gate on → stage. Skills and background-review writes
-/// always stage; the Rust port has no interactive inline memory prompt, so
-/// gated foreground memory writes stage too.
-pub fn evaluate_gate(home: &ProfileHome, subsystem: &str) -> GateDecision {
+/// Gate decision with the oracle's inline memory-approval mapping.
+///
+/// Gate off → allow regardless of `inline_choice`. Skills and background-review
+/// writes always stage, even with `Some(true)`. For gated foreground memory
+/// writes, `Some(true)` (prompt answered once/session) allows, `Some(false)`
+/// (deny) blocks, and `None` (no interactive answer) stages.
+pub fn evaluate_gate_with_choice(
+    home: &ProfileHome,
+    subsystem: &str,
+    inline_choice: Option<bool>,
+) -> GateDecision {
     if !write_approval_enabled(home, subsystem) {
         return GateDecision {
             allow: true,
@@ -400,7 +409,25 @@ pub fn evaluate_gate(home: &ProfileHome, subsystem: &str) -> GateDecision {
     if subsystem == SKILLS || is_background_review(home) {
         return staged(home, subsystem);
     }
-    staged(home, subsystem)
+    match inline_choice {
+        Some(true) => GateDecision {
+            allow: true,
+            ..GateDecision::default()
+        },
+        Some(false) => GateDecision {
+            blocked: true,
+            message: "Memory write denied by user. The change was not saved.".to_owned(),
+            ..GateDecision::default()
+        },
+        None => staged(home, subsystem),
+    }
+}
+
+/// Tool-dispatcher gate entry point. The dispatcher has no interactive inline
+/// memory-approval callback yet, so it supplies no choice and gated writes
+/// stage.
+pub fn evaluate_gate(home: &ProfileHome, subsystem: &str) -> GateDecision {
+    evaluate_gate_with_choice(home, subsystem, None)
 }
 
 /// The JSON tool result a staged write returns.

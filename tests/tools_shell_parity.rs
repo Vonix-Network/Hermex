@@ -146,6 +146,8 @@ fn handoff_returns_the_oracle_subagent_only_error() {
     assert_eq!(parsed["error"], "session_id is required for handoff");
 }
 
+/// The production PTY path is util-linux `script`, which only exists on Linux.
+#[cfg(target_os = "linux")]
 #[test]
 fn pty_background_session_has_a_terminal_and_takes_input() {
     let runtime = ToolRuntime::production();
@@ -164,6 +166,66 @@ fn pty_background_session_has_a_terminal_and_takes_input() {
     );
     let session_id = started["session_id"].as_str().expect("session id");
     wait_for_output(&runtime, session_id, "PTY_TTY");
+    let submitted = dispatch_ok(
+        &runtime,
+        "process_manage",
+        &json!({"action": "submit", "session_id": session_id, "data": "hello"}),
+    );
+    assert_eq!(submitted["status"], "ok", "{submitted}");
+    wait_for_output(&runtime, session_id, "GOT:hello");
+    let exited = wait_for_exit(&runtime, session_id);
+    assert_eq!(exited["exit_code"], 0, "{exited}");
+}
+
+/// Windows has no winpty/pywinpty backend wired into this runtime, so
+/// `pty=true` must truthfully report the pipe fallback instead of claiming a
+/// terminal, while still keeping the oracle's silent-background hint.
+#[cfg(windows)]
+#[test]
+fn pty_background_reports_the_pipe_fallback_on_windows() {
+    let runtime = ToolRuntime::production();
+    let started = spawn_terminal(
+        &runtime,
+        json!({
+            "command": "exit /b 0",
+            "background": true,
+            "pty": true,
+        }),
+    );
+    assert_eq!(
+        started["pty_fallback"], "the PTY library (ptyprocess/pywinpty) is not installed",
+        "pty=true must report the missing Windows PTY backend: {started}"
+    );
+    let hint = started["hint"]
+        .as_str()
+        .expect("silent-background hint on fallback");
+    assert!(
+        hint.contains("runs SILENTLY"),
+        "fallback keeps the oracle's silent-background hint: {started}"
+    );
+    let session_id = started["session_id"].as_str().expect("session id");
+    let exited = wait_for_exit(&runtime, session_id);
+    assert_eq!(exited["exit_code"], 0, "{exited}");
+}
+
+/// A real Windows pipe-backed background process must still accept `submit`
+/// input even though it has no pseudo-terminal.
+#[cfg(windows)]
+#[test]
+fn pipe_background_session_takes_submit_on_windows() {
+    let runtime = ToolRuntime::production();
+    let started = spawn_terminal(
+        &runtime,
+        json!({
+            "command": "setlocal enabledelayedexpansion\r\nset /p \"line=\"\r\necho GOT:!line!\r\nexit /b 0",
+            "background": true,
+        }),
+    );
+    assert!(
+        started.get("pty_fallback").is_none(),
+        "a pipe background process must not report a PTY fallback: {started}"
+    );
+    let session_id = started["session_id"].as_str().expect("session id");
     let submitted = dispatch_ok(
         &runtime,
         "process_manage",

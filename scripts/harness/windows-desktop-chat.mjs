@@ -101,21 +101,28 @@ try {
   }
   await waitFor(() => renderer.evaluate('!document.querySelector(\'[data-slot="discovery-splash"]\')'), 'first-time splash dismissed', 8000);
   console.log('PASS: packaged renderer closed first-time splash');
-  const newSession = await renderer.evaluate(`(() => {
-    const candidates = [...document.querySelectorAll('button, [role="button"], a, [role="tab"]')]
-      .filter(element => element.getClientRects().length && (element.innerText || '').includes('New session'));
-    if (!candidates.length) return { clicked: false, count: 0 };
-    const button = candidates[0];
-    button.click();
-    return { clicked: true, count: candidates.length, tag: button.tagName, text: (button.innerText || '').slice(0, 80) };
-  })()`);
-  console.log('INFO: New session click', JSON.stringify(newSession));
-  if (newSession.clicked) await pause(400);
   await waitFor(() => renderer.evaluate(`(() => {
     const el = document.querySelector('[data-slot="composer-rich-input"]');
     return Boolean(el && (el.isContentEditable || el.tagName === 'TEXTAREA'));
   })()`), 'composer', 25000);
   console.log('PASS: packaged renderer reached chat composer');
+  const newSession = await waitFor(async () => renderer.evaluate(`(() => {
+    const candidates = [...document.querySelectorAll('[data-tour="sidebar-nav-new-session"], button, [role="button"], a, [role="tab"]')]
+      .filter(element => element.getClientRects().length && (element.innerText || element.textContent || '').includes('New session'));
+    if (!candidates.length) return false;
+    const label = candidates.find(element => element.getAttribute('data-tour') === 'sidebar-nav-new-session') || candidates[0];
+    const button = label.closest('button, [role="button"], a, [role="tab"]') || label;
+    button.click();
+    return { clicked: true, count: candidates.length, tag: button.tagName, text: (button.innerText || '').slice(0, 80) };
+  })()`), 'New session control', 8000).catch(() => null);
+  console.log('INFO: New session click', JSON.stringify(newSession));
+  if (newSession?.clicked) {
+    await pause(500);
+    await waitFor(() => renderer.evaluate(`(() => {
+      const el = document.querySelector('[data-slot="composer-rich-input"]');
+      return Boolean(el && (el.isContentEditable || el.tagName === 'TEXTAREA'));
+    })()`), 'active chat composer', 8000);
+  }
   await submitPrompt(renderer, prompt);
   await pause(1500);
   if (fixture.accepted === 0) {

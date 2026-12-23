@@ -135,6 +135,9 @@ impl ScriptedServer {
             while !thread_stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // Windows accepts inherit the listener's nonblocking mode; the
+                        // scripted server needs blocking request reads on every platform.
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                         if let Some(request) = read_http_request(&mut stream) {
                             thread_state
@@ -142,15 +145,17 @@ impl ScriptedServer {
                                 .lock()
                                 .expect("request log")
                                 .push(request);
+                            let response = thread_state
+                                .script
+                                .lock()
+                                .expect("script")
+                                .pop_front()
+                                .unwrap_or_else(|| {
+                                    ScriptedResponse::raw(500, "no scripted response")
+                                });
+                            let _ = stream.write_all(&response.bytes());
+                            let _ = stream.flush();
                         }
-                        let response = thread_state
-                            .script
-                            .lock()
-                            .expect("script")
-                            .pop_front()
-                            .unwrap_or_else(|| ScriptedResponse::raw(500, "no scripted response"));
-                        let _ = stream.write_all(&response.bytes());
-                        let _ = stream.flush();
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(1));

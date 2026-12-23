@@ -511,7 +511,26 @@ fn host_mount_path_text(path: &Path, what: &str) -> Result<String, TerminalError
             path.display()
         )));
     }
-    Ok(text.to_owned())
+    Ok(ordinary_mount_host_text(text).to_owned())
+}
+
+/// Docker's `-v` grammar on Windows takes an ordinary drive path; `fs::canonicalize` produces the
+/// extended-length `\\?\C:\...` form, so strip that prefix from verbatim disk paths only.
+fn ordinary_mount_host_text(text: &str) -> &str {
+    #[cfg(windows)]
+    {
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/')
+            {
+                return rest;
+            }
+        }
+    }
+    text
 }
 
 fn host_path_has_delimiter_colon(text: &str) -> bool {

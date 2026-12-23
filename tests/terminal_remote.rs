@@ -172,6 +172,45 @@ fn fake_cli(
     }
     #[cfg(windows)]
     {
+        if name == "docker" {
+            // Docker cleanup spawns the client with all stdio null. A batch script built from
+            // cmd.exe builtins keeps that path fast and avoids a PowerShell host startup there;
+            // the argument log, streams, exit code and timeout sleep stay identical.
+            let sleep = sleep_seconds
+                .map(|seconds| {
+                    format!(
+                        "if /i not \"%FIRST%\"==\"rm\" ping -n {} 127.0.0.1 >nul\r\n",
+                        seconds + 1
+                    )
+                })
+                .unwrap_or_default();
+            let script = format!(
+                "@echo off\r\n\
+                 setlocal DisableDelayedExpansion\r\n\
+                 set \"LOG={log}\"\r\n\
+                 set \"FIRST=%~1\"\r\n\
+                 >>\"%LOG%\" echo @@CALL\r\n\
+                 call :log_args %*\r\n\
+                 goto :after_log\r\n\
+                 :log_args\r\n\
+                 if \"%~1\"==\"\" goto :eof\r\n\
+                 >>\"%LOG%\" echo \"%~1\"\r\n\
+                 shift\r\n\
+                 goto :log_args\r\n\
+                 :after_log\r\n\
+                 {sleep}\
+                 if exist \"{stdout}\" type \"{stdout}\"\r\n\
+                 if exist \"{stderr}\" type \"{stderr}\" 1>&2\r\n\
+                 exit /b {exit_code}\r\n",
+                log = argv_log.display(),
+                stdout = stdout_path.display(),
+                stderr = stderr_path.display(),
+                sleep = sleep,
+                exit_code = exit_code,
+            );
+            let path = fixture.file(&format!("bin/{name}.cmd"), &script);
+            return path;
+        }
         let sleep = sleep_seconds
             .map(|seconds| {
                 format!(
@@ -218,6 +257,7 @@ fn calls(log: &Path) -> Vec<Call> {
     let Ok(text) = fs::read_to_string(log) else {
         return Vec::new();
     };
+    let text = text.replace("\r\n", "\n");
     text.split("@@CALL\n")
         .skip(1)
         .map(|block| Call {
@@ -225,10 +265,45 @@ fn calls(log: &Path) -> Vec<Call> {
                 .strip_suffix('\n')
                 .unwrap_or(block)
                 .split('\n')
-                .map(str::to_owned)
+                .map(parse_logged_arg)
                 .collect(),
         })
         .collect()
+}
+
+/// The Windows Docker batch fixture wraps each logged argument in double quotes so cmd.exe keeps
+/// spaces and metacharacters literal.
+fn parse_logged_arg(raw: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(inner) = raw
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+        {
+            return inner.to_owned();
+        }
+    }
+    raw.to_owned()
+}
+
+/// Host path text expected in a `-v` argument: on Windows the backend strips the extended-length
+/// prefix that `fs::canonicalize` adds to drive paths.
+fn expected_mount_host(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/')
+            {
+                return rest.to_owned();
+            }
+        }
+    }
+    text.into_owned()
 }
 
 fn strings(values: &[&str]) -> Vec<String> {
@@ -310,9 +385,9 @@ fn docker_argv_has_lifecycle_egress_user_mounts_and_cleanup() {
         "--user".to_owned(),
         "4242:4343".to_owned(),
         "-v".to_owned(),
-        format!("{}:/workspace", workspace.display()),
+        format!("{}:/workspace", expected_mount_host(&workspace)),
         "-v".to_owned(),
-        format!("{}:/data:ro", mounted.display()),
+        format!("{}:/data:ro", expected_mount_host(&mounted)),
         "-w".to_owned(),
         "/workspace".to_owned(),
         "-e".to_owned(),
@@ -345,7 +420,7 @@ fn docker_read_only_workspace_appends_ro_and_skips_ownership_scan() {
     let index = run.iter().position(|arg| arg == "-v").expect("-v flag");
     assert_eq!(
         run[index + 1],
-        format!("{}:/workspace:ro", workspace.display())
+        format!("{}:/workspace:ro", expected_mount_host(&workspace))
     );
 }
 

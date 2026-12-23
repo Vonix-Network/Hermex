@@ -72,7 +72,7 @@ fn long_running_command() -> &'static str {
 #[test]
 fn echo_stdout_stderr_and_exit_code() {
     let command = if cfg!(windows) {
-        "echo out&echo err 1>&2&exit 7"
+        "echo out&echo err1>&2&exit 7"
     } else {
         "printf 'out\\n'; printf 'err\\n' >&2; exit 7"
     };

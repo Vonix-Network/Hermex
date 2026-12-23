@@ -1381,17 +1381,67 @@ pub fn has_compaction_checkpoint(items: &[Value]) -> bool {
         .any(|item| is_compaction_item(item) && encrypted_content_nonempty(item))
 }
 
+/// Persistent timing item types that must survive an incomplete-continuation merge
+/// (`agent/codex_responses_adapter.py::_TIMING_ITEM_TYPES`). The continuation does not
+/// re-emit them; dropping `reasoning_deadline` loses the turn's absolute deadline.
+const TIMING_ITEM_TYPES: [&str; 4] = [
+    "reasoning_deadline",
+    "current_time_reminder",
+    "clock_call",
+    "clock_call_output",
+];
+
+/// Python truthiness for a JSON `id` (empty strings/collections and zero/false are falsy).
+fn truthy_json_id(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().map(|n| n != 0.0).unwrap_or(false),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+    }
+}
+
+fn is_timing_item(item: &Value) -> bool {
+    item.as_object()
+        .and_then(|obj| obj.get("type"))
+        .and_then(Value::as_str)
+        .is_some_and(|kind| TIMING_ITEM_TYPES.contains(&kind))
+}
+
+fn item_has_truthy_id(item: &Value, id: &Value) -> bool {
+    item.as_object()
+        .and_then(|obj| obj.get("id"))
+        .is_some_and(|candidate| truthy_json_id(Some(candidate)) && candidate == id)
+}
+
 /// `agent/native_compaction.py::merge_interim_reasoning_items`.
 pub fn merge_interim_reasoning_items(prior_items: &[Value], new_items: &[Value]) -> Vec<Value> {
-    let kept_checkpoints: Vec<Value> = prior_items
+    let keep_checkpoints = !has_compaction_checkpoint(new_items);
+    let mut merged: Vec<Value> = prior_items
         .iter()
-        .filter(|item| is_compaction_item(item))
+        .filter(|item| {
+            if keep_checkpoints && is_compaction_item(item) {
+                return true;
+            }
+            if !is_timing_item(item) {
+                return false;
+            }
+            let duplicated_id = item
+                .as_object()
+                .and_then(|obj| obj.get("id"))
+                .filter(|id| truthy_json_id(Some(*id)))
+                .is_some_and(|id| {
+                    new_items
+                        .iter()
+                        .any(|new_item| item_has_truthy_id(new_item, id))
+                });
+            let duplicated_item = new_items.iter().any(|new_item| new_item == *item);
+            !duplicated_id && !duplicated_item
+        })
         .cloned()
         .collect();
-    if has_compaction_checkpoint(new_items) || kept_checkpoints.is_empty() {
-        return new_items.to_vec();
-    }
-    let mut merged = kept_checkpoints;
     merged.extend(new_items.iter().cloned());
     merged
 }

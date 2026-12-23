@@ -9,7 +9,7 @@ use hermes_agent_rs::agent::{
     TurnEvent, HERMES_AGENT_IDENTITY, HERMES_OUTPUT_RULES, MEMORY_ENTRY_DELIMITER,
     SYSTEM_PROMPT_ORDER,
 };
-use hermes_agent_rs::compress::{estimate_tokens, Budget};
+use hermes_agent_rs::compress::{estimate_tokens, merge_interim_reasoning_items, Budget};
 use hermes_agent_rs::controls::CancelReason;
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::persistence::{SessionMessage, SessionStore, UsageRecord};
@@ -761,6 +761,65 @@ fn tool_round_cap_refuses_the_over_limit_round_before_any_second_round_event() {
 
     drop(agent);
     fs::remove_dir_all(root).expect("remove cap test home");
+}
+
+#[test]
+fn interim_reasoning_merge_keeps_prior_timing_items() {
+    let deadline = json!({
+        "type": "reasoning_deadline",
+        "id": "rd_1",
+        "deadline": "2026-12-07T14:20:00Z",
+        "reason": "activated",
+    });
+    let reminder = json!({
+        "type": "current_time_reminder",
+        "id": "ctr_1",
+        "current_time": "2026-12-07T13:20:00Z",
+    });
+    let clock_call = json!({
+        "type": "clock_call",
+        "id": "cc_1",
+        "call_id": "k",
+        "status": "completed",
+    });
+    let prior = vec![
+        deadline.clone(),
+        reminder.clone(),
+        json!({"type": "compaction", "encrypted_content": "old"}),
+        json!({"type": "reasoning", "id": "rs_1", "encrypted_content": "a"}),
+        clock_call.clone(),
+    ];
+    let newer = vec![
+        json!({"type": "reasoning", "id": "rs_2", "encrypted_content": "b"}),
+        clock_call.clone(),
+    ];
+    let merged = merge_interim_reasoning_items(&prior, &newer);
+    let ids: Vec<&str> = merged
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str))
+        .collect();
+    assert_eq!(ids, ["rd_1", "ctr_1", "rs_2", "cc_1"]);
+    assert!(merged.iter().any(|item| item == &deadline));
+    assert!(merged.iter().any(|item| item == &reminder));
+    assert_eq!(merged.iter().filter(|item| *item == &clock_call).count(), 1);
+    assert!(merged
+        .iter()
+        .any(|item| item.get("encrypted_content") == Some(&json!("old"))));
+
+    // A newer checkpoint still shadows prior checkpoints, but timing items survive.
+    let newer_checkpoint = vec![
+        json!({"type": "compaction", "encrypted_content": "new"}),
+        json!({"type": "reasoning", "id": "rs_3", "encrypted_content": "c"}),
+    ];
+    let merged = merge_interim_reasoning_items(&prior, &newer_checkpoint);
+    let ids: Vec<&str> = merged
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str))
+        .collect();
+    assert_eq!(ids, ["rd_1", "ctr_1", "cc_1", "rs_3"]);
+    assert!(!merged
+        .iter()
+        .any(|item| item.get("encrypted_content") == Some(&json!("old"))));
 }
 
 #[test]

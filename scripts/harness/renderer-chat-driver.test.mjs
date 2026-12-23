@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { connectRenderer, renderedText, submitPrompt, waitFor } from './renderer-chat-driver.mjs';
+
+const page = `<!doctype html><title>Hermex renderer test</title>
+<style>[contenteditable] { min-height: 2rem; }</style>
+<div contenteditable="true" role="textbox" data-slot="composer-rich-input"><br></div>
+<output id="reply"></output><script>
+document.documentElement.dataset.documentId = String(performance.timeOrigin);
+const editor = document.querySelector('[contenteditable]');
+const reply = document.querySelector('#reply');
+const saved = localStorage.getItem('reply');
+if (saved) reply.textContent = saved;
+editor.addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  if (editor.textContent !== 'test the composer') return;
+  editor.textContent = '';
+  reply.textContent = 'First chunk';
+  document.addEventListener('release-fixture-tail', () => {
+    reply.textContent += ' and second chunk';
+    localStorage.setItem('reply', reply.textContent);
+  }, { once: true });
+});
+</script>`;
+
+test('uses actual Chromium input and distinguishes interim, final, and reloaded text', { timeout: 20000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hermex-chromium-'));
+  const fixturePath = join(dir, 'composer.html');
+  await writeFile(fixturePath, page);
+  const url = pathToFileURL(fixturePath).href;
+  const browser = spawn(process.env.CHROME || 'google-chrome', ['--headless', '--no-first-run', '--disable-background-networking', '--no-proxy-server',
+    '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${dir}`, url], { stdio: 'ignore' });
+  const stopped = once(browser, 'exit');
+  let renderer;
+  try {
+    const port = await waitFor(async () => {
+      try { return Number((await readFile(join(dir, 'DevToolsActivePort'), 'utf8')).split('\n')[0]) || false; }
+      catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    }, 'disposable Chromium debug port');
+    renderer = await connectRenderer(port, target => target.url === url);
+    const navigation = await renderer.call('Page.navigate', { url });
+    assert.equal(navigation.errorText, undefined);
+    await waitFor(() => renderer.evaluate('document.readyState === "complete" && Boolean(document.documentElement.dataset.documentId)'), 'fixture document');
+    assert.equal(await renderer.evaluate('document.title'), 'Hermex renderer test');
+    assert.equal(await renderer.evaluate(`(() => {
+      const el = document.querySelector('[contenteditable="true"]');
+      if (!el) return 'missing';
+      if (!el.getClientRects().length) return 'hidden';
+      el.focus();
+      return document.activeElement === el ? 'focused' : document.activeElement?.outerHTML;
+    })()`), 'focused');
+    await submitPrompt(renderer, 'test the composer');
+    await waitFor(() => renderedText(renderer, '#reply', 'First chunk'), 'interim reply');
+    assert.equal(await renderedText(renderer, '#reply', 'second chunk'), false);
+    await renderer.evaluate("document.dispatchEvent(new Event('release-fixture-tail'))");
+    await waitFor(() => renderedText(renderer, '#reply', 'First chunk and second chunk'), 'final reply');
+    const previousDocument = await renderer.evaluate('document.documentElement.dataset.documentId');
+    await renderer.call('Page.reload');
+    await waitFor(() => renderer.evaluate(`document.readyState === 'complete' && Boolean(document.documentElement.dataset.documentId) && document.documentElement.dataset.documentId !== ${JSON.stringify(previousDocument)} && document.querySelector('#reply')?.textContent === localStorage.getItem('reply')`), 'reloaded reply');
+    assert.equal(await renderedText(renderer, '#reply', 'First chunk and second chunk'), true);
+  } finally {
+    renderer?.close();
+    if (browser.exitCode === null) browser.kill();
+    await stopped;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

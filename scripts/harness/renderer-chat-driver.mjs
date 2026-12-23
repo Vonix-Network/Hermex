@@ -1,0 +1,87 @@
+import { setTimeout as pause } from 'node:timers/promises';
+
+export async function waitFor(read, label, timeoutMs = 8000) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const result = await read();
+    if (result) return result;
+    await pause(50);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+export async function connectRenderer(port, selectTarget) {
+  const authority = `127.0.0.1:${port}`;
+  const targets = await (await fetch(`http://${authority}/json/list`, { signal: AbortSignal.timeout(3000) })).json();
+  const pages = targets.filter(target => target.type === 'page' && selectTarget(target));
+  if (pages.length !== 1) throw new Error(`Expected one matching renderer page, found ${pages.length}`);
+  const endpoint = new URL(pages[0].webSocketDebuggerUrl);
+  if (endpoint.protocol !== 'ws:' || endpoint.host !== authority) throw new Error('Expected a loopback renderer debugger');
+  const socket = new WebSocket(endpoint);
+  let seq = 0;
+  const pending = new Map();
+  function rejectPending() {
+    for (const request of pending.values()) request.reject(new Error('Renderer debugger disconnected'));
+    pending.clear();
+  }
+  socket.addEventListener('close', rejectPending);
+  socket.addEventListener('message', event => {
+    const message = JSON.parse(event.data);
+    const request = pending.get(message.id);
+    if (!request) return;
+    pending.delete(message.id);
+    if (message.error) request.reject(new Error(message.error.message));
+    else request.resolve(message.result);
+  });
+  await new Promise((resolve, reject) => {
+    const opened = () => resolve();
+    const failed = () => reject(new Error('Could not open renderer debugger'));
+    socket.addEventListener('open', opened, { once: true });
+    socket.addEventListener('error', failed, { once: true });
+    const timer = setTimeout(() => { socket.close(); reject(new Error('Renderer debugger open timed out')); }, 3000);
+    socket.addEventListener('open', () => clearTimeout(timer), { once: true });
+    socket.addEventListener('error', () => clearTimeout(timer), { once: true });
+  });
+  function call(method, params = {}) {
+    if (socket.readyState !== WebSocket.OPEN) throw new Error('Renderer debugger is not open');
+    return new Promise((resolve, reject) => {
+      const id = ++seq;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Renderer debugger command timed out: ${method}`));
+      }, 3500);
+      pending.set(id, {
+        resolve(value) { clearTimeout(timer); resolve(value); },
+        reject(error) { clearTimeout(timer); reject(error); },
+      });
+      try { socket.send(JSON.stringify({ id, method, params })); }
+      catch (error) { pending.get(id).reject(error); pending.delete(id); }
+    });
+  }
+  async function evaluate(expression) {
+    const response = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (response.exceptionDetails) throw new Error('Renderer expression raised an exception');
+    return response.result.value;
+  }
+  return { call, evaluate, close: () => socket.close() };
+}
+
+export async function submitPrompt(renderer, prompt, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
+  const lookup = `document.querySelector(${JSON.stringify(selector)})`;
+  await waitFor(() => renderer.evaluate(`(() => {
+    const el = ${lookup};
+    if (!el || !el.getClientRects().length) return false;
+    el.focus();
+    return document.activeElement === el;
+  })()`), 'visible, focused chat composer');
+  await renderer.call('Input.insertText', { text: prompt });
+  const typed = await renderer.evaluate(`${lookup}?.textContent`);
+  if (!typed?.includes(prompt)) throw new Error('The chat composer did not receive the prompt');
+  const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+  await renderer.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...enter });
+  await renderer.call('Input.dispatchKeyEvent', { type: 'keyUp', ...enter });
+}
+
+export function renderedText(renderer, selector, expected) {
+  return renderer.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.innerText.includes(${JSON.stringify(expected)}))`);
+}

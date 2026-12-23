@@ -12,6 +12,12 @@ on:
       - 'desktop/**'
       - 'packaging/**'
       - 'scripts/harness/windows-desktop-smoke.ps1'
+      - 'scripts/harness/windows-desktop-chat.ps1'
+      - 'scripts/harness/windows-desktop-chat.mjs'
+      - 'scripts/harness/renderer-chat-driver.mjs'
+      - 'scripts/harness/renderer-chat-driver.test.mjs'
+      - 'scripts/harness/stream-fixture.mjs'
+      - 'scripts/harness/stream-fixture.test.mjs'
       - '.github/workflows/desktop.yml'
 
 permissions:
@@ -38,6 +44,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '26'
+
+      - name: Run desktop chat harness tests
+        working-directory: repo
+        run: |
+          node --test scripts/harness/stream-fixture.test.mjs scripts/harness/renderer-chat-driver.test.mjs
 
       - name: Install pnpm 12
         uses: pnpm/action-setup@v4
@@ -85,6 +96,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Node 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -131,6 +147,13 @@ jobs:
         shell: pwsh
         run: |
           pwsh -NoLogo -NoProfile -File scripts/harness/windows-desktop-smoke.ps1 `
+            -ArchivePath dist/hermex-desktop-windows.zip `
+            -Sha256Path dist/hermex-desktop-windows.zip.sha256
+
+      - name: Test packaged desktop streaming chat and restart persistence (Windows)
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -File scripts/harness/windows-desktop-chat.ps1 `
             -ArchivePath dist/hermex-desktop-windows.zip `
             -Sha256Path dist/hermex-desktop-windows.zip.sha256
 

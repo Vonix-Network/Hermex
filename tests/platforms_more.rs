@@ -1498,8 +1498,26 @@ fn webhook_cli_flush_uses_route_profile_prefix_and_reports_start() {
 }
 
 #[test]
+fn webhook_cli_batch_refuses_when_platform_is_not_enabled() {
+    let home = CliHome::new("disabled");
+    let output = home.run(&["webhook", "pending", "alerts"]);
+    assert_eq!(output.status.code(), Some(1));
+    let diagnostic = cli_stderr(&output);
+    assert!(
+        diagnostic.contains("Webhook platform is not enabled. To set it up:"),
+        "stderr: {diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("hermes gateway setup"),
+        "stderr: {diagnostic}"
+    );
+    assert!(diagnostic.contains("config.yaml"), "stderr: {diagnostic}");
+}
+
+#[test]
 fn webhook_cli_batch_fails_closed_for_missing_or_unbatched_routes_and_http_errors() {
     let home = CliHome::new("errors");
+    home.write_config(9);
 
     let missing = home.run(&["webhook", "pending", "alerts"]);
     assert_eq!(missing.status.code(), Some(1));

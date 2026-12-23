@@ -996,6 +996,17 @@ fn webhook_command(
         WebhookCommand::Pending { name } => ("status", name),
         WebhookCommand::Flush { name } => ("flush", name),
     };
+    let config = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
+    let webhook_config = config
+        .get("platforms")
+        .and_then(|platforms| platforms.get("webhook"));
+    let enabled = webhook_config
+        .and_then(|webhook| webhook.get("enabled"))
+        .and_then(serde_yaml::Value::as_bool)
+        .unwrap_or(false);
+    if !enabled {
+        return Err(AppError::InvalidInput(webhook_setup_hint(home)));
+    }
     let name = name.trim().to_ascii_lowercase();
     let subscriptions = load_webhook_subscriptions(home);
     let route = subscriptions
@@ -1012,7 +1023,7 @@ fn webhook_command(
             "Route '{name}' does not batch events (subscribe with --cron-job and --batch-window)."
         )));
     }
-    let base_url = webhook_base_url(home, ignore_user_config);
+    let base_url = webhook_base_url(webhook_config);
     let route_profile = route
         .get("profile")
         .and_then(serde_json::Value::as_str)
@@ -1129,12 +1140,33 @@ fn load_webhook_subscriptions(home: &ProfileHome) -> serde_json::Value {
     serde_json::from_str(raw.trim_start_matches('\u{feff}')).unwrap_or_else(|_| json!({}))
 }
 
-fn webhook_base_url(home: &ProfileHome, ignore_user_config: bool) -> String {
-    let config = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
-    let extra = config
-        .get("platforms")
-        .and_then(|platforms| platforms.get("webhook"))
-        .and_then(|webhook| webhook.get("extra"));
+fn webhook_setup_hint(home: &ProfileHome) -> String {
+    let home_display = home.home.display();
+    format!(
+        "Webhook platform is not enabled. To set it up:
+
+  1. Run the gateway setup wizard:
+     hermes gateway setup
+
+  2. Or manually add to {home_display}/config.yaml:
+     platforms:
+       webhook:
+         enabled: true
+         extra:
+           port: 8644
+           secret: \"your-global-hmac-secret\"
+
+  3. Or set environment variables in {home_display}/.env:
+     WEBHOOK_ENABLED=true
+     WEBHOOK_PORT=8644
+     WEBHOOK_SECRET=your-global-secret
+
+  Then start the gateway: hermes gateway run"
+    )
+}
+
+fn webhook_base_url(webhook_config: Option<&serde_yaml::Value>) -> String {
+    let extra = webhook_config.and_then(|webhook| webhook.get("extra"));
     let raw_host = extra
         .and_then(|extra| extra.get("host"))
         .and_then(serde_yaml::Value::as_str)

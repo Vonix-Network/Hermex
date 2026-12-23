@@ -72,7 +72,10 @@ fn long_running_command() -> &'static str {
 #[test]
 fn echo_stdout_stderr_and_exit_code() {
     let command = if cfg!(windows) {
-        "echo out&echo err1>&2&exit 7"
+        // Put the handle redirect before the command: `echo err 1>&2` would leave a
+        // trailing space in the echoed text, and `echo err1>&2` is not parsed as a
+        // handle redirect by cmd.exe (it echoes the literal `err1`).
+        "echo out&>&2 echo err&exit 7"
     } else {
         "printf 'out\\n'; printf 'err\\n' >&2; exit 7"
     };

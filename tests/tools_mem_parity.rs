@@ -1284,8 +1284,8 @@ fn skill_manage_mutation_ledger_records_deltas_and_respects_config() {
     assert_eq!(delete["skill"], json!("ledger-demo"), "{delete}");
     assert_eq!(delete["after"], json!([]), "{delete}");
     assert_eq!(
-        delete["before"][0]["path"].as_str().unwrap(),
-        skill_md.to_string_lossy().as_ref(),
+        std::path::Path::new(delete["before"][0]["path"].as_str().unwrap()),
+        skill_md.as_path(),
         "{delete}"
     );
     assert_eq!(

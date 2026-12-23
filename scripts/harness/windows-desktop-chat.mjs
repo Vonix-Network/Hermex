@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createServer } from 'node:net';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -16,7 +15,14 @@ const first = 'Packaged stream first half';
 const second = ' — packaged stream second half';
 const full = first + second;
 const debugLogs = [];
-const fixedDebugPort = Number(process.env.HERMEX_CDP_PORT) || 0;
+const rawDebugPort = process.env.HERMEX_CDP_PORT;
+if (!/^[0-9]+$/.test(rawDebugPort ?? '')) {
+  throw new Error('HERMEX_CDP_PORT must be set to the fixed CDP test port (for example 9223)');
+}
+const fixedDebugPort = Number(rawDebugPort);
+if (!Number.isInteger(fixedDebugPort) || fixedDebugPort < 1 || fixedDebugPort > 65535) {
+  throw new Error(`HERMEX_CDP_PORT is not a valid TCP port: ${rawDebugPort}`);
+}
 const lockedCodes = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM', 'EACCES']);
 
 async function removeTempDir(dir) {
@@ -35,19 +41,7 @@ async function removeTempDir(dir) {
   }
 }
 
-async function freePort() {
-  if (fixedDebugPort > 0) return fixedDebugPort;
-  const probe = createServer();
-  await new Promise((resolve, reject) => {
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', resolve);
-  });
-  const port = probe.address().port;
-  await new Promise((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-  return port;
-}
-
-function launch(port, extraEnv) {
+function launch(extraEnv = {}) {
   const child = spawn(exe, [], {
     env: {
       ...process.env,
@@ -92,9 +86,8 @@ let child;
 let renderer;
 let primaryError;
 try {
-  let port = await freePort();
-  child = launch(port);
-  renderer = await attach(port, child);
+  child = launch();
+  renderer = await attach(fixedDebugPort, child);
   await waitFor(() => renderer.evaluate(`(() => {
     const el = document.querySelector('[data-slot="composer-rich-input"]');
     return Boolean(el && (el.isContentEditable || el.tagName === 'TEXTAREA'));
@@ -115,9 +108,8 @@ try {
   renderer.close();
   renderer = undefined;
 
-  port = await freePort();
-  child = launch(port);
-  renderer = await attach(port, child);
+  child = launch();
+  renderer = await attach(fixedDebugPort, child);
   await waitFor(() => renderer.evaluate(`(() => {
     const rows = [...document.querySelectorAll('.portal-session-row')];
     if (!rows.length) return false;

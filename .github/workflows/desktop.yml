@@ -143,6 +143,34 @@ jobs:
             dist/hermex-desktop-windows.zip.sha256
           if-no-files-found: error
 
+      # Build a separate, unpackaged test-only executable after the production artifact was
+      # uploaded and zipped. Tauri forwards its own additionalBrowserArgs to WebView2, so the
+      # registry/env overrides cannot open CDP on the production binary. This config override
+      # bakes the loopback debug port into the test binary only; the released zip is untouched.
+      - name: Build CDP test executable (test-only, not packaged)
+        shell: pwsh
+        run: |
+          $browserArgs = "--remote-debugging-port=9223 --remote-allow-origins=* --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+          $config = Get-Content -LiteralPath "desktop/tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $windows = @($config.app.windows)
+          $main = @($windows | Where-Object { $_.label -eq "main" })
+          if ($main.Count -ne 1) { throw "FAIL: expected exactly one main window in tauri.conf.json, found $($main.Count)" }
+          $main[0] | Add-Member -NotePropertyName additionalBrowserArgs -NotePropertyValue $browserArgs -Force
+          $config.app.windows = $windows
+          $overridePath = Join-Path $env:RUNNER_TEMP "hermex-desktop-cdp-test-config.json"
+          $config | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $overridePath -Encoding utf8
+          Push-Location "desktop/tauri"
+          try {
+            tauri build --no-bundle --config $overridePath
+            if ($LASTEXITCODE -ne 0) { throw "FAIL: CDP test build exited $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+          $testDir = "dist/hermex-desktop-cdp-test"
+          Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $testDir | Out-Null
+          Copy-Item -LiteralPath "desktop/tauri/target/release/hermex-desktop.exe" -Destination "$testDir/hermex-desktop.exe" -Force
+
       - name: Smoke packaged desktop launch (Windows)
         shell: pwsh
         run: |
@@ -150,12 +178,12 @@ jobs:
             -ArchivePath dist/hermex-desktop-windows.zip `
             -Sha256Path dist/hermex-desktop-windows.zip.sha256
 
-      - name: Test packaged desktop streaming chat and restart persistence (Windows)
+      - name: Test desktop streaming chat and restart persistence (Windows)
         shell: pwsh
         run: |
           pwsh -NoLogo -NoProfile -File scripts/harness/windows-desktop-chat.ps1 `
-            -ArchivePath dist/hermex-desktop-windows.zip `
-            -Sha256Path dist/hermex-desktop-windows.zip.sha256
+            -ExePath dist/hermex-desktop-cdp-test/hermex-desktop.exe `
+            -CdpPort 9223
 
       # Tag-only: attach hermex-desktop-windows.zip (+ .sha256) to the same GitHub release
       # that release.yml publishes. Uses the preinstalled `gh` CLI instead of

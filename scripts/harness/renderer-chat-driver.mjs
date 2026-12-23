@@ -67,6 +67,16 @@ export async function connectRenderer(port, selectTarget) {
 }
 
 export async function submitPrompt(renderer, prompt, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const closedDialog = await renderer.evaluate(`(() => {
+      const button = document.querySelector('[data-slot="dialog-close-button"]');
+      if (!button || !button.getClientRects().length) return false;
+      button.click();
+      return true;
+    })()`);
+    if (!closedDialog) break;
+    await pause(200);
+  }
   await waitFor(() => renderer.evaluate(`(() => {
     const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})];
     const el = candidates.find(candidate => candidate.getClientRects().length) || candidates[0];

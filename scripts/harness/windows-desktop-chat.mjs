@@ -111,6 +111,17 @@ try {
   }
   await waitFor(() => renderer.evaluate('!document.querySelector(\'[data-slot="discovery-splash"]\')'), 'first-time splash dismissed', 8000);
   console.log('PASS: packaged renderer closed first-time splash');
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const closedDialog = await renderer.evaluate(`(() => {
+      const button = document.querySelector('[data-slot="dialog-close-button"]');
+      if (!button || !button.getClientRects().length) return false;
+      button.click();
+      return true;
+    })()`);
+    if (!closedDialog) break;
+    console.log('INFO: closed a blocking dialog after onboarding');
+    await pause(250);
+  }
   await waitFor(() => renderer.evaluate(`Boolean(document.querySelector('[data-slot="composer-rich-input"]'))`), 'composer element', 25000);
   const composerVisible = `(() => {
     const els = [...document.querySelectorAll('[data-slot="composer-rich-input"]')];

@@ -613,12 +613,21 @@ fn text_to_speech_rejects_unsafe_output_paths() {
             "\\\\?\\GLOBALROOT\\Device\\x.mp3".to_owned(),
             "uses a Windows NT/device namespace prefix",
         ),
-        (
+    ];
+    // POSIX device names are only meaningful on Unix hosts; Windows `/dev/null`
+    // is an ordinary path resolved under the working directory.
+    #[cfg(unix)]
+    let cases = {
+        let mut all = cases.to_vec();
+        all.push((
             "device",
             "/dev/null".to_owned(),
             "is a device or kernel pseudo-filesystem path.",
-        ),
-    ];
+        ));
+        all
+    };
+    #[cfg(not(unix))]
+    let cases = cases.to_vec();
     for (name, output_path, expected) in cases {
         let (status, code, body) = call(
             &runtime,

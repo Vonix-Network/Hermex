@@ -1430,14 +1430,29 @@ async fn code_execution_capability_exposes_and_runs_execute_code() {
             .expect("tool result content"),
     )
     .expect("execute_code result JSON");
-    assert_eq!(script_result["status"], "success", "{script_result}");
-    assert_eq!(script_result["exit_code"], 0);
-    assert_eq!(script_result["tool_calls_made"], 0);
-    assert_eq!(script_result["kernel"]["persistent"], false);
-    assert!(script_result["output"]
-        .as_str()
-        .expect("script output")
-        .contains("script-ok"));
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(script_result["status"], "success", "{script_result}");
+        assert_eq!(script_result["exit_code"], 0);
+        assert_eq!(script_result["tool_calls_made"], 0);
+        assert_eq!(script_result["kernel"]["persistent"], false);
+        assert!(script_result["output"]
+            .as_str()
+            .expect("script output")
+            .contains("script-ok"));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        assert_eq!(script_result["code"], "handler_error", "{script_result}");
+        assert!(
+            script_result["error"]
+                .as_str()
+                .expect("refusal error")
+                .contains("execute_code has no OS-enforced sandbox on this platform"),
+            "{script_result}"
+        );
+        assert!(script_result.get("output").is_none(), "{script_result}");
+    }
 
     let durable = wait_durable(&harness.root, 4);
     let roles = durable

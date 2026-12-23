@@ -1516,6 +1516,22 @@ fn captured_request_text(fixture: &FixtureServer, index: usize) -> String {
     String::from_utf8_lossy(&requests[index]).into_owned()
 }
 
+fn captured_request_messages_text(fixture: &FixtureServer, index: usize) -> String {
+    let raw = captured_request_text(fixture, index);
+    let body = raw
+        .split_once("\r\n\r\n")
+        .expect("request header terminator")
+        .1;
+    let payload: Value = serde_json::from_str(body).expect("request JSON body");
+    payload["messages"]
+        .as_array()
+        .expect("messages array")
+        .iter()
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn attachments_are_staged_cache_path_notes_for_steer_and_submit() {
     let fixture = fixture_server(vec![
@@ -1634,9 +1650,10 @@ async fn attachments_are_staged_cache_path_notes_for_steer_and_submit() {
     assert_eq!(second_complete["params"]["payload"]["text"], "steered");
 
     fixture.wait_for_requests(2);
-    let steered_request = captured_request_text(&fixture, 1);
+    let staged_expected = fs::canonicalize(&staged_path).expect("canonical staged attachment");
+    let steered_request = captured_request_messages_text(&fixture, 1);
     assert!(
-        steered_request.contains(&staged_path.to_string_lossy().to_string()),
+        steered_request.contains(&staged_expected.to_string_lossy().to_string()),
         "steered provider request must carry the staged attachment path: {steered_request}"
     );
     assert!(
@@ -1669,8 +1686,8 @@ async fn attachments_are_staged_cache_path_notes_for_steer_and_submit() {
     assert_eq!(submit_complete["params"]["type"], "message.complete");
     assert_eq!(submit_complete["params"]["payload"]["text"], "attached");
     fixture.wait_for_requests(3);
-    let submitted_request = captured_request_text(&fixture, 2);
-    assert!(submitted_request.contains(&staged_path.to_string_lossy().to_string()));
+    let submitted_request = captured_request_messages_text(&fixture, 2);
+    assert!(submitted_request.contains(&staged_expected.to_string_lossy().to_string()));
     assert!(submitted_request.contains("describe the attachment"));
 
     fixture.finish();

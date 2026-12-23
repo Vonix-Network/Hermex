@@ -823,14 +823,23 @@ fn archive_pointer_table() {
 
 #[test]
 fn hosted_document_references_table() {
-    let root = Path::new("/srv/media/native-inputs");
+    #[cfg(windows)]
+    let root_text = r"C:\srv\media\native-inputs";
+    #[cfg(not(windows))]
+    let root_text = "/srv/media/native-inputs";
+    let root = Path::new(root_text);
     let sha = "a".repeat(64);
-    let document = format!("/srv/media/native-inputs/{sha}/report.pdf");
+    let document = root.join(&sha).join("report.pdf");
+    let document = document.to_string_lossy().into_owned();
     let text = format!("prompt\n[Shared attachment] file: {document}\nend");
     let references = hosted_document_references("hosted:room:1", &json!({"text": text}), root);
     assert_eq!(references, vec![json!({"path": document, "sha256": sha})]);
 
-    let api_image = format!("/srv/media/native-inputs/{sha}/api_{}.png", "b".repeat(32));
+    let api_image = root
+        .join(&sha)
+        .join(format!("api_{}.png", "b".repeat(32)))
+        .to_string_lossy()
+        .into_owned();
     let text = format!("prompt\n[Shared attachment] file: {api_image}\nend");
     assert!(hosted_document_references("hosted:room:1", &json!({"text": text}), root).is_empty());
 
@@ -838,11 +847,22 @@ fn hosted_document_references_table() {
     let text = format!("prompt\n[Shared attachment] file: {relative}\nend");
     assert!(hosted_document_references("hosted:room:1", &json!({"text": text}), root).is_empty());
 
-    let other_root = format!("/srv/media/other/{sha}/report.pdf");
+    let other_root = root
+        .parent()
+        .unwrap()
+        .join("other")
+        .join(&sha)
+        .join("report.pdf")
+        .to_string_lossy()
+        .into_owned();
     let text = format!("prompt\n[Shared attachment] file: {other_root}\nend");
     assert!(hosted_document_references("hosted:room:1", &json!({"text": text}), root).is_empty());
 
-    let short_sha = format!("/srv/media/native-inputs/{}/report.pdf", "a".repeat(63));
+    let short_sha = root
+        .join("a".repeat(63))
+        .join("report.pdf")
+        .to_string_lossy()
+        .into_owned();
     let text = format!("prompt\n[Shared attachment] file: {short_sha}\nend");
     assert!(hosted_document_references("hosted:room:1", &json!({"text": text}), root).is_empty());
 
@@ -853,7 +873,11 @@ fn hosted_document_references_table() {
             .is_empty()
     );
 
-    let second = format!("/srv/media/native-inputs/{sha}/notes.txt");
+    let second = root
+        .join(&sha)
+        .join("notes.txt")
+        .to_string_lossy()
+        .into_owned();
     let text = format!(
         "a\n[Shared attachment] file: {document}\nb\n[Shared attachment] file: {second}\nc"
     );
@@ -867,7 +891,7 @@ fn hosted_document_references_table() {
         &json!({
             "request_id": "hosted:room:1",
             "payload": {"text": format!("x\n[Shared attachment] file: {document}\n")},
-            "media_root": "/srv/media/native-inputs",
+            "media_root": root_text,
         }),
     ));
     assert_eq!(dispatched["references"].as_array().map(Vec::len), Some(1));

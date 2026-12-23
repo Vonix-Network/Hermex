@@ -779,7 +779,12 @@ fn skill_manage_create_validation_and_success_shape() {
     assert_eq!(flat["path"], json!("flat-dir"), "{flat}");
     assert_eq!(
         flat["skill_md"],
-        json!(home.home.join("skills/flat-dir/SKILL.md").to_string_lossy()),
+        json!(home
+            .home
+            .join("skills")
+            .join("flat-dir")
+            .join("SKILL.md")
+            .to_string_lossy()),
         "{flat}"
     );
     assert_eq!(

@@ -312,6 +312,10 @@ try {
   } catch (readError) {
     console.error('Profile config read after launch failed:', readError.code || readError.message);
   }
+  try {
+    const turnProgress = await readFile(join(profile, 'gateway-turn-progress.txt'), 'utf8');
+    console.error('Gateway turn progress:', turnProgress.trim());
+  } catch {}
   console.error('Renderer diagnostic tail:', redactedTail.slice(-3000));
   throw error;
 } finally {

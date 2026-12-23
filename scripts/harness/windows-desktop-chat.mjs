@@ -101,6 +101,17 @@ try {
   }
   await waitFor(() => renderer.evaluate('!document.querySelector(\'[data-slot="discovery-splash"]\')'), 'first-time splash dismissed', 8000);
   console.log('PASS: packaged renderer closed first-time splash');
+  const clickedNewSession = await renderer.evaluate(`(() => {
+    const target = document.querySelector('[data-tour="sidebar-nav-new-session"]');
+    const button = target?.closest('button') || target;
+    if (!button || !button.getClientRects().length) return false;
+    button.click();
+    return true;
+  })()`);
+  if (clickedNewSession) {
+    await pause(300);
+    console.log('INFO: clicked New session from the sidebar');
+  }
   await waitFor(() => renderer.evaluate(`(() => {
     const el = document.querySelector('[data-slot="composer-rich-input"]');
     return Boolean(el && (el.isContentEditable || el.tagName === 'TEXTAREA'));

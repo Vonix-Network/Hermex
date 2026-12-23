@@ -7400,6 +7400,53 @@ impl GatewayState {
                 .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?
         };
         if !self.sessions.contains_key(&session_id) {
+            // Desktop sessions survive an app restart in the durable store even though the
+            // embedded gateway's live map is process-local. Hydrate a resumable record from the
+            // stored transcript so a sidebar click reopens the conversation after restart.
+            if let Ok(store) = self.open_store() {
+                if let Ok(resume) = store.resume(&session_id) {
+                    let creation_sequence = self.next_session;
+                    self.next_session += 1;
+                    let record = SessionRecord {
+                        id: session_id.clone(),
+                        creation_sequence,
+                        source: "gui".to_owned(),
+                        cwd: None,
+                        workspace: None,
+                        title: resume.session.title.clone().unwrap_or_default(),
+                        hidden: resume.session.hidden,
+                        archived: resume.session.archived,
+                        owner_subject: connection.grant.subject.clone(),
+                        started_at: resume.session.started_at as f64,
+                        last_active_at: resume.session.last_active_at as f64,
+                        api_calls: 0,
+                        model: (!resume.session.model.is_empty())
+                            .then(|| resume.session.model.clone()),
+                        replay_epoch: random_epoch(),
+                        messages: resume
+                            .messages
+                            .iter()
+                            .map(stored_transcript_message)
+                            .collect(),
+                        attached_images: Vec::new(),
+                        attached_media: Vec::new(),
+                        events: VecDeque::new(),
+                        event_bytes: 0,
+                        submissions: HashMap::new(),
+                        revision: 1,
+                        next_sequence: 0,
+                        execution_generation: 0,
+                        toolsets: Vec::new(),
+                        durable_session_id: session_id.clone(),
+                        active_turn: None,
+                        pending_corrections: Vec::new(),
+                        client: None,
+                    };
+                    self.sessions.insert(session_id.clone(), record);
+                }
+            }
+        }
+        if !self.sessions.contains_key(&session_id) {
             return Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None));
         }
         let session = self
@@ -9879,7 +9926,7 @@ impl GatewayState {
         let execution_generation = session.execution_generation.saturating_add(1);
         let durable_session_id = session.durable_session_id.clone();
         let title = session.title.clone();
-        let stream_deltas = matches!(session.source.as_str(), "desktop" | "webapp" | "gui");
+        let stream_deltas = matches!(session.source.as_str(), "desktop" | "gui");
         let admission_id = format!("admission-{}", self.next_admission);
         self.next_admission += 1;
         let text_bytes = params.text.len();
@@ -10809,7 +10856,7 @@ impl GatewayState {
             let title = session.title.clone();
             let subject = session.owner_subject.clone();
             let toolsets = session.toolsets.clone();
-            let stream_deltas = matches!(session.source.as_str(), "desktop" | "webapp" | "gui");
+            let stream_deltas = matches!(session.source.as_str(), "desktop" | "gui");
             let text = correction.text;
             let text_bytes = text.len();
             self.total_text_bytes = self.total_text_bytes.saturating_add(text_bytes);

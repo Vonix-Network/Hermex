@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { composerSendTargets, connectRenderer, renderedText, submitPrompt, waitFor } from './renderer-chat-driver.mjs';
@@ -255,14 +255,6 @@ try {
   await renderer.evaluate('(window.setTimeout(() => window.hermesDesktop.windowControls.close(), 50), true)');
   await waitFor(() => child.exitCode !== null, 'clean app exit', 15000);
   assert.equal(child.exitCode, 0, `app exit code ${child.exitCode}`);
-  try {
-    const { DatabaseSync } = await import('node:sqlite');
-    const db = new DatabaseSync(join(profile, 'state.db'), { readOnly: true });
-    console.log('DB after close:', JSON.stringify(db.prepare('SELECT session_id, role, content FROM messages ORDER BY id').all()));
-    db.close();
-  } catch (error) {
-    console.log('DB after close read failed:', error.message);
-  }
   renderer.close();
   renderer = undefined;
 
@@ -291,10 +283,6 @@ try {
     .replace(/token=[^\s&]+/gi, 'token=[REDACTED]')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
   console.error(`Provider fixture accepted: ${fixture.accepted}`);
-  try {
-    const resumeDiagnostic = await readFile(join(profile, 'resume-diagnostic.txt'), 'utf8');
-    console.error('Resume diagnostic:', resumeDiagnostic.trim());
-  } catch {}
   console.error('Renderer diagnostic tail:', redactedTail.slice(-3000));
   throw error;
 } finally {

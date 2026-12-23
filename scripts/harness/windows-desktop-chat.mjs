@@ -110,41 +110,52 @@ try {
   }
   await waitFor(() => renderer.evaluate('!document.querySelector(\'[data-slot="discovery-splash"]\')'), 'first-time splash dismissed', 8000);
   console.log('PASS: packaged renderer closed first-time splash');
-  await waitFor(() => renderer.evaluate(`(() => {
-    const el = document.querySelector('[data-slot="composer-rich-input"]');
-    return Boolean(el && (el.isContentEditable || el.tagName === 'TEXTAREA'));
-  })()`), 'composer', 25000);
-  console.log('PASS: packaged renderer reached chat composer');
-  const newSession = await waitFor(async () => renderer.evaluate(`(() => {
-    const leaves = [...document.querySelectorAll('*')]
-      .filter(element => element.children.length === 0 && element.getClientRects().length && (element.textContent || '').trim() === 'New session');
-    const label = leaves.find(element => element.getAttribute('data-tour') === 'sidebar-nav-new-session') || leaves[0];
-    if (!label) return false;
-    const rect = label.getBoundingClientRect();
-    label.click();
-    return {
-      clicked: true,
-      count: leaves.length,
-      tag: label.tagName,
-      parentTag: label.parentElement?.tagName,
-      parentRole: label.parentElement?.getAttribute('role'),
-      x: Math.round(rect.left + rect.width / 2),
-      y: Math.round(rect.top + rect.height / 2),
-    };
-  })()`), 'New session control', 8000).catch(() => null);
-  console.log('INFO: New session click', JSON.stringify(newSession));
-  if (newSession?.clicked) {
-    await pause(500);
-    await waitFor(() => renderer.evaluate(`(() => {
-      const el = document.querySelector('[data-slot="composer-rich-input"]');
-      return Boolean(el && (el.isContentEditable || el.tagName === 'TEXTAREA'));
-    })()`), 'active chat composer', 8000);
+  await waitFor(() => renderer.evaluate(`Boolean(document.querySelector('[data-slot="composer-rich-input"]'))`), 'composer element', 25000);
+  const composerVisible = `(() => {
+    const els = [...document.querySelectorAll('[data-slot="composer-rich-input"]')];
+    return els.some(el => el.getClientRects().length > 0 && (el.isContentEditable || el.tagName === 'TEXTAREA'));
+  })()`;
+  let visibleComposer = await renderer.evaluate(composerVisible);
+  if (!visibleComposer) {
+    const modN = { key: 'n', code: 'KeyN', windowsVirtualKeyCode: 78, nativeVirtualKeyCode: 78, modifiers: 2 };
+    await renderer.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...modN });
+    await renderer.call('Input.dispatchKeyEvent', { type: 'keyUp', ...modN });
+    visibleComposer = await waitFor(() => renderer.evaluate(composerVisible), 'visible chat composer after shortcut', 5000).catch(() => false);
   }
+  if (!visibleComposer) {
+    await renderer.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true }))`);
+    visibleComposer = await waitFor(() => renderer.evaluate(composerVisible), 'visible chat composer after DOM shortcut', 4000).catch(() => false);
+  }
+  if (!visibleComposer) {
+    const newSession = await renderer.evaluate(`(() => {
+      const leaves = [...document.querySelectorAll('*')]
+        .filter(element => element.children.length === 0 && element.getClientRects().length && (element.textContent || '').trim() === 'New session');
+      const label = leaves.find(element => element.getAttribute('data-tour') === 'sidebar-nav-new-session') || leaves[0];
+      if (!label) return { clicked: false };
+      label.click();
+      return { clicked: true, count: leaves.length, tag: label.tagName, parentTag: label.parentElement?.tagName };
+    })()`);
+    console.log('INFO: New session click', JSON.stringify(newSession));
+    visibleComposer = await waitFor(() => renderer.evaluate(composerVisible), 'visible chat composer after New session click', 6000).catch(() => false);
+  }
+  if (!visibleComposer) {
+    const diagnostic = await renderer.evaluate(`(() => ({
+      url: location.href,
+      body: document.body.innerText.slice(0, 700),
+      composers: [...document.querySelectorAll('[data-slot="composer-rich-input"]')].map(el => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, hidden: el.closest('[hidden]') !== null, display: getComputedStyle(el).display };
+      }),
+    }))()`);
+    console.log('INFO: no visible composer diagnostic', JSON.stringify(diagnostic));
+    throw new Error('No visible chat composer after opening a new session');
+  }
+  console.log('PASS: packaged renderer reached visible chat composer');
   await submitPrompt(renderer, prompt);
   await pause(1500);
   if (fixture.accepted === 0) {
     const clicked = await clickComposerSend(renderer);
-    console.log(`INFO: Enter produced no provider request; clicked visible send button=${clicked}`);
+    console.log(`INFO: Enter produced no provider request; clicked visible send button=${JSON.stringify(clicked)}`);
   }
   await waitFor(() => renderedText(renderer, '[data-role="assistant"]', first), 'first streamed assistant text', 25000);
   assert.equal(await renderedText(renderer, '[data-role="assistant"]', second), false, 'second half appeared before fixture released it');

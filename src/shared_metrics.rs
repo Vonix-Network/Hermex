@@ -1288,9 +1288,61 @@ fn process_start_time(pid: u32) -> Option<u64> {
     fields.get(19).and_then(|value| value.parse().ok())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn process_start_time(pid: u32) -> Option<u64> {
+    if pid == std::process::id() {
+        // Ledger writes and scans reuse this process's creation time; avoid a
+        // PowerShell launch per open/close.
+        static OWN: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        return *OWN.get_or_init(|| windows_process_start_time(pid));
+    }
+    windows_process_start_time(pid)
+}
+
+#[cfg(windows)]
+fn windows_process_start_time(pid: u32) -> Option<u64> {
+    // 100ns ticks since the Unix epoch-independent Windows epoch; stable across
+    // timezone/DST changes and comparable with a previously recorded value.
+    let script = format!(
+        "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.StartTime.ToUniversalTime().Ticks }}"
+    );
+    let output = crate::util::hidden_command("powershell.exe")
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+        .arg(&script)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn process_start_time(_pid: u32) -> Option<u64> {
     None
+}
+
+#[cfg(windows)]
+fn windows_pid_alive(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = crate::util::hidden_command("tasklist")
+        .args(["/FI", filter.as_str(), "/NH", "/FO", "CSV"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    let Ok(output) = output else {
+        // Probe failure is not proof of death.
+        return true;
+    };
+    if !output.status.success() {
+        return true;
+    }
+    let wanted = pid.to_string();
+    String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+        line.split(',')
+            .nth(1)
+            .is_some_and(|field| field.trim_matches('"') == wanted)
+    })
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -1309,7 +1361,11 @@ fn pid_alive(pid: u32) -> bool {
             .status();
         result.is_ok_and(|status| status.success())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows_pid_alive(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         true

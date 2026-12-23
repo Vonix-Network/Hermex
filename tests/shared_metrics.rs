@@ -216,3 +216,49 @@ fn dead_ledgers_are_counted_once_and_removed() {
     assert_eq!(snap.iter().map(|r| r.value).sum::<i64>(), 3);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn live_ledger_owner_is_retained() {
+    let home = std::env::temp_dir().join(format!("hermes-shared-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let dir = ledger_dir(&home);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fields = BTreeMap::from([
+        ("execution_surface".to_owned(), "cli".to_owned()),
+        ("entrypoint".to_owned(), "interactive".to_owned()),
+    ]);
+    let mut ledger = TaskLedger::new(&home);
+    assert_eq!(ledger.opened(&fields), 1);
+    let live_path = dir.join("live-owner.json");
+    std::fs::copy(ledger.path(), &live_path).unwrap();
+    let settled = report_dead_task_ledgers_with_resource(&home, &resource()).unwrap();
+    assert_eq!(settled, 0);
+    assert!(live_path.exists(), "live owner ledger was removed");
+    ledger.discard();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn recycled_pid_with_stale_start_time_is_settled() {
+    let home = std::env::temp_dir().join(format!("hermes-shared-recycled-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let dir = ledger_dir(&home);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Alive pid, impossible recorded start time: pid was recycled.
+    let recycled = json!({
+        "pid": std::process::id(),
+        "start_time": u64::MAX,
+        "state": "running",
+        "open": {"cli|interactive": 1}
+    });
+    let path = dir.join("recycled.json");
+    std::fs::write(&path, serde_json::to_vec(&recycled).unwrap()).unwrap();
+    let settled = report_dead_task_ledgers_with_resource(&home, &resource()).unwrap();
+    assert_eq!(settled, 1);
+    assert!(!path.exists());
+    let store = SharedMetricsStore::open(&home.join("telemetry").join("shared_metrics")).unwrap();
+    let snap = store.counter_snapshot().unwrap();
+    assert_eq!(snap.iter().map(|r| r.value).sum::<i64>(), 1);
+    let _ = std::fs::remove_dir_all(&home);
+}

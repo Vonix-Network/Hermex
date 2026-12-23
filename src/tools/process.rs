@@ -625,20 +625,48 @@ fn sanitized_command(home: &Path) -> Command {
     sanitized_program(default_shell_program(cfg!(windows)), home)
 }
 
-/// Hand the shell one raw command line. On Windows Rust's default argv quoting
-/// backslash-escapes inner quotes, which `cmd.exe` does not understand; `/S`
-/// makes cmd strip the outer wrapping quotes and preserve the command verbatim.
-fn apply_shell_command(command: &mut Command, command_text: &str) {
+/// Run command text through the platform shell.
+///
+/// On Windows Rust's default argv quoting backslash-escapes inner quotes, which
+/// `cmd.exe` does not understand; `/S` makes cmd strip the outer wrapping quotes
+/// and preserve the command verbatim. `cmd.exe /C` stops at the first line break,
+/// so multi-line text is written to a private `.cmd` batch file and invoked there.
+fn apply_shell_command(
+    command: &mut Command,
+    command_text: &str,
+    home: &Path,
+) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let line = format!("/D /S /C \"{command_text}\"");
-        command.raw_arg(line);
+        if command_text.contains('\r') || command_text.contains('\n') {
+            let script = windows_batch_script(command_text);
+            let path = write_windows_cmd_file(home, "command.cmd", &script)?;
+            command.raw_arg(format!("/D /S /C \"\"{}\"\"", path.display()));
+        } else {
+            command.raw_arg(format!("/D /S /C \"{command_text}\""));
+        }
+        Ok(())
     }
     #[cfg(not(windows))]
     {
+        let _ = home;
         command.args(shell_args(false, command_text));
+        Ok(())
     }
+}
+
+#[cfg(windows)]
+fn windows_batch_script(script: &str) -> String {
+    let normalized = script.replace("\r\n", "\n").replace('\r', "\n");
+    format!("@echo off\r\n{}\r\n", normalized.trim_end_matches('\n'))
+}
+
+#[cfg(windows)]
+fn write_windows_cmd_file(home: &Path, name: &str, script: &str) -> std::io::Result<PathBuf> {
+    let path = home.join(name);
+    fs::write(&path, script)?;
+    Ok(path)
 }
 
 fn sanitized_program(program: &str, home: &Path) -> Command {
@@ -661,6 +689,31 @@ fn sanitized_program(program: &str, home: &Path) -> Command {
         command.env("USERPROFILE", home);
         command.env("TEMP", home);
         command.env("TMP", home);
+        // These are OS-required process environment entries, not profile
+        // credentials: cmd.exe and Windows PowerShell fail to start or resolve
+        // executables without them after env_clear().
+        let system_root = std::env::var_os("SystemRoot")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| r"C:\Windows".into());
+        let comspec = std::env::var_os("COMSPEC")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| {
+                let mut path = PathBuf::from(system_root.as_os_str());
+                path.push("System32");
+                path.push("cmd.exe");
+                path.into_os_string()
+            });
+        let path_ext = std::env::var_os("PATHEXT")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC".into());
+        let system_drive = std::env::var_os("SystemDrive")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "C:".into());
+        command.env("SystemRoot", &system_root);
+        command.env("WINDIR", &system_root);
+        command.env("COMSPEC", comspec);
+        command.env("PATHEXT", path_ext);
+        command.env("SystemDrive", system_drive);
     }
     for key in [
         "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL",
@@ -739,9 +792,13 @@ struct SpawnOptions {
     persist_on_release: bool,
 }
 
-fn pipe_command(home: &Path, command_text: &str, cwd: &Path) -> Command {
+fn pipe_command(home: &Path, command_text: &str, cwd: &Path) -> Result<Command, ToolError> {
     let mut command = sanitized_command(home);
-    apply_shell_command(&mut command, command_text);
+    apply_shell_command(&mut command, command_text, home).map_err(|error| {
+        ToolError::handler(format!(
+            "could not prepare the background command script: {error}"
+        ))
+    })?;
     command
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -749,7 +806,7 @@ fn pipe_command(home: &Path, command_text: &str, cwd: &Path) -> Command {
         .stderr(Stdio::piped());
     #[cfg(unix)]
     command.process_group(0);
-    command
+    Ok(command)
 }
 
 /// Spawn under util-linux `script`, which allocates a real pseudo-terminal:
@@ -832,7 +889,13 @@ fn spawn_background(
     let mut child = match pty_child {
         Some(child) => child,
         None => {
-            let mut command = pipe_command(&home, command_text, &cwd);
+            let mut command = match pipe_command(&home, command_text, &cwd) {
+                Ok(command) => command,
+                Err(error) => {
+                    remove_home(&home);
+                    return Err(error);
+                }
+            };
             match command.spawn() {
                 Ok(child) => child,
                 Err(error) => {
@@ -1940,17 +2003,39 @@ fn run_foreground(
     let deadline = Instant::now() + requested.min(remaining - FOREGROUND_DEADLINE_MARGIN);
     let home = create_private_home("fg")?;
     let marker = format!("__HERMES_CWD_{:016x}__", rand::random::<u64>());
-    let script = if cfg!(windows) {
-        format!(
-            "{command_text}\r\nset \"__hermes_rc=%ERRORLEVEL%\"\r\necho.\r\necho {marker}%CD%\r\nexit /b %__hermes_rc%\r\n"
-        )
-    } else {
-        format!(
-            "{command_text}\n__hermes_rc=$?\nprintf '\\n{marker}%s\\n' \"$PWD\"\nexit $__hermes_rc"
-        )
-    };
     let mut command = sanitized_command(&home);
-    apply_shell_command(&mut command, &script);
+    #[cfg(windows)]
+    let prepared = if command_text.contains('\r') || command_text.contains('\n') {
+        let script = format!(
+            "{command_text}\r\nset \"__hermes_rc=%ERRORLEVEL%\"\r\necho.\r\necho {marker}%CD%\r\nexit /b %__hermes_rc%"
+        );
+        apply_shell_command(&mut command, &script, &home)
+    } else {
+        // Keep single-line commands on the cmd /C command line so
+        // command-line FOR variables (`%i`) stay valid. The helper is a batch
+        // file so `%ERRORLEVEL%` and `%CD%` expand after the user's command
+        // rather than when the whole /C line is parsed.
+        let helper = format!(
+            "@set \"__hermes_rc=%ERRORLEVEL%\"\r\n@echo.\r\n@echo {marker}%CD%\r\n@exit /b %__hermes_rc%\r\n"
+        );
+        write_windows_cmd_file(&home, "cwd-marker.cmd", &helper).and_then(|helper_path| {
+            let line = format!("{command_text} & call \"{}\"", helper_path.display());
+            apply_shell_command(&mut command, &line, &home)
+        })
+    };
+    #[cfg(not(windows))]
+    let prepared = {
+        let script = format!(
+            "{command_text}\n__hermes_rc=$?\nprintf '\\n{marker}%s\\n' \"$PWD\"\nexit $__hermes_rc"
+        );
+        apply_shell_command(&mut command, &script, &home)
+    };
+    if let Err(error) = prepared {
+        remove_home(&home);
+        return Err(ToolError::handler(format!(
+            "could not prepare foreground command: {error}"
+        )));
+    }
     command
         .current_dir(&cwd)
         .stdin(Stdio::null())

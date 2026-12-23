@@ -15,6 +15,8 @@ use hermes_agent_rs::tools::{
 };
 use serde_json::{json, Value};
 use std::fs;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -675,17 +677,35 @@ fn windows_kill_terminates_the_descendant_tree() {
     let pid_file = dir.join("grandchild.pid");
     let script_file = dir.join("grandchild.ps1");
     let pid_path = pid_file.to_string_lossy().replace('\'', "''");
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let ping_path = system_root.join("System32").join("ping.exe");
+    let ping_path = ping_path.to_string_lossy().replace('\'', "''");
     let script = format!(
-        "$child = Start-Process -FilePath ping.exe -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru\n\
+        "$ErrorActionPreference = 'Stop'\n\
+         $child = Start-Process -FilePath '{ping_path}' -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru\n\
          [System.IO.File]::WriteAllText('{pid_path}', [string]$child.Id)\n\
-         Wait-Process -Id $child.Id\n"
+         $child.WaitForExit()\n"
     );
     fs::write(&script_file, script).expect("write helper script");
+
+    let powershell = system_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let powershell = if powershell.is_file() {
+        powershell.to_string_lossy().into_owned()
+    } else {
+        "powershell.exe".to_owned()
+    };
 
     // The managed child is cmd.exe -> powershell.exe -> ping.exe. Killing only
     // the cmd.exe wrapper would leave the grandchild (and its handles) alive.
     let command = format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -File {}",
+        "{} -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {}",
+        shell_quote(&powershell),
         shell_quote(&script_file.to_string_lossy())
     );
     let (session_id, wrapper_pid) = spawn(&runtime, &command);
@@ -1110,8 +1130,9 @@ fn terminal_foreground_truncates_head_and_tail() {
     let runtime = ToolRuntime::production();
     let command = if cfg!(windows) {
         // cmd has no /dev/zero; 600 lines of 100 bytes exceed the 50 KB capture window.
+        // Multi-line Windows commands run as a batch file, so the FOR variable is %%i.
         format!(
-            "for /L %i in (1,1,600) do @echo {}\r\necho END",
+            "for /L %%i in (1,1,600) do @echo {}\r\necho END",
             "a".repeat(100)
         )
     } else {

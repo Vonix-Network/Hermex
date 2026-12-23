@@ -7400,8 +7400,14 @@ impl GatewayState {
                 .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?
         };
         let live_before = self.sessions.contains_key(&session_id);
+        let live_pristine = self.sessions.get(&session_id).is_some_and(|session| {
+            session.messages.is_empty()
+                && session.title.is_empty()
+                && session.durable_session_id == session_id
+                && session.active_turn.is_none()
+        });
         let mut stored_ids: Vec<String> = Vec::new();
-        if !self.sessions.contains_key(&session_id) {
+        if !self.sessions.contains_key(&session_id) || live_pristine {
             // Desktop sessions survive an app restart in the durable store even though the
             // embedded gateway's live map is process-local. Hydrate a resumable record from the
             // stored transcript so a sidebar click reopens the conversation after restart.

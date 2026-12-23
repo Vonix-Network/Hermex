@@ -34,7 +34,7 @@ const page = `<!doctype html><title>Hermex renderer test</title>
 document.documentElement.dataset.documentId = String(performance.timeOrigin);
 const editor = document.querySelector('[contenteditable]');
 const reply = document.querySelector('#reply');
-const saved = localStorage.getItem('reply');
+const saved = window.name;
 if (saved) reply.textContent = saved;
 editor.addEventListener('keydown', event => {
   if (event.key !== 'Enter') return;
@@ -44,7 +44,7 @@ editor.addEventListener('keydown', event => {
   reply.textContent = 'First chunk';
   document.addEventListener('release-fixture-tail', () => {
     reply.textContent += ' and second chunk';
-    localStorage.setItem('reply', reply.textContent);
+    window.name = reply.textContent;
   }, { once: true });
 });
 </script>`;
@@ -83,7 +83,7 @@ test('uses actual Chromium input and distinguishes interim, final, and reloaded 
     await waitFor(() => renderedText(renderer, '#reply', 'First chunk and second chunk'), 'final reply');
     const previousDocument = await renderer.evaluate('document.documentElement.dataset.documentId');
     await renderer.call('Page.reload');
-    await waitFor(() => renderer.evaluate(`document.readyState === 'complete' && Boolean(document.documentElement.dataset.documentId) && document.documentElement.dataset.documentId !== ${JSON.stringify(previousDocument)} && document.querySelector('#reply')?.textContent === localStorage.getItem('reply')`), 'reloaded reply');
+    await waitFor(() => renderer.evaluate(`document.readyState === 'complete' && Boolean(document.documentElement.dataset.documentId) && document.documentElement.dataset.documentId !== ${JSON.stringify(previousDocument)} && document.querySelector('#reply')?.textContent === window.name`), 'reloaded reply');
     assert.equal(await renderedText(renderer, '#reply', 'First chunk and second chunk'), true);
   } catch (error) {
     primaryError = error;

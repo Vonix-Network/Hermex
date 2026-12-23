@@ -90,9 +90,7 @@ export async function startStreamFixture({ model, prompt, first, second }) {
       await tail;
       console.log(`stream-fixture: tail released destroyed=${socket.destroyed}`);
       if (!socket.destroyed) {
-        writeChunk(socket, frame({ content: second }));
-        writeChunk(socket, frame({}, 'stop'));
-        writeChunk(socket, 'data: [DONE]\n\n');
+        writeChunk(socket, frame({ content: second }) + frame({}, 'stop') + 'data: [DONE]\n\n');
         socket.write('0\r\n\r\n');
         socket.end();
         console.log('stream-fixture: tail written');

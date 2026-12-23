@@ -11046,10 +11046,14 @@ fn bounded_failure(message: &str) -> String {
 /// owns the durable store, provider socket, and tool loop. Its terminal state is committed
 /// back under the gateway lock exactly once, if the session and generation still match.
 fn gateway_turn_progress(job: &GatewayTurnJob, stage: &str) {
-    let _ = std::fs::write(
-        job.profile_home.join("gateway-turn-progress.txt"),
-        format!("{stage}\n"),
-    );
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(job.profile_home.join("gateway-turn-progress.txt"))
+    {
+        let _ = writeln!(file, "{stage}");
+    }
 }
 
 fn run_gateway_turn(job: GatewayTurnJob) {

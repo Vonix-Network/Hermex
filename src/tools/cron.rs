@@ -22,7 +22,9 @@ use super::{
     ToolSchema,
 };
 use crate::cron::lifecycle_guard::check_gateway_lifecycle_for_home;
-use crate::cron::store::{cron_dir, read_jobs, retire_paused_drafts, save_jobs, store_guard};
+use crate::cron::store::{
+    cron_dir, ensure_private_profile_home, read_jobs, retire_paused_drafts, save_jobs, store_guard,
+};
 use crate::cron::{
     compute_next_run, immutable_update_field, normalize_jitter_seconds, parse_iso_instant,
     parse_stored_iso, profile_zone, validate_pause_options, zone_for_job, ParsedInstant, RunStatus,
@@ -176,6 +178,11 @@ fn cronjob_handler(context: &ToolContext, arguments: &Value) -> Result<Value, To
     context.check()?;
     let home = bound_home(context)?;
     home.ensure().map_err(|error| {
+        ToolError::handler(format!(
+            "cron profile home is not private or usable: {error}"
+        ))
+    })?;
+    ensure_private_profile_home(&home).map_err(|error| {
         ToolError::handler(format!(
             "cron profile home is not private or usable: {error}"
         ))

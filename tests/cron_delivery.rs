@@ -3,8 +3,8 @@
 //!
 //! Fixtures live in temp profile homes and use fixed clocks wherever the
 //! behaviour is time-dependent. Nothing here spawns a scheduler daemon or
-//! touches the network; the sole subprocess is `true`, used to obtain a pid
-//! that is provably gone.
+//! touches the network; the sole subprocess is a short-lived native shell
+//! command, used to obtain a pid that is provably gone.
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
 use hermes_agent_rs::cron::{
@@ -88,7 +88,13 @@ fn iso(at: DateTime<Utc>) -> String {
 }
 
 fn dead_pid() -> u32 {
+    #[cfg(unix)]
     let mut child = std::process::Command::new("true").spawn().unwrap();
+    #[cfg(windows)]
+    let mut child = std::process::Command::new("cmd")
+        .args(["/C", "exit", "0"])
+        .spawn()
+        .unwrap();
     let pid = child.id();
     child.wait().unwrap();
     pid

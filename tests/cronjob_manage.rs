@@ -11,10 +11,97 @@ use hermes_agent_rs::tools::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
+#[cfg(windows)]
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(windows)]
+fn windows_user_name() -> String {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .expect("Windows user name")
+}
+
+#[cfg(windows)]
+fn run_icacls(args: &[&std::ffi::OsStr]) {
+    use std::os::windows::process::CommandExt;
+    let status = std::process::Command::new("icacls")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status()
+        .expect("run icacls");
+    assert!(status.success(), "icacls failed: {args:?}");
+}
+
+#[cfg(windows)]
+fn windows_grant_everyone(path: &Path, directory: bool) {
+    let grant = if directory {
+        "*S-1-1-0:(OI)(CI)F"
+    } else {
+        "*S-1-1-0:F"
+    };
+    run_icacls(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("/grant"),
+        std::ffi::OsStr::new(grant),
+    ]);
+}
+
+#[cfg(windows)]
+fn windows_restore_private_dir(path: &Path) {
+    let grant = format!("{}:(OI)(CI)F", windows_user_name());
+    run_icacls(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("/inheritance:r"),
+        std::ffi::OsStr::new("/grant:r"),
+        std::ffi::OsStr::new(grant.as_str()),
+    ]);
+    let file_grant = format!("{}:F", windows_user_name());
+    run_icacls(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("/grant"),
+        std::ffi::OsStr::new(file_grant.as_str()),
+        std::ffi::OsStr::new("/T"),
+        std::ffi::OsStr::new("/Q"),
+        std::ffi::OsStr::new("/C"),
+    ]);
+}
+
+#[cfg(windows)]
+fn windows_restore_private_file(path: &Path) {
+    let grant = format!("{}:F", windows_user_name());
+    run_icacls(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("/inheritance:r"),
+        std::ffi::OsStr::new("/grant:r"),
+        std::ffi::OsStr::new(grant.as_str()),
+    ]);
+}
+
+#[cfg(windows)]
+fn windows_symlink_file(target: &Path, link: &Path) {
+    std::os::windows::fs::symlink_file(target, link).unwrap();
+}
+
+#[cfg(windows)]
+fn windows_junction(target: &Path, link: &Path) {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed");
+}
 
 fn temp_home(label: &str) -> ProfileHome {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -449,6 +536,8 @@ fn private_home_and_store_boundaries_fail_closed() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&loose.root, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    #[cfg(windows)]
+    windows_grant_everyone(&loose.root, true);
     let (status, body) = call(&runtime_for(&loose), json!({"action":"list"}));
     assert_eq!(status, DispatchStatus::Failed, "{body}");
     assert!(body["error"].as_str().unwrap().contains("private"));
@@ -465,6 +554,8 @@ fn private_home_and_store_boundaries_fail_closed() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(home.home.join("cron"), fs::Permissions::from_mode(0o755)).unwrap();
     }
+    #[cfg(windows)]
+    windows_grant_everyone(&home.home.join("cron"), true);
     let (status, body) = call(&runtime, json!({"action":"list"}));
     assert_eq!(status, DispatchStatus::Failed, "{body}");
     assert!(body["error"].as_str().unwrap().contains("not private"));
@@ -474,6 +565,11 @@ fn private_home_and_store_boundaries_fail_closed() {
         fs::set_permissions(home.home.join("cron"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(store_path(&home), fs::Permissions::from_mode(0o644)).unwrap();
     }
+    #[cfg(windows)]
+    {
+        windows_restore_private_dir(&home.home.join("cron"));
+        windows_grant_everyone(&store_path(&home), false);
+    }
     let (status, body) = call(&runtime, json!({"action":"list"}));
     assert_eq!(status, DispatchStatus::Failed, "{body}");
     assert!(body["error"].as_str().unwrap().contains("not private"));
@@ -482,12 +578,16 @@ fn private_home_and_store_boundaries_fail_closed() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(store_path(&home), fs::Permissions::from_mode(0o600)).unwrap();
     }
+    #[cfg(windows)]
+    windows_restore_private_file(&store_path(&home));
 
     // Symlinked store and symlinked cron directory are refused.
     let outside = home.root.join("outside-store.json");
     fs::rename(store_path(&home), &outside).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, store_path(&home)).unwrap();
+    #[cfg(windows)]
+    windows_symlink_file(&outside, &store_path(&home));
     let (status, body) = call(&runtime, json!({"action":"list"}));
     assert_eq!(status, DispatchStatus::Failed, "{body}");
     assert!(body["error"].as_str().unwrap().contains("symlink"));
@@ -510,6 +610,11 @@ fn private_home_and_store_boundaries_fail_closed() {
         )
         .unwrap();
     }
+    #[cfg(windows)]
+    windows_junction(
+        &symlink_home.root.join("outside-cron"),
+        &symlink_home.home.join("cron"),
+    );
     let (status, body) = call(&runtime_for(&symlink_home), json!({"action":"list"}));
     assert_eq!(status, DispatchStatus::Failed, "{body}");
     assert!(

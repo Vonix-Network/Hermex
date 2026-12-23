@@ -68,6 +68,14 @@ pub(crate) fn cron_dir(home: &ProfileHome) -> PathBuf {
 }
 
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
+    ensure_private_directory(path, "cron directory")
+}
+
+pub(crate) fn ensure_private_profile_home(home: &ProfileHome) -> Result<(), String> {
+    ensure_private_directory(&home.home, "cron profile home")
+}
+
+fn ensure_private_directory(path: &Path, label: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -82,7 +90,7 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
                 }
                 if metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
                     return Err(format!(
-                        "cron directory {} is not private (owned by uid {} mode {:o}); refusing",
+                        "{label} {} is not private (owned by uid {} mode {:o}); refusing",
                         path.display(),
                         metadata.uid(),
                         metadata.mode() & 0o777
@@ -105,7 +113,7 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
                 })?;
                 if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
                     return Err(format!(
-                        "cron directory {} is not private after creation; refusing",
+                        "{label} {} is not private after creation; refusing",
                         path.display()
                     ));
                 }
@@ -114,11 +122,170 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
             Err(error) => Err(format!("cannot stat {}: {error}", path.display())),
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = path;
-        Err("cron persistence requires a Unix private-directory check".to_owned())
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if is_symlink_or_reparse(&metadata) || !metadata.is_dir() {
+                    return Err(format!(
+                        "{} exists but is not a real directory; refusing",
+                        path.display()
+                    ));
+                }
+                validate_windows_private_acl(path).map_err(|reason| {
+                    format!(
+                        "{label} {} is not private ({reason}); refusing",
+                        path.display()
+                    )
+                })
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(path).map_err(|error| {
+                    format!("cannot create directory {}: {error}", path.display())
+                })?;
+                restrict_windows_private_acl(path, true).map_err(|error| {
+                    format!("cannot make directory {} private: {error}", path.display())
+                })?;
+                let metadata = fs::symlink_metadata(path).map_err(|error| {
+                    format!(
+                        "cannot stat newly created directory {}: {error}",
+                        path.display()
+                    )
+                })?;
+                if is_symlink_or_reparse(&metadata) || !metadata.is_dir() {
+                    return Err(format!(
+                        "{} changed during creation; refusing",
+                        path.display()
+                    ));
+                }
+                validate_windows_private_acl(path).map_err(|reason| {
+                    format!(
+                        "{label} {} is not private after creation ({reason}); refusing",
+                        path.display()
+                    )
+                })
+            }
+            Err(error) => Err(format!("cannot stat {}: {error}", path.display())),
+        }
     }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        let _ = (path, label);
+        Err("cron persistence requires a Unix or Windows private-directory check".to_owned())
+    }
+}
+
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+#[cfg(windows)]
+fn is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_type().is_symlink()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
+}
+
+#[cfg(windows)]
+fn windows_user_name() -> Option<String> {
+    std::env::var("USERNAME")
+        .ok()
+        .or_else(|| std::env::var("USER").ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+#[cfg(windows)]
+fn restrict_windows_private_acl(path: &Path, directory: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let user =
+        windows_user_name().ok_or_else(|| "current Windows user is unavailable".to_owned())?;
+    let grant = if directory {
+        format!("{user}:(OI)(CI)F")
+    } else {
+        format!("{user}:F")
+    };
+    let status = Command::new("icacls")
+        .arg(path)
+        .arg("/inheritance:r")
+        .arg("/grant:r")
+        .arg(&grant)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_err(|error| format!("cannot run icacls: {error}"))?;
+    if !status.success() {
+        return Err(format!("icacls exited with {status}"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &text[prefix.len()..])
+}
+
+#[cfg(windows)]
+fn validate_windows_private_acl(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let user =
+        windows_user_name().ok_or_else(|| "current Windows user is unavailable".to_owned())?;
+    let output = Command::new("icacls")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|error| format!("cannot inspect Windows ACL with icacls: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "icacls failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let path_text = path.to_string_lossy();
+    let mut owner_allow = false;
+    for raw in String::from_utf8_lossy(&output.stdout).lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(marker) = line.find(":(") else {
+            continue;
+        };
+        let principal_part = line[..marker].trim();
+        let principal = match strip_prefix_ignore_ascii_case(principal_part, path_text.as_ref()) {
+            Some(rest) if !rest.trim().is_empty() => rest.trim(),
+            _ => principal_part,
+        };
+        let account = principal.rsplit('\\').next().unwrap_or(principal).trim();
+        let permissions = &line[marker + 1..];
+        if permissions.to_ascii_uppercase().contains("(DENY)") {
+            continue;
+        }
+        if account.eq_ignore_ascii_case(&user) {
+            owner_allow = true;
+        } else {
+            return Err(format!("Windows ACL grants access to '{principal}'"));
+        }
+    }
+    if !owner_allow {
+        return Err("Windows ACL has no current-user allow entry".to_owned());
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -136,49 +303,14 @@ fn current_uid() -> Result<u32, String> {
 }
 
 pub(crate) fn validate_private_store_file(path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = fs::symlink_metadata(path)
-            .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
-        if metadata.file_type().is_symlink() {
-            return Err(format!(
-                "refusing to follow symlinked cron store {}",
-                path.display()
-            ));
-        }
-        if !metadata.is_file() {
-            return Err(format!(
-                "cron store {} is not a regular file",
-                path.display()
-            ));
-        }
-        let uid = current_uid()?;
-        if metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
-            return Err(format!(
-                "cron store {} is not private (owned by uid {} mode {:o}); refusing",
-                path.display(),
-                metadata.uid(),
-                metadata.mode() & 0o777
-            ));
-        }
-        if metadata.len() > MAX_STORE_BYTES as u64 {
-            return Err(format!(
-                "cron store {} exceeds the {} byte limit",
-                path.display(),
-                MAX_STORE_BYTES
-            ));
-        }
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Err("cron persistence requires a Unix private-file check".to_owned())
-    }
+    validate_private_regular_file(path, "cron store", MAX_STORE_BYTES)
 }
 
 fn validate_private_ledger_file(path: &Path) -> Result<(), String> {
+    validate_private_regular_file(path, "cron execution ledger", MAX_EXECUTIONS_BYTES)
+}
+
+fn validate_private_regular_file(path: &Path, label: &str, max_bytes: usize) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -186,38 +318,61 @@ fn validate_private_ledger_file(path: &Path) -> Result<(), String> {
             .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
         if metadata.file_type().is_symlink() {
             return Err(format!(
-                "refusing to follow symlinked cron execution ledger {}",
+                "refusing to follow symlinked {label} {}",
                 path.display()
             ));
         }
         if !metadata.is_file() {
-            return Err(format!(
-                "cron execution ledger {} is not a regular file",
-                path.display()
-            ));
+            return Err(format!("{label} {} is not a regular file", path.display()));
         }
         let uid = current_uid()?;
         if metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
             return Err(format!(
-                "cron execution ledger {} is not private (owned by uid {} mode {:o}); refusing",
+                "{label} {} is not private (owned by uid {} mode {:o}); refusing",
                 path.display(),
                 metadata.uid(),
                 metadata.mode() & 0o777
             ));
         }
-        if metadata.len() > MAX_EXECUTIONS_BYTES as u64 {
+        if metadata.len() > max_bytes as u64 {
             return Err(format!(
-                "cron execution ledger {} exceeds the {} byte limit",
-                path.display(),
-                MAX_EXECUTIONS_BYTES
+                "{label} {} exceeds the {max_bytes} byte limit",
+                path.display()
             ));
         }
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = path;
-        Err("cron persistence requires a Unix private-file check".to_owned())
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
+        if is_symlink_or_reparse(&metadata) {
+            return Err(format!(
+                "refusing to follow symlinked or reparse-point {label} {}",
+                path.display()
+            ));
+        }
+        if !metadata.is_file() {
+            return Err(format!("{label} {} is not a regular file", path.display()));
+        }
+        validate_windows_private_acl(path).map_err(|reason| {
+            format!(
+                "{label} {} is not private ({reason}); refusing",
+                path.display()
+            )
+        })?;
+        if metadata.len() > max_bytes as u64 {
+            return Err(format!(
+                "{label} {} exceeds the {max_bytes} byte limit",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        let _ = (path, label, max_bytes);
+        Err("cron persistence requires a Unix or Windows private-file check".to_owned())
     }
 }
 
@@ -227,9 +382,9 @@ pub(crate) fn read_bounded_text(path: &Path, max_bytes: usize) -> Result<Option<
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("cannot stat {}: {error}", path.display())),
     };
-    if metadata.file_type().is_symlink() {
+    if is_symlink_or_reparse(&metadata) {
         return Err(format!(
-            "refusing to follow symlinked profile file {}",
+            "refusing to follow symlinked or reparse-point profile file {}",
             path.display()
         ));
     }
@@ -336,6 +491,20 @@ pub fn retire_paused_drafts(
             continue;
         };
         let marker = retired_draft_marker_path(dir, draft_id);
+        match fs::symlink_metadata(&marker) {
+            Ok(_) => validate_private_regular_file(
+                &marker,
+                "paused draft retirement marker",
+                MAX_STORE_BYTES,
+            )?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "cannot stat paused draft retirement marker {}: {error}",
+                    marker.display()
+                ))
+            }
+        }
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
@@ -370,6 +539,7 @@ pub fn retire_paused_drafts(
                 let _ = directory.sync_all();
             }
         }
+        validate_private_regular_file(&marker, "paused draft retirement marker", MAX_STORE_BYTES)?;
     }
     Ok(())
 }
@@ -572,6 +742,7 @@ pub(crate) fn write_private_json(
                 temp_path.display()
             )
         })?;
+        validate_private_regular_file(&temp_path, "cron staging file", MAX_STORE_BYTES)?;
         file.write_all(text.as_bytes())
             .map_err(|error| format!("cannot write cron staging file: {error}"))?;
         file.sync_all()
@@ -603,6 +774,7 @@ pub(crate) fn write_private_json(
                 let _ = directory.sync_all();
             }
         }
+        validate_target(path)?;
         let installed = fs::read_to_string(path)
             .map_err(|error| format!("cannot read back installed cron store: {error}"))?;
         let installed_root: Value = serde_json::from_str(&installed).map_err(|error| {

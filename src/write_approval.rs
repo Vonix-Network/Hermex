@@ -12,6 +12,8 @@
 //! Rust has no interactive inline-approval callback, so a gated foreground
 //! memory write stages (the oracle prompts inline on an interactive CLI and
 //! stages everywhere else). Skill writes always stage, matching the oracle.
+//! Write-origin provenance (`foreground` vs `background_review`) is tracked
+//! per profile so background-review writes keep their distinct pending tag.
 
 use crate::config;
 use crate::error::AppError;
@@ -22,10 +24,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MEMORY: &str = "memory";
 pub const SKILLS: &str = "skills";
+pub const FOREGROUND: &str = "foreground";
+pub const BACKGROUND_REVIEW: &str = "background_review";
 const SUBSYSTEMS: [&str; 2] = [MEMORY, SKILLS];
 const CONFIG_KEY: &str = "write_approval";
 const TRUTHY_STRINGS: [&str; 6] = ["on", "true", "yes", "1", "approve", "enabled"];
@@ -257,10 +262,67 @@ pub fn pending_count(home: &ProfileHome, subsystem: &str) -> usize {
 
 // --- Write origin ---
 
-/// `foreground` or `background_review`; the Rust port has no background-review
-/// provenance context yet, so turns are foreground.
-pub fn current_origin() -> String {
-    "foreground".to_owned()
+fn origin_registry() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static ORIGINS: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    ORIGINS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Restores the previous write origin for a profile when dropped.
+pub struct WriteOriginGuard {
+    home: PathBuf,
+    previous: Option<String>,
+}
+
+impl Drop for WriteOriginGuard {
+    fn drop(&mut self) {
+        let mut origins = origin_registry()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match self.previous.take() {
+            Some(previous) => {
+                origins.insert(self.home.clone(), previous);
+            }
+            None => {
+                origins.remove(&self.home);
+            }
+        }
+    }
+}
+
+/// Mark writes for `home` as `foreground` or `background_review` until the
+/// returned guard drops. The oracle uses a ContextVar in the review fork; the
+/// Rust tool dispatcher runs handlers on worker threads, so provenance is keyed
+/// by profile rather than thread-local and survives that hand-off.
+pub fn set_write_origin(home: &ProfileHome, origin: &str) -> WriteOriginGuard {
+    let key = home.home.clone();
+    let origin = if origin.is_empty() {
+        FOREGROUND
+    } else {
+        origin
+    };
+    let mut origins = origin_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous = origins.insert(key.clone(), origin.to_owned());
+    WriteOriginGuard {
+        home: key,
+        previous,
+    }
+}
+
+/// `foreground` or `background_review` for writes against this profile.
+pub fn current_origin(home: &ProfileHome) -> String {
+    origin_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&home.home)
+        .cloned()
+        .unwrap_or_else(|| FOREGROUND.to_owned())
+}
+
+/// True while the profile's provenance is the background review fork.
+pub fn is_background_review(home: &ProfileHome) -> bool {
+    current_origin(home) == BACKGROUND_REVIEW
 }
 
 // --- Gate decision ---
@@ -325,14 +387,18 @@ fn staged(home: &ProfileHome, subsystem: &str) -> GateDecision {
     }
 }
 
-/// Gate off → allow; gate on → stage (skills and memory alike; the Rust port
-/// has no interactive inline memory prompt).
+/// Gate off → allow; gate on → stage. Skills and background-review writes
+/// always stage; the Rust port has no interactive inline memory prompt, so
+/// gated foreground memory writes stage too.
 pub fn evaluate_gate(home: &ProfileHome, subsystem: &str) -> GateDecision {
     if !write_approval_enabled(home, subsystem) {
         return GateDecision {
             allow: true,
             ..GateDecision::default()
         };
+    }
+    if subsystem == SKILLS || is_background_review(home) {
+        return staged(home, subsystem);
     }
     staged(home, subsystem)
 }

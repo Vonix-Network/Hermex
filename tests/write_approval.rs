@@ -616,3 +616,96 @@ fn skills_reject_and_diff_usage_strings() {
         "No pending skills writes."
     );
 }
+
+#[test]
+fn provenance_scopes_memory_and_skill_staging_origin() {
+    let home = temp_home("origin-scope");
+    let other = temp_home("origin-other");
+    write_approval::set_write_approval(&home, MEMORY, true).unwrap();
+    write_approval::set_write_approval(&home, SKILLS, true).unwrap();
+    let runtime = ToolRuntime::production_for_home(home.clone());
+
+    assert_eq!(write_approval::current_origin(&home), "foreground");
+    let outer = write_approval::set_write_origin(&home, write_approval::BACKGROUND_REVIEW);
+    assert_eq!(
+        write_approval::current_origin(&home),
+        write_approval::BACKGROUND_REVIEW
+    );
+    assert!(write_approval::is_background_review(&home));
+    assert_eq!(write_approval::current_origin(&other), "foreground");
+
+    let inner = write_approval::set_write_origin(&home, "foreground");
+    assert_eq!(write_approval::current_origin(&home), "foreground");
+    drop(inner);
+    assert_eq!(
+        write_approval::current_origin(&home),
+        write_approval::BACKGROUND_REVIEW
+    );
+
+    let memory_single = mem(
+        &runtime,
+        json!({"target":"memory","action":"add","content":"background fact"}),
+    );
+    let memory_batch = mem(
+        &runtime,
+        json!({
+            "target":"memory",
+            "operations":[{"action":"add","content":"background batch fact"}]
+        }),
+    );
+    let skill_single = skill(
+        &runtime,
+        json!({"action":"create","name":"bg-single","content":skill_content("bg-single", "Background single.", "body")}),
+    );
+    let skill_batch = skill(
+        &runtime,
+        json!({
+            "operations":[{
+                "action":"create",
+                "name":"bg-batch",
+                "content":skill_content("bg-batch", "Background batch.", "body")
+            }]
+        }),
+    );
+
+    for (subsystem, staged) in [
+        (MEMORY, &memory_single),
+        (MEMORY, &memory_batch),
+        (SKILLS, &skill_single),
+        (SKILLS, &skill_batch),
+    ] {
+        assert_eq!(staged["staged"], json!(true), "{staged}");
+        let id = staged["pending_id"].as_str().unwrap();
+        let record = write_approval::get_pending(&home, subsystem, id).unwrap();
+        assert_eq!(
+            record["origin"],
+            json!(write_approval::BACKGROUND_REVIEW),
+            "{record}"
+        );
+        let listed =
+            write_approval::handle_pending_subcommand(&home, subsystem, &["pending"]).unwrap();
+        assert!(
+            listed.contains(&format!("  {id} [auto]  ")),
+            "pending list must tag background records: {listed}"
+        );
+    }
+    assert!(!home.home.join("memories").join("MEMORY.md").exists());
+    assert!(!home.home.join("skills").join("bg-single").exists());
+    assert!(!home.home.join("skills").join("bg-batch").exists());
+
+    drop(outer);
+    assert_eq!(write_approval::current_origin(&home), "foreground");
+    assert!(!write_approval::is_background_review(&home));
+    let foreground = mem(
+        &runtime,
+        json!({"target":"memory","action":"add","content":"foreground fact"}),
+    );
+    let id = foreground["pending_id"].as_str().unwrap();
+    let record = write_approval::get_pending(&home, MEMORY, id).unwrap();
+    assert_eq!(record["origin"], json!("foreground"), "{record}");
+    let listed = write_approval::handle_pending_subcommand(&home, MEMORY, &["pending"]).unwrap();
+    assert!(
+        listed.contains(&format!("  {id}  add to memory: foreground fact")),
+        "{listed}"
+    );
+}

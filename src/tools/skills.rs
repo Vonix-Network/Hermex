@@ -2040,7 +2040,7 @@ fn stage_skill_write(home: &crate::home::ProfileHome, arguments: &Value) -> Valu
             crate::write_approval::SKILLS,
             payload,
             &gist,
-            &crate::write_approval::current_origin(),
+            &crate::write_approval::current_origin(home),
         );
         let mut response = crate::write_approval::staged_response(&record, &decision);
         response["gist"] = json!(gist);
@@ -2085,7 +2085,7 @@ fn stage_skill_write(home: &crate::home::ProfileHome, arguments: &Value) -> Valu
         crate::write_approval::SKILLS,
         payload,
         &gist,
-        &crate::write_approval::current_origin(),
+        &crate::write_approval::current_origin(home),
     );
     let mut response = crate::write_approval::staged_response(&record, &decision);
     response["gist"] = json!(gist);

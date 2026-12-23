@@ -1067,6 +1067,89 @@ fn stale_modules_warning(payload: &Value) -> Option<String> {
     ))
 }
 
+const SANDBOX_FAILURE_HINT_WINDOW_CHARS: usize = 4000;
+const SANDBOX_HINT_AVAILABLE_TOOLS: &str =
+    "patch, read_file, search_files, terminal, web_extract, web_search, write_file";
+
+fn quoted_token_before<'a>(window: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
+    let mut search_from = 0usize;
+    while let Some(offset) = window[search_from..].find(prefix) {
+        let start = search_from + offset + prefix.len();
+        let Some(end_offset) = window[start..].find('\'') else {
+            return None;
+        };
+        let end = start + end_offset;
+        let token = &window[start..end];
+        if !token.is_empty() && window[end + 1..].starts_with(suffix) {
+            return Some(token);
+        }
+        search_from = end + 1;
+        if search_from >= window.len() {
+            break;
+        }
+    }
+    None
+}
+
+/// Map well-known sandbox script failures to one actionable recovery
+/// hint. Bounded scan of the first 4000 characters, first rule wins,
+/// never panics.
+fn sandbox_failure_hint(traceback: &str) -> Option<String> {
+    if traceback.is_empty() {
+        return None;
+    }
+    let window = match traceback
+        .char_indices()
+        .nth(SANDBOX_FAILURE_HINT_WINDOW_CHARS)
+    {
+        Some((index, _)) => &traceback[..index],
+        None => traceback,
+    };
+    if let Some(missing) =
+        quoted_token_before(window, "cannot import name '", " from 'hermes_tools'")
+    {
+        if missing
+            .chars()
+            .all(|character| character == '_' || character.is_alphanumeric())
+        {
+            if matches!(missing, "json_parse" | "shell_quote" | "retry") {
+                return Some(format!(
+                    "Import helpers with `from hermes_tools import {missing}`. If that import failed, the generated module may be stale or another hermes_tools may be first on sys.path. Check hermes_tools.__file__ and retry with reset=true."
+                ));
+            }
+            return Some(format!(
+                "'{missing}' is not available inside the execute_code sandbox. Importable tools here: {SANDBOX_HINT_AVAILABLE_TOOLS}. For anything else, use the normal tool call instead of execute_code."
+            ));
+        }
+    }
+    if let Some(name) = quoted_token_before(window, "NameError: name '", " is not defined") {
+        if matches!(name, "json_parse" | "shell_quote" | "retry") {
+            return Some(format!(
+                "Import {name} before calling it: from hermes_tools import {name}"
+            ));
+        }
+    }
+    if let Some(module) = quoted_token_before(window, "ModuleNotFoundError: No module named '", "")
+    {
+        if module
+            .chars()
+            .all(|character| character == '_' || character == '.' || character.is_alphanumeric())
+        {
+            return Some(format!(
+                "'{module}' is not installed in the sandbox interpreter. Use Python stdlib inside execute_code, or run the code via terminal() with the project venv's python instead."
+            ));
+        }
+    }
+    if window.contains("TypeError: string indices must be integers")
+        || window.contains("AttributeError: 'str' object has no attribute 'get'")
+    {
+        return Some(
+            "Tool functions in the sandbox return DICTS (already parsed) — do not json.loads() them or index them like strings. Example: read_file(path)['content'].".to_owned(),
+        );
+    }
+    None
+}
+
 // ── Persistent session kernels ──────────────────────────────────────────────
 
 const MAX_KERNEL_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -2303,6 +2386,11 @@ fn execute_code_session_kernel(
         result["workspace_limits"]["max_kernels"] = json!(max_live);
         if let Some(message) = error_message {
             result["error"] = json!(message);
+        }
+        if payload_status == "error" {
+            if let Some(hint) = sandbox_failure_hint(&clean_traceback) {
+                result["hint"] = json!(hint);
+            }
         }
         if let Some(fallback) = cwd_fallback {
             result["cwd_fallback"] = json!(fallback);

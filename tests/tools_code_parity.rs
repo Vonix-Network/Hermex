@@ -1014,3 +1014,97 @@ fn session_kernel_sys_executable_is_spawnable_and_raw_fd_output_is_captured() {
     assert!(output.contains("exe-ok True"), "{output}");
     assert!(output.contains("raw-passthrough"), "{output}");
 }
+
+#[test]
+fn session_kernel_error_results_include_sandbox_failure_hints() {
+    let _lock = lock_kernel_tests();
+    let root = TestRoot::new("hints");
+    let runtime = runtime_with(kernel_config(&root));
+    let session = unique_session("hints");
+    let _guard = session_guard(std::slice::from_ref(&session));
+
+    let unknown_tool = ok_code(
+        &runtime,
+        &session,
+        "from hermes_tools import bogus_tool\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(unknown_tool["status"], "error", "{unknown_tool}");
+    assert_eq!(
+        unknown_tool["hint"].as_str().unwrap_or(""),
+        "'bogus_tool' is not available inside the execute_code sandbox. Importable tools here: patch, read_file, search_files, terminal, web_extract, web_search, write_file. For anything else, use the normal tool call instead of execute_code.",
+        "{unknown_tool}"
+    );
+
+    let helper_name_error = ok_code(
+        &runtime,
+        &session,
+        "json_parse('{}')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(helper_name_error["status"], "error", "{helper_name_error}");
+    assert_eq!(
+        helper_name_error["hint"].as_str().unwrap_or(""),
+        "Import json_parse before calling it: from hermes_tools import json_parse",
+        "{helper_name_error}"
+    );
+    assert_eq!(
+        helper_name_error["kernel"]["reused"], true,
+        "{helper_name_error}"
+    );
+
+    let missing_module = ok_code(
+        &runtime,
+        &session,
+        "import hermes_missing_sandbox_dep\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(missing_module["status"], "error", "{missing_module}");
+    assert_eq!(
+        missing_module["hint"].as_str().unwrap_or(""),
+        "'hermes_missing_sandbox_dep' is not installed in the sandbox interpreter. Use Python stdlib inside execute_code, or run the code via terminal() with the project venv's python instead.",
+        "{missing_module}"
+    );
+
+    let dict_misuse = ok_code(
+        &runtime,
+        &session,
+        "value = 'text'\nvalue['key']\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(dict_misuse["status"], "error", "{dict_misuse}");
+    assert_eq!(
+        dict_misuse["hint"].as_str().unwrap_or(""),
+        "Tool functions in the sandbox return DICTS (already parsed) — do not json.loads() them or index them like strings. Example: read_file(path)['content'].",
+        "{dict_misuse}"
+    );
+
+    let attribute_misuse = ok_code(
+        &runtime,
+        &session,
+        "value = 'text'\nvalue.get('key')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(attribute_misuse["status"], "error", "{attribute_misuse}");
+    assert_eq!(
+        attribute_misuse["hint"].as_str().unwrap_or(""),
+        "Tool functions in the sandbox return DICTS (already parsed) — do not json.loads() them or index them like strings. Example: read_file(path)['content'].",
+        "{attribute_misuse}"
+    );
+
+    let healthy = ok_code(
+        &runtime,
+        &session,
+        "print('still-alive')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(healthy["status"], "success", "{healthy}");
+    assert!(healthy.get("hint").is_none(), "{healthy}");
+    assert_eq!(healthy["kernel"]["reused"], true, "{healthy}");
+}

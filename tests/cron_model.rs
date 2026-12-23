@@ -74,6 +74,38 @@ fn install_script(home: &ProfileHome, name: &str, body: &str) -> PathBuf {
     path
 }
 
+fn monitor_script_name(base: &str) -> String {
+    if cfg!(windows) {
+        format!("{base}.cmd")
+    } else {
+        format!("{base}.sh")
+    }
+}
+
+fn monitor_output_body(output: &str) -> String {
+    if cfg!(windows) {
+        format!("@echo off\r\necho {output}\r\n")
+    } else {
+        format!("#!/usr/bin/env bash\necho {output}\n")
+    }
+}
+
+fn monitor_failure_body() -> &'static str {
+    if cfg!(windows) {
+        "@echo off\r\necho boom 1>&2\r\nexit /b 3\r\n"
+    } else {
+        "#!/usr/bin/env bash\necho boom >&2\nexit 3\n"
+    }
+}
+
+fn monitor_timeout_body() -> &'static str {
+    if cfg!(windows) {
+        "@echo off\r\nping -n 6 127.0.0.1 >nul\r\n"
+    } else {
+        "#!/usr/bin/env bash\nsleep 5\n"
+    }
+}
+
 fn write_jobs(home: &ProfileHome, jobs: Value) {
     let dir = home.home.join("cron");
     fs::create_dir_all(&dir).unwrap();
@@ -1001,8 +1033,9 @@ fn monitor_job(id: &str, extra: Value) -> Value {
 #[test]
 fn monitor_script_gates_on_change_and_persists_state() {
     let home = temp_home("monitor-script");
-    let script = install_script(&home, "probe.sh", "#!/usr/bin/env bash\necho alpha\n");
-    let monitor = monitor_job("cccccccccccc", json!({"monitor_script": "probe.sh"}));
+    let script_name = monitor_script_name("probe");
+    let script = install_script(&home, &script_name, &monitor_output_body("alpha"));
+    let monitor = monitor_job("cccccccccccc", json!({"monitor_script": script_name}));
     write_jobs(&home, json!([monitor]));
 
     let first = monitor::check_monitor(&home, monitor.as_object().unwrap());
@@ -1035,7 +1068,7 @@ fn monitor_script_gates_on_change_and_persists_state() {
     assert!(second.context_block.is_none());
 
     // Changed output: a diff plus the new output.
-    fs::write(&script, "#!/usr/bin/env bash\necho beta\n").unwrap();
+    fs::write(&script, monitor_output_body("beta")).unwrap();
     let job_now = find_job(&home, "cccccccccccc");
     let third = monitor::check_monitor(&home, job_now.as_object().unwrap());
     assert!(third.ok && third.changed, "{third:?}");
@@ -1051,7 +1084,7 @@ fn monitor_script_gates_on_change_and_persists_state() {
     );
 
     // Source failure is an error, never a change; the stored hash survives.
-    fs::write(&script, "#!/usr/bin/env bash\necho boom >&2\nexit 3\n").unwrap();
+    fs::write(&script, monitor_failure_body()).unwrap();
     let job_now = find_job(&home, "cccccccccccc");
     let failed = monitor::check_monitor(&home, job_now.as_object().unwrap());
     assert!(!failed.ok, "{failed:?}");
@@ -1069,10 +1102,11 @@ fn monitor_script_gates_on_change_and_persists_state() {
 #[test]
 fn monitor_script_timeout_produces_an_alert() {
     let home = temp_home("monitor-timeout");
-    install_script(&home, "slow.sh", "#!/usr/bin/env bash\nsleep 5\n");
+    let script_name = monitor_script_name("slow");
+    install_script(&home, &script_name, monitor_timeout_body());
     let monitor = monitor_job(
         "dddddddddddd",
-        json!({"monitor_script": "slow.sh", "timeout_seconds": 1}),
+        json!({"monitor_script": script_name, "timeout_seconds": 1}),
     );
     write_jobs(&home, json!([monitor]));
 
@@ -1154,9 +1188,10 @@ fn monitor_url_rejects_private_destinations_by_default() {
 #[test]
 fn monitor_unchanged_suppresses_the_agent_run_in_the_scheduler() {
     let home = temp_home("monitor-scheduler");
-    install_script(&home, "probe.sh", "#!/usr/bin/env bash\necho steady\n");
+    let script_name = monitor_script_name("probe");
+    install_script(&home, &script_name, &monitor_output_body("steady"));
     let now = chrono::Utc::now();
-    let mut monitor = monitor_job("999999999999", json!({"monitor_script": "probe.sh"}));
+    let mut monitor = monitor_job("999999999999", json!({"monitor_script": script_name}));
     monitor["next_run_at"] =
         json!((now - chrono::Duration::minutes(1))
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, false));

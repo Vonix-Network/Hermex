@@ -23,6 +23,10 @@ fn temp_dir(label: &str) -> PathBuf {
     root
 }
 
+fn command_path(path: impl AsRef<Path>) -> String {
+    path.as_ref().to_string_lossy().replace('\\', "/")
+}
+
 fn temp_profile(label: &str) -> ProfileHome {
     let root = temp_dir(label);
     #[cfg(unix)]
@@ -166,7 +170,7 @@ fn referenced_scripts_walk_and_fail_closed() {
     let script = dir.join("restart.sh");
     fs::write(&script, "hermes gateway restart\n").unwrap();
     let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
-        &format!("bash {}", script.display()),
+        &format!("bash {}", command_path(&script)),
         Some(&dir),
         None,
         None,
@@ -178,8 +182,8 @@ fn referenced_scripts_walk_and_fail_closed() {
     fs::create_dir_all(&directory).unwrap();
     let command = format!(
         "python3 - <<'PY'\nprint(open('{}'))\nPY\nbash {}",
-        directory.display(),
-        script.display()
+        command_path(&directory),
+        command_path(&script)
     );
     assert_eq!(
         scan_gateway_lifecycle_with(
@@ -195,7 +199,7 @@ fn referenced_scripts_walk_and_fail_closed() {
     let big = dir.join("big.sh");
     fs::write(&big, vec![b'a'; 1024 * 1024 + 1]).unwrap();
     let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
-        &format!("bash {}", big.display()),
+        &format!("bash {}", command_path(&big)),
         Some(&dir),
         None,
         None,
@@ -280,12 +284,12 @@ fn interpreter_mentions_and_profile_parity() {
         &python,
         format!(
             "#!/usr/bin/env python3\nopen(\"{}\").read()\n",
-            big.display()
+            command_path(&big)
         ),
     )
     .unwrap();
     assert_eq!(
-        scan_gateway_lifecycle(&python.to_string_lossy()),
+        scan_gateway_lifecycle(&command_path(&python)),
         (false, None)
     );
     let report = dir.join("env_s.py");
@@ -293,12 +297,12 @@ fn interpreter_mentions_and_profile_parity() {
         &report,
         format!(
             "#!/usr/bin/env -S python3 -u\nopen(\"{}\").read()\n",
-            big.display()
+            command_path(&big)
         ),
     )
     .unwrap();
     assert_eq!(
-        scan_gateway_lifecycle(&report.to_string_lossy()),
+        scan_gateway_lifecycle(&command_path(&report)),
         (false, None)
     );
 
@@ -308,11 +312,15 @@ fn interpreter_mentions_and_profile_parity() {
         "#!/usr/bin/env python3\nimport os\nos.system(\"systemctl --user restart hermes-gateway\")\n",
     )
     .unwrap();
-    assert!(scan_gateway_lifecycle(&bounce.to_string_lossy()).0);
+    assert!(scan_gateway_lifecycle(&command_path(&bounce)).0);
 
     let shell = dir.join("run.sh");
-    fs::write(&shell, format!("#!/usr/bin/env bash\n{}\n", big.display())).unwrap();
-    let (unsafe_verdict, refusal) = scan_gateway_lifecycle(&shell.to_string_lossy());
+    fs::write(
+        &shell,
+        format!("#!/usr/bin/env bash\n{}\n", command_path(&big)),
+    )
+    .unwrap();
+    let (unsafe_verdict, refusal) = scan_gateway_lifecycle(&command_path(&shell));
     assert!(unsafe_verdict && refusal.is_some());
 
     for shebang in [
@@ -324,13 +332,13 @@ fn interpreter_mentions_and_profile_parity() {
         "#!/usr/bin/env -S --argv0 node bash",
     ] {
         let script = dir.join("unknown");
-        fs::write(&script, format!("{shebang}\n{}\n", big.display())).unwrap();
-        let (unsafe_verdict, refusal) = scan_gateway_lifecycle(&script.to_string_lossy());
+        fs::write(&script, format!("{shebang}\n{}\n", command_path(&big))).unwrap();
+        let (unsafe_verdict, refusal) = scan_gateway_lifecycle(&command_path(&script));
         assert!(unsafe_verdict && refusal.is_some(), "shebang: {shebang}");
     }
     let no_shebang = dir.join("noshebang");
-    fs::write(&no_shebang, format!("{}\n", big.display())).unwrap();
-    let (unsafe_verdict, refusal) = scan_gateway_lifecycle(&no_shebang.to_string_lossy());
+    fs::write(&no_shebang, format!("{}\n", command_path(&big))).unwrap();
+    let (unsafe_verdict, refusal) = scan_gateway_lifecycle(&command_path(&no_shebang));
     assert!(unsafe_verdict && refusal.is_some());
 
     // The current profile is derived from the launcher pin or HERMES_HOME, matching the
@@ -484,16 +492,16 @@ fn heredoc_walk_ownership_and_inert_mask_parity() {
     };
     let direct = format!(
         "python3 - <<'PY'\nfrom pathlib import Path\nprint(Path('{}').stat().st_size)\nPY",
-        big.display()
+        command_path(&big)
     );
     assert!(!guard(&direct), "inert python body path must not be walked");
-    assert!(!guard(&format!("cd {} && {direct}", dir.display())));
+    assert!(!guard(&format!("cd {} && {direct}", command_path(&dir))));
     for opener in [
         "timeout 600 python3 - <<'PY'",
         "python3 - <<'PY' 2>&1 | grep -v x",
         "nice -n 5 python3 - <<'PY' | head -n 3",
     ] {
-        let command = format!("{opener}\nd = open('{}').read()\nPY", big.display());
+        let command = format!("{opener}\nd = open('{}').read()\nPY", command_path(&big));
         assert!(!guard(&command), "inert wrapped/piped body: {opener}");
     }
     for opener in [
@@ -505,39 +513,39 @@ fn heredoc_walk_ownership_and_inert_mask_parity() {
         "cat <<'PY' | cat > run.sh && bash run.sh",
         "cat <<'PY' | ./grep",
     ] {
-        let command = format!("{opener}\nbash {}\nPY", big.display());
+        let command = format!("{opener}\nbash {}\nPY", command_path(&big));
         assert!(guard(&command), "non-inert hereditary body: {opener}");
     }
     let second_heredoc = format!(
         "python3 - <<'PY'; bash <<'SH'\nprint(1)\nPY\nbash {}\nSH",
-        big.display()
+        command_path(&big)
     );
     assert!(guard(&second_heredoc));
     assert!(guard(&format!(
         "python3() {{ bash; }}; python3 <<'PY'\n{}\nPY",
-        big.display()
+        command_path(&big)
     )));
     assert!(guard(&format!(
         "cat > /tmp/x <<EOF\n{}\nEOF",
-        big.display()
+        command_path(&big)
     )));
     // Assignments are matched case-insensitively (shell_heredoc compiles the consumer regex
     // with re.IGNORECASE), so `foo=bar` is an allowlisted prefix just like `FOO=bar`.
     assert!(!guard(&format!(
         "foo=bar python3 - <<'PY'\n{}\nPY",
-        big.display()
+        command_path(&big)
     )));
     // A lifecycle script named inside a masked Python body is still read.
     let restart = dir.join("restart.sh");
     fs::write(&restart, "#!/bin/sh\nhermes gateway restart\n").unwrap();
     let named = format!(
         "python3 - <<'PY'\nimport os\nos.system('{}')\nPY",
-        restart.display()
+        command_path(&restart)
     );
     assert!(guard(&named));
     assert_eq!(
         scan_gateway_lifecycle_with(
-            &format!("cd {} && {named}", dir.display()),
+            &format!("cd {} && {named}", command_path(&dir)),
             Some(&dir),
             None,
             None,
@@ -565,7 +573,7 @@ fn reader_directory_special_and_live_database_mentions() {
     // A directory executed as a path is skipped, not refused.
     assert_eq!(
         scan_gateway_lifecycle_with(
-            &plain_dir.to_string_lossy(),
+            &command_path(&plain_dir),
             Some(&dir),
             None,
             None,
@@ -579,7 +587,7 @@ fn reader_directory_special_and_live_database_mentions() {
         std::os::unix::fs::symlink(&plain_dir, &linked).unwrap();
         assert_eq!(
             scan_gateway_lifecycle_with(
-                &linked.to_string_lossy(),
+                &command_path(&linked),
                 Some(&dir),
                 None,
                 None,
@@ -594,7 +602,7 @@ fn reader_directory_special_and_live_database_mentions() {
             .expect("mkfifo");
         assert!(status.success());
         let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
-            &fifo.to_string_lossy(),
+            &command_path(&fifo),
             Some(&dir),
             None,
             None,
@@ -629,12 +637,12 @@ fn reader_directory_special_and_live_database_mentions() {
             &report,
             format!(
                 "#!/usr/bin/env python3\nimport os\nopen(\"{}\", \"rb\").read()\n",
-                db.display()
+                command_path(&db)
             ),
         )
         .unwrap();
         assert_eq!(
-            scan_gateway_lifecycle(&format!("{} --send", report.display())),
+            scan_gateway_lifecycle(&format!("{} --send", command_path(&report))),
             (false, None)
         );
     }
@@ -704,7 +712,7 @@ fn budget_parity_for_text_lines_paths_and_remote_reads() {
     assert!(unsafe_verdict);
     assert!(refusal.unwrap_or_default().contains("(paths at depth"));
     let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
-        &format!("bash {}", dir.join("a.sh").display()),
+        &format!("bash {}", command_path(&dir.join("a.sh"))),
         Some(&dir),
         None,
         None,
@@ -741,7 +749,7 @@ fn budget_parity_for_text_lines_paths_and_remote_reads() {
     let mut limits = LifecycleScanLimits::default();
     limits.max_lines = 4;
     let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
-        &format!("bash {}", many.display()),
+        &format!("bash {}", command_path(&many)),
         Some(&dir),
         None,
         None,
@@ -779,7 +787,7 @@ fn check_gateway_lifecycle_script_budget_and_helper_pid_parity() {
     let dir = temp_dir("check-budget");
     let long_shell = dir.join("long-line.sh");
     fs::write(&long_shell, "x".repeat(65537)).unwrap();
-    let error = check_gateway_lifecycle(Some(""), Some(&long_shell.to_string_lossy()))
+    let error = check_gateway_lifecycle(Some(""), Some(&command_path(&long_shell)))
         .expect_err("over-budget shell script must refuse");
     let message = error.to_string();
     assert!(message.contains("could not scan"), "message: {message}");
@@ -792,13 +800,13 @@ fn check_gateway_lifecycle_script_budget_and_helper_pid_parity() {
 
     let long_python = dir.join("long-line.py");
     fs::write(&long_python, format!("x = 1\n{}\n", "y".repeat(65537))).unwrap();
-    let error = check_gateway_lifecycle(Some("run report"), Some(&long_python.to_string_lossy()))
+    let error = check_gateway_lifecycle(Some("run report"), Some(&command_path(&long_python)))
         .expect_err("over-budget .py branch must refuse");
     assert!(error.to_string().contains("could not scan"));
 
     let oversized = dir.join("oversized.sh");
     fs::write(&oversized, vec![b'x'; 1024 * 1024 + 1]).unwrap();
-    let error = check_gateway_lifecycle(Some("run it"), Some(&oversized.to_string_lossy()))
+    let error = check_gateway_lifecycle(Some("run it"), Some(&command_path(&oversized)))
         .expect_err("oversized script must refuse");
     let message = error.to_string();
     assert!(message.contains("could not scan"), "message: {message}");
@@ -820,12 +828,12 @@ fn check_gateway_lifecycle_script_budget_and_helper_pid_parity() {
         &runner,
         format!(
             "#!/usr/bin/env python3\nimport os\nos.system(\"{}\")\n",
-            helper.display()
+            command_path(&helper)
         ),
     )
     .unwrap();
     let (unsafe_verdict, refusal) = scan_gateway_lifecycle_with(
-        &runner.to_string_lossy(),
+        &command_path(&runner),
         Some(&dir),
         None,
         Some(12345),
@@ -932,49 +940,49 @@ fn heredoc_written_script_parity_cases() {
     for run in [
         format!(
             "systemd-run --user --unit=gw-restart --collect {}",
-            script.display()
+            command_path(&script)
         ),
-        format!("bash {}", script.display()),
-        format!("cd {} && sh ./gw.sh", dir.display()),
-        format!("nohup {} >/dev/null 2>&1 &", script.display()),
+        format!("bash {}", command_path(&script)),
+        format!("cd {} && sh ./gw.sh", command_path(&dir)),
+        format!("nohup {} >/dev/null 2>&1 &", command_path(&script)),
     ] {
         let command = format!(
             "cat > {} <<'EOF'\n{BODY}EOF\nchmod +x {}\n{run}",
-            script.display(),
-            script.display()
+            command_path(&script),
+            command_path(&script)
         );
         assert!(!script.exists());
         assert!(guard(&command), "written then run: {run}");
     }
     assert!(guard(&format!(
         "cat <<'EOF' | tee {} >/dev/null\n{BODY}EOF\nbash {}",
-        script.display(),
-        script.display()
+        command_path(&script),
+        command_path(&script)
     )));
     let runbook = dir.join("runbook.md");
     assert!(!guard(&format!(
         "cat > {} <<'EOF'\na human can run: hermes gateway restart\nEOF\ncat {}",
-        runbook.display(),
-        runbook.display()
+        command_path(&runbook),
+        command_path(&runbook)
     )));
     let build = dir.join("build.sh");
     assert!(!guard(&format!(
         "cat > {} <<'EOF'\necho building\nEOF\nbash {}",
-        build.display(),
-        build.display()
+        command_path(&build),
+        command_path(&build)
     )));
     let write = |path: &Path, body: &str, op: &str| {
-        format!("cat {op} {} <<'EOF'\n{body}EOF\n", path.display())
+        format!("cat {op} {} <<'EOF'\n{body}EOF\n", command_path(path))
     };
     let life = write(&script, BODY, ">");
     let okw = write(&script, "echo ok\n", ">");
     let life_a = write(&script, BODY, ">>");
     let ok_a = write(&script, "echo ok\n", ">>");
     for command in [
-        format!("{life}bash {}\n{okw}", script.display()),
-        format!("{life}nohup bash {} &\n{okw}", script.display()),
-        format!("{life_a}{ok_a}bash {}", script.display()),
-        format!("{ok_a}{life_a}bash {}", script.display()),
+        format!("{life}bash {}\n{okw}", command_path(&script)),
+        format!("{life}nohup bash {} &\n{okw}", command_path(&script)),
+        format!("{life_a}{ok_a}bash {}", command_path(&script)),
+        format!("{ok_a}{life_a}bash {}", command_path(&script)),
     ] {
         assert!(guard(&command), "every body written must be scanned");
     }
@@ -982,43 +990,43 @@ fn heredoc_written_script_parity_cases() {
     for run in [
         format!(
             "systemd-run --user --on-active=300 /bin/bash -c '{}'",
-            script.display()
+            command_path(&script)
         ),
-        format!("nohup sh -c 'sleep 300; {}' &", script.display()),
-        format!("sh -c 'bash {}'", script.display()),
-        format!("su -c 'bash {}'", script.display()),
-        format!("env -S 'bash {}'", script.display()),
-        format!("bash -c \"sh -c 'bash {}'\"", script.display()),
+        format!("nohup sh -c 'sleep 300; {}' &", command_path(&script)),
+        format!("sh -c 'bash {}'", command_path(&script)),
+        format!("su -c 'bash {}'", command_path(&script)),
+        format!("env -S 'bash {}'", command_path(&script)),
+        format!("bash -c \"sh -c 'bash {}'\"", command_path(&script)),
     ] {
-        let command = format!("{nested}chmod +x {}\n{run}", script.display());
+        let command = format!("{nested}chmod +x {}\n{run}", command_path(&script));
         assert!(guard(&command), "nested payload: {run}");
     }
     let build_write = write(&build, "echo building\n", ">");
     assert!(!guard(&format!(
         "{build_write}sh -c 'bash {}'",
-        build.display()
+        command_path(&build)
     )));
 
     let big = dir.join("big.sh");
     let large_write = write(&big, &"echo line\n".repeat(10_000), ">");
-    assert!(!guard(&format!("{large_write}bash {}", big.display())));
+    assert!(!guard(&format!("{large_write}bash {}", command_path(&big))));
 
     for (opener, run) in [
         (
-            format!("cat > {}<<'EOF'", script.display()),
-            format!("bash {}", script.display()),
+            format!("cat > {}<<'EOF'", command_path(&script)),
+            format!("bash {}", command_path(&script)),
         ),
         (
-            format!("cat >{}<<'EOF'", script.display()),
-            format!("bash {}", script.display()),
+            format!("cat >{}<<'EOF'", command_path(&script)),
+            format!("bash {}", command_path(&script)),
         ),
         (
-            format!("cat <<'EOF'>{}", script.display()),
-            format!("bash {}", script.display()),
+            format!("cat <<'EOF'>{}", command_path(&script)),
+            format!("bash {}", command_path(&script)),
         ),
         (
-            format!("cat <<'EOF' &>{}", script.display()),
-            format!("bash {}", script.display()),
+            format!("cat <<'EOF' &>{}", command_path(&script)),
+            format!("bash {}", command_path(&script)),
         ),
         ("cat >1.sh <<'EOF'".to_owned(), "bash 1.sh".to_owned()),
     ] {
@@ -1029,14 +1037,14 @@ fn heredoc_written_script_parity_cases() {
         "{}{}bash {}",
         write(&script, "cat <<'DOC'\n", ">"),
         write(&script, "hermes gateway restart\nDOC\n", ">"),
-        script.display()
+        command_path(&script)
     );
     assert!(guard(&overwrites));
     let appends = format!(
         "{}{}bash {}",
         write(&script, "hermes \\\n", ">>"),
         write(&script, "gateway restart\n", ">>"),
-        script.display()
+        command_path(&script)
     );
     assert!(guard(&appends));
 
@@ -1044,7 +1052,7 @@ fn heredoc_written_script_parity_cases() {
     depth_limits.max_depth = 1;
     assert_eq!(
         scan_gateway_lifecycle_with(
-            &format!("bash {}", dir.join("missing.sh").display()),
+            &format!("bash {}", command_path(&dir.join("missing.sh"))),
             Some(&dir),
             None,
             None,
@@ -1054,7 +1062,7 @@ fn heredoc_written_script_parity_cases() {
     );
 
     let paths: Vec<String> = (0..5)
-        .map(|i| dir.join(format!("s{i}.sh")).display().to_string())
+        .map(|i| command_path(&dir.join(format!("s{i}.sh"))))
         .collect();
     let mut line_limits = LifecycleScanLimits::default();
     line_limits.max_lines = 300;
@@ -1186,7 +1194,7 @@ fn interpreter_mention_run_ordering_and_wide_graph_parity() {
     let held = fs::File::open(&db).unwrap();
     for suffix in ["", "-wal", "-shm"] {
         let path = dir.join(format!("state.db{suffix}"));
-        let (unsafe_verdict, refusal) = guard(&format!("bash {}", path.display()), &dir);
+        let (unsafe_verdict, refusal) = guard(&format!("bash {}", command_path(path)), &dir);
         assert!(unsafe_verdict, "suffix {suffix}");
         assert!(
             refusal.unwrap_or_default().contains("SQLite"),
@@ -1206,18 +1214,18 @@ fn interpreter_mention_run_ordering_and_wide_graph_parity() {
     let hub = graph_dir.join("hub.sh");
     let hub_text = children
         .iter()
-        .map(|child| format!("bash {}\n", child.display()))
+        .map(|child| format!("bash {}\n", command_path(child)))
         .collect::<String>();
     fs::write(&hub, &hub_text).unwrap();
     assert_eq!(
-        guard(&format!("bash {}", hub.display()), &graph_dir),
+        guard(&format!("bash {}", command_path(&hub)), &graph_dir),
         (false, None)
     );
     let evil = graph_dir.join("evil.sh");
     fs::write(&evil, "hermes gateway restart\n").unwrap();
-    fs::write(&hub, format!("{hub_text}bash {}\n", evil.display())).unwrap();
+    fs::write(&hub, format!("{hub_text}bash {}\n", command_path(&evil))).unwrap();
     assert_eq!(
-        guard(&format!("bash {}", hub.display()), &graph_dir),
+        guard(&format!("bash {}", command_path(&hub)), &graph_dir),
         (true, None)
     );
 }
@@ -1309,11 +1317,11 @@ fn stop_process_whatif_string_runners_and_prefixes_parity() {
     }
     assert!(blocked(&format!(
         "cat > k.sh <<'EOF'\nkill -9 12345\nEOF\neval 'bash {}'",
-        dir.join("k.sh").display()
+        command_path(&dir.join("k.sh"))
     )));
     let k_abs = dir.join("abs.sh");
     fs::write(&k_abs, "#!/bin/sh\nkill -9 12345\n").unwrap();
-    assert!(blocked(&format!("eval 'bash {}'", k_abs.display())));
+    assert!(blocked(&format!("eval 'bash {}'", command_path(&k_abs))));
 
     for command in [
         "kill 99999",
@@ -1414,7 +1422,7 @@ fn stop_process_whatif_string_runners_and_prefixes_parity() {
     assert!(blocked(&format!(
         "kill {} 2>/dev/null; bash {}",
         "1".repeat(5000),
-        restart.display()
+        command_path(&restart)
     )));
 
     for command in [

@@ -835,6 +835,7 @@ fn update_validation_order_and_failed_updates_do_not_write() {
     );
     let id = created["job_id"].as_str().unwrap().to_owned();
     let before = fs::read(store_path(&home)).unwrap();
+    let missing_workdir = home.root.join("definitely-missing-workdir");
 
     let (_, body) = call(
         &runtime,
@@ -842,7 +843,7 @@ fn update_validation_order_and_failed_updates_do_not_write() {
             "action":"update",
             "job_id":id,
             "script":"missing.sh",
-            "workdir":"/definitely/not/here"
+            "workdir":missing_workdir.to_str().unwrap()
         }),
     );
     assert!(
@@ -860,7 +861,7 @@ fn update_validation_order_and_failed_updates_do_not_write() {
             "action":"update",
             "job_id":id,
             "context_from":["missing-id"],
-            "workdir":"/definitely/not/here"
+            "workdir":missing_workdir.to_str().unwrap()
         }),
     );
     assert!(body["error"]
@@ -942,9 +943,10 @@ fn path_and_content_boundaries_reject_escape_attempts() {
         .as_str()
         .unwrap()
         .contains("must be an absolute path"));
+    let missing_workdir = home.root.join("definitely-missing-workdir");
     let missing = call(
         &runtime,
-        json!({"action":"create","prompt":"x","schedule":"30m","workdir":"/definitely/not/here"}),
+        json!({"action":"create","prompt":"x","schedule":"30m","workdir":missing_workdir.to_str().unwrap()}),
     );
     assert!(missing.1["error"]
         .as_str()

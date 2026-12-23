@@ -80,6 +80,13 @@ export async function submitPrompt(renderer, prompt, selector = '[data-slot="com
   await renderer.call('Input.insertText', { text: prompt });
   const typed = await renderer.evaluate(`${lookup}?.textContent`);
   if (!typed?.includes(prompt)) throw new Error('The chat composer did not receive the prompt');
+  await renderer.evaluate(`(() => {
+    const el = ${lookup};
+    if (!el) return false;
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ${JSON.stringify(prompt)} }));
+    return true;
+  })()`);
+  await pause(250);
   const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
   await renderer.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...enter });
   await renderer.call('Input.dispatchKeyEvent', { type: 'keyUp', ...enter });
@@ -97,7 +104,7 @@ export function composerSendTargets(renderer, selector = '[data-slot="composer-r
     const isSend = button => {
       if (button.disabled) return false;
       const label = (button.getAttribute('aria-label') || '').toLowerCase();
-      return button.type === 'submit' || button.classList.contains('portal-composer-send') || label.includes('send');
+      return button.classList.contains('portal-composer-send') || label.includes('send');
     };
     let buttons = [...scope.querySelectorAll('button')].filter(button => button.getClientRects().length && isSend(button));
     if (!buttons.length) buttons = [...document.querySelectorAll('button')].filter(button => button.getClientRects().length && isSend(button));

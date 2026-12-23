@@ -154,8 +154,20 @@ try {
   await submitPrompt(renderer, prompt);
   await pause(1500);
   if (fixture.accepted === 0) {
+    const submitted = await renderer.evaluate(`(() => {
+      const editors = [...document.querySelectorAll('[data-slot="composer-rich-input"][contenteditable="true"]')];
+      const editor = editors.find(el => el.getClientRects().length) || editors[0];
+      const form = editor?.closest('form');
+      if (!form) return false;
+      form.requestSubmit();
+      return true;
+    })()`);
+    console.log(`INFO: Enter produced no provider request; form.requestSubmit=${submitted}`);
+    await pause(800);
+  }
+  if (fixture.accepted === 0) {
     const targets = await composerSendTargets(renderer);
-    console.log(`INFO: Enter produced no provider request; send targets=${JSON.stringify(targets)}`);
+    console.log(`INFO: Send targets=${JSON.stringify(targets)}`);
     for (const target of targets) {
       await renderer.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: target.x, y: target.y });
       await renderer.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'left', buttons: 1, clickCount: 1 });

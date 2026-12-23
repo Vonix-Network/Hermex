@@ -12,7 +12,10 @@ use crate::skills_guard::{
     bundle_content_hash, content_hash, format_scan_report, scan_bundle, should_allow_install,
     SCANNER_VERSION,
 };
-use crate::skills_hub::{hub_lock_path, resolve_lock_install_path, Provenance, SkillLock, Source};
+use crate::skills_hub::{
+    check_hub_updates, hub_lock_path, resolve_lock_install_path, Provenance, SkillLock, Source,
+    UpdateStatus,
+};
 use crate::skills_hub_install::{
     check_install_destination, discard_quarantine, ensure_hub_dirs, install_skill_from_quarantine,
     load_official_bundle, quarantine_bundle, InstallDestination, InstallSkillOutcome, SkillBundle,
@@ -66,6 +69,11 @@ pub enum SkillsCommand {
         #[arg(long)]
         force: bool,
     },
+    /// Check installed hub skills for upstream updates
+    Check {
+        /// Specific skill to check (default: all)
+        name: Option<String>,
+    },
 }
 
 pub fn skills_command(home: &ProfileHome, args: SkillsArgs) -> Result<String, AppError> {
@@ -83,6 +91,7 @@ pub fn skills_command(home: &ProfileHome, args: SkillsArgs) -> Result<String, Ap
             install(home, &identifier, &category, force)
         }
         SkillsCommand::Update { name, force } => update(home, name.as_deref(), force),
+        SkillsCommand::Check { name } => check(home, name.as_deref()),
     }
 }
 
@@ -313,6 +322,60 @@ fn update(home: &ProfileHome, name: Option<&str>, force: bool) -> Result<String,
         lines.push("No updates available.".to_string());
     }
     Ok(format!("{}\n", lines.join("\n")))
+}
+
+fn check(home: &ProfileHome, name: Option<&str>) -> Result<String, AppError> {
+    let skills_dir = home.skills_dir();
+    let lock = SkillLock::load(&hub_lock_path(&skills_dir)).map_err(hub_error)?;
+    if lock.is_empty() {
+        return Ok("No hub-installed skills to check.\n".to_string());
+    }
+    let optional_dir = optional_skills_dir(home);
+    let results = check_hub_updates(&lock, &skills_dir, name, |identifier, entry| {
+        if entry.source != Source::Official {
+            return None;
+        }
+        optional_dir
+            .as_deref()
+            .and_then(|root| load_official_bundle(root, identifier))
+            .map(|bundle| bundle.files)
+    });
+    if results.is_empty() {
+        return Ok("No hub-installed skills to check.\n".to_string());
+    }
+    let rows = results
+        .iter()
+        .map(|row| {
+            vec![
+                row.name.clone(),
+                row.source_id().to_string(),
+                row.status.label().to_string(),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let mut output = table(&["NAME", "SOURCE", "STATUS"], &rows);
+    let update_count = results
+        .iter()
+        .filter(|row| row.status.is_update_available())
+        .count();
+    output.push_str(&format!(
+        "{update_count} update(s) available across {} checked skill(s)\n",
+        results.len()
+    ));
+    let orphaned = results
+        .iter()
+        .filter(|row| matches!(&row.status, UpdateStatus::Orphaned))
+        .map(|row| row.name.as_str())
+        .collect::<Vec<_>>();
+    if !orphaned.is_empty() {
+        output.push_str(&format!(
+            "Orphaned: {} — lock-file entries whose local directory is missing or replaced by a \
+             non-directory. For missing directories, remove the stale entry with: hermes skills \
+             uninstall <name>\n",
+            orphaned.join(", ")
+        ));
+    }
+    Ok(output)
 }
 
 fn optional_skills_dir(home: &ProfileHome) -> Option<PathBuf> {

@@ -114,6 +114,17 @@ impl Source {
             Self::Custom { url } => url.clone(),
         }
     }
+
+    /// Registry adapter id recorded in the lock (`official`, `github`, ...).
+    pub fn source_id(&self) -> &'static str {
+        match self {
+            Self::Official => "official",
+            Self::Github { .. } => "github",
+            Self::ClawHub { .. } => "clawhub",
+            Self::SkillsSh { .. } => "skills-sh",
+            Self::Custom { .. } => "url",
+        }
+    }
 }
 
 impl Display for Source {
@@ -884,6 +895,138 @@ impl SkillLock {
         std::fs::write(path, format!("{raw}\n"))
             .map_err(|error| HubError::Io(format!("{}: {error}", path.display())))
     }
+}
+
+/// Outcome of comparing one installed hub skill against its upstream bundle.
+///
+/// Port of `tools/skills_hub_install.py::check_for_skill_updates`' status vocabulary for the
+/// offline official catalog. Every failure mode is an explicit status: an unreadable/unsafe lock
+/// path is `InvalidInstall`, a missing install directory is `Orphaned`, and a source this
+/// candidate cannot fetch is `Unavailable` — never `UpToDate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateStatus {
+    UpToDate {
+        current_hash: String,
+        latest_hash: String,
+    },
+    UpdateAvailable {
+        current_hash: String,
+        latest_hash: String,
+    },
+    Orphaned,
+    InvalidInstall {
+        reason: String,
+    },
+    Unavailable,
+}
+
+impl UpdateStatus {
+    /// Row label matching the oracle's `check_for_skill_updates` status strings.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::UpToDate { .. } => "up_to_date",
+            Self::UpdateAvailable { .. } => "update_available",
+            Self::Orphaned => "orphaned",
+            Self::InvalidInstall { .. } => "invalid_install",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    pub fn is_update_available(&self) -> bool {
+        matches!(self, Self::UpdateAvailable { .. })
+    }
+}
+
+/// One row of the `hermes skills check` update report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubUpdateCheck {
+    pub name: String,
+    pub identifier: String,
+    pub source: Source,
+    pub status: UpdateStatus,
+}
+
+impl HubUpdateCheck {
+    pub fn source_id(&self) -> &'static str {
+        self.source.source_id()
+    }
+}
+
+/// Check installed hub skills for upstream changes using a caller-supplied bundle fetcher.
+///
+/// Mirrors the oracle's fail-closed order: resolve the lock's install path first (unsafe paths
+/// report `invalid_install`), skip fetching when the install directory is gone (`orphaned`), and
+/// only then fetch from the source matching the lock record. A fetcher returning `None`
+/// (`unavailable`) is never reported as up to date.
+pub fn check_hub_updates<F>(
+    lock: &SkillLock,
+    skills_dir: &Path,
+    name: Option<&str>,
+    fetch: F,
+) -> Vec<HubUpdateCheck>
+where
+    F: Fn(&str, &Provenance) -> Option<BTreeMap<String, Vec<u8>>>,
+{
+    let mut results = Vec::new();
+    for (skill_name, entry) in &lock.installed {
+        if name.is_some_and(|wanted| wanted != skill_name.as_str()) {
+            continue;
+        }
+        let identifier = entry.identifier.clone().unwrap_or_default();
+        let install_rel = entry.install_path.clone().unwrap_or_default();
+        let install_dir = match resolve_lock_install_path(skills_dir, &install_rel, skill_name) {
+            Ok(path) => path,
+            Err(error) => {
+                results.push(HubUpdateCheck {
+                    name: skill_name.clone(),
+                    identifier,
+                    source: entry.source.clone(),
+                    status: UpdateStatus::InvalidInstall {
+                        reason: error.to_string(),
+                    },
+                });
+                continue;
+            }
+        };
+        if !install_dir.is_dir() {
+            results.push(HubUpdateCheck {
+                name: skill_name.clone(),
+                identifier,
+                source: entry.source.clone(),
+                status: UpdateStatus::Orphaned,
+            });
+            continue;
+        }
+        let Some(bundle) = fetch(&identifier, entry) else {
+            results.push(HubUpdateCheck {
+                name: skill_name.clone(),
+                identifier,
+                source: entry.source.clone(),
+                status: UpdateStatus::Unavailable,
+            });
+            continue;
+        };
+        let current_hash = entry.content_hash.clone().unwrap_or_default();
+        let latest_hash = crate::skills_guard::bundle_content_hash(&bundle);
+        let status = if current_hash == latest_hash {
+            UpdateStatus::UpToDate {
+                current_hash,
+                latest_hash,
+            }
+        } else {
+            UpdateStatus::UpdateAvailable {
+                current_hash,
+                latest_hash,
+            }
+        };
+        results.push(HubUpdateCheck {
+            name: skill_name.clone(),
+            identifier,
+            source: entry.source.clone(),
+            status,
+        });
+    }
+    results
 }
 
 // ---------------------------------------------------------------------------

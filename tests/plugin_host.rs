@@ -66,12 +66,8 @@ requires_env: []
 }
 
 fn config(dir: &Path, extra_env: &[(&str, &str)]) -> PluginHostConfig {
-    let fixture = if cfg!(windows) {
-        "plugin-echo.cmd"
-    } else {
-        "plugin-echo.sh"
-    };
-    let mut config = PluginHostConfig::new(fixture_root().join(fixture), dir);
+    let fixture = PathBuf::from(env!("CARGO_BIN_EXE_hermex_plugin_fixture"));
+    let mut config = PluginHostConfig::new(fixture, dir);
     config.env.insert(
         "FIXTURE_LOG".to_owned(),
         dir.join("methods.log").display().to_string(),
@@ -91,17 +87,6 @@ fn config(dir: &Path, extra_env: &[(&str, &str)]) -> PluginHostConfig {
     config
         .env
         .insert("FIXTURE_ALLOWED".to_owned(), "yes".to_owned());
-    // The Windows fixture runs through cmd.exe and powershell.exe, which expect the OS root in
-    // the closed environment. It is explicitly allowlisted, not inherited.
-    #[cfg(windows)]
-    {
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            // Host env names are validated uppercase; Windows resolves them case-insensitively.
-            config
-                .env
-                .insert("SYSTEMROOT".to_owned(), root.to_string_lossy().into_owned());
-        }
-    }
     for (name, value) in extra_env {
         config.env.insert((*name).to_owned(), (*value).to_owned());
     }

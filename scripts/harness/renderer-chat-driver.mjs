@@ -66,7 +66,7 @@ export async function connectRenderer(port, selectTarget) {
   return { call, evaluate, close: () => socket.close() };
 }
 
-export async function submitPrompt(renderer, prompt, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
+export async function submitPrompt(renderer, prompt, selector = '[data-slot="composer-rich-input"]') {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const closed = await renderer.evaluate(`(() => {
       let count = 0;
@@ -91,7 +91,8 @@ export async function submitPrompt(renderer, prompt, selector = '[data-slot="com
   await renderer.call('Page.bringToFront').catch(() => {});
   try {
     target = await waitFor(() => renderer.evaluate(`(() => {
-      const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})];
+      const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})]
+        .filter(candidate => candidate.isContentEditable || candidate.tagName === 'TEXTAREA');
       const el = candidates.find(candidate => candidate.getClientRects().length) || candidates[0];
       if (!el || !el.getClientRects().length) return false;
       window.__hermexComposerTarget = el;
@@ -149,7 +150,12 @@ export async function submitPrompt(renderer, prompt, selector = '[data-slot="com
   }
   await pause(120);
   await renderer.call('Input.insertText', { text: prompt });
-  let typed = await renderer.evaluate('window.__hermexComposerTarget?.textContent || ""');
+  const readTyped = `(() => {
+    const el = window.__hermexComposerTarget;
+    if (!el) return '';
+    return (el.tagName === 'TEXTAREA' ? el.value : el.textContent) || '';
+  })()`;
+  let typed = await renderer.evaluate(readTyped);
   if (!typed.includes(prompt)) {
     await renderer.evaluate(`(() => {
       const el = window.__hermexComposerTarget;
@@ -158,7 +164,7 @@ export async function submitPrompt(renderer, prompt, selector = '[data-slot="com
       return true;
     })()`);
     await renderer.call('Input.insertText', { text: prompt });
-    typed = await renderer.evaluate('window.__hermexComposerTarget?.textContent || ""');
+    typed = await renderer.evaluate(readTyped);
   }
   if (!typed.includes(prompt)) {
     const fallback = await renderer.evaluate(`(() => {
@@ -166,7 +172,7 @@ export async function submitPrompt(renderer, prompt, selector = '[data-slot="com
       if (!el) return { inserted: false, text: '' };
       el.focus();
       const inserted = document.execCommand('insertText', false, ${JSON.stringify(prompt)});
-      return { inserted, text: el.textContent || '' };
+      return { inserted, text: ((el.tagName === 'TEXTAREA' ? el.value : el.textContent) || '') };
     })()`);
     typed = fallback.text;
     if (!fallback.inserted && !typed.includes(prompt)) {
@@ -190,9 +196,10 @@ export function renderedText(renderer, selector, expected) {
   return renderer.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.innerText.includes(${JSON.stringify(expected)}))`);
 }
 
-export function composerSendTargets(renderer, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
+export function composerSendTargets(renderer, selector = '[data-slot="composer-rich-input"]') {
   return renderer.evaluate(`(() => {
-    const editors = [...document.querySelectorAll(${JSON.stringify(selector)})];
+    const editors = [...document.querySelectorAll(${JSON.stringify(selector)})]
+      .filter(candidate => candidate.isContentEditable || candidate.tagName === 'TEXTAREA');
     const editor = editors.find(el => el.getClientRects().length) || editors[0];
     const scope = editor?.closest('[data-slot="composer-root"]') || editor?.closest('form') || document;
     const isSend = button => {

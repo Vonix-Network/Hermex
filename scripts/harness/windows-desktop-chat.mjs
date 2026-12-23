@@ -316,6 +316,15 @@ try {
     const turnProgress = await readFile(join(profile, 'gateway-turn-progress.txt'), 'utf8');
     console.error('Gateway turn progress:', turnProgress.trim());
   } catch {}
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(join(profile, 'state.db'), { readOnly: true });
+    console.error('DB sessions:', JSON.stringify(db.prepare('SELECT id, title, model, started_at FROM sessions').all()));
+    console.error('DB messages:', JSON.stringify(db.prepare('SELECT id, session_id, role, content FROM messages ORDER BY id').all()));
+    db.close();
+  } catch (error) {
+    console.error('DB diagnostic failed:', error.message);
+  }
   console.error('Renderer diagnostic tail:', redactedTail.slice(-3000));
   throw error;
 } finally {

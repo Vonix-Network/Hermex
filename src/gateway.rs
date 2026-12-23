@@ -11052,7 +11052,7 @@ fn gateway_turn_progress(job: &GatewayTurnJob, stage: &str) {
         .append(true)
         .open(job.profile_home.join("gateway-turn-progress.txt"))
     {
-        let _ = writeln!(file, "{stage}");
+        let _ = writeln!(file, "{} {stage}", unix_timestamp());
     }
 }
 

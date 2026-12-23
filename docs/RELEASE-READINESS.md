@@ -1,11 +1,11 @@
 # Hermex Release Readiness — remaining work tracker
 
-Single checklist of everything still required to call the combined **v1.0.8-rs + Hermex Desktop**
-release industry-grade and finish this phase. Items already covered by the active v108 port lanes or
+Single checklist of everything still required to call the combined **v1.1.0-rs + Hermex Desktop**
+release industry-grade and finish this phase. Items already covered by the active port lanes or
 desktop v12 testing are marked with their source. Desktop renderer remains pinned to upstream
-v1.0.7 in `.github/workflows/desktop.yml` (D24/D27).
+v1.0.8 in `.github/workflows/desktop.yml` (D24/D27/D28).
 
-## A. Backend upstream parity (v1.0.6 L18 + v1.0.7 L20 + v1.0.8 L21)
+## A. Backend upstream parity (v1.0.6 L18 + v1.0.7 L20 + v1.0.8 L21 + v1.1.0 L22)
 - [ ] **L18-01..05** — v1.0.6 upstream runtime/CLI/gateway/tools/persistence deltas (active lanes:
       `v108-agent-cli`, `v108-gateway-api`, `v108-tools-persist`).
 - [ ] **L20-04..06** — v1.0.7 gateway attachments/prompt suggestions/side questions; runtime/provider/
@@ -13,6 +13,10 @@ v1.0.7 in `.github/workflows/desktop.yml` (D24/D27).
 - [ ] **L21-04..06** — v1.0.8 webhook batching; cloud/gateway/skills CLI delta; model picker lists,
       plugin/session/projects delta and Windows update/ACL/relaunch surfaces (real Windows runner
       verification required per `AGENTS.md`).
+- [ ] **L22-04..06** — v1.1.0 targeted CLI subcommand delta; plugin SDK/connectors/backend dataset
+      and tool delta; upstream desktop renderer (desktop lane owns pin) and Windows update/ACL
+      surfaces (real Windows runner verification required per `AGENTS.md`). Skill revocation
+      (L22-02), version/parity refresh (L22-01) and help/corpus refresh (L22-03) are closed.
 - [ ] Integrate lane commits; run full CI `gate` (all-targets tests), CLI parity, docs-check,
       obligations/coverage/port-map refresh; close checklist lines with evidence commits.
 - [ ] Known cleanup from Windows reports: `--version`/`config show` leak Linux oracle build path +
@@ -57,7 +61,7 @@ v1.0.7 in `.github/workflows/desktop.yml` (D24/D27).
       WebView2 bootstrapper + Windows-host install/uninstall/MSIX verification still open.*
 - [ ] **Release pipeline**: integrate desktop build artifact into release assets together with
       `hermex-windows-x64.zip`/Linux tar; update release body to mention UI addition; tag
-      **`v1.0.8-rs`** only after CI gate + desktop build pass; verify SHA-256s.
+      **`v1.1.0-rs`** only after CI gate + desktop build pass; verify SHA-256s.
       *Status: `desktop.yml` now runs on `v*-rs` tags and attaches `hermex-desktop-windows.zip` +
       `.sha256` to the release (`gh release upload`, release body updated in `release.yml`); live
       tag-run verification still pending.*
@@ -81,7 +85,7 @@ v1.0.7 in `.github/workflows/desktop.yml` (D24/D27).
       coexistence with normal Hermes, setup/provider, chat, terminal, notifications, uninstall
       keep/purge; then release sign-off.
 - [ ] Re-enable auto-updater **only after** release is verified: `HermexAutoUpdater on` (timer starts),
-      confirm latest watcher equals pinned v1.0.8 CLI backend (desktop renderer pin v1.0.7), keep D25 Companion repo deferred.
+      confirm latest watcher equals pinned v1.1.0 CLI backend (desktop renderer pin v1.0.8), keep D25 Companion repo deferred.
 
 ## Explicitly deferred (not blockers for this phase)
 - **D25 Companion repo** — remote server controller with no local backend, supporting both regular

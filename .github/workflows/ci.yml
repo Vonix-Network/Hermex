@@ -149,19 +149,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Checkout pinned oracle (NousResearch/hermes-agent v1.0.8)
+      - name: Checkout pinned oracle (NousResearch/hermes-agent v1.1.0)
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch v1.0.8 https://github.com/NousResearch/hermes-agent.git upstream
+          git clone --depth 1 --branch v1.1.0 https://github.com/NousResearch/hermes-agent.git upstream
 
       - name: Verify oracle commit pin
         run: |
           set -euo pipefail
           actual="$(git -C upstream rev-parse HEAD)"
-          expected="a6a705983d77be85fa50121eb5f7768f4f6c321d"
-          echo "oracle v1.0.8 HEAD: $actual"
+          expected="064c0c9df2d1df27a813b5978bcd11fd757dcb2d"
+          echo "oracle v1.1.0 HEAD: $actual"
           if [ "$actual" != "$expected" ]; then
-            echo "::error::NousResearch/hermes-agent v1.0.8 resolved to $actual, expected $expected" >&2
+            echo "::error::NousResearch/hermes-agent v1.1.0 resolved to $actual, expected $expected" >&2
             exit 1
           fi
           test -d upstream/apps/desktop/src

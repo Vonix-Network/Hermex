@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 DEFAULT_ORACLE = os.path.expanduser(
-    "~/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v108/bin/hermes-oracle"
+    "~/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v110/bin/hermes-oracle"
 )
 
 

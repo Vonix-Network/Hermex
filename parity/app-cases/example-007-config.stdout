@@ -4,9 +4,9 @@
 └─────────────────────────────────────────────────────────┘
 
 ◆ Paths
-  Config:       /home/vibegonex/.hermes/profiles/murphy/cache/scratch/cli-record-25jypgp2/.hermes/config.yaml
-  Secrets:      /home/vibegonex/.hermes/profiles/murphy/cache/scratch/cli-record-25jypgp2/.hermes/.env
-  Install:      /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8
+  Config:       /tmp/cli-record-d52v6906/.hermes/config.yaml
+  Secrets:      /tmp/cli-record-d52v6906/.hermes/.env
+  Install:      /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0
 
 ◆ API Keys
   OpenRouter     (not set)

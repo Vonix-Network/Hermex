@@ -1,7 +1,7 @@
 ---
 name: hermex-agent
 description: "Hub for Hermes by Zeryn Agents (Hermex): CLI, profiles, dashboard, bundled skills and the 1:1+ Rust port."
-version: 1.0.8
+version: 1.1.0
 author: Zeryn Agents (Hermex)
 license: MIT
 platforms: [linux, macos, windows]

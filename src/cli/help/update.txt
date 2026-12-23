@@ -1,8 +1,8 @@
 usage: hermes update [-h] [--gateway] [--check] [--plan] [--list-venv-holders]
-                     [--no-backup] [--backup] [--yes] [--keep-stash]
-                     [--branch NAME] [--switch-branch] [--force]
-                     [--force-venv] [--set-channel CHANNEL] [--install-id]
-                     [--channel CHANNEL] [--no-gateway-restart]
+                     [--check-state-compat] [--no-backup] [--backup] [--yes]
+                     [--keep-stash] [--branch NAME] [--switch-branch]
+                     [--force] [--force-venv] [--set-channel CHANNEL]
+                     [--install-id] [--channel CHANNEL] [--no-gateway-restart]
 
 Pull the latest changes from git and reinstall dependencies
 
@@ -24,6 +24,11 @@ options:
                         backend (Desktop serve) / hermes:<subcommand> /
                         python, so a scheduled update can stop exactly those
                         PIDs instead of looping. Always [] off Windows.
+  --check-state-compat  Check whether every profile's saved state database is
+                        compatible with this running build, print a JSON
+                        report, and exit: 0 when compatible, 4 when blocked or
+                        unverified. Read-only; never creates or modifies state
+                        databases.
   --no-backup           Skip ALL pre-update backups for this run (both the
                         quick state snapshot and the full zip; overrides
                         updates.pre_update_backup)

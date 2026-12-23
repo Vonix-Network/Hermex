@@ -1070,11 +1070,11 @@ fn operational_preflights_are_local_deterministic_and_profile_scoped() {
     assert_eq!(report["checks"]["config"]["status"], "missing");
     assert_eq!(report["checks"]["redaction"]["credentials_read"], false);
     assert_eq!(report["checks"]["packaging"]["status"], "ready");
-    assert_eq!(report["release"]["version"], "1.0.8");
+    assert_eq!(report["release"]["version"], "1.1.0");
     assert_eq!(report["release"]["date"], "2026.9.24");
     assert_eq!(
         report["release"]["upstream_commit"],
-        "a6a705983d77be85fa50121eb5f7768f4f6c321d"
+        "064c0c9df2d1df27a813b5978bcd11fd757dcb2d"
     );
 
     let alpha = run_cli(&[

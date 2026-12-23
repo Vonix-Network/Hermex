@@ -1,13 +1,13 @@
-# Hermes Agent v1.0.8 → Rust: Remaining-Work Checklist
+# Hermes Agent v1.1.0 → Rust: Remaining-Work Checklist
 
-This is the working checklist for the **full 1:1 port** of Hermes Agent v1.0.8 (upstream Python)
-to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta; L18 carries the v1.0.6 delta; L20 carries the v1.0.7 delta; L21 carries the v1.0.8 delta. It is the plan of record: work is claimed here, crossed off
+This is the working checklist for the **full 1:1 port** of Hermes Agent v1.1.0 (upstream Python)
+to a standalone Rust implementation. v1.0.3 lanes L0–L15 were recorded against v1.0.3; L16 carries the v1.0.4 delta; L17 carries the v1.0.5 delta; L18 carries the v1.0.6 delta; L20 carries the v1.0.7 delta; L21 carries the v1.0.8 delta; L22 carries the v1.1.0 delta. It is the plan of record: work is claimed here, crossed off
 here, and each line names the evidence that closes it. `PORT_STATUS.md` stays the candidate
 ledger; this file is the ordered work.
 
-- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8`
-  (tag `v1.0.8` → commit `a6a705983d77be85fa50121eb5f7768f4f6c321d`, tree
-  `0226d3eb1179b675d4cc54ea522c58d9244c3b04`)
+- **Upstream oracle:** `/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0`
+  (tag `v1.1.0` → commit `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`, tree
+  `cafe8345752c572fa74e948fd2df5e61d61eed22`)
 - **Candidate:** `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
   (branch `port/full-v1.0.3-completion`)
 - **Parity oracle tool:** `rust-anything` 5.3.0 (`npm i -g rust-anything`), workflow skill at
@@ -49,23 +49,23 @@ rust-anything app replay <repo> && rust-anything obligations <repo> --check   # 
 
 ## Measured scope (from the pinned source, not estimates)
 
-`rust-anything obligations /…/hermes-agent-upstream-v1.0.8 --lang python` on 2026-12-20:
+`rust-anything obligations /…/hermes-agent-upstream-v1.1.0 --lang python` on 2026-12-23:
 
 | Family | Count |
 |---|---|
-| exports | 49,547 |
-| commands | 567 |
-| flags | 2,527 |
-| HTTP routes | 477 |
-| environment variables | 577 |
-| error paths | 12,571 |
+| exports | 52,866 |
+| commands | 577 |
+| flags | 2,591 |
+| HTTP routes | 480 |
+| environment variables | 586 |
+| error paths | 13,525 |
 
 Raw inventory: `parity/inventory/{command,flag,route,env}.json`, summary
 `parity/OBLIGATIONS.summary.json`. CLI family coverage is tracked in
 `parity/CLI-COVERAGE.md` (regenerate with `scripts/parity/cli-coverage.py --write`).
 
-Python source under management (v1.0.8, excluding `tests/`): 3,483,546 LOC across 14,364 tracked
-Python files. Counts bound the work; they are not a completion percentage.
+Python source under management (v1.1.0): 3,544,253 LOC across 14,608 tracked Python files.
+Counts bound the work; they are not a completion percentage.
 
 ## Progress
 
@@ -76,6 +76,7 @@ Python files. Counts bound the work; they are not a completion percentage.
 | L18 | v1.0.6 catch-up | 6 | 1 |
 | L20 | v1.0.7 catch-up | 6 | 3 |
 | L21 | v1.0.8 catch-up | 6 | 3 |
+| L22 | v1.1.0 catch-up | 6 | 3 |
 | L0 | Evidence harness, toolchain, parity ledger | 9 | 9 |
 | L1 | Substrate parity | 12 | 12 |
 | L2 | Config, profiles, secrets | 10 | 10 |
@@ -93,7 +94,7 @@ Python files. Counts bound the work; they are not a completion percentage.
 | L14 | Install, update, packaging, release channels | 6 | 6 |
 | L15 | Whole-app parity acceptance | 6 | 6 |
 | L19 | Desktop UI parity: Tauri v2 shell + upstream React renderer (D24) | 6 | 1 |
-| **Total** | | **212** | **196** |
+| **Total** | | **218** | **199** |
 
 ---
 
@@ -397,6 +398,62 @@ delta surfaces without a concurrent Rust subsystem are reasoned gaps, not stubs.
   **evidence:** upstream `hermes_cli/models_catalog_static.py`, `hermes_cli/update_cmd_windows.py`,
   `hermes_cli/update_windows_acl.py`, `windows_store_update.py`; Rust `src/provider/catalog.rs`,
   `assets/provider_catalog.json`.
+
+## L22 — v1.1.0 catch-up
+
+Oracle: the v1.1.0 checkout at `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0`
+(tag object `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`, commit
+`064c0c9df2d1df27a813b5978bcd11fd757dcb2d`, tree
+`cafe8345752c572fa74e948fd2df5e61d61eed22`). Every item below closes only on a passing
+merged-tree gate per the "How a line is closed" rules. L22 is a bounded adoption lane under D28;
+delta surfaces without a concurrent Rust subsystem are reasoned gaps, not stubs.
+
+- [x] **L22-01 Oracle, parity records and version identity** — refreshed read-only snapshot,
+  re-pinned `UPSTREAM-PIN.json`, obligations inventory (`v1.1.0-inline-obligations`), CLI
+  coverage, reconciliation, port map, RULES, `packaging/VERSION`, Appx manifest, provider
+  catalog, `--version` help asset and front-door install path to v1.1.0 (D28).
+  **evidence:** `tests/version_v110.rs`, `tests/cli_frontdoor.rs`, `tests/packaging.rs`,
+  `parity/UPSTREAM-PIN.json`, `scripts/parity/*`.
+- [x] **L22-02 Skill revocation list and load/install refusal** — shipped v1.1.0 revoked list
+  (`hermes_cli/data/revoked-skills.json` → `assets/revoked-skills.json`, 72 entries) plus saved
+  `cache/revoked-skills.json`; repository (`owner/repo`, URL, source prefix) and content-hash
+  (`sha256:<16>`) matching; install/update refusal that `--force`/`--yes` cannot override;
+  hub-lock install refusal and hand-copied hash refusal at `skill_view`/`skills_list`/`skills
+  show`; `skills update`/`check` revoked status and `skills list` notices. Online list refresh is
+  not ported (no network refresh; shipped + saved lists apply) — reasoned gap.
+  **evidence:** `src/skill_revocation.rs`, `src/tools/skills.rs`, `src/cli/skills.rs`,
+  `src/skills_hub.rs`, `tests/skill_revocation.rs`, upstream `tools/skill_revocation.py`.
+- [x] **L22-03 CLI help and recorded corpus refresh** — re-captured changed v1.1.0 help assets
+  (`version`, `skills`, `plugins`, `connectors`, `update`) and refreshed the 18-case corpus
+  (`example-001`, `007`, `015`) from the v1.1.0 oracle; corpus replays 18/18.
+  **evidence:** `src/cli/help/*.txt`, `parity/app-cases/*`, `parity/cli-parity.json`,
+  `scripts/parity/diff-cli.py`.
+- [ ] **L22-04 Targeted CLI subcommand delta** — upstream adds `approvals test --tool/--args`,
+  `plugins manifest <path> [--check]`, `plugins validate --require-sdk`, `plugins
+  remove/disable --force/-f`, `connectors call`, `update --check-state-compat`, `gateway restart
+  --listener-only`, and `sessions recover --allow-partial` help. Help assets and parser/refusal
+  behavior captured where the Rust front door owns the family; plugin SDK manifest generation
+  (imports Python code) and live connector calls have no Rust subsystem, and the `approvals`,
+  `gateway restart`, `sessions recover` command bodies remain clap-refusal surfaces — reasoned
+  gaps, not stubs.
+  **evidence:** `src/cli/help/*.txt`, `src/cli.rs`, `src/cli/FAMILIES.md`; upstream
+  `hermes_cli/subcommands/{approvals,plugins,gateway,sessions,connectors,update}.py`.
+- [ ] **L22-05 Plugin SDK, connectors and backend dataset/tool delta** — upstream adds the
+  `hermes_cli/plugin_sdk/**` package, `tools/connectors` call surface (22 changed files),
+  web routers `peer_files`/`api_server_run_busy`/`plugin_send`, persistence/sqlite (41 files),
+  agent/subagents (18 files), computer-use/tools (16 files) and gateway platforms (19 files).
+  No concurrent Rust subsystem exists for the Python plugin SDK or hosted connector calls; the
+  reachable Rust data/subagent subsets are tracked as backend gaps rather than invented stubs.
+  **evidence:** upstream `hermes_cli/plugin_sdk/**`, `tools/connectors/**`,
+  `hermes_cli/web_routers/**`, `persistence/**`, `agent/subagents/**`,
+  `gateway/platforms/**`; Rust `src/cli/FAMILIES.md`.
+- [ ] **L22-06 Upstream desktop renderer and Windows delta** — `apps/desktop` (+~55k/−40k across
+  1,693 files) and Windows update/ACL/relaunch/Store surfaces changed in v1.1.0. The desktop lane
+  owns `desktop/**` and `.github/workflows/desktop.yml`, which remains pinned to the upstream
+  v1.0.8 renderer per D24/D27/D28 and is untouched here. Windows ACL/service/handle behavior
+  cannot be validated under Wine/GNU and requires a real Windows runner or VM per `AGENTS.md`.
+  **evidence:** upstream `apps/desktop/**`, `hermes_cli/update_cmd_windows.py`,
+  `hermes_cli/update_windows_acl.py`; `.github/workflows/desktop.yml` (unchanged pin).
 
 ---
 

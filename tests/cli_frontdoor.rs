@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 const HERMES: &str = env!("CARGO_BIN_EXE_hermes-agent-rs");
-const V108_INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8";
+const V110_INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0";
 static NEXT_TEMP: AtomicU32 = AtomicU32::new(0);
 static CLI_LOCK: Mutex<()> = Mutex::new(());
 
@@ -99,9 +99,9 @@ fn version_matches_v108_oracle() {
         ))
     );
     assert_eq!(text, lf(frontdoor::version_text()));
-    assert_eq!(frontdoor::INSTALL_DIR, V108_INSTALL_DIR);
-    assert!(text.contains("Hermes Agent v1.0.8 (2026.9.24)"));
-    assert!(text.contains(&format!("Install directory: {V108_INSTALL_DIR}\n")));
+    assert_eq!(frontdoor::INSTALL_DIR, V110_INSTALL_DIR);
+    assert!(text.contains("Hermes Agent v1.1.0 (2026.9.24)"));
+    assert!(text.contains(&format!("Install directory: {V110_INSTALL_DIR}\n")));
 }
 
 #[test]
@@ -242,8 +242,8 @@ fn config_show_reports_v108_install_directory() {
     let home = TempHome::new("config");
     let text = success(&home.run(&["config", "show"]));
     assert!(
-        text.contains(&format!("  Install:      {V108_INSTALL_DIR}\n")),
-        "config show did not report the v1.0.8 install directory:\n{text}"
+        text.contains(&format!("  Install:      {V110_INSTALL_DIR}\n")),
+        "config show did not report the v1.1.0 install directory:\n{text}"
     );
     assert!(!text.contains("hermes-oracle-v103"));
 }

@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **27** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`, `D25`, `D26`, `D27`
+Decisions: **28** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`, `D25`, `D26`, `D27`, `D28`
 
 ## Index
 
@@ -45,6 +45,7 @@ Decisions: **27** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D25` | A separate **Companion** repo will be created later that installs **only a remote server controller (no local Hermes/Hermex agent backend)*… | planned / future (not in current release scope; recorded for later) | — |
 | `D26` | The active oracle is v1.0.7 (tag object `af27ee1fbc1509659c91463628c3d25b3684e2c2`, commit `364f6582025d4c9c85690e1030924699f175b02d`, tree… | accepted | L20-01..06, all lanes |
 | `D27` | The active oracle is v1.0.8 (tag object `23d9d59566e36e5ac6c611ec73328ed4af73762c`, commit `a6a705983d77be85fa50121eb5f7768f4f6c321d`, tree… | accepted | L21-01..06, all lanes |
+| `D28` | The active oracle is v1.1.0 (tag object `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`, commit `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`, tree… | accepted | L22-01..06, all lanes |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -751,4 +752,46 @@ Windows runner or VM.
 **Revisit when**
 
 upstream publishes v1.0.9, or the desktop lane re-pins its renderer to v1.0.8
+under a separate ADR.
+
+## D28 — Pin moved from v1.0.8 to v1.1.0 (successor target, owner-directed)
+
+**Status:** accepted
+
+**Affects:** L22-01..06, all lanes
+
+**Rule**
+
+The active oracle is v1.1.0 (tag object `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`, commit
+`064c0c9df2d1df27a813b5978bcd11fd757dcb2d`, tree
+`cafe8345752c572fa74e948fd2df5e61d61eed22`) at
+`~/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0`. Earlier lanes keep their v1.0.3–v1.0.8
+evidence; L22 carries the v1.1.0 delta. The candidate version is `1.1.0` (no local patch suffix);
+release tag `v1.1.0-rs` stays with the release owner. Desktop UI work remains under D24; the
+desktop lane still pins the upstream v1.0.8 renderer in `.github/workflows/desktop.yml`, which is
+not re-pinned here. Hermex identity/isolation/launcher improvements (D14/D16/D18/D20) are
+preserved.
+
+**Why**
+
+upstream tagged v1.1.0; the updater task directs the port to adopt it. Delta
+v1.0.8→v1.1.0: 2,187 commits; 6,054 files (+235,955/−136,519), or 4,361 files
+(+180,888/−96,438) excluding `apps/desktop`; 928 backend/runtime Python modules changed
+(+66,211/−11,799) excluding tests and apps; Python LOC 3,483,546→3,544,253 across 14,608 tracked
+`.py` files. The highest-value security delta is the shipped revoked-skills list with hard
+install/load refusal. Scope counts from the v1.1.0 obligations run: exports 52,866; commands 577;
+flags 2,591; routes 480; env 586; error paths 13,525.
+
+**Cost**
+
+every oracle-derived asset and parity record must be regenerated from the v1.1.0 tree;
+the full v1.1.0 runtime delta is larger than one release window, so changed surfaces without a
+concurrent Rust subsystem are recorded as reasoned L22 gaps instead of invented stubs. Online
+revoked-list refresh is not ported (shipped + saved lists only), and new plugin-SDK manifest
+generation/connector calls remain Python-only. Windows update/ACL/relaunch surfaces in the delta
+cannot be validated by Wine/GNU and require a real Windows runner or VM.
+
+**Revisit when**
+
+upstream publishes v1.1.1, or the desktop lane re-pins its renderer to v1.1.0
 under a separate ADR.

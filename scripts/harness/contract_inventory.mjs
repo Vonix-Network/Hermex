@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const upstream = process.env.HERMES_UPSTREAM_SRC ||
-  path.resolve(repo, '../../hermes-agent-rust/hermes-agent-upstream-v1.0.8/apps/desktop/src');
+  path.resolve(repo, '../../hermes-agent-rust/hermes-agent-upstream-v1.1.0/apps/desktop/src');
 const read = file => fs.readFileSync(file, 'utf8');
 const require = createRequire(import.meta.url);
 const ts = [process.env.HERMEX_TYPESCRIPT, 'typescript',

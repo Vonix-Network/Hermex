@@ -1,9 +1,9 @@
 {
- "result_id": "v1.0.8-inline-obligations",
+ "result_id": "v1.1.0-inline-obligations",
  "families": {
   "command": {
-   "total": 567,
-   "exported": 567,
+   "total": 577,
+   "exported": 577,
    "file": "parity/inventory/command.json",
    "completeness": "partial",
    "detectors": [
@@ -12,8 +12,8 @@
    ]
   },
   "flag": {
-   "total": 2527,
-   "exported": 2527,
+   "total": 2591,
+   "exported": 2591,
    "file": "parity/inventory/flag.json",
    "completeness": "partial",
    "detectors": [
@@ -22,8 +22,8 @@
    ]
   },
   "route": {
-   "total": 477,
-   "exported": 477,
+   "total": 480,
+   "exported": 480,
    "file": "parity/inventory/route.json",
    "completeness": "partial",
    "detectors": [
@@ -34,8 +34,8 @@
    ]
   },
   "env": {
-   "total": 577,
-   "exported": 577,
+   "total": 586,
+   "exported": 586,
    "file": "parity/inventory/env.json",
    "completeness": "partial",
    "detectors": [
@@ -48,7 +48,7 @@
    ]
   },
   "export": {
-   "total": 49547,
+   "total": 52866,
    "completeness": "partial",
    "detectors": [
     "tree-sitter-exports"

@@ -5,10 +5,10 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const RELEASE_VERSION: &str = "1.0.8";
+pub const RELEASE_VERSION: &str = "1.1.0";
 
 /// Display/update-compare version for this build. Release workflows inject the git tag via
-/// `HERMEX_BUILD_TAG` (e.g. `v1.0.8-p7-rs`); source builds fall back to the upstream version.
+/// `HERMEX_BUILD_TAG` (e.g. `v1.1.0-p7-rs`); source builds fall back to the upstream version.
 pub fn build_version() -> &'static str {
     match option_env!("HERMEX_BUILD_TAG") {
         Some(tag) if tag.starts_with('v') && tag.len() > 1 => &tag[1..],
@@ -17,7 +17,7 @@ pub fn build_version() -> &'static str {
     }
 }
 pub const RELEASE_DATE: &str = "2026.9.24";
-pub const UPSTREAM_COMMIT: &str = "a6a705983d77be85fa50121eb5f7768f4f6c321d";
+pub const UPSTREAM_COMMIT: &str = "064c0c9df2d1df27a813b5978bcd11fd757dcb2d";
 /// Latest `_config_version` stamp in the pinned oracle's DEFAULT_CONFIG
 /// (`hermes_cli/config_defaults.py`, `"_config_version": 59`).
 pub const LATEST_CONFIG_VERSION: u64 = 59;

@@ -255,7 +255,7 @@ fn build_script_stages_windows_zip() {
 }
 
 #[test]
-fn workflows_pin_v1_0_8_and_name_release_artifacts_consistently() {
+fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
     let desktop = read_repo_file(".github/workflows/desktop.yml");
     for needle in [
         "git clone --depth 1 --branch v1.0.8",
@@ -284,7 +284,7 @@ fn workflows_pin_v1_0_8_and_name_release_artifacts_consistently() {
         );
     }
     let manifest = read_repo_file("packaging/windows/AppxManifest.xml");
-    for needle in ["Version=\"1.0.8.0\"", "Hermex"] {
+    for needle in ["Version=\"1.1.0.0\"", "Hermex"] {
         assert!(
             manifest.contains(needle),
             "AppxManifest.xml must contain {needle:?}"

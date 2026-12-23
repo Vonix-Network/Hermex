@@ -1,7 +1,7 @@
 ---
 name: hermex-self-upgrade
 description: "Catch Hermes by Zeryn Agents up to a new upstream Hermes tag and cut the next v<ver>-rs release."
-version: 1.0.8
+version: 1.1.0
 author: Zeryn Agents (Hermex)
 license: MIT
 platforms: [linux, macos, windows]
@@ -19,7 +19,7 @@ Hermes is an Agent by Zeryn Agents — a full 1:1+ (same and improved) version o
 
 ### 1. Watch upstream tags and pin the oracle
 
-- Watch `NousResearch/hermes-agent` tags; pick the next release tag `v<upstream>` (e.g. v1.0.7 → v1.0.8).
+- Watch `NousResearch/hermes-agent` tags; pick the next release tag `v<upstream>` (e.g. v1.0.8 → v1.1.0).
 - Make a fresh oracle checkout for that tag under the oracle tree (never mutate an earlier pinned checkout):
   `~/DEV/hermes-agent-rust/hermes-agent-upstream-<tag>`.
 - Record the tag and commit in `parity/UPSTREAM-PIN.json` (`scripts/parity/drift-check.py` reads it; `scripts/parity/fetch-obligations.py` refreshes inventory inputs when needed).
@@ -53,7 +53,7 @@ Hermes is an Agent by Zeryn Agents — a full 1:1+ (same and improved) version o
 ### 6. Bump version and release
 
 - Bump the version in lockstep: `Cargo.toml`, `Cargo.lock`, `packaging/VERSION`, `packaging/windows/AppxManifest.xml`, clap/ACP/version strings, and `assets/provider_catalog.json` (`hermes-agent <ver>`). Tests pin these (`tests/provider_catalog.rs`, `tests/version_v*.rs`).
-- Commit, then tag the release as `v<upstream>-rs` (e.g. `v1.0.8-rs`; the tag family is `v*-rs`). Do not reuse or move an existing `v*-rs` tag.
+- Commit, then tag the release as `v<upstream>-rs` (e.g. `v1.1.0-rs`; the tag family is `v*-rs`). Do not reuse or move an existing `v*-rs` tag.
 - CI publishes the Linux tarball (`hermes-agent-<ver>-x86_64-unknown-linux-gnu.tar.gz`) and the Windows zip `hermex-windows-x64.zip` (staged by `scripts/windows-build.sh`, containing `hermex.exe`, installer scripts, tray, `start-hermex.cmd`, README).
 - Confirm the release workflow ran green on the tag and the published assets match the tag.
 

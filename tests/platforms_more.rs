@@ -1,5 +1,6 @@
 //! L9-07 (more adapters): webhook, email, WhatsApp, Signal, Matrix contract witnesses.
 
+use hermes_agent_rs::cli;
 use hermes_agent_rs::platforms::matrix::{
     apply_relation_metadata, build_text_message_content, content_bytes, extract_reply_fallback,
     is_bot_mentioned, markdown_to_html, mxc_to_http, normalize_bang_command, split_reply_fallback,
@@ -10,11 +11,11 @@ use hermes_agent_rs::platforms::signal::{
     SignalMention, SIGNAL_MAX_MESSAGE_LENGTH,
 };
 use hermes_agent_rs::platforms::webhook::{
-    batch_context, claim_replay_receipt, compose_email_message, extract_email_address,
-    is_automated_sender, normalize_security, release_replay_receipts, render_prompt,
-    route_from_chat_id, strip_html, validate_batch_config, verify_sender_authentication,
-    verify_webhook_signature, webhook_session_chat_id, EmailAdapter, QueuedEvent, WebhookAdapter,
-    WebhookRoute, LEDGER_FILENAME,
+    batch_context, batch_control_headers, claim_replay_receipt, compose_email_message,
+    extract_email_address, is_automated_sender, normalize_security, release_replay_receipts,
+    render_prompt, route_from_chat_id, strip_html, validate_batch_config,
+    verify_sender_authentication, verify_webhook_signature, webhook_session_chat_id, EmailAdapter,
+    QueuedEvent, WebhookAdapter, WebhookRoute, LEDGER_FILENAME,
 };
 use hermes_agent_rs::platforms::whatsapp::{
     classify_bridge_message, format_message, normalize_whatsapp_id, sanitize_outbound_text,
@@ -25,9 +26,12 @@ use hermes_agent_rs::platforms::{
 };
 use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -1228,4 +1232,312 @@ fn matrix_reply_fallback_and_adapter_flow() {
         Some("Bearer test-token-secret")
     );
     assert_eq!(req.json()["body"], "reply");
+}
+
+// ---------------------------------------------------------------------------
+// L21-04: webhook CLI batch front door (`hermes webhook pending|flush`)
+// ---------------------------------------------------------------------------
+
+static NEXT_CLI_HOME: AtomicU64 = AtomicU64::new(0);
+
+struct CliHome {
+    root: PathBuf,
+}
+
+impl CliHome {
+    fn new(label: &str) -> Self {
+        let unique = NEXT_CLI_HOME.fetch_add(1, Ordering::Relaxed);
+        let base = if Path::new("/dev/shm").is_dir() {
+            PathBuf::from("/dev/shm")
+        } else {
+            std::env::temp_dir()
+        };
+        let root = base.join(format!(
+            "hermes-webhook-cli-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create temp home");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("chmod home");
+        }
+        Self { root }
+    }
+
+    fn write_config(&self, port: u16) {
+        fs::write(
+            self.root.join("config.yaml"),
+            format!(
+                "platforms:\n  webhook:\n    enabled: true\n    extra:\n      host: 127.0.0.1\n      port: {port}\n"
+            ),
+        )
+        .expect("write config");
+    }
+
+    fn write_subscriptions(&self, subscriptions: Value) {
+        fs::write(
+            self.root.join("webhook_subscriptions.json"),
+            subscriptions.to_string(),
+        )
+        .expect("write subscriptions");
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        ProcessCommand::new(env!("CARGO_BIN_EXE_hermes-agent-rs"))
+            .env("HERMEX_HOME", &self.root)
+            .env_remove("HERMES_HOME")
+            .env_remove("HERMES_IGNORE_USER_CONFIG")
+            .args(args)
+            .output()
+            .expect("hermes binary failed to start")
+    }
+}
+
+impl Drop for CliHome {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn server_port(server: &ScriptedServer) -> u16 {
+    server
+        .base
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.parse().ok())
+        .expect("server port")
+}
+
+fn cli_stdout(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+}
+
+fn cli_stderr(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n")
+}
+
+#[test]
+fn webhook_batch_control_headers_sign_like_the_route_pin() {
+    let body = br#"{"action": "status"}"#;
+    let timestamp = unix_now();
+
+    for pin in [None, Some("generic")] {
+        let headers = batch_control_headers(pin, SECRET, body, timestamp);
+        assert_eq!(
+            verify_webhook_signature(&headers, body, SECRET, pin),
+            Some("v2".to_string()),
+            "pin {pin:?} headers must verify as timestamp-bound V2"
+        );
+    }
+
+    let github = batch_control_headers(Some("github"), SECRET, body, timestamp);
+    assert_eq!(
+        verify_webhook_signature(&github, body, SECRET, Some("github")),
+        Some("github".to_string())
+    );
+    assert!(github.iter().any(|(name, value)| {
+        name.as_str() == "X-Hub-Signature-256" && value.starts_with("sha256=")
+    }));
+
+    let linear = batch_control_headers(Some("linear"), SECRET, body, timestamp);
+    assert_eq!(
+        verify_webhook_signature(&linear, body, SECRET, Some("linear")),
+        Some("linear".to_string())
+    );
+
+    let gitlab = batch_control_headers(Some("gitlab"), SECRET, body, timestamp);
+    assert_eq!(
+        verify_webhook_signature(&gitlab, body, SECRET, Some("gitlab")),
+        Some("gitlab".to_string())
+    );
+
+    let wrong_secret = batch_control_headers(Some("generic"), "not-the-secret", body, timestamp);
+    assert_eq!(
+        verify_webhook_signature(&wrong_secret, body, SECRET, Some("generic")),
+        None,
+        "headers signed with another secret must fail closed"
+    );
+}
+
+#[test]
+fn webhook_cli_parses_batch_actions_and_preserves_existing_refusals() {
+    let pending = cli::parse(["hermes", "webhook", "pending", "alerts"]).expect("pending parses");
+    assert!(matches!(
+        pending.command,
+        Some(cli::Command::Webhook(cli::WebhookArgs {
+            command: cli::WebhookCommand::Pending { ref name },
+        })) if name.as_str() == "alerts"
+    ));
+
+    let flush = cli::parse(["hermes", "--profile", "ops", "webhook", "flush", "alerts"])
+        .expect("flush parses with a global profile flag");
+    assert!(matches!(
+        flush.command,
+        Some(cli::Command::Webhook(cli::WebhookArgs {
+            command: cli::WebhookCommand::Flush { ref name },
+        })) if name.as_str() == "alerts"
+    ));
+
+    assert!(cli::parse(["hermes", "webhook", "pending"]).is_err());
+    assert!(cli::parse(["hermes", "webhook", "pending", "alerts", "--bogus"]).is_err());
+
+    // The rest of the dynamic subscription store stays fail-closed.
+    for args in [
+        vec!["hermes", "webhook"],
+        vec!["hermes", "webhook", "subscribe", "alerts"],
+        vec!["hermes", "webhook", "list"],
+    ] {
+        let refused = cli::parse(args).expect_err("non-batch webhook actions remain refused");
+        let text = refused.to_string();
+        assert!(
+            text.contains("is not available in this port"),
+            "refusal text changed: {text}"
+        );
+    }
+}
+
+#[test]
+fn webhook_cli_pending_posts_signed_status_request() {
+    let server = ScriptedServer::start(vec![ScriptedResponse::json(
+        200,
+        json!({
+            "route": "alerts",
+            "cron_job": "nightly",
+            "pending": 2,
+            "delivery_ids": ["d1", "d2"],
+            "running": false
+        }),
+    )]);
+    let home = CliHome::new("pending");
+    home.write_config(server_port(&server));
+    home.write_subscriptions(json!({
+        "alerts": {
+            "cron_job": "nightly",
+            "secret": SECRET,
+            "signature": "generic",
+            "batch": {"window_seconds": 10, "max_wait_seconds": 30, "max_events": 5}
+        }
+    }));
+
+    let output = home.run(&["webhook", "pending", "Alerts"]);
+    assert!(
+        output.status.success(),
+        "pending failed\nstdout:\n{}\nstderr:\n{}",
+        cli_stdout(&output),
+        cli_stderr(&output)
+    );
+    assert_eq!(
+        cli_stdout(&output),
+        "  alerts: 2 event(s) waiting for 'nightly'\n    - d1\n    - d2\n"
+    );
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/webhooks/alerts/batch");
+    assert_eq!(request.header("content-type"), Some("application/json"));
+    assert_eq!(request.json(), json!({"action": "status"}));
+    assert_eq!(
+        verify_webhook_signature(&request.headers, &request.body, SECRET, Some("generic")),
+        Some("v2".to_string()),
+        "the CLI request must authenticate against the gateway"
+    );
+}
+
+#[test]
+fn webhook_cli_flush_uses_route_profile_prefix_and_reports_start() {
+    let server = ScriptedServer::start(vec![ScriptedResponse::json(
+        200,
+        json!({
+            "route": "alerts",
+            "cron_job": "nightly",
+            "pending": 0,
+            "delivery_ids": [],
+            "running": true,
+            "flushed": 3,
+            "started": true
+        }),
+    )]);
+    let home = CliHome::new("flush");
+    home.write_config(server_port(&server));
+    home.write_subscriptions(json!({
+        "alerts": {
+            "profile": "ops",
+            "cron_job": "nightly",
+            "secret": SECRET,
+            "signature": "github",
+            "batch": {"window_seconds": 10}
+        }
+    }));
+
+    let output = home.run(&["webhook", "flush", "alerts"]);
+    assert!(
+        output.status.success(),
+        "flush failed\nstdout:\n{}\nstderr:\n{}",
+        cli_stdout(&output),
+        cli_stderr(&output)
+    );
+    assert_eq!(
+        cli_stdout(&output),
+        "  Started a run of 'nightly' with 3 queued event(s).\n"
+    );
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/p/ops/webhooks/alerts/batch");
+    assert_eq!(request.json(), json!({"action": "flush"}));
+    assert_eq!(
+        verify_webhook_signature(&request.headers, &request.body, SECRET, Some("github")),
+        Some("github".to_string())
+    );
+}
+
+#[test]
+fn webhook_cli_batch_fails_closed_for_missing_or_unbatched_routes_and_http_errors() {
+    let home = CliHome::new("errors");
+
+    let missing = home.run(&["webhook", "pending", "alerts"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        cli_stderr(&missing).contains("No subscription named 'alerts'."),
+        "stderr: {}",
+        cli_stderr(&missing)
+    );
+
+    home.write_subscriptions(json!({
+        "plain": {"secret": SECRET}
+    }));
+    let unbatched = home.run(&["webhook", "flush", "plain"]);
+    assert_eq!(unbatched.status.code(), Some(1));
+    assert!(
+        cli_stderr(&unbatched).contains("Route 'plain' does not batch events"),
+        "stderr: {}",
+        cli_stderr(&unbatched)
+    );
+
+    let server = ScriptedServer::start(vec![ScriptedResponse::json(
+        404,
+        json!({"error": "Unknown route: alerts"}),
+    )]);
+    home.write_config(server_port(&server));
+    home.write_subscriptions(json!({
+        "alerts": {
+            "cron_job": "nightly",
+            "secret": SECRET,
+            "signature": "generic",
+            "batch": {"window_seconds": 10}
+        }
+    }));
+    let rejected = home.run(&["webhook", "pending", "alerts"]);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(
+        cli_stderr(&rejected).contains("404"),
+        "stderr: {}",
+        cli_stderr(&rejected)
+    );
 }

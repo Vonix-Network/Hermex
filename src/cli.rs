@@ -154,6 +154,22 @@ pub enum Command {
     Desktop(DesktopArgs),
     /// Audit, reclaim and restore accumulated git worktrees
     Worktree(worktree::WorktreeArgs),
+    /// Manage dynamic webhook subscriptions
+    Webhook(WebhookArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct WebhookArgs {
+    #[command(subcommand)]
+    pub command: WebhookCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WebhookCommand {
+    /// Show events queued for a batched cron route
+    Pending { name: String },
+    /// Run a batched cron route's queued events now
+    Flush { name: String },
 }
 
 #[derive(Debug, Args)]
@@ -821,6 +837,9 @@ where
         .map(Into::into)
         .collect::<Vec<std::ffi::OsString>>();
     let args = oneshot::normalize(args)?;
+    if webhook_batch_invocation(&args) {
+        return Cli::try_parse_from(args).map_err(CliError::from);
+    }
     if top_level_is_providers(&args) {
         return Cli::try_parse_from(args).map_err(CliError::from);
     }
@@ -890,7 +909,254 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Desktop(args)) => crate::desktop::desktop_command(&home, &args),
         Some(Command::Worktree(args)) => worktree::worktree_command(&home, args),
         Some(Command::Machines(args)) => crate::machines::run(&home, args),
+        Some(Command::Webhook(args)) => webhook_command(&home, ignore_user_config, args),
     }
+}
+
+/// True only for the batch-control front door (`webhook pending|flush`).
+/// Every other `webhook` invocation keeps the recorded family refusal.
+fn webhook_batch_invocation(args: &[std::ffi::OsString]) -> bool {
+    let argv = args
+        .iter()
+        .map(|token| token.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let mut index = 1;
+    while index < argv.len() {
+        let token = argv[index].as_str();
+        match token {
+            "--" => {
+                index += 1;
+                break;
+            }
+            "-h" | "--help" | "-V" | "--version" => return false,
+            _ => {}
+        }
+        if token.starts_with('-') {
+            index += if top_level_flag_takes_value(token) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        break;
+    }
+    if argv.get(index).map(String::as_str) != Some("webhook") {
+        return false;
+    }
+    index += 1;
+    let mut subcommand = None;
+    while index < argv.len() {
+        let token = argv[index].as_str();
+        if token == "-h" || token == "--help" {
+            return false;
+        }
+        if token.starts_with('-') {
+            index += if top_level_flag_takes_value(token) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        subcommand = Some(token);
+        break;
+    }
+    matches!(subcommand, Some("pending") | Some("flush"))
+}
+
+fn top_level_flag_takes_value(token: &str) -> bool {
+    matches!(
+        token,
+        "-p" | "--profile"
+            | "-m"
+            | "--model"
+            | "--provider"
+            | "--base-url"
+            | "--resume"
+            | "-r"
+            | "-z"
+            | "--oneshot"
+            | "-t"
+            | "--toolsets"
+            | "-s"
+            | "--skills"
+            | "--usage-file"
+            | "--in"
+            | "--cpu-profile"
+    )
+}
+
+fn webhook_command(
+    home: &ProfileHome,
+    ignore_user_config: bool,
+    args: WebhookArgs,
+) -> Result<String, AppError> {
+    let (action, name) = match args.command {
+        WebhookCommand::Pending { name } => ("status", name),
+        WebhookCommand::Flush { name } => ("flush", name),
+    };
+    let name = name.trim().to_ascii_lowercase();
+    let subscriptions = load_webhook_subscriptions(home);
+    let route = subscriptions
+        .as_object()
+        .and_then(|map| {
+            map.iter()
+                .find(|(key, _)| key.trim().eq_ignore_ascii_case(name.as_str()))
+                .map(|(_, value)| value)
+        })
+        .filter(|route| route.is_object())
+        .ok_or_else(|| AppError::InvalidInput(format!("No subscription named '{name}'.")))?;
+    if !route.get("batch").is_some_and(serde_json::Value::is_object) {
+        return Err(AppError::InvalidInput(format!(
+            "Route '{name}' does not batch events (subscribe with --cron-job and --batch-window)."
+        )));
+    }
+    let base_url = webhook_base_url(home, ignore_user_config);
+    let route_profile = route
+        .get("profile")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("default");
+    let prefix = if route_profile == "default" {
+        String::new()
+    } else {
+        format!("/p/{route_profile}")
+    };
+    let path = format!("{prefix}/webhooks/{name}/batch");
+    let body = format!("{{\"action\": \"{action}\"}}");
+    let secret = route
+        .get("secret")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let pin = route.get("signature").and_then(serde_json::Value::as_str);
+    let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    headers.extend(crate::platforms::webhook::batch_control_headers(
+        pin,
+        secret,
+        body.as_bytes(),
+        crate::platforms::webhook::unix_now(),
+    ));
+    let response = crate::platforms::webhook::http_request(
+        "POST",
+        &base_url,
+        &path,
+        &headers,
+        Some(&body),
+        Duration::from_secs(10),
+    )
+    .map_err(|error| AppError::InvalidInput(format!("webhook batch control failed: {error}")))?;
+    if response.status != 200 {
+        return Err(AppError::InvalidInput(format!(
+            "webhook batch control failed: HTTP {}: {}",
+            response.status,
+            response.body.trim()
+        )));
+    }
+    let state: serde_json::Value = serde_json::from_str(&response.body).map_err(|error| {
+        AppError::InvalidInput(format!(
+            "webhook batch control returned invalid JSON: {error}"
+        ))
+    })?;
+    let state = state.as_object().ok_or_else(|| {
+        AppError::InvalidInput("webhook batch control returned a non-object response".to_string())
+    })?;
+    let cron_job = state
+        .get("cron_job")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            AppError::InvalidInput(
+                "webhook batch control response is missing 'cron_job'".to_string(),
+            )
+        })?;
+    let running = state
+        .get("running")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let running_note = if running {
+        " (a batched run is in progress)"
+    } else {
+        ""
+    };
+    if action == "flush" {
+        let flushed = state
+            .get("flushed")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let started = state
+            .get("started")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if started {
+            return Ok(format!(
+                "  Started a run of '{cron_job}' with {flushed} queued event(s).\n"
+            ));
+        }
+        if flushed > 0 {
+            return Ok(format!(
+                "  {flushed} queued event(s) will start as soon as the current run of '{cron_job}' finishes.\n"
+            ));
+        }
+        return Ok(format!("  Nothing queued for '{name}'{running_note}.\n"));
+    }
+    let pending = state
+        .get("pending")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            AppError::InvalidInput(
+                "webhook batch control response is missing 'pending'".to_string(),
+            )
+        })?;
+    let mut output =
+        format!("  {name}: {pending} event(s) waiting for '{cron_job}'{running_note}\n");
+    if let Some(ids) = state
+        .get("delivery_ids")
+        .and_then(serde_json::Value::as_array)
+    {
+        for id in ids {
+            if let Some(id) = id.as_str() {
+                output.push_str(&format!("    - {id}\n"));
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn load_webhook_subscriptions(home: &ProfileHome) -> serde_json::Value {
+    let path = home.home.join("webhook_subscriptions.json");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return json!({});
+    };
+    serde_json::from_str(raw.trim_start_matches('\u{feff}')).unwrap_or_else(|_| json!({}))
+}
+
+fn webhook_base_url(home: &ProfileHome, ignore_user_config: bool) -> String {
+    let config = config::load(home, ignore_user_config).unwrap_or(serde_json::Value::Null);
+    let extra = config
+        .get("platforms")
+        .and_then(|platforms| platforms.get("webhook"))
+        .and_then(|webhook| webhook.get("extra"));
+    let raw_host = extra
+        .and_then(|extra| extra.get("host"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let host = if raw_host.is_empty() || raw_host == "0.0.0.0" || raw_host == "::" {
+        "localhost"
+    } else {
+        raw_host
+    };
+    let display_host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let port = extra
+        .and_then(|extra| extra.get("port"))
+        .and_then(|port| {
+            port.as_u64()
+                .or_else(|| port.as_str().and_then(|value| value.trim().parse().ok()))
+        })
+        .unwrap_or(8644);
+    format!("http://{display_host}:{port}")
 }
 
 /// Upstream `ConfigIgnoredError` refusal: a run that ignores user config

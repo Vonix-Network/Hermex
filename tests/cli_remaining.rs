@@ -1,3 +1,4 @@
+use hermes_agent_rs::backup_keep_host::import_record::{self, ImportEntry};
 use hermes_agent_rs::cli::frontdoor;
 use hermes_agent_rs::cli::worktree::{
     configured_min_free_bytes, format_size, shortfall_message, shortfall_summary,
@@ -796,5 +797,183 @@ fn worktree_space_shortfall_messages() {
     assert_eq!(
         configured_min_free_bytes(&home, false),
         2 * 1024 * 1024 * 1024
+    );
+}
+
+#[test]
+fn import_record_protects_only_local_import_state_inside_backups() {
+    let sandbox = Sandbox::new("import-record-paths");
+    let home = &sandbox.home;
+    for protected in [
+        "backups/imports.json",
+        "backups/IMPORTS.JSON",
+        "backups/imports.lock",
+        "backups/.transfer-unfinished",
+    ] {
+        assert!(
+            import_record::protected_destination(&home.join(protected)),
+            "{protected} must be protected"
+        );
+    }
+    for ordinary in [
+        "imports.json",
+        "backups/other.json",
+        "backups/imports.json.bak",
+        "imports/imports.json",
+    ] {
+        assert!(
+            !import_record::protected_destination(&home.join(ordinary)),
+            "{ordinary} must stay restorable"
+        );
+    }
+    assert!(import_record::protected_destination(Path::new(
+        "backups/imports.json"
+    )));
+    assert!(!import_record::protected_destination(Path::new(
+        "other/imports.json"
+    )));
+}
+
+#[test]
+fn import_record_parse_matches_upstream_defaults_and_rejects_bad_shapes() {
+    let legacy: Value = serde_json::from_str(r#"{"pid":10,"keep_host":true}"#).unwrap();
+    let legacy = ImportEntry::parse(&legacy).expect("legacy record parses");
+    assert!(legacy.plain_restore_started, "older records assume writes");
+    assert!(legacy.may_replace());
+    assert!(!legacy.finished());
+    assert_eq!(legacy.undo_archive, None);
+
+    let finished: Value = serde_json::from_str(
+        r#"{"action_id":"a1","pid":10,"exit_code":0,"plain_restore_started":false,"undo_archive":"/tmp/u.zip"}"#,
+    )
+    .unwrap();
+    let finished = ImportEntry::parse(&finished).expect("finished record parses");
+    assert!(finished.finished());
+    assert!(!finished.live());
+    assert!(!finished.may_replace());
+    let status = finished.status();
+    assert_eq!(status["action_id"], "a1");
+    assert_eq!(status["running"], false);
+    assert_eq!(status["interrupted"], false);
+    assert_eq!(status["exit_code"], 0);
+    assert_eq!(status["undo_archive"], "/tmp/u.zip");
+
+    for raw in [
+        r#"{"pid":"10"}"#,
+        r#"{"pid":10,"source":5}"#,
+        r#"{"pid":10,"undo_archive":5}"#,
+        r#"{"keep_host":true}"#,
+    ] {
+        let raw: Value = serde_json::from_str(raw).unwrap();
+        assert!(ImportEntry::parse(&raw).is_none(), "{raw} must be rejected");
+    }
+}
+
+#[test]
+fn import_record_keeps_live_entries_and_tracks_own_restore_state() {
+    let sandbox = Sandbox::new("import-record-state");
+    let home = &sandbox.home;
+    let pid = std::process::id() as i64;
+    let mut entries = Vec::new();
+    for index in 0..25 {
+        entries.push(serde_json::json!({
+            "action_id": format!("old-{index}"),
+            "pid": if index == 0 { pid } else { 2_000_000_000_i64 + index },
+            "start_time": null,
+            "keep_host": false,
+            "undo_archive": null,
+            "exit_code": if index == 0 { Value::Null } else { Value::from(0) },
+            "source": null,
+            "plain_restore_started": true,
+        }));
+    }
+    write(
+        &home.join("backups/imports.json"),
+        &serde_json::to_string(&entries).unwrap(),
+    );
+    import_record::register_child(home, "new", pid, true).expect("register child");
+    let read = import_record::read_record(home);
+    assert_eq!(
+        read.len(),
+        21,
+        "one live old entry survives the keep window"
+    );
+    assert_eq!(read[0].action_id.as_deref(), Some("old-0"));
+    assert_eq!(read.last().unwrap().action_id.as_deref(), Some("new"));
+    assert!(read
+        .iter()
+        .all(|entry| entry.action_id.as_deref() != Some("old-5")));
+    assert_eq!(
+        import_record::running(home).unwrap().action_id.as_deref(),
+        Some("new")
+    );
+    assert_eq!(import_record::find(home, "old-0").unwrap().pid, pid);
+
+    let own = import_record::find(home, "new").unwrap();
+    assert!(!own.plain_restore_started);
+    import_record::record_plain_restore_start(home).expect("record restore start");
+    let undo = home.join("backups/undo.zip");
+    import_record::record_undo_point(home, &undo, Path::new("/tmp/source.zip"))
+        .expect("record undo point");
+    let updated = import_record::find(home, "new").unwrap();
+    assert!(updated.plain_restore_started);
+    assert_eq!(updated.undo_archive.as_deref(), undo.to_str());
+    assert_eq!(updated.source.as_deref(), Some("/tmp/source.zip"));
+    assert_eq!(
+        import_record::find(home, "old-0").unwrap().undo_archive,
+        None,
+        "another process's entry is untouched"
+    );
+}
+
+#[test]
+fn import_record_undo_superseded_follows_latest_replacement_and_unfinished_marker() {
+    let sandbox = Sandbox::new("import-record-superseded");
+    let home = &sandbox.home;
+    let old_undo = home.join("backups/pre-transfer-old.zip");
+    let latest_undo = home.join("backups/pre-transfer-new.zip");
+    let write_entries = |entries: Value| {
+        write(
+            &home.join("backups/imports.json"),
+            &serde_json::to_string(&entries).unwrap(),
+        );
+    };
+    write_entries(serde_json::json!([
+        {"pid": 2_000_000_001_u64, "keep_host": true, "undo_archive": &old_undo, "exit_code": 0},
+        {"pid": 2_000_000_002_u64, "keep_host": true, "undo_archive": &latest_undo, "exit_code": 0},
+    ]));
+    assert!(import_record::undo_superseded(
+        home,
+        old_undo.to_str().unwrap()
+    ));
+    assert!(!import_record::undo_superseded(
+        home,
+        latest_undo.to_str().unwrap()
+    ));
+    assert!(!import_record::undo_superseded(
+        home,
+        home.join("backups/never-taken.zip").to_str().unwrap()
+    ));
+
+    write_entries(serde_json::json!([
+        {"pid": 2_000_000_003_u64, "keep_host": true, "undo_archive": &old_undo, "exit_code": 0},
+        {"pid": 2_000_000_004_u64, "keep_host": true, "undo_archive": &latest_undo,
+         "source": &old_undo, "exit_code": 1},
+    ]));
+    let marker = home.join("backups/.transfer-unfinished");
+    write(&marker, latest_undo.to_str().unwrap());
+    assert!(
+        !import_record::undo_superseded(home, old_undo.to_str().unwrap()),
+        "a retry continuing the same unfinished undo point does not supersede it"
+    );
+    write(&marker, old_undo.to_str().unwrap());
+    assert!(
+        import_record::undo_superseded(home, old_undo.to_str().unwrap()),
+        "a new unfinished undo point supersedes the old one"
+    );
+    fs::remove_file(&marker).unwrap();
+    assert!(
+        import_record::undo_superseded(home, old_undo.to_str().unwrap()),
+        "a missing marker leaves the stopped import superseded"
     );
 }

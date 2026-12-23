@@ -164,7 +164,23 @@ try {
       return true;
     })()`);
     console.log(`INFO: Enter produced no provider request; form.requestSubmit=${submitted}`);
-    await pause(800);
+    await waitFor(() => fixture.accepted > 0, 'provider request after form submit', 3000).catch(() => false);
+  }
+  if (fixture.accepted > 0) {
+    const openedSession = await waitFor(() => renderer.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('.portal-session-row')];
+      let row = rows.find(item => (item.innerText || '').includes(${JSON.stringify(prompt)}));
+      if (!row) {
+        const leaf = [...document.querySelectorAll('*')].find(item =>
+          item.children.length === 0 && item.getClientRects().length && (item.textContent || '').includes(${JSON.stringify(prompt)}));
+        row = leaf?.closest('.portal-session-row') || leaf?.closest('[role="button"], button, a') || leaf;
+      }
+      if (!row || !row.getClientRects().length) return false;
+      row.click();
+      return true;
+    })()`), 'submitted session row', 4000).catch(() => false);
+    console.log(`INFO: opened submitted session row=${openedSession}`);
+    if (openedSession) await pause(200);
   }
   if (fixture.accepted === 0) {
     const targets = await composerSendTargets(renderer);

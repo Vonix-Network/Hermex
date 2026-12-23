@@ -126,7 +126,14 @@ fn start_backend() -> Result<BackendInfo, String> {
             }
             let api_key =
                 hermes_agent_rs::web_server::configured_provider_api_key(&home, &route.provider);
-            Some(GatewayProviderConfig::new(base_url, route.model).with_api_key(api_key))
+            Some(
+                GatewayProviderConfig::new(base_url, route.model)
+                    .with_api_key(api_key)
+                    .with_timeouts(
+                        std::time::Duration::from_secs(60),
+                        std::time::Duration::from_secs(300),
+                    ),
+            )
         });
     let _ = std::fs::write(
         std::env::temp_dir().join("hermex-gateway-diagnostic.txt"),

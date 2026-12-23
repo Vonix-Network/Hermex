@@ -1226,8 +1226,8 @@ fn skill_manage_mutation_ledger_records_deltas_and_respects_config() {
     let after = create["after"].as_array().unwrap();
     assert_eq!(after.len(), 1, "{create}");
     assert_eq!(
-        after[0]["path"].as_str().unwrap(),
-        skill_md.to_string_lossy().as_ref(),
+        std::path::Path::new(after[0]["path"].as_str().unwrap()),
+        skill_md.as_path(),
         "{create}"
     );
     let create_sha = after[0]["sha256"].as_str().unwrap();

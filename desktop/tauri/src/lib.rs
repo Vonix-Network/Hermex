@@ -135,38 +135,6 @@ fn start_backend() -> Result<BackendInfo, String> {
                     ),
             )
         });
-    let _ = std::fs::write(
-        std::env::temp_dir().join("hermex-gateway-diagnostic.txt"),
-        format!(
-            "provider_configured={} profile={} config={} config_exists={}\n",
-            gateway_provider.is_some(),
-            home.home.display(),
-            home.config_path().display(),
-            home.config_path().exists()
-        ),
-    );
-    if gateway_provider.is_none() {
-        let diagnostic = match hermes_agent_rs::config::load(&home, false) {
-            Ok(config) => match hermes_agent_rs::provider::route(&config, None, None) {
-                Ok(route) => format!(
-                    "route resolved provider={} model={} base_url={:?}",
-                    route.provider, route.model, route.base_url
-                ),
-                Err(error) => format!("route error: {error}"),
-            },
-            Err(error) => format!("config load error: {error}"),
-        };
-        let message = format!(
-            "hermex gateway provider unavailable; profile={} config={} ({diagnostic})",
-            home.home.display(),
-            home.config_path().display()
-        );
-        eprintln!("{message}");
-        let _ = std::fs::write(
-            home.home.join("gateway-provider-diagnostic.txt"),
-            format!("{message}\n"),
-        );
-    }
     let config = GatewayConfig {
         bind_addr: "127.0.0.1:0"
             .parse()

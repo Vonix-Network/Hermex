@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { setTimeout as pause } from 'node:timers/promises';
 import { composerSendTargets, connectRenderer, renderedText, submitPrompt, waitFor } from './renderer-chat-driver.mjs';
 import { startStreamFixture } from './stream-fixture.mjs';
@@ -287,44 +286,6 @@ try {
     .replace(/token=[^\s&]+/gi, 'token=[REDACTED]')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
   console.error(`Provider fixture accepted: ${fixture.accepted}`);
-  try {
-    const tempDiagnostic = await readFile(join(tmpdir(), 'hermex-gateway-diagnostic.txt'), 'utf8');
-    console.error('Gateway temp diagnostic:', tempDiagnostic.trim());
-  } catch (readError) {
-    if (readError.code !== 'ENOENT') console.error('Gateway temp diagnostic read error:', readError.message);
-  }
-  const diagnosticCandidates = [
-    profile,
-    join(process.env.USERPROFILE || '', '.hermex'),
-    join(process.env.HOME || '', '.hermex'),
-  ];
-  for (const dir of [...new Set(diagnosticCandidates)]) {
-    try {
-      const gatewayDiagnostic = await readFile(join(dir, 'gateway-provider-diagnostic.txt'), 'utf8');
-      console.error(`Gateway provider diagnostic (${dir}):`, gatewayDiagnostic.trim());
-    } catch (readError) {
-      if (readError.code !== 'ENOENT') console.error(`Gateway provider diagnostic read error (${dir}):`, readError.message);
-    }
-  }
-  try {
-    const profileConfig = await readFile(join(profile, 'config.yaml'), 'utf8');
-    console.error('Profile config after launch:', profileConfig.replace(/access[-_ ]?token[^\n]*/gi, '[REDACTED]').trim());
-  } catch (readError) {
-    console.error('Profile config read after launch failed:', readError.code || readError.message);
-  }
-  try {
-    const turnProgress = await readFile(join(profile, 'gateway-turn-progress.txt'), 'utf8');
-    console.error('Gateway turn progress:', turnProgress.trim());
-  } catch {}
-  try {
-    const { DatabaseSync } = await import('node:sqlite');
-    const db = new DatabaseSync(join(profile, 'state.db'), { readOnly: true });
-    console.error('DB sessions:', JSON.stringify(db.prepare('SELECT id, title, model, started_at FROM sessions').all()));
-    console.error('DB messages:', JSON.stringify(db.prepare('SELECT id, session_id, role, content FROM messages ORDER BY id').all()));
-    db.close();
-  } catch (error) {
-    console.error('DB diagnostic failed:', error.message);
-  }
   console.error('Renderer diagnostic tail:', redactedTail.slice(-3000));
   throw error;
 } finally {

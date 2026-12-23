@@ -11045,26 +11045,13 @@ fn bounded_failure(message: &str) -> String {
 /// One detached provider turn. The gateway event loop only enqueues this job; the worker
 /// owns the durable store, provider socket, and tool loop. Its terminal state is committed
 /// back under the gateway lock exactly once, if the session and generation still match.
-fn gateway_turn_progress(job: &GatewayTurnJob, stage: &str) {
-    use std::io::Write as _;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(job.profile_home.join("gateway-turn-progress.txt"))
-    {
-        let _ = writeln!(file, "{} {stage}", unix_timestamp());
-    }
-}
-
 fn run_gateway_turn(job: GatewayTurnJob) {
-    gateway_turn_progress(&job, "worker_started");
     let finish =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute_gateway_turn(&job)))
             .unwrap_or_else(|_| GatewayTurnFinish::Failed {
                 reason: "internal_error".to_owned(),
                 message: "provider turn worker panicked".to_owned(),
             });
-    gateway_turn_progress(&job, &format!("execute_finished={finish:?}"));
     let state_arc = Arc::clone(&job.state);
     let mut state = match state_arc.lock() {
         Ok(state) => state,
@@ -11077,7 +11064,6 @@ fn run_gateway_turn(job: GatewayTurnJob) {
         &job.admission_id,
         finish,
     );
-    gateway_turn_progress(&job, "finish_done");
     drop(state);
     if let Some(followup) = followup {
         let state = Arc::clone(&followup.state);
@@ -11218,8 +11204,7 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
         defer_final_assistant_commit: true,
         tool_round_fence: Some(tool_round_fence),
     };
-    gateway_turn_progress(job, "agent_turn_started");
-    let result = if job.stream_deltas {
+    if job.stream_deltas {
         agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage_streaming(
             &job.durable_session_id,
             &job.text,
@@ -11234,9 +11219,7 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
             &provider,
             &options,
         )
-    };
-    gateway_turn_progress(job, &format!("agent_turn_returned ok={}", result.is_ok()));
-    result
+    }
 }
 
 /// Forward one provider text delta to attached desktop viewers as `message.delta`.

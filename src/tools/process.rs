@@ -17,8 +17,9 @@
 //!   actionable after its spawning runtime is released.
 //! - Process handles are generated (`proc_` plus 16 random hex digits) and
 //!   resolved only against owned records. No action accepts or looks up a host
-//!   PID, and `kill` signals exactly the [`std::process::Child`] the registry
-//!   spawned (descendants are not controlled).
+//!   PID. `kill`, timeout, and owner-release termination stop the managed
+//!   process tree (its process group on Unix, `taskkill /T /F` on Windows), so
+//!   descendants cannot outlive the owned [`std::process::Child`] handle.
 //! - Each command runs through `/bin/sh -c` (or `script -qefc` for a PTY) in a
 //!   sanitized environment with a private `HOME`/`TMPDIR`; no parent secret
 //!   environment entries are inherited. The child gets its own process group.
@@ -27,7 +28,7 @@
 //!   oracle envelope (`output`/`exit_code`/`error` plus optional `cwd` and
 //!   `exit_code_meaning`). A shell marker records the session cwd for the next
 //!   call; `workdir` is per-command and never recorded. A timeout kills the
-//!   child and returns `exit_code: 124`.
+//!   child's process tree and returns `exit_code: 124`.
 //! - Background output is a rolling 200,000-byte tail. Poll previews are 1,000
 //!   bytes, wait/kill snapshots 2,000 bytes, and log pages at most 16,000
 //!   bytes / 2,000 lines so a result stays inside the dispatch result cap. ANSI
@@ -327,6 +328,64 @@ impl Process {
         self.changed.notify_all();
         let _ = lock_mutex(&self.stdin).take();
     }
+}
+
+/// Terminate the child and every descendant the shell wrapper spawned.
+///
+/// Unix children are already in their own process group (`process_group(0)`),
+/// so the group is killed before the direct handle. Windows has no group to
+/// signal through `Child::kill`; `taskkill /T /F` walks the live parent/child
+/// tree from the wrapper PID first (while the wrapper is still alive) so
+/// grandchildren are not orphaned, then the handle kill is a safety net.
+#[cfg(not(windows))]
+fn terminate_child(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{kill_process_group, Pid, Signal};
+        if let Ok(raw) = i32::try_from(child.id()) {
+            if let Some(pid) = Pid::from_raw(raw) {
+                let _ = kill_process_group(pid, Signal::KILL);
+            }
+        }
+    }
+    child.kill()
+}
+
+#[cfg(windows)]
+fn terminate_child(child: &mut Child) -> std::io::Result<()> {
+    // Do not run taskkill against a PID that has already exited and may have
+    // been reused; the supervisor reaps the child handle itself.
+    if let Ok(Some(_)) = child.try_wait() {
+        return Ok(());
+    }
+    let pid = child.id();
+    let tree = crate::util::hidden_command("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match tree {
+        Ok(status) if status.success() => {
+            let _ = child.kill();
+            Ok(())
+        }
+        Ok(status) => child.kill().and_then(|()| {
+            Err(std::io::Error::other(format!(
+                "taskkill /T /F exited with {status}"
+            )))
+        }),
+        Err(error) => child.kill().and_then(|()| {
+            Err(std::io::Error::other(format!(
+                "taskkill /T /F could not be started: {error}"
+            )))
+        }),
+    }
+}
+
+fn terminate_process(process: &Process) -> std::io::Result<()> {
+    let mut child = lock_mutex(&process.child);
+    terminate_child(&mut child)
 }
 
 fn trim_output_tail(output: &mut String) {
@@ -823,7 +882,7 @@ fn spawn_background(
         prune_locked(&mut state);
         if state.processes.len() >= MAX_TRACKED_PROCESSES || state.processes.contains_key(&id) {
             drop(state);
-            let _ = lock_mutex(&process.child).kill();
+            let _ = terminate_process(&process);
             remove_home(&home);
             return Err(ToolError::handler(format!(
                 "process registry is full ({MAX_TRACKED_PROCESSES} tracked records) or the generated id collided; kill or wait for a finished process first"
@@ -844,7 +903,7 @@ fn spawn_background(
     }
     if let Some(error) = supervision_error {
         let _ = lock_mutex(registry()).processes.remove(&id);
-        let _ = lock_mutex(&process.child).kill();
+        let _ = terminate_process(&process);
         remove_home(&home);
         return Err(ToolError::handler(format!(
             "could not start process supervision: {error}"
@@ -923,7 +982,7 @@ fn reap_owner(owner: &str) {
             process_state.kill_requested = true;
             process_state.freeze_output = true;
             drop(process_state);
-            let _ = lock_mutex(&process.child).kill();
+            let _ = terminate_process(process);
         }
     }
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -1266,10 +1325,7 @@ fn kill_process(process: &Process, context: &ToolContext) -> Result<Value, ToolE
         process_state.kill_requested = true;
         process_state.freeze_output = true;
     }
-    let kill_error = {
-        let mut child = lock_mutex(&process.child);
-        child.kill().err()
-    };
+    let kill_error = terminate_process(process).err();
     if let Some(error) = kill_error {
         let process_state = lock_mutex(&process.state);
         if !process_state.exited {
@@ -1924,7 +1980,7 @@ fn run_foreground(
     let mut timed_out = false;
     let status = loop {
         if context.is_cancelled() {
-            let _ = child.kill();
+            let _ = terminate_child(&mut child);
             let _ = child.wait();
             remove_home(&home);
             return Err(ToolError::new(
@@ -1936,7 +1992,7 @@ fn run_foreground(
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(error) => {
-                let _ = child.kill();
+                let _ = terminate_child(&mut child);
                 let _ = child.wait();
                 remove_home(&home);
                 return Err(ToolError::handler(format!(
@@ -1945,7 +2001,7 @@ fn run_foreground(
             }
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
+            let _ = terminate_child(&mut child);
             let status = match child.wait() {
                 Ok(status) => status,
                 Err(error) => {
@@ -1959,7 +2015,7 @@ fn run_foreground(
             break status;
         }
         if let Err(error) = context.interruptible_sleep(FOREGROUND_POLL) {
-            let _ = child.kill();
+            let _ = terminate_child(&mut child);
             let _ = child.wait();
             remove_home(&home);
             return Err(error);

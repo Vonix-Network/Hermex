@@ -163,6 +163,14 @@ fn platform_command(unix: &str, windows: &str) -> String {
     }
 }
 
+/// Portable shell delay. The sanitized Windows PATH has no Unix `sleep`.
+fn delay_command(seconds: u64) -> String {
+    platform_command(
+        &format!("sleep {seconds}"),
+        &format!("ping -n {} 127.0.0.1 >nul", seconds + 1),
+    )
+}
+
 #[test]
 fn process_schema_matches_the_pinned_oracle_fixture() {
     let fixture = fixture();
@@ -623,8 +631,9 @@ fn kill_targets_only_the_owned_child_and_is_retained() {
     // Unix reports the SIGKILL signal as -9; Windows TerminateProcess exits 1.
     let killed_exit_code = if cfg!(windows) { 1 } else { -9 };
     let runtime = ToolRuntime::production();
-    let (first, _) = spawn(&runtime, "sleep 5");
-    let (second, _) = spawn(&runtime, "sleep 5");
+    let delay = delay_command(5);
+    let (first, _) = spawn(&runtime, &delay);
+    let (second, _) = spawn(&runtime, &delay);
 
     let killed = kill(&runtime, &first);
     assert_eq!(killed["status"], "killed");
@@ -651,6 +660,68 @@ fn kill_targets_only_the_owned_child_and_is_retained() {
         &json!({"action": "log", "session_id": first, "offset": 0}),
     );
     assert_eq!(logged["status"], "exited");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_kill_terminates_the_descendant_tree() {
+    let runtime = ToolRuntime::production();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("hermes-tree-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&dir).expect("temp dir for tree test");
+    let pid_file = dir.join("grandchild.pid");
+    let script_file = dir.join("grandchild.ps1");
+    let pid_path = pid_file.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$child = Start-Process -FilePath ping.exe -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru\n\
+         [System.IO.File]::WriteAllText('{pid_path}', [string]$child.Id)\n\
+         Wait-Process -Id $child.Id\n"
+    );
+    fs::write(&script_file, script).expect("write helper script");
+
+    // The managed child is cmd.exe -> powershell.exe -> ping.exe. Killing only
+    // the cmd.exe wrapper would leave the grandchild (and its handles) alive.
+    let command = format!(
+        "powershell -NoProfile -ExecutionPolicy Bypass -File {}",
+        shell_quote(&script_file.to_string_lossy())
+    );
+    let (session_id, wrapper_pid) = spawn(&runtime, &command);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let grandchild_pid = loop {
+        if let Ok(text) = fs::read_to_string(&pid_file) {
+            if let Ok(pid) = text.trim().parse::<u64>() {
+                break pid;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "grandchild pid file was not written"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_ne!(grandchild_pid, wrapper_pid);
+    assert!(
+        process_exists(grandchild_pid),
+        "grandchild {grandchild_pid} was not running before kill"
+    );
+
+    let killed = kill(&runtime, &session_id);
+    assert_eq!(killed["status"], "killed");
+    assert_eq!(killed["completion_reason"], "killed");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while process_exists(grandchild_pid) {
+        assert!(
+            Instant::now() < deadline,
+            "grandchild {grandchild_pid} survived process_manage kill"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -694,7 +765,7 @@ fn wait_clamps_to_the_candidate_and_dispatch_limits() {
     .expect("two-second test limits");
     let runtime = ToolRuntime::from_registry_with_limits(production_registry(), limits)
         .expect("bounded wait runtime");
-    let (session_id, _) = spawn(&runtime, "sleep 3");
+    let (session_id, _) = spawn(&runtime, &delay_command(3));
     let started = Instant::now();
     let waited = dispatch_ok(
         &runtime,
@@ -718,7 +789,7 @@ fn wait_clamps_to_the_candidate_and_dispatch_limits() {
 #[test]
 fn cancellation_interrupts_wait_without_killing_the_process() {
     let runtime = ToolRuntime::production();
-    let (session_id, _) = spawn(&runtime, "sleep 5");
+    let (session_id, _) = spawn(&runtime, &delay_command(5));
     let cancel = CancelToken::new();
     let signal = cancel.clone();
     let canceller = thread::spawn(move || {
@@ -740,7 +811,7 @@ fn cancellation_interrupts_wait_without_killing_the_process() {
 #[test]
 fn foreign_and_arbitrary_ids_are_not_enumerable_or_actionable() {
     let owner = ToolRuntime::production();
-    let (session_id, pid) = spawn(&owner, "sleep 5");
+    let (session_id, pid) = spawn(&owner, &delay_command(5));
     let suffix = session_id
         .strip_prefix("proc_")
         .expect("generated id has the proc_ prefix")

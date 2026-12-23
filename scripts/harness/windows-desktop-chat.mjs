@@ -247,7 +247,7 @@ try {
   const turnIdle = await waitFor(() => renderer.evaluate(`(() => {
     const stop = document.querySelector('.portal-composer-stop, [data-slot="composer-stop"]');
     return !stop || !stop.getClientRects().length;
-  })()`), 'idle composer after turn', 10000).catch(() => false);
+  })()`), 'idle composer after turn', 35000).catch(() => false);
   console.log(`INFO: composer idle after turn=${turnIdle}`);
   await pause(1000);
   const preClose = await renderer.evaluate(`(() => ({

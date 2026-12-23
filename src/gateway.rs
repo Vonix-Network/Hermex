@@ -7399,11 +7399,19 @@ impl GatewayState {
                 .map(|session| session.id.clone())
                 .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?
         };
+        let live_before = self.sessions.contains_key(&session_id);
+        let mut stored_ids: Vec<String> = Vec::new();
         if !self.sessions.contains_key(&session_id) {
             // Desktop sessions survive an app restart in the durable store even though the
             // embedded gateway's live map is process-local. Hydrate a resumable record from the
             // stored transcript so a sidebar click reopens the conversation after restart.
             if let Ok(store) = self.open_store() {
+                stored_ids = store
+                    .list(1000)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|summary| summary.id)
+                    .collect();
                 let mut stored_session_id = session_id.clone();
                 let mut resume = store.resume(&session_id).ok();
                 if resume.is_none() {
@@ -7462,6 +7470,23 @@ impl GatewayState {
                     };
                     self.sessions.insert(session_id.clone(), record);
                 }
+            }
+        }
+        {
+            use std::io::Write as _;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.config.profile_home.join("resume-diagnostic.txt"))
+            {
+                let _ = writeln!(
+                    file,
+                    "resume requested={:?} live_before={} live_after={} stored={:?}",
+                    session_id,
+                    live_before,
+                    self.sessions.contains_key(&session_id),
+                    stored_ids
+                );
             }
         }
         if !self.sessions.contains_key(&session_id) {

@@ -177,6 +177,21 @@ try {
     throw new Error('No visible chat composer after opening a new session');
   }
   console.log('PASS: packaged renderer reached visible chat composer');
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const dialog = await renderer.evaluate(`(() => {
+      const open = [...document.querySelectorAll('[role="dialog"]')].find(node => node.getClientRects().length > 0);
+      if (!open) return null;
+      const close = open.querySelector('[data-slot="dialog-close-button"], button[aria-label*="close" i], button[aria-label*="dismiss" i]');
+      const text = (open.innerText || '').replace(/\\s+/g, ' ').slice(0, 160);
+      if (!close || !close.getClientRects().length) return { closed: false, text };
+      close.click();
+      return { closed: true, text };
+    })()`);
+    if (!dialog) break;
+    console.log('INFO: visible dialog', JSON.stringify(dialog));
+    if (!dialog.closed) break;
+    await pause(250);
+  }
   await submitPrompt(renderer, prompt);
   await pause(1500);
   if (fixture.accepted === 0) {

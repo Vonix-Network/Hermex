@@ -52,6 +52,14 @@ pub struct ProviderEntry {
     pub base_url_env_var: String,
     pub api_key_env_vars: Vec<String>,
     pub default_model: Option<String>,
+    /// Curated static picker ids (`hermes_cli/models_catalog_static.py#_PROVIDER_MODELS`,
+    /// `OPENROUTER_MODELS` for OpenRouter). Empty when the oracle defines no static list.
+    #[serde(default)]
+    pub picker_models: Vec<String>,
+    /// Lowercased ids the provider lists but does not own (`_RELISTED_MODELS`): offered by
+    /// pickers, excluded from vendor/family ownership (`models_detect.owned_models`).
+    #[serde(default)]
+    pub relisted_models: Vec<String>,
     pub capabilities: Capabilities,
     pub context_window: Option<u64>,
     pub pricing: Option<Pricing>,
@@ -125,6 +133,41 @@ pub fn require_default_model(slug: &str) -> Result<&'static str, AppError> {
             entry.slug
         ))
     })
+}
+
+/// The provider's static picker model ids, or an empty slice when the oracle defines none.
+pub fn picker_models(slug: &str) -> &'static [String] {
+    find(slug)
+        .map(|entry| entry.picker_models.as_slice())
+        .unwrap_or(&[])
+}
+
+/// Lowercased picker ids the provider relists without owning (`_RELISTED_MODELS`).
+pub fn relisted_models(slug: &str) -> &'static [String] {
+    find(slug)
+        .map(|entry| entry.relisted_models.as_slice())
+        .unwrap_or(&[])
+}
+
+/// Whether the provider's static picker offers `model` (case-insensitive).
+pub fn offers_picker_model(slug: &str, model: &str) -> bool {
+    let model = model.trim();
+    !model.is_empty()
+        && picker_models(slug)
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(model))
+}
+
+/// Whether the provider's static picker offers and OWNS `model`. Relisted foreign ids (MiniMax's
+/// `DeepSeek-Flash`) are offered but excluded, mirroring `models_detect.owned_models`.
+pub fn owns_picker_model(slug: &str, model: &str) -> bool {
+    if !offers_picker_model(slug, model) {
+        return false;
+    }
+    let model = model.trim();
+    !relisted_models(slug)
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(model))
 }
 
 /// Normalize a provider key through the shared alias table.

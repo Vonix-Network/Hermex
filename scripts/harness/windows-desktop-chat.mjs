@@ -101,17 +101,16 @@ try {
   }
   await waitFor(() => renderer.evaluate('!document.querySelector(\'[data-slot="discovery-splash"]\')'), 'first-time splash dismissed', 8000);
   console.log('PASS: packaged renderer closed first-time splash');
-  const clickedNewSession = await renderer.evaluate(`(() => {
-    const target = document.querySelector('[data-tour="sidebar-nav-new-session"]');
-    const button = target?.closest('button') || target;
-    if (!button || !button.getClientRects().length) return false;
+  const newSession = await renderer.evaluate(`(() => {
+    const candidates = [...document.querySelectorAll('button, [role="button"], a, [role="tab"]')]
+      .filter(element => element.getClientRects().length && (element.innerText || '').includes('New session'));
+    if (!candidates.length) return { clicked: false, count: 0 };
+    const button = candidates[0];
     button.click();
-    return true;
+    return { clicked: true, count: candidates.length, tag: button.tagName, text: (button.innerText || '').slice(0, 80) };
   })()`);
-  if (clickedNewSession) {
-    await pause(300);
-    console.log('INFO: clicked New session from the sidebar');
-  }
+  console.log('INFO: New session click', JSON.stringify(newSession));
+  if (newSession.clicked) await pause(400);
   await waitFor(() => renderer.evaluate(`(() => {
     const el = document.querySelector('[data-slot="composer-rich-input"]');
     return Boolean(el && (el.isContentEditable || el.tagName === 'TEXTAREA'));

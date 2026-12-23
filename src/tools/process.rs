@@ -63,7 +63,9 @@ use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
     ToolSchema, MAX_TOOL_TIMEOUT,
 };
-use crate::terminal::local::{default_shell_program, shell_args};
+use crate::terminal::local::default_shell_program;
+#[cfg(not(windows))]
+use crate::terminal::local::shell_args;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -564,6 +566,22 @@ fn sanitized_command(home: &Path) -> Command {
     sanitized_program(default_shell_program(cfg!(windows)), home)
 }
 
+/// Hand the shell one raw command line. On Windows Rust's default argv quoting
+/// backslash-escapes inner quotes, which `cmd.exe` does not understand; `/S`
+/// makes cmd strip the outer wrapping quotes and preserve the command verbatim.
+fn apply_shell_command(command: &mut Command, command_text: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let line = format!("/D /S /C \"{command_text}\"");
+        command.raw_arg(line);
+    }
+    #[cfg(not(windows))]
+    {
+        command.args(shell_args(false, command_text));
+    }
+}
+
 fn sanitized_program(program: &str, home: &Path) -> Command {
     let mut command = Command::new(program);
     command.env_clear();
@@ -596,11 +614,18 @@ fn sanitized_program(program: &str, home: &Path) -> Command {
     command
 }
 
+/// Match the oracle's `os.path.isabs` semantics: on Windows a drive-rooted
+/// path such as `/tmp/x` is absolute even without a drive prefix, while
+/// `Path::is_absolute` requires one.
+fn is_absolute_workdir(path: &Path) -> bool {
+    path.is_absolute() || (cfg!(windows) && path.has_root())
+}
+
 fn resolve_workdir(context: &ToolContext, workdir: Option<&str>) -> Result<PathBuf, ToolError> {
     let candidate = match workdir {
         Some(value) if !value.is_empty() => {
             let path = PathBuf::from(value);
-            if !path.is_absolute() {
+            if !is_absolute_workdir(&path) {
                 return Err(ToolError::invalid_argument(
                     "workdir must be an absolute path",
                 ));
@@ -657,8 +682,8 @@ struct SpawnOptions {
 
 fn pipe_command(home: &Path, command_text: &str, cwd: &Path) -> Command {
     let mut command = sanitized_command(home);
+    apply_shell_command(&mut command, command_text);
     command
-        .args(shell_args(cfg!(windows), command_text))
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1800,7 +1825,7 @@ fn foreground_cwd(
             ));
         }
         let path = PathBuf::from(value);
-        if !path.is_absolute() {
+        if !is_absolute_workdir(&path) {
             return Err(ToolError::invalid_argument(
                 "workdir must be an absolute path",
             ));
@@ -1869,8 +1894,8 @@ fn run_foreground(
         )
     };
     let mut command = sanitized_command(&home);
+    apply_shell_command(&mut command, &script);
     command
-        .args(shell_args(cfg!(windows), &script))
         .current_dir(&cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -674,7 +674,7 @@ mod path_safety {
     use super::*;
     use hermes_agent_rs::util::path_safety::{
         has_traversal_component, has_unsafe_path_chars, refuse_windows_form, validate_relative,
-        validate_within_dir, PathSafetyError,
+        validate_windows_path_form, validate_within_dir, PathSafetyError,
     };
 
     #[test]
@@ -738,6 +738,100 @@ mod path_safety {
         );
         assert_eq!(validate_relative("./ok").unwrap(), PathBuf::from("./ok"));
         assert_eq!(validate_relative("").unwrap(), PathBuf::new());
+    }
+
+    #[test]
+    fn windows_native_paths_accept_normal_forms_and_refuse_namespaces() {
+        assert!(validate_windows_path_form(r"C:\Users\hermes\public\index.html").is_ok());
+        assert!(validate_windows_path_form("C:/Users/hermes/public/index.html").is_ok());
+        assert!(validate_windows_path_form(r"nested\file.txt").is_ok());
+        assert_eq!(
+            validate_windows_path_form(r"C:\Users\hermes\public\..\secret.txt"),
+            Err(PathSafetyError::Traversal)
+        );
+        assert_eq!(
+            validate_windows_path_form(r"nested\..\..\secret.txt"),
+            Err(PathSafetyError::Traversal)
+        );
+        for refused in [
+            r"\\?\C:\Users\hermes\public\index.html",
+            r"\\.\pipe\hermes",
+            r"\\server\share\public\index.html",
+            "//server/share/public/index.html",
+            r"\Device\HarddiskVolume1\public\index.html",
+            r"\??\C:\Users\hermes\public\index.html",
+            r"C:relative\index.html",
+            "C:",
+            r"C:\Users\hermes\public\index.html:secret",
+            r"C:\Users\hermes\public\file.txt::$DATA",
+            r"relative\file.txt:stream",
+        ] {
+            let error = validate_windows_path_form(refused).unwrap_err();
+            assert!(
+                matches!(error, PathSafetyError::WindowsPath(_)),
+                "{refused:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_within_dir_accepts_a_normal_absolute_path_inside_root() {
+        let dir = scratch("path-safety-absolute");
+        let root = dir.join("public");
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::write(root.join("index.html"), b"x").unwrap();
+
+        let inside = root.join("index.html");
+        let resolved =
+            validate_within_dir(&inside, &root).expect("native absolute path inside root");
+        assert_eq!(resolved, fs::canonicalize(&inside).unwrap());
+
+        let traversal = root.join("nested").join("..").join("index.html");
+        assert_eq!(
+            validate_within_dir(&traversal, &root),
+            Err(PathSafetyError::Traversal)
+        );
+
+        let outside = dir.join("secret.txt");
+        fs::write(&outside, b"s").unwrap();
+        let escaped = validate_within_dir(&outside, &root).unwrap_err();
+        assert!(matches!(escaped, PathSafetyError::Escape(_)));
+
+        for refused in [
+            r"\\?\C:\Windows\System32\drivers\etc\hosts",
+            r"\\.\pipe\hermes",
+            r"\\server\share\public\index.html",
+            "//server/share/public/index.html",
+            r"C:\Users\hermes\public\index.html:secret",
+        ] {
+            let error = validate_within_dir(Path::new(refused), &root).unwrap_err();
+            assert!(
+                matches!(error, PathSafetyError::WindowsPath(_)),
+                "{refused:?}: {error}"
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_still_refuses_windows_forms_in_validate_within_dir() {
+        let dir = scratch("path-safety-unix-forms");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        for refused in [
+            r"C:\Users\hermes\public\index.html",
+            r"C:relative\index.html",
+            r"\\?\C:\Users\hermes\public\index.html",
+            r"\\server\share\index.html",
+            "//server/share/index.html",
+            r"nested\file.txt",
+        ] {
+            let error = validate_within_dir(Path::new(refused), &root).unwrap_err();
+            assert!(
+                matches!(error, PathSafetyError::WindowsPath(_)),
+                "{refused:?}: {error}"
+            );
+        }
     }
 
     #[cfg(unix)]

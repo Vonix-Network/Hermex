@@ -1593,6 +1593,41 @@ pub mod path_safety {
         Ok(())
     }
 
+    /// Pre-resolution validation for a native Windows path on Windows.
+    ///
+    /// Ordinary relative paths and fully-qualified drive paths (`C:\dir\file` or
+    /// `C:/dir/file`) are accepted. `..` traversal, root-relative, UNC, device and NT
+    /// namespace forms (`\Device\…`, `\\server\share`, `\\.\pipe\…`, `\\?\C:\…`,
+    /// `\??\C:\…`), drive-relative forms (`C:file`) and alternate-data-stream colons
+    /// (`file:stream`, `::$DATA`) are refused.
+    pub fn validate_windows_path_form(path: &str) -> Result<(), PathSafetyError> {
+        if path.starts_with("\\\\") || path.starts_with("//") {
+            return Err(PathSafetyError::WindowsPath(path.to_string()));
+        }
+        if path.starts_with('\\') || path.starts_with('/') {
+            return Err(PathSafetyError::WindowsPath(path.to_string()));
+        }
+        let bytes = path.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            let after = &bytes[2..];
+            if !matches!(after.first(), Some(&b'\\') | Some(&b'/')) {
+                return Err(PathSafetyError::WindowsPath(path.to_string()));
+            }
+            if after[1..].contains(&b':') {
+                return Err(PathSafetyError::WindowsPath(path.to_string()));
+            }
+        } else if path.contains(':') {
+            return Err(PathSafetyError::WindowsPath(path.to_string()));
+        }
+        if path
+            .split(|character| character == '\\' || character == '/')
+            .any(|component| component == "..")
+        {
+            return Err(PathSafetyError::Traversal);
+        }
+        Ok(())
+    }
+
     /// A relative path a caller may join under a trusted root: no root, no drive,
     /// no `..`, no unsafe characters.
     pub fn validate_relative(path: &str) -> Result<PathBuf, PathSafetyError> {
@@ -1619,12 +1654,20 @@ pub mod path_safety {
     /// not-yet-created path is resolved through its nearest existing ancestor, so a
     /// symlinked parent cannot escape and a trailing new name is still checked.
     /// Any `..` component is refused outright (the stricter policy for tool paths).
+    /// On Windows, native drive-absolute paths are accepted while device, NT and UNC
+    /// namespace forms and alternate data streams are refused; other hosts keep
+    /// refusing Windows-form paths outright.
     pub fn validate_within_dir(path: &Path, root: &Path) -> Result<PathBuf, PathSafetyError> {
         let text = path.to_str().ok_or(PathSafetyError::NonUtf8)?;
         check_text(text)?;
-        refuse_windows_form(text)?;
-        if has_traversal_component(text) {
-            return Err(PathSafetyError::Traversal);
+        #[cfg(windows)]
+        validate_windows_path_form(text)?;
+        #[cfg(not(windows))]
+        {
+            refuse_windows_form(text)?;
+            if has_traversal_component(text) {
+                return Err(PathSafetyError::Traversal);
+            }
         }
         let root = fs::canonicalize(root)
             .map_err(|error| PathSafetyError::Io(format!("{}: {error}", root.display())))?;

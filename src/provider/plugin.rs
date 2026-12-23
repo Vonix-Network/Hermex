@@ -130,8 +130,10 @@ impl Drop for ProviderPluginSnapshots {
     }
 }
 
-/// Digest of the plugin's Python files and manifest (`path:size:mtime_ns`, sorted, top 12 hex
-/// chars). Moves whenever an update rewrites code or manifest, however the plugin was installed.
+/// Digest of the plugin's Python files and manifest (`path:size:mtime_ns:content_digest`,
+/// sorted, top 12 hex chars). Content is included because Windows filesystem timestamps have
+/// coarse granularity: a same-size rewrite inside one tick keeps size and mtime but still moves
+/// the fingerprint. Moves whenever an update rewrites code or manifest, however installed.
 pub fn tree_fingerprint(plugin_dir: &Path) -> io::Result<String> {
     let mut entries = Vec::new();
     collect_fingerprint_entries(plugin_dir, plugin_dir, &mut entries)?;
@@ -182,7 +184,21 @@ fn collect_fingerprint_entries(
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map(|duration| duration.as_nanos())
                 .unwrap_or(0);
-            entries.push(format!("{relative}:{}:{modified_ns}", metadata.len()));
+            let content_digest = match fs::read(&path) {
+                Ok(bytes) => {
+                    let digest = Sha256::digest(&bytes);
+                    let mut hex = String::with_capacity(16);
+                    for byte in digest.iter().take(8) {
+                        hex.push_str(&format!("{byte:02x}"));
+                    }
+                    hex
+                }
+                Err(_) => String::new(),
+            };
+            entries.push(format!(
+                "{relative}:{}:{modified_ns}:{content_digest}",
+                metadata.len()
+            ));
         }
     }
     Ok(())

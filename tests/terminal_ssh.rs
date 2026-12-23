@@ -17,7 +17,6 @@ use hermes_agent_rs::terminal::ssh::{
 use hermes_agent_rs::terminal::{
     BackendKind, SyncTransport, TerminalBackend, TerminalError, TerminalSpec,
 };
-#[cfg(unix)]
 use hermes_agent_rs::terminal::{FileSync, Mapping};
 
 struct Fixture {
@@ -154,17 +153,89 @@ fn fake_ssh(
 /// A fake ssh that records argv and runs the remote command (its last argv element) through the
 /// local shell. The test's remote root is a local fixture directory, so the workspace sync
 /// transport exercises its real commands and byte flow.
-#[cfg(unix)]
-fn fake_ssh_executor(fixture: &Fixture, log: &Path) -> PathBuf {
-    let script = format!(
-        "#!/bin/sh\n\
-         printf '%s\\n' '@@CALL' >> {log}\n\
-         for arg in \"$@\"; do printf '%s\\n' \"$arg\" >> {log}; done\n\
-         for last; do :; done\n\
-         exec /bin/sh -c \"$last\"\n",
-        log = shell_quote(&log.to_string_lossy()),
-    );
-    fake_script(fixture, "ssh", &script)
+///
+/// Windows has no POSIX shell, so the launcher emulates the remote shell for the fixed sync
+/// protocol: POSIX paths under `/srv/work` map onto `remote_root` and the list/read/write/remove
+/// commands operate on that fixture directory.
+fn fake_ssh_executor(fixture: &Fixture, log: &Path, remote_root: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        let _ = remote_root;
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' '@@CALL' >> {log}\n\
+             for arg in \"$@\"; do printf '%s\\n' \"$arg\" >> {log}; done\n\
+             for last; do :; done\n\
+             exec /bin/sh -c \"$last\"\n",
+            log = shell_quote(&log.to_string_lossy()),
+        );
+        fake_script(fixture, "ssh", &script)
+    }
+    #[cfg(windows)]
+    {
+        let template = r#"$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::AppendAllText(__LOG__, "@@CALL`n", $utf8)
+foreach ($arg in $args) { [System.IO.File]::AppendAllText(__LOG__, $arg + "`n", $utf8) }
+$cmd = $args[$args.Length - 1]
+$remotePrefix = '/srv/work'
+$localRoot = __ROOT__
+function Convert-Remote([string]$p) {
+  if ($p -eq $remotePrefix) { return $localRoot }
+  if ($p.StartsWith($remotePrefix + '/')) {
+    $relative = $p.Substring($remotePrefix.Length + 1).Replace('/', '\')
+    return (Join-Path $localRoot $relative)
+  }
+  if ($p -match '^[A-Za-z]:') { return $p }
+  return $p
+}
+if ($cmd -match '^if \[ -d ') {
+  if (Test-Path -LiteralPath $localRoot -PathType Container) {
+    $epoch = [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    $rootFull = (Get-Item -LiteralPath $localRoot).FullName.TrimEnd('\')
+    $files = Get-ChildItem -LiteralPath $localRoot -Recurse -Force -File | Sort-Object FullName
+    $output = New-Object System.Text.StringBuilder
+    foreach ($file in $files) {
+      $relative = $file.FullName.Substring($rootFull.Length).TrimStart('\').Replace('\', '/')
+      $size = $file.Length
+      $modified = [int64][Math]::Floor(($file.LastWriteTimeUtc - $epoch).TotalSeconds)
+      $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+      [void]$output.AppendLine("$size`t$modified`t$digest`t$relative")
+    }
+    [Console]::Out.Write($output.ToString())
+    [Console]::Out.Flush()
+  }
+  exit 0
+} elseif ($cmd -match "^base64 < '([^']*)'$") {
+  $path = Convert-Remote $Matches[1]
+  $bytes = [System.IO.File]::ReadAllBytes($path)
+  [Console]::Out.Write([Convert]::ToBase64String($bytes))
+  [Console]::Out.Flush()
+  exit 0
+} elseif ($cmd -match "^mkdir -p '([^']*)' && base64 -d > '([^']*)' && mv -f '([^']*)' '([^']*)'$") {
+  $parent = Convert-Remote $Matches[1]
+  $tmp = Convert-Remote $Matches[2]
+  $target = Convert-Remote $Matches[4]
+  $text = [Console]::In.ReadToEnd()
+  $bytes = [Convert]::FromBase64String($text)
+  New-Item -ItemType Directory -Force -Path $parent | Out-Null
+  [System.IO.File]::WriteAllBytes($tmp, $bytes)
+  Move-Item -LiteralPath $tmp -Destination $target -Force
+  exit 0
+} elseif ($cmd -match "^rm -f '([^']*)'$") {
+  $path = Convert-Remote $Matches[1]
+  if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+  exit 0
+}
+[Console]::Error.WriteLine("fake ssh cannot execute: $cmd")
+[Console]::Error.Flush()
+exit 127
+"#;
+        let script = template
+            .replace("__LOG__", &ps_quote(&log.to_string_lossy()))
+            .replace("__ROOT__", &ps_quote(&remote_root.to_string_lossy()));
+        windows_launcher(fixture, "ssh", &script)
+    }
 }
 
 /// A fake ssh for ControlMaster lifecycle tests. `-O check` succeeds; the first non-control
@@ -360,15 +431,18 @@ fn ssh_refuses_dash_prefixed_identity_path_without_spawning() {
     assert!(calls(&log).is_empty(), "no process may start");
 }
 
-#[cfg(unix)]
 #[test]
 fn ssh_workspace_sync_pushes_pulls_and_removes_files_over_ssh() {
     let fixture = Fixture::new("ssh-sync");
     let log = fixture.path("ssh.argv");
-    let executable = fake_ssh_executor(&fixture, &log);
-    let local = fixture.file("local/a.txt", "alpha");
     let remote_root = fixture.dir("remote");
-    let remote_root_text = remote_root.to_string_lossy().into_owned();
+    let remote_root_text = if cfg!(windows) {
+        "/srv/work".to_owned()
+    } else {
+        remote_root.to_string_lossy().into_owned()
+    };
+    let executable = fake_ssh_executor(&fixture, &log, &remote_root);
+    let local = fixture.file("local/a.txt", "alpha");
     let remote_file = format!("{remote_root_text}/a.txt");
 
     let mut sync = FileSync::new(vec![
@@ -486,10 +560,6 @@ fn ssh_sync_transport_drives_the_remote_protocol_through_ssh_argv() {
 fn ssh_workspace_sync_maps_local_tree_under_remote_root() {
     let fixture = Fixture::new("ssh-workspace-sync");
     let log = fixture.path("ssh.argv");
-    #[cfg(unix)]
-    let executable = fake_ssh_executor(&fixture, &log);
-    #[cfg(not(unix))]
-    let executable = fake_ssh(&fixture, "ssh", &log, "", "", 0);
     let local_root = fixture.dir("local");
     fs::create_dir_all(local_root.join("nested")).expect("nested");
     fs::write(local_root.join("top.txt"), "top").expect("top");
@@ -501,6 +571,7 @@ fn ssh_workspace_sync_maps_local_tree_under_remote_root() {
     } else {
         remote_root.to_string_lossy().into_owned()
     };
+    let executable = fake_ssh_executor(&fixture, &log, &remote_root);
 
     let mut sync = SshWorkspaceSync::new(
         SshBackend::new(ssh_config(executable)),
@@ -523,21 +594,16 @@ fn ssh_workspace_sync_maps_local_tree_under_remote_root() {
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_eq!(mapped, expected);
 
-    #[cfg(unix)]
-    {
-        let report = sync.sync(false).expect("sync workspace");
-        assert_eq!(report.push_count(), 2, "{}", report.summary());
-        assert_eq!(
-            fs::read_to_string(remote_root.join("top.txt")).expect("top remote"),
-            "top"
-        );
-        assert_eq!(
-            fs::read_to_string(remote_root.join("nested/child.txt")).expect("child remote"),
-            "child"
-        );
-    }
-    #[cfg(not(unix))]
-    let _ = &mut sync;
+    let report = sync.sync(false).expect("sync workspace");
+    assert_eq!(report.push_count(), 2, "{}", report.summary());
+    assert_eq!(
+        fs::read_to_string(remote_root.join("top.txt")).expect("top remote"),
+        "top"
+    );
+    assert_eq!(
+        fs::read_to_string(remote_root.join("nested/child.txt")).expect("child remote"),
+        "child"
+    );
 }
 
 #[test]

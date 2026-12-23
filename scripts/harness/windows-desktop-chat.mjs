@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { setTimeout as pause } from 'node:timers/promises';
 import { composerSendTargets, connectRenderer, renderedText, submitPrompt, waitFor } from './renderer-chat-driver.mjs';
 import { startStreamFixture } from './stream-fixture.mjs';
@@ -218,6 +219,12 @@ try {
     .replace(/token=[^\s&]+/gi, 'token=[REDACTED]')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
   console.error(`Provider fixture accepted: ${fixture.accepted}`);
+  try {
+    const tempDiagnostic = await readFile(join(tmpdir(), 'hermex-gateway-diagnostic.txt'), 'utf8');
+    console.error('Gateway temp diagnostic:', tempDiagnostic.trim());
+  } catch (readError) {
+    if (readError.code !== 'ENOENT') console.error('Gateway temp diagnostic read error:', readError.message);
+  }
   const diagnosticCandidates = [
     profile,
     join(process.env.USERPROFILE || '', '.hermex'),

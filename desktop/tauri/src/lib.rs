@@ -128,6 +128,16 @@ fn start_backend() -> Result<BackendInfo, String> {
                 hermes_agent_rs::web_server::configured_provider_api_key(&home, &route.provider);
             Some(GatewayProviderConfig::new(base_url, route.model).with_api_key(api_key))
         });
+    let _ = std::fs::write(
+        std::env::temp_dir().join("hermex-gateway-diagnostic.txt"),
+        format!(
+            "provider_configured={} profile={} config={} config_exists={}\n",
+            gateway_provider.is_some(),
+            home.home.display(),
+            home.config_path().display(),
+            home.config_path().exists()
+        ),
+    );
     if gateway_provider.is_none() {
         let diagnostic = match hermes_agent_rs::config::load(&home, false) {
             Ok(config) => match hermes_agent_rs::provider::route(&config, None, None) {

@@ -150,11 +150,25 @@ fn write(path: &Path, content: &str) {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
+    // Match the product's isolated git environment: ambient Windows `core.autocrlf`
+    // would check out CRLF fixtures while product git (config-neutralized) sees them
+    // as modified, making clean trees look dirty and freshly touched.
+    let null_config = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let output = Command::new("git")
         .current_dir(cwd)
+        .args([
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.safecrlf=false",
+            "-c",
+            "core.eol=lf",
+        ])
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_config)
         .output()
         .expect("git failed to start");
     assert!(

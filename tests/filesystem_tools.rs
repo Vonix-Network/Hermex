@@ -143,10 +143,17 @@ fn write_read_patch_search_round_trip() {
     assert_eq!(written["bytes_written"], 17);
     assert_eq!(written["dirs_created"], true);
     assert_eq!(written["verified"], true);
-    assert!(written["resolved_path"]
-        .as_str()
-        .expect("resolved path")
-        .ends_with("nested/dir/file.txt"));
+    let resolved = Path::new(written["resolved_path"].as_str().expect("resolved path"));
+    assert!(
+        resolved.ends_with(Path::new("nested").join("dir").join("file.txt")),
+        "resolved path: {}",
+        resolved.display()
+    );
+    assert!(
+        resolved.starts_with(&workspace),
+        "resolved path escaped the workspace: {}",
+        resolved.display()
+    );
 
     let read = ok_json(&call(
         &runtime,

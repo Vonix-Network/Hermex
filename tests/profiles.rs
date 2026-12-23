@@ -249,42 +249,69 @@ fn create_refuses_duplicates_reserved_and_traversal_names() {
 fn shared_profile_warning_requires_another_live_install_on_the_same_home() {
     let root = temp_root("shared-warning");
     let work = create_profile(&root, "work", None).unwrap();
-    let identity = process_identity(std::process::id()).unwrap();
     let key = fs::canonicalize(&work.home)
         .unwrap()
         .to_string_lossy()
         .into_owned();
     let own = install_id(Path::new(env!("CARGO_MANIFEST_DIR")));
-    let other = json!({
-        "install": "other-install",
-        "hermes_home": key,
-        "pid": identity.pid,
-        "create_time": identity.create_time,
-        "boot_start": identity.boot_start,
-        "boot_id": identity.boot_id,
-    });
-    let warning = shared_profile_warning_for(&work.home, &own, std::slice::from_ref(&other));
-    assert!(
-        warning.contains("Another Hermes installation is using this profile"),
-        "{warning}"
-    );
-    assert!(shared_profile_warning_for(&work.home, &own, &[]).is_empty());
-    let mut same_install = other.clone();
-    same_install["install"] = json!(own.as_str());
-    assert!(shared_profile_warning_for(&work.home, &own, &[same_install]).is_empty());
-    let mut dead_pid = other.clone();
-    dead_pid["pid"] = json!(u32::MAX);
-    assert!(shared_profile_warning_for(&work.home, &own, &[dead_pid]).is_empty());
-    assert!(shared_profile_warning_for(
-        &root.join("elsewhere"),
-        &own,
-        std::slice::from_ref(&other)
-    )
-    .is_empty());
+    let pid = std::process::id();
 
-    write_private(&root.join("spawn-ledger.json"), &json!([other]).to_string());
-    let warning = shared_profile_warning(&work).unwrap();
-    assert!(warning.contains("Another Hermes installation"), "{warning}");
+    #[cfg(target_os = "linux")]
+    {
+        let identity = process_identity(pid).expect("Linux process identity");
+        let other = json!({
+            "install": "other-install",
+            "hermes_home": key,
+            "pid": identity.pid,
+            "create_time": identity.create_time,
+            "boot_start": identity.boot_start,
+            "boot_id": identity.boot_id,
+        });
+        let warning = shared_profile_warning_for(&work.home, &own, std::slice::from_ref(&other));
+        assert!(
+            warning.contains("Another Hermes installation is using this profile"),
+            "{warning}"
+        );
+        assert!(shared_profile_warning_for(&work.home, &own, &[]).is_empty());
+        let mut same_install = other.clone();
+        same_install["install"] = json!(own.as_str());
+        assert!(shared_profile_warning_for(&work.home, &own, &[same_install]).is_empty());
+        let mut dead_pid = other.clone();
+        dead_pid["pid"] = json!(u32::MAX);
+        assert!(shared_profile_warning_for(&work.home, &own, &[dead_pid]).is_empty());
+        assert!(shared_profile_warning_for(
+            &root.join("elsewhere"),
+            &own,
+            std::slice::from_ref(&other)
+        )
+        .is_empty());
+
+        write_private(&root.join("spawn-ledger.json"), &json!([other]).to_string());
+        let warning = shared_profile_warning(&work).unwrap();
+        assert!(warning.contains("Another Hermes installation"), "{warning}");
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Process identity/liveness comes from /proc on Linux. On platforms without a
+        // process probe the ledger row cannot be proven live, so the warning must stay
+        // quiet rather than warn on a reused pid.
+        assert!(process_identity(pid).is_none());
+        let other = json!({
+            "install": "other-install",
+            "hermes_home": key,
+            "pid": pid,
+            "create_time": 0.0,
+            "boot_start": null,
+            "boot_id": null,
+        });
+        assert!(shared_profile_warning_for(&work.home, &own, &[]).is_empty());
+        assert!(
+            shared_profile_warning_for(&work.home, &own, std::slice::from_ref(&other)).is_empty()
+        );
+        write_private(&root.join("spawn-ledger.json"), &json!([other]).to_string());
+        assert!(shared_profile_warning(&work).unwrap().is_empty());
+    }
 }
 
 #[test]

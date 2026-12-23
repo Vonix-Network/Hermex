@@ -5625,7 +5625,7 @@ fn parse_session_create_params(
         .get("source")
         .and_then(Value::as_str)
         .unwrap_or("cli");
-    if matches!(source, "desktop" | "webapp") {
+    if matches!(source, "desktop" | "webapp" | "gui") {
         let known: Option<Vec<String>> = serde_json::to_value(SessionCreateParams::default())
             .ok()
             .and_then(|default| default.as_object().cloned())
@@ -7198,7 +7198,7 @@ impl GatewayState {
         // uses its configured provider route, so tolerate (ignore) those fields for desktop/webapp
         // sources while keeping the strict rejection for CLI/TUI/GUI callers.
         if params.client_env.is_some()
-            || (!matches!(params.source.as_str(), "desktop" | "webapp")
+            || (!matches!(params.source.as_str(), "desktop" | "webapp" | "gui")
                 && (params.provider.is_some()
                     || params.base_url.is_some()
                     || params.api_key.is_some()))
@@ -9759,8 +9759,8 @@ impl GatewayState {
         {
             return Err(quota_response(id, "text quota exceeded"));
         }
-        let gateway_capability =
-            !session.toolsets.is_empty() || matches!(session.source.as_str(), "desktop" | "webapp");
+        let gateway_capability = !session.toolsets.is_empty()
+            || matches!(session.source.as_str(), "desktop" | "webapp" | "gui");
         if let Some(provider) = self.config.provider.clone().filter(|_| gateway_capability) {
             return self.prompt_submit_gateway_turn(
                 id,
@@ -9879,7 +9879,7 @@ impl GatewayState {
         let execution_generation = session.execution_generation.saturating_add(1);
         let durable_session_id = session.durable_session_id.clone();
         let title = session.title.clone();
-        let stream_deltas = session.source == "desktop";
+        let stream_deltas = matches!(session.source.as_str(), "desktop" | "webapp" | "gui");
         let admission_id = format!("admission-{}", self.next_admission);
         self.next_admission += 1;
         let text_bytes = params.text.len();
@@ -10809,7 +10809,7 @@ impl GatewayState {
             let title = session.title.clone();
             let subject = session.owner_subject.clone();
             let toolsets = session.toolsets.clone();
-            let stream_deltas = session.source == "desktop";
+            let stream_deltas = matches!(session.source.as_str(), "desktop" | "webapp" | "gui");
             let text = correction.text;
             let text_bytes = text.len();
             self.total_text_bytes = self.total_text_bytes.saturating_add(text_bytes);

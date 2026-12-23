@@ -151,6 +151,58 @@ fn canonical_dir(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// A raw path that begins like an NT namespace is refused before joining;
+/// `\\?\C:\...` (verbatim drive) is the only double-separator form allowed.
+#[cfg(windows)]
+fn windows_namespace_path(raw: &str) -> bool {
+    if !(raw.starts_with("\\\\") || raw.starts_with("//")) {
+        return false;
+    }
+    let path = Path::new(raw);
+    let verbatim_drive = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_))
+    );
+    !(verbatim_drive && path.is_absolute())
+}
+
+#[cfg(windows)]
+struct WindowsRootBase {
+    base: PathBuf,
+    prefix_text: std::ffi::OsString,
+    drive: Option<u8>,
+}
+
+/// Prefix + root separator of a Windows root, e.g. `\\?\C:\` or `\\?\UNC\s\share\`.
+#[cfg(windows)]
+fn windows_root_base(root: &Path) -> WindowsRootBase {
+    for component in root.components() {
+        if let Component::Prefix(prefix) = component {
+            let prefix_text = prefix.as_os_str().to_os_string();
+            let mut base_text = prefix_text.clone();
+            base_text.push(std::path::MAIN_SEPARATOR_STR);
+            let drive = match prefix.kind() {
+                std::path::Prefix::Disk(letter) | std::path::Prefix::VerbatimDisk(letter) => {
+                    Some(letter.to_ascii_uppercase())
+                }
+                _ => None,
+            };
+            return WindowsRootBase {
+                base: PathBuf::from(base_text),
+                prefix_text,
+                drive,
+            };
+        }
+        break;
+    }
+    WindowsRootBase {
+        base: PathBuf::from(std::path::MAIN_SEPARATOR_STR),
+        prefix_text: std::ffi::OsString::new(),
+        drive: None,
+    }
+}
+
 #[derive(Clone)]
 struct Workspace {
     root: Option<PathBuf>,
@@ -177,13 +229,16 @@ impl Workspace {
             ));
         }
         let lower = raw.to_ascii_lowercase();
-        if raw.starts_with("\\\\")
-            || lower.starts_with("globalroot")
+        let blocked_device = lower.starts_with("globalroot")
             || raw.starts_with("/dev/")
                 && BLOCKED_DEVICE_PATHS
                     .iter()
-                    .any(|device| raw.eq_ignore_ascii_case(device))
-        {
+                    .any(|device| raw.eq_ignore_ascii_case(device));
+        #[cfg(not(windows))]
+        let blocked_device = blocked_device || raw.starts_with("\\\\");
+        #[cfg(windows)]
+        let blocked_device = blocked_device || windows_namespace_path(raw);
+        if blocked_device {
             return Err(handler_err(format!(
                 "access denied: '{raw}' is a device or NT-namespace path"
             )));
@@ -207,29 +262,78 @@ impl Workspace {
         } else {
             root.join(raw_path)
         };
-        let mut normalized = PathBuf::new();
-        for component in candidate.components() {
-            match component {
-                Component::RootDir => normalized.push(Path::new("/")),
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    if !normalized.pop() {
-                        return Err(escape_err(raw));
+        #[cfg(not(windows))]
+        {
+            let mut normalized = PathBuf::new();
+            for component in candidate.components() {
+                match component {
+                    Component::RootDir => normalized.push(Path::new("/")),
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        if !normalized.pop() {
+                            return Err(escape_err(raw));
+                        }
+                    }
+                    Component::Normal(part) => normalized.push(part),
+                    Component::Prefix(prefix) => {
+                        return Err(handler_err(format!(
+                            "access denied: '{raw}' uses platform namespace prefix '{}'",
+                            prefix.as_os_str().to_string_lossy()
+                        )));
                     }
                 }
-                Component::Normal(part) => normalized.push(part),
-                Component::Prefix(prefix) => {
-                    return Err(handler_err(format!(
-                        "access denied: '{raw}' uses platform namespace prefix '{}'",
-                        prefix.as_os_str().to_string_lossy()
-                    )));
+            }
+            if !normalized.starts_with(root) {
+                return Err(escape_err(raw));
+            }
+            Ok(normalized)
+        }
+        #[cfg(windows)]
+        {
+            // `root` is canonicalized (`\\?\C:\...`); normalize the candidate
+            // onto the same prefix so `starts_with(root)` compares real
+            // components. Device/UNC/verbatim-non-drive prefixes stay refused.
+            let root_info = windows_root_base(root);
+            let mut normalized = root_info.base.clone();
+            let mut saw_root = false;
+            for component in candidate.components() {
+                match component {
+                    Component::Prefix(prefix) => {
+                        let (is_drive, drive_letter) = match prefix.kind() {
+                            std::path::Prefix::Disk(letter)
+                            | std::path::Prefix::VerbatimDisk(letter) => (true, Some(letter)),
+                            _ => (false, None),
+                        };
+                        let drive_match = matches!(
+                            (drive_letter, root_info.drive),
+                            (Some(letter), Some(expected)) if letter.eq_ignore_ascii_case(&expected)
+                        );
+                        if !drive_match && prefix.as_os_str() != root_info.prefix_text.as_os_str() {
+                            return if is_drive {
+                                Err(escape_err(raw))
+                            } else {
+                                Err(handler_err(format!(
+                                    "access denied: '{raw}' is a device or NT-namespace path"
+                                )))
+                            };
+                        }
+                        normalized = root_info.base.clone();
+                    }
+                    Component::RootDir => saw_root = true,
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        if !normalized.pop() || !normalized.starts_with(&root_info.base) {
+                            return Err(escape_err(raw));
+                        }
+                    }
+                    Component::Normal(part) => normalized.push(part),
                 }
             }
+            if !saw_root || !normalized.starts_with(root) {
+                return Err(escape_err(raw));
+            }
+            Ok(normalized)
         }
-        if !normalized.starts_with(root) {
-            return Err(escape_err(raw));
-        }
-        Ok(normalized)
     }
 
     /// Resolve an existing path: canonicalize and prove it stays under root.

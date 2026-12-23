@@ -139,10 +139,15 @@ fn start_backend() -> Result<BackendInfo, String> {
             },
             Err(error) => format!("config load error: {error}"),
         };
-        eprintln!(
+        let message = format!(
             "hermex gateway provider unavailable; profile={} config={} ({diagnostic})",
             home.home.display(),
             home.config_path().display()
+        );
+        eprintln!("{message}");
+        let _ = std::fs::write(
+            home.home.join("gateway-provider-diagnostic.txt"),
+            format!("{message}\n"),
         );
     }
     let config = GatewayConfig {

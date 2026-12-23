@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { composerSendTargets, connectRenderer, renderedText, submitPrompt, waitFor } from './renderer-chat-driver.mjs';
@@ -218,6 +218,12 @@ try {
     .replace(/token=[^\s&]+/gi, 'token=[REDACTED]')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
   console.error(`Provider fixture accepted: ${fixture.accepted}`);
+  try {
+    const gatewayDiagnostic = await readFile(join(profile, 'gateway-provider-diagnostic.txt'), 'utf8');
+    console.error('Gateway provider diagnostic:', gatewayDiagnostic.trim());
+  } catch (readError) {
+    if (readError.code !== 'ENOENT') console.error('Gateway provider diagnostic read error:', readError.message);
+  }
   console.error('Renderer diagnostic tail:', redactedTail.slice(-3000));
   throw error;
 } finally {

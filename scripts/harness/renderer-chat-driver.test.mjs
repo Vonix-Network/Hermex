@@ -6,7 +6,26 @@ import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { connectRenderer, renderedText, submitPrompt, waitFor } from './renderer-chat-driver.mjs';
+
+const lockedCodes = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM', 'EACCES']);
+
+async function removeTempDir(dir) {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    try {
+      await rm(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (!lockedCodes.has(error.code)) throw error;
+      if (attempt === 29) {
+        console.warn(`warning: temporary profile still locked after wait: ${dir} (${error.code})`);
+        return;
+      }
+      await pause(100);
+    }
+  }
+}
 
 const page = `<!doctype html><title>Hermex renderer test</title>
 <style>[contenteditable] { min-height: 2rem; }</style>
@@ -39,6 +58,7 @@ test('uses actual Chromium input and distinguishes interim, final, and reloaded 
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${dir}`, url], { stdio: 'ignore' });
   const stopped = once(browser, 'exit');
   let renderer;
+  let primaryError;
   try {
     const port = await waitFor(async () => {
       try { return Number((await readFile(join(dir, 'DevToolsActivePort'), 'utf8')).split('\n')[0]) || false; }
@@ -65,10 +85,25 @@ test('uses actual Chromium input and distinguishes interim, final, and reloaded 
     await renderer.call('Page.reload');
     await waitFor(() => renderer.evaluate(`document.readyState === 'complete' && Boolean(document.documentElement.dataset.documentId) && document.documentElement.dataset.documentId !== ${JSON.stringify(previousDocument)} && document.querySelector('#reply')?.textContent === localStorage.getItem('reply')`), 'reloaded reply');
     assert.equal(await renderedText(renderer, '#reply', 'First chunk and second chunk'), true);
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
-    renderer?.close();
-    if (browser.exitCode === null) browser.kill();
-    await stopped;
-    await rm(dir, { recursive: true, force: true });
+    const cleanupErrors = [];
+    try { renderer?.close(); } catch (error) { cleanupErrors.push(error); }
+    try {
+      if (browser.exitCode === null) browser.kill();
+      const exitTimeout = new AbortController();
+      try {
+        await Promise.race([stopped, pause(3000, undefined, { signal: exitTimeout.signal }).catch(() => {})]);
+      } finally {
+        exitTimeout.abort();
+      }
+    } catch (error) { cleanupErrors.push(error); }
+    try { await removeTempDir(dir); } catch (error) { cleanupErrors.push(error); }
+    if (cleanupErrors.length) {
+      if (primaryError) console.warn('cleanup warning:', cleanupErrors.map(error => error.message).join('; '));
+      else throw cleanupErrors[0];
+    }
   }
 });

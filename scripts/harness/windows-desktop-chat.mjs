@@ -16,6 +16,23 @@ const first = 'Packaged stream first half';
 const second = ' — packaged stream second half';
 const full = first + second;
 const debugLogs = [];
+const lockedCodes = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM', 'EACCES']);
+
+async function removeTempDir(dir) {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    try {
+      await rm(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (!lockedCodes.has(error.code)) throw error;
+      if (attempt === 29) {
+        console.warn(`warning: temporary profile still locked after wait: ${dir} (${error.code})`);
+        return;
+      }
+      await pause(100);
+    }
+  }
+}
 
 async function freePort() {
   const probe = createServer();
@@ -72,6 +89,7 @@ await writeFile(join(profile, 'config.yaml'), config, 'utf8');
 
 let child;
 let renderer;
+let primaryError;
 try {
   let port = await freePort();
   child = launch(port);
@@ -111,15 +129,28 @@ try {
   assert.equal(fixture.accepted, 1, 'restart must not make another provider request');
   console.log('PASS: packaged renderer restored persisted reply after restart without another provider turn');
 } catch (error) {
+  primaryError = error;
   console.error('Renderer debugging tail:', debugLogs.join('').slice(-3000));
   throw error;
 } finally {
-  fixture.releaseTail();
-  try { renderer?.close(); } catch {}
-  if (child && child.exitCode === null) {
-    child.kill();
-    await Promise.race([new Promise(resolve => child.once('exit', resolve)), pause(3000)]);
+  const cleanupErrors = [];
+  try { fixture.releaseTail(); } catch (error) { cleanupErrors.push(error); }
+  try { renderer?.close(); } catch (error) { cleanupErrors.push(error); }
+  try {
+    if (child && child.exitCode === null) {
+      child.kill();
+      const exitTimeout = new AbortController();
+      try {
+        await Promise.race([new Promise(resolve => child.once('exit', resolve)), pause(3000, undefined, { signal: exitTimeout.signal }).catch(() => {})]);
+      } finally {
+        exitTimeout.abort();
+      }
+    }
+  } catch (error) { cleanupErrors.push(error); }
+  try { await fixture.close(); } catch (error) { cleanupErrors.push(error); }
+  try { await removeTempDir(profile); } catch (error) { cleanupErrors.push(error); }
+  if (cleanupErrors.length) {
+    if (primaryError) console.warn('cleanup warning:', cleanupErrors.map(error => error.message).join('; '));
+    else throw cleanupErrors[0];
   }
-  await fixture.close();
-  await rm(profile, { recursive: true, force: true }).catch(() => {});
 }

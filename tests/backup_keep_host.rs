@@ -1,5 +1,19 @@
 use hermes_agent_rs::backup_keep_host::*;
 use serde_json::json;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn temp_home(label: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "hermes-backup-keep-host-{label}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
 
 #[test]
 fn env_merge_keeps_archive_lines_and_overlays_host_owned_keys() {
@@ -154,4 +168,86 @@ fn host_owned_json_lists_only_host_keys() {
     );
     assert_eq!(j.0["platforms"]["telegram"]["enabled"], json!(false));
     assert_eq!(j.1, vec!["Telegram".to_owned()]);
+}
+
+#[test]
+fn import_record_parse_preserves_copy_kind_and_result_and_rejects_bad_shapes() {
+    let raw = json!({
+        "action_id": "copy",
+        "pid": 12,
+        "kind": "profiles",
+        "result": {"created": [{"name": "laptop"}]},
+    });
+    let entry = import_record::ImportEntry::parse(&raw).expect("copy record parses");
+    assert_eq!(entry.kind.as_deref(), Some("profiles"));
+    assert_eq!(entry.result, Some(json!({"created": [{"name": "laptop"}]})));
+    let roundtrip = entry.to_json();
+    assert_eq!(roundtrip["kind"], json!("profiles"));
+    assert_eq!(
+        roundtrip["result"],
+        json!({"created": [{"name": "laptop"}]})
+    );
+    assert_eq!(
+        import_record::ImportEntry::parse(&roundtrip).unwrap(),
+        entry
+    );
+
+    for raw in [
+        json!({"pid": 12, "kind": 5}),
+        json!({"pid": 12, "result": []}),
+        json!({"pid": 12, "result": "not-an-object"}),
+    ] {
+        assert!(
+            import_record::ImportEntry::parse(&raw).is_none(),
+            "{raw} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn import_record_copy_undo_record_outlives_later_imports() {
+    let home = temp_home("copy-undo");
+    import_record::register_in_process(&home, "copy", "profiles").expect("register copy");
+    import_record::register_in_process(&home, "undone-copy", "profiles")
+        .expect("register undone copy");
+    assert!(import_record::update_entry(&home, "copy", |entry| {
+        entry.exit_code = Some(0);
+        entry.result = Some(json!({"created": [{"name": "laptop"}]}));
+    })
+    .expect("update copy"));
+    assert!(import_record::update_entry(&home, "undone-copy", |entry| {
+        entry.exit_code = Some(0);
+        entry.result = Some(json!({
+            "created": [{"name": "old"}],
+            "undone": ["old"],
+        }));
+    })
+    .expect("update undone copy"));
+    assert!(
+        !import_record::update_entry(&home, "missing", |_| {}).expect("missing action is a no-op")
+    );
+
+    for index in 0..25 {
+        let action_id = format!("later-{index}");
+        import_record::register_in_process(&home, &action_id, "profiles-undo")
+            .expect("register later");
+        import_record::update_entry(&home, &action_id, |entry| {
+            entry.exit_code = Some(0);
+        })
+        .expect("finish later");
+    }
+
+    let copy = import_record::find(&home, "copy").expect("outstanding copy survives pruning");
+    assert_eq!(copy.kind.as_deref(), Some("profiles"));
+    assert_eq!(copy.result, Some(json!({"created": [{"name": "laptop"}]})));
+    assert!(
+        import_record::find(&home, "undone-copy").is_none(),
+        "a fully undone copy ages out like any import"
+    );
+    assert!(
+        import_record::find(&home, "later-0").is_none(),
+        "ordinary history still keeps only the newest window"
+    );
+    assert_eq!(import_record::read_record(&home).len(), 21);
+    let _ = std::fs::remove_dir_all(&home);
 }

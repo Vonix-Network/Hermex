@@ -797,6 +797,14 @@ pub mod import_record {
         }
     }
 
+    fn optional_object(value: Option<&Value>) -> Option<Option<Value>> {
+        match value {
+            None | Some(Value::Null) => Some(None),
+            Some(value) if value.is_object() => Some(Some(value.clone())),
+            Some(_) => None,
+        }
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct ImportEntry {
         pub action_id: Option<String>,
@@ -807,6 +815,10 @@ pub mod import_record {
         pub exit_code: Option<i32>,
         pub source: Option<String>,
         pub plain_restore_started: bool,
+        /// `"profiles"`: agents added beside this machine's own; `result` holds
+        /// what it created, so its undo removes exactly those.
+        pub kind: Option<String>,
+        pub result: Option<Value>,
     }
 
     impl ImportEntry {
@@ -818,6 +830,8 @@ pub mod import_record {
             let undo_archive = optional_string(object.get("undo_archive"))?;
             let exit_code = optional_i32(object.get("exit_code"))?;
             let source = optional_string(object.get("source"))?;
+            let kind = optional_string(object.get("kind"))?;
+            let result = optional_object(object.get("result"))?;
             let keep_host = object.get("keep_host").is_some_and(truthy);
             // Older records cannot rule out partial writes.
             let plain_restore_started = object
@@ -833,6 +847,8 @@ pub mod import_record {
                 exit_code,
                 source,
                 plain_restore_started,
+                kind,
+                result,
             })
         }
 
@@ -846,6 +862,8 @@ pub mod import_record {
                 "exit_code": self.exit_code,
                 "source": &self.source,
                 "plain_restore_started": self.plain_restore_started,
+                "kind": &self.kind,
+                "result": &self.result,
             })
         }
 
@@ -1054,19 +1072,62 @@ pub mod import_record {
         result
     }
 
+    fn name_text(value: Option<&Value>) -> String {
+        match value {
+            None | Some(Value::Null) => "None".to_owned(),
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Bool(value)) => {
+                if *value {
+                    "True".to_owned()
+                } else {
+                    "False".to_owned()
+                }
+            }
+            Some(Value::Number(number)) => number.to_string(),
+            Some(other) => other.to_string(),
+        }
+    }
+
+    /// A copy of agents (`kind="profiles"`) with an agent its Undo has not
+    /// removed: its entry is that Undo's only record, so it is never pruned
+    /// like replacement history.
+    fn undo_outstanding(entry: &ImportEntry) -> bool {
+        if entry.kind.as_deref() != Some("profiles") {
+            return false;
+        }
+        let Some(result) = entry.result.as_ref().and_then(Value::as_object) else {
+            return false;
+        };
+        let undone: std::collections::BTreeSet<String> = result
+            .get("undone")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|name| name_text(Some(name)))
+            .collect();
+        result
+            .get("created")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .any(|item| !undone.contains(&name_text(item.get("name"))))
+    }
+
     fn write_entries_unlocked(home: &Path, entries: &[ImportEntry]) -> std::io::Result<()> {
         let keep_start = entries.len().saturating_sub(KEPT);
         let mut retained: Vec<&ImportEntry> = entries[..keep_start]
             .iter()
-            .filter(|entry| entry.live())
+            .filter(|entry| entry.live() || undo_outstanding(entry))
             .collect();
         retained.extend(entries[keep_start..].iter());
         let payload = Value::Array(retained.iter().map(|entry| entry.to_json()).collect());
         atomic_json_write(&record_path(home), &payload)
     }
 
-    /// Persist *entries*, keeping every live entry outside the newest [`KEPT`]
-    /// window so a burst of starts cannot evict an active import reservation.
+    /// Persist *entries*, keeping every live entry and every outstanding copy
+    /// outside the newest [`KEPT`] window so a burst of starts cannot evict an
+    /// active import reservation or the record an Undo still needs.
     pub fn write_record(home: &Path, entries: &[ImportEntry]) -> std::io::Result<()> {
         let _lock = lock_record(home)?;
         write_entries_unlocked(home, entries)
@@ -1088,11 +1149,54 @@ pub mod import_record {
             exit_code: None,
             source: None,
             plain_restore_started: false,
+            kind: None,
+            result: None,
         };
         let _lock = lock_record(home)?;
         let mut entries = read_record(home);
         entries.push(entry);
         write_entries_unlocked(home, &entries)
+    }
+
+    /// An operation this dashboard runs itself (no child): live while this
+    /// process runs and it has no exit code, so it holds the one-import-at-a-
+    /// time reservation.
+    pub fn register_in_process(home: &Path, action_id: &str, kind: &str) -> std::io::Result<()> {
+        let pid = std::process::id() as i64;
+        let entry = ImportEntry {
+            action_id: Some(action_id.to_owned()),
+            pid,
+            start_time: process_start_time(pid),
+            keep_host: false,
+            undo_archive: None,
+            exit_code: None,
+            source: None,
+            plain_restore_started: false,
+            kind: Some(kind.to_owned()),
+            result: Some(json!({})),
+        };
+        let _lock = lock_record(home)?;
+        let mut entries = read_record(home);
+        entries.push(entry);
+        write_entries_unlocked(home, &entries)
+    }
+
+    /// Apply *change* to the newest entry *action_id* names; false when absent.
+    pub fn update_entry(
+        home: &Path,
+        action_id: &str,
+        change: impl FnOnce(&mut ImportEntry),
+    ) -> std::io::Result<bool> {
+        let _lock = lock_record(home)?;
+        let mut entries = read_record(home);
+        for entry in entries.iter_mut().rev() {
+            if entry.action_id.as_deref() == Some(action_id) {
+                change(entry);
+                write_entries_unlocked(home, &entries)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn update_own(home: &Path, change: impl FnOnce(&mut ImportEntry)) -> std::io::Result<()> {

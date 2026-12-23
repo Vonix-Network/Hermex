@@ -809,7 +809,7 @@ fn skill_manage_create_validation_and_success_shape() {
             "dir-name",
             &format!(
                 "A skill named 'dir-name' already exists at {}.",
-                home.home.join("skills/dir-name").to_string_lossy()
+                home.home.join("skills").join("dir-name").to_string_lossy()
             )
         )),
         "{duplicate}"

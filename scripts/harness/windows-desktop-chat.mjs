@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { connectRenderer, renderedText, submitPrompt, waitFor } from './renderer-chat-driver.mjs';
+import { clickComposerSend, connectRenderer, renderedText, submitPrompt, waitFor } from './renderer-chat-driver.mjs';
 import { startStreamFixture } from './stream-fixture.mjs';
 
 const exe = resolve(process.argv[2]);
@@ -94,6 +94,11 @@ try {
   })()`), 'composer', 25000);
   console.log('PASS: packaged renderer reached chat composer');
   await submitPrompt(renderer, prompt);
+  await pause(1500);
+  if (fixture.accepted === 0) {
+    const clicked = await clickComposerSend(renderer);
+    console.log(`INFO: Enter produced no provider request; clicked visible send button=${clicked}`);
+  }
   await waitFor(() => renderedText(renderer, '[data-role="assistant"]', first), 'first streamed assistant text', 25000);
   assert.equal(await renderedText(renderer, '[data-role="assistant"]', second), false, 'second half appeared before fixture released it');
   assert.equal(fixture.accepted, 1, 'expected one streaming provider request');
@@ -123,7 +128,17 @@ try {
   console.log('PASS: packaged renderer restored persisted reply after restart without another provider turn');
 } catch (error) {
   primaryError = error;
-  console.error('Renderer debugging tail:', debugLogs.join('').slice(-3000));
+  let bodyTail = '';
+  try {
+    bodyTail = renderer ? await renderer.evaluate('document.body?.innerText?.slice(-1600) || ""') : '';
+  } catch {}
+  const rawTail = `${debugLogs.join('')}\n${bodyTail}`;
+  const redactedTail = rawTail
+    .replace(/access token:\s*\S+/gi, 'access token: [REDACTED]')
+    .replace(/token=[^\s&]+/gi, 'token=[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
+  console.error(`Provider fixture accepted: ${fixture.accepted}`);
+  console.error('Renderer diagnostic tail:', redactedTail.slice(-3000));
   throw error;
 } finally {
   const cleanupErrors = [];

@@ -85,3 +85,18 @@ export async function submitPrompt(renderer, prompt, selector = '[data-slot="com
 export function renderedText(renderer, selector, expected) {
   return renderer.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.innerText.includes(${JSON.stringify(expected)}))`);
 }
+
+export function clickComposerSend(renderer, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
+  return renderer.evaluate(`(() => {
+    const editor = document.querySelector(${JSON.stringify(selector)});
+    const scope = editor?.closest('form') || editor?.parentElement?.parentElement || document;
+    const buttons = [...scope.querySelectorAll('button')].filter(button => {
+      if (!button.getClientRects().length || button.disabled) return false;
+      const label = (button.getAttribute('aria-label') || '').toLowerCase();
+      return button.type === 'submit' || button.classList.contains('portal-composer-send') || label.includes('send');
+    });
+    if (!buttons.length) return false;
+    buttons[0].click();
+    return true;
+  })()`);
+}

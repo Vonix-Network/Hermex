@@ -16,6 +16,7 @@ const first = 'Packaged stream first half';
 const second = ' — packaged stream second half';
 const full = first + second;
 const debugLogs = [];
+const fixedDebugPort = Number(process.env.HERMEX_CDP_PORT) || 0;
 const lockedCodes = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM', 'EACCES']);
 
 async function removeTempDir(dir) {
@@ -35,6 +36,7 @@ async function removeTempDir(dir) {
 }
 
 async function freePort() {
+  if (fixedDebugPort > 0) return fixedDebugPort;
   const probe = createServer();
   await new Promise((resolve, reject) => {
     probe.once('error', reject);
@@ -52,7 +54,6 @@ function launch(port, extraEnv) {
       HERMEX_HOME: profile,
       HERMES_HOME: decoy,
       WEBVIEW2_USER_DATA_FOLDER: join(profile, 'webview2-test'),
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-allow-origins=*`,
       ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -52,6 +52,27 @@ Write-Host "PASS: desktop archive SHA-256 matches sidecar ($actualHash)"
 $existing = @(Get-Process -Name "hermex-desktop" -ErrorAction SilentlyContinue)
 if ($existing.Count -ne 0) { throw "FAIL: pre-existing hermex-desktop process is running" }
 
+$regPath = "HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+$regName = "hermex-desktop.exe"
+$hadKey = Test-Path -LiteralPath $regPath
+$hadValue = $false
+$previousValue = $null
+if ($hadKey) {
+    $previous = Get-ItemProperty -LiteralPath $regPath -Name $regName -ErrorAction SilentlyContinue
+    if ($null -ne $previous) {
+        $previousValue = $previous.$regName
+        $hadValue = $true
+    }
+}
+$debugListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+$debugListener.Start()
+try {
+    $debugPort = ([System.Net.IPEndPoint]$debugListener.LocalEndpoint).Port
+} finally {
+    $debugListener.Stop()
+}
+$previousCdpEnv = [Environment]::GetEnvironmentVariable("HERMEX_CDP_PORT", "Process")
+
 $tempBase = if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
 $sandboxRoot = Join-Path $tempBase ("hermex-desktop-chat-" + [guid]::NewGuid().ToString("N"))
 $extractDir = Join-Path $sandboxRoot "extract"
@@ -73,7 +94,10 @@ try {
     $nodeScript = Join-Path $PSScriptRoot "windows-desktop-chat.mjs"
     if (-not (Test-Path -LiteralPath $nodeScript -PathType Leaf)) { throw "FAIL: missing $nodeScript" }
     $node = Get-Command node -ErrorAction Stop
-    Write-Host "Launching packaged desktop chat test: $exePath"
+    New-Item -Path $regPath -Force | Out-Null
+    Set-ItemProperty -LiteralPath $regPath -Name $regName -Value "--remote-debugging-port=$debugPort --remote-allow-origins=* --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+    $env:HERMEX_CDP_PORT = "$debugPort"
+    Write-Host "Launching packaged desktop chat test: $exePath (loopback CDP port $debugPort)"
     & $node.Source $nodeScript $exePath $profileDir $decoyDir
     if ($LASTEXITCODE -ne 0) { throw "FAIL: packaged desktop chat test exited $LASTEXITCODE" }
     $decoySnapshotAfter = Get-DirectorySnapshot $decoyDir
@@ -83,6 +107,20 @@ try {
     Write-Host "PASS: packaged desktop chat/restart test completed"
 }
 finally {
+    if ($hadValue) {
+        Set-ItemProperty -LiteralPath $regPath -Name $regName -Value $previousValue -ErrorAction SilentlyContinue
+    } else {
+        Remove-ItemProperty -LiteralPath $regPath -Name $regName -ErrorAction SilentlyContinue
+        if (-not $hadKey -and (Test-Path -LiteralPath $regPath)) {
+            $remaining = @(Get-Item -LiteralPath $regPath).Property
+            if ($remaining.Count -eq 0) { Remove-Item -LiteralPath $regPath -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    if ($null -eq $previousCdpEnv) {
+        Remove-Item Env:HERMEX_CDP_PORT -ErrorAction SilentlyContinue
+    } else {
+        Set-Item Env:HERMEX_CDP_PORT -Value $previousCdpEnv -ErrorAction SilentlyContinue
+    }
     if (Test-Path -LiteralPath $sandboxRoot) {
         try { Remove-Item -LiteralPath $sandboxRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}
     }

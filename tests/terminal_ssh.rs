@@ -135,8 +135,13 @@ fn fake_ssh(
         let stderr_ps = ps_quote(&stderr_path.to_string_lossy());
         let script = format!(
             "$utf8 = New-Object System.Text.UTF8Encoding($false)\r\n\
-             [System.IO.File]::AppendAllText({log}, \"@@CALL`n\", $utf8)\r\n\
-             foreach ($arg in $args) {{ [System.IO.File]::AppendAllText({log}, $arg + \"`n\", $utf8) }}\r\n\
+             function Append-Line([string]$text) {{ [System.IO.File]::AppendAllText({log}, $text + \"`n\", $utf8) }}\r\n\
+             Append-Line '@@CALL'\r\n\
+             $dash = [Array]::IndexOf($args, '--')\r\n\
+             if ($dash -ge 0 -and $args.Length -gt ($dash + 2)) {{\r\n\
+               for ($i = 0; $i -le ($dash + 1); $i++) {{ Append-Line $args[$i] }}\r\n\
+               Append-Line (($args[($dash + 2)..($args.Length - 1)]) -join ' ')\r\n\
+             }} else {{ foreach ($arg in $args) {{ Append-Line $arg }} }}\r\n\
              [Console]::Out.Write([System.IO.File]::ReadAllText({stdout}))\r\n\
              [Console]::Out.Flush()\r\n\
              [Console]::Error.Write([System.IO.File]::ReadAllText({stderr}))\r\n\
@@ -176,8 +181,15 @@ fn fake_ssh_executor(fixture: &Fixture, log: &Path, remote_root: &Path) -> PathB
         let template = r#"$ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::AppendAllText(__LOG__, "@@CALL`n", $utf8)
-foreach ($arg in $args) { [System.IO.File]::AppendAllText(__LOG__, $arg + "`n", $utf8) }
-$cmd = $args[$args.Length - 1]
+function Append-Line([string]$text) { [System.IO.File]::AppendAllText(__LOG__, $text + "`n", $utf8) }
+$dash = [Array]::IndexOf($args, '--')
+if ($dash -ge 0 -and $args.Length -gt ($dash + 2)) {
+  for ($i = 0; $i -le ($dash + 1); $i++) { Append-Line $args[$i] }
+  $cmd = ($args[($dash + 2)..($args.Length - 1)]) -join ' '
+} else {
+  foreach ($arg in $args) { Append-Line $arg }
+  $cmd = $args[$args.Length - 1]
+}
 $remotePrefix = '/srv/work'
 $localRoot = __ROOT__
 function Convert-Remote([string]$p) {
@@ -274,8 +286,13 @@ fn fake_ssh_control(fixture: &Fixture, log: &Path, state: &Path) -> PathBuf {
         let fail_ps = ps_quote(&state.join("fail-first").to_string_lossy());
         let script = format!(
             "$utf8 = New-Object System.Text.UTF8Encoding($false)\r\n\
-             [System.IO.File]::AppendAllText({log}, \"@@CALL`n\", $utf8)\r\n\
-             foreach ($arg in $args) {{ [System.IO.File]::AppendAllText({log}, $arg + \"`n\", $utf8) }}\r\n\
+             function Append-Line([string]$text) {{ [System.IO.File]::AppendAllText({log}, $text + \"`n\", $utf8) }}\r\n\
+             Append-Line '@@CALL'\r\n\
+             $dash = [Array]::IndexOf($args, '--')\r\n\
+             if ($dash -ge 0 -and $args.Length -gt ($dash + 2)) {{\r\n\
+               for ($i = 0; $i -le ($dash + 1); $i++) {{ Append-Line $args[$i] }}\r\n\
+               Append-Line (($args[($dash + 2)..($args.Length - 1)]) -join ' ')\r\n\
+             }} else {{ foreach ($arg in $args) {{ Append-Line $arg }} }}\r\n\
              if ($args.Length -ge 1 -and $args[0] -ceq '-O') {{ exit 0 }}\r\n\
              $n = 0\r\n\
              if ([System.IO.File]::Exists({counter})) {{\r\n\

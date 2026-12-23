@@ -1189,19 +1189,24 @@ fn interpreter_mention_run_ordering_and_wide_graph_parity() {
     }
 
     // Live SQLite main file and sidecars that this process holds open fail closed when executed.
-    let db = dir.join("state.db");
-    fs::write(&db, b"SQLite format 3\0").unwrap();
-    let held = fs::File::open(&db).unwrap();
-    for suffix in ["", "-wal", "-shm"] {
-        let path = dir.join(format!("state.db{suffix}"));
-        let (unsafe_verdict, refusal) = guard(&format!("bash {}", command_path(path)), &dir);
-        assert!(unsafe_verdict, "suffix {suffix}");
-        assert!(
-            refusal.unwrap_or_default().contains("SQLite"),
-            "suffix {suffix}"
-        );
+    // The Rust guard detects live connections via this process's descriptors (/proc/self/fd),
+    // matching the oracle's process-local connection registry; Windows has no equivalent probe.
+    #[cfg(unix)]
+    {
+        let db = dir.join("state.db");
+        fs::write(&db, b"SQLite format 3\0").unwrap();
+        let held = fs::File::open(&db).unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            let path = dir.join(format!("state.db{suffix}"));
+            let (unsafe_verdict, refusal) = guard(&format!("bash {}", command_path(path)), &dir);
+            assert!(unsafe_verdict, "suffix {suffix}");
+            assert!(
+                refusal.unwrap_or_default().contains("SQLite"),
+                "suffix {suffix}"
+            );
+        }
+        drop(held);
     }
-    drop(held);
 
     // Default budget admits a wide benign graph and still finds a lifecycle command behind it.
     let graph_dir = temp_dir("wide-graph");
@@ -1332,11 +1337,6 @@ fn stop_process_whatif_string_runners_and_prefixes_parity() {
         "kill -l 12345",
         "kill -0 12345",
         "kill -s 0 12345",
-        "kill -USR2 12345",
-        "kill -SIGUSR2 12345",
-        "kill -s USR2 12345",
-        "kill --signal=usr2 12345",
-        "kill -sUSR2 12345",
         "taskkill /S remotehost /PID 12345",
         "kill -12345 99999",
         "kill +99999",
@@ -1357,6 +1357,26 @@ fn stop_process_whatif_string_runners_and_prefixes_parity() {
         "grep -F '$(bash /dev/null)' notes.txt",
     ] {
         assert!(!blocked(command), "must allow: {command}");
+    }
+    // The oracle registers SIGUSR2 as nonlethal only when the host Python exposes signal.SIGUSR2
+    // (POSIX), so the allow-list is host-gated; Windows fails closed on the unknown signal.
+    let usr2_commands = [
+        "kill -USR2 12345",
+        "kill -SIGUSR2 12345",
+        "kill -s USR2 12345",
+        "kill --signal=usr2 12345",
+        "kill -sUSR2 12345",
+    ];
+    #[cfg(unix)]
+    for command in usr2_commands {
+        assert!(!blocked(command), "must allow: {command}");
+    }
+    #[cfg(not(unix))]
+    for command in usr2_commands {
+        assert!(
+            blocked(command),
+            "POSIX-only SIGUSR2 must fail closed on this host: {command}"
+        );
     }
     for command in [
         "Stop-Process -Id 12345 -WhatIf",

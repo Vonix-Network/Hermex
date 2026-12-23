@@ -218,11 +218,24 @@ try {
     .replace(/token=[^\s&]+/gi, 'token=[REDACTED]')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
   console.error(`Provider fixture accepted: ${fixture.accepted}`);
+  const diagnosticCandidates = [
+    profile,
+    join(process.env.USERPROFILE || '', '.hermex'),
+    join(process.env.HOME || '', '.hermex'),
+  ];
+  for (const dir of [...new Set(diagnosticCandidates)]) {
+    try {
+      const gatewayDiagnostic = await readFile(join(dir, 'gateway-provider-diagnostic.txt'), 'utf8');
+      console.error(`Gateway provider diagnostic (${dir}):`, gatewayDiagnostic.trim());
+    } catch (readError) {
+      if (readError.code !== 'ENOENT') console.error(`Gateway provider diagnostic read error (${dir}):`, readError.message);
+    }
+  }
   try {
-    const gatewayDiagnostic = await readFile(join(profile, 'gateway-provider-diagnostic.txt'), 'utf8');
-    console.error('Gateway provider diagnostic:', gatewayDiagnostic.trim());
+    const profileConfig = await readFile(join(profile, 'config.yaml'), 'utf8');
+    console.error('Profile config after launch:', profileConfig.replace(/access[-_ ]?token[^\n]*/gi, '[REDACTED]').trim());
   } catch (readError) {
-    if (readError.code !== 'ENOENT') console.error('Gateway provider diagnostic read error:', readError.message);
+    console.error('Profile config read after launch failed:', readError.code || readError.message);
   }
   console.error('Renderer diagnostic tail:', redactedTail.slice(-3000));
   throw error;

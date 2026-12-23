@@ -1853,7 +1853,7 @@ async fn prompt_suggestion_emits_after_a_cached_second_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn slash_exec_unavailable_and_interrupt_admission_replaces_the_active_turn() {
+async fn slash_exec_serves_live_status_and_interrupt_admission_replaces_the_active_turn() {
     let fixture = fixture_server(vec![
         FixtureResponse {
             body: final_body("stale answer"),
@@ -1867,25 +1867,94 @@ async fn slash_exec_unavailable_and_interrupt_admission_replaces_the_active_turn
     let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
     let mut socket = connect_ready(&harness).await;
 
-    let unavailable = call_error(
-        &mut socket,
-        1,
-        "slash.exec",
-        json!({"session_id": "any", "command": "status"}),
-    )
-    .await;
-    assert_error_reason(&unavailable, -32601, "method_not_available");
-    assert_eq!(unavailable["data"]["method"], "slash.exec");
-
     let session_id = create_session(
         &mut socket,
-        2,
+        1,
         json!({"source": "tui", "toolsets": ["clarify"]}),
     )
     .await;
-    let first_receipt = call_ok(
+
+    let slash_status = call_ok(
+        &mut socket,
+        2,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/status"}),
+    )
+    .await;
+    let status_output = slash_status["output"].as_str().unwrap();
+    assert!(status_output.contains("Hermes TUI Status"));
+    assert!(status_output.contains(&format!("session_id: {session_id}")));
+    assert!(status_output.contains("profile: default"));
+    assert!(status_output.contains("model: gateway-core-fixture"));
+    assert!(status_output.contains("agent_running: no"));
+
+    // The leading slash is optional, and the read is answerable from live state without events.
+    let bare_status = call_ok(
         &mut socket,
         3,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "status"}),
+    )
+    .await;
+    assert_eq!(bare_status["output"].as_str().unwrap(), status_output);
+
+    let missing = call_error(
+        &mut socket,
+        4,
+        "slash.exec",
+        json!({"session_id": "any", "command": "/status"}),
+    )
+    .await;
+    assert_eq!(missing["code"], 4001);
+    assert_eq!(missing["message"], "not_found");
+
+    let wrong_profile = call_error(
+        &mut socket,
+        5,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/status", "profile": "other"}),
+    )
+    .await;
+    assert_error_reason(&wrong_profile, 4001, "profile_mismatch");
+
+    let worker_only = call_error(
+        &mut socket,
+        6,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/compress"}),
+    )
+    .await;
+    assert_error_reason(&worker_only, -32601, "method_not_available");
+    assert_eq!(worker_only["data"]["method"], "slash.exec");
+    assert_eq!(worker_only["data"]["capability"], "slash_command_worker");
+
+    let empty = call_error(
+        &mut socket,
+        7,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "   /   "}),
+    )
+    .await;
+    assert_error_reason(&empty, 4001, "invalid_params");
+    assert_eq!(empty["data"]["field"], "command");
+
+    let attached = call_error(
+        &mut socket,
+        8,
+        "slash.exec",
+        json!({
+            "session_id": session_id,
+            "command": "/status",
+            "attachments": [{"path": "/tmp/not-staged.png", "mime": "image/png"}]
+        }),
+    )
+    .await;
+    assert_error_reason(&attached, 4001, "invalid_params");
+    assert_eq!(attached["data"]["field"], "attachments");
+
+    let first_receipt = call_ok(
+        &mut socket,
+        9,
         "prompt.submit",
         json!({"session_id": session_id, "text": "old direction", "input_id": "int-1"}),
     )
@@ -1897,7 +1966,7 @@ async fn slash_exec_unavailable_and_interrupt_admission_replaces_the_active_turn
 
     let replacement = call_ok(
         &mut socket,
-        4,
+        10,
         "prompt.submit",
         json!({
             "session_id": session_id,

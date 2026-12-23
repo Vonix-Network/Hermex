@@ -1217,6 +1217,21 @@ pub struct SessionStatusResult {
     pub output: String,
 }
 
+/// `tui_gateway/contracts/tools_commands.py::SlashExecParams`. `command` carries the raw slash
+/// input (`/status`, `status`, `/status with args`); the leading slash is optional.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlashExecParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    pub command: String,
+    #[serde(default)]
+    pub ask_owner: Option<String>,
+    #[serde(default)]
+    pub attachments: Option<Vec<Attachment>>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionStatsParams {
@@ -6250,11 +6265,10 @@ fn dispatch_request(
             "command.observe",
             "command_hooks",
         )),
-        "slash.exec" => Err(method_not_available_response(
-            id,
-            "slash.exec",
-            "slash_command_worker",
-        )),
+        "slash.exec" => match typed_params_strict::<SlashExecParams>(&id, request.params) {
+            Ok(params) => state.slash_exec(id, params, connection),
+            Err(error) => Err(error),
+        },
         "worker.register" | "worker.adopt" | "worker.persist" => Err(unsupported_host_response(
             id,
             &request.method,
@@ -8632,6 +8646,18 @@ impl GatewayState {
             .get(&params.session_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
         self.check_session_access(connection, session, &id)?;
+        Ok((
+            success_response(
+                id,
+                SessionStatusResult {
+                    output: self.session_status_output(session),
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn session_status_output(&self, session: &SessionRecord) -> String {
         let totals = self.session_usage_totals(session);
         let started = chrono::DateTime::<chrono::Utc>::from_timestamp(session.started_at as i64, 0)
             .map(|value| value.format("%Y-%m-%d %H:%M:%S UTC").to_string())
@@ -8640,7 +8666,7 @@ impl GatewayState {
             chrono::DateTime::<chrono::Utc>::from_timestamp(session.last_active_at as i64, 0)
                 .map(|value| value.format("%Y-%m-%d %H:%M:%S UTC").to_string())
                 .unwrap_or_else(|| session.last_active_at.to_string());
-        let output = [
+        [
             "Hermes TUI Status".to_owned(),
             String::new(),
             format!("session_id: {}", session.id),
@@ -8678,11 +8704,58 @@ impl GatewayState {
                 }
             ),
         ]
-        .join("\n");
-        Ok((
-            success_response(id, SessionStatusResult { output }),
-            Vec::new(),
-        ))
+        .join("\n")
+    }
+
+    /// `slash.exec`: live-owned slash commands answer from gateway state. Mirrors the oracle's
+    /// session admission (`gateway/session_commands.py::execute_command`): every command requires
+    /// `session:read`, the requested profile, an existing session and session ownership. Commands
+    /// that need the CLI slash worker stay explicitly unavailable; nothing is faked.
+    fn slash_exec(
+        &self,
+        id: JsonRpcId,
+        params: SlashExecParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        let command = params.command.trim();
+        let body = command.strip_prefix('/').unwrap_or(command).trim_start();
+        let name = body
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if name.is_empty() {
+            return Err(invalid_params_field(
+                id,
+                "command",
+                "command must not be empty",
+            ));
+        }
+        if params.attachments.is_some() {
+            return Err(invalid_params_field(
+                id,
+                "attachments",
+                &format!("/{name} does not take attachments"),
+            ));
+        }
+        match name.as_str() {
+            "status" => Ok((
+                success_response(id, json!({"output": self.session_status_output(session)})),
+                Vec::new(),
+            )),
+            _ => Err(method_not_available_response(
+                id,
+                "slash.exec",
+                "slash_command_worker",
+            )),
+        }
     }
 
     fn session_stats(

@@ -128,6 +128,23 @@ fn start_backend() -> Result<BackendInfo, String> {
                 hermes_agent_rs::web_server::configured_provider_api_key(&home, &route.provider);
             Some(GatewayProviderConfig::new(base_url, route.model).with_api_key(api_key))
         });
+    if gateway_provider.is_none() {
+        let diagnostic = match hermes_agent_rs::config::load(&home, false) {
+            Ok(config) => match hermes_agent_rs::provider::route(&config, None, None) {
+                Ok(route) => format!(
+                    "route resolved provider={} model={} base_url={:?}",
+                    route.provider, route.model, route.base_url
+                ),
+                Err(error) => format!("route error: {error}"),
+            },
+            Err(error) => format!("config load error: {error}"),
+        };
+        eprintln!(
+            "hermex gateway provider unavailable; profile={} config={} ({diagnostic})",
+            home.home.display(),
+            home.config_path().display()
+        );
+    }
     let config = GatewayConfig {
         bind_addr: "127.0.0.1:0"
             .parse()

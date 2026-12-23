@@ -1738,6 +1738,88 @@ fn hidden_sessions_are_exempt_from_title_conflicts() {
 }
 
 #[test]
+fn session_counts_share_hidden_visibility_and_archived_recovery() {
+    let (root, home) = test_home("hidden-counts");
+    let store = SessionStore::open(&home).unwrap();
+    for (id, started_at) in [
+        ("visible", 10),
+        ("hidden", 20),
+        ("archived-visible", 30),
+        ("archived-hidden", 40),
+    ] {
+        store
+            .create_session_with_id(id, "default", "model", None, started_at)
+            .unwrap();
+        store
+            .append_message_at(id, "user", &format!("{id} payload"), started_at)
+            .unwrap();
+    }
+    store.archive_session("archived-visible", true).unwrap();
+    store.archive_session("archived-hidden", true).unwrap();
+    store.set_hidden("hidden", true).unwrap();
+    store.set_hidden("archived-hidden", true).unwrap();
+
+    let ids = |rows: Vec<hermes_agent_rs::persistence::SessionSummary>| {
+        rows.into_iter().map(|row| row.id).collect::<Vec<_>>()
+    };
+
+    // Oracle v1.0.7: SessionCountQuery includes hidden rows by default
+    // (storage/usage totals stay inclusive), while paired listings opt out.
+    assert_eq!(store.count_sessions().unwrap(), 4);
+    assert_eq!(store.count_sessions_filtered(true, false).unwrap(), 4);
+    assert_eq!(store.count_sessions_filtered(false, false).unwrap(), 2);
+    assert_eq!(
+        ids(store.list_filtered(10, 0, false).unwrap()),
+        ["archived-visible", "visible"]
+    );
+    assert_eq!(
+        ids(store.list_filtered(10, 0, true).unwrap()),
+        ["archived-hidden", "archived-visible", "hidden", "visible"]
+    );
+    assert_eq!(
+        store.list_filtered(10, 0, false).unwrap().len() as i64,
+        store.count_sessions_filtered(false, false).unwrap()
+    );
+
+    // Archived-only is the recovery view for hidden Bot Mode sessions: it keeps hidden rows
+    // reachable even when the caller's normal listing excludes them.
+    assert_eq!(store.count_sessions_filtered(false, true).unwrap(), 2);
+    assert_eq!(store.count_sessions_filtered(true, true).unwrap(), 2);
+    assert_eq!(
+        ids(store.list_archived_only(10, 0).unwrap()),
+        ["archived-hidden", "archived-visible"]
+    );
+    assert_eq!(
+        ids(store.list_archived_only(1, 1).unwrap()),
+        ["archived-visible"]
+    );
+    assert_eq!(
+        store.list_archived_only(10, 0).unwrap().len() as i64,
+        store.count_sessions_filtered(false, true).unwrap()
+    );
+
+    // Visibility changes update the counts; the default total remains inclusive.
+    store.set_hidden("visible", true).unwrap();
+    assert_eq!(store.count_sessions().unwrap(), 4);
+    assert_eq!(store.count_sessions_filtered(false, false).unwrap(), 1);
+    drop(store);
+
+    let reopened = SessionStore::open(&home).unwrap();
+    assert_eq!(reopened.count_sessions().unwrap(), 4);
+    assert_eq!(reopened.count_sessions_filtered(false, false).unwrap(), 1);
+    assert_eq!(reopened.count_sessions_filtered(false, true).unwrap(), 2);
+    assert!(reopened.delete_session("archived-hidden").unwrap());
+    assert_eq!(reopened.count_sessions().unwrap(), 3);
+    assert_eq!(reopened.count_sessions_filtered(false, true).unwrap(), 1);
+    assert_eq!(
+        ids(reopened.list_archived_only(10, 0).unwrap()),
+        ["archived-visible"]
+    );
+    drop(reopened);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn settle_auto_refusal_matches_v106_claim_and_refund_guards() {
     // Oracle: persistence/sqlite/authority/subagents.py::settle_auto_refusal (v1.0.6).
     let owner = 4242;

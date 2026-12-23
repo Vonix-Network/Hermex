@@ -1344,6 +1344,27 @@ impl SessionStore {
         offset: u32,
         include_hidden: bool,
     ) -> Result<Vec<SessionSummary>, AppError> {
+        self.list_filtered_by_archived(limit, offset, include_hidden, false)
+    }
+
+    /// Archived-only recovery listing (Oracle `SessionQuery.archived_only = True`). Hidden rows
+    /// are always included: this view exists so archived hidden sessions stay reachable even
+    /// when normal listings exclude them (#90946).
+    pub fn list_archived_only(
+        &self,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<SessionSummary>, AppError> {
+        self.list_filtered_by_archived(limit, offset, false, true)
+    }
+
+    fn list_filtered_by_archived(
+        &self,
+        limit: u32,
+        offset: u32,
+        include_hidden: bool,
+        archived_only: bool,
+    ) -> Result<Vec<SessionSummary>, AppError> {
         self.read_transaction(|connection| {
             let mut statement = connection.prepare(
                 "SELECT s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
@@ -1356,20 +1377,53 @@ impl SessionStore {
                                  THEN m.created_at ELSE s.started_at END) AS last_active_at
                  FROM sessions AS s
                  LEFT JOIN messages AS m ON m.session_id = s.id
-                 WHERE ?3 OR NOT EXISTS (
+                 WHERE (?3 OR ?4 OR NOT EXISTS (
                      SELECT 1 FROM state_meta AS hidden_meta
                      WHERE hidden_meta.key = 'session_hidden:' || s.id
-                       AND hidden_meta.value = '1')
+                       AND hidden_meta.value = '1'))
+                   AND (NOT ?4 OR s.archived = 1)
                  GROUP BY s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
                           s.end_reason, s.archived
                  ORDER BY last_active_at DESC, s.started_at DESC, s.id DESC
                  LIMIT ?1 OFFSET ?2",
             )?;
             let rows = statement.query_map(
-                params![limit, offset, include_hidden],
+                params![limit, offset, include_hidden, archived_only],
                 session_summary_from_row,
             )?;
             rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+        })
+    }
+
+    /// Count every stored session, including hidden rows. Mirrors Oracle v1.0.7
+    /// `SessionCountQuery` (`include_hidden = True` by default): storage and usage totals stay
+    /// inclusive while paired listings opt out of hidden rows.
+    pub fn count_sessions(&self) -> Result<i64, AppError> {
+        self.count_sessions_filtered(true, false)
+    }
+
+    /// Count sessions with the same visibility predicates as [`Self::list_filtered`] and
+    /// [`Self::list_archived_only`]. `archived_only` restricts to archived rows and always
+    /// includes hidden rows; otherwise hidden rows require `include_hidden`.
+    pub fn count_sessions_filtered(
+        &self,
+        include_hidden: bool,
+        archived_only: bool,
+    ) -> Result<i64, AppError> {
+        self.read_transaction(|connection| {
+            connection
+                .query_row(
+                    "SELECT COUNT(*)
+                     FROM sessions AS s
+                     WHERE (?1 OR ?2 OR NOT EXISTS (
+                         SELECT 1 FROM state_meta AS hidden_meta
+                         WHERE hidden_meta.key = 'session_hidden:' || s.id
+                           AND hidden_meta.value = '1'))
+                       AND (NOT ?2 OR s.archived = 1)",
+                    params![include_hidden, archived_only],
+                    |row| row.get(0),
+                )
+                .map_err(AppError::from)
         })
     }
 

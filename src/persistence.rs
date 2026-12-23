@@ -21,6 +21,10 @@ const ARCHIVE_SCHEMA_VERSION: i64 = 5;
 /// Schema v6: the durable archive flag before the sessions-list revision journal (v1.0.5).
 const SESSIONS_REVISION_SCHEMA_VERSION: i64 = 6;
 pub const SESSION_LIST_REVISION_KEY: &str = "sessions_list_revision";
+/// `state_meta` key prefix for durable session visibility (Oracle `sessions.hidden`). The v7
+/// schema keeps list-only flags in the existing key/value table, so hidden state needs no DDL
+/// version bump or schema-validation change.
+const SESSION_HIDDEN_KEY_PREFIX: &str = "session_hidden:";
 pub const SESSION_CHANGE_JOURNAL_ROWS: i64 = 4096;
 pub const REPLY_SURFACES: [&str; 3] = ["cli", "desktop", "tui"];
 /// Oracle `persistence.housekeeping.maintenance.SESSION_CHANGE_JOURNAL`.
@@ -392,6 +396,8 @@ pub struct SessionSummary {
     pub end_reason: Option<String>,
     /// Whether the session is archived (Oracle `sessions.archived`).
     pub archived: bool,
+    /// Whether the session is hidden from default listings (Oracle `sessions.hidden`).
+    pub hidden: bool,
     pub message_count: i64,
     /// Freshest of the session start and its newest message timestamp, as the oracle's
     /// `_sql_session_last_active` expression ranks a session. Message-write activity only:
@@ -1215,25 +1221,49 @@ impl SessionStore {
         })
     }
 
+    /// Default listing excludes hidden sessions, matching `SessionQuery.include_hidden = False`.
     pub fn list(&self, limit: u32) -> Result<Vec<SessionSummary>, AppError> {
-        self.list_page(limit, 0)
+        self.list_filtered(limit, 0, false)
     }
 
+    /// Default page listing excludes hidden sessions.
     pub fn list_page(&self, limit: u32, offset: u32) -> Result<Vec<SessionSummary>, AppError> {
+        self.list_filtered(limit, offset, false)
+    }
+
+    /// Bounded listing with explicit hidden-session visibility. `include_hidden = true` mirrors
+    /// `SessionQuery.include_hidden = True`; hidden rows always remain fetchable by id.
+    pub fn list_filtered(
+        &self,
+        limit: u32,
+        offset: u32,
+        include_hidden: bool,
+    ) -> Result<Vec<SessionSummary>, AppError> {
         self.read_transaction(|connection| {
             let mut statement = connection.prepare(
                 "SELECT s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
-                        s.end_reason, s.archived, COUNT(m.id),
+                        s.end_reason, s.archived,
+                        EXISTS (SELECT 1 FROM state_meta AS hidden_meta
+                                WHERE hidden_meta.key = 'session_hidden:' || s.id
+                                  AND hidden_meta.value = '1') AS hidden,
+                        COUNT(m.id),
                         MAX(CASE WHEN m.created_at > s.started_at
                                  THEN m.created_at ELSE s.started_at END) AS last_active_at
                  FROM sessions AS s
                  LEFT JOIN messages AS m ON m.session_id = s.id
+                 WHERE ?3 OR NOT EXISTS (
+                     SELECT 1 FROM state_meta AS hidden_meta
+                     WHERE hidden_meta.key = 'session_hidden:' || s.id
+                       AND hidden_meta.value = '1')
                  GROUP BY s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
                           s.end_reason, s.archived
                  ORDER BY last_active_at DESC, s.started_at DESC, s.id DESC
                  LIMIT ?1 OFFSET ?2",
             )?;
-            let rows = statement.query_map(params![limit, offset], session_summary_from_row)?;
+            let rows = statement.query_map(
+                params![limit, offset, include_hidden],
+                session_summary_from_row,
+            )?;
             rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
         })
     }
@@ -1260,6 +1290,41 @@ impl SessionStore {
     /// Alias matching the oracle gateway operation name.
     pub fn archive_session(&self, session_id: &str, archived: bool) -> Result<bool, AppError> {
         self.set_archived(session_id, archived)
+    }
+
+    /// Set or clear the durable hidden flag. Returns false when the session does not exist.
+    /// Hidden sessions stay resumable and deletable by id but are excluded from default listings,
+    /// title-conflict checks and empty-session sweeps, matching Oracle `sessions.hidden = 0` filters.
+    pub fn set_hidden(&self, session_id: &str, hidden: bool) -> Result<bool, AppError> {
+        self.write_transaction(|connection| {
+            let exists: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                params![session_id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Ok(false);
+            }
+            let key = format!("{SESSION_HIDDEN_KEY_PREFIX}{session_id}");
+            let currently_hidden: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM state_meta WHERE key = ?1 AND value = '1')",
+                params![&key],
+                |row| row.get(0),
+            )?;
+            if hidden {
+                connection.execute(
+                    "INSERT INTO state_meta(key, value) VALUES (?1, '1')
+                     ON CONFLICT(key) DO UPDATE SET value = '1'",
+                    params![&key],
+                )?;
+            } else {
+                connection.execute("DELETE FROM state_meta WHERE key = ?1", params![&key])?;
+            }
+            if currently_hidden != hidden {
+                bump_session_list_revision(connection, session_id)?;
+            }
+            Ok(true)
+        })
     }
 
     /// Permanently delete one session and its messages, usage rows, FTS entries and import
@@ -1328,6 +1393,10 @@ impl SessionStore {
                      SELECT 1 FROM sessions AS s
                      WHERE s.id = ?1 AND s.ended_at IS NOT NULL AND s.archived = 0
                        AND NOT EXISTS (SELECT 1 FROM messages AS m WHERE m.session_id = s.id)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM state_meta AS hidden_meta
+                           WHERE hidden_meta.key = 'session_hidden:' || s.id
+                             AND hidden_meta.value = '1')
                  )",
                 params![session_id],
                 |row| row.get(0),
@@ -2037,6 +2106,28 @@ impl SessionStore {
     ) -> Result<Option<Vec<String>>, AppError> {
         journaled_session_ids(&self.connection, since, revision)
     }
+}
+
+/// Mirror the sessions-list revision trigger for state stored outside the `sessions` table
+/// (hidden visibility), so cursors observe the change and invalidate cached listings.
+fn bump_session_list_revision(connection: &Connection, session_id: &str) -> Result<(), AppError> {
+    connection.execute(
+        "INSERT INTO state_meta(key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+        params![SESSION_LIST_REVISION_KEY],
+    )?;
+    connection.execute(
+        "INSERT OR REPLACE INTO sessions_change_journal(revision, session_id)
+         VALUES ((SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?1), ?2)",
+        params![SESSION_LIST_REVISION_KEY, session_id],
+    )?;
+    connection.execute(
+        "DELETE FROM sessions_change_journal
+         WHERE revision <= (SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?1) - ?2
+            OR revision > (SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?1)",
+        params![SESSION_LIST_REVISION_KEY, SESSION_CHANGE_JOURNAL_ROWS],
+    )?;
+    Ok(())
 }
 
 fn session_projection_revision(connection: &Connection) -> Result<Option<(i64, i64)>, AppError> {
@@ -3780,6 +3871,9 @@ fn query_session_summary(
         .query_row(
             "SELECT s.id, s.profile, s.model, s.title, s.started_at, s.ended_at,
                     s.end_reason, s.archived,
+                    EXISTS (SELECT 1 FROM state_meta AS hidden_meta
+                            WHERE hidden_meta.key = 'session_hidden:' || s.id
+                              AND hidden_meta.value = '1') AS hidden,
                     (SELECT COUNT(*) FROM messages AS m WHERE m.session_id = s.id),
                     MAX(s.started_at, COALESCE(
                         (SELECT MAX(m.created_at) FROM messages AS m WHERE m.session_id = s.id),
@@ -3803,8 +3897,9 @@ fn session_summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session
         ended_at: row.get(5)?,
         end_reason: row.get(6)?,
         archived: row.get(7)?,
-        message_count: row.get(8)?,
-        last_active_at: row.get(9)?,
+        hidden: row.get(8)?,
+        message_count: row.get(9)?,
+        last_active_at: row.get(10)?,
     })
 }
 
@@ -3823,6 +3918,10 @@ fn delete_session_rows(connection: &Connection, session_id: &str) -> Result<(), 
         "DELETE FROM usage WHERE session_id = ?1",
         params![session_id],
     )?;
+    connection.execute(
+        "DELETE FROM state_meta WHERE key = 'session_hidden:' || ?1",
+        params![session_id],
+    )?;
     connection.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
     Ok(())
 }
@@ -3832,6 +3931,10 @@ fn delete_empty_in_transaction(connection: &Connection) -> Result<Vec<String>, A
         "SELECT s.id FROM sessions AS s
          WHERE s.ended_at IS NOT NULL AND s.archived = 0
            AND NOT EXISTS (SELECT 1 FROM messages AS m WHERE m.session_id = s.id)
+           AND NOT EXISTS (
+               SELECT 1 FROM state_meta AS hidden_meta
+               WHERE hidden_meta.key = 'session_hidden:' || s.id
+                 AND hidden_meta.value = '1')
          ORDER BY s.id",
     )?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
@@ -3852,6 +3955,10 @@ fn prune_never_active_in_transaction(
          WHERE s.ended_at IS NULL AND s.title IS NULL AND s.archived = 0
            AND s.started_at < ?1
            AND NOT EXISTS (SELECT 1 FROM messages AS m WHERE m.session_id = s.id)
+           AND NOT EXISTS (
+               SELECT 1 FROM state_meta AS hidden_meta
+               WHERE hidden_meta.key = 'session_hidden:' || s.id
+                 AND hidden_meta.value = '1')
            AND NOT EXISTS (
                SELECT 1 FROM usage AS u
                WHERE u.session_id = s.id
@@ -3930,11 +4037,10 @@ fn is_removed_title_character(character: char) -> bool {
 
 /// Oracle `_resolve_title_conflict`: a title is exclusive across sessions. Every holder that is
 /// ended, has never received a message and is visible yields its title to the new session; any
-/// other holder keeps it and the create is refused (the caller's insert rolls back). The oracle
-/// also exempts archived rows, hidden rows and compression ancestors; those states are not modeled
-/// by this bounded schema, so they cannot reach this branch. Legacy stores can hold duplicates
-/// because earlier candidates did not constrain titles, so the whole holder set is judged rather
-/// than a single row.
+/// other holder keeps it and the create is refused (the caller's insert rolls back). Archived and
+/// hidden rows are exempt; compression ancestors are not modeled by this bounded schema. Legacy
+/// stores can hold duplicates because earlier candidates did not constrain titles, so the whole
+/// holder set is judged rather than a single row.
 fn claim_title(
     connection: &Connection,
     session_id: &str,
@@ -3946,6 +4052,10 @@ fn claim_title(
     let mut statement = connection.prepare(
         "SELECT id, ended_at FROM sessions
          WHERE title = ?1 AND id != ?2 AND archived = 0
+           AND NOT EXISTS (
+               SELECT 1 FROM state_meta AS hidden_meta
+               WHERE hidden_meta.key = 'session_hidden:' || sessions.id
+                 AND hidden_meta.value = '1')
          ORDER BY started_at, id",
     )?;
     let rows = statement.query_map(params![title, session_id], |row| {

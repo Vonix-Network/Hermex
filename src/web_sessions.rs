@@ -33,8 +33,9 @@ fn meta_entry<'a>(meta: &'a Map<String, Value>, session_id: &str) -> &'a Value {
         .unwrap_or_else(|| EMPTY.get_or_init(|| json!({})))
 }
 
-/// Sidecar flags exposed by the upstream desktop contract. The bounded session table has no
-/// columns for them; this file keeps PATCH results observable across detail/list reads.
+/// Sidecar flags exposed by the upstream desktop contract. `hidden` is also persisted durably
+/// in the store's `state_meta` for default-list filtering; the sidecar keeps all flags observable
+/// across non-owned detail/list reads.
 pub fn apply_session_meta(home: &ProfileHome, session: &mut Value) {
     let Some(id) = session.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return;
@@ -51,10 +52,18 @@ pub fn apply_session_meta(home: &ProfileHome, session: &mut Value) {
         "project_id",
         "project_membership",
     ] {
-        let value = entry.get(key).cloned().unwrap_or_else(|| match key {
+        let mut value = entry.get(key).cloned().unwrap_or_else(|| match key {
             "pinned" | "unread" | "hidden" => Value::Bool(false),
             _ => Value::Null,
         });
+        if key == "hidden"
+            && object
+                .get("hidden")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
+            value = Value::Bool(true);
+        }
         object.insert(key.to_owned(), value);
     }
 }
@@ -818,6 +827,11 @@ fn patch_session(request: &Request, home: &ProfileHome, session_id: &str) -> Res
             let Some(value) = raw.as_bool() else {
                 return detail(400, &format!("{key} must be a boolean"));
             };
+            if key == "hidden" {
+                if let Err(error) = store.set_hidden(session_id, value) {
+                    return detail(500, error.to_string());
+                }
+            }
             flags.insert(key.to_owned(), Value::Bool(value));
         }
     }

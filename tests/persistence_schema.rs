@@ -772,3 +772,82 @@ fn restart_mid_turn_replays_the_same_transcript() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+fn seed_v6_fixture(home: &ProfileHome) {
+    let connection = Connection::open(home.state_path()).unwrap();
+    let sql = format!(
+        "CREATE TABLE schema_version (version INTEGER NOT NULL);
+         INSERT INTO schema_version (version) VALUES (6);
+         {V2_SESSIONS};
+         ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+         {TOOL_MESSAGES};
+         {COMMON_INDEXES}
+         CREATE TABLE usage (
+             session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+             prompt_tokens INTEGER NOT NULL DEFAULT 0,
+             completion_tokens INTEGER NOT NULL DEFAULT 0,
+             cached_tokens INTEGER NOT NULL DEFAULT 0,
+             cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+             reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+             calls INTEGER NOT NULL DEFAULT 0,
+             priced_calls INTEGER NOT NULL DEFAULT 0,
+             unpriced_calls INTEGER NOT NULL DEFAULT 0,
+             cost_usd REAL NOT NULL DEFAULT 0
+         );
+         CREATE VIRTUAL TABLE message_fts USING fts5(
+             content,
+             tool_name,
+             tool_calls,
+             tokenize = 'unicode61 remove_diacritics 2'
+         );
+         INSERT INTO sessions (id, profile, model, title, started_at)
+             VALUES ('fixture-v6', 'default', 'fixture-model', 'fixture', 100);
+         INSERT INTO messages (session_id, role, content, created_at)
+             VALUES ('fixture-v6', 'user', 'fixture v6 message', 101);
+         INSERT INTO message_fts (rowid, content, tool_name, tool_calls)
+             SELECT id, content, COALESCE(tool_name, ''), COALESCE(tool_calls, '')
+             FROM messages;
+         PRAGMA user_version = 6;"
+    );
+    connection.execute_batch(&sql).unwrap();
+}
+
+#[test]
+fn v6_migration_keeps_hidden_filtering_in_state_meta_without_schema_drift() {
+    let (root, home) = test_home("v6-hidden");
+    seed_v6_fixture(&home);
+    assert_eq!(read_stamp(&home), (6, 6));
+
+    let store = SessionStore::open(&home).unwrap();
+    assert_eq!(read_stamp(&home), (7, 7));
+    assert!(
+        !store.get("fixture-v6").unwrap().unwrap().hidden,
+        "migrated v6 rows default to visible"
+    );
+    let fingerprint = schema_fingerprint(&home);
+    assert!(store.set_hidden("fixture-v6", true).unwrap());
+    assert_eq!(
+        schema_fingerprint(&home),
+        fingerprint,
+        "hidden filtering must use existing state_meta without altering the v7 schema"
+    );
+    assert_eq!(read_stamp(&home), (7, 7));
+    assert!(store.list(10).unwrap().is_empty());
+    let all = store.list_filtered(10, 0, true).unwrap();
+    assert_eq!(all.len(), 1);
+    assert!(all[0].hidden);
+    drop(store);
+
+    let reopened = SessionStore::open(&home).unwrap();
+    assert!(reopened.get("fixture-v6").unwrap().unwrap().hidden);
+    assert!(reopened.list(10).unwrap().is_empty());
+    assert_eq!(
+        reopened.resume("fixture-v6").unwrap().messages.len(),
+        1,
+        "hidden sessions remain resumable by id"
+    );
+    drop(reopened);
+    assert_eq!(read_stamp(&home), (7, 7));
+    assert_eq!(schema_fingerprint(&home), fingerprint);
+    fs::remove_dir_all(root).unwrap();
+}

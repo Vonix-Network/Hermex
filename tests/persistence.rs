@@ -1590,3 +1590,148 @@ fn storage_space_probes_and_reserve_round_trip() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn hidden_sessions_are_filtered_by_default_and_survive_reopen() {
+    let (root, home) = test_home("hidden-listing");
+    let store = SessionStore::open(&home).unwrap();
+    store
+        .create_session_with_id("visible", "default", "model", None, 10)
+        .unwrap();
+    store
+        .append_message_at("visible", "user", "visible payload", 10)
+        .unwrap();
+    store
+        .create_session_with_id("hidden", "default", "model", None, 20)
+        .unwrap();
+    store
+        .append_message_at("hidden", "user", "hidden payload", 20)
+        .unwrap();
+    store
+        .create_session_with_id("hidden-empty", "default", "model", None, 30)
+        .unwrap();
+    store
+        .end_session_at("hidden-empty", "agent_close", 31)
+        .unwrap();
+
+    assert!(!store.set_hidden("missing", true).unwrap());
+    let (before_revision, _) = store.session_projection_revision().unwrap().unwrap();
+    assert!(store.set_hidden("hidden", true).unwrap());
+    assert!(store.set_hidden("hidden-empty", true).unwrap());
+    let (revision, _) = store.session_projection_revision().unwrap().unwrap();
+    assert_eq!(revision, before_revision + 2);
+    assert_eq!(
+        store
+            .journaled_session_ids(before_revision, revision)
+            .unwrap(),
+        Some(vec!["hidden".to_owned(), "hidden-empty".to_owned()])
+    );
+    assert!(store.set_hidden("hidden", true).unwrap());
+    assert_eq!(
+        store.session_projection_revision().unwrap().unwrap().0,
+        revision,
+        "a no-op hidden write must not bump the list revision"
+    );
+
+    let hidden = store.get("hidden").unwrap().unwrap();
+    assert!(hidden.hidden);
+    assert!(store.resume("hidden").unwrap().session.hidden);
+    assert_eq!(store.resume("hidden").unwrap().messages.len(), 1);
+    assert!(!store.get("visible").unwrap().unwrap().hidden);
+
+    let visible_ids = |rows: Vec<hermes_agent_rs::persistence::SessionSummary>| {
+        rows.into_iter().map(|row| row.id).collect::<Vec<_>>()
+    };
+    assert_eq!(visible_ids(store.list(10).unwrap()), ["visible"]);
+    assert_eq!(visible_ids(store.list_page(10, 0).unwrap()), ["visible"]);
+    assert_eq!(
+        visible_ids(store.list_filtered(10, 0, false).unwrap()),
+        ["visible"]
+    );
+    assert_eq!(
+        visible_ids(store.list_filtered(10, 0, true).unwrap()),
+        ["hidden-empty", "hidden", "visible"]
+    );
+    assert_eq!(
+        visible_ids(store.list_filtered(1, 1, true).unwrap()),
+        ["hidden"]
+    );
+    assert!(store.list_filtered(1, 1, false).unwrap().is_empty());
+    assert!(
+        store
+            .list_filtered(10, 0, true)
+            .unwrap()
+            .iter()
+            .find(|row| row.id == "hidden")
+            .unwrap()
+            .hidden
+    );
+
+    // Hidden empty sessions are exempt from the empty-session sweeps, like the oracle.
+    assert!(!store.delete_if_empty("hidden-empty").unwrap());
+    assert!(store.delete_empty().unwrap().is_empty());
+    assert!(store.get("hidden-empty").unwrap().is_some());
+
+    // Visibility is durable across reopen and can be cleared again.
+    assert!(store.set_hidden("hidden", false).unwrap());
+    assert!(store.list(10).unwrap().iter().any(|row| row.id == "hidden"));
+    drop(store);
+    let reopened = SessionStore::open(&home).unwrap();
+    assert!(!reopened.get("hidden").unwrap().unwrap().hidden);
+    assert!(reopened.get("hidden-empty").unwrap().unwrap().hidden);
+    assert_eq!(
+        visible_ids(reopened.list(10).unwrap()),
+        ["hidden", "visible"]
+    );
+    assert!(reopened.set_hidden("hidden", true).unwrap());
+    drop(reopened);
+    let reopened = SessionStore::open(&home).unwrap();
+    assert_eq!(visible_ids(reopened.list(10).unwrap()), ["visible"]);
+    assert_eq!(
+        visible_ids(reopened.list_filtered(10, 0, true).unwrap()),
+        ["hidden-empty", "hidden", "visible"]
+    );
+    assert!(reopened.delete_session("hidden").unwrap());
+    drop(reopened);
+
+    let connection = Connection::open(home.state_path()).unwrap();
+    let hidden_keys: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM state_meta WHERE key = 'session_hidden:hidden'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(hidden_keys, 0, "deleting a session clears its hidden state");
+    drop(connection);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn hidden_sessions_are_exempt_from_title_conflicts() {
+    let (root, home) = test_home("hidden-title");
+    let store = SessionStore::open(&home).unwrap();
+    store
+        .create_session_with_id("hidden-title", "default", "model", Some("Shared"), 10)
+        .unwrap();
+    assert!(store.set_hidden("hidden-title", true).unwrap());
+    store
+        .create_session_with_id("visible-title", "default", "model", Some("Shared"), 20)
+        .unwrap();
+    assert_eq!(
+        store.get("hidden-title").unwrap().unwrap().title.as_deref(),
+        Some("Shared"),
+        "the hidden holder keeps its title even when the visible session claims it"
+    );
+    let error = store
+        .create_session_with_id("third", "default", "model", Some("Shared"), 30)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Title 'Shared' is already in use by session visible-title"),
+        "{error}"
+    );
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}

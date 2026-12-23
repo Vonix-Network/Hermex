@@ -74,6 +74,8 @@ async function attach(port, child) {
     return false;
   }, 'packaged WebView2 debugger page', 45000);
   await waitFor(() => renderer.evaluate('document.readyState === "complete"'), 'renderer load', 15000);
+  await renderer.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }).catch(() => {});
+  await pause(250);
   return renderer;
 }
 
@@ -136,12 +138,18 @@ try {
   console.log(`INFO: composer visible after settle=${visibleComposer}`);
   if (!visibleComposer) {
     const newSession = await waitFor(() => renderer.evaluate(`(() => {
+      const button = [...document.querySelectorAll('button.portal-new-session-main, button[aria-label="New session"]')]
+        .find(element => element.getClientRects().length);
+      if (button) {
+        button.click();
+        return { clicked: true, via: 'button', className: button.className };
+      }
       const leaves = [...document.querySelectorAll('*')]
         .filter(element => element.children.length === 0 && element.getClientRects().length && (element.textContent || '').trim() === 'New session');
-      const label = leaves.find(element => element.getAttribute('data-tour') === 'sidebar-nav-new-session') || leaves[0];
+      const label = leaves[0];
       if (!label) return false;
       label.click();
-      return { clicked: true, count: leaves.length, tag: label.tagName, parentTag: label.parentElement?.tagName };
+      return { clicked: true, via: 'label', tag: label.tagName, parentTag: label.parentElement?.tagName };
     })()`), 'New session control', 8000).catch(() => null);
     console.log('INFO: New session click', JSON.stringify(newSession));
     visibleComposer = await waitFor(() => renderer.evaluate(composerVisible), 'visible chat composer after New session click', 6000).catch(() => false);

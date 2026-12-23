@@ -836,12 +836,22 @@ fn import_record_protects_only_local_import_state_inside_backups() {
 
 #[test]
 fn import_record_parse_matches_upstream_defaults_and_rejects_bad_shapes() {
-    let legacy: Value = serde_json::from_str(r#"{"pid":10,"keep_host":true}"#).unwrap();
+    let legacy: Value = serde_json::from_str(r#"{"pid":2000000000}"#).unwrap();
     let legacy = ImportEntry::parse(&legacy).expect("legacy record parses");
     assert!(legacy.plain_restore_started, "older records assume writes");
+    assert!(!legacy.keep_host);
     assert!(legacy.may_replace());
     assert!(!legacy.finished());
     assert_eq!(legacy.undo_archive, None);
+
+    let legacy_keep_host: Value =
+        serde_json::from_str(r#"{"pid":2000000000,"keep_host":true}"#).unwrap();
+    let legacy_keep_host = ImportEntry::parse(&legacy_keep_host).expect("legacy keep-host parses");
+    assert!(legacy_keep_host.plain_restore_started);
+    assert!(
+        !legacy_keep_host.may_replace(),
+        "a keep-host record without an undo point never reached the write phase"
+    );
 
     let finished: Value = serde_json::from_str(
         r#"{"action_id":"a1","pid":10,"exit_code":0,"plain_restore_started":false,"undo_archive":"/tmp/u.zip"}"#,

@@ -1130,14 +1130,14 @@ fn load_webhook_subscriptions(home: &ProfileHome) -> serde_json::Value {
 }
 
 fn webhook_base_url(home: &ProfileHome, ignore_user_config: bool) -> String {
-    let config = config::load(home, ignore_user_config).unwrap_or(serde_json::Value::Null);
+    let config = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
     let extra = config
         .get("platforms")
         .and_then(|platforms| platforms.get("webhook"))
         .and_then(|webhook| webhook.get("extra"));
     let raw_host = extra
         .and_then(|extra| extra.get("host"))
-        .and_then(serde_json::Value::as_str)
+        .and_then(serde_yaml::Value::as_str)
         .unwrap_or("");
     let host = if raw_host.is_empty() || raw_host == "0.0.0.0" || raw_host == "::" {
         "localhost"

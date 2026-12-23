@@ -918,6 +918,9 @@ pub enum UpdateStatus {
         reason: String,
     },
     Unavailable,
+    Revoked {
+        notice: String,
+    },
 }
 
 impl UpdateStatus {
@@ -929,6 +932,7 @@ impl UpdateStatus {
             Self::Orphaned => "orphaned",
             Self::InvalidInstall { .. } => "invalid_install",
             Self::Unavailable => "unavailable",
+            Self::Revoked { .. } => "revoked",
         }
     }
 
@@ -968,11 +972,24 @@ where
     F: Fn(&str, &Provenance) -> Option<BTreeMap<String, Vec<u8>>>,
 {
     let mut results = Vec::new();
+    let home = skills_dir.parent().unwrap_or(skills_dir);
+    let revocations = crate::skill_revocation::revocations(home);
     for (skill_name, entry) in &lock.installed {
         if name.is_some_and(|wanted| wanted != skill_name.as_str()) {
             continue;
         }
         let identifier = entry.identifier.clone().unwrap_or_default();
+        if let Some(revoked) = crate::skill_revocation::match_installed(entry, &revocations) {
+            results.push(HubUpdateCheck {
+                name: skill_name.clone(),
+                identifier,
+                source: entry.source.clone(),
+                status: UpdateStatus::Revoked {
+                    notice: crate::skill_revocation::installed_notice(skill_name, &revoked),
+                },
+            });
+            continue;
+        }
         let install_rel = entry.install_path.clone().unwrap_or_default();
         let install_dir = match resolve_lock_install_path(skills_dir, &install_rel, skill_name) {
             Ok(path) => path,

@@ -8,6 +8,7 @@
 use super::{pretty_json, table, tool_call};
 use crate::error::AppError;
 use crate::home::ProfileHome;
+use crate::skill_revocation::{installed_notice, match_installed, refuse_install, revocations};
 use crate::skills_guard::{
     bundle_content_hash, content_hash, format_scan_report, scan_bundle, should_allow_install,
     SCANNER_VERSION,
@@ -17,8 +18,9 @@ use crate::skills_hub::{
     UpdateStatus,
 };
 use crate::skills_hub_install::{
-    check_install_destination, discard_quarantine, ensure_hub_dirs, install_skill_from_quarantine,
-    load_official_bundle, quarantine_bundle, InstallDestination, InstallSkillOutcome, SkillBundle,
+    append_audit_log, check_install_destination, discard_quarantine, ensure_hub_dirs,
+    install_skill_from_quarantine, load_official_bundle, quarantine_bundle, InstallDestination,
+    InstallSkillOutcome, SkillBundle,
 };
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
@@ -107,6 +109,18 @@ fn install(
 ) -> Result<String, AppError> {
     let skills_dir = home.skills_dir();
     ensure_hub_dirs(&skills_dir).map_err(hub_error)?;
+    if let Err(revoked) = refuse_install(&home.home, identifier, "", None, "") {
+        append_audit_log(
+            &skills_dir,
+            "BLOCKED",
+            identifier,
+            "hub",
+            "community",
+            "revoked",
+            "",
+        );
+        return Err(AppError::InvalidInput(format!("Not installed: {revoked}")));
+    }
     let optional_dir = optional_skills_dir(home);
     let Some(bundle) = optional_dir
         .as_deref()
@@ -118,6 +132,24 @@ fn install(
              was installed"
         )));
     };
+    if let Err(revoked) = refuse_install(
+        &home.home,
+        &bundle.identifier,
+        bundle.source.source_id(),
+        Some(&bundle.metadata),
+        &bundle_content_hash(&bundle.files),
+    ) {
+        append_audit_log(
+            &skills_dir,
+            "BLOCKED",
+            identifier,
+            "hub",
+            "community",
+            "revoked",
+            "",
+        );
+        return Err(AppError::InvalidInput(format!("Not installed: {revoked}")));
+    }
     let category = if category.trim().is_empty() {
         default_category(&bundle)
     } else {
@@ -209,8 +241,15 @@ fn update(home: &ProfileHome, name: Option<&str>, force: bool) -> Result<String,
     let mut lines = Vec::new();
     let mut updated = 0usize;
     let mut skipped = 0usize;
+    let mut revoked_found = false;
     let mut failed = Vec::new();
+    let entries = revocations(&home.home);
     for (skill_name, entry) in selected {
+        if let Some(revoked) = match_installed(&entry, &entries) {
+            lines.push(installed_notice(&skill_name, &revoked));
+            revoked_found = true;
+            continue;
+        }
         if !matches!(entry.source, Source::Official) {
             continue;
         }
@@ -233,6 +272,17 @@ fn update(home: &ProfileHome, name: Option<&str>, force: bool) -> Result<String,
         else {
             continue;
         };
+        if let Err(revoked) = refuse_install(
+            &home.home,
+            &bundle.identifier,
+            bundle.source.source_id(),
+            Some(&bundle.metadata),
+            &bundle_content_hash(&bundle.files),
+        ) {
+            lines.push(revoked.to_string());
+            revoked_found = true;
+            continue;
+        }
         let latest_hash = bundle_content_hash(&bundle.files);
         if !recorded_hash.is_empty() && recorded_hash == latest_hash {
             continue;
@@ -318,6 +368,9 @@ fn update(home: &ProfileHome, name: Option<&str>, force: bool) -> Result<String,
         lines.push(format!("Not updated: {}", failed.join(", ")));
         return Err(AppError::InvalidInput(lines.join("\n")));
     }
+    if revoked_found {
+        return Err(AppError::InvalidInput(lines.join("\n")));
+    }
     if lines.is_empty() {
         lines.push("No updates available.".to_string());
     }
@@ -375,6 +428,12 @@ fn check(home: &ProfileHome, name: Option<&str>) -> Result<String, AppError> {
             orphaned.join(", ")
         ));
     }
+    for row in &results {
+        if let UpdateStatus::Revoked { notice } = &row.status {
+            output.push_str(notice);
+            output.push('\n');
+        }
+    }
     Ok(output)
 }
 
@@ -428,12 +487,18 @@ fn list(home: &ProfileHome, as_json: bool) -> Result<String, AppError> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let revoked_notices = revocation_notices(home);
     if skills.is_empty() {
         let message = value
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("No skills found in skills/ directory.");
-        return Ok(format!("{message}\n"));
+        let mut output = format!("{message}\n");
+        for notice in revoked_notices {
+            output.push_str(&notice);
+            output.push('\n');
+        }
+        return Ok(output);
     }
     let rows = skills
         .iter()
@@ -450,11 +515,37 @@ fn list(home: &ProfileHome, as_json: bool) -> Result<String, AppError> {
             ]
         })
         .collect::<Vec<_>>();
-    Ok(table(&["NAME", "CATEGORY", "DESCRIPTION"], &rows))
+    let mut output = table(&["NAME", "CATEGORY", "DESCRIPTION"], &rows);
+    for notice in revoked_notices {
+        output.push_str(&notice);
+        output.push('\n');
+    }
+    Ok(output)
+}
+
+fn revocation_notices(home: &ProfileHome) -> Vec<String> {
+    let skills_dir = home.skills_dir();
+    let Ok(lock) = SkillLock::load(&hub_lock_path(&skills_dir)) else {
+        return Vec::new();
+    };
+    let entries = revocations(&home.home);
+    lock.installed
+        .iter()
+        .filter_map(|(name, record)| {
+            match_installed(record, &entries).map(|entry| installed_notice(name, &entry))
+        })
+        .collect()
 }
 
 fn show(home: &ProfileHome, name: &str) -> Result<String, AppError> {
     let value = tool_call(home, "skill_view", &json!({"name": name}))?;
+    if value.get("success").and_then(Value::as_bool) == Some(false) {
+        let error = value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("skill_view failed");
+        return Err(AppError::InvalidInput(error.to_string()));
+    }
     let mut output = text(&value, "content");
     if !output.ends_with('\n') {
         output.push('\n');

@@ -509,6 +509,7 @@ fn skills_list_handler(context: &ToolContext, arguments: &Value) -> Result<Value
             category
                 .map(|c| e.category.as_deref() == Some(c))
                 .unwrap_or(true)
+                && crate::skill_revocation::load_refusal(&e.dir, &home.home).is_none()
         })
         .collect();
     if filtered.is_empty() {
@@ -580,6 +581,9 @@ fn skill_view_handler(context: &ToolContext, arguments: &Value) -> Result<Value,
             "hint": "Use skills_list to see all available skills",
         }));
     };
+    if let Some(notice) = crate::skill_revocation::load_refusal(&entry.dir, &home.home) {
+        return Ok(json!({"success": false, "error": notice, "revoked": true}));
+    }
     if let Some(file_path) = sval(arguments, "file_path").filter(|p| !p.trim().is_empty()) {
         return Ok(view_file(&entry, file_path.trim()));
     }

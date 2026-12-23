@@ -49,6 +49,7 @@ pub mod secure_input;
 pub mod session_rules;
 pub mod shared_metrics;
 pub mod skill_linter;
+pub mod skill_revocation;
 pub mod skills_ast_audit;
 pub mod skills_citation;
 pub mod skills_cohort;

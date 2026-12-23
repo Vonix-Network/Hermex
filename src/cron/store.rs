@@ -228,11 +228,68 @@ fn restrict_windows_private_acl(path: &Path, directory: bool) -> Result<(), Stri
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     text.get(..prefix.len())
         .filter(|head| head.eq_ignore_ascii_case(prefix))
         .map(|_| &text[prefix.len()..])
+}
+
+/// Only these trusted OS/administrator principals may hold access alongside
+/// the current user. Any other principal fails closed.
+#[cfg(any(windows, test))]
+fn is_trusted_windows_acl_principal(principal: &str) -> bool {
+    principal.eq_ignore_ascii_case(r"NT AUTHORITY\SYSTEM")
+        || principal.eq_ignore_ascii_case(r"BUILTIN\Administrators")
+}
+
+#[cfg(any(windows, test))]
+fn validate_windows_acl_output(
+    path_text: &str,
+    user: &str,
+    output_text: &str,
+) -> Result<(), String> {
+    let user_account = user.rsplit('\\').next().unwrap_or(user).trim();
+    let mut owner_allow = false;
+    for raw in output_text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(marker) = line.find(":(") else {
+            continue;
+        };
+        let principal_part = line[..marker].trim();
+        let principal = match strip_prefix_ignore_ascii_case(principal_part, path_text) {
+            Some(rest) if !rest.trim().is_empty() => rest.trim(),
+            _ => principal_part,
+        };
+        if principal.contains('*') || principal.contains('?') {
+            return Err(format!("Windows ACL uses wildcard principal '{principal}'"));
+        }
+        let permissions = &line[marker + 1..];
+        if permissions.contains('*') || permissions.contains('?') {
+            return Err(format!(
+                "Windows ACL grants wildcard access to '{principal}'"
+            ));
+        }
+        if permissions.to_ascii_uppercase().contains("(DENY)") {
+            continue;
+        }
+        if is_trusted_windows_acl_principal(principal) {
+            continue;
+        }
+        let account = principal.rsplit('\\').next().unwrap_or(principal).trim();
+        if account.eq_ignore_ascii_case(user_account) {
+            owner_allow = true;
+        } else {
+            return Err(format!("Windows ACL grants access to '{principal}'"));
+        }
+    }
+    if !owner_allow {
+        return Err("Windows ACL has no current-user allow entry".to_owned());
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -257,35 +314,8 @@ fn validate_windows_private_acl(path: &Path) -> Result<(), String> {
         ));
     }
     let path_text = path.to_string_lossy();
-    let mut owner_allow = false;
-    for raw in String::from_utf8_lossy(&output.stdout).lines() {
-        let line = raw.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Some(marker) = line.find(":(") else {
-            continue;
-        };
-        let principal_part = line[..marker].trim();
-        let principal = match strip_prefix_ignore_ascii_case(principal_part, path_text.as_ref()) {
-            Some(rest) if !rest.trim().is_empty() => rest.trim(),
-            _ => principal_part,
-        };
-        let account = principal.rsplit('\\').next().unwrap_or(principal).trim();
-        let permissions = &line[marker + 1..];
-        if permissions.to_ascii_uppercase().contains("(DENY)") {
-            continue;
-        }
-        if account.eq_ignore_ascii_case(&user) {
-            owner_allow = true;
-        } else {
-            return Err(format!("Windows ACL grants access to '{principal}'"));
-        }
-    }
-    if !owner_allow {
-        return Err("Windows ACL has no current-user allow entry".to_owned());
-    }
-    Ok(())
+    let output_text = String::from_utf8_lossy(&output.stdout);
+    validate_windows_acl_output(&path_text, &user, &output_text)
 }
 
 #[cfg(unix)]
@@ -789,4 +819,131 @@ pub(crate) fn write_private_json(
         let _ = fs::remove_file(&temp_path);
     }
     write_result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_windows_acl_output;
+
+    const ACL_PATH: &str = r"C:\Users\RUNNER~1\AppData\Local\Temp\hermes\profiles\alpha";
+    const RUNNER_USER: &str = "runneradmin";
+    const RUNNER_PRINCIPAL: &str = r"RUNNER-PC\runneradmin";
+
+    fn acl_line(principal: &str, permissions: &str) -> String {
+        format!("{principal}:{permissions}")
+    }
+
+    fn acl_output(lines: &[String]) -> String {
+        let mut output = String::new();
+        for (index, line) in lines.iter().enumerate() {
+            if index == 0 {
+                output.push_str(ACL_PATH);
+                output.push(' ');
+            } else {
+                output.push_str("        ");
+            }
+            output.push_str(line);
+            output.push_str("\r\n");
+        }
+        output.push_str("\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n");
+        output
+    }
+
+    #[test]
+    fn windows_acl_allows_current_user_alongside_trusted_os_principals() {
+        let output = acl_output(&[
+            acl_line(r"NT AUTHORITY\SYSTEM", "(OI)(CI)(F)"),
+            acl_line(r"BUILTIN\Administrators", "(OI)(CI)(F)"),
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+        ]);
+        assert_eq!(
+            validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn windows_acl_trusted_principal_match_is_case_insensitive() {
+        let output = acl_output(&[
+            acl_line(r"nt authority\system", "(OI)(CI)(F)"),
+            acl_line(r"builtin\administrators", "(OI)(CI)(F)"),
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+        ]);
+        assert_eq!(
+            validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn windows_acl_requires_explicit_current_user_allow_entry() {
+        let output = acl_output(&[
+            acl_line(r"NT AUTHORITY\SYSTEM", "(OI)(CI)(F)"),
+            acl_line(r"BUILTIN\Administrators", "(OI)(CI)(F)"),
+        ]);
+        let error = validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output).unwrap_err();
+        assert!(error.contains("no current-user allow entry"), "{error}");
+    }
+
+    #[test]
+    fn windows_acl_rejects_other_users() {
+        let output = acl_output(&[
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+            acl_line(r"RUNNER-PC\alice", "(OI)(CI)(F)"),
+        ]);
+        let error = validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output).unwrap_err();
+        assert!(error.contains("alice"), "{error}");
+    }
+
+    #[test]
+    fn windows_acl_rejects_untrusted_groups_and_special_principals() {
+        for principal in [
+            r"BUILTIN\Users",
+            r"BUILTIN\Guests",
+            r"Everyone",
+            r"NT AUTHORITY\Authenticated Users",
+            r"NT AUTHORITY\ANONYMOUS LOGON",
+            r"NT AUTHORITY\NETWORK",
+        ] {
+            let output = acl_output(&[
+                acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+                acl_line(principal, "(OI)(CI)(F)"),
+            ]);
+            let error =
+                validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output).expect_err(principal);
+            assert!(error.contains("grants access"), "{principal}: {error}");
+        }
+    }
+
+    #[test]
+    fn windows_acl_rejects_wildcard_principals_and_access() {
+        for (principal, permissions) in [
+            ("*", "(F)"),
+            (r"RUNNER-PC\*", "(F)"),
+            (r"*S-1-1-0", "(F)"),
+            (RUNNER_PRINCIPAL, "(F*)"),
+            (RUNNER_PRINCIPAL, "(W?)"),
+        ] {
+            let output = acl_output(&[
+                acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+                acl_line(principal, permissions),
+            ]);
+            let error =
+                validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output).expect_err(principal);
+            assert!(!error.is_empty(), "{principal}: {error}");
+        }
+    }
+
+    #[test]
+    fn windows_acl_ignores_deny_entries_for_untrusted_principals() {
+        let output = acl_output(&[
+            acl_line(r"NT AUTHORITY\SYSTEM", "(OI)(CI)(F)"),
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+            acl_line(r"RUNNER-PC\alice", "(OI)(CI)(DENY)"),
+        ]);
+        assert_eq!(
+            validate_windows_acl_output(ACL_PATH, RUNNER_USER, &output),
+            Ok(())
+        );
+    }
 }

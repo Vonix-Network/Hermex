@@ -90,9 +90,18 @@ try {
   renderer = await attach(fixedDebugPort, child);
   for (let step = 0; step < 3; step += 1) {
     if (!(await renderer.evaluate('Boolean(document.querySelector(\'[data-slot="discovery-splash"]\'))'))) break;
+    if (step === 0) {
+      const escape = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 };
+      await renderer.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...escape });
+      await renderer.call('Input.dispatchKeyEvent', { type: 'keyUp', ...escape });
+      await pause(350);
+      continue;
+    }
     const clicked = await renderer.evaluate(`(() => {
-      const button = document.querySelector('[data-slot="discovery-splash"] .discovery-welcome-action');
-      if (!button || !button.getClientRects().length) return false;
+      const buttons = [...document.querySelectorAll('[data-slot="discovery-splash"] .discovery-welcome-action')]
+        .filter(button => button.getClientRects().length && !button.disabled);
+      const button = buttons[buttons.length - 1];
+      if (!button) return false;
       button.click();
       return true;
     })()`);
@@ -112,6 +121,7 @@ try {
     const label = leaves.find(element => element.getAttribute('data-tour') === 'sidebar-nav-new-session') || leaves[0];
     if (!label) return false;
     const rect = label.getBoundingClientRect();
+    label.click();
     return {
       clicked: true,
       count: leaves.length,
@@ -124,8 +134,6 @@ try {
   })()`), 'New session control', 8000).catch(() => null);
   console.log('INFO: New session click', JSON.stringify(newSession));
   if (newSession?.clicked) {
-    await renderer.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: newSession.x, y: newSession.y, button: 'left', buttons: 1, clickCount: 1 });
-    await renderer.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: newSession.x, y: newSession.y, button: 'left', buttons: 1, clickCount: 1 });
     await pause(500);
     await waitFor(() => renderer.evaluate(`(() => {
       const el = document.querySelector('[data-slot="composer-rich-input"]');

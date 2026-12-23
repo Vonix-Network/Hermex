@@ -66,6 +66,95 @@ fn live_catalog_pricing_context_and_capabilities_override_static_fallback() {
 }
 
 #[test]
+fn picker_model_ids_merges_live_and_curated_like_v108_picker() {
+    let _guard = LIVE_CATALOG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    catalog::clear_live_catalog();
+
+    // Single-vendor providers stay curated-first; live-only ids append afterwards and dedup is
+    // case-insensitive while keeping the curated row's casing.
+    let deepseek_live = json!({
+        "data": [
+            {"id": "DeepSeek-V4-Pro"},
+            {"id": "deepseek-v5-preview"}
+        ]
+    });
+    catalog::register_live_catalog("deepseek", &deepseek_live).expect("register deepseek live");
+    assert_eq!(
+        catalog::picker_model_ids("deepseek"),
+        vec![
+            "deepseek-flash".to_owned(),
+            "deepseek-v4-pro".to_owned(),
+            "deepseek-v5-preview".to_owned()
+        ]
+    );
+
+    // OpenCode Zen is live-first: live entries lead, curated-only ids append, and delisted free
+    // slugs are dropped from both the live listing and the curated floor.
+    let zen_live = json!({
+        "data": [
+            {"id": "kimi-k3"},
+            {"id": "x-preview-f-free"},
+            {"id": "ox-alpha-free"},
+            {"id": "claude-live-preview"}
+        ]
+    });
+    catalog::register_live_catalog("opencode-zen", &zen_live).expect("register zen live");
+    let zen = catalog::picker_model_ids("opencode-zen");
+    assert_eq!(zen.first().map(String::as_str), Some("claude-live-preview"));
+    assert!(zen.iter().any(|id| id == "kimi-k3"));
+    assert!(zen.iter().any(|id| id == "kimi-k2.5"));
+    assert!(
+        zen.iter().position(|id| id == "claude-live-preview")
+            < zen.iter().position(|id| id == "kimi-k2.5"),
+        "live-only id must lead curated-only rows: {zen:?}"
+    );
+    assert_eq!(zen.iter().filter(|id| *id == "kimi-k3").count(), 1);
+    assert!(!zen.iter().any(|id| id == "x-preview-f-free"));
+    assert!(!zen.iter().any(|id| id == "ox-alpha-free"));
+
+    // OpenCode Go is live-first too, and a stale live listing of a delisted free slug cannot
+    // survive the merge.
+    let go_live = json!({
+        "data": [
+            {"id": "deepseek-v4-flash"},
+            {"id": "kimi-k3"},
+            {"id": "omen-alpha"},
+            {"id": "ox-alpha-free"}
+        ]
+    });
+    catalog::register_live_catalog("opencode-go", &go_live).expect("register go live");
+    let go = catalog::picker_model_ids("opencode-go");
+    for expected in [
+        "deepseek-v4-flash",
+        "kimi-k3",
+        "omen-alpha",
+        "kimi-k2.7-code",
+    ] {
+        assert!(
+            go.iter().any(|id| id == expected),
+            "missing {expected}: {go:?}"
+        );
+    }
+    assert!(!go.iter().any(|id| id == "ox-alpha-free"));
+    assert_eq!(go.iter().filter(|id| *id == "kimi-k3").count(), 1);
+    assert!(
+        go.iter().position(|id| id == "omen-alpha")
+            < go.iter().position(|id| id == "kimi-k2.7-code"),
+        "live-only id must lead curated-only rows: {go:?}"
+    );
+
+    // Offline (no live rows), the Zen curated floor still drops the retired slug.
+    catalog::clear_live_catalog();
+    let zen_offline = catalog::picker_model_ids("opencode-zen");
+    assert_eq!(zen_offline.first().map(String::as_str), Some("kimi-k3"));
+    assert!(!zen_offline.iter().any(|id| id == "x-preview-f-free"));
+    assert!(catalog::picker_model_ids("not-a-provider").is_empty());
+    catalog::clear_live_catalog();
+}
+
+#[test]
 fn fetch_failure_backoff_suppresses_until_window_elapses() {
     let _guard = LIVE_CATALOG_TEST_LOCK
         .lock()

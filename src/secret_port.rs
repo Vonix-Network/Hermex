@@ -1121,19 +1121,25 @@ mod tests {
         let _env_guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let first = temp_home("ambient-a");
         let second = temp_home("ambient-b");
-        let previous = env::var_os("HERMES_HOME");
-        env::set_var("HERMES_HOME", &first);
+        // Windows deliberately ignores HERMES_HOME; HERMEX_HOME is the supported override there.
+        let env_key = if cfg!(windows) {
+            "HERMEX_HOME"
+        } else {
+            "HERMES_HOME"
+        };
+        let previous = env::var_os(env_key);
+        env::set_var(env_key, &first);
         let provider = resolve_secret_store("local").unwrap();
         let store = provider.open(None).unwrap();
         assert_eq!(store.get_auth("other").unwrap(), None);
-        env::set_var("HERMES_HOME", &second);
+        env::set_var(env_key, &second);
         assert!(matches!(
             store.get_auth("other"),
             Err(SecretError::PinRefused(_))
         ));
         match previous {
-            Some(value) => env::set_var("HERMES_HOME", value),
-            None => env::remove_var("HERMES_HOME"),
+            Some(value) => env::set_var(env_key, value),
+            None => env::remove_var(env_key),
         }
     }
 }

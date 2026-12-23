@@ -3494,6 +3494,8 @@ mod tests {
 
         assert!(error.to_string().contains("streaming"));
         assert_eq!(agent.sessions(10).unwrap()[0].message_count, 1);
+        // The agent's store holds the SQLite handle; close it before deleting the temp root.
+        drop(agent);
         fs::remove_dir_all(root).unwrap();
     }
 }

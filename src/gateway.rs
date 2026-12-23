@@ -7400,11 +7400,15 @@ impl GatewayState {
                 .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?
         };
         let live_before = self.sessions.contains_key(&session_id);
+        let live_summary = self.sessions.get(&session_id).map(|session| {
+            (
+                session.title.clone(),
+                session.messages.len(),
+                session.durable_session_id.clone(),
+            )
+        });
         let live_pristine = self.sessions.get(&session_id).is_some_and(|session| {
-            session.messages.is_empty()
-                && session.title.is_empty()
-                && session.durable_session_id == session_id
-                && session.active_turn.is_none()
+            session.messages.is_empty() && session.title.is_empty() && session.active_turn.is_none()
         });
         let mut stored_ids: Vec<String> = Vec::new();
         if !self.sessions.contains_key(&session_id) || live_pristine {
@@ -7487,10 +7491,11 @@ impl GatewayState {
             {
                 let _ = writeln!(
                     file,
-                    "resume requested={:?} live_before={} live_after={} stored={:?}",
+                    "resume requested={:?} live_before={} live_after={} live={:?} stored={:?}",
                     session_id,
                     live_before,
                     self.sessions.contains_key(&session_id),
+                    live_summary,
                     stored_ids
                 );
             }

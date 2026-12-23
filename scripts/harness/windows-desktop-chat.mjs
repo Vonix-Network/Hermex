@@ -255,6 +255,14 @@ try {
   await renderer.evaluate('(window.setTimeout(() => window.hermesDesktop.windowControls.close(), 50), true)');
   await waitFor(() => child.exitCode !== null, 'clean app exit', 15000);
   assert.equal(child.exitCode, 0, `app exit code ${child.exitCode}`);
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(join(profile, 'state.db'), { readOnly: true });
+    console.log('DB after close:', JSON.stringify(db.prepare('SELECT session_id, role, content FROM messages ORDER BY id').all()));
+    db.close();
+  } catch (error) {
+    console.log('DB after close read failed:', error.message);
+  }
   renderer.close();
   renderer = undefined;
 

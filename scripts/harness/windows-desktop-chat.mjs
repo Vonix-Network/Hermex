@@ -107,16 +107,25 @@ try {
   })()`), 'composer', 25000);
   console.log('PASS: packaged renderer reached chat composer');
   const newSession = await waitFor(async () => renderer.evaluate(`(() => {
-    const candidates = [...document.querySelectorAll('[data-tour="sidebar-nav-new-session"], button, [role="button"], a, [role="tab"]')]
-      .filter(element => element.getClientRects().length && (element.innerText || element.textContent || '').includes('New session'));
-    if (!candidates.length) return false;
-    const label = candidates.find(element => element.getAttribute('data-tour') === 'sidebar-nav-new-session') || candidates[0];
-    const button = label.closest('button, [role="button"], a, [role="tab"]') || label;
-    button.click();
-    return { clicked: true, count: candidates.length, tag: button.tagName, text: (button.innerText || '').slice(0, 80) };
+    const leaves = [...document.querySelectorAll('*')]
+      .filter(element => element.children.length === 0 && element.getClientRects().length && (element.textContent || '').trim() === 'New session');
+    const label = leaves.find(element => element.getAttribute('data-tour') === 'sidebar-nav-new-session') || leaves[0];
+    if (!label) return false;
+    const rect = label.getBoundingClientRect();
+    return {
+      clicked: true,
+      count: leaves.length,
+      tag: label.tagName,
+      parentTag: label.parentElement?.tagName,
+      parentRole: label.parentElement?.getAttribute('role'),
+      x: Math.round(rect.left + rect.width / 2),
+      y: Math.round(rect.top + rect.height / 2),
+    };
   })()`), 'New session control', 8000).catch(() => null);
   console.log('INFO: New session click', JSON.stringify(newSession));
   if (newSession?.clicked) {
+    await renderer.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: newSession.x, y: newSession.y, button: 'left', buttons: 1, clickCount: 1 });
+    await renderer.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: newSession.x, y: newSession.y, button: 'left', buttons: 1, clickCount: 1 });
     await pause(500);
     await waitFor(() => renderer.evaluate(`(() => {
       const el = document.querySelector('[data-slot="composer-rich-input"]');

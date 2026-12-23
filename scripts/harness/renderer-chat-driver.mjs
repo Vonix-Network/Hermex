@@ -67,7 +67,10 @@ export async function connectRenderer(port, selectTarget) {
 }
 
 export async function submitPrompt(renderer, prompt, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
-  const lookup = `document.querySelector(${JSON.stringify(selector)})`;
+  const lookup = `(() => {
+    const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})];
+    return candidates.find(el => el.getClientRects().length) || candidates[0] || null;
+  })()`;
   await waitFor(() => renderer.evaluate(`(() => {
     const el = ${lookup};
     if (!el || !el.getClientRects().length) return false;
@@ -88,15 +91,18 @@ export function renderedText(renderer, selector, expected) {
 
 export function clickComposerSend(renderer, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
   return renderer.evaluate(`(() => {
-    const editor = document.querySelector(${JSON.stringify(selector)});
-    const scope = editor?.closest('form') || editor?.parentElement?.parentElement || document;
-    const buttons = [...scope.querySelectorAll('button')].filter(button => {
-      if (!button.getClientRects().length || button.disabled) return false;
+    const editors = [...document.querySelectorAll(${JSON.stringify(selector)})];
+    const editor = editors.find(el => el.getClientRects().length) || editors[0];
+    const scope = editor?.closest('[data-slot="composer-root"]') || document;
+    const isSend = button => {
+      if (button.disabled) return false;
       const label = (button.getAttribute('aria-label') || '').toLowerCase();
       return button.type === 'submit' || button.classList.contains('portal-composer-send') || label.includes('send');
-    });
+    };
+    let buttons = [...scope.querySelectorAll('button')].filter(button => button.getClientRects().length && isSend(button));
+    if (!buttons.length) buttons = [...document.querySelectorAll('button')].filter(isSend);
     if (!buttons.length) return false;
     buttons[0].click();
-    return true;
+    return { clicked: true, count: buttons.length, className: buttons[0].className, label: buttons[0].getAttribute('aria-label') };
   })()`);
 }

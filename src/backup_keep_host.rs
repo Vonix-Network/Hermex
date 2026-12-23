@@ -567,6 +567,59 @@ pub fn messaging_off_json(
     (serde_json::to_value(out).unwrap_or(JsonValue::Null), off)
 }
 
+/// `config.yaml` with every host-owned top-level section taken from *host_cfg*
+/// (removed when the destination lacks it) and all other archive sections kept.
+pub fn merge_config(archive_cfg: &JsonValue, host_cfg: &JsonValue) -> JsonValue {
+    let mut merged = archive_cfg.as_object().cloned().unwrap_or_default();
+    let host = host_cfg.as_object();
+    for key in HOST_CONFIG_KEYS {
+        match host.and_then(|host| host.get(*key)) {
+            Some(value) => {
+                merged.insert((*key).to_owned(), value.clone());
+            }
+            None => {
+                merged.remove(*key);
+            }
+        }
+    }
+    JsonValue::Object(merged)
+}
+
+/// `auth.json` with the destination's Nous Portal sign-in in place of the
+/// archive's own in `providers`, `credential_pool`, and `active_provider`.
+pub fn merge_auth(archive_store: &JsonValue, host_store: &JsonValue) -> JsonValue {
+    let mut merged = archive_store.as_object().cloned().unwrap_or_default();
+    let host = host_store.as_object();
+    for section in ["providers", "credential_pool"] {
+        let ours = host
+            .and_then(|host| host.get(section))
+            .and_then(JsonValue::as_object);
+        if !merged.get(section).is_some_and(JsonValue::is_object) {
+            if !ours.is_some_and(|ours| ours.contains_key("nous")) {
+                continue;
+            }
+            merged.insert(section.to_owned(), JsonValue::Object(Map::new()));
+        }
+        let theirs = merged
+            .get_mut(section)
+            .and_then(JsonValue::as_object_mut)
+            .expect("section inserted as an object");
+        theirs.remove("nous");
+        if let Some(nous) = ours.and_then(|ours| ours.get("nous")) {
+            theirs.insert("nous".to_owned(), nous.clone());
+        }
+    }
+    let archive_active = merged.get("active_provider").and_then(JsonValue::as_str);
+    let host_active = host.and_then(|host| host.get("active_provider"));
+    if archive_active == Some("nous") || host_active.and_then(JsonValue::as_str) == Some("nous") {
+        merged.insert(
+            "active_provider".to_owned(),
+            host_active.cloned().unwrap_or(JsonValue::Null),
+        );
+    }
+    JsonValue::Object(merged)
+}
+
 /// Payload-free summary used for keep-host config hints.
 pub fn kept_keys_summary(cfg: &YamlValue) -> Vec<String> {
     HOST_CONFIG_KEYS

@@ -52,6 +52,93 @@ fn messaging_off_disables_only_running_bots_and_preserves_the_rest() {
 }
 
 #[test]
+fn merge_config_overlays_host_owned_sections_and_preserves_the_rest() {
+    let archive = json!({
+        "model": "archive-model",
+        "providers": {"openai": {"api_key": "archive"}},
+        "display": {"theme": "dark"},
+    });
+    let host = json!({
+        "model": "host-model",
+        "providers": {"nous": {"api_key": "host"}},
+        "display": {"theme": "light"},
+    });
+    let merged = merge_config(&archive, &host);
+    assert_eq!(merged["model"], json!("host-model"));
+    assert_eq!(merged["providers"], json!({"nous": {"api_key": "host"}}));
+    assert_eq!(merged["display"], json!({"theme": "dark"}));
+
+    // A host config lacking a host-owned key removes the archive's value.
+    let merged = merge_config(&archive, &json!({"display": {"theme": "light"}}));
+    assert!(merged.get("model").is_none(), "{merged}");
+    assert!(merged.get("providers").is_none(), "{merged}");
+    assert_eq!(merged["display"], json!({"theme": "dark"}));
+}
+
+#[test]
+fn merge_auth_keeps_destination_nous_sign_in_and_archive_credential_pool() {
+    let archive = json!({
+        "active_provider": "nous",
+        "providers": {
+            "nous": {"api_key": "archive-nous"},
+            "openai": {"api_key": "archive-openai"},
+        },
+        "credential_pool": {
+            "nous": [{"access_token": "archive"}],
+            "openai": [{"access_token": "openai"}],
+        },
+    });
+    let host = json!({
+        "active_provider": "openai",
+        "providers": {
+            "nous": {"api_key": "host-nous"},
+            "anthropic": {"api_key": "host-anthropic"},
+        },
+        "credential_pool": {
+            "nous": [{"access_token": "host"}],
+        },
+    });
+    let merged = merge_auth(&archive, &host);
+    assert_eq!(merged["active_provider"], json!("openai"));
+    assert_eq!(merged["providers"]["nous"], json!({"api_key": "host-nous"}));
+    assert_eq!(
+        merged["providers"]["openai"],
+        json!({"api_key": "archive-openai"})
+    );
+    assert!(merged["providers"].get("anthropic").is_none(), "{merged}");
+    assert_eq!(
+        merged["credential_pool"]["nous"],
+        json!([{"access_token": "host"}])
+    );
+    assert_eq!(
+        merged["credential_pool"]["openai"],
+        json!([{"access_token": "openai"}])
+    );
+
+    // The host's Nous sign-in creates a missing/non-mapping section, and a
+    // destination with no active_provider clears an archive's Nous selection.
+    let archive = json!({
+        "active_provider": "nous",
+        "providers": "not-a-map",
+        "credential_pool": {"nous": [{"access_token": "archive"}]},
+    });
+    let host = json!({
+        "providers": {"nous": {"api_key": "host-nous"}},
+    });
+    let merged = merge_auth(&archive, &host);
+    assert_eq!(
+        merged["providers"],
+        json!({"nous": {"api_key": "host-nous"}})
+    );
+    assert!(merged["credential_pool"].get("nous").is_none(), "{merged}");
+    assert_eq!(merged["active_provider"], json!(null));
+
+    // A section neither side has for Nous is never invented.
+    let merged = merge_auth(&json!({"providers": {"openai": {}}}), &json!({}));
+    assert_eq!(merged, json!({"providers": {"openai": {}}}));
+}
+
+#[test]
 fn host_owned_json_lists_only_host_keys() {
     let owned = host_owned_json();
     let keys = owned["host_config_keys"].as_array().unwrap();

@@ -88,12 +88,14 @@ export async function startStreamFixture({ model, prompt, first, second }) {
       socket.write('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n');
       writeChunk(socket, frame({ role: 'assistant', content: first }));
       await tail;
+      console.log(`stream-fixture: tail released destroyed=${socket.destroyed}`);
       if (!socket.destroyed) {
         writeChunk(socket, frame({ content: second }));
         writeChunk(socket, frame({}, 'stop'));
         writeChunk(socket, 'data: [DONE]\n\n');
         socket.write('0\r\n\r\n');
         socket.end();
+        console.log('stream-fixture: tail written');
       }
     };
 

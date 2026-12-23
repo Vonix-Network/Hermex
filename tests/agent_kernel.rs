@@ -9,7 +9,10 @@ use hermes_agent_rs::agent::{
     TurnEvent, HERMES_AGENT_IDENTITY, HERMES_OUTPUT_RULES, MEMORY_ENTRY_DELIMITER,
     SYSTEM_PROMPT_ORDER,
 };
-use hermes_agent_rs::compress::{estimate_tokens, merge_interim_reasoning_items, Budget};
+use hermes_agent_rs::compress::{
+    apply_live_compaction_settings, estimate_tokens, merge_interim_reasoning_items, Budget,
+    NativeCompactionAgent, NativeCompactionMode,
+};
 use hermes_agent_rs::controls::CancelReason;
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::persistence::{SessionMessage, SessionStore, UsageRecord};
@@ -820,6 +823,70 @@ fn interim_reasoning_merge_keeps_prior_timing_items() {
     assert!(!merged
         .iter()
         .any(|item| item.get("encrypted_content") == Some(&json!("old"))));
+}
+
+#[test]
+fn apply_live_compaction_settings_refreshes_policy_and_gates_without_resetting_route_verdicts() {
+    let mut agent = NativeCompactionAgent {
+        native_compaction_rejected: true,
+        ..NativeCompactionAgent::default()
+    };
+
+    // Live reload parses the mode/threshold and both safety gates together. `enabled`
+    // follows Python str(value).lower() in {"true", "1", "yes"} (no whitespace trim).
+    apply_live_compaction_settings(
+        &mut agent,
+        &json!({
+            "enabled": "YES",
+            "checkpoint_required": "on",
+            "codex_responses_native": "auto",
+            "codex_responses_compact_threshold": "64000",
+        }),
+    );
+    assert!(agent.compression_enabled);
+    assert!(agent.compression_checkpoint_required);
+    assert_eq!(
+        agent.codex_responses_native_compaction,
+        NativeCompactionMode::Auto
+    );
+    assert_eq!(agent.codex_responses_compact_threshold, Some(64_000));
+    assert!(
+        agent.native_compaction_rejected,
+        "live reload must not clear a route's native-compaction rejection"
+    );
+
+    // Invalid thresholds fall back to the automatic threshold; booleans are never thresholds.
+    apply_live_compaction_settings(
+        &mut agent,
+        &json!({
+            "enabled": 1,
+            "checkpoint_required": 0,
+            "codex_responses_native": true,
+            "codex_responses_compact_threshold": 1.5,
+        }),
+    );
+    assert!(agent.compression_enabled);
+    assert!(!agent.compression_checkpoint_required);
+    assert_eq!(
+        agent.codex_responses_native_compaction,
+        NativeCompactionMode::Enabled
+    );
+    assert_eq!(agent.codex_responses_compact_threshold, None);
+
+    // Missing keys restore the defaults: enabled, no checkpoint gate, auto mode.
+    apply_live_compaction_settings(&mut agent, &json!({}));
+    assert!(agent.compression_enabled);
+    assert!(!agent.compression_checkpoint_required);
+    assert_eq!(
+        agent.codex_responses_native_compaction,
+        NativeCompactionMode::Auto
+    );
+    assert_eq!(agent.codex_responses_compact_threshold, None);
+    assert!(agent.native_compaction_rejected);
+
+    // A non-truthy `enabled` (including an untrimmed string) disables compression.
+    apply_live_compaction_settings(&mut agent, &json!({"enabled": " yes "}));
+    assert!(!agent.compression_enabled);
 }
 
 #[test]

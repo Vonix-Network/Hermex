@@ -1256,6 +1256,29 @@ pub fn native_compaction_settings(cfg: &Value) -> (NativeCompactionMode, Option<
     (mode, threshold)
 }
 
+/// `agent/native_compaction.py::apply_live_compaction_settings`.
+///
+/// Refresh the request policy and both safety gates together on live config reload without
+/// resetting route verdicts (such as `native_compaction_rejected`).
+pub fn apply_live_compaction_settings(agent: &mut NativeCompactionAgent, compression: &Value) {
+    let (mode, threshold) = native_compaction_settings(compression);
+    // Oracle: `str(compression.get("enabled", True)).lower() in {"true", "1", "yes"}`.
+    let enabled = match compression.get("enabled") {
+        None => true,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::String(text)) => {
+            matches!(text.to_lowercase().as_str(), "true" | "1" | "yes")
+        }
+        Some(Value::Number(number)) => number.as_i64() == Some(1),
+        _ => false,
+    };
+    let checkpoint_required = is_truthy_value(compression.get("checkpoint_required"));
+    agent.compression_enabled = enabled;
+    agent.compression_checkpoint_required = checkpoint_required;
+    agent.codex_responses_native_compaction = mode;
+    agent.codex_responses_compact_threshold = threshold;
+}
+
 fn threshold_from_values(configured: Option<i64>, local_trigger: Option<i64>) -> i64 {
     let upper = local_trigger.map(|local| {
         let derived = if local > LOCAL_TRIGGER_SAFETY_MARGIN {

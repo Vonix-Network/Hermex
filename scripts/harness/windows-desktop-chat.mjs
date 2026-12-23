@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { clickComposerSend, connectRenderer, renderedText, submitPrompt, waitFor } from './renderer-chat-driver.mjs';
+import { composerSendTargets, connectRenderer, renderedText, submitPrompt, waitFor } from './renderer-chat-driver.mjs';
 import { startStreamFixture } from './stream-fixture.mjs';
 
 const exe = resolve(process.argv[2]);
@@ -154,8 +154,18 @@ try {
   await submitPrompt(renderer, prompt);
   await pause(1500);
   if (fixture.accepted === 0) {
-    const clicked = await clickComposerSend(renderer);
-    console.log(`INFO: Enter produced no provider request; clicked visible send button=${JSON.stringify(clicked)}`);
+    const targets = await composerSendTargets(renderer);
+    console.log(`INFO: Enter produced no provider request; send targets=${JSON.stringify(targets)}`);
+    for (const target of targets) {
+      await renderer.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: target.x, y: target.y });
+      await renderer.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'left', buttons: 1, clickCount: 1 });
+      await renderer.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', buttons: 1, clickCount: 1 });
+      await pause(500);
+      if (fixture.accepted > 0) {
+        console.log(`PASS: clicking send target ${target.index} submitted the prompt`);
+        break;
+      }
+    }
   }
   await waitFor(() => renderedText(renderer, '[data-role="assistant"]', first), 'first streamed assistant text', 25000);
   assert.equal(await renderedText(renderer, '[data-role="assistant"]', second), false, 'second half appeared before fixture released it');

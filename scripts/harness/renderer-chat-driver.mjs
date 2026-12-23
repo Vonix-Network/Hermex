@@ -89,20 +89,28 @@ export function renderedText(renderer, selector, expected) {
   return renderer.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.innerText.includes(${JSON.stringify(expected)}))`);
 }
 
-export function clickComposerSend(renderer, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
+export function composerSendTargets(renderer, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
   return renderer.evaluate(`(() => {
     const editors = [...document.querySelectorAll(${JSON.stringify(selector)})];
     const editor = editors.find(el => el.getClientRects().length) || editors[0];
-    const scope = editor?.closest('[data-slot="composer-root"]') || document;
+    const scope = editor?.closest('[data-slot="composer-root"]') || editor?.closest('form') || document;
     const isSend = button => {
       if (button.disabled) return false;
       const label = (button.getAttribute('aria-label') || '').toLowerCase();
       return button.type === 'submit' || button.classList.contains('portal-composer-send') || label.includes('send');
     };
     let buttons = [...scope.querySelectorAll('button')].filter(button => button.getClientRects().length && isSend(button));
-    if (!buttons.length) buttons = [...document.querySelectorAll('button')].filter(isSend);
-    if (!buttons.length) return false;
-    buttons[0].click();
-    return { clicked: true, count: buttons.length, className: buttons[0].className, label: buttons[0].getAttribute('aria-label') };
+    if (!buttons.length) buttons = [...document.querySelectorAll('button')].filter(button => button.getClientRects().length && isSend(button));
+    return buttons.map((button, index) => {
+      const rect = button.getBoundingClientRect();
+      return {
+        index,
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + rect.height / 2),
+        aria: button.getAttribute('aria-label'),
+        portal: button.classList.contains('portal-composer-send'),
+        inRoot: scope !== document,
+      };
+    });
   })()`);
 }

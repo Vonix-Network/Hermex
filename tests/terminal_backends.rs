@@ -23,36 +23,92 @@ fn run(command: &str) -> TerminalOutcome {
 }
 
 fn process_alive(pid: u32) -> bool {
-    Command::new("kill")
-        .arg("-0")
-        .arg(pid.to_string())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    #[cfg(windows)]
+    {
+        let output = Command::new("tasklist")
+            .args(["/NH", "/FO", "CSV"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+        let Ok(output) = output else {
+            return false;
+        };
+        if !output.status.success() {
+            return false;
+        }
+        let wanted = pid.to_string();
+        String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+            line.split(',')
+                .nth(1)
+                .is_some_and(|field| field.trim().trim_matches('"') == wanted.as_str())
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+}
+
+fn echo_loop(payload: &str, lines: usize) -> String {
+    format!("for /l %i in (1,1,{lines}) do @echo {payload}")
+}
+
+fn long_running_command() -> &'static str {
+    if cfg!(windows) {
+        "ping -n 30 127.0.0.1 >nul"
+    } else {
+        "sleep 30"
+    }
 }
 
 #[test]
 fn echo_stdout_stderr_and_exit_code() {
-    let outcome = run("printf 'out\\n'; printf 'err\\n' >&2; exit 7");
-    assert_eq!(outcome.stdout, "out\n");
-    assert_eq!(outcome.stderr, "err\n");
+    let command = if cfg!(windows) {
+        "echo out&echo err 1>&2&exit 7"
+    } else {
+        "printf 'out\\n'; printf 'err\\n' >&2; exit 7"
+    };
+    let outcome = run(command);
+    let (expected_stdout, expected_stderr) = if cfg!(windows) {
+        ("out\r\n", "err\r\n")
+    } else {
+        ("out\n", "err\n")
+    };
+    assert_eq!(outcome.stdout, expected_stdout);
+    assert_eq!(outcome.stderr, expected_stderr);
     assert_eq!(outcome.exit_code, 7);
     assert_eq!(outcome.signal, None);
     assert!(!outcome.timed_out);
     assert!(!outcome.stdout_truncated);
     assert!(!outcome.stderr_truncated);
-    assert_eq!(outcome.stdout_bytes, 4);
-    assert_eq!(outcome.stderr_bytes, 4);
+    assert_eq!(outcome.stdout_bytes, expected_stdout.len() as u64);
+    assert_eq!(outcome.stderr_bytes, expected_stderr.len() as u64);
     assert!(!outcome.succeeded());
 }
 
 #[test]
 fn ansi_escapes_pass_through_unchanged() {
-    let outcome = run("printf '\\033[31mred\\033[0m\\n'");
+    let command = if cfg!(windows) {
+        format!("echo \u{1b}[31mred\u{1b}[0m")
+    } else {
+        "printf '\\033[31mred\\033[0m\\n'".to_owned()
+    };
+    let outcome = run(&command);
+    let expected = if cfg!(windows) {
+        "\u{1b}[31mred\u{1b}[0m\r\n"
+    } else {
+        "\u{1b}[31mred\u{1b}[0m\n"
+    };
     assert_eq!(outcome.exit_code, 0);
-    assert_eq!(outcome.stdout, "\u{1b}[31mred\u{1b}[0m\n");
+    assert_eq!(outcome.stdout, expected);
     assert!(outcome.succeeded());
 }
 
@@ -65,10 +121,11 @@ fn cwd_is_honored() {
     ));
     fs::create_dir_all(&dir).expect("create cwd fixture");
     let expected = fs::canonicalize(&dir).expect("canonicalize fixture");
+    let command = if cfg!(windows) { "cd" } else { "pwd" };
     let outcome = LocalBackend::new()
-        .run(&spec("pwd").with_cwd(dir.clone()))
-        .expect("pwd runs");
-    let observed = fs::canonicalize(outcome.stdout.trim()).expect("pwd output is a path");
+        .run(&spec(command).with_cwd(dir.clone()))
+        .expect("cwd command runs");
+    let observed = fs::canonicalize(outcome.stdout.trim()).expect("cwd output is a path");
     assert_eq!(observed, expected);
     fs::remove_dir_all(&dir).ok();
 }
@@ -80,8 +137,9 @@ fn missing_cwd_is_a_typed_error() {
         std::process::id(),
         rand::random::<u64>()
     ));
+    let command = if cfg!(windows) { "exit /b 0" } else { "true" };
     let error = LocalBackend::new()
-        .run(&spec("true").with_cwd(missing.clone()))
+        .run(&spec(command).with_cwd(missing.clone()))
         .expect_err("missing cwd must not spawn");
     match error {
         TerminalError::InvalidCwd { path, .. } => assert_eq!(path, missing),
@@ -91,23 +149,53 @@ fn missing_cwd_is_a_typed_error() {
 
 #[test]
 fn environment_allowlist_controls_inheritance() {
-    let home = std::env::var("HOME").expect("test host defines HOME");
+    let (name, value) = if cfg!(windows) {
+        ["USERPROFILE", "HOME"]
+            .into_iter()
+            .find_map(|name| std::env::var(name).ok().map(|value| (name, value)))
+            .expect("test host defines USERPROFILE or HOME")
+    } else {
+        (
+            "HOME",
+            std::env::var("HOME").expect("test host defines HOME"),
+        )
+    };
+    let allowed_command = if cfg!(windows) {
+        format!("echo %{name}%")
+    } else {
+        "printf '%s' \"$HOME\"".to_owned()
+    };
     let allowed = LocalBackend::new()
-        .run(&spec("printf '%s' \"$HOME\"").with_env_allowlist(["HOME"]))
+        .run(&spec(&allowed_command).with_env_allowlist([name]))
         .expect("allowed command runs");
-    assert_eq!(allowed.stdout, home);
+    let expected_allowed = if cfg!(windows) {
+        format!("{value}\r\n")
+    } else {
+        value
+    };
+    assert_eq!(allowed.stdout, expected_allowed);
 
+    let denied_command = if cfg!(windows) {
+        format!("if defined {name} (echo set) else (echo unset)")
+    } else {
+        "printf '%s' \"${HOME-<unset>}\"".to_owned()
+    };
     let denied = LocalBackend::new()
-        .run(&spec("printf '%s' \"${HOME-<unset>}\"").with_env_allowlist(Vec::<String>::new()))
+        .run(&spec(&denied_command).with_env_allowlist(Vec::<String>::new()))
         .expect("restricted command runs");
-    assert_eq!(denied.stdout, "<unset>");
+    let expected_denied = if cfg!(windows) {
+        "unset\r\n"
+    } else {
+        "<unset>"
+    };
+    assert_eq!(denied.stdout, expected_denied);
 }
 
 #[test]
 fn timeout_kills_and_reports_124() {
     let started = Instant::now();
     let outcome = LocalBackend::new()
-        .run(&spec("sleep 30").with_timeout(Duration::from_millis(150)))
+        .run(&spec(long_running_command()).with_timeout(Duration::from_millis(150)))
         .expect("timeout is an outcome, not an error");
     assert!(outcome.timed_out);
     assert_eq!(outcome.exit_code, 124);
@@ -121,8 +209,14 @@ fn timeout_kills_and_reports_124() {
 
 #[test]
 fn large_output_is_capped_with_an_explicit_flag() {
+    // Windows: 98 'x' + CRLF = 100 bytes per line; 2000 lines = 200,000 bytes.
+    let command = if cfg!(windows) {
+        echo_loop(&"x".repeat(98), 2000)
+    } else {
+        "yes x | head -c 200000".to_owned()
+    };
     let outcome = LocalBackend::new()
-        .run(&spec("yes x | head -c 200000").with_output_limit(4096))
+        .run(&spec(&command).with_output_limit(4096))
         .expect("large output command runs");
     assert_eq!(outcome.exit_code, 0);
     assert!(outcome.stdout_truncated);
@@ -179,11 +273,13 @@ fn tty_is_refused_instead_of_silently_using_pipes() {
 #[test]
 fn registry_registers_waits_and_lists_by_owner() {
     let registry = ProcessRegistry::new();
+    let command = if cfg!(windows) {
+        "echo first&ping -n 2 127.0.0.1 >nul&echo second".to_owned()
+    } else {
+        "printf 'first\\n'; sleep 0.15; printf 'second\\n'".to_owned()
+    };
     let id = registry
-        .register(
-            "owner-a",
-            spec("printf 'first\\n'; sleep 0.15; printf 'second\\n'"),
-        )
+        .register("owner-a", spec(&command))
         .expect("register background job");
     assert!(id.starts_with("proc_"), "{id}");
     assert_eq!(id.len(), "proc_".len() + 16);
@@ -218,11 +314,16 @@ fn registry_registers_waits_and_lists_by_owner() {
 #[test]
 fn registry_ids_are_unique() {
     let registry = ProcessRegistry::new();
+    let (first_command, second_command) = if cfg!(windows) {
+        ("echo a", "echo b")
+    } else {
+        ("printf a", "printf b")
+    };
     let first = registry
-        .register("owner", spec("printf a"))
+        .register("owner", spec(first_command))
         .expect("first job");
     let second = registry
-        .register("owner", spec("printf b"))
+        .register("owner", spec(second_command))
         .expect("second job");
     assert_ne!(first, second);
     registry
@@ -237,7 +338,7 @@ fn registry_ids_are_unique() {
 fn registry_wait_reports_a_live_process_then_kill_reaps_it() {
     let registry = ProcessRegistry::new();
     let id = registry
-        .register("owner", spec("sleep 30"))
+        .register("owner", spec(long_running_command()))
         .expect("register long job");
     let pid = registry.get("owner", &id).expect("get job").pid;
 
@@ -272,7 +373,7 @@ fn registry_drop_reaps_running_jobs() {
     let pid = {
         let registry = ProcessRegistry::new();
         let id = registry
-            .register("owner", spec("sleep 30"))
+            .register("owner", spec(long_running_command()))
             .expect("register dropped job");
         registry.get("owner", &id).expect("get dropped job").pid
     };
@@ -281,12 +382,15 @@ fn registry_drop_reaps_running_jobs() {
 
 #[test]
 fn registry_output_log_is_bounded_and_counted() {
+    // Windows: 48 'x' + CRLF = 50 bytes per line; 2000 lines = 100,000 bytes.
+    let command = if cfg!(windows) {
+        echo_loop(&"x".repeat(48), 2000)
+    } else {
+        "yes x | head -c 100000".to_owned()
+    };
     let registry = ProcessRegistry::new();
     let id = registry
-        .register(
-            "owner",
-            spec("yes x | head -c 100000").with_output_limit(2048),
-        )
+        .register("owner", spec(&command).with_output_limit(2048))
         .expect("register chatty job");
     let waited = registry
         .wait("owner", &id, Some(Duration::from_secs(10)))
@@ -309,12 +413,14 @@ fn registry_output_log_is_bounded_and_counted() {
 
 #[test]
 fn registry_redacts_secret_shaped_assignments() {
+    let command = if cfg!(windows) {
+        "set HERMES_TEST_API_TOKEN=supersecret-value&echo ok"
+    } else {
+        "HERMES_TEST_API_TOKEN=supersecret-value; printf ok"
+    };
     let registry = ProcessRegistry::new();
     let id = registry
-        .register(
-            "owner",
-            spec("HERMES_TEST_API_TOKEN=supersecret-value; printf ok"),
-        )
+        .register("owner", spec(command))
         .expect("register redaction job");
     let waited = registry
         .wait("owner", &id, Some(Duration::from_secs(5)))

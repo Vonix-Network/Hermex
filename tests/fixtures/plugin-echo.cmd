@@ -1,9 +1,23 @@
 @echo off
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$raw = [System.IO.File]::ReadAllText('%~f0'); $marker = '#' + '__HERMES_PS__'; $at = $raw.IndexOf($marker); if ($at -lt 0) { exit 90 }; & ([scriptblock]::Create($raw.Substring($at + $marker.Length)))"
-exit /b %ERRORLEVEL%
+setlocal EnableDelayedExpansion
+if not defined SystemRoot set "SystemRoot=C:\Windows"
+set "HERMES_PS_SCRIPT=%CD%\plugin-echo.%RANDOM%.ps1"
+for /f "usebackq skip=12 delims=" %%L in ("%~f0") do (
+  set "HERMES_PS_LINE=%%L"
+  echo(!HERMES_PS_LINE!>>"%HERMES_PS_SCRIPT%"
+)
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%HERMES_PS_SCRIPT%"
+set "HERMES_PS_STATUS=%ERRORLEVEL%"
+del "%HERMES_PS_SCRIPT%" >nul 2>&1
+exit /b %HERMES_PS_STATUS%
 #__HERMES_PS__
 $ErrorActionPreference = 'Stop'
-$utf8 = New-Object System.Text.UTF8Encoding($false)
+$utf8 = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
+$stdin = New-Object -TypeName System.IO.StreamReader -ArgumentList @([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8, $true)
+$stdout = New-Object -TypeName System.IO.StreamWriter -ArgumentList @([Console]::OpenStandardOutput(), $utf8)
+$stdout.AutoFlush = $true
+$stderr = New-Object -TypeName System.IO.StreamWriter -ArgumentList @([Console]::OpenStandardError(), $utf8)
+$stderr.AutoFlush = $true
 
 function Append-Utf8([string]$path, [string]$text) {
   if ([string]::IsNullOrEmpty($path)) { return }
@@ -16,13 +30,13 @@ function Write-Utf8([string]$path, [string]$text) {
 }
 
 function Send-Reply([string]$json) {
-  [Console]::Out.WriteLine($json)
-  [Console]::Out.Flush()
+  $stdout.WriteLine($json)
+  $stdout.Flush()
 }
 
 function Exit-With([int]$code) {
-  [Console]::Out.Flush()
-  [Console]::Error.Flush()
+  $stdout.Flush()
+  $stderr.Flush()
   [Environment]::Exit($code)
 }
 
@@ -58,7 +72,7 @@ if ($env:FIXTURE_CWD_FILE) {
   } catch { }
 }
 
-while ($null -ne ($line = [Console]::In.ReadLine())) {
+while ($null -ne ($line = $stdin.ReadLine())) {
   if ($line -eq '') { continue }
   $idMatch = [regex]::Match($line, '"id"\s*:\s*(\d+)')
   $methodMatch = [regex]::Match($line, '"method"\s*:\s*"([^"]+)"')
@@ -69,7 +83,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   if ($null -eq $id) { $id = 'null' }
   Append-Utf8 $env:FIXTURE_LOG ($method + "`n")
   if ($crashOn -and $method -ceq $crashOn) {
-    [Console]::Error.WriteLine("fixture: intentional crash on $method")
+    $stderr.WriteLine("fixture: intentional crash on $method")
+    $stderr.Flush()
     Exit-With 7
   }
   switch -CaseSensitive ($method) {
@@ -97,7 +112,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       Exit-With 0
     }
     'hang' {
-      $null = [Console]::In.ReadLine()
+      $null = $stdin.ReadLine()
       Exit-With 0
     }
     default {

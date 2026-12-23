@@ -412,7 +412,7 @@ fn runtime_load_unchanged_failure_and_success() {
     });
     assert_eq!(unchanged, ProviderPluginLoad::Unchanged);
 
-    fs::write(plugin_dir.join("main.py"), "X = 2\n").unwrap();
+    fs::write(plugin_dir.join("main.py"), "X = 2\n# changed\n").unwrap();
     let failed = runtime.load("demo", &plugin_dir, |_, _| {
         Err("syntax error in plugin".to_owned())
     });

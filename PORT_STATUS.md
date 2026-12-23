@@ -11,8 +11,8 @@ record; this ledger states where the candidate stands.
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
 - Branch: `ci/full-hermex-verification`
-- Active candidate HEAD: `597cf55552482393358374dd1124c14cf96af6a5` (tag `v1.1.0-rs`)
-- Active candidate tree: `cbf302945db934bc573ede53e5b4fa03c81714a1`
+- Active candidate HEAD: `9e11fb9c30ea406c6fac463f718b3f4cd984ccf8` (tag `v1.1.0-rs`, annotated tag object `c4175aea4ba018a09146b1f608eebc73b164cb7a`)
+- Active candidate tree: `1dc49625024cff093aa24a3d39ac02dea7002249`
 - Upstream tag: `v1.1.0` (tag object `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`)
 - Upstream commit: `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`
 - Upstream tree: `cafe8345752c572fa74e948fd2df5e61d61eed22`
@@ -75,11 +75,13 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 
 | Surface | State |
 |---|---|
-| Gate (fmt, check, all-target tests) | Pending — GitHub CI run `51438320440` (commit `597cf555`) and release workflow run `51438325533` (tag `v1.1.0-rs`) in progress; local targeted fmt + skill/version/CLI/packaging tests passed |
-| Recorded CLI corpus | 18/18 (`parity/cli-parity.json`) |
-| Standalone binary (no Python) | Pending — run against v1.1.0 candidate |
+| Gate (fmt, check, all-target tests) | PASS — CI run `51443803021` (commit `9e11fb9c`): fmt, Linux all-targets, Windows all-targets, Linux runtime harness, required-checks OK; release `gate` PASS in run `51446258913` (tag `v1.1.0-rs`) |
+| Recorded CLI corpus | 18/18 (`parity/cli-parity.json`; replayed in CI runtime harness) |
+| Standalone binary (no Python) | PASS — `scripts/parity/no-python-check.sh target/debug/hermes-agent-rs` → `NO_PYTHON_OK standalone binary` |
 | Parity audit | PASS (`parity/AUDIT.md`, `parity/NON-FUNCTIONAL.json`) |
 | Generated docs | `DOCS_OK` (`scripts/parity/docs-check.sh --upstream .../hermes-agent-upstream-v1.1.0`) |
+| Release workflow | PASS — build-release run `51446258913` (gate, Linux/Windows builds, `release`); desktop run `51446258808` (renderer v1.0.8, Tauri Windows, smoke, release attachment) PASS; windows-install-e2e run `51443803124` PASS |
+| Release assets | `hermes-agent-rs-linux-x64.tar.gz`, `hermex-windows-x64.zip`, `hermex-desktop-windows.zip` + `.sha256` each; all three SHA-256 files matched downloaded assets |
 | Release envelope | release binary measured in `parity/NON-FUNCTIONAL.json` (cap 24 MiB) |
 | Owner acceptance | NOT YET — Windows-host install/launch proof and final owner review pending |
 

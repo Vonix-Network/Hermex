@@ -67,24 +67,45 @@ export async function connectRenderer(port, selectTarget) {
 }
 
 export async function submitPrompt(renderer, prompt, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const closedDialog = await renderer.evaluate(`(() => {
-      const button = document.querySelector('[data-slot="dialog-close-button"]');
-      if (!button || !button.getClientRects().length) return false;
-      button.click();
-      return true;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const closed = await renderer.evaluate(`(() => {
+      let count = 0;
+      const active = document.activeElement;
+      if (active && active.getAttribute('data-slot') === 'dialog-close-button') {
+        active.click();
+        count += 1;
+      }
+      for (const button of document.querySelectorAll('[data-slot="dialog-close-button"]')) {
+        button.click();
+        count += 1;
+      }
+      return count;
     })()`);
-    if (!closedDialog) break;
-    await pause(200);
+    const escape = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 };
+    await renderer.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...escape });
+    await renderer.call('Input.dispatchKeyEvent', { type: 'keyUp', ...escape });
+    await pause(180);
+    if (!closed) {
+      const dialogs = await renderer.evaluate(`document.querySelectorAll('[role="dialog"]').length`);
+      if (!dialogs) break;
+    }
   }
-  await waitFor(() => renderer.evaluate(`(() => {
-    const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})];
-    const el = candidates.find(candidate => candidate.getClientRects().length) || candidates[0];
-    if (!el || !el.getClientRects().length) return false;
-    window.__hermexComposerTarget = el;
-    el.focus();
-    return document.activeElement === el;
-  })()`), 'visible, focused chat composer');
+  try {
+    await waitFor(() => renderer.evaluate(`(() => {
+      const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})];
+      const el = candidates.find(candidate => candidate.getClientRects().length) || candidates[0];
+      if (!el || !el.getClientRects().length) return false;
+      window.__hermexComposerTarget = el;
+      el.focus();
+      return document.activeElement === el;
+    })()`), 'visible, focused chat composer');
+  } catch (error) {
+    const diag = await renderer.evaluate(`(() => ({
+      active: document.activeElement?.outerHTML?.slice(0, 300) || '',
+      dialogs: [...document.querySelectorAll('[role="dialog"]')].map(node => node.outerHTML.slice(0, 300)),
+    }))()`);
+    throw new Error(`${error.message}; ${JSON.stringify(diag)}`);
+  }
   await pause(120);
   await renderer.call('Input.insertText', { text: prompt });
   let typed = await renderer.evaluate('window.__hermexComposerTarget?.textContent || ""');

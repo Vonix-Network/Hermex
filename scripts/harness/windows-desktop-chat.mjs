@@ -88,6 +88,19 @@ let primaryError;
 try {
   child = launch();
   renderer = await attach(fixedDebugPort, child);
+  for (let step = 0; step < 3; step += 1) {
+    if (!(await renderer.evaluate('Boolean(document.querySelector(\'[data-slot="discovery-splash"]\'))'))) break;
+    const clicked = await renderer.evaluate(`(() => {
+      const button = document.querySelector('[data-slot="discovery-splash"] .discovery-welcome-action');
+      if (!button || !button.getClientRects().length) return false;
+      button.click();
+      return true;
+    })()`);
+    if (!clicked) break;
+    await pause(350);
+  }
+  await waitFor(() => renderer.evaluate('!document.querySelector(\'[data-slot="discovery-splash"]\')'), 'first-time splash dismissed', 8000);
+  console.log('PASS: packaged renderer closed first-time splash');
   await waitFor(() => renderer.evaluate(`(() => {
     const el = document.querySelector('[data-slot="composer-rich-input"]');
     return Boolean(el && (el.isContentEditable || el.tagName === 'TEXTAREA'));

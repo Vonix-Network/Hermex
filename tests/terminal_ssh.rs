@@ -623,6 +623,7 @@ fn ssh_workspace_sync_maps_local_tree_under_remote_root() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn ssh_multiplex_argv_is_stable_and_control_lifecycle_works() {
     let fixture = Fixture::new("ssh-mux");
@@ -722,6 +723,7 @@ fn ssh_multiplex_argv_is_stable_and_control_lifecycle_works() {
     assert!(exit.args.contains(&target), "{:?}", exit.args);
 }
 
+#[cfg(unix)]
 #[test]
 fn ssh_reconnect_closes_stale_master_and_probes_the_host() {
     let fixture = Fixture::new("ssh-reconnect");

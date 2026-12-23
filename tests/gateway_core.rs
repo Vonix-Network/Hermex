@@ -2208,3 +2208,93 @@ async fn slash_exec_usage_reports_live_token_totals_and_message_count() {
     socket.close(None).await.unwrap();
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slash_exec_model_reports_current_model_and_refuses_switching() {
+    let fixture = fixture_server(vec![]);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+
+    let model = call_ok(
+        &mut socket,
+        2,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/model"}),
+    )
+    .await;
+    assert_eq!(
+        model["output"].as_str().unwrap(),
+        "Current model: gateway-core-fixture (custom)"
+    );
+
+    // Leading slash optional, like the other live reads.
+    let bare = call_ok(
+        &mut socket,
+        3,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "model"}),
+    )
+    .await;
+    assert_eq!(bare["output"], model["output"]);
+
+    // `/model <name>` mutates the live route; this gateway has no switch seam, so it must refuse
+    // instead of reporting success or echoing the old model as if the switch happened.
+    let switch = call_error(
+        &mut socket,
+        4,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/model other/model"}),
+    )
+    .await;
+    assert_error_reason(&switch, -32601, "method_not_available");
+    assert_eq!(switch["data"]["method"], "slash.exec");
+    assert_eq!(switch["data"]["capability"], "slash_command_worker");
+
+    let unchanged = call_ok(
+        &mut socket,
+        5,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/model"}),
+    )
+    .await;
+    assert_eq!(unchanged["output"], model["output"]);
+
+    let missing = call_error(
+        &mut socket,
+        6,
+        "slash.exec",
+        json!({"session_id": "any", "command": "/model"}),
+    )
+    .await;
+    assert_eq!(missing["code"], 4001);
+    assert_eq!(missing["message"], "not_found");
+
+    // No configured route: no model to report, and never fabricate one.
+    let bare_harness = Harness::start(None).await;
+    let mut bare_socket = connect_ready(&bare_harness).await;
+    let bare_session = create_session(&mut bare_socket, 1, json!({"source": "tui"})).await;
+    let unknown = call_ok(
+        &mut bare_socket,
+        2,
+        "slash.exec",
+        json!({"session_id": bare_session, "command": "/model"}),
+    )
+    .await;
+    assert_eq!(
+        unknown["output"].as_str().unwrap(),
+        "Current model: (unknown)"
+    );
+    bare_socket.close(None).await.unwrap();
+    bare_harness.shutdown().await;
+
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}

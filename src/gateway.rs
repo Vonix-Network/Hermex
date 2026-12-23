@@ -8789,6 +8789,29 @@ impl GatewayState {
         lines.join("\n")
     }
 
+    /// TUI `/model` with no argument (`tui_gateway/methods_slash.py::_format_live_model_output`):
+    /// report the resolved route model and its provider label. `/model <name>` mutates the live
+    /// route, which this gateway cannot do, so the argument form stays with the slash worker.
+    fn session_model_output(&self, session: &SessionRecord) -> String {
+        let model = session
+            .model
+            .as_deref()
+            .or_else(|| {
+                self.config
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.as_str())
+            })
+            .filter(|model| !model.is_empty());
+        let Some(model) = model else {
+            return "Current model: (unknown)".to_owned();
+        };
+        match self.config.provider.as_ref() {
+            Some(provider) => format!("Current model: {model} ({})", provider.route().provider),
+            None => format!("Current model: {model}"),
+        }
+    }
+
     /// TUI `/usage` (`tui_gateway/methods_slash.py::_format_live_usage_tokens`): the session's
     /// durable token ledger, call count, message count and resolved model. This gateway hosts no
     /// resident agent or context compressor, so account blocks and context/cost lines are omitted
@@ -8869,11 +8892,9 @@ impl GatewayState {
         self.check_session_access(connection, session, &id)?;
         let command = params.command.trim();
         let body = command.strip_prefix('/').unwrap_or(command).trim_start();
-        let name = body
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let mut parts = body.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or_default().to_ascii_lowercase();
+        let arg = parts.next().unwrap_or_default().trim();
         if name.is_empty() {
             return Err(invalid_params_field(
                 id,
@@ -8899,6 +8920,10 @@ impl GatewayState {
             )),
             "usage" => Ok((
                 success_response(id, json!({"output": self.session_usage_output(session)})),
+                Vec::new(),
+            )),
+            "model" if arg.is_empty() => Ok((
+                success_response(id, json!({"output": self.session_model_output(session)})),
                 Vec::new(),
             )),
             _ => Err(method_not_available_response(

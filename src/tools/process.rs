@@ -18,7 +18,7 @@
 //! - Process handles are generated (`proc_` plus 16 random hex digits) and
 //!   resolved only against owned records. No action accepts or looks up a host
 //!   PID. `kill`, timeout, and owner-release termination stop the managed
-//!   process tree (its process group on Unix, `taskkill /T /F` on Windows), so
+//!   process tree (its process group on Unix, `taskkill /F /T /PID` on Windows), so
 //!   descendants cannot outlive the owned [`std::process::Child`] handle.
 //! - Each command runs through `/bin/sh -c` (or `script -qefc` for a PTY) in a
 //!   sanitized environment with a private `HOME`/`TMPDIR`; no parent secret
@@ -334,9 +334,10 @@ impl Process {
 ///
 /// Unix children are already in their own process group (`process_group(0)`),
 /// so the group is killed before the direct handle. Windows has no group to
-/// signal through `Child::kill`; `taskkill /T /F` walks the live parent/child
-/// tree from the wrapper PID first (while the wrapper is still alive) so
-/// grandchildren are not orphaned, then the handle kill is a safety net.
+/// signal through `Child::kill`; `taskkill /F /T /PID` walks the live
+/// parent/child tree from the wrapper PID first (while the wrapper is still
+/// alive) so grandchildren are not orphaned, then the handle kill is a safety
+/// net.
 #[cfg(not(windows))]
 fn terminate_child(child: &mut Child) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
@@ -359,8 +360,11 @@ fn terminate_child(child: &mut Child) -> std::io::Result<()> {
         return Ok(());
     }
     let pid = child.id();
+    // Invoke taskkill directly with argv (no shell wrapper, so nothing is
+    // re-parsed or needs quoting). The documented tree-kill form is
+    // `/F /T /PID <decimal pid>`.
     let tree = crate::util::hidden_command("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .args(["/F", "/T", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -370,14 +374,35 @@ fn terminate_child(child: &mut Child) -> std::io::Result<()> {
             let _ = child.kill();
             Ok(())
         }
+        Ok(status) if status.code() == Some(128) => {
+            // 128 is taskkill's "no running instance with that PID": the
+            // wrapper exited between `try_wait` and taskkill (the supervisor
+            // may not have reaped the handle yet). Confirm the child handle
+            // actually signalled before treating the tree as terminated.
+            let deadline = Instant::now() + Duration::from_millis(200);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return Ok(()),
+                    Ok(None) if Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Ok(None) => {
+                        return Err(std::io::Error::other(format!(
+                            "taskkill /F /T /PID {pid} exited with {status} but the owned child is still running"
+                        )));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         Ok(status) => child.kill().and_then(|()| {
             Err(std::io::Error::other(format!(
-                "taskkill /T /F exited with {status}"
+                "taskkill /F /T /PID {pid} exited with {status}"
             )))
         }),
         Err(error) => child.kill().and_then(|()| {
             Err(std::io::Error::other(format!(
-                "taskkill /T /F could not be started: {error}"
+                "taskkill /F /T /PID {pid} could not be started: {error}"
             )))
         }),
     }

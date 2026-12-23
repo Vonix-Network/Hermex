@@ -111,12 +111,59 @@ fn wait_for_exit(runtime: &ToolRuntime, session_id: &str) -> Value {
     }
 }
 
+#[cfg(not(windows))]
+fn pid_running(pid: u64) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(windows)]
+fn pid_running(pid: u64) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", &filter, "/NH", "/FO", "CSV"])
+        .output()
+        .unwrap_or_else(|error| panic!("could not run tasklist to check pid {pid}: {error}"));
+    let needle = format!(",\"{pid}\",");
+    String::from_utf8_lossy(&output.stdout).contains(&needle)
+}
+
 fn wait_for_pid_gone(pid: u64) {
     let deadline = Instant::now() + Duration::from_secs(30);
-    while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+    while pid_running(pid) {
         assert!(Instant::now() < deadline, "child {pid} survived its kill");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// A long-running command that keeps the shell wrapper alive and spawns a
+/// grandchild, printing the grandchild PID as `child_pid=<pid>`.
+#[cfg(not(windows))]
+fn long_running_tree_command() -> &'static str {
+    "sleep 30 & echo child_pid=$!; wait"
+}
+
+/// Same contract on Windows: `cmd.exe` wrapper -> `powershell.exe` ->
+/// `ping.exe`, so `taskkill /T` must walk a real process tree.
+#[cfg(windows)]
+fn long_running_tree_command() -> &'static str {
+    "powershell.exe -NoProfile -NonInteractive -Command \"$p = Start-Process -FilePath ping.exe -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden; Write-Output ('child_pid=' + $p.Id); Wait-Process -Id $p.Id\""
+}
+
+fn parse_marked_pid(value: &Value, marker: &str) -> u64 {
+    let preview = value["output_preview"]
+        .as_str()
+        .unwrap_or_else(|| panic!("poll has no output preview: {value}"));
+    let start = preview
+        .find(marker)
+        .unwrap_or_else(|| panic!("missing {marker:?} in {value}"))
+        + marker.len();
+    let digits: String = preview[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits
+        .parse()
+        .unwrap_or_else(|_| panic!("malformed pid after {marker:?} in {value}"))
 }
 
 #[test]
@@ -317,7 +364,7 @@ fn persist_on_release_survives_runtime_drop_and_can_be_killed() {
         &runtime,
         "terminal",
         &json!({
-            "command": "exec sleep 30",
+            "command": long_running_tree_command(),
             "background": true,
             "persist_on_release": true,
         }),
@@ -330,6 +377,9 @@ fn persist_on_release_survives_runtime_drop_and_can_be_killed() {
         .expect("session id")
         .to_owned();
     let pid = started["pid"].as_u64().expect("pid");
+    let tree_poll = wait_for_output(&runtime, &session_id, "child_pid=");
+    let child_pid = parse_marked_pid(&tree_poll, "child_pid=");
+    assert_ne!(child_pid, pid, "grandchild must be a distinct process");
 
     drop(runtime);
 
@@ -360,6 +410,7 @@ fn persist_on_release_survives_runtime_drop_and_can_be_killed() {
     );
     assert_eq!(killed["status"], "killed", "{killed}");
     wait_for_pid_gone(pid);
+    wait_for_pid_gone(child_pid);
 }
 
 #[test]

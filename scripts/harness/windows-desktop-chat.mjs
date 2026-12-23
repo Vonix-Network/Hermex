@@ -89,19 +89,15 @@ let primaryError;
 try {
   child = launch();
   renderer = await attach(fixedDebugPort, child);
-  for (let step = 0; step < 3; step += 1) {
+  for (let step = 0; step < 4; step += 1) {
     if (!(await renderer.evaluate('Boolean(document.querySelector(\'[data-slot="discovery-splash"]\'))'))) break;
-    if (step === 0) {
-      const escape = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 };
-      await renderer.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...escape });
-      await renderer.call('Input.dispatchKeyEvent', { type: 'keyUp', ...escape });
-      await pause(350);
-      continue;
-    }
     const clicked = await renderer.evaluate(`(() => {
       const buttons = [...document.querySelectorAll('[data-slot="discovery-splash"] .discovery-welcome-action')]
         .filter(button => button.getClientRects().length && !button.disabled);
-      const button = buttons[buttons.length - 1];
+      const labelOf = button => (button.innerText || button.textContent || '').trim();
+      const button = buttons.find(item => /look around|get to work|start/i.test(labelOf(item)))
+        || [...buttons].reverse().find(item => !/sign up|switch back to classic/i.test(labelOf(item)))
+        || buttons[0];
       if (!button) return false;
       button.click();
       return true;

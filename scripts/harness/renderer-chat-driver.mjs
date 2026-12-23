@@ -81,9 +81,6 @@ export async function submitPrompt(renderer, prompt, selector = '[data-slot="com
       }
       return count;
     })()`);
-    const escape = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 };
-    await renderer.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...escape });
-    await renderer.call('Input.dispatchKeyEvent', { type: 'keyUp', ...escape });
     await pause(180);
     if (!closed) {
       const dialogs = await renderer.evaluate(`document.querySelectorAll('[role="dialog"]').length`);

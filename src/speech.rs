@@ -1339,8 +1339,23 @@ fn terminate(child: &mut Child) {
             let _ = kill_process_group(pid, Signal::KILL);
         }
     }
+    #[cfg(windows)]
+    terminate_windows_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Kill the wrapper and every descendant while the wrapper is still alive, so its
+/// parent-PID tree is intact. Killing only `cmd.exe` would orphan grandchildren that
+/// can keep stdout/stderr pipes open past the timeout.
+#[cfg(windows)]
+fn terminate_windows_tree(pid: u32) {
+    let _ = crate::util::hidden_command("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Build the platform shell invocation: Unix `/bin/sh -c <command>`,

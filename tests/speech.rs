@@ -434,6 +434,67 @@ fn command_provider_enforces_the_timeout() {
     );
 }
 
+#[cfg(windows)]
+fn windows_pid_is_running(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", filter.as_str(), "/NH", "/FO", "CSV"])
+        .output()
+        .expect("tasklist runs");
+    String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+}
+
+#[cfg(windows)]
+fn wait_for_windows_pid_exit(pid: u32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if !windows_pid_is_running(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The provider spawns `cmd /C powershell ...`, so `ping` is a grandchild of the
+/// provider's direct child. Killing only `cmd.exe` leaves both powershell (holding
+/// stdout) and `ping` alive; the timeout must terminate the whole tree promptly.
+#[cfg(windows)]
+#[test]
+fn command_provider_timeout_terminates_windows_descendants() {
+    let pid_file = std::env::temp_dir().join(format!(
+        "hermes-speech-grandchild-{}.pid",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&pid_file);
+    let escaped = pid_file.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$p = Start-Process -FilePath ping -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden; Set-Content -Path '{escaped}' -Value $p.Id -Encoding ascii; Start-Sleep -Seconds 120"
+    );
+    let provider =
+        CommandProvider::new(powershell_command(&script)).with_timeout(Duration::from_secs(8));
+    let started = Instant::now();
+    let error = provider
+        .synthesize(&SpeechRequest::new("ignored"))
+        .expect_err("a command with a long-lived descendant times out");
+    let elapsed = started.elapsed();
+    assert!(matches!(error, SpeechError::Timeout { .. }), "{error:?}");
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "timeout must not wait for surviving descendants: {elapsed:?}"
+    );
+    let pid_text = std::fs::read_to_string(&pid_file)
+        .expect("the spawned descendant reported its pid before the timeout");
+    let pid: u32 = pid_text.trim().parse().expect("pid file holds a number");
+    let _ = std::fs::remove_file(&pid_file);
+    assert!(
+        wait_for_windows_pid_exit(pid),
+        "grandchild process {pid} survived the command provider timeout"
+    );
+}
+
 #[test]
 fn command_provider_reports_bad_exits_and_empty_output() {
     let provider =

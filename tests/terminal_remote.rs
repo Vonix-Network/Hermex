@@ -141,8 +141,13 @@ fn fake_cli(
     exit_code: i32,
     sleep_seconds: Option<u32>,
 ) -> PathBuf {
-    let stdout_path = fixture.file(&format!("streams/{name}.stdout"), stdout);
-    let stderr_path = fixture.file(&format!("streams/{name}.stderr"), stderr);
+    // Build stream paths from joined components so Windows cmd.exe receives native `\`
+    // separators; a `/` inside the Docker batch fixture makes `if exist`/`type` skip the file.
+    let streams = fixture.dir("streams");
+    let stdout_path = streams.join(format!("{name}.stdout"));
+    let stderr_path = streams.join(format!("{name}.stderr"));
+    fs::write(&stdout_path, stdout).expect("write fixture stdout");
+    fs::write(&stderr_path, stderr).expect("write fixture stderr");
     #[cfg(not(windows))]
     {
         let sleep_line = sleep_seconds
@@ -199,8 +204,8 @@ fn fake_cli(
                  goto :log_args\r\n\
                  :after_log\r\n\
                  {sleep}\
-                 if exist \"{stdout}\" type \"{stdout}\"\r\n\
-                 if exist \"{stderr}\" type \"{stderr}\" 1>&2\r\n\
+                 type \"{stdout}\"\r\n\
+                 type \"{stderr}\" 1>&2\r\n\
                  exit /b {exit_code}\r\n",
                 log = argv_log.display(),
                 stdout = stdout_path.display(),

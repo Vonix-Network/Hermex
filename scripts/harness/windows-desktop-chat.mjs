@@ -244,6 +244,7 @@ try {
   fixture.releaseTail();
   await waitFor(() => renderedText(renderer, '[data-role="assistant"]', full), 'full streamed assistant text', 20000);
   console.log('PASS: final streamed assistant text rendered');
+  await pause(2000);
 
   await renderer.evaluate('(window.setTimeout(() => window.hermesDesktop.windowControls.close(), 50), true)');
   await waitFor(() => child.exitCode !== null, 'clean app exit', 15000);

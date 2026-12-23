@@ -6,8 +6,10 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
+// Desktop renderer remains pinned to upstream v1.0.8 per D24/D28; bridge contracts are checked
+// against that renderer until the desktop lane re-pins it.
 const upstream = process.env.HERMES_UPSTREAM_SRC ||
-  path.resolve(repo, '../../hermes-agent-rust/hermes-agent-upstream-v1.1.0/apps/desktop/src');
+  path.resolve(repo, '../../hermes-agent-rust/hermes-agent-upstream-v1.0.8/apps/desktop/src');
 const read = file => fs.readFileSync(file, 'utf8');
 const require = createRequire(import.meta.url);
 const ts = [process.env.HERMEX_TYPESCRIPT, 'typescript',

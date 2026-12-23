@@ -66,7 +66,12 @@ requires_env: []
 }
 
 fn config(dir: &Path, extra_env: &[(&str, &str)]) -> PluginHostConfig {
-    let mut config = PluginHostConfig::new(fixture_root().join("plugin-echo.sh"), dir);
+    let fixture = if cfg!(windows) {
+        "plugin-echo.cmd"
+    } else {
+        "plugin-echo.sh"
+    };
+    let mut config = PluginHostConfig::new(fixture_root().join(fixture), dir);
     config.env.insert(
         "FIXTURE_LOG".to_owned(),
         dir.join("methods.log").display().to_string(),
@@ -86,6 +91,17 @@ fn config(dir: &Path, extra_env: &[(&str, &str)]) -> PluginHostConfig {
     config
         .env
         .insert("FIXTURE_ALLOWED".to_owned(), "yes".to_owned());
+    // The Windows fixture runs through cmd.exe and powershell.exe, which expect the OS root in
+    // the closed environment. It is explicitly allowlisted, not inherited.
+    #[cfg(windows)]
+    {
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            // Host env names are validated uppercase; Windows resolves them case-insensitively.
+            config
+                .env
+                .insert("SYSTEMROOT".to_owned(), root.to_string_lossy().into_owned());
+        }
+    }
     for (name, value) in extra_env {
         config.env.insert((*name).to_owned(), (*value).to_owned());
     }
@@ -100,8 +116,30 @@ fn read_pid(dir: &Path) -> u32 {
         .expect("fixture pid must be numeric")
 }
 
+#[cfg(unix)]
 fn process_exists(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(windows)]
+fn process_exists(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let Ok(output) = std::process::Command::new("tasklist")
+        .args(["/FI", filter.as_str(), "/NH", "/FO", "CSV"])
+        .output()
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let pid_text = pid.to_string();
+    String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+        line.split(',')
+            .nth(1)
+            .map(|field| field.trim().trim_matches('"') == pid_text.as_str())
+            .unwrap_or(false)
+    })
 }
 
 fn wait_pid_gone(pid: u32) {
@@ -299,11 +337,14 @@ fn drop_terminates_and_reaps_the_child() {
 #[test]
 fn the_child_gets_only_the_allowlisted_environment_and_its_own_cwd() {
     let dir = TempDir::new("env");
-    let _host = PluginHost::start(
+    const CANARY: &str = "HERMES_PLUGIN_ENV_CANARY";
+    std::env::set_var(CANARY, "must-not-leak");
+    let started = PluginHost::start(
         &manifest(&["tools.override"], &["echo"]),
         config(&dir.path, &[]),
-    )
-    .expect("handshake must succeed");
+    );
+    std::env::remove_var(CANARY);
+    let _host = started.expect("handshake must succeed");
 
     let environment =
         fs::read_to_string(dir.path.join("child.env")).expect("fixture must dump its environment");
@@ -311,18 +352,20 @@ fn the_child_gets_only_the_allowlisted_environment_and_its_own_cwd() {
         .lines()
         .filter_map(|line| line.split_once('=').map(|(name, _)| name))
         .collect();
-    assert!(names.contains(&"PATH"), "PATH must be inherited: {names:?}");
+    let has = |key: &str| names.iter().any(|name| name.eq_ignore_ascii_case(key));
+    assert!(has("PATH"), "PATH must be inherited: {names:?}");
     assert!(
-        names.contains(&"FIXTURE_ALLOWED"),
+        has("FIXTURE_ALLOWED"),
         "allowlisted entries must be present: {names:?}"
     );
+    assert!(!has("HOME"), "HOME must not leak into the child: {names:?}");
     assert!(
-        !names.contains(&"HOME"),
-        "HOME must not leak into the child: {names:?}"
+        !has("CARGO_MANIFEST_DIR"),
+        "test-harness env must not leak into the child: {names:?}"
     );
     assert!(
-        !names.contains(&"CARGO_MANIFEST_DIR"),
-        "test-harness env must not leak into the child: {names:?}"
+        !has(CANARY),
+        "unallowlisted parent env must not leak into the child: {names:?}"
     );
 
     let cwd = fs::read_to_string(dir.path.join("child.cwd")).expect("fixture must dump its cwd");

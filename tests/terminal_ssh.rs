@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -15,8 +15,10 @@ use hermes_agent_rs::terminal::ssh::{
     SshAuth, SshBackend, SshConfig, SshSyncTransport, SshWorkspaceSync,
 };
 use hermes_agent_rs::terminal::{
-    BackendKind, FileSync, Mapping, SyncTransport, TerminalBackend, TerminalError, TerminalSpec,
+    BackendKind, SyncTransport, TerminalBackend, TerminalError, TerminalSpec,
 };
+#[cfg(unix)]
+use hermes_agent_rs::terminal::{FileSync, Mapping};
 
 struct Fixture {
     root: PathBuf,
@@ -59,23 +61,45 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(unix)]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+#[cfg(unix)]
 fn make_executable(path: &Path) {
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(path).expect("fake metadata").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions).expect("fake executable");
-    }
+    let mut permissions = fs::metadata(path).expect("fake metadata").permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(path, permissions).expect("fake executable");
 }
 
+#[cfg(unix)]
 fn fake_script(fixture: &Fixture, name: &str, script: &str) -> PathBuf {
     let path = fixture.file(&format!("bin/{name}"), script);
     make_executable(&path);
     path
+}
+
+/// Windows cannot execute shebang scripts directly; a `.cmd` launcher runs the generated
+/// PowerShell script, which receives the same arguments through `%*`.
+#[cfg(windows)]
+fn ps_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(windows)]
+fn windows_launcher(fixture: &Fixture, name: &str, powershell: &str) -> PathBuf {
+    fixture.file(&format!("bin/{name}.ps1"), powershell);
+    // `SshBackend::run_raw` deliberately forwards no environment to the client; seed the OS root
+    // so cmd.exe can resolve and start the Windows PowerShell host.
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let batch = format!(
+        "@echo off\r\n\
+         set \"SystemRoot={system_root}\"\r\n\
+         \"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0{name}.ps1\" %*\r\n\
+         exit /b %ERRORLEVEL%\r\n"
+    );
+    fixture.file(&format!("bin/{name}.cmd"), &batch)
 }
 
 /// A fake ssh that records one `@@CALL` block of argv per invocation, then emits the scripted
@@ -90,23 +114,47 @@ fn fake_ssh(
 ) -> PathBuf {
     let stdout_path = fixture.file(&format!("streams/{name}.stdout"), stdout);
     let stderr_path = fixture.file(&format!("streams/{name}.stderr"), stderr);
-    let script = format!(
-        "#!/bin/sh\n\
-         printf '%s\\n' '@@CALL' >> {log}\n\
-         for arg in \"$@\"; do printf '%s\\n' \"$arg\" >> {log}; done\n\
-         cat {stdout}\n\
-         cat {stderr} >&2\n\
-         exit {exit_code}\n",
-        log = shell_quote(&log.to_string_lossy()),
-        stdout = shell_quote(&stdout_path.to_string_lossy()),
-        stderr = shell_quote(&stderr_path.to_string_lossy()),
-    );
-    fake_script(fixture, name, &script)
+    #[cfg(unix)]
+    {
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' '@@CALL' >> {log}\n\
+             for arg in \"$@\"; do printf '%s\\n' \"$arg\" >> {log}; done\n\
+             cat {stdout}\n\
+             cat {stderr} >&2\n\
+             exit {exit_code}\n",
+            log = shell_quote(&log.to_string_lossy()),
+            stdout = shell_quote(&stdout_path.to_string_lossy()),
+            stderr = shell_quote(&stderr_path.to_string_lossy()),
+        );
+        fake_script(fixture, name, &script)
+    }
+    #[cfg(windows)]
+    {
+        let log_ps = ps_quote(&log.to_string_lossy());
+        let stdout_ps = ps_quote(&stdout_path.to_string_lossy());
+        let stderr_ps = ps_quote(&stderr_path.to_string_lossy());
+        let script = format!(
+            "$utf8 = New-Object System.Text.UTF8Encoding($false)\r\n\
+             [System.IO.File]::AppendAllText({log}, \"@@CALL`n\", $utf8)\r\n\
+             foreach ($arg in $args) {{ [System.IO.File]::AppendAllText({log}, $arg + \"`n\", $utf8) }}\r\n\
+             [Console]::Out.Write([System.IO.File]::ReadAllText({stdout}))\r\n\
+             [Console]::Out.Flush()\r\n\
+             [Console]::Error.Write([System.IO.File]::ReadAllText({stderr}))\r\n\
+             [Console]::Error.Flush()\r\n\
+             exit {exit_code}\r\n",
+            log = log_ps,
+            stdout = stdout_ps,
+            stderr = stderr_ps,
+        );
+        windows_launcher(fixture, name, &script)
+    }
 }
 
 /// A fake ssh that records argv and runs the remote command (its last argv element) through the
 /// local shell. The test's remote root is a local fixture directory, so the workspace sync
 /// transport exercises its real commands and byte flow.
+#[cfg(unix)]
 fn fake_ssh_executor(fixture: &Fixture, log: &Path) -> PathBuf {
     let script = format!(
         "#!/bin/sh\n\
@@ -123,28 +171,62 @@ fn fake_ssh_executor(fixture: &Fixture, log: &Path) -> PathBuf {
 /// invocation fails with a connection error unless `state/fail-first` is absent; subsequent
 /// invocations succeed.
 fn fake_ssh_control(fixture: &Fixture, log: &Path, state: &Path) -> PathBuf {
-    let script = format!(
-        "#!/bin/sh\n\
-         printf '%s\\n' '@@CALL' >> {log}\n\
-         for arg in \"$@\"; do printf '%s\\n' \"$arg\" >> {log}; done\n\
-         if [ \"$1\" = '-O' ]; then\n\
-           if [ \"$2\" = 'check' ]; then exit 0; fi\n\
-           exit 0\n\
-         fi\n\
-         n=$(cat {counter} 2>/dev/null || echo 0)\n\
-         n=$((n + 1))\n\
-         printf '%s' \"$n\" > {counter}\n\
-         if [ -e {fail_flag} ] && [ \"$n\" -lt 2 ]; then\n\
-           printf '%s\\n' 'ssh: connect to host example.test port 2222: Connection refused' >&2\n\
-           exit 255\n\
-         fi\n\
-         printf '%s\\n' 'SSH connection established'\n\
-         exit 0\n",
-        log = shell_quote(&log.to_string_lossy()),
-        counter = shell_quote(&state.join("count").to_string_lossy()),
-        fail_flag = shell_quote(&state.join("fail-first").to_string_lossy()),
-    );
-    fake_script(fixture, "ssh", &script)
+    #[cfg(unix)]
+    {
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' '@@CALL' >> {log}\n\
+             for arg in \"$@\"; do printf '%s\\n' \"$arg\" >> {log}; done\n\
+             if [ \"$1\" = '-O' ]; then\n\
+               if [ \"$2\" = 'check' ]; then exit 0; fi\n\
+               exit 0\n\
+             fi\n\
+             n=$(cat {counter} 2>/dev/null || echo 0)\n\
+             n=$((n + 1))\n\
+             printf '%s' \"$n\" > {counter}\n\
+             if [ -e {fail_flag} ] && [ \"$n\" -lt 2 ]; then\n\
+               printf '%s\\n' 'ssh: connect to host example.test port 2222: Connection refused' >&2\n\
+               exit 255\n\
+             fi\n\
+             printf '%s\\n' 'SSH connection established'\n\
+             exit 0\n",
+            log = shell_quote(&log.to_string_lossy()),
+            counter = shell_quote(&state.join("count").to_string_lossy()),
+            fail_flag = shell_quote(&state.join("fail-first").to_string_lossy()),
+        );
+        fake_script(fixture, "ssh", &script)
+    }
+    #[cfg(windows)]
+    {
+        let log_ps = ps_quote(&log.to_string_lossy());
+        let counter_ps = ps_quote(&state.join("count").to_string_lossy());
+        let fail_ps = ps_quote(&state.join("fail-first").to_string_lossy());
+        let script = format!(
+            "$utf8 = New-Object System.Text.UTF8Encoding($false)\r\n\
+             [System.IO.File]::AppendAllText({log}, \"@@CALL`n\", $utf8)\r\n\
+             foreach ($arg in $args) {{ [System.IO.File]::AppendAllText({log}, $arg + \"`n\", $utf8) }}\r\n\
+             if ($args.Length -ge 1 -and $args[0] -ceq '-O') {{ exit 0 }}\r\n\
+             $n = 0\r\n\
+             if ([System.IO.File]::Exists({counter})) {{\r\n\
+               $text = [System.IO.File]::ReadAllText({counter}).Trim()\r\n\
+               if ($text.Length -gt 0) {{ $n = [int]$text }}\r\n\
+             }}\r\n\
+             $n = $n + 1\r\n\
+             [System.IO.File]::WriteAllText({counter}, \"$n\", $utf8)\r\n\
+             if ([System.IO.File]::Exists({fail}) -and $n -lt 2) {{\r\n\
+               [Console]::Error.WriteLine('ssh: connect to host example.test port 2222: Connection refused')\r\n\
+               [Console]::Error.Flush()\r\n\
+               exit 255\r\n\
+             }}\r\n\
+             [Console]::Out.WriteLine('SSH connection established')\r\n\
+             [Console]::Out.Flush()\r\n\
+             exit 0\r\n",
+            log = log_ps,
+            counter = counter_ps,
+            fail = fail_ps,
+        );
+        windows_launcher(fixture, "ssh", &script)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -278,6 +360,7 @@ fn ssh_refuses_dash_prefixed_identity_path_without_spawning() {
     assert!(calls(&log).is_empty(), "no process may start");
 }
 
+#[cfg(unix)]
 #[test]
 fn ssh_workspace_sync_pushes_pulls_and_removes_files_over_ssh() {
     let fixture = Fixture::new("ssh-sync");
@@ -318,13 +401,10 @@ fn ssh_workspace_sync_pushes_pulls_and_removes_files_over_ssh() {
 fn ssh_sync_transport_refuses_paths_outside_the_remote_root() {
     let fixture = Fixture::new("ssh-sync-escape");
     let log = fixture.path("ssh.argv");
-    let executable = fake_ssh_executor(&fixture, &log);
-    let remote_root = fixture.dir("remote");
-    let mut transport = SshSyncTransport::new(
-        SshBackend::new(ssh_config(executable)),
-        remote_root.to_string_lossy(),
-    )
-    .expect("transport");
+    let executable = fake_ssh(&fixture, "ssh", &log, "", "", 0);
+    let mut transport = SshSyncTransport::new(SshBackend::new(ssh_config(executable)), "/srv/work")
+        .expect("transport");
+    assert_eq!(transport.remote_root(), "/srv/work");
 
     let error = transport
         .write("/other/escape.txt", b"nope")
@@ -334,33 +414,130 @@ fn ssh_sync_transport_refuses_paths_outside_the_remote_root() {
 }
 
 #[test]
+fn ssh_sync_transport_drives_the_remote_protocol_through_ssh_argv() {
+    let digest = "0123456789abcdef".repeat(4);
+    let fixture = Fixture::new("ssh-sync-list");
+    let log = fixture.path("ssh.argv");
+    let listing = format!("5\t1700000000\t{digest}\ttop.txt\n");
+    let executable = fake_ssh(&fixture, "ssh", &log, &listing, "", 0);
+    let transport = SshSyncTransport::new(SshBackend::new(ssh_config(executable)), "/srv/work")
+        .expect("transport");
+    let files = transport.list().expect("list over ssh");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "/srv/work/top.txt");
+    assert_eq!(files[0].size, 5);
+    assert_eq!(
+        files[0].modified,
+        Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+    );
+    assert_eq!(files[0].digest.as_deref(), Some(digest.as_str()));
+    let list_args = calls(&log).remove(0).args;
+    let list_command = list_args.last().expect("list remote command");
+    assert!(list_command.contains("find . -type f"), "{list_command}");
+    assert!(list_command.contains("'/srv/work'"), "{list_command}");
+
+    let fixture = Fixture::new("ssh-sync-read");
+    let log = fixture.path("ssh.argv");
+    let executable = fake_ssh(&fixture, "ssh", &log, "YWxwaGE=\n", "", 0);
+    let transport = SshSyncTransport::new(SshBackend::new(ssh_config(executable)), "/srv/work")
+        .expect("transport");
+    assert_eq!(
+        transport.read("/srv/work/a.txt").expect("read over ssh"),
+        b"alpha"
+    );
+    let read_args = calls(&log).remove(0).args;
+    assert_eq!(
+        read_args.last().map(String::as_str),
+        Some("base64 < '/srv/work/a.txt'")
+    );
+
+    let fixture = Fixture::new("ssh-sync-write");
+    let log = fixture.path("ssh.argv");
+    let executable = fake_ssh(&fixture, "ssh", &log, "", "", 0);
+    let mut transport = SshSyncTransport::new(SshBackend::new(ssh_config(executable)), "/srv/work")
+        .expect("transport");
+    transport
+        .write("/srv/work/nested/a.txt", b"beta")
+        .expect("write over ssh");
+    let write_args = calls(&log).remove(0).args;
+    assert_eq!(
+        write_args.last().map(String::as_str),
+        Some(
+            "mkdir -p '/srv/work/nested' && base64 -d > '/srv/work/nested/a.txt.hermes-sync.tmp' && mv -f '/srv/work/nested/a.txt.hermes-sync.tmp' '/srv/work/nested/a.txt'"
+        )
+    );
+
+    let fixture = Fixture::new("ssh-sync-remove");
+    let log = fixture.path("ssh.argv");
+    let executable = fake_ssh(&fixture, "ssh", &log, "", "", 0);
+    let mut transport = SshSyncTransport::new(SshBackend::new(ssh_config(executable)), "/srv/work")
+        .expect("transport");
+    transport
+        .remove("/srv/work/a.txt")
+        .expect("remove over ssh");
+    let remove_args = calls(&log).remove(0).args;
+    assert_eq!(
+        remove_args.last().map(String::as_str),
+        Some("rm -f '/srv/work/a.txt'")
+    );
+}
+
+#[test]
 fn ssh_workspace_sync_maps_local_tree_under_remote_root() {
     let fixture = Fixture::new("ssh-workspace-sync");
     let log = fixture.path("ssh.argv");
+    #[cfg(unix)]
     let executable = fake_ssh_executor(&fixture, &log);
+    #[cfg(not(unix))]
+    let executable = fake_ssh(&fixture, "ssh", &log, "", "", 0);
     let local_root = fixture.dir("local");
     fs::create_dir_all(local_root.join("nested")).expect("nested");
     fs::write(local_root.join("top.txt"), "top").expect("top");
     fs::write(local_root.join("nested/child.txt"), "child").expect("child");
     let remote_root = fixture.dir("remote");
-    let remote_root_text = remote_root.to_string_lossy().into_owned();
+    // The remote side is always POSIX, including when the test host is Windows.
+    let remote_root_text = if cfg!(windows) {
+        "/srv/work".to_owned()
+    } else {
+        remote_root.to_string_lossy().into_owned()
+    };
 
     let mut sync = SshWorkspaceSync::new(
         SshBackend::new(ssh_config(executable)),
         &local_root,
-        &remote_root_text,
+        remote_root_text.clone(),
     )
     .expect("workspace sync");
-    let report = sync.sync(false).expect("sync workspace");
-    assert_eq!(report.push_count(), 2, "{}", report.summary());
-    assert_eq!(
-        fs::read_to_string(remote_root.join("top.txt")).expect("top remote"),
-        "top"
-    );
-    assert_eq!(
-        fs::read_to_string(remote_root.join("nested/child.txt")).expect("child remote"),
-        "child"
-    );
+
+    let mut mapped: Vec<&str> = sync
+        .mappings()
+        .iter()
+        .map(|mapping| mapping.remote.as_str())
+        .collect();
+    mapped.sort();
+    let mut expected = vec![
+        format!("{remote_root_text}/nested/child.txt"),
+        format!("{remote_root_text}/top.txt"),
+    ];
+    expected.sort();
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_eq!(mapped, expected);
+
+    #[cfg(unix)]
+    {
+        let report = sync.sync(false).expect("sync workspace");
+        assert_eq!(report.push_count(), 2, "{}", report.summary());
+        assert_eq!(
+            fs::read_to_string(remote_root.join("top.txt")).expect("top remote"),
+            "top"
+        );
+        assert_eq!(
+            fs::read_to_string(remote_root.join("nested/child.txt")).expect("child remote"),
+            "child"
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = &mut sync;
 }
 
 #[test]

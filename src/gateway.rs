@@ -8789,6 +8789,67 @@ impl GatewayState {
         lines.join("\n")
     }
 
+    /// TUI `/usage` (`tui_gateway/methods_slash.py::_format_live_usage_tokens`): the session's
+    /// durable token ledger, call count, message count and resolved model. This gateway hosts no
+    /// resident agent or context compressor, so account blocks and context/cost lines are omitted
+    /// rather than fabricated.
+    fn session_usage_output(&self, session: &SessionRecord) -> String {
+        let totals = self.session_usage_totals(session);
+        if session.messages.is_empty()
+            && session.api_calls == 0
+            && totals == SessionUsageTotals::default()
+        {
+            return "(._.) No active agent -- send a message first.".to_owned();
+        }
+        let n = |value: u64| -> String {
+            let digits = value.to_string();
+            let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
+            for (index, digit) in digits.chars().enumerate() {
+                if index > 0 && (digits.len() - index) % 3 == 0 {
+                    formatted.push(',');
+                }
+                formatted.push(digit);
+            }
+            formatted
+        };
+        let mut rows: Vec<(&str, String)> = vec![
+            ("Input tokens:", n(totals.input_tokens)),
+            ("Output tokens:", n(totals.output_tokens)),
+        ];
+        if totals.reasoning_tokens > 0 {
+            rows.push(("Reasoning tokens:", n(totals.reasoning_tokens)));
+        }
+        rows.extend([
+            ("Prompt tokens:", n(totals.prompt_tokens)),
+            ("Completion tokens:", n(totals.output_tokens)),
+            ("Total tokens:", n(totals.total_tokens)),
+            ("API calls:", n(session.api_calls)),
+            ("Messages:", n(session.messages.len() as u64)),
+            ("Compressions:", n(0)),
+        ]);
+        let model = session
+            .model
+            .as_deref()
+            .or_else(|| {
+                self.config
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.as_str())
+            })
+            .filter(|model| !model.is_empty())
+            .unwrap_or("(unknown)");
+        let mut lines = vec![
+            "Session Token Usage".to_owned(),
+            "────────────────────────────────────────".to_owned(),
+            format!("Model: {model}"),
+        ];
+        lines.extend(
+            rows.into_iter()
+                .map(|(label, value)| format!("{label:<30}{value}")),
+        );
+        lines.join("\n")
+    }
+
     /// `slash.exec`: live-owned slash commands answer from gateway state. Mirrors the oracle's
     /// session admission (`gateway/session_commands.py::execute_command`): every command requires
     /// `session:read`, the requested profile, an existing session and session ownership. Commands
@@ -8834,6 +8895,10 @@ impl GatewayState {
             )),
             "context" => Ok((
                 success_response(id, json!({"output": self.session_context_output(session)})),
+                Vec::new(),
+            )),
+            "usage" => Ok((
+                success_response(id, json!({"output": self.session_usage_output(session)})),
                 Vec::new(),
             )),
             _ => Err(method_not_available_response(

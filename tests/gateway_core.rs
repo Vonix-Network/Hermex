@@ -2128,3 +2128,83 @@ async fn slash_exec_context_reports_live_conversation_counts_and_model() {
     socket.close(None).await.unwrap();
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slash_exec_usage_reports_live_token_totals_and_message_count() {
+    let fixture = fixture_server(vec![FixtureResponse {
+        body: usage_body("usage answer", 120, 45, 20),
+        delay: Duration::ZERO,
+    }]);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+
+    let unused = call_ok(
+        &mut socket,
+        2,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/usage"}),
+    )
+    .await;
+    assert_eq!(
+        unused["output"].as_str().unwrap(),
+        "(._.) No active agent -- send a message first."
+    );
+
+    let receipt = call_ok(
+        &mut socket,
+        3,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": "hello", "input_id": "usage-turn"}),
+    )
+    .await;
+    assert!(receipt["admission_id"].is_string());
+    let start = next_event(&mut socket).await;
+    assert_eq!(start["params"]["type"], "message.start");
+    let complete = next_event(&mut socket).await;
+    assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["payload"]["text"], "usage answer");
+
+    let usage = call_ok(
+        &mut socket,
+        4,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/usage"}),
+    )
+    .await;
+    let expected = [
+        "Session Token Usage",
+        "────────────────────────────────────────",
+        "Model: gateway-core-fixture",
+        "Input tokens:                 100",
+        "Output tokens:                45",
+        "Prompt tokens:                120",
+        "Completion tokens:            45",
+        "Total tokens:                 165",
+        "API calls:                    1",
+        "Messages:                     2",
+        "Compressions:                 0",
+    ]
+    .join("\n");
+    assert_eq!(usage["output"].as_str().unwrap(), expected);
+
+    let bare = call_ok(
+        &mut socket,
+        5,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "usage"}),
+    )
+    .await;
+    assert_eq!(bare["output"], usage["output"]);
+
+    fixture.wait_for_requests(1);
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}

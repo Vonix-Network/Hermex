@@ -328,6 +328,7 @@ fn ladder_refuses_zero_and_future_stamps_without_partial_migration() {
             )
             .unwrap();
         assert_eq!(preserved, 1, "{label}: refused open dropped rows");
+        drop(connection);
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -376,6 +377,7 @@ fn wal_mode_is_active_and_sidecars_are_private() {
         reopened.resume("wal-session").unwrap().messages[0].content,
         "durable"
     );
+    drop(reopened);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -446,6 +448,8 @@ fn eight_writers_commit_without_corruption() {
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
+    drop(foreign_keys);
+    drop(connection);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -477,6 +481,7 @@ fn writer_waits_for_a_held_write_lock_instead_of_failing_immediately() {
         "append returned after {waited:?}; a busy_timeout of 0 would not wait"
     );
     assert_eq!(store.resume("busy").unwrap().messages.len(), 1);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -601,6 +606,7 @@ fn interleaved_sessions_keep_lifecycle_order_and_tool_pairs_isolated() {
     assert!(reopened.end_session_at("beta", "user_exit", 42).unwrap());
     assert_eq!(reopened.get("alpha").unwrap().unwrap().ended_at, None);
     assert_eq!(reopened.get("beta").unwrap().unwrap().ended_at, Some(42));
+    drop(reopened);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -762,6 +768,7 @@ fn restart_mid_turn_replays_the_same_transcript() {
         serde_json::from_str(&store.export_session_json("control").unwrap()).unwrap();
     assert_eq!(replayed_json["messages"], control_json["messages"]);
     assert_eq!(replayed_json["session"]["message_count"], 3);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }

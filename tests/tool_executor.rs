@@ -439,6 +439,7 @@ fn agent_drops_duplicate_calls_before_persisting_a_call_row() {
         .expect("assistant call row");
     assert_eq!(stored_calls.len(), 1, "the duplicate has no assistant row");
     assert_eq!(stored_calls[0]["id"], "call_one");
+    drop(agent);
     fs::remove_dir_all(root).expect("remove dedup home");
 }
 
@@ -486,6 +487,7 @@ fn agent_loop_runs_a_parallel_batch_and_keeps_result_order() {
         .map(|message| message.tool_call_id.as_deref().unwrap_or_default())
         .collect::<Vec<_>>();
     assert_eq!(tool_ids, vec!["call_a", "call_b", "call_c"]);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove parallel home");
 }
 
@@ -520,6 +522,7 @@ fn allow_proceeds_and_deny_refuses_without_executing() {
         .expect("allow turn");
     assert_eq!(allow_calls.load(Ordering::SeqCst), 1);
     assert_eq!(allow_prompter.calls(), 0, "allow mode never prompts");
+    drop(agent);
     fs::remove_dir_all(root).expect("remove allow home");
 
     let deny_calls = Arc::new(AtomicUsize::new(0));
@@ -559,6 +562,7 @@ fn allow_proceeds_and_deny_refuses_without_executing() {
     let result = result_content(&resumed.messages[2]);
     assert_eq!(result["code"], "approval_denied");
     assert!(resumed.messages[2].content.contains("not on this host"));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove deny home");
 }
 
@@ -600,6 +604,7 @@ fn approval_timeout_fails_closed_without_executing() {
     let result = result_content(&resumed.messages[2]);
     assert_eq!(result["code"], "approval_denied");
     assert!(resumed.messages[2].content.contains("timed out"));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove timeout home");
 }
 
@@ -665,6 +670,7 @@ fn session_grant_suppresses_the_next_prompt_in_that_session() {
             r#"{"content":"one","path":"/tmp/session"}"#
         )
     ));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove session-grant home");
 }
 
@@ -699,6 +705,7 @@ fn smart_approval_hook_approves_and_denies_without_a_prompt() {
         .expect("smart approve turn");
     assert_eq!(approve_calls.load(Ordering::SeqCst), 1);
     assert_eq!(approve_prompter.calls(), 0);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove smart-approve home");
 
     let deny_calls = Arc::new(AtomicUsize::new(0));
@@ -733,6 +740,7 @@ fn smart_approval_hook_approves_and_denies_without_a_prompt() {
         "approval_denied"
     );
     assert!(resumed.messages[2].content.contains("smart approval"));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove smart-deny home");
 
     // The default hook is unavailable, so an enabled smart mode escalates instead

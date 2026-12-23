@@ -101,6 +101,7 @@ fn restart_persists_transcript_and_lifecycle() {
     assert_eq!(final_state.session.ended_at, None);
     assert_eq!(final_state.session.end_reason, None);
     assert_eq!(final_state.messages.len(), 3);
+    drop(reopened);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -121,6 +122,7 @@ fn failed_batch_append_rolls_back_all_rows() {
         .is_err());
     assert!(store.read_messages("rollback-session").unwrap().is_empty());
     assert_eq!(store.list(10).unwrap()[0].message_count, 0);
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -152,6 +154,7 @@ fn schema_corruption_is_refused_without_resetting_data() {
         )
         .unwrap();
     assert_eq!(count, 1);
+    drop(connection);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -183,6 +186,7 @@ fn newer_schema_is_refused_without_downgrade() {
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, 99);
+    drop(connection);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -222,6 +226,7 @@ fn known_unversioned_schema_is_migrated_in_place() {
     assert_eq!(resumed.session.message_count, 1);
     assert_eq!(resumed.messages[0].content, "old data");
     assert_eq!(resumed.messages[0].created_at, 12);
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -290,6 +295,7 @@ fn separate_connections_see_committed_rows_and_concurrent_appends_are_ordered() 
         final_store.list(10).unwrap()[0].message_count,
         (workers * per_worker) as i64
     );
+    drop(final_store);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -375,6 +381,7 @@ fn oracle_title_sanitization_fixtures_match_store_rows() {
         store.get("boundary").unwrap().unwrap().title.as_deref(),
         Some(boundary.as_str())
     );
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -489,6 +496,7 @@ fn oracle_title_conflicts_yield_only_to_ended_empty_holders() {
         "a refused create must not partially clear the ghost holder"
     );
     assert!(store.get("mixed-new").unwrap().is_none());
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -541,6 +549,7 @@ fn oracle_recency_ranks_sessions_by_freshest_message_or_start() {
     store.end_session_at("a", "agent_close", 900).unwrap();
     assert_eq!(store.get("a").unwrap().unwrap().last_active_at, 500);
     assert_eq!(listed(10), ["a", "d", "c", "b"]);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -588,6 +597,7 @@ fn oracle_end_first_wins_and_plain_reopen_clears_stamps() {
     let error = store.end_session_at("lifecycle", "   ", 600).unwrap_err();
     assert!(error.to_string().contains("must not be empty"));
     assert_eq!(store.get("lifecycle").unwrap().unwrap().ended_at, None);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -639,6 +649,7 @@ fn oracle_append_conflicts_and_insertion_order() {
     ];
     assert!(store.append_messages("append", &batch).is_err());
     assert_eq!(store.read_messages("append").unwrap().len(), 2);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -767,6 +778,8 @@ fn oracle_v1_schema_migrates_forward_without_losing_rows() {
         )
         .unwrap();
     assert_eq!(preserved, 1);
+    drop(connection);
+    drop(reopened);
 
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(bad_root).unwrap();
@@ -847,6 +860,7 @@ fn v2_schema_migrates_to_tool_rows_without_losing_history() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!((version, user_version), (7, 7));
+    drop(connection);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -901,6 +915,7 @@ fn tool_call_and_result_rows_round_trip_atomically() {
     )];
     assert!(store.append_messages("tool-session", &malformed).is_err());
     assert_eq!(store.read_messages("tool-session").unwrap().len(), 2);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -990,6 +1005,7 @@ fn oracle_schema_refusals_preserve_rows() {
             )
             .unwrap();
         assert_eq!(preserved, 1, "{label}: refusal must not reset or drop data");
+        drop(connection);
         fs::remove_dir_all(root).unwrap();
     }
 }
@@ -1020,6 +1036,7 @@ fn oracle_foreign_key_violation_is_refused_without_repair() {
         .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
         .unwrap();
     assert_eq!((sessions, messages), (1, 1));
+    drop(connection);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -1086,6 +1103,7 @@ fn title_mutation_persists_and_respects_the_shared_title_rules() {
         Some("Delta"),
         "a mutated title survives reopen"
     );
+    drop(reopened);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1173,6 +1191,7 @@ fn v3_schema_migrates_to_fts5_and_backfills_history() {
         reopened.search_messages("needle", 10, None).unwrap().len(),
         1
     );
+    drop(reopened);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1282,6 +1301,7 @@ fn search_scopes_profile_and_session_and_guards_blank_queries() {
         .end_session_at("search-b", "agent_close", 200)
         .unwrap();
     assert_eq!(store.search_messages("rust", 10, None).unwrap().len(), 2);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -1365,6 +1385,7 @@ fn retention_prunes_only_ended_sessions_outside_age_keep_and_active_rules() {
     assert!(empty.removed_ids.is_empty());
     assert_eq!(empty.removed_messages, 0);
     assert_eq!(empty.reclaimed_bytes, 0);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -1411,6 +1432,7 @@ fn retention_size_cap_and_vacuum_are_reportable_and_opt_in() {
     assert!(report.vacuumed);
     assert!(store.get("size-new").unwrap().is_some());
     assert!(store.get("size-active").unwrap().is_some());
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -1454,7 +1476,7 @@ fn export_is_deterministic_and_matches_golden_files() {
         .unwrap();
     assert_eq!(
         markdown,
-        include_str!("golden/persistence/session-export.md")
+        include_str!("golden/persistence/session-export.md").replace("\r\n", "\n")
     );
     assert_eq!(
         markdown,
@@ -1467,7 +1489,10 @@ fn export_is_deterministic_and_matches_golden_files() {
     let html = store
         .export_session("export-session", ExportFormat::Html)
         .unwrap();
-    assert_eq!(html, include_str!("golden/persistence/session-export.html"));
+    assert_eq!(
+        html,
+        include_str!("golden/persistence/session-export.html").replace("\r\n", "\n")
+    );
     assert_eq!(
         html,
         store
@@ -1482,6 +1507,7 @@ fn export_is_deterministic_and_matches_golden_files() {
         .export_session("missing", ExportFormat::Markdown)
         .unwrap_err();
     assert!(error.to_string().contains("session not found: missing"));
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -1539,6 +1565,7 @@ fn archive_delete_and_empty_sweep_are_durable() {
         .unwrap()
         .is_empty());
     assert!(!store.delete_session("kept").unwrap());
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 

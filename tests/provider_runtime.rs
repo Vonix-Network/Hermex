@@ -210,6 +210,7 @@ fn mock_chat_appends_one_assistant_and_resume_reads_the_durable_transcript() {
     assert_eq!(restarted_resume.messages.len(), 2);
     assert_eq!(restarted_resume.messages[1].role, "assistant");
     assert_eq!(restarted_resume.messages[1].content, "mock: hello");
+    drop(restarted);
 
     fs::remove_dir_all(root).expect("remove mock provider test home");
 }
@@ -247,6 +248,7 @@ fn resumed_chat_replays_durable_history_to_provider_wire() {
             {"role": "user", "content": "second question"}
         ])
     );
+    drop(agent);
     fs::remove_dir_all(root).expect("remove resumed history fixture home");
 }
 
@@ -278,6 +280,7 @@ fn registry_route_seam_resolves_a_registered_provider_deterministically() {
             .len(),
         2
     );
+    drop(agent);
     fs::remove_dir_all(root).expect("remove registry test home");
 }
 
@@ -310,6 +313,7 @@ fn unknown_provider_fails_closed_without_appending_an_assistant_message() {
         .expect("resume failed provider turn");
     assert_eq!(resumed.messages.len(), 1);
     assert_eq!(resumed.messages[0].role, "user");
+    drop(agent);
 
     fs::remove_dir_all(root).expect("remove unknown provider test home");
 }
@@ -339,6 +343,7 @@ fn malformed_loopback_response_does_not_append_an_assistant_message_or_log_body(
         .expect("malformed provider session");
     assert_eq!(session.message_count, 1);
     assert_eq!(agent.resume(&session.id).unwrap().messages.len(), 1);
+    drop(agent);
 
     fs::remove_dir_all(root).expect("remove malformed response test home");
 }
@@ -368,6 +373,7 @@ fn streaming_sse_is_reachable_from_agent_chat_and_persists_one_assistant_message
     assert_eq!(resumed.session.message_count, 2);
     assert_eq!(resumed.messages[1].role, "assistant");
     assert_eq!(resumed.messages[1].content, "hello");
+    drop(agent);
 
     fs::remove_dir_all(root).expect("remove streaming provider test home");
 }
@@ -394,6 +400,7 @@ fn streaming_sse_over_chunked_loopback_is_reachable_from_agent_chat() {
     assert_eq!(resumed.session.message_count, 2);
     assert_eq!(resumed.messages[1].role, "assistant");
     assert_eq!(resumed.messages[1].content, "hello");
+    drop(agent);
 
     fs::remove_dir_all(root).expect("remove chunked streaming test home");
 }
@@ -416,6 +423,7 @@ fn chunked_json_loopback_response_is_reachable_from_agent_chat() {
         .expect("resume chunked JSON transcript");
     assert_eq!(resumed.session.message_count, 2);
     assert_eq!(resumed.messages[1].content, "chunked json");
+    drop(agent);
 
     fs::remove_dir_all(root).expect("remove chunked JSON test home");
 }
@@ -441,6 +449,7 @@ fn http_status_error_through_agent_appends_no_assistant_message_and_does_not_ech
         .expect("status-error session");
     assert_eq!(session.message_count, 1);
     assert_eq!(agent.resume(&session.id).unwrap().messages.len(), 1);
+    drop(agent);
 
     fs::remove_dir_all(root).expect("remove HTTP status test home");
 }
@@ -481,6 +490,7 @@ fn read_timeout_through_agent_appends_no_assistant_message() {
         .expect("timeout session");
     assert_eq!(session.message_count, 1);
     assert_eq!(agent.resume(&session.id).unwrap().messages.len(), 1);
+    drop(agent);
 
     fs::remove_dir_all(root).expect("remove read timeout test home");
 }
@@ -601,6 +611,7 @@ fn tool_calling_stream_turn_emits_one_text_delta_per_provider_chunk() {
     assert_eq!(texts, ["a", "b", "c"]);
     let request = request_body(&server.finish());
     assert_eq!(request["stream"], true);
+    drop(agent);
 
     fs::remove_dir_all(root).expect("remove tool stream delta test home");
 }
@@ -634,6 +645,7 @@ fn tool_calling_request_carries_the_assembled_system_prompt() {
     assert!(system.contains("profile fact: prefers terse answers"));
     assert_eq!(messages[1]["role"], "user");
     assert_eq!(messages[1]["content"], "hello");
+    drop(agent);
 
     fs::remove_dir_all(root).expect("remove tool system prompt test home");
 }
@@ -718,6 +730,7 @@ fn streaming_deltas_are_delivered_before_the_provider_response_completes() {
         .recv_timeout(Duration::from_secs(1))
         .expect("captured streaming request");
     assert_eq!(request_body(&request)["stream"], true);
+    drop(agent);
 
     fs::remove_dir_all(root).expect("remove incremental streaming test home");
 }

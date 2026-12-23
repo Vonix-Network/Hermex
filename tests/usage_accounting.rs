@@ -354,6 +354,8 @@ fn two_turns_accumulate_tokens_and_catalog_cost_durably() {
     assert_eq!(usage.unpriced_calls, 0);
     let cost = usage.cost_usd.expect("catalog cost");
     assert!((cost - 26.8).abs() < 1e-9, "unexpected cost {cost}");
+    drop(store);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove accumulation home");
 }
 
@@ -402,6 +404,8 @@ fn unknown_model_has_no_catalog_cost_and_marks_the_call_unpriced() {
         ),
         None
     );
+    drop(store);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove unknown-model home");
 }
 

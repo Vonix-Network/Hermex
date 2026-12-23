@@ -247,6 +247,91 @@ pub fn append_audit_log(
     }
 }
 
+/// Load an official optional-catalog skill into an in-memory bundle.
+///
+/// Mirrors v1.0.8 `OptionalSkillSource.fetch` for the local checkout: an exact
+/// `official/<relative-path>` match wins, otherwise a unique folder/frontmatter name match is
+/// used. Identifiers belonging to other registries (`owner/repo/skill`) are not resolved here.
+pub fn load_official_bundle(optional_dir: &Path, identifier: &str) -> Option<SkillBundle> {
+    let identifier = identifier.trim().trim_matches('/');
+    let rel = if let Some(rest) = identifier.strip_prefix("official/") {
+        rest.trim_matches('/')
+    } else if !identifier.contains('/') {
+        identifier
+    } else {
+        return None;
+    };
+    if rel.is_empty()
+        || rel
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    let entries = crate::skills_sync_optional::iter_optional_skills(optional_dir);
+    let exact = entries
+        .iter()
+        .find(|(_, _, install_path)| install_path == rel);
+    let wanted = rel.rsplit('/').next().unwrap_or(rel);
+    let by_name: Vec<_> = entries
+        .iter()
+        .filter(|(skill_md, src, _)| {
+            let folder = src.file_name().and_then(|name| name.to_str()).unwrap_or("");
+            folder == wanted || crate::skills_sync::read_skill_name(skill_md, folder) == wanted
+        })
+        .collect();
+    let (_, src, install_path) = match exact {
+        Some(found) => found,
+        None if by_name.len() == 1 => by_name[0],
+        None => return None,
+    };
+    let folder = src.file_name().and_then(|name| name.to_str())?.to_owned();
+    // Catalog stubs carry `metadata.hermes.upstream`; v1.0.8 fetches those from the live
+    // upstream repo. This CLI has no network fetcher, so refuse the stub instead of
+    // installing placeholder content as an official skill.
+    if has_upstream_pointer(src) {
+        return None;
+    }
+    let mut files = BTreeMap::new();
+    for rel_path in crate::skills_sync_optional::skill_file_list(src) {
+        if let Ok(bytes) = fs::read(src.join(&rel_path)) {
+            files.insert(rel_path, bytes);
+        }
+    }
+    if files.is_empty() {
+        return None;
+    }
+    Some(SkillBundle {
+        name: folder,
+        source: Source::Official,
+        identifier: format!("official/{install_path}"),
+        trust_level: "builtin".to_string(),
+        files,
+        metadata: serde_json::json!({}),
+    })
+}
+
+fn has_upstream_pointer(skill_dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(skill_dir.join(SKILL_FILE)) else {
+        return false;
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let Some(rest) = text.strip_prefix("---") else {
+        return false;
+    };
+    let rest = rest.trim_start_matches(['\r', '\n']);
+    let Some(end) = rest.find("\n---") else {
+        return false;
+    };
+    let Ok(yaml) = serde_yaml::from_str::<serde_json::Value>(&rest[..end]) else {
+        return false;
+    };
+    yaml.get("metadata")
+        .and_then(|metadata| metadata.get("hermes"))
+        .and_then(|hermes| hermes.get("upstream"))
+        .is_some()
+}
+
 /// Destination policy checked before fetching/installing into the skills tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallDestination {

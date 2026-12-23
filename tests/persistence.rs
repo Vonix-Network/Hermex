@@ -1,4 +1,5 @@
 use hermes_agent_rs::home::ProfileHome;
+use hermes_agent_rs::persistence::authority::{settle_auto_refusal, AutoRefusal};
 use hermes_agent_rs::persistence::{ExportFormat, MessageInput, RetentionPolicy, SessionStore};
 use rusqlite::Connection;
 use serde_json::json;
@@ -1734,4 +1735,197 @@ fn hidden_sessions_are_exempt_from_title_conflicts() {
     );
     drop(store);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn settle_auto_refusal_matches_v106_claim_and_refund_guards() {
+    // Oracle: persistence/sqlite/authority/subagents.py::settle_auto_refusal (v1.0.6).
+    let owner = 4242;
+    let claimed = json!({
+        "state": "claimed",
+        "owner_pid": owner,
+        "updated_at": 10.0,
+        "document": {
+            "auto_attempts": 1,
+            "auto_last_at": 11.0,
+            "auto_claim": "parent-1",
+            "auto_note": "previous",
+            "cwd": "/w"
+        }
+    });
+    let snapshot = claimed.clone();
+
+    let cancelled = settle_auto_refusal(
+        Some(&claimed),
+        11.0,
+        AutoRefusal::Cancelled,
+        0,
+        "cancelled",
+        owner,
+    )
+    .expect("an unstarted automatic claim settles");
+    assert_eq!(cancelled["state"], "resumable");
+    assert_eq!(cancelled["updated_at"], 10.0);
+    assert_eq!(cancelled["document"]["auto_attempts"], 0);
+    assert_eq!(
+        cancelled["document"]["auto_note"], "previous",
+        "cancelled refunds only the attempt count"
+    );
+    assert_eq!(cancelled["document"]["cwd"], "/w");
+    assert!(cancelled["document"].get("auto_claim").is_none());
+    assert_eq!(claimed, snapshot, "settling never mutates the caller's row");
+
+    let transient = settle_auto_refusal(
+        Some(&claimed),
+        11.0,
+        AutoRefusal::Transient,
+        0,
+        "busy",
+        owner,
+    )
+    .expect("a transient refusal settles an unstarted claim");
+    assert_eq!(transient["state"], "resumable");
+    assert_eq!(transient["document"]["auto_attempts"], 0);
+    assert_eq!(transient["document"]["auto_note"], "busy");
+    assert!(transient["document"].get("auto_claim").is_none());
+    assert!(transient["document"].get("auto_off").is_none());
+
+    let permanent = settle_auto_refusal(
+        Some(&claimed),
+        11.0,
+        AutoRefusal::Permanent,
+        0,
+        "off",
+        owner,
+    )
+    .expect("a permanent refusal settles an unstarted claim");
+    assert_eq!(permanent["state"], "resumable");
+    assert_eq!(
+        permanent["document"]["auto_attempts"], 1,
+        "permanent refusal keeps the spent attempt"
+    );
+    assert_eq!(permanent["document"]["auto_off"], "off");
+    assert_eq!(permanent["document"]["auto_note"], "off");
+    assert!(permanent["document"].get("auto_claim").is_none());
+
+    assert_eq!(
+        settle_auto_refusal(Some(&claimed), 12.0, AutoRefusal::Cancelled, 0, "n", owner),
+        None,
+        "a stale claim stamp may not settle"
+    );
+    assert_eq!(
+        settle_auto_refusal(
+            Some(&claimed),
+            11.0,
+            AutoRefusal::Cancelled,
+            0,
+            "n",
+            owner + 1
+        ),
+        None,
+        "another owner's claim may not settle"
+    );
+    assert_eq!(
+        settle_auto_refusal(Some(&claimed), 11.0, AutoRefusal::Cancelled, 1, "n", owner),
+        None,
+        "the attempt count must match the spent claim"
+    );
+    assert_eq!(
+        settle_auto_refusal(None, 11.0, AutoRefusal::Cancelled, 0, "n", owner),
+        None
+    );
+
+    for state in ["stopped", "superseded"] {
+        let dismissed = json!({
+            "state": state,
+            "owner_pid": owner,
+            "updated_at": 10.0,
+            "document": {
+                "auto_attempts": 1,
+                "auto_last_at": 11.0,
+                "auto_note": "dismissed"
+            }
+        });
+        let settled = settle_auto_refusal(
+            Some(&dismissed),
+            11.0,
+            AutoRefusal::Transient,
+            0,
+            "pool full",
+            owner,
+        )
+        .expect("a transient refusal after dismissal refunds the attempt");
+        assert_eq!(settled["state"], state);
+        assert_eq!(settled["updated_at"], 10.0);
+        assert_eq!(settled["document"]["auto_attempts"], 0);
+        assert_eq!(
+            settled["document"]["auto_note"], "dismissed",
+            "the refund must not rewrite the dismissal note"
+        );
+        assert!(settled["document"].get("auto_off").is_none());
+        assert_eq!(
+            settle_auto_refusal(
+                Some(&settled),
+                11.0,
+                AutoRefusal::Transient,
+                0,
+                "pool full",
+                owner
+            ),
+            None,
+            "a refunded attempt cannot be refunded twice"
+        );
+        assert_eq!(
+            settle_auto_refusal(
+                Some(&dismissed),
+                11.0,
+                AutoRefusal::Permanent,
+                0,
+                "off",
+                owner
+            ),
+            None,
+            "a permanent refusal does not rewrite a dismissed row"
+        );
+        let cancelled_refund = settle_auto_refusal(
+            Some(&dismissed),
+            11.0,
+            AutoRefusal::Cancelled,
+            0,
+            "cancelled",
+            owner,
+        )
+        .expect("a cancelled refusal after dismissal refunds the attempt");
+        assert_eq!(cancelled_refund["document"]["auto_attempts"], 0);
+        assert_eq!(cancelled_refund["document"]["auto_note"], "dismissed");
+    }
+
+    let manual = json!({
+        "state": "claimed",
+        "owner_pid": owner,
+        "updated_at": 10.0,
+        "document": {"auto_attempts": 1, "auto_last_at": 11.0}
+    });
+    assert_eq!(
+        settle_auto_refusal(Some(&manual), 11.0, AutoRefusal::Cancelled, 0, "n", owner),
+        None,
+        "a stale refusal leaves a newer manual claim intact"
+    );
+    let resumable = json!({
+        "state": "resumable",
+        "owner_pid": owner,
+        "updated_at": 10.0,
+        "document": {"auto_attempts": 1, "auto_last_at": 11.0}
+    });
+    assert_eq!(
+        settle_auto_refusal(
+            Some(&resumable),
+            11.0,
+            AutoRefusal::Transient,
+            0,
+            "n",
+            owner
+        ),
+        None
+    );
 }

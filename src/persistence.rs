@@ -173,7 +173,112 @@ pub fn retry_input(payload: &Value) -> Value {
 /// Pure helpers from `persistence.authority.coordination` (v1.0.5). The database-backed
 /// repository lives outside this offline candidate; these preserve the payload contract.
 pub mod authority {
-    use serde_json::Value;
+    use serde_json::{Map, Value};
+
+    /// Oracle `AutoRefusal` (`persistence.authority.subagents`): how a refused automatic
+    /// continue settles.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum AutoRefusal {
+        /// The parent's decision already wrote the row; only the attempt is refunded.
+        Cancelled,
+        /// Refunded and noted.
+        Transient,
+        /// Automatic resumes of the record end.
+        Permanent,
+    }
+
+    fn auto_attempts(document: &Map<String, Value>) -> i64 {
+        match document.get("auto_attempts") {
+            None | Some(Value::Null) => 0,
+            Some(Value::Bool(true)) => 1,
+            Some(Value::Bool(false)) => 0,
+            Some(Value::Number(number)) => number
+                .as_i64()
+                .or_else(|| number.as_f64().map(|value| value as i64))
+                .unwrap_or(0),
+            Some(Value::String(text)) => text.trim().parse().unwrap_or(0),
+            Some(_) => 0,
+        }
+    }
+
+    fn is_truthy(value: &Value) -> bool {
+        match value {
+            Value::Null => false,
+            Value::Bool(flag) => *flag,
+            Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
+            Value::String(text) => !text.is_empty(),
+            Value::Array(items) => !items.is_empty(),
+            Value::Object(map) => !map.is_empty(),
+        }
+    }
+
+    /// Oracle `settle_auto_refusal` (`persistence/sqlite/authority/subagents.py`, v1.0.6).
+    /// `row` is the stored record shape: `state`, `owner_pid` and the decoded `document`
+    /// (`record_json`). Only the automatic claim by `owner_pid` at `claimed_at` with
+    /// `attempts + 1` spent may settle. An unstarted automatic claim returns to `resumable`
+    /// with its refusal fields and without `auto_claim`; `cancelled` and `transient`
+    /// refusals on a `stopped` or `superseded` row refund only the attempt count. `updated_at`
+    /// never moves. Returns the updated row, or `None` when the verb writes nothing.
+    pub fn settle_auto_refusal(
+        row: Option<&Value>,
+        claimed_at: f64,
+        kind: AutoRefusal,
+        attempts: i64,
+        note: &str,
+        owner_pid: i64,
+    ) -> Option<Value> {
+        let row = row?;
+        let object = row.as_object()?;
+        let state = object.get("state")?.as_str()?;
+        if object.get("owner_pid").and_then(Value::as_i64) != Some(owner_pid) {
+            return None;
+        }
+        let document = object.get("document")?.as_object()?;
+        if document.get("auto_last_at").and_then(Value::as_f64) != Some(claimed_at) {
+            return None;
+        }
+        if auto_attempts(document) != attempts.checked_add(1)? {
+            return None;
+        }
+
+        let mut updated_document = document.clone();
+        let unstarted_claim =
+            state == "claimed" && document.get("auto_claim").is_some_and(is_truthy);
+        let mut next_state = None;
+        if unstarted_claim {
+            match kind {
+                AutoRefusal::Cancelled => {
+                    updated_document.insert("auto_attempts".to_owned(), Value::from(attempts));
+                }
+                AutoRefusal::Transient => {
+                    updated_document.insert("auto_attempts".to_owned(), Value::from(attempts));
+                    updated_document.insert("auto_note".to_owned(), Value::String(note.to_owned()));
+                }
+                AutoRefusal::Permanent => {
+                    updated_document.insert("auto_off".to_owned(), Value::String(note.to_owned()));
+                    updated_document.insert("auto_note".to_owned(), Value::String(note.to_owned()));
+                }
+            }
+            updated_document.remove("auto_claim");
+            next_state = Some("resumable");
+        } else if matches!(kind, AutoRefusal::Cancelled | AutoRefusal::Transient)
+            && matches!(state, "stopped" | "superseded")
+        {
+            updated_document.insert(
+                "auto_attempts".to_owned(),
+                Value::from(auto_attempts(document).saturating_sub(1).max(0)),
+            );
+        } else {
+            return None;
+        }
+
+        let mut updated = object.clone();
+        updated.insert("document".to_owned(), Value::Object(updated_document));
+        if let Some(state) = next_state {
+            updated.insert("state".to_owned(), Value::String(state.to_owned()));
+        }
+        Some(Value::Object(updated))
+    }
 
     fn without_retry_one(payload: &Value) -> Value {
         let Some(object) = payload.as_object() else {

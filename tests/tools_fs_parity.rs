@@ -442,6 +442,55 @@ fn patch_fuzzy_chain_lands_whitespace_and_anchor_drift() {
 }
 
 #[test]
+fn patch_unicode_normalized_preserves_file_typography() {
+    let workspace = temp_workspace("unicode-preserve");
+    let runtime = runtime(&workspace);
+
+    // A tolerant unicode-normalized match must not flatten the file's smart
+    // quotes/em-dashes into the ASCII spelling the model sent.
+    let path = workspace.join("typography.rs");
+    fs::write(&path, "let msg = \u{201c}keep \u{2014} this\u{201d};\n").expect("seed typography");
+    ok_json(&call(
+        &runtime,
+        "patch",
+        json!({
+            "path": "typography.rs",
+            "old_string": "let msg = \"keep -- this\";",
+            "new_string": "let msg = \"keep -- that\";"
+        }),
+    ));
+    assert_eq!(
+        fs::read_to_string(&path).expect("typography after patch"),
+        "let msg = \u{201c}keep \u{2014} that\u{201d};\n"
+    );
+
+    // replace_all computes one old->new plan, but each occurrence keeps its own
+    // typography on the unchanged spans while taking new_string's edits.
+    let multi = workspace.join("multi.txt");
+    fs::write(
+        &multi,
+        "let a = \u{201c}x\u{201d};\nlet a = \u{201d}x\u{201c};\n",
+    )
+    .expect("seed multi typography");
+    ok_json(&call(
+        &runtime,
+        "patch",
+        json!({
+            "path": "multi.txt",
+            "old_string": "let a = \"x\";",
+            "new_string": "let a = \"z\";",
+            "replace_all": true
+        }),
+    ));
+    assert_eq!(
+        fs::read_to_string(&multi).expect("multi after patch"),
+        "let a = \u{201c}z\u{201d};\nlet a = \u{201d}z\u{201c};\n"
+    );
+
+    cleanup(&workspace);
+}
+
+#[test]
 fn patch_failures_are_pinned_and_never_write() {
     let workspace = temp_workspace("patch-failures");
     let runtime = runtime(&workspace);

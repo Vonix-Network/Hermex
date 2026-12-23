@@ -1857,6 +1857,10 @@ fn ending_of_line_at(text: &str, index: usize) -> Option<&'static str> {
 }
 
 fn lcs_line_opcodes(old: &[&str], new: &[&str]) -> Vec<(u8, usize, usize, usize, usize)> {
+    lcs_opcodes(old, new)
+}
+
+fn lcs_opcodes<T: PartialEq>(old: &[T], new: &[T]) -> Vec<(u8, usize, usize, usize, usize)> {
     // 0 = equal, 1 = delete, 2 = insert, 3 = replace
     let n = old.len();
     let m = new.len();
@@ -1926,6 +1930,73 @@ fn lcs_line_opcodes(old: &[&str], new: &[&str]) -> Vec<(u8, usize, usize, usize,
         }
     }
     merged
+}
+
+/// Oracle `_unicode_edit_plan`: the normalized old text and the old->new
+/// opcodes computed independent of any file region, so `replace_all` reuses
+/// one plan for every match (each occurrence may hold different typography).
+struct UnicodePlan {
+    norm_old: Vec<char>,
+    opcodes: Vec<(u8, usize, usize, usize, usize)>,
+}
+
+fn unicode_edit_plan(old_string: &str, new_string: &str) -> UnicodePlan {
+    let norm_old: Vec<char> = unicode_normalize(old_string).chars().collect();
+    let new_chars: Vec<char> = new_string.chars().collect();
+    let opcodes = if norm_old.len().saturating_mul(new_chars.len()) <= 4_000_000 {
+        lcs_opcodes(&norm_old, &new_chars)
+    } else {
+        // Bounded like `similarity`: treat an oversized plan as a full replace.
+        vec![(3, 0, norm_old.len(), 0, new_chars.len())]
+    };
+    UnicodePlan { norm_old, opcodes }
+}
+
+/// Oracle `_preserve_unicode_in_replacement`: apply only the old->new edits
+/// onto `file_region`'s original (Unicode) text, so a `unicode_normalized`
+/// match does not flatten the file's em-dashes/smart quotes. Unchanged spans
+/// keep the file's bytes; inserted/replaced spans come from `new_string`.
+fn preserve_unicode_in_replacement(
+    file_region: &str,
+    new_string: &str,
+    plan: &UnicodePlan,
+) -> String {
+    let normalized_region: Vec<char> = unicode_normalize(file_region).chars().collect();
+    if normalized_region != plan.norm_old {
+        return new_string.to_owned(); // strategy shouldn't have fired; fall back
+    }
+    let file_chars: Vec<char> = file_region.chars().collect();
+    let new_chars: Vec<char> = new_string.chars().collect();
+    let orig_to_norm = build_orig_to_norm_map(file_region);
+    let mut out = String::with_capacity(file_region.len() + new_string.len());
+    for &(tag, i1, i2, j1, j2) in &plan.opcodes {
+        match tag {
+            0 => {
+                // The original char owning norm index i1, even one inside a
+                // multi-char expansion (em-dash -> '--').
+                let orig_start = orig_to_norm
+                    .partition_point(|&value| value <= i1)
+                    .saturating_sub(1)
+                    .min(file_chars.len());
+                let orig_end =
+                    norm_end_to_orig(&orig_to_norm, orig_start, i2).min(file_chars.len());
+                if orig_end > orig_start {
+                    for ch in &file_chars[orig_start..orig_end] {
+                        out.push(*ch);
+                    }
+                }
+            }
+            1 => {}
+            _ => {
+                if j1 < j2 && j2 <= new_chars.len() {
+                    for ch in &new_chars[j1..j2] {
+                        out.push(*ch);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn keep_untouched_line_endings(original: &str, edited: &str, fallback: Option<&str>) -> String {
@@ -2071,19 +2142,27 @@ fn apply_replacements(
     matches: &[Span],
     new_string: &str,
     old_string: Option<&str>,
+    unicode_plan: Option<&UnicodePlan>,
 ) -> String {
     let mut result = content.to_owned();
     let mut ordered = matches.to_vec();
     ordered.sort_by_key(|(start, _)| *start);
     let mut right_start = content.len();
     for (original_start, original_end) in ordered.into_iter().rev() {
+        let region = &content[original_start..original_end];
         let mut adjusted = match old_string {
-            Some(old) => reindent_replacement(
-                &content[original_start..original_end],
-                old,
-                new_string,
-                match_starts_mid_line(content, original_start, original_end),
-            ),
+            Some(old) => {
+                let base = match unicode_plan {
+                    Some(plan) => preserve_unicode_in_replacement(region, new_string, plan),
+                    None => new_string.to_owned(),
+                };
+                reindent_replacement(
+                    region,
+                    old,
+                    &base,
+                    match_starts_mid_line(content, original_start, original_end),
+                )
+            }
             None => new_string.to_owned(),
         };
         let mut start = original_start;
@@ -2357,6 +2436,11 @@ fn run_strategy_chain(
             }
         }
         let effective_new = maybe_unescape_new_string(new_string, content, &matches, old_string);
+        let unicode_plan = if *name == "unicode_normalized" {
+            Some(unicode_edit_plan(old_string, &effective_new))
+        } else {
+            None
+        };
         let new_content = apply_replacements(
             content,
             &matches,
@@ -2366,6 +2450,7 @@ fn run_strategy_chain(
             } else {
                 Some(old_string)
             },
+            unicode_plan.as_ref(),
         );
         let mut notes = Vec::new();
         if let Some(note) = boundary_note(name) {

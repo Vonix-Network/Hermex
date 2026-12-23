@@ -7404,7 +7404,25 @@ impl GatewayState {
             // embedded gateway's live map is process-local. Hydrate a resumable record from the
             // stored transcript so a sidebar click reopens the conversation after restart.
             if let Ok(store) = self.open_store() {
-                if let Ok(resume) = store.resume(&session_id) {
+                let mut stored_session_id = session_id.clone();
+                let mut resume = store.resume(&session_id).ok();
+                if resume.is_none() {
+                    // A restored desktop window may still address the previous process's live
+                    // runtime id (for example "session-1"); the durable row keeps that suffix.
+                    let suffix = format!("-{session_id}");
+                    let stored = store
+                        .list(1000)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|summary| summary.id.ends_with(&suffix));
+                    if let Some(summary) = stored {
+                        if let Ok(found) = store.resume(&summary.id) {
+                            stored_session_id = summary.id;
+                            resume = Some(found);
+                        }
+                    }
+                }
+                if let Some(resume) = resume {
                     let creation_sequence = self.next_session;
                     self.next_session += 1;
                     let record = SessionRecord {
@@ -7437,7 +7455,7 @@ impl GatewayState {
                         next_sequence: 0,
                         execution_generation: 0,
                         toolsets: Vec::new(),
-                        durable_session_id: session_id.clone(),
+                        durable_session_id: stored_session_id.clone(),
                         active_turn: None,
                         pending_corrections: Vec::new(),
                         client: None,

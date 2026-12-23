@@ -182,7 +182,7 @@ try {
       const open = [...document.querySelectorAll('[role="dialog"]')].find(node => node.getClientRects().length > 0);
       if (!open) return null;
       const close = open.querySelector('[data-slot="dialog-close-button"], button[aria-label*="close" i], button[aria-label*="dismiss" i]');
-      const text = (open.innerText || '').replace(/\\s+/g, ' ').slice(0, 160);
+      const text = (open.innerText || '').replace(/\\s+/g, ' ').slice(0, 1200);
       if (!close || !close.getClientRects().length) return { closed: false, text };
       close.click();
       return { closed: true, text };

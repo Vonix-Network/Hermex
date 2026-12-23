@@ -131,7 +131,21 @@ try {
     const els = [...document.querySelectorAll('[data-slot="composer-rich-input"]')];
     return els.some(el => el.getClientRects().length > 0 && (el.isContentEditable || el.tagName === 'TEXTAREA'));
   })()`;
+  await pause(900);
   let visibleComposer = await renderer.evaluate(composerVisible);
+  console.log(`INFO: composer visible after settle=${visibleComposer}`);
+  if (!visibleComposer) {
+    const newSession = await waitFor(() => renderer.evaluate(`(() => {
+      const leaves = [...document.querySelectorAll('*')]
+        .filter(element => element.children.length === 0 && element.getClientRects().length && (element.textContent || '').trim() === 'New session');
+      const label = leaves.find(element => element.getAttribute('data-tour') === 'sidebar-nav-new-session') || leaves[0];
+      if (!label) return false;
+      label.click();
+      return { clicked: true, count: leaves.length, tag: label.tagName, parentTag: label.parentElement?.tagName };
+    })()`), 'New session control', 8000).catch(() => null);
+    console.log('INFO: New session click', JSON.stringify(newSession));
+    visibleComposer = await waitFor(() => renderer.evaluate(composerVisible), 'visible chat composer after New session click', 6000).catch(() => false);
+  }
   if (!visibleComposer) {
     const modN = { key: 'n', code: 'KeyN', windowsVirtualKeyCode: 78, nativeVirtualKeyCode: 78, modifiers: 2 };
     await renderer.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...modN });
@@ -141,18 +155,6 @@ try {
   if (!visibleComposer) {
     await renderer.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true }))`);
     visibleComposer = await waitFor(() => renderer.evaluate(composerVisible), 'visible chat composer after DOM shortcut', 4000).catch(() => false);
-  }
-  if (!visibleComposer) {
-    const newSession = await renderer.evaluate(`(() => {
-      const leaves = [...document.querySelectorAll('*')]
-        .filter(element => element.children.length === 0 && element.getClientRects().length && (element.textContent || '').trim() === 'New session');
-      const label = leaves.find(element => element.getAttribute('data-tour') === 'sidebar-nav-new-session') || leaves[0];
-      if (!label) return { clicked: false };
-      label.click();
-      return { clicked: true, count: leaves.length, tag: label.tagName, parentTag: label.parentElement?.tagName };
-    })()`);
-    console.log('INFO: New session click', JSON.stringify(newSession));
-    visibleComposer = await waitFor(() => renderer.evaluate(composerVisible), 'visible chat composer after New session click', 6000).catch(() => false);
   }
   if (!visibleComposer) {
     const diagnostic = await renderer.evaluate(`(() => ({
@@ -171,7 +173,8 @@ try {
   await pause(1500);
   if (fixture.accepted === 0) {
     const submitted = await renderer.evaluate(`(() => {
-      const editors = [...document.querySelectorAll('[data-slot="composer-rich-input"][contenteditable="true"]')];
+      const editors = [...document.querySelectorAll('[data-slot="composer-rich-input"]')]
+        .filter(el => el.isContentEditable || el.tagName === 'TEXTAREA');
       const editor = editors.find(el => el.getClientRects().length) || editors[0];
       const form = editor?.closest('form');
       if (!form) return false;

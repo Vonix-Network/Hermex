@@ -851,3 +851,70 @@ fn v6_migration_keeps_hidden_filtering_in_state_meta_without_schema_drift() {
     assert_eq!(schema_fingerprint(&home), fingerprint);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn patch_pin_clears_hidden_except_canonical_bot_chat() {
+    use hermes_agent_rs::web_server::{WebServer, WebServerConfig};
+
+    let (root, home) = test_home("pin-hidden");
+    let store = SessionStore::open(&home).unwrap();
+    store
+        .create_session_with_id("pin-me", "default", "fixture-model", None, 10)
+        .unwrap();
+    store.set_hidden("pin-me", true).unwrap();
+    store
+        .create_session_with_id("bot-chat", "default", "fixture-model", Some("Bot Chat"), 20)
+        .unwrap();
+    store.set_hidden("bot-chat", true).unwrap();
+    drop(store);
+    let fingerprint = schema_fingerprint(&home);
+
+    let runtime = WebServer::new(WebServerConfig::new(home.clone()))
+        .bind()
+        .await
+        .unwrap();
+    let api = runtime.desktop_api();
+
+    // A pin after an explicit hidden in the same request wins, and the cleared flag is durable.
+    let response = api
+        .request(
+            "PATCH",
+            "/api/sessions/pin-me",
+            Some(&json!({"hidden": true, "pinned": true})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response["hermesIpc"], json!("ok"));
+    let value = &response["value"];
+    assert_eq!(value["pinned"], json!(true));
+    assert_eq!(value["hidden"], json!(false));
+    assert_eq!(value["session"]["hidden"], json!(false));
+
+    // The hidden canonical Bot Chat stays hidden when pinned.
+    let bot = api
+        .request(
+            "PATCH",
+            "/api/sessions/bot-chat",
+            Some(&json!({"pinned": true})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bot["hermesIpc"], json!("ok"));
+    assert_eq!(bot["value"]["pinned"], json!(true));
+    assert_eq!(bot["value"]["hidden"], json!(true));
+    assert_eq!(bot["value"]["session"]["hidden"], json!(true));
+
+    let listed = api.request("GET", "/api/sessions", None).await.unwrap();
+    let sessions = listed["value"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["id"], json!("pin-me"));
+    assert_eq!(sessions[0]["hidden"], json!(false));
+    drop(runtime);
+
+    let reopened = SessionStore::open(&home).unwrap();
+    assert!(!reopened.get("pin-me").unwrap().unwrap().hidden);
+    assert!(reopened.get("bot-chat").unwrap().unwrap().hidden);
+    drop(reopened);
+    assert_eq!(schema_fingerprint(&home), fingerprint);
+    fs::remove_dir_all(root).unwrap();
+}

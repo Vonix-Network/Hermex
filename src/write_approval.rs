@@ -13,9 +13,12 @@
 //! no interactive inline-approval callback wired into the tool dispatcher yet:
 //! `evaluate_gate` passes no choice, so a gated foreground memory write stages
 //! (the oracle prompts inline on an interactive CLI and stages everywhere
-//! else). Skill writes always stage, matching the oracle. Write-origin
-//! provenance (`foreground` vs `background_review`) is tracked per profile so
-//! background-review writes keep their distinct pending tag.
+//! else). Even with a choice, turns where no user can answer — single-query
+//! (`HERMES_SINGLE_QUERY_SESSION`), cron (`HERMES_CRON_SESSION`), and
+//! unattended platforms — always stage, matching the oracle's
+//! `_no_user_can_answer` guard. Skill writes always stage, matching the oracle.
+//! Write-origin provenance (`foreground` vs `background_review`) is tracked
+//! per profile so background-review writes keep their distinct pending tag.
 
 use crate::config;
 use crate::error::AppError;
@@ -36,6 +39,8 @@ pub const BACKGROUND_REVIEW: &str = "background_review";
 const SUBSYSTEMS: [&str; 2] = [MEMORY, SKILLS];
 const CONFIG_KEY: &str = "write_approval";
 const TRUTHY_STRINGS: [&str; 6] = ["on", "true", "yes", "1", "approve", "enabled"];
+const ENV_TRUTHY_STRINGS: [&str; 4] = ["1", "true", "yes", "on"];
+const UNATTENDED_PLATFORMS: [&str; 3] = ["webhook", "msgraph_webhook", "api_server"];
 const DESTRUCTIVE_ACTIONS: [&str; 3] = ["replace", "remove", "patch"];
 
 // --- Config resolution ---
@@ -340,8 +345,22 @@ pub struct GateDecision {
 fn env_truthy(name: &str) -> bool {
     std::env::var(name)
         .ok()
-        .map(|value| TRUTHY_STRINGS.contains(&value.trim().to_ascii_lowercase().as_str()))
+        .map(|value| ENV_TRUTHY_STRINGS.contains(&value.trim().to_ascii_lowercase().as_str()))
         .unwrap_or(false)
+}
+
+fn session_platform() -> String {
+    std::env::var("HERMES_SESSION_PLATFORM")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("HERMES_PLATFORM").ok())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn unattended_platform() -> bool {
+    UNATTENDED_PLATFORMS.contains(&session_platform().as_str())
 }
 
 /// Whether the active turn has a human who can type `/<subsystem> pending`.
@@ -357,17 +376,18 @@ pub fn slash_review_surface() -> bool {
     if env_truthy("HERMES_CRON_SESSION") {
         return false;
     }
-    let platform = std::env::var("HERMES_SESSION_PLATFORM")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| std::env::var("HERMES_PLATFORM").ok())
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    !matches!(
-        platform.as_str(),
-        "webhook" | "msgraph_webhook" | "api_server"
-    )
+    !unattended_platform()
+}
+
+/// Whether an inline memory prompt would reach nobody: single-query (`-q`,
+/// including the kanban workers it spawns), cron, and unattended programmatic
+/// platforms. Mirrors the oracle's `approval.context._no_user_can_answer`;
+/// gateway admission context is not tracked here, so the env markers are the
+/// process-wide signal.
+fn no_user_can_answer() -> bool {
+    env_truthy("HERMES_SINGLE_QUERY_SESSION")
+        || env_truthy("HERMES_CRON_SESSION")
+        || unattended_platform()
 }
 
 fn staged(home: &ProfileHome, subsystem: &str) -> GateDecision {
@@ -392,7 +412,10 @@ fn staged(home: &ProfileHome, subsystem: &str) -> GateDecision {
 /// Gate decision with the oracle's inline memory-approval mapping.
 ///
 /// Gate off → allow regardless of `inline_choice`. Skills and background-review
-/// writes always stage, even with `Some(true)`. For gated foreground memory
+/// writes always stage, even with `Some(true)`. When no user can answer
+/// (single-query, cron, unattended platforms) a foreground memory write also
+/// stages without consulting `inline_choice`: the oracle's prompt returns
+/// `None` before calling any callback. Otherwise for gated foreground memory
 /// writes, `Some(true)` (prompt answered once/session) allows, `Some(false)`
 /// (deny) blocks, and `None` (no interactive answer) stages.
 pub fn evaluate_gate_with_choice(
@@ -406,7 +429,7 @@ pub fn evaluate_gate_with_choice(
             ..GateDecision::default()
         };
     }
-    if subsystem == SKILLS || is_background_review(home) {
+    if subsystem == SKILLS || is_background_review(home) || no_user_can_answer() {
         return staged(home, subsystem);
     }
     match inline_choice {

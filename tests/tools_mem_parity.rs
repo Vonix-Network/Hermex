@@ -1193,3 +1193,116 @@ fn skill_manage_batch_validation_and_results() {
         "rollback restored: {on_disk}"
     );
 }
+
+#[test]
+fn skill_manage_mutation_ledger_records_deltas_and_respects_config() {
+    let home = temp_home("skills-ledger");
+    let runtime = ToolRuntime::production_for_home(home.clone());
+    create_skill(&runtime, "keeper", "Keeper skill");
+    create_skill(&runtime, "ledger-demo", "Ledger demo");
+
+    let ledger = home.home.join("skills/.curator_ledger.jsonl");
+    let rows = |path: &std::path::Path| -> Vec<Value> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect()
+    };
+    let blob = |sha: &str| -> Vec<u8> {
+        std::fs::read(home.home.join(".curator_backups/blobs").join(sha)).unwrap()
+    };
+    let skill_md = home.home.join("skills/ledger-demo/SKILL.md");
+
+    let created = rows(&ledger);
+    assert_eq!(created.len(), 2, "{created:?}");
+    let create = &created[1];
+    assert_eq!(create["action"], json!("create"), "{create}");
+    assert_eq!(create["skill"], json!("ledger-demo"), "{create}");
+    assert_eq!(create["actor"], json!("agent"), "{create}");
+    assert_eq!(create["before"], json!([]), "{create}");
+    assert_eq!(create["id"].as_str().unwrap().len(), 12, "{create}");
+    assert!(create["ts"].as_str().unwrap().contains('T'), "{create}");
+    let after = create["after"].as_array().unwrap();
+    assert_eq!(after.len(), 1, "{create}");
+    assert_eq!(
+        after[0]["path"].as_str().unwrap(),
+        skill_md.to_string_lossy().as_ref(),
+        "{create}"
+    );
+    let create_sha = after[0]["sha256"].as_str().unwrap();
+    assert_eq!(create_sha.len(), 64, "{create}");
+    assert_eq!(
+        String::from_utf8(blob(create_sha)).unwrap(),
+        std::fs::read_to_string(&skill_md).unwrap()
+    );
+
+    let patched = skill(
+        &runtime,
+        json!({"action":"patch","name":"ledger-demo","old_string":"Do the thing.","new_string":"Do the better thing."}),
+    );
+    assert_eq!(patched["success"], json!(true), "{patched}");
+    let rows_after_patch = rows(&ledger);
+    assert_eq!(rows_after_patch.len(), 3, "{rows_after_patch:?}");
+    let patch = &rows_after_patch[2];
+    assert_eq!(patch["action"], json!("patch"), "{patch}");
+    assert_eq!(patch["skill"], json!("ledger-demo"), "{patch}");
+    let patch_before = patch["before"].as_array().unwrap();
+    let patch_after = patch["after"].as_array().unwrap();
+    assert_eq!(patch_before.len(), 1, "{patch}");
+    assert_eq!(patch_after.len(), 1, "{patch}");
+    assert_eq!(patch_before[0]["path"], patch_after[0]["path"], "{patch}");
+    assert_ne!(
+        patch_before[0]["sha256"], patch_after[0]["sha256"],
+        "{patch}"
+    );
+    let old_sha = patch_before[0]["sha256"].as_str().unwrap();
+    let new_sha = patch_after[0]["sha256"].as_str().unwrap();
+    assert!(String::from_utf8(blob(old_sha))
+        .unwrap()
+        .contains("Do the thing."));
+    assert!(String::from_utf8(blob(new_sha))
+        .unwrap()
+        .contains("Do the better thing."));
+
+    let failed = skill(
+        &runtime,
+        json!({"action":"delete","name":"ledger-demo","absorbed_into":"missing"}),
+    );
+    assert_eq!(failed["success"], json!(false), "{failed}");
+    assert_eq!(rows(&ledger).len(), 3);
+
+    let deleted = skill(
+        &runtime,
+        json!({"action":"delete","name":"ledger-demo","absorbed_into":"keeper"}),
+    );
+    assert_eq!(deleted["success"], json!(true), "{deleted}");
+    let rows_after_delete = rows(&ledger);
+    assert_eq!(rows_after_delete.len(), 4, "{rows_after_delete:?}");
+    let delete = &rows_after_delete[3];
+    assert_eq!(delete["action"], json!("delete"), "{delete}");
+    assert_eq!(delete["skill"], json!("ledger-demo"), "{delete}");
+    assert_eq!(delete["after"], json!([]), "{delete}");
+    assert_eq!(
+        delete["before"][0]["path"].as_str().unwrap(),
+        skill_md.to_string_lossy().as_ref(),
+        "{delete}"
+    );
+    assert_eq!(
+        delete["evidence"],
+        json!({"absorbed_into":"keeper","archived":false}),
+        "{delete}"
+    );
+
+    let disabled_home = temp_home("skills-ledger-off");
+    let disabled_runtime = ToolRuntime::production_for_home(disabled_home.clone());
+    hermes_agent_rs::config::set(&disabled_home, "skills.ledger", "false").unwrap();
+    create_skill(&disabled_runtime, "quiet", "Quiet skill");
+    assert!(
+        !disabled_home
+            .home
+            .join("skills/.curator_ledger.jsonl")
+            .exists(),
+        "ledger disabled by skills.ledger=false"
+    );
+}

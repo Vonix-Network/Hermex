@@ -51,6 +51,45 @@ fn skill_content(name: &str, description: &str, body: &str) -> String {
     format!("---\nname: {name}\ndescription: {description}\n---\n# {name}\n{body}\n")
 }
 
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const HEADLESS_ENV_KEYS: [&str; 4] = [
+    "HERMES_SINGLE_QUERY_SESSION",
+    "HERMES_CRON_SESSION",
+    "HERMES_SESSION_PLATFORM",
+    "HERMES_PLATFORM",
+];
+
+/// Clears headless-session markers for the guard's lifetime, restoring the
+/// process environment on drop so parallel tests see a clean gate.
+struct ScopedEnv {
+    saved: Vec<(String, Option<String>)>,
+}
+
+impl ScopedEnv {
+    fn clear(keys: &[&str]) -> Self {
+        let saved = keys
+            .iter()
+            .map(|key| ((*key).to_owned(), std::env::var(key).ok()))
+            .collect();
+        for key in keys {
+            std::env::remove_var(key);
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for ScopedEnv {
+    fn drop(&mut self) {
+        for (key, value) in &self.saved {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
 #[test]
 fn gate_defaults_off_and_writes_directly() {
     let home = temp_home("default-off");
@@ -712,6 +751,10 @@ fn provenance_scopes_memory_and_skill_staging_origin() {
 
 #[test]
 fn inline_choice_gate_allows_blocks_and_never_bypasses_staging() {
+    let _env_lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _clean_env = ScopedEnv::clear(&HEADLESS_ENV_KEYS);
     let off = temp_home("inline-off");
     let off_decision = write_approval::evaluate_gate_with_choice(&off, MEMORY, Some(false));
     assert!(off_decision.allow);
@@ -771,4 +814,87 @@ fn inline_choice_gate_allows_blocks_and_never_bypasses_staging() {
     assert!(!background_allowed.blocked);
     assert!(background_allowed.stage);
     drop(guard);
+}
+
+#[test]
+fn inline_choice_stages_when_no_user_can_answer() {
+    let _env_lock = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _clean_env = ScopedEnv::clear(&HEADLESS_ENV_KEYS);
+    let memory = temp_home("inline-headless");
+    write_approval::set_write_approval(&memory, MEMORY, true).unwrap();
+
+    let interactive = write_approval::evaluate_gate_with_choice(&memory, MEMORY, Some(true));
+    assert!(interactive.allow, "{interactive:?}");
+    assert!(
+        !interactive.blocked && !interactive.stage,
+        "{interactive:?}"
+    );
+
+    // `hermes chat -q` (and the kanban workers it spawns) still carry an
+    // approval callback, but nobody can answer it: a choice must not commit.
+    std::env::set_var("HERMES_SINGLE_QUERY_SESSION", "1");
+    for choice in [Some(true), Some(false), None] {
+        let decision = write_approval::evaluate_gate_with_choice(&memory, MEMORY, choice);
+        assert!(!decision.allow, "{decision:?}");
+        assert!(!decision.blocked, "{decision:?}");
+        assert!(decision.stage, "{decision:?}");
+        assert!(
+            decision
+                .message
+                .starts_with("Staged for approval (memory.write_approval is on). Not yet saved — "),
+            "{}",
+            decision.message
+        );
+    }
+    std::env::set_var("HERMES_SINGLE_QUERY_SESSION", "0");
+    let not_single_query = write_approval::evaluate_gate_with_choice(&memory, MEMORY, Some(true));
+    assert!(not_single_query.allow, "{not_single_query:?}");
+    std::env::remove_var("HERMES_SINGLE_QUERY_SESSION");
+
+    // Cron has nobody at a prompt, and the staged hint names the pending dir.
+    std::env::set_var("HERMES_CRON_SESSION", "1");
+    let pending = write_approval::pending_dir(&memory, MEMORY)
+        .display()
+        .to_string();
+    for choice in [Some(true), Some(false)] {
+        let decision = write_approval::evaluate_gate_with_choice(&memory, MEMORY, choice);
+        assert!(!decision.allow && !decision.blocked, "{decision:?}");
+        assert!(decision.stage, "{decision:?}");
+        assert!(
+            decision.message.contains("pending records live in"),
+            "{}",
+            decision.message
+        );
+        assert!(decision.message.contains(&pending), "{}", decision.message);
+    }
+    std::env::remove_var("HERMES_CRON_SESSION");
+
+    // Unattended programmatic platforms have no human able to answer, via the
+    // session platform or the process-level fallback.
+    for (key, platform) in [
+        ("HERMES_SESSION_PLATFORM", "api_server"),
+        ("HERMES_SESSION_PLATFORM", "webhook"),
+        ("HERMES_PLATFORM", "msgraph_webhook"),
+    ] {
+        std::env::remove_var("HERMES_SESSION_PLATFORM");
+        std::env::remove_var("HERMES_PLATFORM");
+        std::env::set_var(key, platform);
+        let decision = write_approval::evaluate_gate_with_choice(&memory, MEMORY, Some(true));
+        assert!(
+            !decision.allow && !decision.blocked,
+            "{platform}: {decision:?}"
+        );
+        assert!(decision.stage, "{platform}: {decision:?}");
+        assert!(
+            decision.message.contains("pending records live in"),
+            "{platform}: {}",
+            decision.message
+        );
+    }
+    std::env::remove_var("HERMES_SESSION_PLATFORM");
+    std::env::remove_var("HERMES_PLATFORM");
+    let restored = write_approval::evaluate_gate_with_choice(&memory, MEMORY, Some(true));
+    assert!(restored.allow, "{restored:?}");
 }

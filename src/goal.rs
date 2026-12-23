@@ -21,7 +21,8 @@
 //!   counted, no continuation) with a `subagents` decision; the turn delivering the last result
 //!   sees zero and resumes;
 //! - a judge `wait` verdict is a timed back-off only: it parks the goal until the deadline with
-//!   no continuation, and later turns return a `waiting` decision without burning a turn.
+//!   no continuation, and later turns return a `waiting` decision without burning a turn;
+//! - a goal set after a turn arrived does not judge that turn (`judges_turn_at`).
 //!
 //! Persistence and quality gates are orchestration a later surface can add around this state
 //! machine; nothing here touches the network.
@@ -337,6 +338,8 @@ impl GoalStatus {
 pub struct GoalState {
     pub goal: String,
     pub status: GoalStatus,
+    /// Epoch seconds when the goal was set; a turn that arrived earlier is not judged by it.
+    pub created_at: f64,
     pub turns_used: u32,
     pub max_turns: u32,
     pub last_verdict: Option<Verdict>,
@@ -363,6 +366,11 @@ impl GoalState {
     /// Create an active goal. Empty goal text is refused; `max_turns` of `None` or `0` uses the
     /// oracle default rather than an unbounded loop.
     pub fn new(goal: &str, max_turns: Option<u32>) -> Result<Self, AppError> {
+        Self::new_at(goal, max_turns, now_epoch_secs())
+    }
+
+    /// [`Self::new`] with an explicit creation clock (epoch seconds) for deterministic callers.
+    pub fn new_at(goal: &str, max_turns: Option<u32>, created_at: f64) -> Result<Self, AppError> {
         let goal = goal.trim();
         if goal.is_empty() {
             return Err(AppError::InvalidInput("goal text is empty".to_owned()));
@@ -370,6 +378,7 @@ impl GoalState {
         Ok(Self {
             goal: goal.to_owned(),
             status: GoalStatus::Active,
+            created_at,
             turns_used: 0,
             max_turns: max_turns
                 .filter(|max| *max > 0)
@@ -404,6 +413,22 @@ impl GoalState {
     /// blocker may have been cleared by the user's reply (`judges_after_turn`).
     pub fn judges_after_turn(&self) -> bool {
         self.is_active() || self.awaiting_user()
+    }
+
+    /// Whether a turn that arrived at `turn_received_at` (epoch seconds) is eligible for this goal.
+    /// A goal set after the turn arrived — a local mid-run `/goal` — is not judged by that turn;
+    /// its client submits the kickoff once the turn settles. `None` carries no arrival stamp.
+    pub fn accepts_turn_at(&self, turn_received_at: Option<f64>) -> bool {
+        match turn_received_at {
+            Some(received) => !(received < self.created_at),
+            None => true,
+        }
+    }
+
+    /// The gateway post-turn guard: the goal is eligible to judge and predates the turn's arrival
+    /// (`_post_turn_goal_continuation`'s `judges_after_turn` + `turn_received_at` check).
+    pub fn judges_turn_at(&self, turn_received_at: Option<f64>) -> bool {
+        self.judges_after_turn() && self.accepts_turn_at(turn_received_at)
     }
 
     /// Run one post-turn judge pass and return the caller's decision.

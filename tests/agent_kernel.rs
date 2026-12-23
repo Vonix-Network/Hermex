@@ -994,7 +994,7 @@ fn prune_pre_checkpoint_items_truncates_user_boundaries_by_token_budget() {
     let pruned =
         prune_pre_checkpoint_items(&items, 3, RETAINED_SUMMARY_TOKEN_BUDGET, true, None, false);
     assert_eq!(
-        pruned[0].get("content"),
+        pruned[1].get("content"),
         Some(&json!([
             {"type": "input_text", "text": "hello", "metadata": {"k": "v"}},
             {"type": "input_text", "text": "worl"}

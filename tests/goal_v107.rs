@@ -364,6 +364,36 @@ fn goal_needs_user_recheck_is_bounded_and_blocked_pauses_never_rejudge() {
 }
 
 #[test]
+fn goal_created_mid_turn_does_not_judge_that_turn() {
+    let mut goal = GoalState::new_at("ship the port", Some(4), 2_000.0).expect("goal");
+    assert_eq!(goal.created_at, 2_000.0);
+
+    // A turn that arrived before the goal was set is not judged by it; a turn at/after
+    // creation (or one without an arrival stamp) is.
+    assert!(goal.judges_after_turn());
+    assert!(!goal.judges_turn_at(Some(1_999.9)));
+    assert!(goal.judges_turn_at(Some(2_000.0)));
+    assert!(goal.judges_turn_at(Some(2_001.0)));
+    assert!(goal.judges_turn_at(None));
+
+    // A paused needs_user goal re-checks replies, but still ignores a pre-creation turn.
+    let judge = ScriptedJudge::new([JudgeVerdict::new(Verdict::NeedsUser, "sign in first")]);
+    goal.after_turn_at(&judge, "I need you to sign in", 2_010.0, 0);
+    assert!(goal.awaiting_user());
+    assert!(!goal.judges_turn_at(Some(1_999.0)));
+    assert!(goal.judges_turn_at(Some(2_000.0)));
+
+    // A done goal is inactive regardless of the arrival stamp.
+    let done = ScriptedJudge::new([JudgeVerdict::new(Verdict::Done, "done")]);
+    goal.resume(true);
+    goal.after_turn_at(&done, "finished", 2_020.0, 0);
+    assert_eq!(goal.status, GoalStatus::Done);
+    assert!(!goal.judges_turn_at(Some(2_030.0)));
+    assert_eq!(judge.calls(), 1);
+    assert_eq!(done.calls(), 1);
+}
+
+#[test]
 fn goal_holds_for_subagents_without_judging_and_resumes_when_they_finish() {
     let judge = ScriptedJudge::new([JudgeVerdict::new(Verdict::Continue, "keep going")]);
     let mut goal = GoalState::new("finish the port", Some(4)).expect("goal");

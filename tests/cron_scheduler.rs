@@ -2,8 +2,8 @@
 //! semantics, prompt routing, cancellation, and restart reconciliation.
 //!
 //! Every fixture lives in a temp profile home. Scripts are real subprocesses
-//! (bash) so timeout, cancellation, and process-group teardown are exercised
-//! end to end.
+//! (shell on Unix, Python on Windows) so timeout, cancellation, and
+//! process-group teardown are exercised end to end.
 
 use hermes_agent_rs::cron::{RunRecord, RunStatus, RunTrigger, Scheduler};
 use hermes_agent_rs::home::ProfileHome;
@@ -80,6 +80,82 @@ fn call_ok(runtime: &ToolRuntime, args: Value) -> Value {
 
 fn scripts_dir(home: &ProfileHome) -> PathBuf {
     home.home.join("scripts")
+}
+
+fn script_file(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.py")
+    } else {
+        format!("{stem}.sh")
+    }
+}
+
+fn echo_script(text: &str) -> String {
+    if cfg!(windows) {
+        format!("print({text:?})\n")
+    } else {
+        format!("echo {text}\n")
+    }
+}
+
+fn silent_script() -> String {
+    if cfg!(windows) {
+        "pass\n".to_owned()
+    } else {
+        ":\n".to_owned()
+    }
+}
+
+fn fail_script() -> String {
+    if cfg!(windows) {
+        "import sys\nprint(\"boom\", file=sys.stderr)\nsys.exit(3)\n".to_owned()
+    } else {
+        "echo boom >&2\nexit 3\n".to_owned()
+    }
+}
+
+fn sleep_script() -> String {
+    if cfg!(windows) {
+        "import time\ntime.sleep(30)\n".to_owned()
+    } else {
+        "sleep 30\n".to_owned()
+    }
+}
+
+fn python_path_literal(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    format!("{text:?}")
+}
+
+fn append_script(path: &std::path::Path, line: &str) -> String {
+    if cfg!(windows) {
+        format!(
+            "with open({}, \"a\", encoding=\"utf-8\") as handle:\n    handle.write({line:?} + \"\\n\")\n",
+            python_path_literal(path)
+        )
+    } else {
+        format!("echo {line} >> {}\n", path.display())
+    }
+}
+
+fn live_script(pid_file: &std::path::Path, sleeper_file: &std::path::Path) -> String {
+    if cfg!(windows) {
+        format!(
+            "import os, subprocess, sys\n\
+with open({}, \"w\", encoding=\"utf-8\") as handle:\n    handle.write(str(os.getpid()))\n\
+child = subprocess.Popen([sys.executable, \"-c\", \"import time; time.sleep(30)\"])\n\
+with open({}, \"w\", encoding=\"utf-8\") as handle:\n    handle.write(str(child.pid))\n\
+sys.exit(child.wait())\n",
+            python_path_literal(pid_file),
+            python_path_literal(sleeper_file)
+        )
+    } else {
+        format!(
+            "echo $$ > {}\nsleep 30 &\necho $! > {}\nwait\n",
+            pid_file.display(),
+            sleeper_file.display()
+        )
+    }
 }
 
 fn install_script(home: &ProfileHome, name: &str, body: &str) {
@@ -171,7 +247,42 @@ fn wait_until(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
 }
 
 fn process_gone(pid: u32) -> bool {
-    !PathBuf::from(format!("/proc/{pid}")).exists()
+    #[cfg(target_os = "linux")]
+    {
+        !PathBuf::from(format!("/proc/{pid}")).exists()
+    }
+    #[cfg(windows)]
+    {
+        let filter = format!("PID eq {pid}");
+        let Ok(output) = std::process::Command::new("tasklist")
+            .args(["/FI", filter.as_str(), "/NH", "/FO", "CSV"])
+            .output()
+        else {
+            return false;
+        };
+        if !output.status.success() {
+            return false;
+        }
+        let wanted = pid.to_string();
+        !String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+            line.split(',')
+                .nth(1)
+                .is_some_and(|field| field.trim_matches('"').trim() == wanted)
+        })
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        !std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 fn read_pid(path: &PathBuf) -> Option<u32> {
@@ -182,8 +293,9 @@ fn read_pid(path: &PathBuf) -> Option<u32> {
 fn due_job_fires_once_and_retires() {
     let home = temp_home("due-once");
     let runtime = runtime_for(&home);
-    install_script(&home, "once.sh", "echo fired\n");
-    let job_id = create_no_agent(&runtime, "due once", "in 1m", "once.sh");
+    let script = script_file("once");
+    install_script(&home, &script, &echo_script("fired"));
+    let job_id = create_no_agent(&runtime, "due once", "in 1m", &script);
     let due = next_run_at(&home, &job_id);
     let scheduler = Scheduler::new(home.clone());
 
@@ -211,7 +323,8 @@ fn due_job_fires_once_and_retires() {
 fn paused_job_does_not_fire() {
     let home = temp_home("paused");
     let runtime = runtime_for(&home);
-    install_script(&home, "paused.sh", "echo should-not-run\n");
+    let script = script_file("paused");
+    install_script(&home, &script, &echo_script("should-not-run"));
     let created = call_ok(
         &runtime,
         json!({
@@ -219,7 +332,7 @@ fn paused_job_does_not_fire() {
             "name": "paused job",
             "schedule": "30m",
             "no_agent": true,
-            "script": "paused.sh",
+            "script": script,
             "paused": true,
         }),
     );
@@ -238,7 +351,8 @@ fn paused_job_does_not_fire() {
 fn repeat_bookkeeping_advances_then_retires() {
     let home = temp_home("repeat");
     let runtime = runtime_for(&home);
-    install_script(&home, "repeat.sh", "echo tick\n");
+    let script = script_file("repeat");
+    install_script(&home, &script, &echo_script("tick"));
     let created = call_ok(
         &runtime,
         json!({
@@ -247,7 +361,7 @@ fn repeat_bookkeeping_advances_then_retires() {
             "schedule": "30m",
             "repeat": 2,
             "no_agent": true,
-            "script": "repeat.sh",
+            "script": script,
         }),
     );
     let job_id = created["job_id"].as_str().unwrap().to_owned();
@@ -284,8 +398,9 @@ fn repeat_bookkeeping_advances_then_retires() {
 fn script_empty_stdout_is_silent() {
     let home = temp_home("empty");
     let runtime = runtime_for(&home);
-    install_script(&home, "silent.sh", ":\n");
-    let job_id = create_no_agent(&runtime, "silent", "30m", "silent.sh");
+    let script = script_file("silent");
+    install_script(&home, &script, &silent_script());
+    let job_id = create_no_agent(&runtime, "silent", "30m", &script);
     let scheduler = Scheduler::new(home.clone());
     let outcome = scheduler.run_now(&job_id, None).unwrap();
     assert!(outcome.executed);
@@ -300,8 +415,9 @@ fn script_empty_stdout_is_silent() {
 fn script_nonzero_exit_records_error_alert() {
     let home = temp_home("exit");
     let runtime = runtime_for(&home);
-    install_script(&home, "fail.sh", "echo boom >&2\nexit 3\n");
-    let job_id = create_no_agent(&runtime, "failing watchdog", "30m", "fail.sh");
+    let script = script_file("fail");
+    install_script(&home, &script, &fail_script());
+    let job_id = create_no_agent(&runtime, "failing watchdog", "30m", &script);
     let scheduler = Scheduler::new(home.clone());
     let outcome = scheduler.run_now(&job_id, None).unwrap();
     let record = outcome.record.unwrap();
@@ -328,16 +444,9 @@ fn script_timeout_records_timeout_and_kills_process_group() {
     let runtime = runtime_for(&home);
     let pid_file = home.root.join("timeout.pid");
     let sleeper_file = home.root.join("timeout-sleeper.pid");
-    install_script(
-        &home,
-        "sleepy.sh",
-        &format!(
-            "echo $$ > {}\nsleep 30 &\necho $! > {}\nwait\n",
-            pid_file.display(),
-            sleeper_file.display()
-        ),
-    );
-    let job_id = create_no_agent(&runtime, "slow", "30m", "sleepy.sh");
+    let script = script_file("sleepy");
+    install_script(&home, &script, &live_script(&pid_file, &sleeper_file));
+    let job_id = create_no_agent(&runtime, "slow", "30m", &script);
     add_job_number(&home, &job_id, "timeout_seconds", 1);
 
     let scheduler = Scheduler::new(home.clone());
@@ -368,16 +477,9 @@ fn cancel_live_run_records_cancelled_without_orphans() {
     let runtime = runtime_for(&home);
     let pid_file = home.root.join("cancel.pid");
     let sleeper_file = home.root.join("cancel-sleeper.pid");
-    install_script(
-        &home,
-        "cancel.sh",
-        &format!(
-            "echo $$ > {}\nsleep 30 &\necho $! > {}\nwait\n",
-            pid_file.display(),
-            sleeper_file.display()
-        ),
-    );
-    let job_id = create_no_agent(&runtime, "cancellable", "30m", "cancel.sh");
+    let script = script_file("cancel");
+    install_script(&home, &script, &live_script(&pid_file, &sleeper_file));
+    let job_id = create_no_agent(&runtime, "cancellable", "30m", &script);
     let scheduler = Scheduler::new(home.clone());
     let runner = {
         let scheduler = scheduler.clone();
@@ -426,11 +528,8 @@ fn two_concurrent_ticks_fire_once() {
     let home = temp_home("concurrent");
     let runtime = runtime_for(&home);
     let counter_file = home.root.join("fires.txt");
-    install_script(
-        &home,
-        "count.sh",
-        &format!("echo fire >> {}\n", counter_file.display()),
-    );
+    let script = script_file("count");
+    install_script(&home, &script, &append_script(&counter_file, "fire"));
     let created = call_ok(
         &runtime,
         json!({
@@ -438,7 +537,7 @@ fn two_concurrent_ticks_fire_once() {
             "name": "single fire",
             "schedule": "in 1m",
             "no_agent": true,
-            "script": "count.sh",
+            "script": script,
         }),
     );
     let job_id = created["job_id"].as_str().unwrap().to_owned();
@@ -476,7 +575,13 @@ fn two_concurrent_ticks_fire_once() {
 #[test]
 fn restart_reconciliation_marks_orphan_interrupted() {
     let home = temp_home("restart");
+    #[cfg(unix)]
     let mut child = std::process::Command::new("true").spawn().unwrap();
+    #[cfg(windows)]
+    let mut child = std::process::Command::new("cmd")
+        .args(["/C", "exit", "0"])
+        .spawn()
+        .unwrap();
     let dead_pid = child.id();
     child.wait().unwrap();
 
@@ -528,8 +633,9 @@ fn manual_run_actions_execute_and_bookkeep() {
     for action in ["run", "run_now", "trigger"] {
         let home = temp_home(&format!("action-{action}"));
         let runtime = runtime_for(&home);
-        install_script(&home, "manual.sh", "echo manual-fire\n");
-        let job_id = create_no_agent(&runtime, "manual", "in 1m", "manual.sh");
+        let script = script_file("manual");
+        install_script(&home, &script, &echo_script("manual-fire"));
+        let job_id = create_no_agent(&runtime, "manual", "in 1m", &script);
 
         let body = call_ok(
             &runtime,
@@ -555,8 +661,9 @@ fn manual_run_actions_execute_and_bookkeep() {
 fn tool_cancel_stops_a_live_run() {
     let home = temp_home("tool-cancel");
     let runtime = runtime_for(&home);
-    install_script(&home, "tool-cancel.sh", "sleep 30\n");
-    let job_id = create_no_agent(&runtime, "tool cancellable", "30m", "tool-cancel.sh");
+    let script = script_file("tool-cancel");
+    install_script(&home, &script, &sleep_script());
+    let job_id = create_no_agent(&runtime, "tool cancellable", "30m", &script);
     let scheduler = Scheduler::new(home.clone());
     let runner = {
         let scheduler = scheduler.clone();

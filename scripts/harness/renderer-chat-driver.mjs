@@ -87,15 +87,44 @@ export async function submitPrompt(renderer, prompt, selector = '[data-slot="com
       if (!dialogs) break;
     }
   }
+  let target;
   try {
-    await waitFor(() => renderer.evaluate(`(() => {
+    target = await waitFor(() => renderer.evaluate(`(() => {
       const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})];
       const el = candidates.find(candidate => candidate.getClientRects().length) || candidates[0];
       if (!el || !el.getClientRects().length) return false;
       window.__hermexComposerTarget = el;
-      el.focus();
-      return document.activeElement === el;
-    })()`), 'visible, focused chat composer');
+      const rect = el.getBoundingClientRect();
+      return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+    })()`), 'visible chat composer');
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (await renderer.evaluate('document.activeElement === window.__hermexComposerTarget')) break;
+      await renderer.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: target.x, y: target.y });
+      await renderer.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'left', buttons: 1, clickCount: 1 });
+      await renderer.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', buttons: 1, clickCount: 1 });
+      await pause(150);
+      if (await renderer.evaluate('document.activeElement === window.__hermexComposerTarget')) break;
+      await renderer.evaluate('window.__hermexComposerTarget?.focus(); true');
+      await pause(100);
+    }
+    if (!(await renderer.evaluate('document.activeElement === window.__hermexComposerTarget'))) {
+      const diag = await renderer.evaluate(`(() => {
+        const chain = [];
+        let node = window.__hermexComposerTarget;
+        for (let index = 0; index < 8 && node; index += 1) {
+          chain.push({
+            tag: node.tagName,
+            slot: node.getAttribute?.('data-slot'),
+            inert: node.hasAttribute?.('inert'),
+            ariaHidden: node.getAttribute?.('aria-hidden'),
+            pointerEvents: getComputedStyle(node).pointerEvents,
+          });
+          node = node.parentElement;
+        }
+        return { activeTag: document.activeElement?.tagName, hasFocus: document.hasFocus(), chain };
+      })()`);
+      throw new Error(`chat composer did not focus: ${JSON.stringify(diag)}`);
+    }
   } catch (error) {
     const diag = await renderer.evaluate(`(() => ({
       active: document.activeElement?.outerHTML?.slice(0, 300) || '',

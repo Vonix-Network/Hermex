@@ -82,6 +82,14 @@ const config = `_config_version: 59\nmodel:\n  provider: custom\n  default: ${mo
 await mkdir(profile, { recursive: true });
 await mkdir(decoy, { recursive: true });
 await writeFile(join(profile, 'config.yaml'), config, 'utf8');
+await writeFile(join(profile, 'ui-preferences.json'), JSON.stringify({
+  version: 1,
+  generation: '0000000000000000',
+  revision: 1,
+  values: {
+    'hermes.desktop.guidance.v1': JSON.stringify({ renameSplash: 'not_applicable', firstTimeSplash: 'seen' }),
+  },
+}), 'utf8');
 
 let child;
 let renderer;

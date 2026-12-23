@@ -244,7 +244,17 @@ try {
   fixture.releaseTail();
   await waitFor(() => renderedText(renderer, '[data-role="assistant"]', full), 'full streamed assistant text', 20000);
   console.log('PASS: final streamed assistant text rendered');
-  await pause(2000);
+  const turnIdle = await waitFor(() => renderer.evaluate(`(() => {
+    const stop = document.querySelector('.portal-composer-stop, [data-slot="composer-stop"]');
+    return !stop || !stop.getClientRects().length;
+  })()`), 'idle composer after turn', 10000).catch(() => false);
+  console.log(`INFO: composer idle after turn=${turnIdle}`);
+  await pause(1000);
+  const preClose = await renderer.evaluate(`(() => ({
+    assistant: [...document.querySelectorAll('[data-role="assistant"]')].map(node => node.innerText),
+    tail: document.body.innerText.slice(-500),
+  }))()`);
+  console.log('INFO: pre-close state', JSON.stringify(preClose));
 
   await renderer.evaluate('(window.setTimeout(() => window.hermesDesktop.windowControls.close(), 50), true)');
   await waitFor(() => child.exitCode !== null, 'clean app exit', 15000);

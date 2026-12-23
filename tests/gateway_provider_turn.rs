@@ -283,7 +283,7 @@ async fn connect_session(
         .unwrap()
         .iter()
         .any(|method| method == "clarify"));
-    let mut params = json!({"source": "gui", "title": "runner"});
+    let mut params = json!({"source": "tui", "title": "runner"});
     if let Some(toolsets) = toolsets {
         params["toolsets"] = toolsets;
     }
@@ -657,7 +657,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
             &mut viewer,
             id,
             "session.create",
-            json!({"source": "gui", "toolsets": toolsets}),
+            json!({"source": "tui", "toolsets": toolsets}),
         )
         .await;
         assert_eq!(error["code"], 4001, "{error}");
@@ -668,7 +668,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
         &mut viewer,
         13,
         "session.create",
-        json!({"source": "gui", "toolsets": ["clarify"], "model": "other-model"}),
+        json!({"source": "tui", "toolsets": ["clarify"], "model": "other-model"}),
     )
     .await;
     assert_eq!(mismatch["message"], "invalid_params");
@@ -681,7 +681,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
         (16, "api_key", json!("sk-not-a-real-credential")),
         (17, "client_env", json!({"HERMES_HOME": "/tmp"})),
     ] {
-        let mut params = json!({"source": "gui", "toolsets": ["clarify"]});
+        let mut params = json!({"source": "tui", "toolsets": ["clarify"]});
         params[field] = value;
         let error = call_error(&mut viewer, id, "session.create", params).await;
         assert_eq!(error["code"], 4001, "{error}");
@@ -693,7 +693,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
         &mut viewer,
         18,
         "session.create",
-        json!({"source": "gui", "toolsets": []}),
+        json!({"source": "tui", "toolsets": []}),
     )
     .await;
     assert_eq!(created["messages"], json!([]));
@@ -704,7 +704,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
         &mut viewer,
         19,
         "session.create",
-        json!({"source": "gui", "toolsets": ["code_execution"]}),
+        json!({"source": "tui", "toolsets": ["code_execution"]}),
     )
     .await;
     assert!(code["session_id"].is_string());
@@ -712,7 +712,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
         &mut viewer,
         20,
         "session.create",
-        json!({"source": "gui", "toolsets": ["code_execution", "clarify"]}),
+        json!({"source": "tui", "toolsets": ["code_execution", "clarify"]}),
     )
     .await;
     assert!(both["session_id"].is_string());
@@ -725,7 +725,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
             &mut viewer,
             id,
             "session.create",
-            json!({"source": "gui", "toolsets": [toolset]}),
+            json!({"source": "tui", "toolsets": [toolset]}),
         )
         .await;
         assert_eq!(error["code"], 4001);

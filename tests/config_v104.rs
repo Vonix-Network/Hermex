@@ -479,7 +479,11 @@ fn home_layout_paths_profiles_and_initialize() {
     let root = temp_root("layout-root");
     let anonymous = HomeLayout::for_home(&root);
     assert_eq!(anonymous.root_home(), root);
-    assert_eq!(anonymous.home_key(), root.to_string_lossy());
+    let expected_home_key = fs::canonicalize(&root)
+        .unwrap_or_else(|_| root.clone())
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(anonymous.home_key(), expected_home_key);
     assert_eq!(anonymous.profile_name(), None);
     assert!(!anonymous.is_named_profile());
     assert_eq!(anonymous.config_file(), root.join("config.yaml"));

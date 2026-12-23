@@ -905,7 +905,11 @@ async fn web_fs_download_data_url_and_git_surface() {
     )
     .await;
     assert_eq!(git_root.status, 200);
-    assert_eq!(git_root.json()["root"], json!(git_dir.to_string_lossy()));
+    let expected_git_root = fs::canonicalize(&git_dir).expect("canonicalize fixture git dir");
+    assert_eq!(
+        git_root.json()["root"],
+        json!(expected_git_root.to_string_lossy())
+    );
 
     let default_cwd = get(&harness, "/api/fs/default-cwd").await;
     assert_eq!(default_cwd.status, 200);

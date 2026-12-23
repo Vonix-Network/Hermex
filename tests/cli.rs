@@ -846,6 +846,7 @@ mcp_servers:
 fn mcp_cli_validates_profile_config_and_requires_explicit_enablement() {
     let _env_guard = env_lock();
     let root = temp_home("mcp-cli");
+    let root = fs::canonicalize(&root).expect("canonicalize MCP fixture home");
     std::env::set_var("HERMEX_HOME", &root);
     std::env::remove_var("FIXTURE_MCP_TOKEN");
     fs::write(

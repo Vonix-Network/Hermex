@@ -288,7 +288,8 @@ pub mod paths {
         let mut out = PathBuf::new();
         for component in path.components() {
             match component {
-                Component::RootDir => out.push("/"),
+                Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+                Component::RootDir => out.push(std::path::MAIN_SEPARATOR_STR),
                 Component::CurDir => {}
                 Component::ParentDir => {
                     if !out.pop() {
@@ -296,7 +297,6 @@ pub mod paths {
                     }
                 }
                 Component::Normal(part) => out.push(part),
-                _ => return Err(PathError::Relative(what, path.to_path_buf())),
             }
         }
         Ok(out)

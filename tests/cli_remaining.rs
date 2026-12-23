@@ -13,6 +13,53 @@ use std::sync::atomic::{AtomicU32, Ordering};
 const HERMES: &str = env!("CARGO_BIN_EXE_hermes-agent-rs");
 static NEXT_TEMP: AtomicU32 = AtomicU32::new(0);
 
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(text) = path.to_str() {
+            if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = text.strip_prefix(r"\\?\") {
+                if rest.as_bytes().get(1) == Some(&b':') {
+                    return PathBuf::from(rest);
+                }
+            }
+        }
+    }
+    path
+}
+
+fn canonical_test_path(path: &Path) -> PathBuf {
+    let mut current = path;
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(canonical) = fs::canonicalize(current) {
+            let mut result = strip_windows_verbatim(canonical);
+            for part in tail.iter().rev() {
+                result.push(part);
+            }
+            return result;
+        }
+        let Some(name) = current.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        if parent == current {
+            break;
+        }
+        current = parent;
+    }
+    path.to_path_buf()
+}
+
+fn same_test_path(actual: &str, expected: &Path) -> bool {
+    canonical_test_path(Path::new(actual)) == canonical_test_path(expected)
+}
+
 struct Sandbox {
     root: PathBuf,
     home: PathBuf,
@@ -32,6 +79,8 @@ impl Sandbox {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let root = canonical_test_path(&root);
         let home = root.join("home");
         let repo = root.join("repo");
         fs::create_dir_all(&home).unwrap();
@@ -147,12 +196,19 @@ fn json(output: &Output) -> Value {
 fn touch_old(path: &Path, days: u32) {
     let stamp = std::time::SystemTime::now()
         - std::time::Duration::from_secs(u64::from(days) * 24 * 60 * 60);
-    fs::File::options()
-        .write(true)
-        .open(path)
-        .expect("open tree path for mtime update")
-        .set_modified(stamp)
-        .expect("set tree mtime");
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::File::options()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .expect("open tree path for mtime update")
+    };
+    #[cfg(not(windows))]
+    let file = fs::File::open(path).expect("open tree path for mtime update");
+    file.set_modified(stamp).expect("set tree mtime");
 }
 
 #[test]
@@ -251,7 +307,11 @@ fn worktree_list_prune_flags_and_json() {
     let repo = sandbox.repo_str();
 
     let empty = json(&sandbox.run(&["worktree", "list", "--repo", repo, "--json"]));
-    assert_eq!(empty["repo"], repo);
+    assert!(
+        same_test_path(empty["repo"].as_str().unwrap(), &sandbox.repo),
+        "repo: {}",
+        empty["repo"]
+    );
     for key in ["trees", "external_trees", "archives"] {
         assert_eq!(empty[key].as_array().unwrap().len(), 0, "{key}");
     }
@@ -337,12 +397,12 @@ fn worktree_list_prune_flags_and_json() {
 
     let external = listed["external_trees"].as_array().unwrap();
     assert!(external.iter().any(|record| {
-        record["path"] == external_ok.to_str().unwrap()
+        same_test_path(record["path"].as_str().unwrap(), &external_ok)
             && record["branch"] == "feature/external"
             && record["missing"] == false
     }));
     assert!(external.iter().any(|record| {
-        record["path"] == external_missing.to_str().unwrap()
+        same_test_path(record["path"].as_str().unwrap(), &external_missing)
             && record["branch"] == "feature/missing"
             && record["missing"] == true
     }));
@@ -353,7 +413,11 @@ fn worktree_list_prune_flags_and_json() {
     assert!(list_text.contains("externally-registered worktree(s)"));
 
     let dry = json(&sandbox.run(&["worktree", "prune", "--repo", repo, "--dry-run", "--json"]));
-    assert_eq!(dry["repo"], repo);
+    assert!(
+        same_test_path(dry["repo"].as_str().unwrap(), &sandbox.repo),
+        "repo: {}",
+        dry["repo"]
+    );
     assert_eq!(dry["dry_run"], true);
     let actions = dry["actions"].as_array().unwrap();
     assert!(
@@ -437,7 +501,7 @@ fn worktree_list_prune_flags_and_json() {
         .as_array()
         .unwrap()
         .iter()
-        .all(|record| record["path"] != external_missing.to_str().unwrap()));
+        .all(|record| !same_test_path(record["path"].as_str().unwrap(), &external_missing)));
 
     let _trees_only_clean = sandbox.add_tree("trees-only-clean", "feature/treesonly");
     git(&sandbox.repo, &["branch", "feature/branchesonly"]);

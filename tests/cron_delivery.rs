@@ -7,6 +7,7 @@
 //! command, used to obtain a pid that is provably gone.
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
+use hermes_agent_rs::cron::delivery::delivery_verification_updates;
 use hermes_agent_rs::cron::{
     build_delivery_payload, current_boot_id, policy_for_job, turn_verdict, DeliveryError,
     DeliveryTarget, DeterministicWorker, Job, JobWorker, MediaKind, OwnershipClaim, RetryAttempt,
@@ -621,6 +622,72 @@ fn a_missing_transport_is_unavailable_not_a_silent_drop() {
             assert!(detail.contains("no delivery transport"), "{detail}");
         }
     }
+}
+
+#[test]
+fn delivery_verification_scopes_reached_none_to_its_execution() {
+    let mut job = json!({
+        "execution_id": "run-1",
+        "_delivery_reached_none": true,
+        "_bot_chat_delivery_receipts": {
+            "bot-chat:(own)": {"status": "queued"},
+            "bot-chat:other": {"status": "claimed"},
+            "bot-chat:done": {"status": "delivered"},
+            "bot-chat:ambiguous": {"status": "ambiguous"},
+            "bot-chat:malformed": {},
+        },
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    let mut changes = delivery_verification_updates(&mut job, &["telegram:-100".to_owned()]);
+    assert_eq!(
+        changes.remove("last_delivery_reached_none"),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(
+        changes.remove("last_delivery_reached_none_execution_id"),
+        Some(Value::String("run-1".to_owned()))
+    );
+    assert_eq!(
+        changes.remove("last_delivery_unverified"),
+        Some(json!(["telegram:-100"]))
+    );
+    assert_eq!(
+        changes.remove("last_delivery_queued"),
+        Some(json!({
+            "bot-chat:(own)": {"status": "queued"},
+            "bot-chat:other": {"status": "claimed"},
+        }))
+    );
+    assert!(changes.is_empty(), "{changes:?}");
+    assert!(!job.contains_key("_delivery_reached_none"));
+
+    // The next manual run starts clean: it must not inherit the previous run's
+    // reached-none verdict or execution id.
+    job.insert("execution_id".to_owned(), json!("run-2"));
+    job.insert("_delivery_reached_none".to_owned(), json!(false));
+    job.remove("_bot_chat_delivery_receipts");
+    let mut changes = delivery_verification_updates(&mut job, &[]);
+    assert_eq!(
+        changes.remove("last_delivery_reached_none"),
+        Some(Value::Null)
+    );
+    assert_eq!(
+        changes.remove("last_delivery_reached_none_execution_id"),
+        Some(Value::Null)
+    );
+    assert_eq!(
+        changes.remove("last_delivery_unverified"),
+        Some(Value::Null)
+    );
+    assert_eq!(changes.remove("last_delivery_queued"), Some(Value::Null));
+    assert!(changes.is_empty(), "{changes:?}");
+    assert_eq!(job["last_delivery_reached_none_execution_id"], Value::Null);
+
+    let again = delivery_verification_updates(&mut job, &[]);
+    assert!(again.is_empty(), "{again:?}");
 }
 
 // ── Worker bootstrap seam ──────────────────────────────────────────────────

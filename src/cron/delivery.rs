@@ -242,3 +242,87 @@ pub fn resolve_shared_route_adapters(
     }
     relay_adapters.to_vec()
 }
+
+/// Oracle `cron.scheduler_delivery::_record_delivery_verification`: persist unverified
+/// targets, queued Bot Chat receipts, and the execution that failed to reach any target.
+/// Stamping the execution id (v1.0.6 delta) keeps a later manual run from inheriting an
+/// earlier run's reached-none verdict. Mutates `job` and returns only changed fields.
+pub fn delivery_verification_updates(
+    job: &mut Map<String, Value>,
+    unverified_targets: &[String],
+) -> Map<String, Value> {
+    let unverified = if unverified_targets.is_empty() {
+        Value::Null
+    } else {
+        Value::Array(
+            unverified_targets
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        )
+    };
+    let queued = job
+        .get("_bot_chat_delivery_receipts")
+        .and_then(Value::as_object)
+        .map(|receipts| {
+            receipts
+                .iter()
+                .filter(|(_, receipt)| {
+                    matches!(
+                        receipt.get("status").and_then(Value::as_str),
+                        Some("queued" | "claimed")
+                    )
+                })
+                .map(|(target, receipt)| (target.clone(), receipt.clone()))
+                .collect::<Map<String, Value>>()
+        })
+        .filter(|receipts| !receipts.is_empty())
+        .map(Value::Object)
+        .unwrap_or(Value::Null);
+    let reached_none = match job.remove("_delivery_reached_none") {
+        Some(value) if truthy(&value) => value,
+        _ => Value::Null,
+    };
+    let reached_none_execution = if truthy(&reached_none) {
+        job.get("execution_id").cloned().unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
+    let candidates = [
+        ("last_delivery_unverified", unverified),
+        ("last_delivery_queued", queued),
+        ("last_delivery_reached_none", reached_none),
+        (
+            "last_delivery_reached_none_execution_id",
+            reached_none_execution,
+        ),
+    ];
+    let mut changes = Map::new();
+    for (key, value) in candidates {
+        let current = job
+            .get(key)
+            .filter(|value| truthy(value))
+            .cloned()
+            .unwrap_or(Value::Null);
+        if current != value {
+            changes.insert(key.to_owned(), value);
+        }
+    }
+    for (key, value) in &changes {
+        job.insert(key.clone(), value.clone());
+    }
+    changes
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().map_or(true, |number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}

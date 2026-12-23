@@ -122,7 +122,7 @@ use base64::Engine as _;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -1071,6 +1071,42 @@ fn stale_modules_warning(payload: &Value) -> Option<String> {
 
 const MAX_KERNEL_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
+/// Bounded registry memory for pending state-loss reasons: owners that never
+/// come back must not grow the map for the host's life.
+const LOST_KEYS_LIMIT: usize = 256;
+
+/// Why a kernel's state is gone, mirroring the oracle's `_LOST_STATE_NOTES`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LostState {
+    Evicted,
+    Idle,
+    Died,
+    Failed,
+    Gone,
+}
+
+impl LostState {
+    fn note(self) -> &'static str {
+        match self {
+            LostState::Evicted => {
+                "The previous session kernel was evicted to stay under code_execution.max_session_kernels (other sessions needed kernels); state from earlier calls was lost and a fresh kernel was started."
+            }
+            LostState::Idle => {
+                "The previous session kernel was reaped after code_execution.kernel_idle_timeout seconds idle; state from earlier calls was lost and a fresh kernel was started."
+            }
+            LostState::Died => {
+                "The previous session kernel had exited; state from earlier calls was lost and a fresh kernel was started."
+            }
+            LostState::Failed => {
+                "The previous session kernel was discarded after an internal error; state from earlier calls was lost and a fresh kernel was started."
+            }
+            LostState::Gone => {
+                "The previous remote kernel was gone (transport drop, container restart, or idle self-exit); state from earlier calls was lost and a fresh kernel was started."
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct KernelKey {
     owner: String,
@@ -1097,6 +1133,25 @@ struct KernelEntry {
 struct KernelRegistry {
     next_id: u64,
     entries: HashMap<KernelKey, KernelEntry>,
+    /// key -> why the registry dropped that key's kernel on its own (cap
+    /// eviction, idle reap, death). The owner's next call reports the loss
+    /// instead of silently starting fresh. Insertion-ordered and bounded.
+    lost: VecDeque<(KernelKey, LostState)>,
+}
+
+impl KernelRegistry {
+    fn mark_lost(&mut self, key: &KernelKey, why: LostState) {
+        self.lost.retain(|(existing, _)| existing != key);
+        self.lost.push_back((key.clone(), why));
+        while self.lost.len() > LOST_KEYS_LIMIT {
+            self.lost.pop_front();
+        }
+    }
+
+    fn take_lost(&mut self, key: &KernelKey) -> Option<LostState> {
+        let index = self.lost.iter().position(|(existing, _)| existing == key)?;
+        self.lost.remove(index).map(|(_, why)| why)
+    }
 }
 
 fn session_kernel_registry() -> &'static Mutex<KernelRegistry> {
@@ -1105,6 +1160,7 @@ fn session_kernel_registry() -> &'static Mutex<KernelRegistry> {
         Mutex::new(KernelRegistry {
             next_id: 0,
             entries: HashMap::new(),
+            lost: VecDeque::new(),
         })
     })
 }
@@ -1137,12 +1193,14 @@ fn ensure_session_kernel_reaper() {
                             .map(|(key, _)| key.clone())
                             .collect();
                         if !expired.is_empty() {
-                            break expired
-                                .into_iter()
-                                .filter_map(|key| {
-                                    registry.entries.remove(&key).map(|entry| entry.kernel)
-                                })
-                                .collect::<Vec<_>>();
+                            let mut doomed = Vec::new();
+                            for key in expired {
+                                if let Some(entry) = registry.entries.remove(&key) {
+                                    registry.mark_lost(&key, LostState::Idle);
+                                    doomed.push(entry.kernel);
+                                }
+                            }
+                            break doomed;
                         }
                         let wait = registry
                             .entries
@@ -1206,6 +1264,9 @@ fn shutdown_session_kernels_matching(mut predicate: impl FnMut(&str) -> bool) ->
             .filter(|key| predicate(&key.owner))
             .cloned()
             .collect();
+        // A deliberate disposal also drops pending loss reports for those
+        // owners, so the next call starts quietly instead of reporting a loss.
+        registry.lost.retain(|(key, _)| !predicate(&key.owner));
         keys.into_iter()
             .filter_map(|key| registry.entries.remove(&key).map(|entry| entry.kernel))
             .collect()
@@ -1252,7 +1313,7 @@ fn acquire_session_kernel(
     config: &CodeExecutionConfig,
     context: &ToolContext,
     reset: bool,
-) -> Result<(KernelLease, bool, bool), ToolError> {
+) -> Result<(KernelLease, bool, bool, Option<LostState>), ToolError> {
     let key = kernel_key(config, context);
     let idle = config.kernel_idle_timeout_effective();
     let max_live = config.max_session_kernels_effective();
@@ -1261,6 +1322,7 @@ fn acquire_session_kernel(
     let mut state_reset = false;
     let mut reused = false;
     let mut lease_kernel: Option<Arc<SessionKernel>> = None;
+    let mut lost_why: Option<LostState>;
     {
         let mut registry = session_kernel_registry()
             .lock()
@@ -1276,10 +1338,13 @@ fn acquire_session_kernel(
             .collect();
         for expired_key in expired {
             if let Some(entry) = registry.entries.remove(&expired_key) {
+                registry.mark_lost(&expired_key, LostState::Idle);
                 doomed.push(entry.kernel);
             }
         }
+        lost_why = registry.take_lost(&key);
         if reset {
+            lost_why = None;
             if let Some(entry) = registry.entries.remove(&key) {
                 state_reset = true;
                 if entry.kernel.attached.load(Ordering::SeqCst) == 0 {
@@ -1291,6 +1356,8 @@ fn acquire_session_kernel(
             entry.last_used = now;
             entry.idle_timeout = idle;
             reused = true;
+            // A marker only describes the kernel a NEW one replaces.
+            lost_why = None;
             lease_kernel = Some(Arc::clone(&entry.kernel));
         }
         if lease_kernel.is_none() {
@@ -1305,6 +1372,7 @@ fn acquire_session_kernel(
                     break;
                 };
                 if let Some(entry) = registry.entries.remove(&victim) {
+                    registry.mark_lost(&victim, LostState::Evicted);
                     doomed.push(entry.kernel);
                 }
             }
@@ -1339,16 +1407,24 @@ fn acquire_session_kernel(
         },
         reused,
         state_reset,
+        lost_why,
     ))
 }
 
-fn remove_session_kernel_entry(key: &KernelKey, kernel: &Arc<SessionKernel>) {
+fn remove_session_kernel_entry(
+    key: &KernelKey,
+    kernel: &Arc<SessionKernel>,
+    lost: Option<LostState>,
+) {
     let mut registry = session_kernel_registry()
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if let Some(entry) = registry.entries.get(key) {
         if Arc::ptr_eq(&entry.kernel, kernel) {
             registry.entries.remove(key);
+            if let Some(why) = lost {
+                registry.mark_lost(key, why);
+            }
         }
     }
 }
@@ -1920,9 +1996,13 @@ fn run_kernel_cell(
     })
 }
 
-fn discard_kernel_handle(lease: &KernelLease, inner_guard: &mut Option<KernelInner>) {
+fn discard_kernel_handle(
+    lease: &KernelLease,
+    inner_guard: &mut Option<KernelInner>,
+    lost: Option<LostState>,
+) {
     inner_guard.take();
-    remove_session_kernel_entry(&lease.key, &lease.kernel);
+    remove_session_kernel_entry(&lease.key, &lease.kernel, lost);
 }
 
 fn format_timeout_seconds(seconds: f64) -> String {
@@ -1940,15 +2020,27 @@ fn execute_code_session_kernel(
     code: &str,
 ) -> Result<Value, ToolError> {
     let mut reset_argument = reset;
-    let mut state_lost_pending = false;
-    let mut state_reset_pending = false;
+    let mut lost_why: Option<LostState> = None;
     let mut attempts = 0u8;
     loop {
         attempts += 1;
-        let (lease, reused, acquired_state_reset) =
+        let (lease, reused, acquired_state_reset, acquired_lost_why) =
             acquire_session_kernel(config, context, reset_argument)?;
+        if acquired_lost_why.is_some() {
+            lost_why = acquired_lost_why;
+        }
         reset_argument = false;
-        context.check()?;
+        if let Err(error) = context.check() {
+            if let Some(why) = lost_why {
+                // Keep the pending report for the next call; this call never
+                // reached the kernel, so it must not consume the reason.
+                session_kernel_registry()
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .mark_lost(&lease.key, why);
+            }
+            return Err(error);
+        }
         let mut inner_guard = lease
             .kernel
             .inner
@@ -1963,10 +2055,9 @@ fn execute_code_session_kernel(
                 .unwrap_or(true);
             if dead {
                 inner_guard.take();
-                remove_session_kernel_entry(&lease.key, &lease.kernel);
+                remove_session_kernel_entry(&lease.key, &lease.kernel, Some(LostState::Died));
+                lost_why = Some(LostState::Died);
                 if attempts == 1 {
-                    state_reset_pending = true;
-                    state_lost_pending = true;
                     drop(inner_guard);
                     drop(lease);
                     continue;
@@ -1982,14 +2073,14 @@ fn execute_code_session_kernel(
             match spawn_kernel_inner(config, context) {
                 Ok(inner) => *inner_guard = Some(inner),
                 Err(error) => {
-                    remove_session_kernel_entry(&lease.key, &lease.kernel);
+                    remove_session_kernel_entry(&lease.key, &lease.kernel, lost_why);
                     drop(inner_guard);
                     drop(lease);
                     return Err(error);
                 }
             }
         }
-        let state_reset = acquired_state_reset || state_reset_pending;
+        let state_reset = acquired_state_reset;
         let sandbox_key = inner_guard
             .as_ref()
             .map(|inner| inner.sandbox.key.clone())
@@ -2024,7 +2115,12 @@ fn execute_code_session_kernel(
         let run = match run_result {
             Ok(run) => run,
             Err(error) => {
-                discard_kernel_handle(&lease, &mut inner_guard);
+                let discard_lost = if lost_why.is_some() || reused {
+                    Some(lost_why.unwrap_or(LostState::Failed))
+                } else {
+                    None
+                };
+                discard_kernel_handle(&lease, &mut inner_guard, discard_lost);
                 drop(inner_guard);
                 drop(lease);
                 return Err(error);
@@ -2033,7 +2129,7 @@ fn execute_code_session_kernel(
         let duration_seconds = round_seconds(started.elapsed());
 
         if matches!(run.outcome, KernelCellOutcome::Cancelled) {
-            discard_kernel_handle(&lease, &mut inner_guard);
+            discard_kernel_handle(&lease, &mut inner_guard, None);
             drop(inner_guard);
             drop(lease);
             return Err(ToolError::new(
@@ -2161,7 +2257,7 @@ fn execute_code_session_kernel(
             },
         };
         if discard {
-            discard_kernel_handle(&lease, &mut inner_guard);
+            discard_kernel_handle(&lease, &mut inner_guard, None);
         }
         drop(inner_guard);
         drop(lease);
@@ -2188,11 +2284,13 @@ fn execute_code_session_kernel(
                 "reused": reused,
                 "mode": "session",
                 "state_reset": state_reset,
-                "state_lost": state_lost || state_lost_pending,
+                "state_lost": state_lost || lost_why.is_some(),
                 "reset_requested": reset,
                 "execution_count": run.execution_count_after,
                 "ended": ended,
-                "note": "one verified bubblewrap sandbox per session; cells share interpreter state and the authenticated file RPC, and each cell gets a fresh tool budget"
+                "note": lost_why.map(LostState::note).unwrap_or(
+                    "one verified bubblewrap sandbox per session; cells share interpreter state and the authenticated file RPC, and each cell gets a fresh tool budget"
+                )
             }
         });
         if let Value::Object(report) = sandbox_report {
@@ -2406,6 +2504,24 @@ struct RemoteKernelKey {
 
 struct RemoteKernelRegistry {
     entries: HashMap<RemoteKernelKey, Arc<RemoteKernel>>,
+    /// Pending state-loss reasons for remote kernels the registry dropped on
+    /// its own (idle reap, cap eviction, transport loss); bounded like local.
+    lost: VecDeque<(RemoteKernelKey, LostState)>,
+}
+
+impl RemoteKernelRegistry {
+    fn mark_lost(&mut self, key: &RemoteKernelKey, why: LostState) {
+        self.lost.retain(|(existing, _)| existing != key);
+        self.lost.push_back((key.clone(), why));
+        while self.lost.len() > LOST_KEYS_LIMIT {
+            self.lost.pop_front();
+        }
+    }
+
+    fn take_lost(&mut self, key: &RemoteKernelKey) -> Option<LostState> {
+        let index = self.lost.iter().position(|(existing, _)| existing == key)?;
+        self.lost.remove(index).map(|(_, why)| why)
+    }
 }
 
 fn remote_kernel_registry() -> &'static Mutex<RemoteKernelRegistry> {
@@ -2413,6 +2529,7 @@ fn remote_kernel_registry() -> &'static Mutex<RemoteKernelRegistry> {
     REGISTRY.get_or_init(|| {
         Mutex::new(RemoteKernelRegistry {
             entries: HashMap::new(),
+            lost: VecDeque::new(),
         })
     })
 }
@@ -2555,7 +2672,11 @@ fn kill_remote_kernel(kernel: &Arc<RemoteKernel>) {
     );
 }
 
-fn discard_remote_kernel(key: &RemoteKernelKey, kernel: &Arc<RemoteKernel>) {
+fn discard_remote_kernel(
+    key: &RemoteKernelKey,
+    kernel: &Arc<RemoteKernel>,
+    lost: Option<LostState>,
+) {
     {
         let mut registry = remote_kernel_registry()
             .lock()
@@ -2563,6 +2684,9 @@ fn discard_remote_kernel(key: &RemoteKernelKey, kernel: &Arc<RemoteKernel>) {
         if let Some(existing) = registry.entries.get(key) {
             if Arc::ptr_eq(existing, kernel) {
                 registry.entries.remove(key);
+                if let Some(why) = lost {
+                    registry.mark_lost(key, why);
+                }
             }
         }
     }
@@ -2580,6 +2704,7 @@ fn shutdown_remote_kernels_matching(mut predicate: impl FnMut(&str) -> bool) -> 
             .filter(|key| predicate(&key.owner))
             .cloned()
             .collect();
+        registry.lost.retain(|(key, _)| !predicate(&key.owner));
         keys.into_iter()
             .filter_map(|key| registry.entries.remove(&key))
             .collect()
@@ -2812,7 +2937,7 @@ fn acquire_remote_kernel(
     context: &ToolContext,
     backend: &Arc<dyn TerminalBackend>,
     reset: bool,
-) -> Result<(RemoteKernelLease, bool, bool, bool), ToolError> {
+) -> Result<(RemoteKernelLease, bool, bool, Option<LostState>), ToolError> {
     let key = remote_kernel_key(config, context, backend);
     let idle = config.kernel_idle_timeout_effective();
     let max_live = config.max_session_kernels_effective();
@@ -2821,6 +2946,7 @@ fn acquire_remote_kernel(
     let mut state_reset = false;
     let mut reused = false;
     let mut chosen: Option<Arc<RemoteKernel>> = None;
+    let mut lost_why: Option<LostState>;
     {
         let mut registry = remote_kernel_registry()
             .lock()
@@ -2839,10 +2965,13 @@ fn acquire_remote_kernel(
             .collect();
         for expired_key in expired {
             if let Some(kernel) = registry.entries.remove(&expired_key) {
+                registry.mark_lost(&expired_key, LostState::Idle);
                 doomed.push(kernel);
             }
         }
+        lost_why = registry.take_lost(&key);
         if reset {
+            lost_why = None;
             if let Some(kernel) = registry.entries.remove(&key) {
                 state_reset = true;
                 let attached = kernel
@@ -2862,13 +2991,14 @@ fn acquire_remote_kernel(
             state.attached += 1;
             state.last_used = now;
             reused = true;
+            // A marker only describes the kernel a NEW one replaces.
+            lost_why = None;
             chosen = Some(Arc::clone(kernel));
         }
     }
     for kernel in doomed {
         kill_remote_kernel(&kernel);
     }
-    let mut state_lost = false;
     if let Some(kernel) = chosen.as_ref() {
         if !remote_kernel_alive(kernel) {
             let mut state = kernel
@@ -2877,14 +3007,29 @@ fn acquire_remote_kernel(
                 .unwrap_or_else(|error| error.into_inner());
             state.attached = state.attached.saturating_sub(1);
             drop(state);
-            discard_remote_kernel(&key, kernel);
-            state_lost = true;
+            discard_remote_kernel(&key, kernel, None);
+            lost_why = Some(LostState::Gone);
             reused = false;
             chosen = None;
         }
     }
     if chosen.is_none() {
-        let kernel = spawn_remote_kernel(config, context, backend)?;
+        let kernel = match spawn_remote_kernel(config, context, backend) {
+            Ok(kernel) => kernel,
+            Err(error) => {
+                // Fail-open/error runs no kernel report; keep a pending loss
+                // reason for the next call instead of dropping it.
+                if let Some(why) = lost_why {
+                    let mut registry = remote_kernel_registry()
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if !registry.entries.contains_key(&key) {
+                        registry.mark_lost(&key, why);
+                    }
+                }
+                return Err(error);
+            }
+        };
         let inserted = {
             let mut registry = remote_kernel_registry()
                 .lock()
@@ -2897,6 +3042,7 @@ fn acquire_remote_kernel(
                 state.attached += 1;
                 state.last_used = Instant::now();
                 reused = true;
+                lost_why = None;
                 let existing = Arc::clone(existing);
                 drop(state);
                 Some(existing)
@@ -2943,6 +3089,7 @@ fn acquire_remote_kernel(
             let over = registry.entries.len().saturating_sub(max_live);
             for victim_key in victims.into_iter().take(over) {
                 if let Some(victim) = registry.entries.remove(&victim_key) {
+                    registry.mark_lost(&victim_key, LostState::Evicted);
                     evicted.push(victim);
                 }
             }
@@ -2958,7 +3105,7 @@ fn acquire_remote_kernel(
         },
         reused,
         state_reset,
-        state_lost,
+        lost_why,
     ))
 }
 
@@ -3583,13 +3730,13 @@ fn execute_code_remote_kernel(
     let mut lease: Option<RemoteKernelLease> = None;
     let mut reused = false;
     let mut state_reset = false;
-    let mut state_lost = false;
+    let mut lost_why: Option<LostState> = None;
     let kernel = if persistent {
         let (acquired, was_reused, was_reset, lost) =
             acquire_remote_kernel(config, context, backend, reset)?;
         reused = was_reused;
         state_reset = was_reset;
-        state_lost = lost;
+        lost_why = lost;
         let kernel = Arc::clone(&acquired.kernel);
         lease = Some(acquired);
         kernel
@@ -3600,7 +3747,12 @@ fn execute_code_remote_kernel(
         Ok(outcome) => outcome,
         Err(error) => {
             if let Some(lease) = lease.take() {
-                discard_remote_kernel(&lease.key, &lease.kernel);
+                let discard_lost = if lost_why.is_some() || reused {
+                    Some(lost_why.unwrap_or(LostState::Failed))
+                } else {
+                    None
+                };
+                discard_remote_kernel(&lease.key, &lease.kernel, discard_lost);
             } else {
                 kill_remote_kernel(&kernel);
             }
@@ -3791,7 +3943,7 @@ fn execute_code_remote_kernel(
     };
     if discard {
         if let Some(lease) = lease.take() {
-            discard_remote_kernel(&lease.key, &lease.kernel);
+            discard_remote_kernel(&lease.key, &lease.kernel, None);
         } else {
             kill_remote_kernel(&kernel);
         }
@@ -3799,7 +3951,7 @@ fn execute_code_remote_kernel(
         kill_remote_kernel(&kernel);
     }
     drop(lease);
-    let state_lost = state_lost || cell_lost;
+    let state_lost = lost_why.is_some() || cell_lost;
     let mut result = json!({
         "status": status,
         "output": output,
@@ -3854,10 +4006,8 @@ fn execute_code_remote_kernel(
     });
     if let Some(note) = cell_lost_note {
         result["kernel"]["note"] = json!(note);
-    } else if state_lost && !cell_lost {
-        result["kernel"]["note"] = json!(
-            "The previous remote kernel was gone (transport drop, container restart, or idle self-exit); state from earlier calls was lost and a fresh kernel was started."
-        );
+    } else if let Some(why) = lost_why {
+        result["kernel"]["note"] = json!(why.note());
     }
     if let Some(message) = error_message {
         result["error"] = json!(message);

@@ -800,6 +800,197 @@ fn session_kernel_spills_oversized_stdout_with_sanitized_file() {
 }
 
 #[test]
+fn session_kernel_reports_eviction_idle_reset_and_shutdown_loss_reasons() {
+    let _lock = lock_kernel_tests();
+    let root = TestRoot::new("lost-reasons");
+    let sessions: Vec<String> = ["evict-a", "evict-b", "idle-reason", "shutdown-clear"]
+        .iter()
+        .map(|label| unique_session(label))
+        .collect();
+    let _guard = session_guard(&sessions);
+
+    let bounded = kernel_config(&root)
+        .with_max_session_kernels(1)
+        .with_kernel_idle_timeout(Duration::from_secs(60));
+    let runtime = runtime_with(bounded);
+
+    let first = ok_code(
+        &runtime,
+        &sessions[0],
+        "print('a-one')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(first["status"], "success", "{first}");
+    assert_eq!(first["kernel"]["state_lost"], false, "{first}");
+
+    let second = ok_code(
+        &runtime,
+        &sessions[1],
+        "print('b-one')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(second["status"], "success", "{second}");
+    assert_eq!(second["kernel"]["reused"], false, "{second}");
+    assert_eq!(second["kernel"]["state_lost"], false, "{second}");
+
+    let evicted = ok_code(
+        &runtime,
+        &sessions[0],
+        "print('a-two')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(evicted["status"], "success", "{evicted}");
+    assert_eq!(evicted["kernel"]["reused"], false, "{evicted}");
+    assert_eq!(evicted["kernel"]["state_lost"], true, "{evicted}");
+    assert!(
+        evicted["kernel"]["note"]
+            .as_str()
+            .unwrap_or("")
+            .contains("evicted to stay under code_execution.max_session_kernels"),
+        "{evicted}"
+    );
+
+    let reset = ok_code(
+        &runtime,
+        &sessions[0],
+        "print('a-reset')\n",
+        true,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(reset["status"], "success", "{reset}");
+    assert_eq!(reset["kernel"]["state_reset"], true, "{reset}");
+    assert_eq!(reset["kernel"]["state_lost"], false, "{reset}");
+    assert!(
+        !reset["kernel"]["note"]
+            .as_str()
+            .unwrap_or("")
+            .contains("state from earlier calls was lost"),
+        "{reset}"
+    );
+
+    // Deliberate disposal (session shutdown) clears a pending loss report.
+    let _ = ok_code(
+        &runtime,
+        &sessions[3],
+        "print('c-one')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    let _ = ok_code(
+        &runtime,
+        &sessions[1],
+        "print('b-two')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    CodeExecutionConfig::shutdown_session_kernels_for_session(&sessions[3]);
+    let after_shutdown = ok_code(
+        &runtime,
+        &sessions[3],
+        "print('c-two')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(after_shutdown["status"], "success", "{after_shutdown}");
+    assert_eq!(
+        after_shutdown["kernel"]["state_lost"], false,
+        "{after_shutdown}"
+    );
+
+    let idle_runtime =
+        runtime_with(kernel_config(&root).with_kernel_idle_timeout(Duration::from_millis(250)));
+    let idle_first = ok_code(
+        &idle_runtime,
+        &sessions[2],
+        "print('idle-first')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(idle_first["status"], "success", "{idle_first}");
+    thread::sleep(Duration::from_millis(800));
+    let idle_reborn = ok_code(
+        &idle_runtime,
+        &sessions[2],
+        "print('idle-reborn')\n",
+        false,
+        Some(Duration::from_secs(120)),
+    );
+    assert_eq!(idle_reborn["status"], "success", "{idle_reborn}");
+    assert_eq!(idle_reborn["kernel"]["reused"], false, "{idle_reborn}");
+    assert_eq!(idle_reborn["kernel"]["state_lost"], true, "{idle_reborn}");
+    assert!(
+        idle_reborn["kernel"]["note"]
+            .as_str()
+            .unwrap_or("")
+            .contains("reaped after code_execution.kernel_idle_timeout seconds idle"),
+        "{idle_reborn}"
+    );
+}
+
+#[test]
+fn remote_session_kernel_eviction_reports_lost_reason() {
+    let _lock = lock_kernel_tests();
+    let root = TestRoot::new("remote-lost");
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace).expect("remote workspace");
+    let backend: Arc<dyn TerminalBackend> = Arc::new(FakeRemoteBackend {
+        workspace: workspace.clone(),
+    });
+    let config = CodeExecutionConfig::default()
+        .with_terminal_backend(backend)
+        .with_session_kernel(true)
+        .with_max_session_kernels(1)
+        .with_kernel_idle_timeout(Duration::from_secs(60));
+    let runtime = runtime_with(config);
+    let sessions = vec![
+        unique_session("remote-lost-a"),
+        unique_session("remote-lost-b"),
+    ];
+    let _guard = session_guard(&sessions);
+
+    let first = ok_code(
+        &runtime,
+        &sessions[0],
+        "print('ra')\n",
+        false,
+        Some(Duration::from_secs(60)),
+    );
+    assert_eq!(first["status"], "success", "{first}");
+    assert_eq!(first["kernel"]["state_lost"], false, "{first}");
+
+    let second = ok_code(
+        &runtime,
+        &sessions[1],
+        "print('rb')\n",
+        false,
+        Some(Duration::from_secs(60)),
+    );
+    assert_eq!(second["status"], "success", "{second}");
+    assert_eq!(second["kernel"]["state_lost"], false, "{second}");
+
+    let evicted = ok_code(
+        &runtime,
+        &sessions[0],
+        "print('ra-two')\n",
+        false,
+        Some(Duration::from_secs(60)),
+    );
+    assert_eq!(evicted["status"], "success", "{evicted}");
+    assert_eq!(evicted["kernel"]["reused"], false, "{evicted}");
+    assert_eq!(evicted["kernel"]["state_lost"], true, "{evicted}");
+    assert!(
+        evicted["kernel"]["note"]
+            .as_str()
+            .unwrap_or("")
+            .contains("evicted to stay under code_execution.max_session_kernels"),
+        "{evicted}"
+    );
+}
+
+#[test]
 fn session_kernel_sys_executable_is_spawnable_and_raw_fd_output_is_captured() {
     let _lock = lock_kernel_tests();
     let root = TestRoot::new("subproc");

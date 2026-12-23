@@ -55,6 +55,15 @@ fn windows_grant_everyone(path: &Path, directory: bool) {
 
 #[cfg(windows)]
 fn windows_restore_private_dir(path: &Path) {
+    // `/grant:r` only replaces grants for the named principal; the explicit Everyone
+    // grant added by `windows_grant_everyone` survives it. Reset the tree first.
+    run_icacls(&[
+        path.as_os_str(),
+        std::ffi::OsStr::new("/reset"),
+        std::ffi::OsStr::new("/T"),
+        std::ffi::OsStr::new("/Q"),
+        std::ffi::OsStr::new("/C"),
+    ]);
     let grant = format!("{}:(OI)(CI)F", windows_user_name());
     run_icacls(&[
         path.as_os_str(),
@@ -75,6 +84,8 @@ fn windows_restore_private_dir(path: &Path) {
 
 #[cfg(windows)]
 fn windows_restore_private_file(path: &Path) {
+    // `/grant:r` leaves other explicit principals (such as Everyone) in place.
+    run_icacls(&[path.as_os_str(), std::ffi::OsStr::new("/reset")]);
     let grant = format!("{}:F", windows_user_name());
     run_icacls(&[
         path.as_os_str(),

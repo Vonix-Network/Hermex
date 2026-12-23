@@ -67,21 +67,43 @@ export async function connectRenderer(port, selectTarget) {
 }
 
 export async function submitPrompt(renderer, prompt, selector = '[data-slot="composer-rich-input"][contenteditable="true"]') {
-  const lookup = `(() => {
-    const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})];
-    return candidates.find(el => el.getClientRects().length) || candidates[0] || null;
-  })()`;
   await waitFor(() => renderer.evaluate(`(() => {
-    const el = ${lookup};
+    const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})];
+    const el = candidates.find(candidate => candidate.getClientRects().length) || candidates[0];
     if (!el || !el.getClientRects().length) return false;
+    window.__hermexComposerTarget = el;
     el.focus();
     return document.activeElement === el;
   })()`), 'visible, focused chat composer');
+  await pause(120);
   await renderer.call('Input.insertText', { text: prompt });
-  const typed = await renderer.evaluate(`${lookup}?.textContent`);
-  if (!typed?.includes(prompt)) throw new Error('The chat composer did not receive the prompt');
+  let typed = await renderer.evaluate('window.__hermexComposerTarget?.textContent || ""');
+  if (!typed.includes(prompt)) {
+    await renderer.evaluate(`(() => {
+      const el = window.__hermexComposerTarget;
+      if (!el) return false;
+      el.focus();
+      return true;
+    })()`);
+    await renderer.call('Input.insertText', { text: prompt });
+    typed = await renderer.evaluate('window.__hermexComposerTarget?.textContent || ""');
+  }
+  if (!typed.includes(prompt)) {
+    const fallback = await renderer.evaluate(`(() => {
+      const el = window.__hermexComposerTarget;
+      if (!el) return { inserted: false, text: '' };
+      el.focus();
+      const inserted = document.execCommand('insertText', false, ${JSON.stringify(prompt)});
+      return { inserted, text: el.textContent || '' };
+    })()`);
+    typed = fallback.text;
+    if (!fallback.inserted && !typed.includes(prompt)) {
+      const active = await renderer.evaluate('document.activeElement?.getAttribute?.("data-slot") || document.activeElement?.tagName || ""');
+      throw new Error(`The chat composer did not receive the prompt (active=${active}, typed=${JSON.stringify(typed)})`);
+    }
+  }
   await renderer.evaluate(`(() => {
-    const el = ${lookup};
+    const el = window.__hermexComposerTarget;
     if (!el) return false;
     el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ${JSON.stringify(prompt)} }));
     return true;

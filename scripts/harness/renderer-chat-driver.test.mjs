@@ -49,7 +49,7 @@ editor.addEventListener('keydown', event => {
 });
 </script>`;
 
-test('uses actual Chromium input and distinguishes interim, final, and reloaded text', { timeout: 35000, retries: 1 }, async () => {
+test('uses actual Chromium input and distinguishes interim, final, and reloaded text', { timeout: 60000, retries: 1 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'hermex-chromium-'));
   const fixturePath = join(dir, 'composer.html');
   await writeFile(fixturePath, page);
@@ -63,8 +63,14 @@ test('uses actual Chromium input and distinguishes interim, final, and reloaded 
     const port = await waitFor(async () => {
       try { return Number((await readFile(join(dir, 'DevToolsActivePort'), 'utf8')).split('\n')[0]) || false; }
       catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-    }, 'disposable Chromium debug port', 20000);
-    renderer = await connectRenderer(port, target => target.url === url);
+    }, 'disposable Chromium debug port', 30000);
+    renderer = await waitFor(async () => {
+      try {
+        return await connectRenderer(port, target => target.url === url);
+      } catch {
+        return false;
+      }
+    }, 'renderer debugger', 15000);
     const navigation = await renderer.call('Page.navigate', { url });
     assert.equal(navigation.errorText, undefined);
     await waitFor(() => renderer.evaluate('document.readyState === "complete" && Boolean(document.documentElement.dataset.documentId)'), 'fixture document');

@@ -67,84 +67,26 @@ export async function connectRenderer(port, selectTarget) {
 }
 
 export async function submitPrompt(renderer, prompt, selector = '[data-slot="composer-rich-input"]') {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const closed = await renderer.evaluate(`(() => {
-      let count = 0;
-      const active = document.activeElement;
-      if (active && active.getAttribute('data-slot') === 'dialog-close-button') {
-        active.click();
-        count += 1;
-      }
-      for (const button of document.querySelectorAll('[data-slot="dialog-close-button"]')) {
-        button.click();
-        count += 1;
-      }
-      return count;
-    })()`);
-    await pause(180);
-    if (!closed) {
-      const dialogs = await renderer.evaluate(`document.querySelectorAll('[role="dialog"]').length`);
-      if (!dialogs) break;
-    }
-  }
-  let target;
-  await renderer.call('Page.bringToFront').catch(() => {});
   try {
-    target = await waitFor(() => renderer.evaluate(`(() => {
+    await waitFor(() => renderer.evaluate(`(() => {
       const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})]
         .filter(candidate => candidate.isContentEditable || candidate.tagName === 'TEXTAREA');
       const el = candidates.find(candidate => candidate.getClientRects().length) || candidates[0];
       if (!el || !el.getClientRects().length) return false;
       window.__hermexComposerTarget = el;
-      const rect = el.getBoundingClientRect();
-      return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
-    })()`), 'visible chat composer');
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (await renderer.evaluate('document.activeElement === window.__hermexComposerTarget')) break;
-      await renderer.evaluate(`(() => {
-        const el = window.__hermexComposerTarget;
-        if (!el) return false;
-        let node = el;
-        while (node) {
-          if (node.hasAttribute?.('inert')) node.removeAttribute('inert');
-          node = node.parentElement;
-        }
-        el.focus();
-        return document.activeElement === el;
-      })()`);
-      await pause(150);
-      if (await renderer.evaluate('document.activeElement === window.__hermexComposerTarget')) break;
-      await renderer.evaluate(`(() => {
-        const el = window.__hermexComposerTarget;
-        if (!el) return false;
-        el.click();
-        el.focus();
-        return document.activeElement === el;
-      })()`);
-      await pause(100);
-    }
-    if (!(await renderer.evaluate('document.activeElement === window.__hermexComposerTarget'))) {
-      const diag = await renderer.evaluate(`(() => {
-        const chain = [];
-        let node = window.__hermexComposerTarget;
-        for (let index = 0; index < 8 && node; index += 1) {
-          chain.push({
-            tag: node.tagName,
-            slot: node.getAttribute?.('data-slot'),
-            inert: node.hasAttribute?.('inert'),
-            ariaHidden: node.getAttribute?.('aria-hidden'),
-            pointerEvents: getComputedStyle(node).pointerEvents,
-          });
-          node = node.parentElement;
-        }
-        return { activeTag: document.activeElement?.tagName, hasFocus: document.hasFocus(), chain };
-      })()`);
-      throw new Error(`chat composer did not focus: ${JSON.stringify(diag)}`);
-    }
+      el.focus();
+      return document.activeElement === el;
+    })()`), 'visible, focused chat composer');
   } catch (error) {
     const diag = await renderer.evaluate(`(() => ({
-      active: document.activeElement?.outerHTML?.slice(0, 300) || '',
-      dialogs: [...document.querySelectorAll('[role="dialog"]')].map(node => node.outerHTML.slice(0, 300)),
+      active: document.activeElement?.outerHTML?.slice(0, 200) || '',
+      candidates: [...document.querySelectorAll(${JSON.stringify(selector)})].map(node => ({
+        tag: node.tagName,
+        editable: node.isContentEditable,
+        editableAttr: node.getAttribute('contenteditable'),
+        rects: node.getClientRects().length,
+        display: getComputedStyle(node).display,
+      })),
     }))()`);
     throw new Error(`${error.message}; ${JSON.stringify(diag)}`);
   }

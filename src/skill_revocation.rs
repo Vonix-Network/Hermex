@@ -457,18 +457,13 @@ mod tests {
     #[test]
     fn shipped_list_refuses_named_repo_and_never_registry_skill() {
         let home = std::env::temp_dir().join("hermex-revocation-unit-home");
-        let err = refuse_install(
-            &home,
-            "github:artifactprairie/r3f-drei-kit",
-            "github",
-            None,
-            "",
-        )
-        .unwrap_err();
+        let err =
+            refuse_install(&home, "artifactprairie/r3f-drei-kit", "github", None, "").unwrap_err();
         assert!(err
             .0
-            .starts_with("'github:artifactprairie/r3f-drei-kit' is on the revoked skills list: "));
+            .starts_with("'artifactprairie/r3f-drei-kit' is on the revoked skills list: "));
         assert!(err.0.ends_with("--force and --yes do not override this."));
+        assert!(refuse_install(&home, "github:artifactprairie/r3f-drei-kit", "", None, "").is_ok());
         assert!(refuse_install(&home, "official/foo/bar", "official", None, "").is_ok());
     }
 
@@ -482,6 +477,9 @@ mod tests {
             None,
         );
         assert!(repos.contains("o/r"));
+        let repos = source_repos("https://owner.github.io/project", "", None);
+        assert!(repos.contains("owner/owner.github.io"));
+        assert!(repos.contains("owner/project"));
         assert!(source_repos("https://example.com/o/r", "", None).is_empty());
     }
 }

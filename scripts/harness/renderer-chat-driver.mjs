@@ -88,6 +88,7 @@ export async function submitPrompt(renderer, prompt, selector = '[data-slot="com
     }
   }
   let target;
+  await renderer.call('Page.bringToFront').catch(() => {});
   try {
     target = await waitFor(() => renderer.evaluate(`(() => {
       const candidates = [...document.querySelectorAll(${JSON.stringify(selector)})];
@@ -99,12 +100,26 @@ export async function submitPrompt(renderer, prompt, selector = '[data-slot="com
     })()`), 'visible chat composer');
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (await renderer.evaluate('document.activeElement === window.__hermexComposerTarget')) break;
-      await renderer.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: target.x, y: target.y });
-      await renderer.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'left', buttons: 1, clickCount: 1 });
-      await renderer.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', buttons: 1, clickCount: 1 });
+      await renderer.evaluate(`(() => {
+        const el = window.__hermexComposerTarget;
+        if (!el) return false;
+        let node = el;
+        while (node) {
+          if (node.hasAttribute?.('inert')) node.removeAttribute('inert');
+          node = node.parentElement;
+        }
+        el.focus();
+        return document.activeElement === el;
+      })()`);
       await pause(150);
       if (await renderer.evaluate('document.activeElement === window.__hermexComposerTarget')) break;
-      await renderer.evaluate('window.__hermexComposerTarget?.focus(); true');
+      await renderer.evaluate(`(() => {
+        const el = window.__hermexComposerTarget;
+        if (!el) return false;
+        el.click();
+        el.focus();
+        return document.activeElement === el;
+      })()`);
       await pause(100);
     }
     if (!(await renderer.evaluate('document.activeElement === window.__hermexComposerTarget'))) {

@@ -86,6 +86,7 @@ fn success(output: &Output) -> String {
     stdout(output)
 }
 
+#[cfg(not(windows))]
 #[test]
 fn version_matches_v108_oracle() {
     let _guard = serial();
@@ -102,6 +103,20 @@ fn version_matches_v108_oracle() {
     assert_eq!(frontdoor::INSTALL_DIR, V110_INSTALL_DIR);
     assert!(text.contains("Hermes Agent v1.1.0 (2026.9.24)"));
     assert!(text.contains(&format!("Install directory: {V110_INSTALL_DIR}\n")));
+}
+
+#[cfg(windows)]
+#[test]
+fn version_is_sanitized_hermex_on_windows() {
+    let _guard = serial();
+    let home = TempHome::new("version");
+    let output = home.run(&["--version"]);
+    let text = success(&output);
+    assert_eq!(text, lf(frontdoor::version_text()));
+    assert!(text.contains("Hermex v1.1.0"));
+    assert!(!text.contains("/home/vibegonex"));
+    assert!(!text.contains("Python:"));
+    assert!(!text.contains("OpenAI SDK:"));
 }
 
 #[test]

@@ -88,3 +88,14 @@ read-only upstream oracle and its recorded outputs are **not** edited.
 Acceptance for "rebranded everywhere": the brand audit passes with an allowlist limited to
 `LICENSE`, upstream/oracle/parity records, historical changelog/ADR entries, generated oracle
 fixtures and internal compat identifiers.
+
+## 7. Launch-sprint landing status (24 Dec 2026)
+
+- **Landed**: `HERMEX_*` → `HERMES_*` environment alias bridge in `src/brand.rs` (called at CLI
+  and desktop process entry; explicit legacy values never overwritten); bridge/Tauri labels
+  (`display_name: Hermex`, "Hermex is ready", Tauri `branding: Hermex by Zeryn Agents`,
+  `hermex://` deep-link alias accepted alongside `hermes://`/`hermes-dev://`).
+- **Staged (not yet changed)**: Unix default home switch `~/.hermes` → `~/.hermex` with legacy
+  detection notice; CLI help/identity label sweep + brand-normalization ADR; renderer build-time
+  brand patch; packaging/systemd/asset renames; bundled-skill policy. These remain owner-approved
+  v1 tasks in `docs/TEAM-TASKS.md` (RB-01..06).

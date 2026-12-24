@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  # workflow_dispatch allows parallel repeat runs on an unchanged main commit (Phase 0 proof).
+  workflow_dispatch:
   pull_request:
   push:
     branches:
@@ -11,8 +13,9 @@ on:
     - cron: '25 3 * * *'
 
 # One run per PR/branch; cancel superseded PR and verification-branch runs, never main.
+# workflow_dispatch runs get a unique group so parallel launch-sprint proof runs do not serialize.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || (github.event_name == 'pull_request' && github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main') }}
 
 # Read-only for every job; also safe for pull_request runs from forks.
@@ -71,25 +74,36 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@1.99.1
 
+      - name: Enable sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
 
-      # One `cargo test --all-targets` builds and runs every locked target; no
-      # separate `cargo check` step (it would duplicate compilation metadata).
-      # The passed-test ratchet fails if the passed count drops below the recorded
-      # baseline (owner-approved edits live in parity/test-counts.json).
+      # cargo-nextest runs every locked target in parallel test processes; the passed-test
+      # ratchet fails if the passed count drops below the recorded baseline (owner-approved
+      # edits live in parity/test-counts.json).
       - name: Test all locked targets
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
         run: |
           set -euo pipefail
-          cargo test --all-targets --locked --no-fail-fast 2>&1 | tee test-output.log
+          cargo nextest run --all-targets --locked 2>&1 | tee test-output.log
           python3 scripts/parity/test-count.py --log test-output.log \
             --baseline parity/test-counts.json --check
 
       # Reuse the test target dir; this only links the normal CLI binary needed
       # by the runtime harness (dependencies are already built above).
       - name: Build CLI binary for runtime harness
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
         run: |
           set -euo pipefail
           cargo build --locked --bin hermes-agent-rs
@@ -137,15 +151,23 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@1.99.1
 
+      - name: Enable sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
 
-      # `--all-targets` covers lib, bins, examples, benches and integration
-      # tests; --no-fail-fast reports every failing target in one run.
+      # `--all-targets` covers lib, bins, examples, benches and integration tests.
       - name: Test all locked targets
-        run: cargo test --all-targets --locked --no-fail-fast
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo nextest run --all-targets --locked
 
   runtime-harness:
     name: Linux runtime harness (exact test binary)
@@ -283,6 +305,37 @@ jobs:
           python3 scripts/parity/clippy-ratchet.py clippy.json \
             --baseline parity/clippy-baseline.json --check
 
+  latency:
+    name: Latency benchmarks (ratchet)
+    needs: test-linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download exact Linux test binary
+        uses: actions/download-artifact@v4
+        with:
+          name: hermex-linux-bin
+          path: bin
+
+      - name: Verify downloaded binary
+        run: |
+          set -euo pipefail
+          BIN="$(find bin -type f -name hermes-agent-rs -print -quit)"
+          BIN="$(realpath "$BIN")"
+          chmod +x "$BIN"
+          (cd "$(dirname "$BIN")" && sha256sum -c hermes-agent-rs.sha256)
+          echo "HERMEX_BIN=$BIN" >> "$GITHUB_ENV"
+
+      - name: Run latency benchmark ratchet
+        run: |
+          python3 scripts/harness/latency_bench.py --binary "$HERMEX_BIN" \
+            --baseline parity/latency-baseline.json --check
+
   deny:
     name: Cargo deny
     runs-on: ubuntu-latest
@@ -312,12 +365,18 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@1.99.1
 
+      - name: Enable sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "desktop/tauri -> target"
 
       - name: Test desktop/tauri crate
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
         run: cargo test --manifest-path desktop/tauri/Cargo.toml
 
   all-checks-pass:
@@ -330,6 +389,7 @@ jobs:
       - clippy
       - deny
       - desktop-tauri-test
+      - latency
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -345,7 +405,7 @@ jobs:
           import os
           import sys
 
-          expected = {"fmt", "test-linux", "test-windows", "runtime-harness", "clippy", "deny", "desktop-tauri-test"}
+          expected = {"fmt", "test-linux", "test-windows", "runtime-harness", "clippy", "deny", "desktop-tauri-test", "latency"}
           needs = json.loads(os.environ["NEEDS_JSON"])
           problems = []
 

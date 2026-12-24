@@ -6,9 +6,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    hermes_agent_rs::brand::bridge_env_aliases();
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let first = args.get(1).and_then(|value| value.to_str()).unwrap_or("");
-    let deep_link = first.starts_with("hermes://") || first.starts_with("hermes-dev://");
+    let deep_link = first.starts_with("hermes://")
+        || first.starts_with("hermes-dev://")
+        || first.starts_with("hermex://");
     if args.len() <= 1 || first == "desktop" || first == "--desktop" || deep_link {
         if args.len() > 1 && (first == "desktop" || first == "--desktop") {
             args.drain(1..2);

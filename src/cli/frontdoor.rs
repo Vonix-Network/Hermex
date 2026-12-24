@@ -26,6 +26,15 @@ pub fn top_help() -> &'static str {
     include_str!("help/top.txt")
 }
 
+#[cfg(windows)]
+pub fn version_text() -> &'static str {
+    // Packaged Windows builds are Hermex: never leak the build host's oracle path or the
+    // Python/SDK lines that belong to the upstream oracle. The Unix front door keeps the
+    // recorded oracle text verbatim for the CLI parity corpus (D12).
+    "Hermex v1.1.0 (2026.9.24) · stable · upstream Hermes Agent 064c0c9df2d1\nInstall method: standalone\nProfile home: %USERPROFILE%\\.hermex\n"
+}
+
+#[cfg(not(windows))]
 pub fn version_text() -> &'static str {
     include_str!("help/version.txt")
 }

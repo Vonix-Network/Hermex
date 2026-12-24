@@ -311,7 +311,7 @@ async fn hermes_bridge(
         "hermes:app:version" => Ok(json!({
             "version": hermes_agent_rs::operations::build_version(),
             "backendVersion": hermes_agent_rs::operations::build_version(),
-            "branding": "Hermes by Zeryn Agents",
+            "branding": "Hermex by Zeryn Agents",
             "singleBinary": true,
         })),
         "hermes:events:drain" => Ok(json!(events::drain())),
@@ -510,6 +510,7 @@ fn fit_window_to_work_area(window: &tauri::WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    hermes_agent_rs::brand::bridge_env_aliases();
     // A second launch hands its deep link to the running instance and exits.
     if matches!(instance::acquire(), instance::InstanceRole::Forwarded) {
         return;

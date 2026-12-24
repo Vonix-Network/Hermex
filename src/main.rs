@@ -1,6 +1,7 @@
 use hermes_agent_rs::cli;
 
 fn main() {
+    hermes_agent_rs::brand::bridge_env_aliases();
     match cli::parse(std::env::args_os()) {
         Ok(command) => match cli::execute(command) {
             Ok(output) => print!("{output}"),

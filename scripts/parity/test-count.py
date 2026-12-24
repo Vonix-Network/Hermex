@@ -16,18 +16,30 @@ RESULT = re.compile(
     r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; "
     r"(\d+) measured; (\d+) filtered out"
 )
+# cargo-nextest final summary, e.g. `Summary [ 0.021s] 14 tests run: 14 passed, 1 skipped`
+NEXTEST_SUMMARY = re.compile(r"^Summary \[[^\]]*\]\s+(\d+) tests run:\s*(.+)$")
+COUNT = re.compile(r"(\d+) (passed|failed|skipped)")
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def summarize(text):
     passed = failed = ignored = suites = 0
     for line in text.splitlines():
-        match = RESULT.match(line.strip())
-        if not match:
+        line = ANSI.sub("", line).strip()
+        match = RESULT.match(line)
+        if match:
+            suites += 1
+            passed += int(match.group(2))
+            failed += int(match.group(3))
+            ignored += int(match.group(4))
             continue
-        suites += 1
-        passed += int(match.group(2))
-        failed += int(match.group(3))
-        ignored += int(match.group(4))
+        summary = NEXTEST_SUMMARY.match(line)
+        if summary:
+            suites += 1
+            counts = {kind: int(value) for value, kind in COUNT.findall(summary.group(2))}
+            passed += counts.get("passed", 0)
+            failed += counts.get("failed", 0)
+            ignored += counts.get("skipped", 0)
     return {"suites": suites, "passed": passed, "failed": failed, "ignored": ignored}
 
 

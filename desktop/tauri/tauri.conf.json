@@ -34,7 +34,7 @@
       "nsis",
       "msi"
     ],
-    "shortDescription": "Hermes by Zeryn Agents (1:1+ Rust desktop)",
+    "shortDescription": "Hermex by Zeryn Agents (1:1+ Rust desktop)",
     "longDescription": "Hermex desktop \u2014 upstream Hermes 1:1 UI renderer on a lightweight Rust Tauri shell.",
     "windows": {
       "webviewInstallMode": {

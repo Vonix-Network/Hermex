@@ -27,7 +27,11 @@ pub enum InstanceRole {
 }
 
 fn schemes() -> Vec<String> {
-    vec!["hermes".to_owned(), "hermes-dev".to_owned()]
+    vec![
+        "hermes".to_owned(),
+        "hermes-dev".to_owned(),
+        "hermex".to_owned(),
+    ]
 }
 
 fn argv() -> Vec<String> {
@@ -142,7 +146,7 @@ pub fn handle_url(raw: &str) {
         return;
     };
     let scheme = scheme.to_ascii_lowercase();
-    if scheme != "hermes" && scheme != "hermes-dev" {
+    if scheme != "hermes" && scheme != "hermes-dev" && scheme != "hermex" {
         return;
     }
     if desktop_contract::handle_launch_deep_link(

@@ -43,6 +43,11 @@ Hermes and Hermex must not share a home.
 - Caveat: on Unix, a directly invoked Hermex binary with neither `HERMEX_HOME` nor `HERMES_HOME`
   set falls back to `~/.hermes`. Always set `HERMEX_HOME` explicitly in every shell and service
   unit. Never point `HERMEX_HOME` at the live Hermes home.
+- Compatibility aliases: `HERMEX_*` is the canonical prefix. At process start the CLI and desktop
+  bridge each `HERMEX_<NAME>` variable into the legacy `HERMES_<NAME>` spelling when the legacy
+  name is unset or empty; an explicit `HERMES_*` value is never overwritten. This keeps every
+  existing `HERMES_*` setting working while new scripts can use `HERMEX_*`. The default Unix home
+  switch (`~/.hermes` → `~/.hermex` with legacy detection) remains staged in `docs/REBRAND-AUDIT.md`.
 
 ```bash
 # Unix

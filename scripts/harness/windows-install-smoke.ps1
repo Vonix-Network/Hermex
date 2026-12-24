@@ -418,7 +418,8 @@ try {
 
     $versionResult = Invoke-CapturedProcess -FilePath $installedCli -Arguments @("--version") -WorkingDirectory $SandboxHome
     Assert-Condition ($versionResult.ExitCode -eq 0) "installed hermex.exe --version exits 0"
-    Assert-Condition ($versionResult.Stdout -match [regex]::Escape("Hermes Agent v$ExpectedVersion")) "installed hermex.exe --version reports Hermes Agent v$ExpectedVersion"
+    Assert-Condition ($versionResult.Stdout -match [regex]::Escape("Hermex v$ExpectedVersion")) "installed hermex.exe --version reports Hermex v$ExpectedVersion"
+    Assert-Condition ($versionResult.Stdout -notmatch "/home/vibegonex") "installed hermex.exe --version does not leak the build-host path"
 
     $helpResult = Invoke-CapturedProcess -FilePath $installedCli -Arguments @("--help") -WorkingDirectory $SandboxHome
     Assert-Condition ($helpResult.ExitCode -eq 0) "installed hermex.exe --help exits 0"
@@ -575,7 +576,7 @@ try {
     $upgradedCli = Join-Path $HermexInstallDir "hermex.exe"
     $upgradedVersionResult = Invoke-CapturedProcess -FilePath $upgradedCli -Arguments @("--version") -WorkingDirectory $SandboxHome
     Assert-Condition ($upgradedVersionResult.ExitCode -eq 0) "upgraded hermex.exe --version exits 0"
-    Assert-Condition ($upgradedVersionResult.Stdout -match [regex]::Escape("Hermes Agent v$ExpectedVersion")) "upgraded hermex.exe --version reports Hermes Agent v$ExpectedVersion"
+    Assert-Condition ($upgradedVersionResult.Stdout -match [regex]::Escape("Hermex v$ExpectedVersion")) "upgraded hermex.exe --version reports Hermex v$ExpectedVersion"
     if ($PreviousExpectedVersion -ne $ExpectedVersion) {
         Assert-Condition ($previousVersionResult.Stdout -ne $upgradedVersionResult.Stdout) "upgrade changed reported version from v$PreviousExpectedVersion to v$ExpectedVersion"
     } else {

@@ -1,4 +1,5 @@
 /target/
 /parity/shots/
 /parity/diffs/
+/parity/vs/
 /parity/last-run.md

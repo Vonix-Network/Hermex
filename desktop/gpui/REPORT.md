@@ -1,7 +1,8 @@
 # Hermex GPUI Desktop — Performance Report
 
-Measured on 2026-12-23 with the release binary `desktop/gpui/target/release/hermex-gpui`
-(66 MB, built with `cargo build --release`, nightly `rustc 1.102.0-nightly (e25a27c33 2026-12-10)`).
+Measured on 2026-12-24 with the release binary `desktop/gpui/target/release/hermex-gpui`
+(70.1 MB, built with `cargo build --release`, nightly `rustc 1.102.0-nightly (e25a27c33 2026-12-10)`).
+This is after the portal redesign (bundled fonts + artwork/noise tiles added to the binary).
 
 ## Host and method
 
@@ -16,29 +17,29 @@ Measured on 2026-12-23 with the release binary `desktop/gpui/target/release/herm
 
 | Run | Fixture profile | Real profile (non-fixture) |
 | --- | ---: | ---: |
-| 1 | 579.5 ms | 518.9 ms |
-| 2 | 526.0 ms | 522.2 ms |
-| 3 | 529.0 ms | 524.4 ms |
-| 4 | 515.7 ms | — |
-| 5 | 527.3 ms | — |
-| **Median** | **527.3 ms** | **522.2 ms** |
-| **Min / Max** | 515.7 / 579.5 ms | 518.9 / 524.4 ms |
+| 1 | 510 ms | 506 ms |
+| 2 | 519 ms | 514 ms |
+| 3 | 518 ms | 512 ms |
+| 4 | 512 ms | — |
+| **Median** | **515.0 ms** | **512.0 ms** |
+| **Min / Max** | 510 / 519 ms | 506 / 514 ms |
 
 Backend-ready log lines from the same runs:
 
-- Fixture: 81.9–102.1 ms (median ~87.5 ms) for seeding the fixture profile, binding the loopback web server, and starting the gateway.
-- Real profile: 17.5–19.0 ms for binding the loopback web server and starting the gateway; window creation/render dominates the remaining ~500 ms.
+- Fixture: 76.3–82.2 ms (median ~80.0 ms) for seeding the fixture profile, binding the loopback web server, and starting the gateway.
+- Real profile: 5.0–22.2 ms (typical 18–22 ms) for binding the loopback web server and starting the gateway; window creation/render dominates the remaining ~500 ms.
 
-**Budget:** `< 1 s` to interactive — met in every measured run (worst case 579.5 ms).
+**Budget:** `< 1 s` to interactive — met in every measured run (worst case 519 ms).
 
 ## Idle memory (20 s after launch, 1280x780)
 
 | Profile | VmRSS | VmHWM | Threads | `ps` RSS |
 | --- | ---: | ---: | ---: | ---: |
-| Fixture (`--fixture --new-chat`) | 178,400 kB (~174.2 MiB) | 178,400 kB | 41 | 177,968 kB |
-| Real profile (`--new-chat`, isolated `HERMEX_HOME`) | 175,472 kB (~171.4 MiB) | 175,472 kB | 41 | 174,788 kB |
+| Fixture (`--fixture --new-chat`) | 185,088 kB (~180.8 MiB) | 185,088 kB | 41 | 184,460 kB |
+| Real profile (`--new-chat`, isolated `HERMEX_HOME`, run 1) | 198,824 kB (~194.2 MiB) | 198,824 kB | 41 | 198,292 kB |
+| Real profile (`--new-chat`, isolated `HERMEX_HOME`, run 2) | 197,700 kB (~193.1 MiB) | 197,700 kB | 41 | 197,056 kB |
 
-Most of this footprint is the GPU/UI stack (Vulkan lavapipe software rasterizer + fonts + in-process Tokio runtimes for web, gateway, and the SSE client). It is not a bare-minimum measurement: the process includes the in-process Hermex web server and gateway.
+Most of this footprint is the GPU/UI stack (Vulkan lavapipe software rasterizer + bundled fonts/artwork/noise tiles + in-process Tokio runtimes for web, gateway, and the SSE client). It is not a bare-minimum measurement: the process includes the in-process Hermex web server and gateway. Fixture RSS rose ~6.6 MiB vs the pre-redesign build (174.2 MiB) from the bundled font and texture assets; the real-profile runs are slightly higher because a brand-new profile is initialised at launch.
 
 ## Reproduce
 

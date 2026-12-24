@@ -10,9 +10,10 @@ record; this ledger states where the candidate stands.
 ## Pinned identity
 
 - Candidate root: `/home/vibegonex/DEV/hermes-agent-rust-worktrees/hermes-full-v1.0.3-completion`
-- Branch: `ci/full-hermex-verification`
-- Active candidate HEAD: `9e11fb9c30ea406c6fac463f718b3f4cd984ccf8` (tag `v1.1.0-rs`, annotated tag object `c4175aea4ba018a09146b1f608eebc73b164cb7a`)
-- Active candidate tree: `1dc49625024cff093aa24a3d39ac02dea7002249`
+- Branch: `ci/full-hermex-verification` (PR #1)
+- Active candidate HEAD: `4d625b51dd51b2fcffcd5cd72ad79466884925dc` plus the PR #1 ledger
+  refresh on top; last release tag `v1.1.0-p1-rs` = `a841b2f21c2ffa55fd69205b20afb78e0e4dd995`
+- Active candidate tree: `53b2ba536640be1163dfe8e34f8717e6e752ceae` (at `4d625b5`)
 - Upstream tag: `v1.1.0` (tag object `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`)
 - Upstream commit: `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`
 - Upstream tree: `cafe8345752c572fa74e948fd2df5e61d61eed22`
@@ -87,8 +88,17 @@ scripts/parity/audit.py --binary "$E/target/release/hermes-agent-rs" --gate-log 
 
 ## Open items
 
-Checklist arithmetic and the authoritative open list are rendered in `PORT-CHECKLIST.md`; the
-open lanes are the v1.0.6–v1.1.0 catch-ups (L18, L20, L21, L22), desktop UI parity (L19, D24/D25), and the
-Windows-host proof (L14-04) and container-image runtime verification (L14-05), recorded as
-accepted ADRs D10/D11 with their revisit conditions. No item is reported complete from source
-presence, compilation or the checklist total alone.
+`PORT-CHECKLIST.md` is the authoritative plan of record and currently reads **218 / 218 items
+closed** (L18, L20, L21, L22 and L19 included; verified with `scripts/parity/checklist-count.py`).
+No checklist lane item remains open. The remaining non-lane items are the accepted deferrals and
+owner-side proofs:
+
+- L14-04 Windows-host install/launch proof (D10) — owner follow-up on a real Windows 10/11 host.
+- L14-05 Container image runtime verification (D11) — no container runtime on the build host.
+- L19/D24/D28/D29 desktop lane — Tauri ships the pinned upstream v1.0.8 renderer; the v1.1.0
+  renderer re-pin and visual Electron-oracle diff remain owner-approved follow-ups.
+- GPUI desktop is experimental on `feat/gpui-native-gui` and does not replace Tauri.
+- Phase 0 team-enablement items live in `TEAM.md` §7; current state is tracked in the PR #1
+  ledger (CI gates, protected `main`, `v*-rs` tag rule, draft releases, CODEOWNERS).
+
+No item is reported complete from source presence, compilation or the checklist total alone.

@@ -10,7 +10,7 @@ loose-module group no lane names. `status` is measured, not declared:
 - **absent** — no Rust counterpart exists (or the family is unclaimed and has none).
 
 - Upstream pin: `v1.1.0` commit `064c0c9df2d1df27a813b5978bcd11fd757dcb2d` tree `cafe8345752c572fa74e948fd2df5e61d61eed22` (`parity/UPSTREAM-PIN.json`)
-- Families: **89** — closed **65**, partial **10**, absent **14**
+- Families: **89** — closed **66**, partial **9**, absent **14**
 - Oracle tokens that resolve to no upstream path (Rust seams/prose in the Oracle line): 6
 
 Regenerate: `scripts/parity/port-map.py --write`
@@ -94,7 +94,7 @@ Regenerate: `scripts/parity/port-map.py --write`
 | `hermes_sdk/` | 23 py (unclaimed) | — | — | absent | no Rust counterpart |
 | `hermes_secret_port/` | 3 py (unclaimed) | L17 8/8 | — | absent | no Rust counterpart |
 | `optional-skills/` | 107 py (unclaimed) | L17 8/8 | — | absent | no Rust counterpart |
-| `skills/` | 52 py (unclaimed) | L17 8/8, L18 1/6 | `src/skills_hub.rs` | partial | L18-01 `agent/anchors.py`, `agent/codex_persistent_turn.py`,; L18-02 `hermes_cli/import_record.py`,; L18-03 `gateway/action_handoff.py`,; +2 more |
+| `skills/` | 52 py (unclaimed) | L17 8/8 | `src/skills_hub.rs` | closed | — |
 | `batch_runner.py` | 1 py (unclaimed) | — | — | absent | no Rust counterpart |
 | `hermes_bootstrap.py` | 1 py (unclaimed) | — | `src/main.rs`, `src/util.rs` | partial | no checklist lane names this family |
 | `hermes_constants*` | 3 py (unclaimed) | — | `src/util.rs` | partial | no checklist lane names this family |

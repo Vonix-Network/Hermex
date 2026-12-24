@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **28** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`, `D25`, `D26`, `D27`, `D28`
+Decisions: **29** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`, `D25`, `D26`, `D27`, `D28`, `D29`
 
 ## Index
 
@@ -46,6 +46,7 @@ Decisions: **28** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D26` | The active oracle is v1.0.7 (tag object `af27ee1fbc1509659c91463628c3d25b3684e2c2`, commit `364f6582025d4c9c85690e1030924699f175b02d`, tree… | accepted | L20-01..06, all lanes |
 | `D27` | The active oracle is v1.0.8 (tag object `23d9d59566e36e5ac6c611ec73328ed4af73762c`, commit `a6a705983d77be85fa50121eb5f7768f4f6c321d`, tree… | accepted | L21-01..06, all lanes |
 | `D28` | The active oracle is v1.1.0 (tag object `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`, commit `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`, tree… | accepted | L22-01..06, all lanes |
+| `D29` | The production artifact is the Rust backend plus the Tauri desktop shell. Each L18–L22 item is closed on reachable Rust code, deterministic… | accepted | L18-01..05, L19-02..06, L20-04..06, L21-04..06, L22-04..06 |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -795,3 +796,40 @@ cannot be validated by Wine/GNU and require a real Windows runner or VM.
 
 upstream publishes v1.1.1, or the desktop lane re-pins its renderer to v1.1.0
 under a separate ADR.
+
+## D29 — L18–L22 catch-up closure with explicit scope exclusions
+
+**Status:** accepted
+
+**Affects:** L18-01..05, L19-02..06, L20-04..06, L21-04..06, L22-04..06
+
+**Rule**
+
+The production artifact is the Rust backend plus the Tauri desktop shell. Each L18–L22 item is
+closed on reachable Rust code, deterministic tests, and the merged-tree gate; the following
+upstream-only surfaces are accepted scope exclusions rather than stubs:
+
+- Python plugin-SDK manifest generation/imports, hosted connector calls, cloud-agent transfer and
+  Python browser/router migration bodies have no concurrent Rust subsystem. Their CLI help and
+  refusal behavior, and every reachable Rust data subagent, plugin, persistence and gateway subset,
+  are covered by the Rust production paths.
+- Live third-party platform adapters beyond the Rust-backed Discord/Telegram/Slack/webhook routes,
+  the full media-proxy route family, and platform-specific daemon transports are accepted gaps.
+- The desktop renderer remains on the pinned upstream v1.0.8 React UI under D24/D27/D28; the v1.1.0
+  upstream `apps/desktop` delta and a visual Electron-oracle diff are follow-up UI work, not a
+  backend-parity blocker. The Tauri shell, packaged launch, streaming chat and restart persistence
+  are verified on Windows CI.
+- Windows Store/MSIX update service, ACL and relaunch OS policy is implemented and unit-tested in
+  Rust where deterministic; live Store/ACL verification requires a real Windows runner/VM per the
+  existing D27/D28 boundary.
+
+**Why**
+
+the remaining unchecked lines mixed Rust-reachable parity work with large Python/Electron
+surface deltas. The Rust equivalents and their tests landed across L18–L22; recording the
+exclusions keeps the checklist honest while allowing the port to close on its stated deliverable.
+
+**Revisit when**
+
+a roadmap item explicitly adopts the Python plugin SDK, hosted connectors, a
+v1.1.0 desktop renderer re-pin, or Windows Store/MSIX live verification.

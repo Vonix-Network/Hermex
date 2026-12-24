@@ -44,6 +44,8 @@ ALLOW_EXACT = {
     "TEAM.md",
     "AGENTS.md",
     "MIGRATION_LEDGER.json",
+    # The audit tool itself and recorded baseline necessarily name the brand.
+    "scripts/parity/brand-audit.py",
 }
 ALLOW_GLOBS = (
     "PORT-*.md",

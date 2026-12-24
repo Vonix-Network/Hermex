@@ -567,6 +567,7 @@ async fn create_and_prompt_retry_identities_fail_closed_fixture() {
     )
     .await;
     let session_id = created["session_id"].as_str().unwrap().to_owned();
+    let stored_session_id = created["stored_session_id"].as_str().unwrap().to_owned();
     let retry = call_ok(
         &mut socket,
         2,

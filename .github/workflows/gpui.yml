@@ -1,0 +1,103 @@
+name: GPUI Desktop
+
+on:
+  push:
+    branches:
+      - feat/gpui-native-gui
+      - main
+    paths:
+      - "desktop/gpui/**"
+      - ".github/workflows/gpui.yml"
+  pull_request:
+    paths:
+      - "desktop/gpui/**"
+      - ".github/workflows/gpui.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: gpui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: hermex-gpui-linux-x64
+            binary: hermex-gpui
+          - os: macos-latest
+            artifact: hermex-gpui-macos
+            binary: hermex-gpui
+          - os: windows-latest
+            artifact: hermex-gpui-windows-x64
+            binary: hermex-gpui.exe
+    defaults:
+      run:
+        working-directory: desktop/gpui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libxcb-cursor-dev \
+            libxcb-icccm4-dev \
+            libxcb-keysyms1-dev \
+            libxcb-xinput-dev \
+            libxkbcommon-x11-0 \
+            libxkbcommon0 \
+            libvulkan1 \
+            mesa-vulkan-drivers \
+            libfontconfig1-dev
+
+      - name: Install nightly Rust (gpui 0.3.0 requires unstable std APIs)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/gpui
+
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Smoke check binary (Linux, headless)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb imagemagick
+          timeout 25s env VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+            xvfb-run -a -s "-screen 0 1280x780x24" \
+            sh -c './target/release/hermex-gpui --fixture --session first & pid=$!; sleep 8; import -window root /tmp/gpui-smoke.png; kill $pid; wait $pid 2>/dev/null; true' || true
+          test -s /tmp/gpui-smoke.png
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: desktop/gpui/target/release/${{ matrix.binary }}
+          if-no-files-found: error

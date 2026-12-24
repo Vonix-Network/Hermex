@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const IDENTITY_PREFIX: &str =
-    "You are Hermes, an Agent by Zeryn Agents — a full 1:1+ (same and improved) version of Hermes Agent.";
+    "You are Hermex, an Agent by Zeryn Agents — a full 1:1+ (same and improved) Rust port of Hermes Agent.";
 
 fn temp_root(label: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(

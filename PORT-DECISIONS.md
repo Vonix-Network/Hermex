@@ -629,3 +629,9 @@ exclusions keeps the checklist honest while allowing the port to close on its st
 
 **Revisit when:** a roadmap item explicitly adopts the Python plugin SDK, hosted connectors, a
 v1.1.0 desktop renderer re-pin, or Windows Store/MSIX live verification.
+
+## D30 — Hermex agent identity rebrand
+
+**Status:** accepted (rebrand, v1)
+
+The owner/Pargon v1 rebrand changes the system-prompt identity constant from upstream's Hermes framing to: **You are Hermex, an Agent by Zeryn Agents — a full 1:1+ (same and improved) Rust port of Hermes Agent.** Existing user SOUL.md files are never overwritten; default-profile seeding uses the new identity. Upstream parity surfaces (CLI oracle corpus, behavior) are unchanged; this is an intentional brand delta on top of D16.

@@ -1,10 +1,11 @@
 # Hermex Team — v1 Sprint Task List (owner/Pargon approval required)
 
-Status: **PROPOSED for explicit Pargon approval** (launch-sprint acceleration, 24 Dec 2026).
-Tight scope is in `docs/V1-SCOPE.md`; GPUI and new features are post-v1. Builders A and B
-start together under the launch-sprint amendment (Luna review + owner merges remain the gate;
-at most two open agent PRs, only one touching `src/gateway.rs`). Per-task ceiling per TEAM.md
-§5: 3M/150k tokens, 90 active min, $1.08 worst case.
+Status: **APPROVED (Pargon/Venix, 24 Dec 2026)** — all 12 tasks, machine account/fork/sandbox,
+$25 warn / $40 hard-stop sprint cap and three expiring cargo-deny unmaintained-only exceptions
+approved. Scope in `docs/V1-SCOPE.md`; GPUI and new features are post-v1. Builders A and B start
+together under the launch-sprint amendment (Luna review + owner merges remain the gate; at most
+two open agent PRs, only one touching `src/gateway.rs`). Per-task ceiling per TEAM.md §5:
+3M/150k tokens, 90 active min, $1.08 worst case.
 
 | ID | Title | Seat | Files (allowlist) | Test / evidence (fail → pass) |
 |---|---|---|---|---|

@@ -4,6 +4,13 @@
 [advisories]
 version = 2
 yanked = "deny"
+# Unmaintained-only notices actively reviewed at Phase 0; replacing these direct
+# dependencies changes oracle behavior and needs an owner-approved dependency task.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is a direct dependency for oracle datetime behavior; replacement (jiff/time) needs owner-approved dependency task", expiry = "2027-03-31" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is a direct dependency for IANA timezone behavior; replacement needs owner-approved dependency task", expiry = "2027-03-31" },
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile is a thin wrapper over rustls-pki-types; migrate in an owner-approved dependency task", expiry = "2027-03-31" },
+]
 
 [bans]
 multiple-versions = "warn"

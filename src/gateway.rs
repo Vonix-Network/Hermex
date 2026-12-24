@@ -5741,9 +5741,11 @@ fn dispatch_request(
             if target_profile == "default" || home.home.is_dir() {
                 state.config.profile_id = target_profile.clone();
                 state.config.profile_home = home.home;
-                connection.grant.profile_id = target_profile;
             }
         }
+    }
+    if target_profile == state.config.profile_id {
+        connection.grant.profile_id = target_profile;
     }
     let result = match request.method.as_str() {
         "ping" => match typed_params::<RuntimeDescribeParams>(&id, request.params) {

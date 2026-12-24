@@ -75,7 +75,9 @@ fn poll(runtime: &ToolRuntime, session_id: &str) -> Value {
 }
 
 fn wait_for_output(runtime: &ToolRuntime, session_id: &str, needle: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // Windows CI runs many tests in parallel; PowerShell startup for the process-tree fixture
+    // can take well over 30s on a loaded runner, so allow a generous bounded wait.
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let value = poll(runtime, session_id);
         if value["output_preview"]
@@ -97,7 +99,7 @@ fn wait_for_output(runtime: &ToolRuntime, session_id: &str, needle: &str) -> Val
 }
 
 fn wait_for_exit(runtime: &ToolRuntime, session_id: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let value = poll(runtime, session_id);
         if value["status"] == "exited" {
@@ -128,7 +130,7 @@ fn pid_running(pid: u64) -> bool {
 }
 
 fn wait_for_pid_gone(pid: u64) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while pid_running(pid) {
         assert!(Instant::now() < deadline, "child {pid} survived its kill");
         thread::sleep(Duration::from_millis(20));

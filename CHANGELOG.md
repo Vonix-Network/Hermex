@@ -49,8 +49,9 @@
   the owner/admin role, secret scanning + push protection enabled.
 - **Windows CI flake fixed**: `tests/cron_delivery.rs` `a_gone_pid_lets_the_next_scheduler_claim`
   now uses the never-alive PID 0 on Windows instead of a freshly exited `cmd` PID that can be
-  reused under parallel nextest processes; CI nextest runs pass `--no-fail-fast` so one failure
-  never hides the remaining test count.
+  reused under parallel nextest processes; `tests/tools_shell_parity.rs` gives the PowerShell
+  process-tree fixture a 120s bounded wait on loaded Windows runners; CI nextest runs pass
+  `--no-fail-fast` so one failure never hides the remaining test count.
 - **Windows CI flake fixed**: `tests/gateway_core.rs` `lifecycle_verbs_map_to_the_stores_or_refuse_explicitly`
   now titles its live fixture session so the `never_active_days: 0` sweep cannot race a clock
   tick and delete it alongside the intended never-active row.

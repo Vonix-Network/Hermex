@@ -20,6 +20,9 @@
   cleaned warnings/dead code in `hermex-gpui`; parity harness now uses ImageMagick 6-compatible
   normalized RMSE similarity, pins fixture mode to `--mode light`, and CI installs the X11 XKB/XInput
   dev packages.
+- **macOS GPUI CI build fix**: widened the root `rustix` target dependency from Linux-only to
+  `cfg(unix)` so `hermes-agent-rs` (the GPUI crate path dependency) compiles on macOS as well as
+  Linux; no effect on Linux/Windows dependency resolution.
 - **Hermex Desktop documented as the full desktop product** (Windows 10/11 x64): upstream v1.0.8
   renderer pin, frameless top bar/custom window controls, in-process loopback web + gateway,
   clean exit with no background service, unified per-user Windows installer/MSIX (Desktop +

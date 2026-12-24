@@ -1261,7 +1261,15 @@ async fn redirect_claims_the_live_turn_and_runs_the_replacement() {
 async fn lifecycle_verbs_map_to_the_stores_or_refuse_explicitly() {
     let harness = Harness::start(None).await;
     let mut socket = connect_ready(&harness).await;
-    let session_id = create_session(&mut socket, 1, json!({"source": "tui"})).await;
+    // Give the live row a title so the later `never_active_days: 0` sweep cannot match it.
+    // Without a title this active session is a valid never-active candidate whenever the
+    // clock ticks between creation and the prune call (a real Windows CI flake).
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "title": "lifecycle live session"}),
+    )
+    .await;
 
     let status = call_ok(
         &mut socket,

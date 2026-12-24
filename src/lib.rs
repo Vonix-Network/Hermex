@@ -7,6 +7,7 @@ pub mod allowance;
 pub mod approval;
 pub mod audio_eviction;
 pub mod backup_keep_host;
+pub mod brand;
 pub mod browser;
 pub mod bundle_migration;
 pub mod bundled_skills;

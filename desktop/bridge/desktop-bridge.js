@@ -130,7 +130,7 @@
   // BROWSER_BRIDGE_STUBS (apps/desktop/src/lib/browser-bridge-stubs.ts) so the app shell can boot
   // without Electron-main-only capabilities. Real backend wiring replaces these channel by channel.
   const readyBootProgress = () => ({
-    error: null, fakeMode: false, message: 'Hermes is ready', phase: 'runtime.ready',
+    error: null, fakeMode: false, message: 'Hermex is ready', phase: 'runtime.ready',
     progress: 100, running: false, timestamp: Date.now()
   });
   const readyBootstrapState = () => ({
@@ -215,7 +215,7 @@
       getDefault: async () => null,
       setDefault: async () => ({ ok: true }),
       onDefaultChanged: () => () => undefined,
-      get: async () => ({ name: 'default', display_name: 'Hermes' }),
+      get: async () => ({ name: 'default', display_name: 'Hermex' }),
       remember: async () => ({ profile: null }),
       importConnections: async () => ({ ok: true }),
       rememberConnection: async () => ({ ok: true }),

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **v1 launch-sprint scope + team task list** (`docs/V1-SCOPE.md`, revised `docs/TEAM-TASKS.md`):
+  v1 = upstream v1.1.0 parity + full Hermex rebrand + Tauri properly wired + CI/harness green +
+  installer works; GPUI/new features/re-pins are post-v1. Builders A and B run in parallel under
+  the launch-sprint amendment; 12 v1 tasks proposed for Pargon approval (RB-01..06, TW-01..03,
+  CI-01, L-01, P-01).
+- **Rebrand compatibility alias layer landed**: new `src/brand.rs` bridges every canonical
+  `HERMEX_*` env var into the legacy `HERMES_*` spelling at CLI and desktop process start when
+  the legacy name is unset/empty (explicit legacy values win; D18 Windows behaviour preserved);
+  bridge/Tauri labels now say Hermex (`display_name`, ready message, app branding,
+  `shortDescription`) and the desktop accepts `hermex://` deep links alongside the legacy
+  schemes.
+- **CI launch-sprint speed + proof**: `CI` gains `workflow_dispatch` with per-run concurrency so
+  ten proof runs can execute in parallel on an unchanged `main` commit; sccache enabled for CI
+  Rust jobs, desktop Windows Tauri build and release builds; test jobs switched to
+  `cargo-nextest` (test-count ratchet parser accepts nextest summaries).
+- **Latency ratchet**: `scripts/harness/latency_bench.py` measures startup, tool-surface
+  (`tools list --json`), loopback web `/api/config` round-trip and gateway control-socket
+  round-trip in an isolated profile; CI job `Latency benchmarks (ratchet)` enforces
+  `parity/latency-baseline.json` budgets and is part of `All required checks pass`
+  (`docs/LATENCY.md`).
 - **TEAM.md saved and fact-checked** (Hermex autonomous dev-team charter, 23 Dec 2026; planning
   provenance per owner: Sonnet 5.6 was the final planning model). Repo checks confirmed the
   v1.1.0 upstream pin (`064c0c9d`), v1.0.8 desktop renderer pin, `feat/gpui-native-gui` branch,

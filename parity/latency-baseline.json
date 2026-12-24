@@ -1,0 +1,21 @@
+{
+ "schema": "hermex/latency-baseline@1",
+ "metrics": {
+  "startup_version_ms": {
+   "measured_ms": 4.42,
+   "budget_ms": 54.4
+  },
+  "tools_list_ms": {
+   "measured_ms": 26.2,
+   "budget_ms": 76.2
+  },
+  "web_config_rtt_ms": {
+   "measured_ms": 5.52,
+   "budget_ms": 55.5
+  },
+  "gateway_control_rtt_ms": {
+   "measured_ms": 0.69,
+   "budget_ms": 50.7
+  }
+ }
+}

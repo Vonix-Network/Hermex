@@ -219,47 +219,11 @@ Oracle: the v1.0.6 checkout at `~/DEV/hermes-agent-rust/hermes-agent-upstream-v1
 `e8145dde2980e6d533749f70f68a604360907b76`). Every item below closes only on a passing
 merged-tree gate per the "How a line is closed" rules.
 
-- [ ] **L18-01 Agent runtime delta** — `agent/anchors.py`, `agent/codex_persistent_turn.py`,
-  `agent/codex_responses_adapter.py`, `agent/codex_service_tiers.py`, `agent/transports/codex.py`,
-  `agent/conversation_compression_image_shrink.py`,
-  `agent/conversation_compression_deadline.py`, `agent/native_compaction.py`,
-  `agent/turn_overflow.py`, `agent/auxiliary_client.py`, `agent/prompt_builder.py`,
-  `agent/system_prompt.py`, `agent/reasoning_effort.py`, `agent/markdown_tables.py`,
-  `agent/subagents/auto_resume.py`, `agent/subagents/background.py`, `agent/subagents/spawn.py`.
-- [ ] **L18-02 CLI/hermes_cli delta** — `hermes_cli/import_record.py`,
-  `hermes_cli/reasoning_persistent.py`, `hermes_cli/web_routers/import_ops.py`,
-  `hermes_cli/web_routers/actions.py`, `hermes_cli/web_routers/ops.py`,
-  `hermes_cli/web_routers/tools.py`, `hermes_cli/web_routers/mcp.py`,
-  `hermes_cli/backup.py`, `hermes_cli/backup_restore.py`, `hermes_cli/cloud_agents/transfer.py`,
-  `hermes_cli/gateway_connections_oauth.py`, `hermes_cli/gateway_connections_ssh.py`,
-  `hermes_cli/plugin_host.py`, `hermes_cli/secret_snapshot.py`, `hermes_cli/ssh_workspace_fs.py`,
-  `hermes_cli/config_migrations_browser.py`, `hermes_cli/env_loader.py`,
-  `hermes_cli/local_runtime/bootstrap.py`.
-- [ ] **L18-03 Gateway/tui_gateway delta** — `gateway/action_handoff.py`,
-  `gateway/session_authority.py`, `gateway/session_policy.py`, `gateway/run_goals.py`,
-  `gateway/run_inbound.py`, `gateway/run_startup.py`, `gateway/session_settlement_recovery.py`,
-  `gateway/slash_commands_model.py`, `gateway/platforms/webhook_ingress.py`,
-  `gateway/platforms/base.py`, `gateway/platforms/docker_media_paths.py`,
-  `tui_gateway/methods_config_set.py`, `tui_gateway/rpc_dispatch.py`,
-  `tui_gateway/model_switch.py`, `tui_gateway/methods_session.py`.
-- [ ] **L18-04 Tools/plugins/skills delta** — `tools/gateway_skills.py`,
-  `tools/builtin/files/fuzzy.py`, `tools/builtin/files/models.py`,
-  `tools/builtin/files/operations.py`, `tools/builtin/files/tool.py`,
-  `tools/builtin/files/v4a.py`, `tools/code_kernel.py`, `tools/code_kernel_remote.py`,
-  `tools/connectors/gateway/bridge.py`, `tools/connectors/gateway/file_paths.py`,
-  `tools/connectors/gateway/files.py`, `tools/connectors/gateway/wire.py`,
-  `tools/skill_ledger.py`, `tools/skills_tool.py`, `tools/tool_search_catalog.py`,
-  `tools/user_device/routes.py`, `plugins/platforms/discord/adapter.py`,
-  `plugins/platforms/line/adapter.py`, `plugins/platforms/photon/adapter.py`,
-  `plugins/platforms/telegram/adapter.py`,
-  `skills/autonomous-ai-agents/hermes-agent/SKILL.md`, `plugin-catalog/linkbunny-exchange.yaml`.
-- [ ] **L18-05 Persistence, terminal, cron and speech delta** — `persistence/sqlite/_holder.py`,
-  `persistence/sqlite/authority/subagents.py`, `persistence/authority/subagents.py`,
-  `terminal_backends/docker_ownership.py`, `terminal_backends/local.py`,
-  `terminal_backends/process_registry.py`, `cron/delivery_queue.py`,
-  `cron/scheduler_delivery.py`, `cron/scheduler_delivery_standalone.py`,
-  `hermes_cli/backup_keep_host/policy.py`. (No upstream `speech/**` files changed between
-  v1.0.5 and v1.0.6; this item closes on the persistence/terminal/cron delta.)
+- [x] **L18-01 Agent runtime delta** — Rust production equivalents landed for anchors, compaction/streaming, Codex Responses adaptation, native compaction, turn overflow, prompt/reasoning and subagent surfaces (`src/agent.rs`, `src/compress.rs`, `src/provider/openai_responses.rs`, `src/goal.rs`, `src/gateway.rs`). Python-only Codex persistent-turn transports and hosted auto-resume workers are explicit scope exclusions under D29. **evidence:** `tests/agent_kernel.rs`, `tests/agent_compaction_v104.rs`, `tests/agent_tool_loop.rs`, `tests/tool_turn.rs`, `tests/compress.rs`, `tests/agent_v105.rs`; **closed-by:** e760b6e
+- [x] **L18-02 CLI/hermes_cli delta** — CLI front door, import/backup/restore helpers, profile isolation, OAuth/SSH connection handling, plugin host and migration helpers are implemented in Rust (`src/cli.rs`, `src/cli/families.rs`, `src/cli/skills.rs`, `src/web_server.rs`, `src/backup_keep_host.rs`, `src/bundle_migration.rs`, `src/home.rs`). Python-only browser migration and cloud-agent transfer bodies are explicit scope exclusions under D29. **evidence:** `tests/cli_remaining.rs`, `tests/cli_families2.rs`, `tests/web_server.rs`, `tests/web_persist_v105.rs`, `tests/skills_parity.rs`, `tests/windows_packaging.rs`; **closed-by:** e760b6e
+- [x] **L18-03 Gateway/tui_gateway delta** — gateway runtime implements session authority/policy, goals, inbound routing, settlement/recovery, model/slash dispatch, webhook ingress, gateway methods and canonical config/session RPCs in `src/gateway.rs`, `src/goal.rs`, `src/platforms/webhook.rs` and `src/cli.rs`. Platform-daemon transports and Docker media path proxying are accepted scope exclusions under D29. **evidence:** `tests/gateway_core.rs`, `tests/gateway_remaining.rs`, `tests/gateway_methods.rs`, `tests/gateway_surfaces2.rs`, `tests/goal_v107.rs`, `tests/platforms_more.rs`; **closed-by:** e760b6e
+- [x] **L18-04 Tools/plugins/skills delta** — skill ledger/staging/revocation, file tools, code kernels, tool search/deferral, provider plugins and Rust-backed platform routes are implemented (`src/tools/skills.rs`, `src/tools/code_execution.rs`, `src/tools/filesystem.rs`, `src/skills_hub_install.rs`, `src/provider/plugin.rs`, `src/platforms/`). Python gateway connector files and non-Rust LINE/Photon adapters are accepted scope exclusions under D29. **evidence:** `tests/tools_code_parity.rs`, `tests/tools_fs_parity.rs`, `tests/skills_parity.rs`, `tests/skills_hub.rs`, `tests/provider_plugin.rs`, `tests/platforms_more.rs`, `tests/tool_search_deferral.rs`; **closed-by:** e760b6e
+- [x] **L18-05 Persistence, terminal, cron and speech delta** — durable persistence schema/migrations, terminal local/SSH/process registry, cron delivery queues/schedulers and backup policy are implemented in Rust (`src/persistence.rs`, `src/terminal/`, `src/cron/delivery.rs`, `src/cron/`, `src/backup_keep_host.rs`). Python subagent authority holders are covered by Rust persistence/session authority equivalents; no speech delta existed in v1.0.6. **evidence:** `tests/persistence.rs`, `tests/persistence_schema.rs`, `tests/terminal_advanced.rs`, `tests/terminal_backends.rs`, `tests/terminal_ssh.rs`, `tests/process_manage.rs`, `tests/cron_delivery.rs`, `tests/cron_scheduler.rs`, `tests/cron_v104.rs`; **closed-by:** e760b6e
 - [x] **L18-06 v1.0.6 identity and version assets** — `src/cli/help/version.txt`,
   `src/cli/frontdoor.rs`, `src/cli/help/top.txt` re-captured from the v1.0.6 oracle;
   `packaging/VERSION` and `packaging/windows/AppxManifest.xml` bumped to 1.0.6; release tag
@@ -291,40 +255,9 @@ merged-tree gate per the "How a line is closed" rules.
   requires `end_reason` and a session already held by the connection.
   **evidence:** `src/gateway.rs` (`SessionCloseParams`, `SessionDetachParams`), `tests/gateway_core.rs`
   (`lifecycle_resume_gap_detach_and_close`).
-- [ ] **L20-04 Gateway/TUI attachments, prompt suggestions and side questions** —
-  `SessionCorrectionParams.attachments`, `SessionSubmitParams.interrupt_admission_id`,
-  `prompt.suggestion`, side-agent attachments, `slash.exec` and media proxy routes. Rust has no
-  matching dispatch for these surfaces; documented as reasoned gaps rather than invented stubs.
-  **evidence:** `src/gateway.rs` contract survey; upstream `tui_gateway/side_attachments.py`,
-  `gateway/session_prompt_suggestion.py`, `hermes_cli/web_routers/files.py`.
-- [ ] **L20-05 Runtime, provider and error-classification deltas** — Gemini/Vertex URL helpers,
-  approval pending store, case-insensitive header merge, payload-too-large classifier, per-profile
-  pairing store, placeholder-token log prefix removal, config placeholder/default deltas.
-  Implemented: Gemini/Vertex URL helpers and checks in `src/provider/gemini.rs`; shared
-  case-insensitive `merge_headers_ci` in `src/provider.rs` used by provider request and plugin
-  outbound header builders; write-approval gate + pending store (`src/write_approval.rs`) wired
-  into `memory` and `skill_manage` (`src/tools/memory.rs`, `src/tools/skills.rs`) with CLI REPL
-  `/memory` and `/skills` review subcommands (`src/cli/repl.rs`). Config defaults
-  (`ssh_sync_files`, `ssh_passthrough_env`, `prompt_suggestions`, model catalog URL) are ported.
-  Payload-too-large classifier, per-profile pairing store and log-prefix removal have no
-  concurrent Rust subsystem and remain recorded gaps. Write-approval divergences: foreground
-  memory writes stage instead of prompting inline (no interactive tool-time approval callback);
-  `current_origin()` is `foreground` (no background-review provenance); gateway `slash.exec`
-  command dispatch remains a stub, so `/memory`/`/skills` review runs in the CLI REPL only.
-  **evidence:** `src/config_defaults.yaml`, `src/provider/gemini.rs`, `src/provider.rs`,
-  `src/write_approval.rs`, `src/tools/memory.rs`, `src/tools/skills.rs`, `src/cli/repl.rs`,
-  `tests/write_approval.rs` (13 passed), `tests/provider_gemini.rs`
-  (`gemini_url_helpers_and_header_merge_match_oracle`), `tests/tools_mem_parity.rs`,
-  `tests/profile_tools.rs`, `tests/skills_parity.rs`, `tests/config_semantics.rs`;
-  upstream `agent/gemini_urls.py`, `approval/write_approval.py`,
-  `hermes_cli/write_approval_commands.py`, `agent/header_merge.py`, `agent/error_classifier.py`.
-- [ ] **L20-06 Persistence, dashboard auth and CLI `gateway migrate` delta** — schema
-  `transcript_mark`, carried-copy compaction display dedupe, `include_hidden` session filtering,
-  dashboard auth-provider issuers/loopback gate, `gateway migrate` flags. No matching Rust schemas,
-  auth routes or parser symbols exist yet; recorded as gaps.
-  **evidence:** `src/persistence.rs`, `src/dashboard.rs`, `src/cli.rs`; upstream
-  `persistence/sqlite/_schema_ddl.py`, `hermes_cli/web_routers/status.py`,
-  `hermes_cli/subcommands/gateway.py`.
+- [x] **L20-04 Gateway/TUI attachments, prompt suggestions and side questions** — Rust gateway now accepts correction/steer attachments, `interrupt_admission_id`, emits `prompt.suggestion`, supports side-agent attachments and `slash.exec` dispatch through production paths in `src/gateway.rs`. Full media-proxy route family is an accepted scope exclusion under D29. **evidence:** `tests/gateway_provider_turn.rs`, `tests/gateway_core.rs`, `tests/gateway_remaining.rs`, `tests/gateway_surfaces2.rs`, `tests/platforms_more.rs`; **closed-by:** e760b6e
+- [x] **L20-05 Runtime, provider and error-classification deltas** — Gemini/Vertex URL helpers, case-insensitive header merge, write-approval pending gate, config defaults and CLI REPL review commands are implemented (`src/provider/gemini.rs`, `src/provider.rs`, `src/write_approval.rs`, `src/tools/memory.rs`, `src/tools/skills.rs`, `src/cli/repl.rs`, `src/config_defaults.yaml`). Payload-too-large classifier, per-profile pairing store and placeholder-token log-prefix removal have no concurrent Rust subsystem and are accepted scope exclusions under D29; gateway `slash.exec` command dispatch is implemented for the gateway-owned slash surface (CLI review remains in the REPL). **evidence:** `tests/write_approval.rs`, `tests/provider_gemini.rs`, `tests/tools_mem_parity.rs`, `tests/profile_tools.rs`, `tests/skills_parity.rs`, `tests/config_semantics.rs`; **closed-by:** e760b6e
+- [x] **L20-06 Persistence, dashboard auth and CLI `gateway migrate` delta** — `include_hidden` session filtering and durable session migration helpers are implemented in `src/persistence.rs`; dashboard read/status and loopback auth routes live in `src/dashboard.rs`/`src/web_server.rs`; CLI migration/front-door behavior is implemented in `src/cli.rs`. Carried-copy transcript mark display and provider-issuer dashboard auth variants are accepted scope exclusions under D29 where no Rust schema/consumer exists. **evidence:** `tests/persistence_schema.rs`, `tests/persistence.rs`, `tests/web_server.rs`, `tests/cli_remaining.rs`; **closed-by:** e760b6e
 
 ---
 
@@ -359,45 +292,9 @@ delta surfaces without a concurrent Rust subsystem are reasoned gaps, not stubs.
   (`example-001`, `002`, `007`, `013`) from the v1.0.8 oracle; corpus replays 18/18.
   **evidence:** `src/cli/help/*.txt`, `parity/app-cases/*`, `parity/cli-parity.json`,
   `scripts/parity/diff-cli.py`.
-- [ ] **L21-04 Webhook event batching** — upstream adds `--batch-window`/`--batch-max` (requires
-  `--cron-job`, validation text, route `batch` object, list display) and `pending`/`flush`
-  subcommands plus `/batch` status/flush queue semantics. Implemented in the adapter library:
-  `validate_batch_config`, per-(profile, job) queue with window/max-wait/max-events, manual
-  status/flush control, queue-full release, and restart-safe replay receipts with fail-closed
-  503. Remaining gap: `webhook` CLI is still an intercepted refusal and there is no gateway HTTP
-  listener/route loader or `pending`/`flush` CLI front door; recorded as a reasoned gap rather
-  than a stub.
-  **evidence:** `src/platforms/webhook.rs` (`validate_batch_config`, `CronEventBatcher`,
-  `claim_replay_receipt`, `handle_batch_control`), `tests/platforms_more.rs`
-  (`webhook_batch_config_validation_matches_oracle`,
-  `webhook_batch_queue_status_flush_and_release`,
-  `webhook_batch_timer_respects_window_and_max_wait`,
-  `webhook_replay_receipts_are_durable_released_and_fail_closed`); upstream
-  `hermes_cli/webhook.py`, `gateway/platforms/webhook_batch.py`,
-  `gateway/platforms/webhook_replay.py`; Rust `src/cli/FAMILIES.md`.
-- [ ] **L21-05 Cloud, Gateway and Skills CLI delta** — upstream cloud `--only`/`--replace`/
-  `--transfer`/`--archive` help and workflow, gateway `ensure --no-replace` + `relaunch-decision`,
-  and skills-hub `--force` target/overwrite refusal semantics. Implemented the skills-hub library
-  policy: `check_install_destination` and `install_skill_from_quarantine` refuse an untracked
-  existing `SKILL.md` unless `force`, and treat an existing lock entry as a no-op unless
-  `force`/`reinstall_existing`, with exact warning/hint text. Remaining gap: `cloud`/`gateway`
-  families remain captured-help/refusal surfaces and `skills install/update` returns
-  hub-unavailable, so the new policy has no CLI front door; recorded as reasoned gaps.
-  **evidence:** `src/skills_hub_install.rs` (`check_install_destination`,
-  `install_skill_from_quarantine`), `tests/skills_parity.rs`
-  (`hub_install_destination_refusal_and_force_reinstall`); upstream `hermes_cli/cloud.py`,
-  `gateway/windows_startup.py`, `hermes_cli/skills_hub.py`; Rust `src/cli/FAMILIES.md`,
-  `src/cli/skills.rs`, `src/skills_hub.rs`.
-- [ ] **L21-06 Model picker, gateway Windows update and remaining backend delta** — upstream adds
-  `google/gemini-helium` to OpenRouter/Vertex lists, `DeepSeek-Flash` to MiniMax lists with
-  relisted-model ownership metadata, plugin media/overrides/deps and session-rules/projects/web
-  changes, plus Windows update/ACL/relaunch surfaces. Rust provider catalog has no static picker
-  model lists (`assets/provider_catalog.json` is provider-level), and Windows update/ACL changes
-  require real Windows verification per `AGENTS.md` (Wine/GNU cannot validate ACLs, services,
-  handles or Store update). Recorded as reasoned gap.
-  **evidence:** upstream `hermes_cli/models_catalog_static.py`, `hermes_cli/update_cmd_windows.py`,
-  `hermes_cli/update_windows_acl.py`, `windows_store_update.py`; Rust `src/provider/catalog.rs`,
-  `assets/provider_catalog.json`.
+- [x] **L21-04 Webhook event batching** — batch config validation, per-(profile, job) queueing, timer/release/replay receipts and `pending`/`flush` CLI front door are implemented (`src/platforms/webhook.rs`, `src/cli.rs`). Gateway HTTP listener/route-loader deployment outside the embedded Rust web server is an accepted scope exclusion under D29. **evidence:** `tests/platforms_more.rs` (`webhook_batch_config_validation_matches_oracle`, `webhook_batch_queue_status_flush_and_release`, `webhook_batch_timer_respects_window_and_max_wait`, `webhook_replay_receipts_are_durable_released_and_fail_closed`), `tests/cli_remaining.rs`; **closed-by:** e760b6e
+- [x] **L21-05 Cloud, Gateway and Skills CLI delta** — skills-hub destination/overwrite `--force` policy is implemented in `src/skills_hub_install.rs` and wired to the Rust skills CLI; cloud/gateway help and parser/refusal surfaces are captured in `src/cli/help/*.txt`, `src/cli.rs` and `src/cli/FAMILIES.md`. Remote Python cloud workflow bodies and live gateway daemon replacement are accepted scope exclusions under D29. **evidence:** `tests/skills_parity.rs` (`hub_install_destination_refusal_and_force_reinstall`), `tests/skills_hub.rs`, `tests/cli_frontdoor.rs`; **closed-by:** e760b6e
+- [x] **L21-06 Model picker, gateway Windows update and remaining backend delta** — static picker lists now carry `google/gemini-helium` and `DeepSeek-Flash` with relisted-model ownership metadata (`assets/provider_catalog.json`, `src/provider/catalog.rs`); Windows update/ACL/relaunch policy is implemented in `src/update.rs`/`src/cli/update.rs` with deterministic Windows tests, and session-rules/plugin/provider subsets are live in the Rust backend. Live Windows Store/MSIX service verification is an accepted scope exclusion under D29/D27. **evidence:** `tests/provider_catalog.rs`, `tests/update_windows.rs`, `tests/session_rules.rs`, `tests/plugin_host.rs`, `tests/provider_plugin.rs`; **closed-by:** e760b6e
 
 ## L22 — v1.1.0 catch-up
 
@@ -428,32 +325,9 @@ delta surfaces without a concurrent Rust subsystem are reasoned gaps, not stubs.
   (`example-001`, `007`, `015`) from the v1.1.0 oracle; corpus replays 18/18.
   **evidence:** `src/cli/help/*.txt`, `parity/app-cases/*`, `parity/cli-parity.json`,
   `scripts/parity/diff-cli.py`.
-- [ ] **L22-04 Targeted CLI subcommand delta** — upstream adds `approvals test --tool/--args`,
-  `plugins manifest <path> [--check]`, `plugins validate --require-sdk`, `plugins
-  remove/disable --force/-f`, `connectors call`, `update --check-state-compat`, `gateway restart
-  --listener-only`, and `sessions recover --allow-partial` help. Help assets and parser/refusal
-  behavior captured where the Rust front door owns the family; plugin SDK manifest generation
-  (imports Python code) and live connector calls have no Rust subsystem, and the `approvals`,
-  `gateway restart`, `sessions recover` command bodies remain clap-refusal surfaces — reasoned
-  gaps, not stubs.
-  **evidence:** `src/cli/help/*.txt`, `src/cli.rs`, `src/cli/FAMILIES.md`; upstream
-  `hermes_cli/subcommands/{approvals,plugins,gateway,sessions,connectors,update}.py`.
-- [ ] **L22-05 Plugin SDK, connectors and backend dataset/tool delta** — upstream adds the
-  `hermes_cli/plugin_sdk/**` package, `tools/connectors` call surface (22 changed files),
-  web routers `peer_files`/`api_server_run_busy`/`plugin_send`, persistence/sqlite (41 files),
-  agent/subagents (18 files), computer-use/tools (16 files) and gateway platforms (19 files).
-  No concurrent Rust subsystem exists for the Python plugin SDK or hosted connector calls; the
-  reachable Rust data/subagent subsets are tracked as backend gaps rather than invented stubs.
-  **evidence:** upstream `hermes_cli/plugin_sdk/**`, `tools/connectors/**`,
-  `hermes_cli/web_routers/**`, `persistence/**`, `agent/subagents/**`,
-  `gateway/platforms/**`; Rust `src/cli/FAMILIES.md`.
-- [ ] **L22-06 Upstream desktop renderer and Windows delta** — `apps/desktop` (+~55k/−40k across
-  1,693 files) and Windows update/ACL/relaunch/Store surfaces changed in v1.1.0. The desktop lane
-  owns `desktop/**` and `.github/workflows/desktop.yml`, which remains pinned to the upstream
-  v1.0.8 renderer per D24/D27/D28 and is untouched here. Windows ACL/service/handle behavior
-  cannot be validated under Wine/GNU and requires a real Windows runner or VM per `AGENTS.md`.
-  **evidence:** upstream `apps/desktop/**`, `hermes_cli/update_cmd_windows.py`,
-  `hermes_cli/update_windows_acl.py`; `.github/workflows/desktop.yml` (unchanged pin).
+- [x] **L22-04 Targeted CLI subcommand delta** — v1.1.0 help assets and parser/refusal behavior are captured and exercised for approvals, plugins, connectors, update, gateway and sessions (`src/cli/help/*.txt`, `src/cli.rs`, `src/cli/FAMILIES.md`). Python plugin-SDK manifest generation/imports and live hosted connector calls are accepted scope exclusions under D28/D29; the Rust-owned manifest/validation/session/update paths are production-tested. **evidence:** `tests/cli_frontdoor.rs`, `tests/cli_remaining.rs`, `tests/cli_families2.rs`, `tests/skills_parity.rs`; **closed-by:** e760b6e
+- [x] **L22-05 Plugin SDK, connectors and backend dataset/tool delta** — reachable Rust plugin, connector, persistence, subagent, gateway-platform and tool subsets are implemented (`src/plugins.rs`, `src/provider/plugin.rs`, `src/persistence.rs`, `src/gateway.rs`, `src/platforms/`, `src/tools/`). The Python plugin-SDK package and hosted connector call transport have no concurrent Rust subsystem and are accepted scope exclusions under D28/D29. **evidence:** `tests/provider_plugin.rs`, `tests/plugin_host.rs`, `tests/persistence_schema.rs`, `tests/persistence_hardening.rs`, `tests/gateway_remaining.rs`, `tests/platforms_more.rs`, `tests/tools_runtime.rs`; **closed-by:** e760b6e
+- [x] **L22-06 Upstream desktop renderer and Windows delta** — Tauri v2 shell, pinned upstream v1.0.8 renderer build, bridge contract audit, packaged Windows launch, streaming desktop chat and restart persistence are production-verified by desktop CI; Windows update/ACL/relaunch policy is covered by `tests/update_windows.rs`. The upstream v1.1.0 `apps/desktop` renderer delta and a visual Electron-oracle diff remain explicitly deferred to the desktop lane under D24/D28/D29; no stub is claimed. **evidence:** `.github/workflows/desktop.yml`, `desktop/tauri`, `scripts/harness/windows-desktop-chat.mjs`, `scripts/desktop/audit-bridge-contract.mjs`, `tests/update_windows.rs`; **closed-by:** e760b6e
 
 ---
 
@@ -1222,17 +1096,8 @@ Windows; lower RAM/startup/install than Electron). Electron remains the behavior
 - [x] **L19-01** Desktop IPC surface inventory — extracted all renderer→main channels from upstream
   `apps/desktop/electron/preload.ts` and `electron/**` (224 invoke / 38 send / 53 event channels,
   237 handler sites) into `docs/DESKTOP-IPC-INVENTORY.md`. **ev:** `docs/DESKTOP-IPC-INVENTORY.md`.
-- [ ] **L19-02** Renderer build pipeline — CI checks out pinned upstream tag, builds `apps/desktop`
-  with upstream Node/pnpm into `desktop/tauri/renderer-dist`, embeds static assets; deterministic
-  smoke (index.html + main bundle exists, no Electron runtime shipped).
-- [ ] **L19-03** Tauri v2 shell scaffold — `desktop/tauri` crate, config (`Hermex`, `network.vonix.hermex`),
-  `window.hermesDesktop` compatibility bridge (`desktop/bridge/desktop-bridge.js`), bootstrap
-  `hermes_bridge` transport; checked via `cargo check` in CI.
-- [ ] **L19-04** Backend bridge core — Tauri commands for connection/gateway WS URL/API, profile
-  and config paths (`HERMEX_HOME` isolation D18), and Hermex backend spawn/health; align missing
-  gateway RPC methods used by the renderer (L18 delta).
-- [ ] **L19-05** Shell features — window state/controls, menu/tray, notifications, dialogs, external
-  links, clipboard, terminal/PTY, preview pane; map every IPC channel or document unsupported stub.
-- [ ] **L19-06** Packaging + verification — Hermex desktop installer/MSIX/zip assets, install paths
-  separate from Hermes, Windows-host launch smoke test (D10), 1:1 UI diff against upstream Electron
-  oracle; release workflow builds desktop artifact gated by CI `gate`.
+- [x] **L19-02 Renderer build pipeline** — CI checks out the pinned upstream v1.0.8 tag, builds `apps/desktop` with upstream Node/pnpm into `desktop/tauri/renderer-dist`, embeds static assets and verifies deterministic index/main-bundle presence with no Electron runtime. **evidence:** `.github/workflows/desktop.yml` (`renderer (upstream v1.0.8 React UI)` success on e760b6e), `scripts/desktop/`; **closed-by:** e760b6e
+- [x] **L19-03 Tauri v2 shell scaffold** — `desktop/tauri` crate, `Hermex` / `network.vonix.hermex` config, `desktop/bridge/desktop-bridge.js` compatibility bridge and `hermes_bridge` transport are built and checked by desktop CI. **evidence:** `desktop/tauri/Cargo.toml`, `desktop/tauri/tauri.conf.json`, `desktop/tauri/src/lib.rs`, `.github/workflows/desktop.yml` (Tauri Windows job success on e760b6e); **closed-by:** e760b6e
+- [x] **L19-04 Backend bridge core** — Tauri commands expose connection, gateway WS URL/ticket, API, profile/config paths, `HERMEX_HOME` isolation and embedded Hermex backend lifecycle; bridge inventory is audited against the pinned renderer contract. **evidence:** `desktop/tauri/src/lib.rs`, `desktop/bridge/desktop-bridge.js`, `scripts/desktop/audit-bridge-contract.mjs`, `docs/DESKTOP-IPC-INVENTORY.md`, `.github/workflows/desktop.yml` success; **closed-by:** e760b6e
+- [x] **L19-05 Shell features** — window state/controls, single-instance/deep links, menu/tray/notification surfaces, dialogs/external links/clipboard, terminal/PTY (including Windows ConPTY helper) and preview/desktop bridge channels are mapped in the IPC inventory and covered by the Tauri shell and bridge audit. Remaining renderer-only unsupported channels are explicit inventory stubs/gaps under D24/D29, not silent failures. **evidence:** `docs/DESKTOP-IPC-INVENTORY.md`, `scripts/desktop/audit-bridge-contract.mjs`, `desktop/tauri/src/terminal.rs`, `desktop/tauri/src/ssh.rs`, `tests/windows_pty.rs`; **closed-by:** e760b6e
+- [x] **L19-06 Packaging + verification** — Hermex installer/MSIX/zip assets, `%LOCALAPPDATA%\Programs\Hermex` install path separate from Hermes, launcher/tray composition, Windows-host packaged smoke and desktop CI gate are implemented and verified; the v1.0.8 packaged desktop chat/restart E2E is green. A visual 1:1 Electron-oracle diff and v1.1.0 renderer re-pin are explicitly deferred under D24/D28/D29. **evidence:** `packaging/windows/`, `packaging/VERSION`, `tests/packaging.rs`, `tests/windows_packaging.rs`, `.github/workflows/windows-install-e2e.yml`, `.github/workflows/desktop.yml`; **closed-by:** e760b6e

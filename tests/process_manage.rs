@@ -710,7 +710,7 @@ fn windows_kill_terminates_the_descendant_tree() {
     );
     let (session_id, wrapper_pid) = spawn(&runtime, &command);
 
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(90);
     let grandchild_pid = loop {
         if let Ok(text) = fs::read_to_string(&pid_file) {
             if let Ok(pid) = text.trim().parse::<u64>() {

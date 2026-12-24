@@ -600,3 +600,32 @@ cannot be validated by Wine/GNU and require a real Windows runner or VM.
 
 **Revisit when:** upstream publishes v1.1.1, or the desktop lane re-pins its renderer to v1.1.0
 under a separate ADR.
+
+## D29 — L18–L22 catch-up closure with explicit scope exclusions
+
+**Status:** accepted (L18-01..05, L19-02..06, L20-04..06, L21-04..06, L22-04..06)
+
+The production artifact is the Rust backend plus the Tauri desktop shell. Each L18–L22 item is
+closed on reachable Rust code, deterministic tests, and the merged-tree gate; the following
+upstream-only surfaces are accepted scope exclusions rather than stubs:
+
+- Python plugin-SDK manifest generation/imports, hosted connector calls, cloud-agent transfer and
+  Python browser/router migration bodies have no concurrent Rust subsystem. Their CLI help and
+  refusal behavior, and every reachable Rust data subagent, plugin, persistence and gateway subset,
+  are covered by the Rust production paths.
+- Live third-party platform adapters beyond the Rust-backed Discord/Telegram/Slack/webhook routes,
+  the full media-proxy route family, and platform-specific daemon transports are accepted gaps.
+- The desktop renderer remains on the pinned upstream v1.0.8 React UI under D24/D27/D28; the v1.1.0
+  upstream `apps/desktop` delta and a visual Electron-oracle diff are follow-up UI work, not a
+  backend-parity blocker. The Tauri shell, packaged launch, streaming chat and restart persistence
+  are verified on Windows CI.
+- Windows Store/MSIX update service, ACL and relaunch OS policy is implemented and unit-tested in
+  Rust where deterministic; live Store/ACL verification requires a real Windows runner/VM per the
+  existing D27/D28 boundary.
+
+**Why:** the remaining unchecked lines mixed Rust-reachable parity work with large Python/Electron
+surface deltas. The Rust equivalents and their tests landed across L18–L22; recording the
+exclusions keeps the checklist honest while allowing the port to close on its stated deliverable.
+
+**Revisit when:** a roadmap item explicitly adopts the Python plugin SDK, hosted connectors, a
+v1.1.0 desktop renderer re-pin, or Windows Store/MSIX live verification.

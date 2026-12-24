@@ -96,6 +96,7 @@ pub struct EditorStyle {
     pub font_family: SharedString,
     pub font_size: Pixels,
     pub line_height: Pixels,
+    pub font_weight: gpui::FontWeight,
     pub text: Hsla,
     pub placeholder: Hsla,
     pub selection: Hsla,
@@ -203,26 +204,6 @@ impl TextEditor {
 
     pub fn set_style(&mut self, style: EditorStyle, cx: &mut Context<Self>) {
         self.style = style;
-        cx.notify();
-    }
-
-    /// Replace content programmatically (clears undo history and selection).
-    pub fn set_content(
-        &mut self,
-        text: impl Into<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let text = text.into();
-        let len = text.len();
-        self.content = text;
-        self.selected_range = len..len;
-        self.selection_reversed = false;
-        self.marked_range = None;
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.emit(EditorEvent::Changed);
         cx.notify();
     }
 
@@ -1138,7 +1119,7 @@ impl Element for TextElement {
 
         let width = bounds.size.width;
         let mut font = gpui::font(style.font_family.clone());
-        font.weight = gpui::FontWeight::NORMAL;
+        font.weight = style.font_weight;
         let stale = geometry.content != content
             || geometry.width != width
             || geometry.marked != marked
@@ -1250,7 +1231,12 @@ impl Element for TextElement {
             if let Some(placeholder_line) = geometry.placeholder.as_ref() {
                 if geometry.content.is_empty() {
                     let _ = placeholder_line.paint(
-                        point(bounds.left(), bounds.top()),
+                        point(
+                            bounds.left(),
+                            bounds.top()
+                                + ((bounds.size.height - style.line_height) / 2.).max(px(0.))
+                                - px(1.),
+                        ),
                         style.line_height,
                         TextAlign::Left,
                         None,

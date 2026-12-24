@@ -40,7 +40,7 @@ if [ ! -x "$BIN" ]; then
   exit 64
 fi
 
-for tool in xvfb-run import compare; do
+for tool in xvfb-run import compare xdotool; do
   command -v "$tool" >/dev/null || { echo "run.sh: missing tool: $tool" >&2; exit 69; }
 done
 
@@ -77,6 +77,8 @@ render_shot() {
     "$1" $4 &
     pid=$!
     sleep "$3"
+    wid=$(xdotool search --name "^Hermex$" 2>/dev/null | head -1 || true)
+    if [ -n "$wid" ]; then xdotool windowmove "$wid" 0 0 2>/dev/null || true; sleep 0.5; fi
     import -window root "$2" 2>/dev/null || true
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -147,7 +149,7 @@ done
 if [ -n "${ORACLE_DIR:-}" ]; then
   echo "Oracle comparison enabled (threshold $ORACLE_THRESHOLD) against $ORACLE_DIR"
 else
-  echo "No ORACLE_DIR set: baseline regression only (see PARITY.md for why)."
+  echo "No ORACLE_DIR set: baseline regression only (oracle comparison: parity/oracle_compare.sh)."
 fi
 echo "Baseline threshold: $THRESHOLD"
 exit "$status"

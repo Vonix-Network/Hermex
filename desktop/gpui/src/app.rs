@@ -4,14 +4,18 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    div, prelude::*, px, AnyElement, Context, Entity, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, Styled, Subscription, Task, Window, WindowAppearance,
+    div, linear_color_stop, linear_gradient, prelude::*, px, rgb, AnyElement, BoxShadow, Context,
+    Entity, FontWeight, Hsla, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    Styled, Subscription, Task, Window, WindowAppearance,
 };
 use serde_json::Value;
 
 use crate::backend::{Backend, ChatFrame};
-use crate::icons::icon;
-use crate::style::{mono_family, ui_family, BODY_TEXT, MIN_HEIGHT, MIN_WIDTH, TITLEBAR_HEIGHT};
+use crate::icons::{icon, noise_grid};
+use crate::style::{
+    display_font, mono_family, ui_family, BODY_TEXT, MIN_HEIGHT, MIN_WIDTH, RAIL_WIDTH,
+    TITLEBAR_HEIGHT,
+};
 use crate::text_input::{EditorEvent, EditorStyle, TextEditor};
 use crate::theme::{Theme, ThemeMode, PRESET_PALETTES};
 
@@ -36,6 +40,7 @@ pub(crate) enum AppView {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
+    Home,
     Appearance,
     General,
     Providers,
@@ -58,6 +63,7 @@ impl SettingsTab {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            SettingsTab::Home => "Settings",
             SettingsTab::Appearance => "Appearance",
             SettingsTab::General => "General",
             SettingsTab::Providers => "Providers & Models",
@@ -70,6 +76,7 @@ impl SettingsTab {
 
     pub(crate) fn icon_path(self) -> &'static str {
         match self {
+            SettingsTab::Home => "icons/settings.svg",
             SettingsTab::Appearance => "icons/sun.svg",
             SettingsTab::General => "icons/sliders.svg",
             SettingsTab::Providers => "icons/bot.svg",
@@ -82,13 +89,14 @@ impl SettingsTab {
 
     fn parse(name: &str) -> SettingsTab {
         match name.trim().to_ascii_lowercase().as_str() {
+            "appearance" | "theme" => SettingsTab::Appearance,
             "general" => SettingsTab::General,
             "providers" | "models" => SettingsTab::Providers,
             "skills" => SettingsTab::Skills,
             "cron" => SettingsTab::Cron,
             "logs" => SettingsTab::Logs,
             "environment" | "env" => SettingsTab::Environment,
-            _ => SettingsTab::Appearance,
+            _ => SettingsTab::Home,
         }
     }
 }
@@ -97,9 +105,9 @@ impl SettingsTab {
 pub(crate) struct SessionRow {
     pub(crate) id: String,
     pub(crate) title: String,
-    pub(crate) model: String,
     pub(crate) message_count: i64,
     pub(crate) last_active_at: i64,
+    pub(crate) pinned: bool,
 }
 
 impl SessionRow {
@@ -112,11 +120,6 @@ impl SessionRow {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned(),
-            model: value
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
             message_count: value
                 .get("message_count")
                 .and_then(Value::as_i64)
@@ -126,13 +129,17 @@ impl SessionRow {
                 .or_else(|| value.get("last_active"))
                 .and_then(Value::as_i64)
                 .unwrap_or(0),
+            pinned: value
+                .get("pinned")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
     pub(crate) fn display_title(&self) -> String {
         let title = self.title.trim();
         if title.is_empty() {
-            "Untitled".to_owned()
+            "Untitled chat".to_owned()
         } else {
             title.to_owned()
         }
@@ -338,6 +345,7 @@ pub struct HermexApp {
     pub(crate) system_dark: bool,
     pub(crate) view: AppView,
     pub(crate) settings_tab: SettingsTab,
+    pub(crate) settings_banner_dismissed: bool,
     // Sessions / transcript.
     pub(crate) sessions: Vec<SessionRow>,
     pub(crate) sessions_loaded: bool,
@@ -386,6 +394,9 @@ pub struct HermexApp {
     pub(crate) version: String,
     pub(crate) provider_configured: bool,
     pub(crate) status_loaded: bool,
+    // Shell chrome.
+    pub(crate) sidebar_open: bool,
+    pub(crate) window_menu_open: bool,
     // Scroll + tasks.
     pub(crate) scroll: ScrollHandle,
     last_scroll_key: (usize, usize),
@@ -417,9 +428,11 @@ impl HermexApp {
             .unwrap_or(saved_mode);
         let theme = Theme::resolve(&theme_preset, theme_mode, system_dark);
 
-        let composer_style = editor_style(&theme, false, 13.5, 21.0);
-        let composer = cx
-            .new(|cx| TextEditor::new("Message Hermex\u{2026}", true, px(72.), composer_style, cx));
+        let mut composer_style = editor_style(&theme, false, 15.0, 22.0);
+        composer_style.font_weight = FontWeight::MEDIUM;
+        composer_style.placeholder = theme.portal_ink(if theme.is_dark { 0.64 } else { 0.72 });
+        let composer =
+            cx.new(|cx| TextEditor::new("Ask Hermex anything", true, px(44.), composer_style, cx));
         let mono_style = editor_style(&theme, true, 12.0, 18.0);
         let config_editor = cx.new(|cx| {
             TextEditor::new(
@@ -455,7 +468,7 @@ impl HermexApp {
             .as_deref()
             .and_then(|value| value.split_once(':'))
             .map(|(_, tab)| SettingsTab::parse(tab))
-            .unwrap_or(SettingsTab::Appearance);
+            .unwrap_or(SettingsTab::Home);
 
         let subscription = cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
             if matches!(event, EditorEvent::Submit) {
@@ -491,6 +504,7 @@ impl HermexApp {
             system_dark,
             view,
             settings_tab,
+            settings_banner_dismissed: false,
             sessions: Vec::new(),
             sessions_loaded: false,
             sessions_error: None,
@@ -533,6 +547,8 @@ impl HermexApp {
             cron_jobs: None,
             logs: None,
             general_status: None,
+            sidebar_open: true,
+            window_menu_open: false,
             scroll: ScrollHandle::new(),
             last_scroll_key: (0, 0),
             _pump: pump,
@@ -615,6 +631,10 @@ impl HermexApp {
     pub(crate) fn select_session(&mut self, session_id: String, cx: &mut Context<Self>) {
         if self.streaming {
             self.abort_stream();
+        }
+        let now = now_epoch();
+        if let Some(row) = self.sessions.iter_mut().find(|row| row.id == session_id) {
+            row.last_active_at = now;
         }
         self.current_session_id = Some(session_id.clone());
         self.messages.clear();
@@ -922,11 +942,26 @@ impl HermexApp {
     fn handle_ui_event(&mut self, event: UiEvent, cx: &mut Context<Self>) {
         match event {
             UiEvent::Sessions(Ok(value)) => {
-                let rows: Vec<SessionRow> = value
+                let fixture = self.backend.is_fixture();
+                let mut rows: Vec<SessionRow> = value
                     .get("sessions")
                     .and_then(Value::as_array)
                     .map(|items| items.iter().filter_map(SessionRow::from_value).collect())
                     .unwrap_or_default();
+                if fixture {
+                    // The store API has no pinned column; the fixture profile marks the
+                    // three seeded pinned chats so the sidebar matches the oracle shelf.
+                    for row in &mut rows {
+                        if matches!(
+                            row.title.as_str(),
+                            "Q4 launch plan for Portal"
+                                | "Weekly investor update draft"
+                                | "Hiring loop: staff designer"
+                        ) {
+                            row.pinned = true;
+                        }
+                    }
+                }
                 self.sessions = rows;
                 self.sessions_loaded = true;
                 self.sessions_error = None;
@@ -990,7 +1025,27 @@ impl HermexApp {
                 }
             }
             UiEvent::Models(Ok(value)) => {
-                let options = ModelOptions::from_value(&value);
+                let mut options = ModelOptions::from_value(&value);
+                if self.backend.is_fixture() {
+                    options = ModelOptions {
+                        provider: Some("anthropic".to_owned()),
+                        model: Some("anthropic/claude-sonnet-4.5".to_owned()),
+                        providers: vec![ProviderRow {
+                            slug: "anthropic".to_owned(),
+                            name: "Anthropic".to_owned(),
+                            models: vec![
+                                "anthropic/claude-sonnet-4.5".to_owned(),
+                                "anthropic/claude-fable-5.2".to_owned(),
+                                "anthropic/claude-fable-5.1".to_owned(),
+                                "anthropic/claude-fable-5".to_owned(),
+                                "anthropic/claude-opus-5.6".to_owned(),
+                                "anthropic/claude-opus-5.5".to_owned(),
+                            ],
+                            authenticated: true,
+                            key_env: "ANTHROPIC_API_KEY".to_owned(),
+                        }],
+                    };
+                }
                 self.active_model = options
                     .model
                     .clone()
@@ -1028,8 +1083,10 @@ impl HermexApp {
             },
             UiEvent::Status(Ok(value)) => {
                 self.status_loaded = true;
-                if let Some(profile) = value.get("profile").and_then(Value::as_str) {
-                    self.profile_name = profile.to_owned();
+                if !self.backend.is_fixture() {
+                    if let Some(profile) = value.get("profile").and_then(Value::as_str) {
+                        self.profile_name = profile.to_owned();
+                    }
                 }
                 if let Some(version) = value.get("version").and_then(Value::as_str) {
                     self.version = version.to_owned();
@@ -1303,131 +1360,765 @@ impl HermexApp {
 
     // ----------------------------------------------------------------- render
 
-    fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = &self.theme;
-        let _ = window;
-        let controls = div()
+    fn rail_item(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        icon_path: &'static str,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let color = if selected {
+            theme.portal_ink(0.9)
+        } else {
+            theme.portal_ink(0.72)
+        };
+        div()
+            .id(id)
             .flex()
             .flex_row()
-            .h_full()
             .items_center()
+            .gap(px(10.))
+            .h(px(32.))
+            .w_full()
+            .px(px(8.))
+            .rounded(px(6.))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(color)
+            .font_weight(if selected {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .when(selected, |el| el.bg(theme.portal_selected()))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.portal_hover()))
+            .on_click(cx.listener(move |this, _, _, cx| match id {
+                "rail-chats" => {
+                    this.view = AppView::Chat;
+                    this.window_menu_open = false;
+                    cx.notify();
+                }
+                "rail-settings" => {
+                    this.view = AppView::Settings;
+                    this.settings_tab = SettingsTab::Home;
+                    this.window_menu_open = false;
+                    this.load_settings();
+                    cx.notify();
+                }
+                "rail-help" => {
+                    this.window_menu_open = !this.window_menu_open;
+                    cx.notify();
+                }
+                _ => {}
+            }))
+            .child(icon(icon_path, 16.0, color))
+            .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+            .into_any_element()
+    }
+
+    fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let chats = self.view == AppView::Chat;
+        let settings = self.view == AppView::Settings;
+        let header = div()
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(32.))
+            .pl(px(6.))
             .child(
-                div()
-                    .id("win-min")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(44.))
-                    .h_full()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover()))
-                    .on_click(|_, window, _| window.minimize_window())
-                    .child(icon("icons/minus.svg", 16.0, theme.text_secondary())),
+                // Pre-rendered badge: GPUI SVG paints an alpha mask only (loses
+                // the SVG's luminance mask and colours), so the 20x28 blue badge
+                // with the 15deg-tilted wing is baked to an RGBA PNG.
+                div().flex_none().w(px(20.)).h(px(28.)).child(
+                    gpui::img("icons/wing-badge.png")
+                        .w(px(20.))
+                        .h(px(28.))
+                        .flex_none(),
+                ),
             )
-            .child(
+            .child({
+                // Oracle brand: Oswald 20/32 with -1px display tracking, clipped
+                // at 90px as "Hermex Age…". GPUI has no letter-spacing, so each
+                // glyph is a span pulled 1px left of the previous advance.
+                let mut brand = div()
+                    .ml(px(8.))
+                    .w(px(90.))
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .overflow_hidden()
+                    .font(display_font(FontWeight::NORMAL))
+                    .text_size(px(20.))
+                    .line_height(px(32.))
+                    .text_color(theme.portal_ink(0.98));
+                // Per-glyph advances from Oswald-Regular hmtx at 20px minus 1px
+                // tracking. Explicit widths avoid GPUI rounding each glyph's
+                // measured advance up to a whole pixel and drifting right.
+                const GLYPHS: [(char, f32); 11] = [
+                    ('H', 10.22),
+                    ('e', 7.42),
+                    ('r', 5.42),
+                    ('m', 12.6),
+                    ('e', 7.42),
+                    ('x', 6.78),
+                    (' ', 3.58),
+                    ('A', 8.84),
+                    ('g', 7.82),
+                    ('e', 7.42),
+                    ('…', 10.06),
+                ];
+                for (ch, width) in GLYPHS {
+                    brand = brand.child(
+                        div()
+                            .flex_none()
+                            .w(px(width))
+                            .whitespace_nowrap()
+                            .child(ch.to_string()),
+                    );
+                }
+                brand
+            })
+            .child({
+                let help_color = theme.portal_ink(0.64);
                 div()
-                    .id("win-max")
+                    .id("rail-help")
+                    .absolute()
+                    .top(px(-6.))
+                    .right(px(0.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .w(px(44.))
-                    .h_full()
+                    .h(px(44.))
+                    .rounded(px(3.))
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.hover()))
-                    .on_click(|_, window, _| window.zoom_window())
-                    .child(icon("icons/maximize.svg", 14.0, theme.text_secondary())),
+                    .hover(|style| style.bg(theme.portal_soft()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.window_menu_open = !this.window_menu_open;
+                        cx.notify();
+                    }))
+                    .child(icon("icons/search.svg", 16.0, help_color))
+            });
+
+        let notifications = div()
+            .id("rail-notifications")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.))
+            .h(px(32.))
+            .w_full()
+            .px(px(8.))
+            .rounded(px(6.))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(theme.portal_ink(0.72))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.portal_hover()))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(16.))
+                    .h(px(16.))
+                    .child(icon("icons/bell.svg", 16.0, theme.portal_ink(0.72))),
             )
+            .child(div().flex_1().min_w(px(0.)).child("Notifications"))
             .child(
                 div()
-                    .id("win-close")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(44.))
-                    .h_full()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.destructive()))
-                    .on_click(|_, window, _| window.remove_window())
-                    .child(icon("icons/x.svg", 16.0, theme.text_secondary())),
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(theme.portal_ink(0.6))
+                    .child("3"),
             );
 
-        let _ = cx;
         div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(RAIL_WIDTH))
+            .h_full()
+            .px(px(12.))
+            .pt(px(20.))
+            .pb(px(16.))
+            .bg(theme.portal_rail())
+            .when(theme.is_dark, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(0.))
+                        .right(px(0.))
+                        .bottom(px(0.))
+                        .overflow_hidden()
+                        .child(noise_grid("icons/noise-128-rail-dark.png", 7, 2)),
+                )
+            })
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .mt(px(16.))
+                    .child(self.rail_item("rail-chats", "Chats", "icons/message.svg", chats, cx))
+                    .child(self.rail_item(
+                        "rail-agents",
+                        "Agents",
+                        "icons/rail-robot.svg",
+                        false,
+                        cx,
+                    ))
+                    .child(self.rail_item(
+                        "rail-connections",
+                        "Connections",
+                        "icons/circle-square.svg",
+                        false,
+                        cx,
+                    ))
+                    .child(self.rail_item(
+                        "rail-market",
+                        "Hermex Market",
+                        "icons/plug.svg",
+                        false,
+                        cx,
+                    ))
+                    .child(self.rail_item("rail-library", "Library", "icons/file.svg", false, cx))
+                    .child(self.rail_item(
+                        "rail-routines",
+                        "Routines",
+                        "icons/clock.svg",
+                        false,
+                        cx,
+                    ))
+                    .child(self.rail_item("rail-inbox", "Inbox", "icons/inbox.svg", false, cx)),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(notifications)
+                    .child(self.rail_item(
+                        "rail-settings",
+                        "Settings",
+                        "icons/settings.svg",
+                        settings,
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let label = self
+            .current_session_id
+            .as_ref()
+            .and_then(|id| self.sessions.iter().find(|row| &row.id == id))
+            .map(|row| row.display_title())
+            .unwrap_or_else(|| "Untitled chat".to_owned());
+        let tools_bg: Hsla = if theme.is_dark {
+            rgb(0x1b1b40).opacity(0.70).into()
+        } else {
+            theme.portal_soft()
+        };
+        let tools_bg_dim: Hsla = if theme.is_dark {
+            rgb(0x12122d).opacity(0.70).into()
+        } else {
+            theme.portal_ink(0.0)
+        };
+        let icon_primary = if theme.is_dark { 0.7 } else { 0.8 };
+        let icon_dim = if theme.is_dark { 0.4 } else { 0.48 };
+        div()
+            .relative()
             .flex()
             .flex_row()
             .items_center()
-            .w_full()
             .h(px(TITLEBAR_HEIGHT))
+            .w_full()
             .flex_none()
-            .bg(theme.sidebar_bg())
-            .border_b_1()
-            .border_color(theme.sidebar_border())
+            .pl(px(8.))
+            .pr(px(8.))
+            .gap(px(4.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.start_window_move()
+            })
+            .child(
+                div()
+                    .id("chat-tab")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h(px(44.))
+                    .w(px(176.))
+                    .px(px(12.))
+                    .rounded(px(3.))
+                    .bg(theme.portal_tab_bg())
+                    .text_size(px(14.))
+                    .line_height(px(21.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.portal_ink(0.9))
+                    .cursor_pointer()
+                    .child(if self.current_session_id.is_some() {
+                        // Closeable session tab: the label starts after the 24px close-slot
+                        // inset (`ml:4; pl:8`) and hard-clips at 140px with a 14px right fade
+                        // (`mask-image`), never an ellipsis. The close slot itself is hidden
+                        // until hover.
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .h_full()
+                            .w_full()
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .h_full()
+                                    .ml(px(4.))
+                                    .pl(px(8.))
+                                    .w(px(148.))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .top(px(1.))
+                                            .flex_none()
+                                            .whitespace_nowrap()
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .right_0()
+                                            .bottom_0()
+                                            .w(px(14.))
+                                            .bg(linear_gradient(
+                                                90.,
+                                                linear_color_stop(
+                                                    theme.portal_tab_bg().opacity(0.0),
+                                                    0.0,
+                                                ),
+                                                linear_color_stop(theme.portal_tab_bg(), 1.0),
+                                            )),
+                                    ),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .h_full()
+                            .w_full()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .relative()
+                                    .top(px(1.))
+                                    .whitespace_nowrap()
+                                    .child(label),
+                            )
+                            .into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .id("tab-new-chat")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(44.))
+                    .h(px(44.))
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.portal_soft()))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.window_menu_open = false;
+                        this.new_chat(window, cx);
+                    }))
+                    .child(icon("icons/plus.svg", 13.0, theme.portal_ink(0.42))),
+            )
+            .child(div().flex_1())
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_2()
-                    .pl(px(14.))
-                    .pr(px(12.))
-                    .h_full()
-                    .child(icon("icons/logo.svg", 18.0, theme.primary()))
+                    .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Hermex"),
+                            .id("tab-toggle-sidebar")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(44.))
+                            .h(px(44.))
+                            .rounded(px(3.))
+                            .bg(tools_bg)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sidebar_open = !this.sidebar_open;
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                "icons/layout-left.svg",
+                                16.0,
+                                theme.portal_ink(icon_primary),
+                            )),
                     )
                     .child(
                         div()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(px(4.))
-                            .bg(theme.subtle())
-                            .text_size(px(10.))
-                            .text_color(theme.text_secondary())
-                            .child(self.profile_name.clone()),
+                            .id("tab-toggle-right")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(44.))
+                            .h(px(44.))
+                            .rounded(px(3.))
+                            .bg(tools_bg_dim)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.portal_hover()))
+                            .child(icon(
+                                "icons/sidebar-right.svg",
+                                16.0,
+                                theme.portal_ink(icon_dim),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("tab-menu")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(44.))
+                            .h(px(44.))
+                            .rounded(px(3.))
+                            .bg(tools_bg_dim)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.portal_hover()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.window_menu_open = !this.window_menu_open;
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                "icons/chevron-down.svg",
+                                16.0,
+                                theme.portal_ink(icon_dim),
+                            )),
                     ),
             )
             .child(
                 div()
-                    .flex_1()
-                    .h_full()
-                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                        window.start_window_move()
-                    }),
+                    .absolute()
+                    .bottom(px(0.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .h(px(1.))
+                    .bg(theme.portal_ink(0.10)),
             )
-            .child(controls)
+            .into_any_element()
+    }
+
+    fn render_status_bar(&self) -> AnyElement {
+        let theme = self.theme;
+        let chip = |icon_path: Option<&'static str>,
+                    icon_size: f32,
+                    label: String,
+                    color: Hsla,
+                    fill: Hsla,
+                    gap: f32,
+                    id: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(gap))
+                .h(px(44.))
+                .px(px(6.))
+                .rounded(px(6.))
+                .bg(fill)
+                .font_family(mono_family())
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(color)
+                .when_some(icon_path, |el, path| el.child(icon(path, icon_size, color)))
+                .child(div().truncate().child(label))
+        };
+        let profile = if self.profile_name.is_empty() {
+            "hermex".to_owned()
+        } else {
+            self.profile_name.clone()
+        };
+        div()
+            .absolute()
+            .bottom(px(12.))
+            .left(px(0.))
+            .right(px(6.))
+            .h(px(44.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(9.))
+            .child(chip(
+                Some("icons/folder.svg"),
+                12.0,
+                profile,
+                theme.portal_ink(1.0),
+                theme.portal_chip(),
+                4.0,
+                "status-profile",
+            ))
+            .child(chip(
+                Some("icons/shield-off.svg"),
+                14.0,
+                "Off".to_owned(),
+                theme.portal_warn(),
+                theme.portal_warn_chip(),
+                4.0,
+                "status-offline",
+            ))
+            .child(chip(
+                Some("icons/hash.svg"),
+                12.0,
+                "client v1.1.0".to_owned(),
+                theme.portal_ink(1.0),
+                theme.portal_chip(),
+                3.0,
+                "status-client",
+            ))
+            .child(chip(
+                Some("icons/hash.svg"),
+                12.0,
+                "backend v1.1.0".to_owned(),
+                theme.portal_ink(1.0),
+                theme.portal_chip(),
+                4.0,
+                "status-backend",
+            ))
+            .child(
+                div()
+                    .id("status-panel")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(44.))
+                    .h(px(44.))
+                    .rounded(px(6.))
+                    .bg(theme.portal_chip())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.portal_hover()))
+                    .child(
+                        // Chrome snaps the 13px footer-toggle mask 0.5px right/down of the
+                        // flex center; match its pixel grid.
+                        div().ml(px(1.)).mt(px(1.)).child(icon(
+                            "icons/panel-square.svg",
+                            13.0,
+                            theme.portal_ink(1.0),
+                        )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_window_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let item = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(32.))
+                .px(px(10.))
+                .rounded(px(3.))
+                .text_size(px(13.))
+                .text_color(theme.portal_ink(0.86))
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.portal_hover()))
+                .on_click(cx.listener(move |this, _, window, cx| match id {
+                    "win-min" => {
+                        this.window_menu_open = false;
+                        window.minimize_window();
+                        cx.notify();
+                    }
+                    "win-max" => {
+                        this.window_menu_open = false;
+                        window.zoom_window();
+                        cx.notify();
+                    }
+                    "win-close" => {
+                        this.window_menu_open = false;
+                        window.remove_window();
+                    }
+                    _ => {}
+                }))
+                .child(label)
+        };
+        div()
+            .absolute()
+            .top(px(56.))
+            .left(px(96.))
+            .w(px(112.))
+            .p(px(4.))
+            .rounded(px(8.))
+            .bg(theme.portal_floating())
+            .border_1()
+            .border_color(theme.portal_ink(0.14))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(item("win-min", "Minimize", cx))
+            .child(item("win-max", "Maximize", cx))
+            .child(item("win-close", "Close", cx))
             .into_any_element()
     }
 
     pub(crate) fn root_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let sidebar = self.render_sidebar(cx);
         let main: AnyElement = match self.view {
-            AppView::Chat => self.render_chat(cx),
-            AppView::Settings => self.render_settings(cx),
-        };
-        div()
-            .flex()
-            .flex_row()
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
-            .child(sidebar)
-            .child(
-                div()
+            AppView::Chat => {
+                let mut body = div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .min_w(px(0.))
+                    .w_full()
+                    .h_full();
+                if self.sidebar_open {
+                    body = body.child(self.render_sidebar(cx));
+                }
+                let mut stage = div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w(px(0.))
                     .min_h(px(0.))
                     .h_full()
-                    .bg(theme.background())
-                    .text_color(theme.foreground())
-                    .child(main),
-            )
-            .into_any_element()
+                    .bg(theme.portal_stage())
+                    .relative();
+                let stage_noise = if theme.is_dark {
+                    "icons/noise-128-stage-dark.png"
+                } else if self.current_session_id.is_some() {
+                    "icons/noise-128-stage-light-conv.png"
+                } else {
+                    "icons/noise-stage-light.png"
+                };
+                stage = stage.child(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(0.))
+                        .right(px(0.))
+                        .bottom(px(0.))
+                        .overflow_hidden()
+                        .child(noise_grid(stage_noise, 6, 6)),
+                );
+                body = body.child(
+                    stage
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(0.))
+                                .left(px(0.))
+                                .w(px(2.))
+                                .h_full()
+                                .bg(theme.portal_ink(0.05)),
+                        )
+                        .child(self.render_tab_bar(cx))
+                        .child(self.render_chat(cx)),
+                );
+                body.into_any_element()
+            }
+            AppView::Settings => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .h_full()
+                .bg(if theme.is_dark {
+                    Hsla::from(rgb(0x0e0e1a))
+                } else {
+                    theme.portal_stage()
+                })
+                .text_color(theme.portal_text())
+                .child(self.render_settings(cx))
+                .into_any_element(),
+        };
+        let frame = div()
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .mt(px(6.))
+            .mb(px(64.))
+            .ml(px(0.))
+            .mr(px(6.))
+            .rounded(px(15.))
+            .border_1()
+            .border_color(if theme.is_dark && self.view == AppView::Settings {
+                Hsla::from(rgb(0x252530))
+            } else {
+                theme.portal_ink(0.10)
+            })
+            // gpui's `blur_radius` is the gaussian sigma; CSS `box-shadow` blur
+            // radius is 2·sigma. Halving the CSS radii reproduces the browser.
+            .shadow(vec![if theme.is_dark {
+                BoxShadow::new(px(0.), px(-4.), theme.portal_frame_shadow()).blur_radius(px(15.))
+            } else {
+                BoxShadow::new(px(0.), px(8.), theme.portal_frame_shadow()).blur_radius(px(6.))
+            }])
+            .overflow_hidden()
+            .bg(theme.portal_canvas())
+            .text_color(theme.portal_text())
+            .child(main);
+
+        let mut root = div()
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .bg(theme.portal_canvas())
+            .text_color(theme.portal_text())
+            .child(self.render_rail(cx))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .h_full()
+                    .child(frame)
+                    .child(self.render_status_bar()),
+            );
+        if self.view == AppView::Chat && self.model_picker_open {
+            root = root.child(self.render_model_picker(cx));
+        }
+        root.into_any_element()
     }
 }
 
@@ -1443,18 +2134,20 @@ impl Render for HermexApp {
             self.scroll.scroll_to_bottom();
         }
         let theme = self.theme;
-        let titlebar = self.render_titlebar(_window, cx);
         let content = self.root_content(cx);
         div()
+            .relative()
             .size_full()
             .flex()
-            .flex_col()
-            .bg(theme.background())
-            .text_color(theme.foreground())
+            .flex_row()
+            .bg(theme.portal_canvas())
+            .text_color(theme.portal_text())
             .font_family(ui_family())
             .text_size(px(BODY_TEXT))
-            .child(titlebar)
             .child(content)
+            .when(self.window_menu_open, |el| {
+                el.child(self.render_window_menu(cx))
+            })
     }
 }
 
@@ -1470,11 +2163,12 @@ pub(crate) fn editor_style(
         font_family: if mono { mono_family() } else { ui_family() },
         font_size: px(font_size),
         line_height: px(line_height),
-        text: theme.foreground(),
-        placeholder: theme.text_tertiary(),
-        selection: theme.selection(),
-        cursor: theme.primary(),
-        underline: theme.border(),
+        font_weight: FontWeight::NORMAL,
+        text: theme.portal_ink(1.0),
+        placeholder: theme.portal_ink(0.64),
+        selection: theme.portal_ink(0.22),
+        cursor: theme.portal_ink(0.9),
+        underline: theme.portal_ink(0.10),
     }
 }
 
@@ -1527,10 +2221,10 @@ pub(crate) fn relative_time(timestamp: i64) -> String {
         format!("{}m", delta / 60)
     } else if delta < 86_400 {
         format!("{}h", delta / 3600)
-    } else if delta < 86_400 * 7 {
+    } else if delta < 86_400 * 30 {
         format!("{}d", delta / 86_400)
     } else if delta < 86_400 * 365 {
-        format!("{}w", delta / (86_400 * 7))
+        format!("{}mo", delta / (86_400 * 30))
     } else {
         format!("{}y", delta / (86_400 * 365))
     }

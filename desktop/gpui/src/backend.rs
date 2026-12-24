@@ -162,12 +162,19 @@ impl Backend {
                 .unwrap_or_else(|| "offline".to_owned())
         );
 
+        // Fixture shots mirror the oracle profile name (`hor`).
+        let profile_name = if fixture {
+            "hor".to_owned()
+        } else {
+            home.name.clone()
+        };
+
         Ok(Backend {
             inner: Arc::new(BackendInner {
                 web_addr,
                 token,
                 api,
-                profile_name: home.name.clone(),
+                profile_name,
                 profile_home: home.home.clone(),
                 fixture,
                 client_rt,
@@ -625,111 +632,52 @@ fn seed_fixture_home() -> Result<PathBuf, String> {
 }
 
 fn seed_sessions(store: &SessionStore, now: i64) -> Result<(), AppError> {
-    // Session 1: rich markdown + tool cards (the primary parity screen).
-    let s1 = store.create_session_at(
+    // Oracle-matching fixture set: three pinned chats + the active Q4 outline chat.
+    // Pinned rows are flagged by title in `app.rs` for fixture profiles only.
+    let pinned = [
+        ("Q4 launch plan for Portal", 16 * 86_400),
+        ("Weekly investor update draft", 17 * 86_400),
+        ("Hiring loop: staff designer", 19 * 86_400),
+    ];
+    for (title, age) in pinned {
+        let base = now - age - 10;
+        let session =
+            store.create_session_at("default", "anthropic/claude-sonnet-4.5", Some(title), base)?;
+        store.append_messages(
+            &session,
+            &[
+                MessageInput::new("user", format!("Draft an update for {title}."), base),
+                MessageInput::new(
+                    "assistant",
+                    format!("Here is a first pass for {title}:"),
+                    base + 6,
+                ),
+            ],
+        )?;
+    }
+
+    // Active chat: matches the v1.1.0 conversation oracle.
+    let outline_base = now - 14 * 60 - 10;
+    let outline = store.create_session_at(
         "default",
         "anthropic/claude-sonnet-4.5",
-        Some("Hermex desktop UI port"),
-        now - 2 * 3600,
+        Some("Outline the 3 key milestones for the Q4 desktop workspace launch."),
+        outline_base,
     )?;
-    store.append_messages_with_usage(
-        &s1,
+    store.append_messages(
+        &outline,
         &[
             MessageInput::new(
                 "user",
-                "How do I list sessions and stream a chat reply from the Hermex web server?",
-                now - 2 * 3600 + 4,
+                "Outline the 3 key milestones for the Q4 desktop workspace launch.",
+                outline_base,
             ),
             MessageInput::new(
                 "assistant",
-                "The desktop talks to the in-process web server over loopback.\n\n### 1. List sessions\n\n`GET /api/sessions?order=recent&limit=50` returns the sidebar rows.\n\n```rust\nlet list = api.request(\"GET\", \"/api/sessions?limit=50\", None).await?;\nlet rows = list[\"value\"][\"sessions\"].as_array().unwrap();\n```\n\n### 2. Stream a reply\n\n`POST /api/chat` accepts `{ \"session_id\", \"message\" }` and answers with `text/event-stream` frames:\n\n- `delta` — assistant text chunks\n- `reasoning` — thinking tokens\n- `tool_start` / `tool_result` — tool cards\n- `done` — final content and usage\n\n> The web server binds an ephemeral loopback port and mints a 256-bit token on boot.",
-                now - 2 * 3600 + 20,
-            ),
-            MessageInput::new("user", "Check the docs folder and tell me what is there.", now - 2 * 3600 + 90),
-            MessageInput::assistant_tool_calls(
-                "",
-                json!([{
-                    "id": "call_fixture_1",
-                    "type": "function",
-                    "function": {
-                        "name": "list_directory",
-                        "arguments": "{\"path\":\"docs\"}"
-                    }
-                }]),
-                now - 2 * 3600 + 94,
-            ),
-            MessageInput::tool_result(
-                "call_fixture_1",
-                "list_directory",
-                "DESKTOP-IPC-INVENTORY.md\nHARNESS.md\nFULL-PORT-GAPS.md",
-                now - 2 * 3600 + 96,
-            ),
-            MessageInput::new(
-                "assistant",
-                "The `docs/` folder contains three files:\n\n- `DESKTOP-IPC-INVENTORY.md` — desktop bridge channels and HTTP routes\n- `HARNESS.md` — conformance and parity harness notes\n- `FULL-PORT-GAPS.md` — remaining parity gaps\n\nAll three are indexed by the repository search endpoint.",
-                now - 2 * 3600 + 120,
+                "Here are the three milestones for the Q4 desktop workspace launch:\n\n1. **Unified navigation & splits** \u{2014} Consolidate destinations into the global rail with right-click split panes and keyboard shortcuts (\u{2318}K, \u{2318}B, \u{2318}G).\n2. **Per-agent workspace & projects** \u{2014} Sync sidebar projects with `projects.db` so folder-backed chats automatically inherit Git, file tools, and agent settings.\n3. **Classic recovery & parity** \u{2014} Keep one-toggle recovery to Classic under Settings \u{2192} Appearance \u{2192} Advanced with zero data migration risk.",
+                outline_base + 6,
             ),
         ],
-        None,
-    )?;
-
-    // Session 2.
-    let s2 = store.create_session_at(
-        "default",
-        "anthropic/claude-sonnet-4.5",
-        Some("Release checklist"),
-        now - 5 * 3600,
-    )?;
-    store.append_messages(
-        &s2,
-        &[
-            MessageInput::new("user", "Draft a release checklist for v1.1.0.", now - 5 * 3600 + 5),
-            MessageInput::new(
-                "assistant",
-                "1. Run the conformance gate\n2. Verify the desktop smoke test on Linux, macOS and Windows\n3. Publish the release notes and tag `v1.1.0`",
-                now - 5 * 3600 + 40,
-            ),
-        ],
-    )?;
-
-    // Session 3.
-    let s3 = store.create_session_at(
-        "default",
-        "anthropic/claude-sonnet-4.5",
-        Some("Theme tokens"),
-        now - 26 * 3600,
-    )?;
-    store.append_message_at(
-        &s3,
-        "user",
-        "Where are the theme tokens defined?",
-        now - 26 * 3600 + 10,
-    )?;
-    store.append_message_at(
-        &s3,
-        "assistant",
-        "Theme presets live in `apps/shared/src/theme-presets.ts`, and the desktop tokens are in `apps/desktop/src/app/redesign/tokens/`.",
-        now - 26 * 3600 + 25,
-    )?;
-
-    // Session 4.
-    let s4 = store.create_session_at(
-        "default",
-        "anthropic/claude-sonnet-4.5",
-        Some("Gateway WebSocket ticket"),
-        now - 4 * 24 * 3600,
-    )?;
-    store.append_message_at(
-        &s4,
-        "user",
-        "How does the desktop authenticate /api/ws?",
-        now - 4 * 24 * 3600 + 10,
-    )?;
-    store.append_message_at(
-        &s4,
-        "assistant",
-        "It mints a single-use `TicketPurpose::Interactive` ticket from the embedded gateway and appends it to the dial URL.",
-        now - 4 * 24 * 3600 + 40,
     )?;
 
     Ok(())

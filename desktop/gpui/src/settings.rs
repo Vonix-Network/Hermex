@@ -1,17 +1,172 @@
 //! Settings view: Appearance, General, Providers & Models, Skills, Cron, Logs, Environment.
 
 use gpui::{
-    div, prelude::*, px, AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled,
+    div, prelude::*, px, rgb, AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled,
 };
 use serde_json::Value;
 
-use crate::app::{HermexApp, SettingsTab};
+use crate::app::{AppView, HermexApp, SettingsTab};
 use crate::icons::icon;
-use crate::style::{mono_family, PAGE_PADDING, RADIUS, SMALL_TEXT};
+use crate::style::{
+    display_font, mono_family, tabular_nums, ui_font, PAGE_PADDING, RADIUS, SMALL_TEXT,
+};
 use crate::theme::{Theme, ThemeMode, PRESET_PALETTES};
+
+#[derive(Clone, Copy)]
+struct SettingsHomeRow {
+    icon: &'static str,
+    title: &'static str,
+    description: &'static str,
+    tab: Option<SettingsTab>,
+    trailing: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+struct SettingsHomeSection {
+    title: &'static str,
+    description: &'static str,
+    rows: &'static [SettingsHomeRow],
+}
+
+const SETTINGS_HOME_SECTIONS: [SettingsHomeSection; 5] = [
+    SettingsHomeSection {
+        title: "Your account and data",
+        description: "Who is signed in, your plan, what you have used, and your past chats.",
+        rows: &[
+            SettingsHomeRow {
+                icon: "icons/users.svg",
+                title: "Account & Plan",
+                description: "Your Nous account, plan and billing",
+                tab: Some(SettingsTab::General),
+                trailing: None,
+            },
+            SettingsHomeRow {
+                icon: "icons/coins.svg",
+                title: "Usage",
+                description: "How much AI you have used, by model and by agent",
+                tab: Some(SettingsTab::Logs),
+                trailing: None,
+            },
+            SettingsHomeRow {
+                icon: "icons/archive.svg",
+                title: "Chats & History",
+                description: "Archiving old chats, and where new chats start",
+                tab: Some(SettingsTab::General),
+                trailing: None,
+            },
+            SettingsHomeRow {
+                icon: "icons/upload.svg",
+                title: "Backup & Transfer",
+                description: "Back up your settings, or move them to another computer",
+                tab: Some(SettingsTab::Environment),
+                trailing: None,
+            },
+        ],
+    },
+    SettingsHomeSection {
+        title: "Models",
+        description: "Choose the main model, backup fallbacks, subagents, and provider keys.",
+        rows: &[
+            SettingsHomeRow {
+                icon: "icons/cpu.svg",
+                title: "Models & fallbacks",
+                description:
+                    "Main model, fallback chain, subagent delegation, and auxiliary models",
+                tab: Some(SettingsTab::Providers),
+                trailing: None,
+            },
+            SettingsHomeRow {
+                icon: "icons/zap.svg",
+                title: "Providers & Keys",
+                description:
+                    "Manage the accounts and API keys the active agent uses to access AI models.",
+                tab: Some(SettingsTab::Providers),
+                trailing: None,
+            },
+        ],
+    },
+    SettingsHomeSection {
+        title: "Look and feel",
+        description: "How Hermex looks, and how it gets your attention.",
+        rows: &[
+            SettingsHomeRow {
+                icon: "icons/colors-swatch.svg",
+                title: "Appearance",
+                description: "Light or dark, text size, language and background",
+                tab: Some(SettingsTab::Appearance),
+                trailing: None,
+            },
+            SettingsHomeRow {
+                icon: "icons/bell.svg",
+                title: "Notifications",
+                description: "Alerts when Hermex needs you, and its sounds",
+                tab: Some(SettingsTab::Appearance),
+                trailing: None,
+            },
+            SettingsHomeRow {
+                icon: "icons/keyboard.svg",
+                title: "Keyboard Shortcuts",
+                description: "Keys for common actions, and how to change them",
+                tab: Some(SettingsTab::General),
+                trailing: None,
+            },
+        ],
+    },
+    SettingsHomeSection {
+        title: "Your computers",
+        description: "Where your agents run, and whether Hermex is running well there.",
+        rows: &[
+            SettingsHomeRow {
+                icon: "icons/server.svg",
+                title: "Machines",
+                description: "Computers your agents run on, and connecting more of them",
+                tab: Some(SettingsTab::Environment),
+                trailing: None,
+            },
+            SettingsHomeRow {
+                icon: "icons/chart-line.svg",
+                title: "System",
+                description: "Check that Hermex is running well on this computer, and fix problems",
+                tab: Some(SettingsTab::Logs),
+                trailing: None,
+            },
+        ],
+    },
+    SettingsHomeSection {
+        title: "Help and advanced",
+        description:
+            "Updates, guides, and options for power users. Most people never need Advanced.",
+        rows: &[
+            SettingsHomeRow {
+                icon: "icons/circle-info.svg",
+                title: "About & Updates",
+                description: "Your version, and getting the latest one",
+                tab: Some(SettingsTab::General),
+                trailing: None,
+            },
+            SettingsHomeRow {
+                icon: "icons/book-open.svg",
+                title: "Documentation",
+                description: "Guides and answers on the Hermex website",
+                tab: None,
+                trailing: Some("icons/external-link.svg"),
+            },
+            SettingsHomeRow {
+                icon: "icons/settings-cog.svg",
+                title: "Advanced",
+                description: "Startup, limits, import and export, and other technical options",
+                tab: Some(SettingsTab::Environment),
+                trailing: None,
+            },
+        ],
+    },
+];
 
 impl HermexApp {
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.settings_tab == SettingsTab::Home {
+            return self.render_settings_home(cx);
+        }
         let theme = &self.theme;
         let header = div()
             .flex()
@@ -52,7 +207,33 @@ impl HermexApp {
             .gap(px(2.))
             .p(px(10.))
             .border_r_1()
-            .border_color(theme.border());
+            .border_color(theme.border())
+            .child(
+                div()
+                    .id("settings-tab-home")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings_tab = SettingsTab::Home;
+                        cx.notify();
+                    }))
+                    .child(icon("icons/settings.svg", 14.0, theme.text_secondary()))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(theme.text_secondary())
+                            .child("All settings"),
+                    ),
+            )
+            .child(div().h(px(1.)).w_full().my(px(4.)).bg(theme.border()));
         for tab in SettingsTab::ALL {
             let active = self.settings_tab == tab;
             rail = rail.child(
@@ -103,6 +284,7 @@ impl HermexApp {
         }
 
         let content = match self.settings_tab {
+            SettingsTab::Home => self.render_settings_home(cx),
             SettingsTab::Appearance => self.render_appearance(cx),
             SettingsTab::General => self.render_general(cx),
             SettingsTab::Providers => self.render_providers(cx),
@@ -136,6 +318,386 @@ impl HermexApp {
                             .h_full()
                             .overflow_y_scroll()
                             .child(div().max_w(px(820.)).px(px(24.)).py(px(20.)).child(content)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_settings_home(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = &self.theme;
+        let primary = theme.portal_text();
+        let banner_bg: gpui::Hsla = if theme.is_dark {
+            gpui::Hsla::from(rgb(0x0c0c30))
+        } else {
+            rgb(0x0000f2).opacity(0.10).into()
+        };
+        let card_bg: gpui::Hsla = if theme.is_dark {
+            rgb(0x16162e).into()
+        } else {
+            rgb(0xffffff).into()
+        };
+
+        // Settings display title: Oswald 40/48 with the browser's -1px
+        // display tracking, one fixed advance per glyph (gpui has no
+        // letter-spacing).
+        let mut title_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .text_color(primary)
+            .whitespace_nowrap();
+        for (ch, advance) in [
+            ('S', 473u32),
+            ('e', 421),
+            ('t', 308),
+            ('t', 308),
+            ('i', 229),
+            ('n', 439),
+            ('g', 441),
+            ('s', 374),
+        ] {
+            title_row = title_row.child(
+                div()
+                    .flex_none()
+                    .w(px(advance as f32 / 1000. * 40. - 1.0))
+                    .child(ch.to_string()),
+            );
+        }
+        let heading = div()
+            .font(display_font(FontWeight::NORMAL))
+            .text_size(px(40.))
+            .line_height(px(48.))
+            .child(title_row);
+
+        let search = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .w(px(288.))
+            .h(px(44.))
+            .gap(px(8.))
+            .px(px(12.))
+            .rounded(px(3.))
+            .border_1()
+            .border_color(theme.portal_ink(0.24))
+            .bg(if theme.is_dark {
+                gpui::Hsla::from(rgb(0x161621))
+            } else {
+                theme.portal_ink(0.04)
+            })
+            .child(icon("icons/search.svg", 16., theme.portal_ink(0.7)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font(ui_font(FontWeight::MEDIUM))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(theme.portal_ink(0.7))
+                    .child("Search settings…"),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font(ui_font(FontWeight::MEDIUM))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .font_features(tabular_nums())
+                    .text_color(theme.portal_ink(0.64))
+                    .child("Ctrl K"),
+            );
+
+        let header = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(578.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .child(heading)
+                    .child(search),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .w_full()
+                    .font(ui_font(FontWeight::MEDIUM))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(theme.portal_ink(0.72))
+                    .child(
+                        "How Hermex works for you, across every agent. Settings for a \
+                         single agent live on that agent’s page.",
+                    ),
+            );
+
+        let banner = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(22.))
+            .w(px(626.))
+            .ml(px(-24.))
+            .flex_none()
+            .rounded(px(15.))
+            .bg(banner_bg)
+            .px(px(24.))
+            .py(px(24.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .font(ui_font(FontWeight::SEMIBOLD))
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .text_color(primary)
+                            .child("These settings apply to every agent"),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .top(px(-2.))
+                            .font(ui_font(FontWeight::MEDIUM))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(theme.portal_ink(0.7))
+                            .child(
+                                "Each agent also has its own settings: its AI model, \
+                                 instructions, tools, and when it asks you first. Change \
+                                 those on the agent’s page.",
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_none()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .id("settings-banner-dismiss")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_none()
+                            .w(px(52.2))
+                            .h(px(44.))
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_banner_dismissed = true;
+                                cx.notify();
+                            }))
+                            .font(ui_font(FontWeight::SEMIBOLD))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(theme.portal_ink(0.7))
+                            .child(div().relative().left(px(1.)).top(px(-1.)).child("Got it")),
+                    )
+                    .child(
+                        div()
+                            .id("settings-banner-agent")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_none()
+                            .w(px(136.2))
+                            .h(px(44.))
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.view = AppView::Chat;
+                                cx.notify();
+                            }))
+                            .border_1()
+                            .border_color(theme.portal_ink(0.18))
+                            .bg(if theme.is_dark {
+                                gpui::Hsla::from(rgb(0x171739))
+                            } else {
+                                theme.portal_ink(0.05)
+                            })
+                            .font(ui_font(FontWeight::SEMIBOLD))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(primary)
+                            .child(
+                                div()
+                                    .relative()
+                                    .left(px(1.))
+                                    .top(px(-1.))
+                                    .child("Go to agent settings"),
+                            ),
+                    ),
+            );
+
+        let mut sections = div()
+            .flex()
+            .flex_col()
+            .w(px(578.))
+            .gap(px(40.))
+            .pt(px(8.))
+            .pb(px(32.))
+            .when(!self.settings_banner_dismissed, |el| el.child(banner));
+
+        for section in &SETTINGS_HOME_SECTIONS {
+            let head = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .font(ui_font(FontWeight::SEMIBOLD))
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .text_color(theme.portal_ink(0.8))
+                        .child(section.title),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .top(px(-2.))
+                        .font(ui_font(FontWeight::MEDIUM))
+                        .text_size(px(12.))
+                        .line_height(px(16.8))
+                        .text_color(theme.portal_ink(0.64))
+                        .child(section.description),
+                );
+
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .w(px(626.))
+                .ml(px(-24.))
+                .rounded(px(15.))
+                .bg(card_bg)
+                .px(px(24.))
+                .py(px(8.));
+            for (index, row) in section.rows.iter().enumerate() {
+                let id = gpui::SharedString::from(format!("settings-home-row-{}", row.title));
+                let mut row_el = div()
+                    .id(id)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .gap(px(12.))
+                    .py(px(12.))
+                    .when(index == 1, |el| el.pb(px(13.)))
+                    .when(index > 0, |el| {
+                        el.border_t_1().border_color(theme.portal_ink(0.10))
+                    })
+                    .child(icon(row.icon, 16., theme.portal_ink(0.7)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .font(ui_font(FontWeight::SEMIBOLD))
+                                    .text_size(px(14.))
+                                    .line_height(px(19.6))
+                                    .text_color(primary)
+                                    .child(row.title),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .top(px(match index {
+                                        1 | 3 => -2.,
+                                        _ => -3.,
+                                    }))
+                                    .font(ui_font(FontWeight::MEDIUM))
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(theme.portal_ink(0.64))
+                                    .child(row.description),
+                            ),
+                    )
+                    .child(icon(
+                        row.trailing.unwrap_or("icons/chevron-right.svg"),
+                        16.,
+                        theme.portal_ink(0.64),
+                    ));
+                if let Some(tab) = row.tab {
+                    row_el =
+                        row_el
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings_tab = tab;
+                                cx.notify();
+                            }));
+                }
+                card = card.child(row_el);
+            }
+
+            sections = sections.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap(px(12.))
+                    .child(head)
+                    .child(card),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .w_full()
+            .h_full()
+            .pt(px(48.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .flex_none()
+                    .w_full()
+                    .pr(px(14.))
+                    .mb(px(24.))
+                    .child(header),
+            )
+            .child(
+                div()
+                    .id("settings-home-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .w_full()
+                            .pr(px(14.))
+                            .child(sections),
                     ),
             )
             .into_any_element()

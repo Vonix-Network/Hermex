@@ -44,7 +44,7 @@ enum Block {
 
 /// Render markdown into a column of blocks.
 pub fn render_markdown(text: &str, theme: &Theme) -> Vec<AnyElement> {
-    render_blocks(text, theme, theme.foreground())
+    render_blocks(text, theme, theme.portal_ink(1.0))
 }
 
 fn render_blocks(text: &str, theme: &Theme, base_color: Hsla) -> Vec<AnyElement> {
@@ -99,6 +99,10 @@ fn render_block(block: Block, theme: &Theme, base_color: Hsla) -> AnyElement {
             .children(render_blocks(&text, theme, theme.text_secondary()))
             .into_any_element(),
         Block::List { ordered, items } => {
+            // Oracle: `ol { padding-left: 18px; margin: 4px 0 }`, `li { padding-left: 2px;
+            // margin: 2px 0 }` with the browser marker outside the li box. Reproduce with an
+            // 17px right-aligned marker column + 3px gap so item text starts at +20px
+            // (li x595 + 2px padding) and wrapped lines align to that column.
             let mut children = Vec::with_capacity(items.len());
             let mut counter = 0usize;
             for item in items {
@@ -120,13 +124,15 @@ fn render_block(block: Block, theme: &Theme, base_color: Hsla) -> AnyElement {
                         .flex()
                         .flex_row()
                         .w_full()
-                        .pl(px(depth as f32 * 16.))
-                        .gap(px(8.))
+                        .pl(px(depth as f32 * 20.))
+                        .gap(px(3.))
                         .child(
                             div()
-                                .w(px(20.))
+                                .w(px(17.))
                                 .flex_none()
-                                .text_color(theme.text_tertiary())
+                                .flex()
+                                .justify_end()
+                                .text_color(theme.portal_ink(0.56))
                                 .child(marker),
                         )
                         .child(div().flex_1().min_w(px(0.)).child(inline_text(
@@ -141,7 +147,8 @@ fn render_block(block: Block, theme: &Theme, base_color: Hsla) -> AnyElement {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(3.25))
+                .pb(px(4.))
                 .children(children)
                 .into_any_element()
         }
@@ -558,10 +565,11 @@ fn inline_text(text: &str, theme: &Theme, base_color: Hsla, base: InlineStyle) -
     let plain: String = merged.iter().map(|(text, _)| text.as_str()).collect();
     let mut runs = Vec::with_capacity(merged.len());
     for (text, style) in &merged {
+        // Oracle prose is fw500 (Mona Sans medium); `<strong>` is fw600 (semibold).
         let weight = if style.bold {
-            FontWeight::BOLD
+            FontWeight::SEMIBOLD
         } else {
-            FontWeight::NORMAL
+            FontWeight::MEDIUM
         };
         let mut font = if style.code {
             mono_font(weight)
@@ -571,7 +579,13 @@ fn inline_text(text: &str, theme: &Theme, base_color: Hsla, base: InlineStyle) -
         if style.italic {
             font.style = FontStyle::Italic;
         }
-        let color = if style.link {
+        let color = if style.code {
+            if theme.is_dark {
+                rgb(0xffffff).opacity(0.88).into()
+            } else {
+                rgb(0x141414).opacity(0.88).into()
+            }
+        } else if style.link {
             theme.primary()
         } else {
             base_color
@@ -580,7 +594,9 @@ fn inline_text(text: &str, theme: &Theme, base_color: Hsla, base: InlineStyle) -
             len: text.len(),
             font,
             color,
-            background_color: style.code.then(|| theme.subtle()),
+            background_color: style
+                .code
+                .then(|| theme.portal_ink(if theme.is_dark { 0.05 } else { 0.02 })),
             underline: style.link.then(|| UnderlineStyle {
                 color: Some(color),
                 thickness: px(1.),

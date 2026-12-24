@@ -13,21 +13,13 @@ pub const F_FOREGROUND: usize = 1;
 pub const F_CARD: usize = 2;
 pub const F_MUTED: usize = 4;
 pub const F_MUTED_FG: usize = 5;
-pub const F_POPOVER: usize = 6;
-pub const F_POPOVER_FG: usize = 7;
 pub const F_PRIMARY: usize = 8;
 pub const F_PRIMARY_FG: usize = 9;
-pub const F_SECONDARY: usize = 10;
 pub const F_ACCENT: usize = 12;
 pub const F_BORDER: usize = 14;
-pub const F_RING: usize = 16;
-pub const F_COMPOSER_RING: usize = 19;
 pub const F_DESTRUCTIVE: usize = 20;
 pub const F_SIDEBAR_BG: usize = 22;
 pub const F_SIDEBAR_BORDER: usize = 23;
-pub const F_USER_BUBBLE: usize = 24;
-pub const F_USER_BUBBLE_BORDER: usize = 25;
-
 pub struct PresetEntry {
     pub name: &'static str,
     pub light: [u32; FIELD_COUNT],
@@ -283,17 +275,8 @@ impl Theme {
     pub fn card(&self) -> Hsla {
         self.c(F_CARD)
     }
-    pub fn muted(&self) -> Hsla {
-        self.c(F_MUTED)
-    }
     pub fn muted_fg(&self) -> Hsla {
         self.c(F_MUTED_FG)
-    }
-    pub fn popover(&self) -> Hsla {
-        self.c(F_POPOVER)
-    }
-    pub fn popover_fg(&self) -> Hsla {
-        self.c(F_POPOVER_FG)
     }
     pub fn primary(&self) -> Hsla {
         self.c(F_PRIMARY)
@@ -301,17 +284,11 @@ impl Theme {
     pub fn primary_fg(&self) -> Hsla {
         self.c(F_PRIMARY_FG)
     }
-    pub fn secondary(&self) -> Hsla {
-        self.c(F_SECONDARY)
-    }
     pub fn accent(&self) -> Hsla {
         self.c(F_ACCENT)
     }
     pub fn border(&self) -> Hsla {
         self.c(F_BORDER)
-    }
-    pub fn composer_ring(&self) -> Hsla {
-        self.c(F_COMPOSER_RING)
     }
     pub fn destructive(&self) -> Hsla {
         self.c(F_DESTRUCTIVE)
@@ -322,11 +299,9 @@ impl Theme {
     pub fn sidebar_border(&self) -> Hsla {
         self.c(F_SIDEBAR_BORDER)
     }
+    /// User-message bubble fill: `--dt-user-bubble` = ink at 5% (dark) / 3% (light).
     pub fn user_bubble(&self) -> Hsla {
-        self.c(F_USER_BUBBLE)
-    }
-    pub fn user_bubble_border(&self) -> Hsla {
-        self.c(F_USER_BUBBLE_BORDER)
+        self.portal_ink(if self.is_dark { 0.05 } else { 0.03 })
     }
 
     // Derived interaction tokens (same alpha ladder the upstream CSS uses).
@@ -345,9 +320,6 @@ impl Theme {
     pub fn subtle(&self) -> Hsla {
         self.c_op(F_FOREGROUND, if self.is_dark { 0.05 } else { 0.035 })
     }
-    pub fn selection(&self) -> Hsla {
-        self.c_op(F_RING, 0.28)
-    }
     pub fn code_bg(&self) -> Hsla {
         self.c(F_MUTED)
     }
@@ -359,6 +331,206 @@ impl Theme {
             gpui::hsla(0.36, 0.62, 0.52, 1.0)
         } else {
             gpui::hsla(0.36, 0.62, 0.34, 1.0)
+        }
+    }
+
+    // ---------------------------------------------------------- portal shell tokens
+    // Fixed redesign palette (dark #06060a/#07071a family, light #f2f2f2 family)
+    // keyed off the resolved mode, independent of the user's preset.
+
+    /// Base foreground ink (`#f2f2f2` dark, `#171718` light).
+    pub fn portal_ink(&self, alpha: f32) -> Hsla {
+        if self.is_dark {
+            rgb(0xf2f2f2).opacity(alpha).into()
+        } else {
+            rgb(0x171718).opacity(alpha).into()
+        }
+    }
+
+    /// Primary ink at 98% (brand text, headings).
+    pub fn portal_text(&self) -> Hsla {
+        self.portal_ink(1.0)
+    }
+
+    /// Window canvas behind the rail and tab bar.
+    pub fn portal_canvas(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x050509).into()
+        } else {
+            rgb(0xf2f2f2).into()
+        }
+    }
+
+    /// Global nav rail background.
+    pub fn portal_rail(&self) -> Hsla {
+        self.portal_canvas()
+    }
+
+    /// Chat sidebar background.
+    pub fn portal_sidebar(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x10101c).into()
+        } else {
+            rgb(0xffffff).into()
+        }
+    }
+
+    /// Opaque device-group surface (`ink` at 2% over the sidebar).
+    pub fn portal_machine_fill(&self) -> Hsla {
+        self.portal_ink(0.02)
+    }
+
+    /// Chat / page stage background.
+    pub fn portal_stage(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x0d0d1a).into()
+        } else {
+            rgb(0xf6f6f7).into()
+        }
+    }
+
+    /// Active pane-tab background (`--tab-bg` = ink 10% composited over the stage), opaque so
+    /// the right-edge title fade can gradient into it.
+    pub fn portal_tab_bg(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x242430).into()
+        } else {
+            rgb(0xdfdfe0).into()
+        }
+    }
+
+    /// Workspace frame / composer shadow.
+    pub fn portal_frame_shadow(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x000000).opacity(0.20).into()
+        } else {
+            rgb(0x121426).opacity(0.10).into()
+        }
+    }
+
+    /// Opaque composer card fill.
+    pub fn portal_composer(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x17172f).into()
+        } else {
+            rgb(0xffffff).into()
+        }
+    }
+
+    /// Floating menu / popover fill.
+    pub fn portal_floating(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x202033).into()
+        } else {
+            rgb(0xffffff).into()
+        }
+    }
+
+    /// Divider / hairline.
+    pub fn portal_hairline(&self) -> Hsla {
+        self.portal_ink(if self.is_dark { 0.08 } else { 0.10 })
+    }
+
+    /// Brand ink for thin marks/links (lightened on dark).
+    pub fn portal_brand_ink(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x8585ff).into()
+        } else {
+            rgb(0x0000f2).into()
+        }
+    }
+
+    /// Brand-tinted pill background (`raw-brand-10` light, `raw-brand-25` dark).
+    pub fn portal_brand_selected(&self) -> Hsla {
+        rgb(0x0000f2)
+            .opacity(if self.is_dark { 0.25 } else { 0.10 })
+            .into()
+    }
+
+    /// Connected / online ink.
+    pub fn portal_online(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x00f279).opacity(0.6).into()
+        } else {
+            rgb(0x0f6d4a).into()
+        }
+    }
+
+    /// Warning / offline amber.
+    pub fn portal_warn(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0xf2c230).into()
+        } else {
+            rgb(0x8a4b00).into()
+        }
+    }
+
+    /// Warning chip fill (warm brown in dark mode).
+    pub fn portal_warn_chip(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x2e2723).into()
+        } else {
+            rgb(0xebe2d7).into()
+        }
+    }
+
+    /// Status-bar / control chip fill.
+    pub fn portal_chip(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x0d0d21).into()
+        } else {
+            rgb(0xffffff).opacity(0.60).into()
+        }
+    }
+
+    /// Selected nav / tab / pill fill (ink at 10%).
+    pub fn portal_selected(&self) -> Hsla {
+        self.portal_ink(0.10)
+    }
+
+    /// Soft control / button fill (ink at 5%).
+    pub fn portal_soft(&self) -> Hsla {
+        self.portal_ink(0.05)
+    }
+
+    /// Hover fill (ink at 7%).
+    pub fn portal_hover(&self) -> Hsla {
+        self.portal_ink(0.07)
+    }
+
+    /// Selected chat pill in the dark portal sidebar (`#1f202c` Solid Slate D).
+    pub fn portal_slate_selected(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x1f202c).into()
+        } else {
+            rgb(0xdadaf7).into()
+        }
+    }
+
+    /// Top inner highlight on the selected chat pill.
+    pub fn portal_slate_highlight(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0xf2f2f2).opacity(0.14).into()
+        } else {
+            rgb(0x0000f2).opacity(0.14).into()
+        }
+    }
+
+    /// Inner rim on the selected chat pill.
+    pub fn portal_slate_rule(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0xf2f2f2).opacity(0.16).into()
+        } else {
+            rgb(0x8888f6).into()
+        }
+    }
+
+    /// Short drop under the selected chat pill.
+    pub fn portal_slate_shadow(&self) -> Hsla {
+        if self.is_dark {
+            rgb(0x000000).opacity(0.45).into()
+        } else {
+            rgb(0x000000).opacity(0.15).into()
         }
     }
 }

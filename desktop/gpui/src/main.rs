@@ -96,6 +96,30 @@ fn main() {
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
             init_key_bindings(cx);
+            cx.set_text_rendering_mode(gpui::TextRenderingMode::Subpixel);
+            let fonts: Vec<std::borrow::Cow<'static, [u8]>> = vec![
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/MonaSans-Regular.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/MonaSans-Medium.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/MonaSans-SemiBold.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!(
+                    "../assets/fonts/MonaSans-SemiBoldItalic.ttf"
+                )),
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/MonaSans-Bold.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Oswald-Regular.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/NotoSansThai.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!(
+                    "../assets/fonts/JetBrainsMono-Regular.ttf"
+                )),
+                std::borrow::Cow::Borrowed(include_bytes!(
+                    "../assets/fonts/JetBrainsMono-Bold.ttf"
+                )),
+                std::borrow::Cow::Borrowed(include_bytes!(
+                    "../assets/fonts/JetBrainsMono-Italic.ttf"
+                )),
+            ];
+            if let Err(error) = cx.text_system().add_fonts(fonts) {
+                eprintln!("hermex-gpui: font registration failed: {error}");
+            }
             let window_size = gpui::size(px(width), px(height));
             let window_options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

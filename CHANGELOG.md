@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **GPUI desktop portal redesign (1:1 Hermes Desktop v1.1.0 shell, branded `Hermex` /
+  `ZERYN AGENTS`)**: replaced the generic GPUI layout with the upstream portal shell — 48px
+  frameless titlebar, 200px global nav rail, 340px Chats sidebar with `Hermex` wordmark,
+  pinned/recent/agent rows, top tab bar, textured stage and rail/sidebar noise tiles, bundled
+  Oswald/Mona Sans/JetBrains Mono fonts, portal icon/artwork assets, restyled conversation
+  transcript/composer, landing hero, 10-preset settings overview, and model picker. Added real
+  oracle parity: captured six Hermes Desktop v1.1.0 renders into `desktop/gpui/parity/oracle/`
+  (with provenance/DOM snapshots), `parity/oracle_compare.sh` produces side-by-side/diff artifacts
+  and metrics (`PARITY.md`: MAE 1.20–2.33/255, RMSE similarity 0.947–0.967), refreshed the 12-shot
+  baseline gate, and removed dead theme/style/editor code (fmt/clippy/test clean).
 - **Native GPUI desktop shell (`desktop/gpui`, binary `hermex-gpui`)**: pure-Rust GUI on
   `gpui =0.3.0` (nightly toolchain) as a standalone crate beside the untouched Tauri shell and
   root workspace. Starts the in-process Hermex web server + gateway, renders a frameless Hermex

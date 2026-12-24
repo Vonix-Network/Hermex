@@ -2,42 +2,40 @@
 
 use gpui::{font, Font, FontWeight, SharedString};
 
-/// Height of the custom window titlebar, in logical pixels.
-pub const TITLEBAR_HEIGHT: f32 = 40.0;
-/// Sidebar width from upstream `styles.css` (`--sidebar-width: 14.8125rem` at 16px root).
-pub const SIDEBAR_WIDTH: f32 = 237.0;
-/// Base body font size (upstream `body { font-size: 0.8125rem }`).
-pub const BODY_TEXT: f32 = 13.0;
-/// Upstream body line-height: 0.8125rem * 1.55.
-pub const BODY_LINE_HEIGHT: f32 = 20.15;
+/// Height of the workspace tab bar, in logical pixels (portal titlebar band).
+pub const TITLEBAR_HEIGHT: f32 = 48.0;
+/// Global navigation rail width.
+pub const RAIL_WIDTH: f32 = 200.0;
+/// Chat sidebar width inside the workspace frame.
+pub const SIDEBAR_WIDTH: f32 = 340.0;
+/// Base body font size (redesign `--portal-type-body-size`).
+pub const BODY_TEXT: f32 = 14.0;
 /// Secondary/small UI text.
-pub const SMALL_TEXT: f32 = 11.5;
-/// Default control corner radius (upstream `--radius` family around 8px).
-pub const RADIUS: f32 = 8.0;
+pub const SMALL_TEXT: f32 = 12.0;
+/// Default control corner radius (portal control radius 3px; cards use larger radii).
+pub const RADIUS: f32 = 3.0;
 /// Standard horizontal page padding.
 pub const PAGE_PADDING: f32 = 20.0;
 
-/// UI sans family. Inter/JetBrains are not bundled in this build; use platform-native UI
-/// fonts so text shaping works on the three CI targets without shipping font binaries.
+/// UI sans family: Mona Sans (bundled OFL stand-in for Aeonik, registered in `main.rs`).
 pub fn ui_family() -> SharedString {
-    if cfg!(target_os = "macos") {
-        ".SystemUIFont".into()
-    } else if cfg!(windows) {
-        "Segoe UI".into()
-    } else {
-        "DejaVu Sans".into()
-    }
+    "Mona Sans".into()
 }
 
 /// Monospace family for code blocks, tool IO, and terminal-like surfaces.
 pub fn mono_family() -> SharedString {
-    if cfg!(target_os = "macos") {
-        "Menlo".into()
-    } else if cfg!(windows) {
-        "Consolas".into()
-    } else {
-        "DejaVu Sans Mono".into()
-    }
+    "JetBrains Mono".into()
+}
+
+/// Display family (H1s, wordmark, panel titles): Oswald.
+pub fn display_family() -> SharedString {
+    "Oswald".into()
+}
+
+pub fn display_font(weight: FontWeight) -> Font {
+    let mut font = font(display_family());
+    font.weight = weight;
+    font
 }
 
 pub fn ui_font(weight: FontWeight) -> Font {
@@ -50,6 +48,11 @@ pub fn mono_font(weight: FontWeight) -> Font {
     let mut font = font(mono_family());
     font.weight = weight;
     font
+}
+
+/// `font-variant-numeric: tabular-nums` for metadata/timestamps.
+pub fn tabular_nums() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".to_owned(), 1)]))
 }
 
 /// Common window size used for parity screenshots.

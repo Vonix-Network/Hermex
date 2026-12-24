@@ -302,12 +302,26 @@ $launchShortcut.WindowStyle = 1
 $launchShortcut.Description = "Hermex Desktop"
 $launchShortcut.Save()
 
+$chatShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermex Chat.lnk"))
+$chatShortcut.TargetPath = $TargetExe
+$chatShortcut.WorkingDirectory = $InstallDir
+$chatShortcut.WindowStyle = 1
+$chatShortcut.Description = "Open Hermex Chat"
+$chatShortcut.Save()
+
 $cliShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermex CLI.lnk"))
-$cliShortcut.TargetPath = $StartCmd
+$cliShortcut.TargetPath = $TargetExe
 $cliShortcut.WorkingDirectory = $InstallDir
-$cliShortcut.WindowStyle = 7
-$cliShortcut.Description = "Start Hermex gateway and open the classic browser dashboard"
+$cliShortcut.WindowStyle = 1
+$cliShortcut.Description = "Open Hermex Chat (legacy CLI shortcut name)"
 $cliShortcut.Save()
+
+$dashboardShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermex Dashboard.lnk"))
+$dashboardShortcut.TargetPath = $StartCmd
+$dashboardShortcut.WorkingDirectory = $InstallDir
+$dashboardShortcut.WindowStyle = 7
+$dashboardShortcut.Description = "Start Hermex gateway and open the classic browser dashboard"
+$dashboardShortcut.Save()
 
 $trayShortcut = $wsh.CreateShortcut((Join-Path $StartMenuDir "Hermex Tray.lnk"))
 $trayShortcut.TargetPath = "powershell.exe"
@@ -316,7 +330,7 @@ $trayShortcut.WorkingDirectory = $InstallDir
 $trayShortcut.WindowStyle = 7
 $trayShortcut.Description = "Hermex tray menu"
 $trayShortcut.Save()
-Write-Host "Created Start Menu shortcuts in $StartMenuDir (Hermex Desktop default; Hermex CLI; Hermex Tray)"
+Write-Host "Created Start Menu shortcuts in $StartMenuDir (Hermex Desktop default; Hermex Chat; Hermex CLI; Hermex Dashboard; Hermex Tray)"
 
 if ($Autostart) {
     $registered = $false
@@ -356,4 +370,4 @@ if ($Tray) {
 }
 
 Write-Host "Run '$TargetExe --version' to verify. Profile home: $ProfileDir"
-Write-Host "Start Hermex Desktop from the Start Menu ('Hermex'), or the classic dashboard with '$StartCmd'."
+Write-Host "Start Hermex Desktop from the Start Menu ('Hermex'), open Hermex Chat ('Hermex Chat' / 'Hermex CLI'), or open the browser dashboard ('Hermex Dashboard')."

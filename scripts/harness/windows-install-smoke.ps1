@@ -402,7 +402,7 @@ try {
     Assert-Condition ((Get-TreeSnapshot $HermesHomeDir) -eq $hermesHomeSnapshotBefore) "installer left dummy .hermes profile unchanged"
     Assert-Condition ((Get-TreeSnapshot $SandboxStartMenuHermes) -eq $script:StartMenuHermesSnapshotBefore) "installer left dummy Hermes Start Menu folder unchanged"
 
-    foreach ($shortcut in @("Hermex.lnk", "Hermex CLI.lnk", "Hermex Tray.lnk")) {
+    foreach ($shortcut in @("Hermex.lnk", "Hermex Chat.lnk", "Hermex CLI.lnk", "Hermex Dashboard.lnk", "Hermex Tray.lnk")) {
         Assert-Condition (Test-Path -LiteralPath (Join-Path $SandboxStartMenuHermex $shortcut) -PathType Leaf) "Start Menu shortcut created: $shortcut"
     }
     Assert-Condition (-not (Test-Path -LiteralPath $SandboxStartupHermex)) "default install did not create Startup Hermex.lnk"
@@ -420,6 +420,31 @@ try {
     Assert-Condition ($versionResult.ExitCode -eq 0) "installed hermex.exe --version exits 0"
     Assert-Condition ($versionResult.Stdout -match [regex]::Escape("Hermex v$ExpectedVersion")) "installed hermex.exe --version reports Hermex v$ExpectedVersion"
     Assert-Condition ($versionResult.Stdout -notmatch "/home/vibegonex") "installed hermex.exe --version does not leak the build-host path"
+
+    Write-Step "Run installed CLI chat smoke (piped /exit)"
+    $chatPsi = New-Object System.Diagnostics.ProcessStartInfo
+    $chatPsi.FileName = $installedCli
+    $chatPsi.Arguments = "--provider mock --repl"
+    $chatPsi.UseShellExecute = $false
+    $chatPsi.RedirectStandardInput = $true
+    $chatPsi.RedirectStandardOutput = $true
+    $chatPsi.RedirectStandardError = $true
+    $chatPsi.CreateNoWindow = $true
+    $chatPsi.WorkingDirectory = $SandboxHome
+    $chatProc = New-Object System.Diagnostics.Process
+    $chatProc.StartInfo = $chatPsi
+    try {
+        [void]$chatProc.Start()
+        $chatProc.StandardInput.WriteLine("/exit")
+        $chatProc.StandardInput.Close()
+        $chatOut = $chatProc.StandardOutput.ReadToEnd()
+        $chatErr = $chatProc.StandardError.ReadToEnd()
+        $chatProc.WaitForExit()
+        Assert-Condition ($chatProc.ExitCode -eq 0) "installed hermex.exe chat smoke exits 0 (stderr: $chatErr)"
+        Assert-Condition ($chatOut -match "hermex> ") "installed hermex.exe chat smoke prints the Hermex prompt"
+    } finally {
+        $chatProc.Dispose()
+    }
 
     $helpResult = Invoke-CapturedProcess -FilePath $installedCli -Arguments @("--help") -WorkingDirectory $SandboxHome
     Assert-Condition ($helpResult.ExitCode -eq 0) "installed hermex.exe --help exits 0"
@@ -554,7 +579,7 @@ try {
     Write-Host "Identity transition: $PreviousReleaseTag hermex.exe $previousKitHermexHash -> current candidate $kitHermexHash (previous retained at hermex.exe.prev)"
     Assert-FileHash (Join-Path $HermexInstallDir "hermex-desktop.exe") $kitDesktopHash "upgraded hermex-desktop.exe matches kit artifact"
     Assert-FileHash (Join-Path $HermexInstallDir "uninstall.ps1") ((Get-FileHash -LiteralPath $kitUninstall -Algorithm SHA256).Hash) "upgrade installed current uninstall.ps1"
-    foreach ($shortcut in @("Hermex.lnk", "Hermex CLI.lnk", "Hermex Tray.lnk")) {
+    foreach ($shortcut in @("Hermex.lnk", "Hermex Chat.lnk", "Hermex CLI.lnk", "Hermex Dashboard.lnk", "Hermex Tray.lnk")) {
         Assert-Condition (Test-Path -LiteralPath (Join-Path $SandboxStartMenuHermex $shortcut) -PathType Leaf) "upgrade kept Start Menu shortcut: $shortcut"
     }
     Assert-Condition (-not (Test-Path -LiteralPath $SandboxStartupHermex)) "upgrade created no Startup Hermex.lnk"

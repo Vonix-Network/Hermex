@@ -124,7 +124,7 @@ fn repl_runs_scripted_session_and_persists_history() {
         "/help\nhello world\n/model\n/history\n/exit\n",
     );
     let text = success(&output);
-    assert!(text.contains("hermes> "), "missing prompt:\n{text}");
+    assert!(text.contains("hermex> "), "missing prompt:\n{text}");
     assert!(text.contains("Slash commands:"), "missing help:\n{text}");
     assert!(
         text.contains("mock: hello world"),
@@ -145,6 +145,104 @@ fn repl_runs_scripted_session_and_persists_history() {
 }
 
 #[test]
+fn bare_invocation_defaults_to_chat_and_accepts_top_level_flags() {
+    let _guard = serial();
+    let home = TempHome::new("bare-chat");
+    let output = home.run_stdin(
+        &[
+            "--provider",
+            "mock",
+            "--repl",
+            "--tui",
+            "--reasoning",
+            "high",
+            "--max-turns",
+            "3",
+            "--yolo",
+            "--checkpoints",
+            "--safe-mode",
+            "--ignore-rules",
+            "--accept-hooks",
+            "--pass-session-id",
+            "--no-restore-cwd",
+            "--source",
+            "cli",
+        ],
+        "hello world\n/exit\n",
+    );
+    let text = success(&output);
+    assert!(
+        text.contains("hermex> "),
+        "bare chat missing prompt:\n{text}"
+    );
+    assert!(
+        text.contains("mock: hello world"),
+        "bare chat did not run a turn:\n{text}"
+    );
+    assert!(
+        !text.contains("Use `hermes --help`"),
+        "bare invocation still prints the stale help line:\n{text}"
+    );
+}
+
+#[test]
+fn bare_invocation_accepts_resume_continue_and_continue_alias() {
+    let _guard = serial();
+    let home = TempHome::new("bare-flags");
+    let output = home.run_stdin(
+        &["--provider", "mock", "--repl", "--resume", "latest", "-c"],
+        "/exit\n",
+    );
+    let text = success(&output);
+    assert!(text.contains("hermex> "), "missing prompt:\n{text}");
+}
+
+#[test]
+fn chat_accepts_upstream_chat_flags() {
+    let _guard = serial();
+    let home = TempHome::new("chat-flags");
+    let output = home.run_stdin(
+        &[
+            "chat",
+            "--repl",
+            "--provider",
+            "mock",
+            "--tui",
+            "--reasoning",
+            "high",
+            "-t",
+            "shell",
+            "-s",
+            "demo",
+            "--image",
+            "a.png",
+            "--api-key",
+            "test-key",
+            "--max-turns",
+            "4",
+            "--run-budget",
+            "1.5",
+            "--verbose",
+            "--yolo",
+            "--checkpoints",
+            "--safe-mode",
+            "--ignore-rules",
+            "--accept-hooks",
+            "--pass-session-id",
+            "--no-restore-cwd",
+            "--source",
+            "cli",
+            "--cli",
+            "--in",
+            ".",
+        ],
+        "/exit\n",
+    );
+    let text = success(&output);
+    assert!(text.contains("hermex> "), "missing prompt:\n{text}");
+}
+
+#[test]
 fn repl_unknown_slash_command_and_version() {
     let _guard = serial();
     let home = TempHome::new("repl-slash");
@@ -154,7 +252,7 @@ fn repl_unknown_slash_command_and_version() {
     );
     let text = success(&output);
     assert!(text.contains("Unknown command: /bogus. Type /help for commands."));
-    assert!(text.contains("hermes 1.1.0"));
+    assert!(text.contains("hermex 1.1.0"));
 }
 
 #[test]

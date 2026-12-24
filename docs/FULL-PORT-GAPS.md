@@ -50,10 +50,11 @@ workspace/files, cron; accept desktop params (`source:"desktop"`, canonical fiel
 return upstream result types. No `-32601 unknown method` for renderer-used methods; no `invalid_params`
 for canonical desktop payloads.
 
-## 4. Upstream backend parity still open in PORT-CHECKLIST (16 unchecked lines)
+## 4. Upstream backend parity still open in PORT-CHECKLIST (19 unchecked lines)
 - **L18-01..05** v1.0.6 backend deltas: agent runtime (anchors/codex persistent turn/etc), CLI/hermes_cli, gateway/tui_gateway, tools/plugins/skills, persistence/terminal/cron/speech.
 - **L20-04..06** v1.0.7 deltas: gateway/TUI attachments/prompt suggestions/side questions; runtime/provider/error-classification (Gemini/Vertex URL helpers etc); persistence/dashboard-auth/`gateway migrate`.
 - **L21-04..06** v1.0.8 deltas: webhook event batching (`--batch-window`/`--batch-max`), cloud/gateway/skills CLI deltas, model-picker/gateway Windows update/remaining backend delta.
+- **L22-04..06** v1.1.0 deltas: targeted CLI subcommands (`approvals test`, `plugins manifest/validate --require-sdk/--force`, `connectors call`, `update --check-state-compat`, `gateway restart --listener-only`, `sessions recover --allow-partial`), `hermes_cli/plugin_sdk`/connectors/backend dataset+tool delta, and upstream desktop renderer + Windows update/ACL/relaunch surfaces (desktop lane owns its pin; real Windows runner required). Skill revocation (L22-02) is ported with tests.
 Each line closes only with upstream-equivalent implementation/tests + parity evidence or an ADR gap.
 
 ## 5. Desktop product completion (no longer previewer)

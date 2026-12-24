@@ -6,8 +6,8 @@
   {
    "family": "export",
    "completeness": "partial",
-   "count": 49547,
-   "reason": "266 sites could not be enumerated (first at activate.ps1:1)",
+   "count": 52866,
+   "reason": "289 sites could not be enumerated (first at activate.ps1:1)",
    "detectors": [
     "tree-sitter-exports"
    ]
@@ -15,8 +15,8 @@
   {
    "family": "command",
    "completeness": "partial",
-   "count": 567,
-   "reason": "1207 sites could not be enumerated (first at acp_adapter/auth.py:37)",
+   "count": 577,
+   "reason": "1252 sites could not be enumerated (first at acp_adapter/auth.py:37)",
    "detectors": [
     "tree-sitter-surface",
     "argparse"
@@ -25,8 +25,8 @@
   {
    "family": "flag",
    "completeness": "partial",
-   "count": 2527,
-   "reason": "1122 sites could not be enumerated (first at acp_adapter/auth.py:37)",
+   "count": 2591,
+   "reason": "1170 sites could not be enumerated (first at acp_adapter/auth.py:37)",
    "detectors": [
     "tree-sitter-surface",
     "argparse"
@@ -35,8 +35,8 @@
   {
    "family": "route",
    "completeness": "partial",
-   "count": 477,
-   "reason": "709 sites could not be enumerated (first at acp_adapter/auth.py:37)",
+   "count": 480,
+   "reason": "741 sites could not be enumerated (first at acp_adapter/auth.py:37)",
    "detectors": [
     "tree-sitter-surface",
     "aiohttp",
@@ -47,8 +47,8 @@
   {
    "family": "env",
    "completeness": "partial",
-   "count": 577,
-   "reason": "1505 sites could not be enumerated (first at acp_adapter/auth.py:37)",
+   "count": 586,
+   "reason": "1546 sites could not be enumerated (first at acp_adapter/auth.py:37)",
    "detectors": [
     "tree-sitter-surface",
     "getpass",
@@ -61,12 +61,12 @@
   {
    "family": "error-path",
    "completeness": "partial",
-   "count": 12571,
-   "reason": "233 sites could not be scanned, so error paths may be missing (first at activate.ps1:1)",
+   "count": 13525,
+   "reason": "247 sites could not be scanned, so error paths may be missing (first at activate.ps1:1)",
    "detectors": [
     "tree-sitter-raise"
    ]
   }
  ],
- "note": "Generated from the v1.0.8 obligations run; per-family item exports are in parity/inventory/"
+ "note": "Generated from the v1.1.0 obligations run; per-family item exports are in parity/inventory/"
 }

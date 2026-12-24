@@ -204,7 +204,10 @@ async fn report_preflight_export_manifest_and_retry_are_distinct() {
     assert_eq!(response.status, 200, "{}", response.text());
     let body = response.json();
     let out = report.parent().unwrap().join("review-export");
-    assert_eq!(body["out_dir"], json!(out.to_string_lossy()));
+    assert_eq!(
+        PathBuf::from(body["out_dir"].as_str().expect("out_dir string")),
+        fs::canonicalize(&out).expect("canonical export folder")
+    );
     assert_eq!(
         fs::read_to_string(out.join("review.md")).expect("exported md"),
         APPROVED
@@ -216,9 +219,11 @@ async fn report_preflight_export_manifest_and_retry_are_distinct() {
         serde_json::from_slice(&fs::read(out.join("review.export.json")).expect("manifest"))
             .expect("manifest json");
     assert_eq!(record["outputs"]["md"]["path"], "review.md");
+    let source_parent =
+        fs::canonicalize(report.parent().unwrap()).expect("canonical source parent");
     assert!(!serde_json::to_string(&record)
         .unwrap()
-        .contains(&report.parent().unwrap().to_string_lossy().to_string()));
+        .contains(&source_parent.to_string_lossy().to_string()));
     let leftover = fs::read_dir(report.parent().unwrap())
         .unwrap()
         .filter_map(|entry| entry.ok())
@@ -295,6 +300,8 @@ async fn manifest_symlink_is_refused_before_any_output_is_written() {
     fs::create_dir(&out).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&secret, out.join("review.export.json")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&secret, out.join("review.export.json")).unwrap();
     let response = send(
         harness.addr,
         post_json(
@@ -358,6 +365,8 @@ async fn image_linked_to_secret_and_invalid_chart_are_refused() {
     let chart = report.parent().unwrap().join("chart.png");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&secret, &chart).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&secret, &chart).unwrap();
     let content = APPROVED.replace("## Sources", "![chart](chart.png)\n\n## Sources");
     let response = send(
         harness.addr,

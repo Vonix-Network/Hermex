@@ -175,6 +175,9 @@ fn serve_http(respond: impl Fn(&str) -> Reply + Send + Sync + 'static) -> HttpFi
         while !stop_thread.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream
+                        .set_nonblocking(false)
+                        .expect("accepted stream blocking");
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                     let request = read_request(&mut stream);
                     if request.is_empty() {
@@ -713,6 +716,8 @@ fn serve_https(
         while !stop_thread.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((tcp, _)) => {
+                    tcp.set_nonblocking(false)
+                        .expect("accepted stream blocking");
                     let _ = tcp.set_read_timeout(Some(Duration::from_secs(2)));
                     let Ok(connection) = ServerConnection::new(Arc::clone(&config)) else {
                         continue;

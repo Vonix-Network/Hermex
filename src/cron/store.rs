@@ -68,6 +68,14 @@ pub(crate) fn cron_dir(home: &ProfileHome) -> PathBuf {
 }
 
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
+    ensure_private_directory(path, "cron directory")
+}
+
+pub(crate) fn ensure_private_profile_home(home: &ProfileHome) -> Result<(), String> {
+    ensure_private_directory(&home.home, "cron profile home")
+}
+
+fn ensure_private_directory(path: &Path, label: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -82,7 +90,7 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
                 }
                 if metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
                     return Err(format!(
-                        "cron directory {} is not private (owned by uid {} mode {:o}); refusing",
+                        "{label} {} is not private (owned by uid {} mode {:o}); refusing",
                         path.display(),
                         metadata.uid(),
                         metadata.mode() & 0o777
@@ -105,7 +113,7 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
                 })?;
                 if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
                     return Err(format!(
-                        "cron directory {} is not private after creation; refusing",
+                        "{label} {} is not private after creation; refusing",
                         path.display()
                     ));
                 }
@@ -114,11 +122,259 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
             Err(error) => Err(format!("cannot stat {}: {error}", path.display())),
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = path;
-        Err("cron persistence requires a Unix private-directory check".to_owned())
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if is_symlink_or_reparse(&metadata) || !metadata.is_dir() {
+                    return Err(format!(
+                        "{} exists but is not a real directory; refusing",
+                        path.display()
+                    ));
+                }
+                validate_windows_private_acl(path).map_err(|reason| {
+                    format!(
+                        "{label} {} is not private ({reason}); refusing",
+                        path.display()
+                    )
+                })
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(path).map_err(|error| {
+                    format!("cannot create directory {}: {error}", path.display())
+                })?;
+                restrict_windows_private_acl(path, true).map_err(|error| {
+                    format!("cannot make directory {} private: {error}", path.display())
+                })?;
+                let metadata = fs::symlink_metadata(path).map_err(|error| {
+                    format!(
+                        "cannot stat newly created directory {}: {error}",
+                        path.display()
+                    )
+                })?;
+                if is_symlink_or_reparse(&metadata) || !metadata.is_dir() {
+                    return Err(format!(
+                        "{} changed during creation; refusing",
+                        path.display()
+                    ));
+                }
+                validate_windows_private_acl(path).map_err(|reason| {
+                    format!(
+                        "{label} {} is not private after creation ({reason}); refusing",
+                        path.display()
+                    )
+                })
+            }
+            Err(error) => Err(format!("cannot stat {}: {error}", path.display())),
+        }
     }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        let _ = (path, label);
+        Err("cron persistence requires a Unix or Windows private-directory check".to_owned())
+    }
+}
+
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+#[cfg(windows)]
+fn is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_type().is_symlink()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
+}
+
+#[cfg(windows)]
+fn windows_user_name() -> Option<String> {
+    std::env::var("USERNAME")
+        .ok()
+        .or_else(|| std::env::var("USER").ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+/// Build the exact domain-qualified identities the current Windows account may
+/// appear under in `icacls` output. An already-qualified `user` is kept as-is;
+/// otherwise both `USERDOMAIN\user` and `COMPUTERNAME\user` are accepted. Only
+/// when no domain is available does the bare account name become an exact-match
+/// fallback.
+#[cfg(any(windows, test))]
+fn windows_user_identities_from(
+    user: &str,
+    user_domain: Option<&str>,
+    computer_name: Option<&str>,
+) -> Vec<String> {
+    let user = user.trim();
+    if user.is_empty() {
+        return Vec::new();
+    }
+    if user.contains('\\') {
+        return vec![user.to_owned()];
+    }
+    let mut identities = Vec::new();
+    for domain in [user_domain, computer_name].into_iter().flatten() {
+        let domain = domain.trim();
+        if domain.is_empty() || domain.contains('\\') {
+            continue;
+        }
+        let identity = format!("{domain}\\{user}");
+        if !identities
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&identity))
+        {
+            identities.push(identity);
+        }
+    }
+    if identities.is_empty() {
+        identities.push(user.to_owned());
+    }
+    identities
+}
+
+#[cfg(windows)]
+fn windows_user_identities() -> Vec<String> {
+    let user = std::env::var("USERNAME")
+        .ok()
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_default();
+    let user_domain = std::env::var("USERDOMAIN").ok();
+    let computer_name = std::env::var("COMPUTERNAME").ok();
+    windows_user_identities_from(&user, user_domain.as_deref(), computer_name.as_deref())
+}
+
+#[cfg(windows)]
+fn restrict_windows_private_acl(path: &Path, directory: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let user =
+        windows_user_name().ok_or_else(|| "current Windows user is unavailable".to_owned())?;
+    let grant = if directory {
+        format!("{user}:(OI)(CI)F")
+    } else {
+        format!("{user}:F")
+    };
+    let status = Command::new("icacls")
+        .arg(path)
+        .arg("/inheritance:r")
+        .arg("/grant:r")
+        .arg(&grant)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_err(|error| format!("cannot run icacls: {error}"))?;
+    if !status.success() {
+        return Err(format!("icacls exited with {status}"));
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &text[prefix.len()..])
+}
+
+/// Only these trusted OS/administrator principals may hold access alongside
+/// the current user. Any other principal fails closed.
+#[cfg(any(windows, test))]
+fn is_trusted_windows_acl_principal(principal: &str) -> bool {
+    principal.eq_ignore_ascii_case(r"NT AUTHORITY\SYSTEM")
+        || principal.eq_ignore_ascii_case(r"BUILTIN\Administrators")
+}
+
+#[cfg(any(windows, test))]
+fn validate_windows_acl_output(
+    path_text: &str,
+    user_identities: &[String],
+    output_text: &str,
+) -> Result<(), String> {
+    if user_identities
+        .iter()
+        .all(|identity| identity.trim().is_empty())
+    {
+        return Err("current Windows user is unavailable".to_owned());
+    }
+    let mut owner_allow = false;
+    for raw in output_text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(marker) = line.find(":(") else {
+            continue;
+        };
+        let principal_part = line[..marker].trim();
+        let principal = match strip_prefix_ignore_ascii_case(principal_part, path_text) {
+            Some(rest) if !rest.trim().is_empty() => rest.trim(),
+            _ => principal_part,
+        };
+        if principal.contains('*') || principal.contains('?') {
+            return Err(format!("Windows ACL uses wildcard principal '{principal}'"));
+        }
+        let permissions = &line[marker + 1..];
+        if permissions.contains('*') || permissions.contains('?') {
+            return Err(format!(
+                "Windows ACL grants wildcard access to '{principal}'"
+            ));
+        }
+        if permissions.to_ascii_uppercase().contains("(DENY)") {
+            continue;
+        }
+        if is_trusted_windows_acl_principal(principal) {
+            continue;
+        }
+        let current_user = user_identities.iter().any(|identity| {
+            let identity = identity.trim();
+            !identity.is_empty() && principal.eq_ignore_ascii_case(identity)
+        });
+        if current_user {
+            owner_allow = true;
+        } else {
+            return Err(format!("Windows ACL grants access to '{principal}'"));
+        }
+    }
+    if !owner_allow {
+        return Err("Windows ACL has no current-user allow entry".to_owned());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn validate_windows_private_acl(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let user_identities = windows_user_identities();
+    if user_identities.is_empty() {
+        return Err("current Windows user is unavailable".to_owned());
+    }
+    let output = Command::new("icacls")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|error| format!("cannot inspect Windows ACL with icacls: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "icacls failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let path_text = path.to_string_lossy();
+    let output_text = String::from_utf8_lossy(&output.stdout);
+    validate_windows_acl_output(&path_text, &user_identities, &output_text)
 }
 
 #[cfg(unix)]
@@ -136,49 +392,14 @@ fn current_uid() -> Result<u32, String> {
 }
 
 pub(crate) fn validate_private_store_file(path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = fs::symlink_metadata(path)
-            .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
-        if metadata.file_type().is_symlink() {
-            return Err(format!(
-                "refusing to follow symlinked cron store {}",
-                path.display()
-            ));
-        }
-        if !metadata.is_file() {
-            return Err(format!(
-                "cron store {} is not a regular file",
-                path.display()
-            ));
-        }
-        let uid = current_uid()?;
-        if metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
-            return Err(format!(
-                "cron store {} is not private (owned by uid {} mode {:o}); refusing",
-                path.display(),
-                metadata.uid(),
-                metadata.mode() & 0o777
-            ));
-        }
-        if metadata.len() > MAX_STORE_BYTES as u64 {
-            return Err(format!(
-                "cron store {} exceeds the {} byte limit",
-                path.display(),
-                MAX_STORE_BYTES
-            ));
-        }
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Err("cron persistence requires a Unix private-file check".to_owned())
-    }
+    validate_private_regular_file(path, "cron store", MAX_STORE_BYTES)
 }
 
 fn validate_private_ledger_file(path: &Path) -> Result<(), String> {
+    validate_private_regular_file(path, "cron execution ledger", MAX_EXECUTIONS_BYTES)
+}
+
+fn validate_private_regular_file(path: &Path, label: &str, max_bytes: usize) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -186,38 +407,61 @@ fn validate_private_ledger_file(path: &Path) -> Result<(), String> {
             .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
         if metadata.file_type().is_symlink() {
             return Err(format!(
-                "refusing to follow symlinked cron execution ledger {}",
+                "refusing to follow symlinked {label} {}",
                 path.display()
             ));
         }
         if !metadata.is_file() {
-            return Err(format!(
-                "cron execution ledger {} is not a regular file",
-                path.display()
-            ));
+            return Err(format!("{label} {} is not a regular file", path.display()));
         }
         let uid = current_uid()?;
         if metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
             return Err(format!(
-                "cron execution ledger {} is not private (owned by uid {} mode {:o}); refusing",
+                "{label} {} is not private (owned by uid {} mode {:o}); refusing",
                 path.display(),
                 metadata.uid(),
                 metadata.mode() & 0o777
             ));
         }
-        if metadata.len() > MAX_EXECUTIONS_BYTES as u64 {
+        if metadata.len() > max_bytes as u64 {
             return Err(format!(
-                "cron execution ledger {} exceeds the {} byte limit",
-                path.display(),
-                MAX_EXECUTIONS_BYTES
+                "{label} {} exceeds the {max_bytes} byte limit",
+                path.display()
             ));
         }
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = path;
-        Err("cron persistence requires a Unix private-file check".to_owned())
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|error| format!("cannot stat {}: {error}", path.display()))?;
+        if is_symlink_or_reparse(&metadata) {
+            return Err(format!(
+                "refusing to follow symlinked or reparse-point {label} {}",
+                path.display()
+            ));
+        }
+        if !metadata.is_file() {
+            return Err(format!("{label} {} is not a regular file", path.display()));
+        }
+        validate_windows_private_acl(path).map_err(|reason| {
+            format!(
+                "{label} {} is not private ({reason}); refusing",
+                path.display()
+            )
+        })?;
+        if metadata.len() > max_bytes as u64 {
+            return Err(format!(
+                "{label} {} exceeds the {max_bytes} byte limit",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(all(not(unix), not(windows)))]
+    {
+        let _ = (path, label, max_bytes);
+        Err("cron persistence requires a Unix or Windows private-file check".to_owned())
     }
 }
 
@@ -227,9 +471,9 @@ pub(crate) fn read_bounded_text(path: &Path, max_bytes: usize) -> Result<Option<
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("cannot stat {}: {error}", path.display())),
     };
-    if metadata.file_type().is_symlink() {
+    if is_symlink_or_reparse(&metadata) {
         return Err(format!(
-            "refusing to follow symlinked profile file {}",
+            "refusing to follow symlinked or reparse-point profile file {}",
             path.display()
         ));
     }
@@ -336,6 +580,20 @@ pub fn retire_paused_drafts(
             continue;
         };
         let marker = retired_draft_marker_path(dir, draft_id);
+        match fs::symlink_metadata(&marker) {
+            Ok(_) => validate_private_regular_file(
+                &marker,
+                "paused draft retirement marker",
+                MAX_STORE_BYTES,
+            )?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "cannot stat paused draft retirement marker {}: {error}",
+                    marker.display()
+                ))
+            }
+        }
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
@@ -370,6 +628,7 @@ pub fn retire_paused_drafts(
                 let _ = directory.sync_all();
             }
         }
+        validate_private_regular_file(&marker, "paused draft retirement marker", MAX_STORE_BYTES)?;
     }
     Ok(())
 }
@@ -572,6 +831,7 @@ pub(crate) fn write_private_json(
                 temp_path.display()
             )
         })?;
+        validate_private_regular_file(&temp_path, "cron staging file", MAX_STORE_BYTES)?;
         file.write_all(text.as_bytes())
             .map_err(|error| format!("cannot write cron staging file: {error}"))?;
         file.sync_all()
@@ -603,6 +863,7 @@ pub(crate) fn write_private_json(
                 let _ = directory.sync_all();
             }
         }
+        validate_target(path)?;
         let installed = fs::read_to_string(path)
             .map_err(|error| format!("cannot read back installed cron store: {error}"))?;
         let installed_root: Value = serde_json::from_str(&installed).map_err(|error| {
@@ -617,4 +878,244 @@ pub(crate) fn write_private_json(
         let _ = fs::remove_file(&temp_path);
     }
     write_result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_windows_acl_output, windows_user_identities_from};
+
+    const ACL_PATH: &str = r"C:\Users\RUNNER~1\AppData\Local\Temp\hermes\profiles\alpha";
+    const RUNNER_USER: &str = "runneradmin";
+    const RUNNER_PRINCIPAL: &str = r"RUNNER-PC\runneradmin";
+    const RUNNER_DOMAIN_PRINCIPAL: &str = r"CONTOSO\runneradmin";
+
+    fn runner_identities() -> Vec<String> {
+        vec![
+            RUNNER_PRINCIPAL.to_owned(),
+            RUNNER_DOMAIN_PRINCIPAL.to_owned(),
+        ]
+    }
+
+    fn acl_line(principal: &str, permissions: &str) -> String {
+        format!("{principal}:{permissions}")
+    }
+
+    fn acl_output(lines: &[String]) -> String {
+        let mut output = String::new();
+        for (index, line) in lines.iter().enumerate() {
+            if index == 0 {
+                output.push_str(ACL_PATH);
+                output.push(' ');
+            } else {
+                output.push_str("        ");
+            }
+            output.push_str(line);
+            output.push_str("\r\n");
+        }
+        output.push_str("\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n");
+        output
+    }
+
+    #[test]
+    fn windows_acl_allows_current_user_alongside_trusted_os_principals() {
+        let output = acl_output(&[
+            acl_line(r"NT AUTHORITY\SYSTEM", "(OI)(CI)(F)"),
+            acl_line(r"BUILTIN\Administrators", "(OI)(CI)(F)"),
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+        ]);
+        assert_eq!(
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn windows_acl_trusted_principal_match_is_case_insensitive() {
+        let output = acl_output(&[
+            acl_line(r"nt authority\system", "(OI)(CI)(F)"),
+            acl_line(r"builtin\administrators", "(OI)(CI)(F)"),
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+        ]);
+        assert_eq!(
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn windows_acl_accepts_computer_or_domain_qualified_current_user() {
+        for principal in [RUNNER_PRINCIPAL, RUNNER_DOMAIN_PRINCIPAL] {
+            let output = acl_output(&[
+                acl_line(r"NT AUTHORITY\SYSTEM", "(OI)(CI)(F)"),
+                acl_line(principal, "(OI)(CI)(F)"),
+            ]);
+            assert_eq!(
+                validate_windows_acl_output(ACL_PATH, &runner_identities(), &output),
+                Ok(()),
+                "{principal}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_acl_matches_current_user_fully_qualified_and_case_insensitive() {
+        let output = acl_output(&[acl_line(r"contoso\RUNNERADMIN", "(OI)(CI)(F)")]);
+        assert_eq!(
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn windows_acl_requires_explicit_current_user_allow_entry() {
+        let output = acl_output(&[
+            acl_line(r"NT AUTHORITY\SYSTEM", "(OI)(CI)(F)"),
+            acl_line(r"BUILTIN\Administrators", "(OI)(CI)(F)"),
+        ]);
+        let error =
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output).unwrap_err();
+        assert!(error.contains("no current-user allow entry"), "{error}");
+    }
+
+    #[test]
+    fn windows_acl_rejects_other_users() {
+        let output = acl_output(&[
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+            acl_line(r"RUNNER-PC\alice", "(OI)(CI)(F)"),
+        ]);
+        let error =
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output).unwrap_err();
+        assert!(error.contains("alice"), "{error}");
+    }
+
+    #[test]
+    fn windows_acl_rejects_same_user_from_other_domain() {
+        let output = acl_output(&[
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+            acl_line(r"OTHERDOMAIN\runneradmin", "(OI)(CI)(F)"),
+        ]);
+        let error =
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output).unwrap_err();
+        assert!(error.contains(r"OTHERDOMAIN\runneradmin"), "{error}");
+    }
+
+    #[test]
+    fn windows_acl_rejects_unqualified_user_as_current_user() {
+        let output = acl_output(&[
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+            acl_line(RUNNER_USER, "(OI)(CI)(F)"),
+        ]);
+        let error =
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output).unwrap_err();
+        assert!(error.contains(RUNNER_USER), "{error}");
+    }
+
+    #[test]
+    fn windows_acl_rejects_domain_prefixed_trusted_principal_names() {
+        for principal in [
+            r"OTHERDOMAIN\NT AUTHORITY\SYSTEM",
+            r"OTHERDOMAIN\BUILTIN\Administrators",
+            r"NT AUTHORITY\SYSTEM2",
+        ] {
+            let output = acl_output(&[
+                acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+                acl_line(principal, "(OI)(CI)(F)"),
+            ]);
+            let error = validate_windows_acl_output(ACL_PATH, &runner_identities(), &output)
+                .expect_err(principal);
+            assert!(error.contains("grants access"), "{principal}: {error}");
+        }
+    }
+
+    #[test]
+    fn windows_acl_rejects_untrusted_groups_and_special_principals() {
+        for principal in [
+            r"BUILTIN\Users",
+            r"BUILTIN\Guests",
+            r"Everyone",
+            r"NT AUTHORITY\Authenticated Users",
+            r"NT AUTHORITY\ANONYMOUS LOGON",
+            r"NT AUTHORITY\NETWORK",
+        ] {
+            let output = acl_output(&[
+                acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+                acl_line(principal, "(OI)(CI)(F)"),
+            ]);
+            let error = validate_windows_acl_output(ACL_PATH, &runner_identities(), &output)
+                .expect_err(principal);
+            assert!(error.contains("grants access"), "{principal}: {error}");
+        }
+    }
+
+    #[test]
+    fn windows_acl_rejects_wildcard_principals_and_access() {
+        for (principal, permissions) in [
+            ("*", "(F)"),
+            (r"RUNNER-PC\*", "(F)"),
+            (r"*S-1-1-0", "(F)"),
+            (RUNNER_PRINCIPAL, "(F*)"),
+            (RUNNER_PRINCIPAL, "(W?)"),
+        ] {
+            let output = acl_output(&[
+                acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+                acl_line(principal, permissions),
+            ]);
+            let error = validate_windows_acl_output(ACL_PATH, &runner_identities(), &output)
+                .expect_err(principal);
+            assert!(!error.is_empty(), "{principal}: {error}");
+        }
+    }
+
+    #[test]
+    fn windows_acl_ignores_deny_entries_for_untrusted_principals() {
+        let output = acl_output(&[
+            acl_line(r"NT AUTHORITY\SYSTEM", "(OI)(CI)(F)"),
+            acl_line(RUNNER_PRINCIPAL, "(OI)(CI)(F)"),
+            acl_line(r"RUNNER-PC\alice", "(OI)(CI)(DENY)"),
+        ]);
+        assert_eq!(
+            validate_windows_acl_output(ACL_PATH, &runner_identities(), &output),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn windows_user_identities_include_domain_and_computer_name() {
+        let identities =
+            windows_user_identities_from(RUNNER_USER, Some("CONTOSO"), Some("RUNNER-PC"));
+        assert_eq!(
+            identities,
+            vec![
+                RUNNER_DOMAIN_PRINCIPAL.to_owned(),
+                RUNNER_PRINCIPAL.to_owned(),
+            ]
+        );
+        let duplicate =
+            windows_user_identities_from(RUNNER_USER, Some("RUNNER-PC"), Some("runner-pc"));
+        assert_eq!(duplicate, vec![RUNNER_PRINCIPAL.to_owned()]);
+    }
+
+    #[test]
+    fn windows_user_identities_preserve_already_qualified_user() {
+        let identities = windows_user_identities_from(
+            RUNNER_DOMAIN_PRINCIPAL,
+            Some("RUNNER-PC"),
+            Some("RUNNER-PC"),
+        );
+        assert_eq!(identities, vec![RUNNER_DOMAIN_PRINCIPAL.to_owned()]);
+    }
+
+    #[test]
+    fn windows_user_identities_require_exact_bare_match_without_domain() {
+        let identities = windows_user_identities_from(RUNNER_USER, None, None);
+        assert_eq!(identities, vec![RUNNER_USER.to_owned()]);
+        let other_domain = acl_output(&[acl_line(r"OTHERDOMAIN\runneradmin", "(OI)(CI)(F)")]);
+        let error = validate_windows_acl_output(ACL_PATH, &identities, &other_domain).unwrap_err();
+        assert!(error.contains(r"OTHERDOMAIN\runneradmin"), "{error}");
+        let bare = acl_output(&[acl_line(RUNNER_USER, "(OI)(CI)(F)")]);
+        assert_eq!(
+            validate_windows_acl_output(ACL_PATH, &identities, &bare),
+            Ok(())
+        );
+    }
 }

@@ -158,6 +158,7 @@ fn recovery_quarantines_truncated_database_and_restores_newest_valid_backup() {
     assert!(report.rows_lost.map(|lost| lost == 0).unwrap_or(true));
     assert_eq!(store.resume("round-trip").unwrap().messages.len(), 4);
     assert!(corrupt_files(&home).contains(&quarantined));
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -193,6 +194,7 @@ fn recovery_leaves_a_healthy_store_untouched() {
     assert_eq!(report.rows_lost, None);
     assert_eq!(store.resume("round-trip").unwrap().messages.len(), 4);
     assert!(corrupt_files(&home).is_empty());
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -222,6 +224,7 @@ fn recovery_does_not_quarantine_a_schema_refusal() {
         )
         .unwrap();
     assert_eq!(count, 1);
+    drop(connection);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -249,6 +252,7 @@ fn json_round_trip_preserves_transcript_and_writes_provenance() {
     assert!(!replay.imported);
     assert_eq!(replay.messages, 4);
     assert_eq!(target.storage_report().unwrap().sessions, 1);
+    drop(target);
 
     fs::remove_dir_all(source_root).unwrap();
     fs::remove_dir_all(target_root).unwrap();
@@ -272,6 +276,7 @@ fn markdown_round_trip_preserves_transcript() {
     let provenance = target.import_provenance("round-trip").unwrap().unwrap();
     assert_eq!(provenance.source, "markdown");
     assert_eq!(provenance.exporter, "hermes-agent-rs session export v1");
+    drop(target);
 
     fs::remove_dir_all(source_root).unwrap();
     fs::remove_dir_all(target_root).unwrap();
@@ -314,6 +319,7 @@ fn import_refuses_foreign_profile_bad_checksum_and_malformed_files() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("frontmatter"), "{error}");
+    drop(target);
 
     fs::remove_dir_all(source_root).unwrap();
     fs::remove_dir_all(target_root).unwrap();
@@ -365,6 +371,7 @@ fn storage_limits_refuse_oversized_writes_without_rows_or_wal() {
 
     let reopened = SessionStore::open(&home).unwrap();
     assert_eq!(reopened.resume("capped").unwrap().messages.len(), 0);
+    drop(reopened);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -390,6 +397,7 @@ fn storage_limits_refuse_a_new_session_at_max_sessions() {
     assert!(error.contains("storage.max_sessions"), "{error}");
     assert!(error.contains('1'), "{error}");
     assert_eq!(store.storage_report().unwrap().sessions, 1);
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -497,6 +505,7 @@ reply
             .collect::<Vec<_>>(),
         vec![("user", "hi"), ("assistant", "hello")]
     );
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }

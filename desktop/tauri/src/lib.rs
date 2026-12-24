@@ -126,7 +126,14 @@ fn start_backend() -> Result<BackendInfo, String> {
             }
             let api_key =
                 hermes_agent_rs::web_server::configured_provider_api_key(&home, &route.provider);
-            Some(GatewayProviderConfig::new(base_url, route.model).with_api_key(api_key))
+            Some(
+                GatewayProviderConfig::new(base_url, route.model)
+                    .with_api_key(api_key)
+                    .with_timeouts(
+                        std::time::Duration::from_secs(30),
+                        std::time::Duration::from_secs(300),
+                    ),
+            )
         });
     let config = GatewayConfig {
         bind_addr: "127.0.0.1:0"

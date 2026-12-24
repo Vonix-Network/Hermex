@@ -256,6 +256,7 @@ fn echo_round_executes_and_persists_exactly_once() {
         4,
         "the tool round and final answer are durable exactly once"
     );
+    drop(reopened);
     fs::remove_dir_all(root).expect("remove echo test home");
 }
 
@@ -291,6 +292,7 @@ fn unknown_and_catalog_only_tools_fail_closed_without_execution() {
         "unsupported_host"
     );
     assert_eq!(result_content(&resumed.messages[3])["code"], "unknown_tool");
+    drop(agent);
     fs::remove_dir_all(root).expect("remove unknown test home");
 }
 
@@ -338,6 +340,7 @@ fn malformed_and_runtime_capped_arguments_never_reach_a_handler() {
         result_content(&resumed.messages[3])["code"],
         "argument_limit"
     );
+    drop(agent);
     fs::remove_dir_all(root).expect("remove malformed test home");
 }
 
@@ -369,6 +372,7 @@ fn unauthorized_scope_is_refused_before_the_handler() {
         "unauthorized_scope"
     );
     assert!(!resumed.messages[2].content.contains("sk-probe"));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove scope test home");
 }
 
@@ -405,6 +409,7 @@ fn timeout_is_bounded_and_recorded() {
 
     let resumed = agent.resume(&session).expect("resume timeout transcript");
     assert_eq!(result_content(&resumed.messages[2])["code"], "timeout");
+    drop(agent);
     fs::remove_dir_all(root).expect("remove timeout test home");
 }
 
@@ -453,6 +458,7 @@ fn cancellation_stops_before_a_followup_provider_request() {
     assert_eq!(roles(&resumed), ["user", "assistant", "tool", "tool"]);
     assert_eq!(result_content(&resumed.messages[2])["code"], "cancelled");
     assert_eq!(result_content(&resumed.messages[3])["code"], "cancelled");
+    drop(store);
     fs::remove_dir_all(root).expect("remove cancel test home");
 }
 
@@ -491,6 +497,8 @@ fn max_round_refusal_persists_no_over_limit_round() {
         resumed.messages.last().expect("last row").role == "tool",
         "no assistant success row is fabricated after the refusal"
     );
+    drop(store);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove max-round test home");
 }
 
@@ -528,6 +536,8 @@ fn max_call_refusal_persists_no_assistant_call_row() {
         .id;
     let resumed = store.resume(&session).expect("resume max-call transcript");
     assert_eq!(roles(&resumed), ["user"]);
+    drop(store);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove max-call test home");
 }
 
@@ -563,6 +573,7 @@ fn handler_errors_and_panics_are_contained_through_the_agent_loop() {
     assert!(!resumed.messages[3]
         .content
         .contains("port_probe_panic executed"));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove handler test home");
 }
 
@@ -595,6 +606,7 @@ fn result_cap_is_enforced_through_the_agent_loop() {
     assert!(resumed.messages[2]
         .content
         .contains("TRUNCATED tool result"));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove result-cap test home");
 }
 
@@ -624,6 +636,8 @@ fn text_chat_path_refuses_provider_tool_calls_without_an_assistant_row() {
         .id;
     let resumed = store.resume(&session).expect("resume text refusal");
     assert_eq!(roles(&resumed), ["user"]);
+    drop(store);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove text-refusal test home");
 }
 
@@ -646,6 +660,7 @@ fn mock_chat_with_tools_remains_text_only() {
     assert_eq!(response, "mock: hello");
     let resumed = agent.resume(&session).expect("resume mock tool path");
     assert_eq!(roles(&resumed), ["user", "assistant"]);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove mock-tools test home");
 }
 
@@ -680,6 +695,8 @@ fn tool_call_finish_reason_without_calls_is_not_a_false_success() {
         .id;
     let resumed = store.resume(&session).expect("resume empty tool finish");
     assert_eq!(roles(&resumed), ["user"]);
+    drop(store);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove empty-tool-finish test home");
 }
 
@@ -720,6 +737,8 @@ fn malformed_provider_tool_calls_are_refused_before_persistence() {
         .id;
     let resumed = store.resume(&session).expect("resume malformed provider");
     assert_eq!(roles(&resumed), ["user"]);
+    drop(store);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove malformed-provider test home");
 }
 
@@ -796,6 +815,8 @@ fn todo_list_executes_and_keeps_state_across_turns() {
         let resumed = store.resume(&session).expect("resume todo turn");
         assert_eq!(roles(&resumed), ["user", "assistant", "tool", "assistant"]);
     }
+    drop(store);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove todo test home");
 }
 
@@ -827,6 +848,7 @@ fn invalid_todo_call_is_recorded_without_mutating_the_store() {
     let empty = request_tool_content(&requests, 3);
     assert_eq!(empty["revision"], 0);
     assert_eq!(empty["todos"], json!([]));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove invalid-todo test home");
 }
 
@@ -870,6 +892,7 @@ fn terminal_background_spawn_executes_through_the_production_tool_loop() {
     let session_id = spawned["session_id"].as_str().expect("session_id");
     assert!(session_id.starts_with("proc_"), "{session_id}");
     assert!(spawned["pid"].as_u64().expect("pid") > 0);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove terminal-background test home");
 }
 
@@ -907,6 +930,7 @@ fn filesystem_tools_execute_through_chat_with_tools() {
     let content = result_content(tool_message);
     assert_eq!(content["content"], "1|hello from workspace");
     assert_eq!(content["total_lines"], 1);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove filesystem test home");
 }
 
@@ -945,5 +969,6 @@ fn process_manage_list_executes_through_the_production_tool_loop() {
         .find(|message| message.role == "tool")
         .expect("tool result message");
     assert_eq!(result_content(tool_message), json!({"processes": []}));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove process_manage test home");
 }

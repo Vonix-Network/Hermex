@@ -513,7 +513,7 @@ fn stage_legacy_write(
         crate::write_approval::MEMORY,
         payload,
         &stage_summary,
-        &crate::write_approval::current_origin(),
+        &crate::write_approval::current_origin(home),
     );
     Some(crate::write_approval::staged_response(&record, &decision))
 }
@@ -794,7 +794,7 @@ fn stage_batch_write(
         crate::write_approval::MEMORY,
         payload,
         &stage_summary,
-        &crate::write_approval::current_origin(),
+        &crate::write_approval::current_origin(home),
     );
     Some(crate::write_approval::staged_response(&record, &decision))
 }

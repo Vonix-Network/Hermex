@@ -9,7 +9,11 @@ use hermes_agent_rs::agent::{
     TurnEvent, HERMES_AGENT_IDENTITY, HERMES_OUTPUT_RULES, MEMORY_ENTRY_DELIMITER,
     SYSTEM_PROMPT_ORDER,
 };
-use hermes_agent_rs::compress::{estimate_tokens, Budget};
+use hermes_agent_rs::compress::{
+    apply_live_compaction_settings, estimate_tokens, merge_interim_reasoning_items,
+    prune_pre_checkpoint_items, Budget, NativeCompactionAgent, NativeCompactionMode,
+    RETAINED_SUMMARY_TOKEN_BUDGET, RETAINED_USER_MESSAGE_TOKEN_BUDGET,
+};
 use hermes_agent_rs::controls::CancelReason;
 use hermes_agent_rs::home::ProfileHome;
 use hermes_agent_rs::persistence::{SessionMessage, SessionStore, UsageRecord};
@@ -359,6 +363,7 @@ fn agent_system_prompt_uses_oracle_identity_and_output_rules() {
     assert!(prompt.text.contains("PROJECT-CONTEXT"));
     assert!(prompt.text.contains("MEMORY (your personal notes)"));
     assert!(prompt.text.contains("profile fact: runs arch linux"));
+    drop(agent);
     fs::remove_dir_all(root).expect("remove prompt test home");
 }
 
@@ -527,6 +532,7 @@ fn tool_turn_events_are_typed_and_match_the_non_streaming_transcript() {
         "streaming and non-streaming turns must persist the same transcript"
     );
 
+    drop(agent);
     fs::remove_dir_all(root).expect("remove stream test home");
 }
 
@@ -563,6 +569,7 @@ fn text_streaming_uses_the_provider_sse_path() {
     assert_eq!(roles(&resumed.messages), ["user", "assistant"]);
     assert_eq!(resumed.messages[1].content, "Hello world");
 
+    drop(agent);
     fs::remove_dir_all(root).expect("remove SSE test home");
 }
 
@@ -609,6 +616,7 @@ fn provider_error_mid_round_emits_error_and_never_fabricates_an_answer() {
     let resumed = agent.resume(&session).expect("resume error transcript");
     assert_eq!(roles(&resumed.messages), ["user", "assistant", "tool"]);
 
+    drop(agent);
     fs::remove_dir_all(root).expect("remove error test home");
 }
 
@@ -680,6 +688,8 @@ fn cancellation_during_a_provider_call_commits_no_assistant_row_and_stays_resuma
     assert_eq!(content, "recovered");
     let _ = recovery.finish();
 
+    drop(store);
+    drop(agent);
     fs::remove_dir_all(root).expect("remove cancel test home");
 }
 
@@ -753,7 +763,519 @@ fn tool_round_cap_refuses_the_over_limit_round_before_any_second_round_event() {
     let resumed = agent.resume(&session).expect("resume cap transcript");
     assert_eq!(roles(&resumed.messages), ["user", "assistant", "tool"]);
 
+    drop(agent);
     fs::remove_dir_all(root).expect("remove cap test home");
+}
+
+#[test]
+fn interim_reasoning_merge_keeps_prior_timing_items() {
+    let deadline = json!({
+        "type": "reasoning_deadline",
+        "id": "rd_1",
+        "deadline": "2026-12-07T14:20:00Z",
+        "reason": "activated",
+    });
+    let reminder = json!({
+        "type": "current_time_reminder",
+        "id": "ctr_1",
+        "current_time": "2026-12-07T13:20:00Z",
+    });
+    let clock_call = json!({
+        "type": "clock_call",
+        "id": "cc_1",
+        "call_id": "k",
+        "status": "completed",
+    });
+    let prior = vec![
+        deadline.clone(),
+        reminder.clone(),
+        json!({"type": "compaction", "encrypted_content": "old"}),
+        json!({"type": "reasoning", "id": "rs_1", "encrypted_content": "a"}),
+        clock_call.clone(),
+    ];
+    let newer = vec![
+        json!({"type": "reasoning", "id": "rs_2", "encrypted_content": "b"}),
+        clock_call.clone(),
+    ];
+    let merged = merge_interim_reasoning_items(&prior, &newer);
+    let ids: Vec<&str> = merged
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str))
+        .collect();
+    assert_eq!(ids, ["rd_1", "ctr_1", "rs_2", "cc_1"]);
+    assert!(merged.iter().any(|item| item == &deadline));
+    assert!(merged.iter().any(|item| item == &reminder));
+    assert_eq!(merged.iter().filter(|item| *item == &clock_call).count(), 1);
+    assert!(merged
+        .iter()
+        .any(|item| item.get("encrypted_content") == Some(&json!("old"))));
+
+    // A newer checkpoint still shadows prior checkpoints, but timing items survive.
+    let newer_checkpoint = vec![
+        json!({"type": "compaction", "encrypted_content": "new"}),
+        json!({"type": "reasoning", "id": "rs_3", "encrypted_content": "c"}),
+    ];
+    let merged = merge_interim_reasoning_items(&prior, &newer_checkpoint);
+    let ids: Vec<&str> = merged
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str))
+        .collect();
+    assert_eq!(ids, ["rd_1", "ctr_1", "cc_1", "rs_3"]);
+    assert!(!merged
+        .iter()
+        .any(|item| item.get("encrypted_content") == Some(&json!("old"))));
+}
+
+#[test]
+fn apply_live_compaction_settings_refreshes_policy_and_gates_without_resetting_route_verdicts() {
+    let mut agent = NativeCompactionAgent {
+        native_compaction_rejected: true,
+        ..NativeCompactionAgent::default()
+    };
+
+    // Live reload parses the mode/threshold and both safety gates together. `enabled`
+    // follows Python str(value).lower() in {"true", "1", "yes"} (no whitespace trim).
+    apply_live_compaction_settings(
+        &mut agent,
+        &json!({
+            "enabled": "YES",
+            "checkpoint_required": "on",
+            "codex_responses_native": "auto",
+            "codex_responses_compact_threshold": "64000",
+        }),
+    );
+    assert!(agent.compression_enabled);
+    assert!(agent.compression_checkpoint_required);
+    assert_eq!(
+        agent.codex_responses_native_compaction,
+        NativeCompactionMode::Auto
+    );
+    assert_eq!(agent.codex_responses_compact_threshold, Some(64_000));
+    assert!(
+        agent.native_compaction_rejected,
+        "live reload must not clear a route's native-compaction rejection"
+    );
+
+    // Invalid thresholds fall back to the automatic threshold; booleans are never thresholds.
+    apply_live_compaction_settings(
+        &mut agent,
+        &json!({
+            "enabled": 1,
+            "checkpoint_required": 0,
+            "codex_responses_native": true,
+            "codex_responses_compact_threshold": 1.5,
+        }),
+    );
+    assert!(agent.compression_enabled);
+    assert!(!agent.compression_checkpoint_required);
+    assert_eq!(
+        agent.codex_responses_native_compaction,
+        NativeCompactionMode::Enabled
+    );
+    assert_eq!(agent.codex_responses_compact_threshold, None);
+
+    // Missing keys restore the defaults: enabled, no checkpoint gate, auto mode.
+    apply_live_compaction_settings(&mut agent, &json!({}));
+    assert!(agent.compression_enabled);
+    assert!(!agent.compression_checkpoint_required);
+    assert_eq!(
+        agent.codex_responses_native_compaction,
+        NativeCompactionMode::Auto
+    );
+    assert_eq!(agent.codex_responses_compact_threshold, None);
+    assert!(agent.native_compaction_rejected);
+
+    // A non-truthy `enabled` (including an untrimmed string) disables compression.
+    apply_live_compaction_settings(&mut agent, &json!({"enabled": " yes "}));
+    assert!(!agent.compression_enabled);
+}
+
+#[test]
+fn prune_pre_checkpoint_items_keeps_newest_checkpoint_run_and_retained_history() {
+    let summary = json!({
+        "role": "assistant",
+        "content": "[CONTEXT SUMMARY]:\nStep 1 complete",
+        "_compressed_summary": true,
+    });
+    let checkpoint_one = json!({"type": "compaction", "encrypted_content": "cp_1"});
+    let checkpoint_two = json!({"type": "compaction", "encrypted_content": "cp_2"});
+    let items = vec![
+        json!({"role": "user", "content": "Ask 1"}),
+        summary.clone(),
+        json!({"role": "user", "content": "Ask 2"}),
+        json!({"role": "assistant", "content": "Normal chatter to prune"}),
+        checkpoint_one.clone(),
+        checkpoint_two.clone(),
+        json!({"role": "user", "content": "Ask 3"}),
+    ];
+
+    let pruned = prune_pre_checkpoint_items(
+        &items,
+        RETAINED_USER_MESSAGE_TOKEN_BUDGET,
+        RETAINED_SUMMARY_TOKEN_BUDGET,
+        true,
+        None,
+        false,
+    );
+
+    assert_eq!(pruned[0], checkpoint_one);
+    assert_eq!(pruned[1], checkpoint_two);
+    let contents: Vec<&str> = pruned[2..]
+        .iter()
+        .map(|message| message["content"].as_str().expect("content"))
+        .collect();
+    assert_eq!(
+        contents,
+        [
+            "Ask 1",
+            "[CONTEXT SUMMARY]:\nStep 1 complete",
+            "Ask 2",
+            "Ask 3"
+        ]
+    );
+    assert!(pruned.iter().any(|message| message == &summary));
+
+    let twice = prune_pre_checkpoint_items(
+        &pruned,
+        RETAINED_USER_MESSAGE_TOKEN_BUDGET,
+        RETAINED_SUMMARY_TOKEN_BUDGET,
+        true,
+        None,
+        false,
+    );
+    assert_eq!(twice, pruned);
+}
+
+#[test]
+fn prune_pre_checkpoint_items_truncates_user_boundaries_by_token_budget() {
+    // ASCII boundary keeps the head and prevents an older ask from replacing it.
+    let items = vec![
+        json!({"role": "user", "content": "older ask"}),
+        json!({"role": "user", "content": "abcdefghij"}),
+        json!({"type": "compaction", "encrypted_content": "cp"}),
+    ];
+    let pruned =
+        prune_pre_checkpoint_items(&items, 2, RETAINED_SUMMARY_TOKEN_BUDGET, true, None, false);
+    assert_eq!(pruned.len(), 2);
+    assert_eq!(
+        pruned[0].get("type").and_then(Value::as_str),
+        Some("compaction")
+    );
+    assert_eq!(
+        pruned[1].get("content").and_then(Value::as_str),
+        Some("abcdefgh")
+    );
+
+    // Non-ASCII boundaries use the same byte-aware rough estimate.
+    for (content, expected) in [("привет", "прив"), ("汉字测试", "汉字")] {
+        let items = vec![
+            json!({"role": "user", "content": content}),
+            json!({"type": "compaction", "encrypted_content": "cp"}),
+        ];
+        let pruned =
+            prune_pre_checkpoint_items(&items, 2, RETAINED_SUMMARY_TOKEN_BUDGET, true, None, false);
+        assert_eq!(
+            pruned[1].get("content").and_then(Value::as_str),
+            Some(expected),
+            "{content}"
+        );
+        assert!(estimate_tokens(expected) <= 2);
+    }
+
+    // Text-only typed input_text parts truncate at the boundary while preserving metadata.
+    let parts = vec![
+        json!({"type": "input_text", "text": "hello", "metadata": {"k": "v"}}),
+        json!({"type": "input_text", "text": "world"}),
+    ];
+    let items = vec![
+        json!({"role": "user", "content": parts}),
+        json!({"type": "compaction", "encrypted_content": "cp"}),
+    ];
+    let pruned =
+        prune_pre_checkpoint_items(&items, 3, RETAINED_SUMMARY_TOKEN_BUDGET, true, None, false);
+    assert_eq!(
+        pruned[1].get("content"),
+        Some(&json!([
+            {"type": "input_text", "text": "hello", "metadata": {"k": "v"}},
+            {"type": "input_text", "text": "worl"}
+        ]))
+    );
+
+    // Mixed-content boundary cannot truncate, so it also blocks older asks.
+    let items = vec![
+        json!({"role": "user", "content": "older ask"}),
+        json!({"role": "user", "content": [
+            {"type": "input_text", "text": "abcdefghij"},
+            {"type": "input_image", "image_url": "data:image/png;base64,abc"}
+        ]}),
+        json!({"type": "compaction", "encrypted_content": "cp"}),
+    ];
+    let pruned =
+        prune_pre_checkpoint_items(&items, 2, RETAINED_SUMMARY_TOKEN_BUDGET, true, None, false);
+    assert_eq!(pruned.len(), 1);
+    assert_eq!(
+        pruned[0].get("type").and_then(Value::as_str),
+        Some("compaction")
+    );
+
+    // A recognized image-only user message is retained whole at one-token cost.
+    let image = json!({"type": "input_image", "image_url": "data:image/png;base64,abc"});
+    let items = vec![
+        json!({"role": "user", "content": "older ask"}),
+        json!({"role": "user", "content": [image]}),
+        json!({"role": "user", "content": [{"type": "input_image", "image_url": "   "}]}),
+        json!({"type": "compaction", "encrypted_content": "cp"}),
+    ];
+    let pruned =
+        prune_pre_checkpoint_items(&items, 1, RETAINED_SUMMARY_TOKEN_BUDGET, true, None, false);
+    assert_eq!(pruned.len(), 2);
+    assert_eq!(pruned[1], items[1]);
+}
+
+#[test]
+fn prune_pre_checkpoint_items_truncates_delegated_brief_from_the_tail() {
+    let items = vec![
+        json!({"role": "user", "content": "abcdefghij"}),
+        json!({"type": "compaction", "encrypted_content": "cp"}),
+    ];
+    let sources = vec![
+        json!({"role": "user", "content": "abcdefghij", "_delegated_brief": true}),
+        json!({"role": "user", "content": "post"}),
+    ];
+    let head = prune_pre_checkpoint_items(
+        &items,
+        1,
+        RETAINED_SUMMARY_TOKEN_BUDGET,
+        true,
+        Some(&sources),
+        false,
+    );
+    assert_eq!(head[1].get("content").and_then(Value::as_str), Some("abcd"));
+    let tail = prune_pre_checkpoint_items(
+        &items,
+        1,
+        RETAINED_SUMMARY_TOKEN_BUDGET,
+        true,
+        Some(&sources),
+        true,
+    );
+    assert_eq!(tail[1].get("content").and_then(Value::as_str), Some("ghij"));
+}
+
+#[test]
+fn prune_pre_checkpoint_items_retains_only_canonical_summaries_whole() {
+    const LEGACY: &str = "[CONTEXT SUMMARY]:\nbody";
+    let merged = format!(
+        "[PRIOR CONTEXT — for reference only; not a new message]\ntail\n\n\
+         [END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\n{LEGACY}\n\n\
+         --- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"
+    );
+    let items = vec![
+        json!({
+            "role": "assistant",
+            "content": "[CONTEXT COMPACTION — REFERENCE ONLY] is the marker; the summary follows it."
+        }),
+        json!({"role": "user", "content": "## Summary\nplease summarize"}),
+        json!({"role": "assistant", "content": LEGACY}),
+        json!({"role": "assistant", "content": merged}),
+        json!({"type": "compaction", "encrypted_content": "cp"}),
+        json!({"role": "user", "content": "post ask"}),
+    ];
+    let pruned = prune_pre_checkpoint_items(
+        &items,
+        RETAINED_USER_MESSAGE_TOKEN_BUDGET,
+        RETAINED_SUMMARY_TOKEN_BUDGET,
+        true,
+        None,
+        false,
+    );
+    let contents: Vec<&str> = pruned
+        .iter()
+        .filter_map(|message| message.get("content").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        contents,
+        [
+            "## Summary\nplease summarize",
+            LEGACY,
+            merged.as_str(),
+            "post ask"
+        ]
+    );
+    assert!(!pruned.iter().any(|message| {
+        message
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|content| content.contains("is the marker"))
+    }));
+}
+
+#[test]
+fn prune_pre_checkpoint_items_drops_oversized_duplicate_or_disabled_summaries() {
+    let long_summary = format!("[CONTEXT SUMMARY]:\n{}", "summary line ".repeat(500));
+    let items = vec![
+        json!({"role": "assistant", "content": long_summary}),
+        json!({"type": "compaction", "encrypted_content": "cp"}),
+        json!({"role": "user", "content": "Ask"}),
+    ];
+    let pruned = prune_pre_checkpoint_items(
+        &items,
+        RETAINED_USER_MESSAGE_TOKEN_BUDGET,
+        100,
+        true,
+        None,
+        false,
+    );
+    let contents: Vec<&str> = pruned
+        .iter()
+        .filter_map(|message| message.get("content").and_then(Value::as_str))
+        .collect();
+    assert_eq!(contents, ["Ask"]);
+    assert!(!contents
+        .iter()
+        .any(|content| content.starts_with("[CONTEXT SUMMARY]:")));
+
+    const LEGACY: &str = "[CONTEXT SUMMARY]:\nsame body";
+    let summary_cost = i64::try_from(estimate_tokens(LEGACY).max(1)).expect("token count");
+    let items = vec![
+        json!({"role": "assistant", "content": LEGACY, "_compressed_summary": true}),
+        json!({"role": "user", "content": "mid ask"}),
+        json!({"role": "assistant", "content": LEGACY, "_compressed_summary": true}),
+        json!({"type": "compaction", "encrypted_content": "cp"}),
+        json!({"role": "user", "content": "post ask"}),
+    ];
+    let pruned = prune_pre_checkpoint_items(&items, 1_000, summary_cost, true, None, false);
+    let matches = pruned
+        .iter()
+        .filter(|message| message.get("content").and_then(Value::as_str) == Some(LEGACY))
+        .count();
+    assert_eq!(matches, 1);
+    assert!(pruned
+        .iter()
+        .any(|message| { message.get("content").and_then(Value::as_str) == Some("mid ask") }));
+
+    let disabled = prune_pre_checkpoint_items(&items, 1_000, 10_000, false, None, false);
+    assert!(!disabled
+        .iter()
+        .any(|message| { message.get("content").and_then(Value::as_str) == Some(LEGACY) }));
+    assert_eq!(disabled.len(), 3);
+    assert_eq!(
+        disabled[1].get("content").and_then(Value::as_str),
+        Some("mid ask")
+    );
+    assert_eq!(
+        disabled[2].get("content").and_then(Value::as_str),
+        Some("post ask")
+    );
+}
+
+#[test]
+fn prune_pre_checkpoint_items_reads_summary_from_source_when_item_was_lossy() {
+    let source = json!({
+        "role": "tool",
+        "content": [
+            {"type": "input_text", "text": "[CONTEXT SUMMARY]:"},
+            {"type": "input_image", "image_url": "data:image/png;base64,abc"},
+            {"type": "text", "text": "source body"}
+        ]
+    });
+    let items = vec![
+        json!({"type": "function_call_output", "call_id": "c1", "output": "dropped"}),
+        json!({"type": "compaction", "encrypted_content": "cp"}),
+        json!({"role": "user", "content": "next ask"}),
+    ];
+    let sources = vec![
+        source,
+        json!({"role": "assistant", "content": ""}),
+        json!({"role": "user", "content": "next ask"}),
+    ];
+    let pruned = prune_pre_checkpoint_items(
+        &items,
+        RETAINED_USER_MESSAGE_TOKEN_BUDGET,
+        RETAINED_SUMMARY_TOKEN_BUDGET,
+        true,
+        Some(&sources),
+        false,
+    );
+    assert_eq!(pruned.len(), 3);
+    assert_eq!(
+        pruned[0].get("type").and_then(Value::as_str),
+        Some("compaction")
+    );
+    assert_eq!(
+        pruned[1],
+        json!({
+            "type": "message",
+            "role": "assistant",
+            "content": "[CONTEXT SUMMARY]:\nsource body"
+        })
+    );
+    assert_eq!(
+        pruned[2].get("content").and_then(Value::as_str),
+        Some("next ask")
+    );
+}
+
+#[test]
+fn prune_pre_checkpoint_items_handles_malformed_items_and_empty_budgets() {
+    let items = vec![
+        json!(null),
+        json!(123),
+        json!("raw_string"),
+        json!({"role": "user", "content": "Valid user ask"}),
+        json!({"type": "compaction", "encrypted_content": "blob"}),
+        json!({"role": "user", "content": "post ask"}),
+    ];
+    let pruned = prune_pre_checkpoint_items(
+        &items,
+        RETAINED_USER_MESSAGE_TOKEN_BUDGET,
+        RETAINED_SUMMARY_TOKEN_BUDGET,
+        true,
+        None,
+        false,
+    );
+    assert_eq!(pruned.len(), 3);
+    assert_eq!(
+        pruned[0].get("type").and_then(Value::as_str),
+        Some("compaction")
+    );
+    assert_eq!(
+        pruned[1].get("content").and_then(Value::as_str),
+        Some("Valid user ask")
+    );
+    assert_eq!(
+        pruned[2].get("content").and_then(Value::as_str),
+        Some("post ask")
+    );
+
+    let no_budget = prune_pre_checkpoint_items(&items, 0, 0, true, None, false);
+    assert_eq!(no_budget.len(), 2);
+    assert_eq!(
+        no_budget[1].get("content").and_then(Value::as_str),
+        Some("post ask")
+    );
+
+    let plain = vec![json!({"role": "user", "content": "x"})];
+    assert_eq!(
+        prune_pre_checkpoint_items(
+            &plain,
+            RETAINED_USER_MESSAGE_TOKEN_BUDGET,
+            RETAINED_SUMMARY_TOKEN_BUDGET,
+            true,
+            None,
+            false,
+        ),
+        plain
+    );
+    assert!(prune_pre_checkpoint_items(
+        &[],
+        RETAINED_USER_MESSAGE_TOKEN_BUDGET,
+        RETAINED_SUMMARY_TOKEN_BUDGET,
+        true,
+        None,
+        false,
+    )
+    .is_empty());
 }
 
 #[test]

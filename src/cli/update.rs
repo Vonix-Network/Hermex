@@ -204,6 +204,92 @@ fn validate_branch(branch: &str) -> Result<Option<String>, AppError> {
     Ok(Some(trimmed.to_owned()))
 }
 
+const BOOTSTRAP_BOM: &[u8] = b"\xef\xbb\xbf";
+
+/// Cache key for `$HERMES_HOME/bootstrap-cache/install-<ref>.{ps1,sh}`.
+/// Mirrors upstream `_refresh_bootstrap_cache_scripts`: sanitize the branch
+/// key the same way `install_script.rs::sanitize_ref` does, and skip immutable
+/// commit-SHA pins (7-40 hex chars, abbreviated included).
+fn bootstrap_cache_ref(branch: &str) -> Option<String> {
+    let raw = if branch.is_empty() { "main" } else { branch };
+    let safe: String = raw
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let commit_pin = (7..=40).contains(&safe.len())
+        && safe.chars().all(|character| character.is_ascii_hexdigit());
+    if commit_pin {
+        None
+    } else {
+        Some(safe)
+    }
+}
+
+/// Best-effort refresh of the installer bootstrap scripts cached for `branch`
+/// from the fresh checkout (`<install_root>/scripts/install.{ps1,sh}`).
+/// Upstream `_refresh_bootstrap_cache_scripts`: old installer binaries reuse
+/// the branch-ref cache entry forever, so `hermes update` overwrites it with
+/// current bytes. Only the target ref is rewritten, `.ps1` gets a UTF-8 BOM
+/// (installer cache format), and IO failures never fail the update.
+fn refresh_bootstrap_cache_scripts(home: &ProfileHome, branch: &str) -> Vec<String> {
+    let Some(safe_ref) = bootstrap_cache_ref(branch) else {
+        return Vec::new();
+    };
+    let cache_dir = home.home.join("bootstrap-cache");
+    if !cache_dir.is_dir() {
+        return Vec::new();
+    }
+    let root = install_root();
+    let mut refreshed = Vec::new();
+    for (kind, source_name) in [("ps1", "install.ps1"), ("sh", "install.sh")] {
+        let source = root.join("scripts").join(source_name);
+        let cached = cache_dir.join(format!("install-{safe_ref}.{kind}"));
+        if !source.is_file() || !cached.is_file() {
+            continue;
+        }
+        let Ok(source_bytes) = fs::read(&source) else {
+            continue;
+        };
+        let data = if kind == "ps1" && !source_bytes.starts_with(BOOTSTRAP_BOM) {
+            let mut with_bom = Vec::with_capacity(BOOTSTRAP_BOM.len() + source_bytes.len());
+            with_bom.extend_from_slice(BOOTSTRAP_BOM);
+            with_bom.extend_from_slice(&source_bytes);
+            with_bom
+        } else {
+            source_bytes
+        };
+        let already_current = match fs::read(&cached) {
+            Ok(current) => current.as_slice() == data.as_slice(),
+            Err(_) => false,
+        };
+        if already_current {
+            continue;
+        }
+        let mut tmp_name = cached.as_os_str().to_os_string();
+        tmp_name.push(".tmp");
+        let tmp = PathBuf::from(tmp_name);
+        if fs::write(&tmp, &data).is_err() {
+            let _ = fs::remove_file(&tmp);
+            continue;
+        }
+        if fs::rename(&tmp, &cached).is_err() {
+            let _ = fs::remove_file(&tmp);
+            continue;
+        }
+        if let Some(name) = cached.file_name().and_then(|name| name.to_str()) {
+            refreshed.push(name.to_owned());
+        }
+    }
+    refreshed.sort();
+    refreshed
+}
+
 fn receipts_dir(home: &ProfileHome) -> Result<(ProfileHome, PathBuf, PathBuf), AppError> {
     let root = root_home(home)?;
     let logs = root.home.join("logs");
@@ -360,6 +446,15 @@ fn apply(home: &ProfileHome, args: UpdateArgs) -> Result<String, AppError> {
     if !gateway_restart {
         output.push_str("Gateway restart skipped (--no-gateway-restart)\n");
         steps.push(json!({"step": "gateway_restart", "requested": false}));
+    }
+
+    let bootstrap_refreshed =
+        refresh_bootstrap_cache_scripts(home, branch.as_deref().unwrap_or("main"));
+    if !bootstrap_refreshed.is_empty() {
+        output.push_str(&format!(
+            "  ✓ Refreshed installer bootstrap-cache script(s): {}\n",
+            bootstrap_refreshed.join(", ")
+        ));
     }
 
     let finished_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);

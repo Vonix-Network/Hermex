@@ -6,16 +6,16 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
-   "Hermes Agent v1.0.8 (2026.9.24) \u00b7 stable \u00b7 local a6a705983d77",
-   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8",
+  "rust_stdout_head": [
+   "Hermes Agent v1.1.0 (2026.9.24) \u00b7 stable \u00b7 local 064c0c9df2d1",
+   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0",
    "Install method: git"
   ],
-  "rust_stdout_head": [
-   "Hermes Agent v1.0.8 (2026.9.24) \u00b7 stable \u00b7 local a6a705983d77",
-   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.0.8",
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
+   "Hermes Agent v1.1.0 (2026.9.24) \u00b7 stable \u00b7 local 064c0c9df2d1",
+   "Install directory: /home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0",
    "Install method: git"
   ]
  },
@@ -26,14 +26,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "usage: hermes [-h] [--version] [-z PROMPT] [--usage-file PATH]",
    "              [--cpu-profile PATH] [-m MODEL] [--provider PROVIDER]",
    "              [--reasoning LEVEL] [-t TOOLSETS] [--resume SESSION]"
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "usage: hermes [-h] [--version] [-z PROMPT] [--usage-file PATH]",
    "              [--cpu-profile PATH] [-m MODEL] [--provider PROVIDER]",
    "              [--reasoning LEVEL] [-t TOOLSETS] [--resume SESSION]"
@@ -47,14 +47,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "Built-in toolsets (cli):",
    "  \u2713 enabled  web  \ud83d\udd0d Web Search & Scraping",
    "  \u2713 enabled  browser  \ud83c\udf10 Browser Automation"
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "Built-in toolsets (cli):",
    "  \u2713 enabled  web  \ud83d\udd0d Web Search & Scraping",
    "  \u2713 enabled  browser  \ud83c\udf10 Browser Automation"
@@ -68,14 +68,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "usage: hermes tools [-h] [--summary] {list,disable,enable,post-setup} ...",
    "",
    "Enable, disable, or list tools for CLI, Telegram, Discord, etc. Built-in"
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "usage: hermes tools [-h] [--summary] {list,disable,enable,post-setup} ...",
    "",
    "Enable, disable, or list tools for CLI, Telegram, Discord, etc. Built-in"
@@ -89,12 +89,12 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "No sessions found."
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "No sessions found."
   ]
  },
@@ -106,14 +106,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "",
    " Profile          Model                        Gateway      Alias        Distribution",
    " \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "",
    " Profile          Model                        Gateway      Alias        Distribution",
    " \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
@@ -127,14 +127,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "",
    "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510",
    "\u2502              \u2624 Hermes Configuration                    \u2502"
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "",
    "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510",
    "\u2502              \u2624 Hermes Configuration                    \u2502"
@@ -148,14 +148,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "usage: hermes config [-h]",
    "                     {show,edit,get,set,unset,path,env-path,check,migrate} ...",
    ""
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "usage: hermes config [-h]",
    "                     {show,edit,get,set,unset,path,env-path,check,migrate} ...",
    ""
@@ -169,14 +169,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "usage: hermes mcp [-h]",
    "                  {add,remove,rm,list,ls,get,test,configure,config,login,reauth,logout,enable,disable} ...",
    ""
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "usage: hermes mcp [-h]",
    "                  {add,remove,rm,list,ls,get,test,configure,config,login,reauth,logout,enable,disable} ...",
    ""
@@ -190,14 +190,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "",
    "                                    Plugins                                     ",
    "\u250f\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2533\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2533\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2533\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2533\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2513"
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "",
    "                                    Plugins                                     ",
    "\u250f\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2533\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2533\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2533\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2533\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2513"
@@ -211,12 +211,12 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "No projects yet. Create one with `hermes project create <name>`."
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "No projects yet. Create one with `hermes project create <name>`."
   ]
  },
@@ -228,14 +228,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "usage: hermes doctor [-h] [--fix] [--live] [--ack ADVISORY_ID]",
    "",
    "Diagnose issues with Hermes Agent setup"
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "usage: hermes doctor [-h] [--fix] [--live] [--ack ADVISORY_ID]",
    "",
    "Diagnose issues with Hermes Agent setup"
@@ -249,14 +249,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "usage: hermes gateway [-h] [--accept-hooks]",
    "                      {run,ensure,attach,service-status,tickets,start,stop,relaunch-decision,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll} ...",
    ""
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "usage: hermes gateway [-h] [--accept-hooks]",
    "                      {run,ensure,attach,service-status,tickets,start,stop,relaunch-decision,restart,status,install,uninstall,list,setup,migrate-legacy,migrate,enroll} ...",
    ""
@@ -270,14 +270,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "usage: hermes cron [-h] [--accept-hooks]",
    "                   {list,create,add,edit,pause,resume,run,cancel,remove,rm,delete,status,runs,history,incidents,notepad,doctor,tick} ...",
    ""
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "usage: hermes cron [-h] [--accept-hooks]",
    "                   {list,create,add,edit,pause,resume,run,cancel,remove,rm,delete,status,runs,history,incidents,notepad,doctor,tick} ...",
    ""
@@ -291,14 +291,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "usage: hermes skills [-h]",
    "                     {trust,untrust,browse,search,install,inspect,list,check,update,audit,uninstall,reset,list-modified,diff,opt-out,opt-in,repair-official,publish,snapshot,tap,config} ...",
    ""
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "usage: hermes skills [-h]",
    "                     {trust,untrust,browse,search,install,inspect,list,check,update,audit,uninstall,reset,list-modified,diff,opt-out,opt-in,repair-official,publish,snapshot,tap,config} ...",
    ""
@@ -312,14 +312,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "usage: hermes memory [-h] {setup,status,off,reset} ...",
    "",
    "Set up and manage external memory provider plugins. Catalog providers (e.g."
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "usage: hermes memory [-h] {setup,status,off,reset} ...",
    "",
    "Set up and manage external memory provider plugins. Catalog providers (e.g."
@@ -333,10 +333,10 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 2,
   "rust_exit": 2,
-  "oracle_stdout_head": [],
-  "rust_stdout_head": []
+  "rust_stdout_head": [],
+  "recorded_exit": 2,
+  "recorded_stdout_head": []
  },
  {
   "case": "example-018-kanban",
@@ -346,14 +346,14 @@
   ],
   "ok": true,
   "problems": [],
-  "oracle_exit": 0,
   "rust_exit": 0,
-  "oracle_stdout_head": [
+  "rust_stdout_head": [
    "usage: hermes kanban [-h] [--board <slug>]",
    "                     {init,boards,create,swarm,list,ls,show,assign,set-model,reclaim,reassign,diagnostics,diag,link,unlink,claim,comment,attach,attachments,attach-rm,complete,edit,block,schedule,unblock,request-review,request-changes,reopen-review,promote,archive,tail,dispatch,daemon,watch,stats,notify-subscribe,notify-list,notify-unsubscribe,log,runs,heartbeat,assignees,context,specify,decompose,gc,repair} ...",
    ""
   ],
-  "rust_stdout_head": [
+  "recorded_exit": 0,
+  "recorded_stdout_head": [
    "usage: hermes kanban [-h] [--board <slug>]",
    "                     {init,boards,create,swarm,list,ls,show,assign,set-model,reclaim,reassign,diagnostics,diag,link,unlink,claim,comment,attach,attachments,attach-rm,complete,edit,block,schedule,unblock,request-review,request-changes,reopen-review,promote,archive,tail,dispatch,daemon,watch,stats,notify-subscribe,notify-list,notify-unsubscribe,log,runs,heartbeat,assignees,context,specify,decompose,gc,repair} ...",
    ""

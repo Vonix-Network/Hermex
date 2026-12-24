@@ -276,8 +276,13 @@ fn terminal_bound_environment_and_ssh_options_follow_v105() {
 #[test]
 fn completion_notice_armed_after_finish_is_delivered_once() {
     let registry = ProcessRegistry::new();
+    let command = if cfg!(windows) {
+        "echo done"
+    } else {
+        "printf done"
+    };
     let id = registry
-        .register("owner-a", TerminalSpec::new("printf done"))
+        .register("owner-a", TerminalSpec::new(command))
         .unwrap();
     let waited = registry
         .wait("owner-a", &id, Some(Duration::from_secs(5)))
@@ -291,7 +296,8 @@ fn completion_notice_armed_after_finish_is_delivered_once() {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].id, id);
     assert!(!notices[0].running);
-    assert_eq!(notices[0].stdout, "done");
+    let expected = if cfg!(windows) { "done\r\n" } else { "done" };
+    assert_eq!(notices[0].stdout, expected);
     assert!(registry.take_completion_notices("owner-a").is_empty());
     assert!(registry.arm_completion_notice("owner-b", &id).is_err());
 }
@@ -299,8 +305,13 @@ fn completion_notice_armed_after_finish_is_delivered_once() {
 #[test]
 fn completion_notice_armed_while_running_fires_on_finish() {
     let registry = ProcessRegistry::new();
+    let command = if cfg!(windows) {
+        "ping -n 2 127.0.0.1 >nul & echo finished"
+    } else {
+        "sleep 0.15; printf finished"
+    };
     let id = registry
-        .register("owner-a", TerminalSpec::new("sleep 0.15; printf finished"))
+        .register("owner-a", TerminalSpec::new(command))
         .unwrap();
     registry.arm_completion_notice("owner-a", &id).unwrap();
     assert!(registry.take_completion_notices("owner-a").is_empty());
@@ -310,7 +321,12 @@ fn completion_notice_armed_while_running_fires_on_finish() {
     assert!(!waited.timed_out);
     let notices = registry.take_completion_notices("owner-a");
     assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].stdout, "finished");
+    let expected = if cfg!(windows) {
+        "finished\r\n"
+    } else {
+        "finished"
+    };
+    assert_eq!(notices[0].stdout, expected);
 }
 
 #[test]
@@ -437,7 +453,7 @@ fn pm_dependency_environment_refusal_gates_repair() {
     let binary = env!("CARGO_BIN_EXE_hermes-agent-rs");
     let state = temp_dir("install-state");
     let refused = std::process::Command::new(binary)
-        .env("HERMES_HOME", &home.root)
+        .env("HERMEX_HOME", &home.root)
         .env("HERMES_INSTALL_STATE_DIR", &state)
         .args(["pm", "repair"])
         .output()
@@ -456,7 +472,7 @@ fn pm_dependency_environment_refusal_gates_repair() {
 
     // A relative named state folder is ignored and does not trigger the refusal.
     let relative = std::process::Command::new(binary)
-        .env("HERMES_HOME", &home.root)
+        .env("HERMEX_HOME", &home.root)
         .env("HERMES_INSTALL_STATE_DIR", "relative/state")
         .args(["pm", "repair"])
         .output()

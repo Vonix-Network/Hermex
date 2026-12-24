@@ -255,14 +255,17 @@ fn build_script_stages_windows_zip() {
 }
 
 #[test]
-fn workflows_pin_v1_0_8_and_name_release_artifacts_consistently() {
+fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
     let desktop = read_repo_file(".github/workflows/desktop.yml");
     for needle in [
         "git clone --depth 1 --branch v1.0.8",
         "tags: ['v*-rs']",
         "hermex-desktop-windows.zip",
         "hermex-desktop-windows.zip.sha256",
-        "gh release upload",
+        "persist-credentials: false",
+        "contents: read",
+        "Wait for build-release gate on this commit",
+        "releases/$release_id/assets",
         "embed-bridge.mjs",
     ] {
         assert!(
@@ -277,6 +280,8 @@ fn workflows_pin_v1_0_8_and_name_release_artifacts_consistently() {
         "matrix.artifact }}.zip.sha256",
         "hermex-desktop-windows.zip",
         "cargo test --all-targets --locked",
+        "draft: true",
+        "persist-credentials: false",
     ] {
         assert!(
             release.contains(needle),
@@ -284,7 +289,7 @@ fn workflows_pin_v1_0_8_and_name_release_artifacts_consistently() {
         );
     }
     let manifest = read_repo_file("packaging/windows/AppxManifest.xml");
-    for needle in ["Version=\"1.0.8.0\"", "Hermex"] {
+    for needle in ["Version=\"1.1.0.0\"", "Hermex"] {
         assert!(
             manifest.contains(needle),
             "AppxManifest.xml must contain {needle:?}"

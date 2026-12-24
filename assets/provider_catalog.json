@@ -1,5 +1,5 @@
 {
-  "version": "hermes-agent 1.0.8",
+  "version": "hermes-agent 1.1.0",
   "generated_from": [
     "hermes_cli/provider_catalog.py#provider_catalog",
     "hermes_cli/auth.py#_REGISTRY_ROWS",
@@ -49,11 +49,27 @@
       "base_url_env_var": "OPENROUTER_BASE_URL",
       "api_key_env_vars": ["OPENROUTER_API_KEY"],
       "default_model": "z-ai/glm-5.3",
+      "picker_models": [
+        "anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5",
+        "anthropic/claude-haiku-5.5", "openai/gpt-6.3-astra", "openai/gpt-6.2-astra", "openai/gpt-6.2-astra-pro",
+        "openai/gpt-6.2-sol", "openai/gpt-6.2-sol-pro", "openai/gpt-6.1-terra", "openai/gpt-6-luna",
+        "openai/gpt-6-luna-pro", "openai/gpt-5.5", "openai/gpt-5.5-pro", "openai/gpt-5.4-mini",
+        "google/gemini-4-neon", "google/gemini-helium", "google/gemini-4-hydrogen", "google/gemini-4-carbon",
+        "google/gemini-4-argon", "google/gemini-3.8-flash", "x-ai/grok-4.7",
+        "deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro-0813", "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-v4.1-flash-1214", "deepseek/deepseek-v4.1-flash-1017", "qwen/qwen3.8-max-0902",
+        "qwen/qwen3.8-flash", "moonshotai/kimi-k3", "minimax/minimax-m3", "z-ai/glm-5.3",
+        "z-ai/glm-5.3-flash", "z-ai/glm-5.3-flashx", "xiaomi/mimo-v2.6-pro", "xiaomi/mimo-v2.6-flash",
+        "xiaomi/mimo-v2.6-pro-ultraspeed", "tencent/hy4-preview", "stepfun/step-3.7-flash",
+        "nvidia/nemotron-3-super-120b-a12b", "meta/muse-spark-1.3", "meta/muse-spark-1.3-contributor",
+        "sakana/fugu-ultra", "upstage/solar-pro4", "amazon/ergo-1.0", "openrouter/pareto-code",
+        "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-lightning:free"
+      ],
       "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": null},
       "context_window": 1048576,
       "pricing": null,
       "source": "hermes_cli/models_catalog_static.py#CANONICAL_PROVIDERS",
-      "metadata_sources": ["hermes_constants.py#OPENROUTER_BASE_URL", "hermes_cli/auth.py#resolve_provider", "hermes_cli/models_catalog_static.py#PREFERRED_SILENT_DEFAULT_MODEL", "agent/model_metadata.py#DEFAULT_CONTEXT_LENGTHS"]
+      "metadata_sources": ["hermes_constants.py#OPENROUTER_BASE_URL", "hermes_cli/auth.py#resolve_provider", "hermes_cli/models_catalog_static.py#PREFERRED_SILENT_DEFAULT_MODEL", "hermes_cli/models_catalog_static.py#OPENROUTER_MODELS", "agent/model_metadata.py#DEFAULT_CONTEXT_LENGTHS"]
     },
     {
       "slug": "moa",
@@ -64,6 +80,7 @@
       "base_url_env_var": "",
       "api_key_env_vars": [],
       "default_model": "default",
+      "picker_models": ["default"],
       "capabilities": {"tools": false, "streaming": false, "vision": null, "reasoning": null},
       "context_window": null,
       "pricing": null,
@@ -199,6 +216,7 @@
       "base_url_env_var": "TOKENHUB_BASE_URL",
       "api_key_env_vars": ["TOKENHUB_API_KEY"],
       "default_model": "hy4-preview",
+      "picker_models": ["hy4-preview", "hy3", "hy3-preview"],
       "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": null},
       "context_window": 1048576,
       "pricing": null,
@@ -214,6 +232,7 @@
       "base_url_env_var": "TOKENPLAN_BASE_URL",
       "api_key_env_vars": ["TOKENPLAN_API_KEY"],
       "default_model": "hy4-preview",
+      "picker_models": ["hy4-preview", "hy3", "hy3-preview"],
       "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": null},
       "context_window": 1048576,
       "pricing": null,
@@ -259,6 +278,13 @@
       "base_url_env_var": "",
       "api_key_env_vars": [],
       "default_model": "google/gemini-3.8-flash",
+      "picker_models": [
+        "google/gemini-3.8-flash", "google/gemini-4-neon", "google/gemini-helium", "google/gemini-4-hydrogen",
+        "google/gemini-4-carbon", "google/gemini-4-argon", "google/gemini-3.7-flash",
+        "google/gemini-3.1-pro-preview", "google/gemini-3-pro-preview", "google/gemini-3.6-flash",
+        "google/gemini-3.5-flash", "google/gemini-3.5-flash-lite", "google/gemini-3-flash-preview",
+        "google/gemini-3.1-flash-lite-preview", "google/gemini-3.1-flash-lite"
+      ],
       "capabilities": {"tools": true, "streaming": true, "vision": true, "reasoning": true},
       "context_window": 1048576,
       "pricing": {"input_per_million": 0.75, "output_per_million": 3.75, "cache_read_per_million": 0.075, "cache_write_per_million": null},
@@ -274,6 +300,7 @@
       "base_url_env_var": "DEEPSEEK_BASE_URL",
       "api_key_env_vars": ["DEEPSEEK_API_KEY"],
       "default_model": "deepseek-flash",
+      "picker_models": ["deepseek-flash", "deepseek-v4-pro"],
       "capabilities": {"tools": true, "streaming": true, "vision": false, "reasoning": true},
       "context_window": 1000000,
       "pricing": {"input_per_million": 0.15, "output_per_million": 0.6, "cache_read_per_million": 0.003, "cache_write_per_million": null},
@@ -349,6 +376,7 @@
       "base_url_env_var": "STEPFUN_BASE_URL",
       "api_key_env_vars": ["STEPFUN_API_KEY"],
       "default_model": "step-3.7-flash",
+      "picker_models": ["step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603"],
       "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": null},
       "context_window": null,
       "pricing": null,
@@ -364,11 +392,13 @@
       "base_url_env_var": "MINIMAX_BASE_URL",
       "api_key_env_vars": ["MINIMAX_API_KEY"],
       "default_model": "MiniMax-M4",
+      "picker_models": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "DeepSeek-Flash", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"],
+      "relisted_models": ["deepseek-flash"],
       "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": true},
       "context_window": 1000000,
       "pricing": null,
       "source": "hermes_cli/auth.py#_REGISTRY_ROWS",
-      "metadata_sources": ["hermes_cli/providers.py#HERMES_OVERLAYS", "hermes_cli/models_catalog_static.py#_MINIMAX_MODELS", "agent/model_metadata.py#DEFAULT_CONTEXT_LENGTHS"]
+      "metadata_sources": ["hermes_cli/providers.py#HERMES_OVERLAYS", "hermes_cli/models_catalog_static.py#_MINIMAX_MODELS", "hermes_cli/models_catalog_static.py#_RELISTED_MODELS", "agent/model_metadata.py#DEFAULT_CONTEXT_LENGTHS"]
     },
     {
       "slug": "minimax-oauth",
@@ -379,11 +409,13 @@
       "base_url_env_var": "",
       "api_key_env_vars": [],
       "default_model": "MiniMax-M4",
+      "picker_models": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "DeepSeek-Flash", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
+      "relisted_models": ["deepseek-flash"],
       "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": true},
       "context_window": 1000000,
       "pricing": null,
       "source": "hermes_cli/auth.py#_REGISTRY_ROWS",
-      "metadata_sources": ["hermes_cli/auth_constants.py#MINIMAX_OAUTH_GLOBAL_INFERENCE", "hermes_cli/models_catalog_static.py#_PROVIDER_MODELS", "agent/model_metadata.py#DEFAULT_CONTEXT_LENGTHS"]
+      "metadata_sources": ["hermes_cli/auth_constants.py#MINIMAX_OAUTH_GLOBAL_INFERENCE", "hermes_cli/models_catalog_static.py#_PROVIDER_MODELS", "hermes_cli/models_catalog_static.py#_RELISTED_MODELS", "agent/model_metadata.py#DEFAULT_CONTEXT_LENGTHS"]
     },
     {
       "slug": "minimax-cn",
@@ -394,11 +426,13 @@
       "base_url_env_var": "MINIMAX_CN_BASE_URL",
       "api_key_env_vars": ["MINIMAX_CN_API_KEY"],
       "default_model": "MiniMax-M4",
+      "picker_models": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "DeepSeek-Flash", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"],
+      "relisted_models": ["deepseek-flash"],
       "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": true},
       "context_window": 1000000,
       "pricing": null,
       "source": "hermes_cli/auth.py#_REGISTRY_ROWS",
-      "metadata_sources": ["hermes_cli/models_catalog_static.py#_MINIMAX_MODELS", "agent/model_metadata.py#DEFAULT_CONTEXT_LENGTHS"]
+      "metadata_sources": ["hermes_cli/models_catalog_static.py#_MINIMAX_MODELS", "hermes_cli/models_catalog_static.py#_RELISTED_MODELS", "agent/model_metadata.py#DEFAULT_CONTEXT_LENGTHS"]
     },
     {
       "slug": "ollama-cloud",
@@ -424,6 +458,7 @@
       "base_url_env_var": "ARCEE_BASE_URL",
       "api_key_env_vars": ["ARCEEAI_API_KEY"],
       "default_model": "trinity-large-thinking",
+      "picker_models": ["trinity-large-thinking", "trinity-large-preview", "trinity-mini"],
       "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": true},
       "context_window": 262144,
       "pricing": null,
@@ -469,6 +504,20 @@
       "base_url_env_var": "OPENCODE_ZEN_BASE_URL",
       "api_key_env_vars": ["OPENCODE_ZEN_API_KEY"],
       "default_model": "x-preview-f-free",
+      "picker_models": [
+        "x-preview-f-free", "kimi-k3", "kimi-k2.5", "kimi-k2.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+        "gpt-5.5", "gpt-5.5-pro", "gpt-5.4-pro", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.3-codex",
+        "gpt-5.3-codex-spark", "gpt-5.2", "gpt-5.2-codex", "gpt-5.1", "gpt-5.1-codex", "gpt-5.1-codex-max",
+        "gpt-5.1-codex-mini", "gpt-5", "gpt-5-codex", "gpt-5-nano", "claude-fable-5", "claude-opus-5",
+        "claude-sonnet-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5",
+        "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-sonnet-4", "claude-haiku-4-5", "gemini-3.8-flash",
+        "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro", "gemini-3-flash",
+        "grok-4.6", "grok-4.5", "grok-build-0.1", "muse-spark-1.2", "minimax-m3", "minimax-m2.7", "minimax-m2.5",
+        "glm-5.3", "glm-5.3-flash", "glm-5.2", "glm-5.1", "glm-5", "kimi-k2.7-code", "deepseek-v4-pro",
+        "deepseek-v4-flash", "qwen3.6-plus", "qwen3.5-plus", "big-pickle", "mimo-v2.5-free",
+        "nemotron-3-ultra-free", "nemotron-3.5-lightning-free",
+        "muse-spark-1.2-contributor-free", "muse-spark-1.3-contributor-free"
+      ],
       "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": null},
       "context_window": 1048576,
       "pricing": null,
@@ -484,6 +533,13 @@
       "base_url_env_var": "OPENCODE_GO_BASE_URL",
       "api_key_env_vars": ["OPENCODE_GO_API_KEY"],
       "default_model": "kimi-k3",
+      "picker_models": [
+        "kimi-k3", "kimi-k2.7-code", "kimi-k2.6", "kimi-k2.5", "gpt-5.6-luna", "grok-4.5", "glm-5.3",
+        "glm-5.3-flash", "glm-5.2", "glm-5.1", "glm-5", "mimo-v2.5-pro", "mimo-v2.5", "mimo-v2-pro",
+        "mimo-v2-omni", "minimax-m3", "minimax-m2.7", "minimax-m2.5", "deepseek-v4-pro",
+        "deepseek-v4-flash", "qwen3.8-max", "qwen3.7-max", "qwen3.7-plus", "qwen3.6-plus",
+        "qwen3.5-plus", "hy3", "hy3-preview", "muse-spark-1.2-contributor", "muse-spark-1.3-contributor"
+      ],
       "capabilities": {"tools": true, "streaming": true, "vision": null, "reasoning": true},
       "context_window": 1048576,
       "pricing": null,

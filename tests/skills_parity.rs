@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_agent_rs::memory_providers::{
@@ -46,6 +47,126 @@ fn write(path: &Path, text: &str) {
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(path, text).unwrap();
+}
+
+fn run_cli(home: &Path, optional: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_hermes-agent-rs"))
+        .env("HERMEX_HOME", home)
+        .env_remove("HERMES_HOME")
+        .env_remove("HERMES_IGNORE_USER_CONFIG")
+        .env("HERMES_OPTIONAL_SKILLS", optional)
+        .env_remove("HERMEX_OPTIONAL_SKILLS")
+        .args(args)
+        .output()
+        .expect("hermes binary failed to start")
+}
+
+#[test]
+fn cli_skills_install_force_and_update_protect_local_edits() {
+    use hermes_agent_rs::skills_guard::content_hash;
+
+    let root = temp_dir("cli-hub-force");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let home = root.join("profile");
+    let optional = root.join("optional-skills");
+    let skills = home.join("skills");
+    let target = skills.join("notes/demo/SKILL.md");
+    let v1 = "---\nname: demo\ndescription: Demo skill\n---\n# Demo v1\n";
+    let v2 = "---\nname: demo\ndescription: Demo skill\n---\n# Demo v2\n";
+    let local = "---\nname: demo\ndescription: Local copy\n---\n# Handwritten\n";
+    write(&optional.join("notes/demo/SKILL.md"), v1);
+    write(&target, local);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let unresolved = run_cli(&home, &optional, &["skills", "install", "owner/repo/demo"]);
+    assert!(!unresolved.status.success());
+    let stderr = String::from_utf8_lossy(&unresolved.stderr);
+    assert!(stderr.contains("skills hub"), "{stderr}");
+    assert!(stderr.contains("no skill was installed"), "{stderr}");
+
+    let refused = run_cli(
+        &home,
+        &optional,
+        &["skills", "install", "official/notes/demo"],
+    );
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("does not manage"), "{stderr}");
+    assert!(stderr.contains("--force"), "{stderr}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), local);
+
+    let forced_install = run_cli(
+        &home,
+        &optional,
+        &["skills", "install", "official/notes/demo", "--force"],
+    );
+    assert!(
+        forced_install.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&forced_install.stdout),
+        String::from_utf8_lossy(&forced_install.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&forced_install.stdout);
+    assert!(stdout.contains("Installed: notes/demo"), "{stdout}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), v1);
+    let lock = SkillLock::load(&hub_lock_path(&skills)).unwrap();
+    let entry = lock.get("demo").expect("installed lock entry");
+    assert_eq!(entry.source, Source::Official);
+    assert_eq!(entry.install_path.as_deref(), Some("notes/demo"));
+    assert_eq!(entry.trust_level.as_deref(), Some("builtin"));
+
+    let already = run_cli(
+        &home,
+        &optional,
+        &["skills", "install", "official/notes/demo"],
+    );
+    assert!(already.status.success());
+    let stdout = String::from_utf8_lossy(&already.stdout);
+    assert!(stdout.contains("already installed"), "{stdout}");
+    assert!(stdout.contains("--force"), "{stdout}");
+
+    write(&target, "# Local edit\n");
+    write(&optional.join("notes/demo/SKILL.md"), v2);
+    let skipped = run_cli(&home, &optional, &["skills", "update", "demo"]);
+    assert!(
+        skipped.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&skipped.stdout),
+        String::from_utf8_lossy(&skipped.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&skipped.stdout);
+    assert!(stdout.contains("Skipping: demo"), "{stdout}");
+    assert!(
+        stdout.contains("hermes skills update demo --force"),
+        "{stdout}"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "# Local edit\n");
+
+    let forced_update = run_cli(&home, &optional, &["skills", "update", "demo", "--force"]);
+    assert!(
+        forced_update.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&forced_update.stdout),
+        String::from_utf8_lossy(&forced_update.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&forced_update.stdout);
+    assert!(stdout.contains("Updated: demo"), "{stdout}");
+    assert!(stdout.contains("Updated 1 skill(s)."), "{stdout}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), v2);
+    let lock = SkillLock::load(&hub_lock_path(&skills)).unwrap();
+    let entry = lock.get("demo").expect("updated lock entry");
+    let hash = content_hash(&skills.join("notes/demo")).unwrap();
+    assert_eq!(entry.content_hash.as_deref(), Some(hash.as_str()));
+
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

@@ -4,7 +4,7 @@
 Starts an installed or built Hermex binary in an isolated temporary profile, then exercises:
 - CLI surfaces (version/help/tools/config) and profile isolation
 - dashboard auth + HTML
-- REST API contract shapes used by the upstream Hermes v1.0.8 desktop renderer
+- REST API contract shapes used by the upstream Hermes v1.1.0 desktop renderer
   (config, env, model, providers/oauth, custom endpoints, sessions, cron, profiles, skills, tools,
   logs, analytics)
 - profile write/read round trips and clean shutdown / port release
@@ -16,6 +16,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import http.server
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -134,6 +136,90 @@ def parse_dashboard_url(text: str, port: int) -> str | None:
     return None
 
 
+DESKTOP_PROVIDER_MODEL = "harness-desktop-model"
+DESKTOP_PROVIDER_PROMPT = "hello desktop"
+DESKTOP_PROVIDER_REPLY = "harness-desktop-reply"
+
+
+class LoopbackProviderFixture:
+    """Deterministic loopback OpenAI-compatible provider fixture."""
+
+    def __init__(self, content: str) -> None:
+        self.content = content
+        self.requests: list[dict[str, Any]] = []
+        self.headers: list[str] = []
+        fixture = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                fixture.headers.append(str(self.headers))
+                if self.path == "/v1/chat/completions":
+                    try:
+                        request = json.loads(raw.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        request = {"_invalid_json": True}
+                    fixture.requests.append(request)
+                    self.send_response(200)
+                    if isinstance(request, dict) and request.get("stream") is True:
+                        midpoint = max(1, len(fixture.content) // 2)
+                        chunks = [
+                            chunk
+                            for chunk in (fixture.content[:midpoint], fixture.content[midpoint:])
+                            if chunk
+                        ]
+                        events = [
+                            {
+                                "choices": [{
+                                    "delta": {"content": chunk},
+                                    "finish_reason": None,
+                                }]
+                            }
+                            for chunk in chunks
+                        ]
+                        events.append({
+                            "choices": [{"delta": {}, "finish_reason": "stop"}]
+                        })
+                        body = "".join(
+                            f"data: {json.dumps(event)}\n\n" for event in events
+                        ) + "data: [DONE]\n\n"
+                        payload = body.encode("utf-8")
+                        content_type = "text/event-stream"
+                    else:
+                        payload = json.dumps({
+                            "choices": [{
+                                "message": {"content": fixture.content},
+                                "finish_reason": "stop",
+                            }]
+                        }).encode("utf-8")
+                        content_type = "application/json"
+                else:
+                    payload = json.dumps({"error": "not found"}).encode("utf-8")
+                    content_type = "application/json"
+                    self.send_response(404)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", default=shutil.which("hermex") or "hermex", help="Hermex CLI binary")
@@ -176,6 +262,7 @@ def main() -> int:
 
     print(f"=== Hermex harness: binary={binary} temp={temp_root} ===")
     server: subprocess.Popen[str] | None = None
+    provider_fixture: LoopbackProviderFixture | None = None
     log_path = temp_root / "dashboard.log"
     exit_code = 0
     try:
@@ -183,7 +270,7 @@ def main() -> int:
         print("\n=== CLI / profile ===")
         result = run_cli(binary, env, ["--version"])
         check("--version succeeds", result.returncode == 0, result.stderr.strip()[:180])
-        check("--version mentions Hermes v1.0.8", "Hermes Agent v1.0.8" in result.stdout, result.stdout.splitlines()[0] if result.stdout else "")
+        check("--version mentions Hermes v1.1.0", "Hermes Agent v1.1.0" in result.stdout, result.stdout.splitlines()[0] if result.stdout else "")
 
         result = run_cli(binary, env, ["--help"])
         check("--help succeeds", result.returncode == 0 and len(result.stdout) > 2000, f"{len(result.stdout)} chars")
@@ -399,8 +486,14 @@ def main() -> int:
         gw_ready = hermex_home / "gateway.ready.json"
         gw_log = temp_root / "gateway.log"
         gw_file = gw_log.open("w", encoding="utf-8")
+        provider_fixture = LoopbackProviderFixture(DESKTOP_PROVIDER_REPLY)
         gw = subprocess.Popen(
-            [binary, "gateway", "--bind", f"127.0.0.1:{gw_port}", "--control-socket", str(gw_sock), "--readiness", str(gw_ready)],
+            [
+                binary, "gateway", "--bind", f"127.0.0.1:{gw_port}",
+                "--control-socket", str(gw_sock), "--readiness", str(gw_ready),
+                "--provider-base-url", provider_fixture.base_url,
+                "--provider-model", DESKTOP_PROVIDER_MODEL,
+            ],
             env=env,
             stdout=gw_file,
             stderr=subprocess.STDOUT,
@@ -453,7 +546,8 @@ def main() -> int:
                 ]
                 probe = subprocess.run(
                     ["node", str(probe_script), f"ws://127.0.0.1:{gw_port}/api/ws", ticket, *methods],
-                    env=env, capture_output=True, text=True, timeout=30,
+                    env={**env, "HERMEX_PROBE_PROMPT": DESKTOP_PROVIDER_PROMPT},
+                    capture_output=True, text=True, timeout=35,
                 )
                 probe_payload = None
                 try:
@@ -481,8 +575,43 @@ def main() -> int:
                                 result = result if isinstance(result, dict) else {}
                                 admission = result.get("admission")
                                 session_id = result.get("session_id")
-                                check("RPC desktop create and submit return canonical admission", isinstance(session_id, str) and bool(session_id) and isinstance(admission, dict) and isinstance(admission.get("admission_id"), str) and admission.get("ref") == {"profile_id": "default", "session_id": session_id} and admission.get("status") == "terminal", str(result)[:240])
-                                check("RPC submit replay returns original admission", isinstance(admission, dict) and result.get("replay") == admission)
+                                check("RPC desktop create and submit return started admission", isinstance(session_id, str) and bool(session_id) and isinstance(admission, dict) and isinstance(admission.get("admission_id"), str) and admission.get("ref") == {"profile_id": "default", "session_id": session_id} and admission.get("status") == "started" and admission.get("outcome") is None and admission.get("execution_generation") == 1, str(result)[:300])
+                                events = result.get("events") if isinstance(result.get("events"), list) else []
+                                event_types = [frame.get("type") for frame in events if isinstance(frame, dict)]
+                                delta_events = [frame for frame in events if isinstance(frame, dict) and frame.get("type") == "message.delta"]
+                                delta_payloads = [frame.get("payload") if isinstance(frame.get("payload"), dict) else {} for frame in delta_events]
+                                delta_text = "".join(payload.get("text") if isinstance(payload.get("text"), str) else "" for payload in delta_payloads)
+                                expected_event_types = ["message.start", *(["message.delta"] * len(delta_events)), "message.complete"]
+                                start = events[0] if events and isinstance(events[0], dict) else {}
+                                start_payload = start.get("payload") if isinstance(start.get("payload"), dict) else {}
+                                terminal = result.get("terminal") if isinstance(result.get("terminal"), dict) else {}
+                                terminal_payload = terminal.get("payload") if isinstance(terminal.get("payload"), dict) else {}
+                                admission_id = admission.get("admission_id") if isinstance(admission, dict) else None
+                                check("RPC desktop provider turn emits streamed complete lifecycle", len(delta_events) >= 2 and event_types == expected_event_types and len(events) == len(delta_events) + 2 and [frame.get("seq") for frame in events] == list(range(1, len(events) + 1)) and all(isinstance(frame, dict) and frame.get("admission_id") == admission_id and frame.get("execution_generation") == 1 for frame in events) and all(isinstance(payload.get("text"), str) and bool(payload.get("text")) for payload in delta_payloads) and delta_text == DESKTOP_PROVIDER_REPLY and start.get("seq") == 1 and start_payload.get("turn_id") == admission_id and terminal.get("seq") == len(events) and terminal.get("execution_generation") == 1 and terminal.get("admission_id") == admission_id and terminal_payload.get("status") == "complete" and terminal_payload.get("text") == DESKTOP_PROVIDER_REPLY and terminal_payload.get("failure_reason") is None, str(result.get("events", result.get("terminal")))[:300])
+                                replay = result.get("replay") if isinstance(result.get("replay"), dict) else {}
+                                check("RPC submit replay returns terminal complete admission", isinstance(admission, dict) and replay.get("admission_id") == admission.get("admission_id") and replay.get("ref") == admission.get("ref") and replay.get("status") == "terminal" and replay.get("outcome") == "complete" and replay.get("execution_generation") == admission.get("execution_generation"), str(replay)[:240])
+                                resumed = result.get("resumed") if isinstance(result.get("resumed"), dict) else {}
+                                resumed_messages = resumed.get("messages") if isinstance(resumed.get("messages"), list) else []
+                                resumed_info = resumed.get("info") if isinstance(resumed.get("info"), dict) else {}
+                                check("RPC session.resume returns persisted desktop transcript", resumed_info.get("source") == "desktop" and resumed.get("running") is False and resumed.get("execution_generation") == 1 and resumed.get("message_count") == 2 and len(resumed_messages) == 2 and resumed_messages[0].get("role") == "user" and resumed_messages[0].get("text") == DESKTOP_PROVIDER_PROMPT and resumed_messages[1].get("role") == "assistant" and resumed_messages[1].get("text") == DESKTOP_PROVIDER_REPLY, str(resumed)[:300])
+                                since = result.get("since") if isinstance(result.get("since"), dict) else {}
+                                since_events = since.get("events") if isinstance(since.get("events"), list) else []
+                                expected_seqs = list(range(1, len(events) + 1))
+                                check("RPC session.events.since replays streamed lifecycle", since.get("count") == len(events) and len(since_events) == len(events) and [frame.get("type") for frame in since_events if isinstance(frame, dict)] == expected_event_types and [frame.get("seq") for frame in since_events if isinstance(frame, dict)] == expected_seqs and all(isinstance(frame, dict) and frame.get("admission_id") == admission_id for frame in since_events), str(since)[:240])
+                                fixture_requests = provider_fixture.requests if provider_fixture is not None else []
+                                fixture_headers = "\n".join(provider_fixture.headers) if provider_fixture is not None else ""
+                                fixture_request = fixture_requests[0] if fixture_requests and isinstance(fixture_requests[0], dict) else {}
+                                fixture_messages = fixture_request.get("messages") if isinstance(fixture_request.get("messages"), list) else []
+                                check("loopback provider receives exactly one streamed desktop turn request", len(fixture_requests) == 1 and fixture_request.get("model") == DESKTOP_PROVIDER_MODEL and bool(fixture_messages) and fixture_messages[0].get("role") == "user" and fixture_messages[0].get("content") == DESKTOP_PROVIDER_PROMPT and fixture_request.get("stream") is True, str(fixture_requests)[:300])
+                                check("loopback provider request carries no credential headers", bool(fixture_headers) and "authorization:" not in fixture_headers.lower() and "cookie:" not in fixture_headers.lower(), fixture_headers[:200])
+                                persisted_status, sessions_body, _ = api.request("GET", "/api/sessions?limit=5&offset=0&min_messages=0&order=recent")
+                                session_rows = sessions_body.get("sessions") if isinstance(sessions_body, dict) and isinstance(sessions_body.get("sessions"), list) else []
+                                durable = next((row for row in session_rows if isinstance(row, dict) and row.get("message_count") == 2), None)
+                                check("desktop turn persists a durable session row", persisted_status == 200 and durable is not None, str(sessions_body)[:240])
+                                if durable is not None:
+                                    transcript_status, transcript_body, _ = api.request("GET", f"/api/sessions/{durable.get('id')}/messages")
+                                    transcript_messages = transcript_body.get("messages") if isinstance(transcript_body, dict) and isinstance(transcript_body.get("messages"), list) else []
+                                    check("durable transcript contains assistant reply", transcript_status == 200 and [msg.get("role") for msg in transcript_messages if isinstance(msg, dict)] == ["user", "assistant"] and transcript_messages[0].get("content") == DESKTOP_PROVIDER_PROMPT and transcript_messages[1].get("content") == DESKTOP_PROVIDER_REPLY, str(transcript_body)[:300])
                                 rejected = result.get("rejected")
                                 data = rejected.get("data") if isinstance(rejected, dict) else None
                                 check("RPC empty submit returns invalid params", isinstance(rejected, dict) and rejected.get("code") == 4001 and isinstance(data, dict) and data.get("reason") == "invalid_params", str(rejected)[:180])
@@ -573,6 +702,11 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 pass
     finally:
+        if provider_fixture is not None:
+            try:
+                provider_fixture.close()
+            except Exception:  # noqa: BLE001
+                pass
         if args.keep_temp:
             print(f"\nTemp kept at {temp_root}")
         else:

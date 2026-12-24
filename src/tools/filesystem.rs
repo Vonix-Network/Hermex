@@ -151,6 +151,58 @@ fn canonical_dir(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// A raw path that begins like an NT namespace is refused before joining;
+/// `\\?\C:\...` (verbatim drive) is the only double-separator form allowed.
+#[cfg(windows)]
+fn windows_namespace_path(raw: &str) -> bool {
+    if !(raw.starts_with("\\\\") || raw.starts_with("//")) {
+        return false;
+    }
+    let path = Path::new(raw);
+    let verbatim_drive = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_))
+    );
+    !(verbatim_drive && path.is_absolute())
+}
+
+#[cfg(windows)]
+struct WindowsRootBase {
+    base: PathBuf,
+    prefix_text: std::ffi::OsString,
+    drive: Option<u8>,
+}
+
+/// Prefix + root separator of a Windows root, e.g. `\\?\C:\` or `\\?\UNC\s\share\`.
+#[cfg(windows)]
+fn windows_root_base(root: &Path) -> WindowsRootBase {
+    for component in root.components() {
+        if let Component::Prefix(prefix) = component {
+            let prefix_text = prefix.as_os_str().to_os_string();
+            let mut base_text = prefix_text.clone();
+            base_text.push(std::path::MAIN_SEPARATOR_STR);
+            let drive = match prefix.kind() {
+                std::path::Prefix::Disk(letter) | std::path::Prefix::VerbatimDisk(letter) => {
+                    Some(letter.to_ascii_uppercase())
+                }
+                _ => None,
+            };
+            return WindowsRootBase {
+                base: PathBuf::from(base_text),
+                prefix_text,
+                drive,
+            };
+        }
+        break;
+    }
+    WindowsRootBase {
+        base: PathBuf::from(std::path::MAIN_SEPARATOR_STR),
+        prefix_text: std::ffi::OsString::new(),
+        drive: None,
+    }
+}
+
 #[derive(Clone)]
 struct Workspace {
     root: Option<PathBuf>,
@@ -177,13 +229,16 @@ impl Workspace {
             ));
         }
         let lower = raw.to_ascii_lowercase();
-        if raw.starts_with("\\\\")
-            || lower.starts_with("globalroot")
+        let blocked_device = lower.starts_with("globalroot")
             || raw.starts_with("/dev/")
                 && BLOCKED_DEVICE_PATHS
                     .iter()
-                    .any(|device| raw.eq_ignore_ascii_case(device))
-        {
+                    .any(|device| raw.eq_ignore_ascii_case(device));
+        #[cfg(not(windows))]
+        let blocked_device = blocked_device || raw.starts_with("\\\\");
+        #[cfg(windows)]
+        let blocked_device = blocked_device || windows_namespace_path(raw);
+        if blocked_device {
             return Err(handler_err(format!(
                 "access denied: '{raw}' is a device or NT-namespace path"
             )));
@@ -207,29 +262,78 @@ impl Workspace {
         } else {
             root.join(raw_path)
         };
-        let mut normalized = PathBuf::new();
-        for component in candidate.components() {
-            match component {
-                Component::RootDir => normalized.push(Path::new("/")),
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    if !normalized.pop() {
-                        return Err(escape_err(raw));
+        #[cfg(not(windows))]
+        {
+            let mut normalized = PathBuf::new();
+            for component in candidate.components() {
+                match component {
+                    Component::RootDir => normalized.push(Path::new("/")),
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        if !normalized.pop() {
+                            return Err(escape_err(raw));
+                        }
+                    }
+                    Component::Normal(part) => normalized.push(part),
+                    Component::Prefix(prefix) => {
+                        return Err(handler_err(format!(
+                            "access denied: '{raw}' uses platform namespace prefix '{}'",
+                            prefix.as_os_str().to_string_lossy()
+                        )));
                     }
                 }
-                Component::Normal(part) => normalized.push(part),
-                Component::Prefix(prefix) => {
-                    return Err(handler_err(format!(
-                        "access denied: '{raw}' uses platform namespace prefix '{}'",
-                        prefix.as_os_str().to_string_lossy()
-                    )));
+            }
+            if !normalized.starts_with(root) {
+                return Err(escape_err(raw));
+            }
+            Ok(normalized)
+        }
+        #[cfg(windows)]
+        {
+            // `root` is canonicalized (`\\?\C:\...`); normalize the candidate
+            // onto the same prefix so `starts_with(root)` compares real
+            // components. Device/UNC/verbatim-non-drive prefixes stay refused.
+            let root_info = windows_root_base(root);
+            let mut normalized = root_info.base.clone();
+            let mut saw_root = false;
+            for component in candidate.components() {
+                match component {
+                    Component::Prefix(prefix) => {
+                        let (is_drive, drive_letter) = match prefix.kind() {
+                            std::path::Prefix::Disk(letter)
+                            | std::path::Prefix::VerbatimDisk(letter) => (true, Some(letter)),
+                            _ => (false, None),
+                        };
+                        let drive_match = matches!(
+                            (drive_letter, root_info.drive),
+                            (Some(letter), Some(expected)) if letter.eq_ignore_ascii_case(&expected)
+                        );
+                        if !drive_match && prefix.as_os_str() != root_info.prefix_text.as_os_str() {
+                            return if is_drive {
+                                Err(escape_err(raw))
+                            } else {
+                                Err(handler_err(format!(
+                                    "access denied: '{raw}' is a device or NT-namespace path"
+                                )))
+                            };
+                        }
+                        normalized = root_info.base.clone();
+                    }
+                    Component::RootDir => saw_root = true,
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        if !normalized.pop() || !normalized.starts_with(&root_info.base) {
+                            return Err(escape_err(raw));
+                        }
+                    }
+                    Component::Normal(part) => normalized.push(part),
                 }
             }
+            if !saw_root || !normalized.starts_with(root) {
+                return Err(escape_err(raw));
+            }
+            Ok(normalized)
         }
-        if !normalized.starts_with(root) {
-            return Err(escape_err(raw));
-        }
-        Ok(normalized)
     }
 
     /// Resolve an existing path: canonicalize and prove it stays under root.
@@ -1753,6 +1857,10 @@ fn ending_of_line_at(text: &str, index: usize) -> Option<&'static str> {
 }
 
 fn lcs_line_opcodes(old: &[&str], new: &[&str]) -> Vec<(u8, usize, usize, usize, usize)> {
+    lcs_opcodes(old, new)
+}
+
+fn lcs_opcodes<T: PartialEq>(old: &[T], new: &[T]) -> Vec<(u8, usize, usize, usize, usize)> {
     // 0 = equal, 1 = delete, 2 = insert, 3 = replace
     let n = old.len();
     let m = new.len();
@@ -1822,6 +1930,73 @@ fn lcs_line_opcodes(old: &[&str], new: &[&str]) -> Vec<(u8, usize, usize, usize,
         }
     }
     merged
+}
+
+/// Oracle `_unicode_edit_plan`: the normalized old text and the old->new
+/// opcodes computed independent of any file region, so `replace_all` reuses
+/// one plan for every match (each occurrence may hold different typography).
+struct UnicodePlan {
+    norm_old: Vec<char>,
+    opcodes: Vec<(u8, usize, usize, usize, usize)>,
+}
+
+fn unicode_edit_plan(old_string: &str, new_string: &str) -> UnicodePlan {
+    let norm_old: Vec<char> = unicode_normalize(old_string).chars().collect();
+    let new_chars: Vec<char> = new_string.chars().collect();
+    let opcodes = if norm_old.len().saturating_mul(new_chars.len()) <= 4_000_000 {
+        lcs_opcodes(&norm_old, &new_chars)
+    } else {
+        // Bounded like `similarity`: treat an oversized plan as a full replace.
+        vec![(3, 0, norm_old.len(), 0, new_chars.len())]
+    };
+    UnicodePlan { norm_old, opcodes }
+}
+
+/// Oracle `_preserve_unicode_in_replacement`: apply only the old->new edits
+/// onto `file_region`'s original (Unicode) text, so a `unicode_normalized`
+/// match does not flatten the file's em-dashes/smart quotes. Unchanged spans
+/// keep the file's bytes; inserted/replaced spans come from `new_string`.
+fn preserve_unicode_in_replacement(
+    file_region: &str,
+    new_string: &str,
+    plan: &UnicodePlan,
+) -> String {
+    let normalized_region: Vec<char> = unicode_normalize(file_region).chars().collect();
+    if normalized_region != plan.norm_old {
+        return new_string.to_owned(); // strategy shouldn't have fired; fall back
+    }
+    let file_chars: Vec<char> = file_region.chars().collect();
+    let new_chars: Vec<char> = new_string.chars().collect();
+    let orig_to_norm = build_orig_to_norm_map(file_region);
+    let mut out = String::with_capacity(file_region.len() + new_string.len());
+    for &(tag, i1, i2, j1, j2) in &plan.opcodes {
+        match tag {
+            0 => {
+                // The original char owning norm index i1, even one inside a
+                // multi-char expansion (em-dash -> '--').
+                let orig_start = orig_to_norm
+                    .partition_point(|&value| value <= i1)
+                    .saturating_sub(1)
+                    .min(file_chars.len());
+                let orig_end =
+                    norm_end_to_orig(&orig_to_norm, orig_start, i2).min(file_chars.len());
+                if orig_end > orig_start {
+                    for ch in &file_chars[orig_start..orig_end] {
+                        out.push(*ch);
+                    }
+                }
+            }
+            1 => {}
+            _ => {
+                if j1 < j2 && j2 <= new_chars.len() {
+                    for ch in &new_chars[j1..j2] {
+                        out.push(*ch);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn keep_untouched_line_endings(original: &str, edited: &str, fallback: Option<&str>) -> String {
@@ -1967,19 +2142,27 @@ fn apply_replacements(
     matches: &[Span],
     new_string: &str,
     old_string: Option<&str>,
+    unicode_plan: Option<&UnicodePlan>,
 ) -> String {
     let mut result = content.to_owned();
     let mut ordered = matches.to_vec();
     ordered.sort_by_key(|(start, _)| *start);
     let mut right_start = content.len();
     for (original_start, original_end) in ordered.into_iter().rev() {
+        let region = &content[original_start..original_end];
         let mut adjusted = match old_string {
-            Some(old) => reindent_replacement(
-                &content[original_start..original_end],
-                old,
-                new_string,
-                match_starts_mid_line(content, original_start, original_end),
-            ),
+            Some(old) => {
+                let base = match unicode_plan {
+                    Some(plan) => preserve_unicode_in_replacement(region, new_string, plan),
+                    None => new_string.to_owned(),
+                };
+                reindent_replacement(
+                    region,
+                    old,
+                    &base,
+                    match_starts_mid_line(content, original_start, original_end),
+                )
+            }
             None => new_string.to_owned(),
         };
         let mut start = original_start;
@@ -2253,6 +2436,11 @@ fn run_strategy_chain(
             }
         }
         let effective_new = maybe_unescape_new_string(new_string, content, &matches, old_string);
+        let unicode_plan = if *name == "unicode_normalized" {
+            Some(unicode_edit_plan(old_string, &effective_new))
+        } else {
+            None
+        };
         let new_content = apply_replacements(
             content,
             &matches,
@@ -2262,6 +2450,7 @@ fn run_strategy_chain(
             } else {
                 Some(old_string)
             },
+            unicode_plan.as_ref(),
         );
         let mut notes = Vec::new();
         if let Some(note) = boundary_note(name) {

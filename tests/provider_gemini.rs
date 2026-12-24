@@ -1,4 +1,5 @@
 use hermes_agent_rs::provider::api_mode::{ApiMode, ApiModeProvider};
+use hermes_agent_rs::provider::catalog;
 use hermes_agent_rs::provider::gemini;
 use hermes_agent_rs::provider::{
     CompletionMode, DeltaSink, Provider, ProviderDelta, ProviderErrorKind, ProviderMessage,
@@ -513,4 +514,59 @@ fn gemini_malformed_and_safety_blocked_responses_fail_closed() {
     assert_eq!(error.kind, ProviderErrorKind::UnsupportedCapability);
     assert!(error.message.contains("SAFETY"));
     let _request = blocked_server.finish();
+}
+
+#[test]
+fn provider_catalog_static_picker_models_and_relisted_ownership_match_v108() {
+    // OpenRouter and Vertex expose google/gemini-helium in their static picker lists.
+    assert!(catalog::offers_picker_model(
+        "openrouter",
+        "google/gemini-helium"
+    ));
+    assert!(catalog::owns_picker_model(
+        "openrouter",
+        "google/gemini-helium"
+    ));
+    assert!(catalog::offers_picker_model(
+        "vertex",
+        "google/gemini-helium"
+    ));
+    assert!(catalog::owns_picker_model("vertex", "google/gemini-helium"));
+
+    // MiniMax lists DeepSeek-Flash, but ownership metadata marks it as a relisting while its own
+    // MiniMax ids remain owned. The native DeepSeek catalog is the owning home.
+    for provider in ["minimax", "minimax-cn", "minimax-oauth"] {
+        assert!(
+            catalog::offers_picker_model(provider, "DeepSeek-Flash"),
+            "{provider} must offer DeepSeek-Flash"
+        );
+        assert!(
+            !catalog::owns_picker_model(provider, "DeepSeek-Flash"),
+            "{provider} must not own relisted DeepSeek-Flash"
+        );
+        assert!(
+            catalog::owns_picker_model(provider, "MiniMax-M4"),
+            "{provider} must own MiniMax-M4"
+        );
+        assert!(
+            catalog::relisted_models(provider)
+                .iter()
+                .any(|id| id == "deepseek-flash"),
+            "{provider} relisted metadata must name deepseek-flash"
+        );
+    }
+    assert!(catalog::offers_picker_model("deepseek", "DeepSeek-Flash"));
+    assert!(catalog::owns_picker_model("deepseek", "DeepSeek-Flash"));
+
+    // Existing provider resolution and unknown-provider behavior stays intact.
+    assert_eq!(
+        catalog::default_model("vertex"),
+        Some("google/gemini-3.8-flash")
+    );
+    assert_eq!(catalog::default_model("minimax"), Some("MiniMax-M4"));
+    assert!(catalog::picker_models("not-a-provider").is_empty());
+    assert!(!catalog::offers_picker_model(
+        "not-a-provider",
+        "google/gemini-helium"
+    ));
 }

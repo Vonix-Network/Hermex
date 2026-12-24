@@ -804,7 +804,7 @@ fn locale_directory_registers_valid_files_and_warns_on_broken_ones() {
     fs::write(locales.join("de.desktop.yaml"), "greeting: Hallo\n").unwrap();
     fs::write(locales.join("xx.bogus.yaml"), "greeting: Nope\n").unwrap();
     fs::write(locales.join("README.yaml"), "not: a locale\n").unwrap();
-    fs::write(locales.join("PL.yaml"), "greeting: Upper\n").unwrap();
+    fs::write(locales.join("FR.yaml"), "greeting: Upper\n").unwrap();
     fs::write(locales.join("pl.tar.yaml"), "greeting: Unknown surface\n").unwrap();
     fs::write(locales.join("es.yaml"), "- not\n- a mapping\n").unwrap();
 

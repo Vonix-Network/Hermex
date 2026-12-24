@@ -9,9 +9,16 @@
 //! to the full entry they matched, stages the replay payload, and returns
 //! `{success: true, staged: true, pending_id, message}`.
 //!
-//! Rust has no interactive inline-approval callback, so a gated foreground
-//! memory write stages (the oracle prompts inline on an interactive CLI and
-//! stages everywhere else). Skill writes always stage, matching the oracle.
+//! The gate carries the oracle's inline memory decision mapping, but Rust has
+//! no interactive inline-approval callback wired into the tool dispatcher yet:
+//! `evaluate_gate` passes no choice, so a gated foreground memory write stages
+//! (the oracle prompts inline on an interactive CLI and stages everywhere
+//! else). Even with a choice, turns where no user can answer — single-query
+//! (`HERMES_SINGLE_QUERY_SESSION`), cron (`HERMES_CRON_SESSION`), and
+//! unattended platforms — always stage, matching the oracle's
+//! `_no_user_can_answer` guard. Skill writes always stage, matching the oracle.
+//! Write-origin provenance (`foreground` vs `background_review`) is tracked
+//! per profile so background-review writes keep their distinct pending tag.
 
 use crate::config;
 use crate::error::AppError;
@@ -22,13 +29,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MEMORY: &str = "memory";
 pub const SKILLS: &str = "skills";
+pub const FOREGROUND: &str = "foreground";
+pub const BACKGROUND_REVIEW: &str = "background_review";
 const SUBSYSTEMS: [&str; 2] = [MEMORY, SKILLS];
 const CONFIG_KEY: &str = "write_approval";
 const TRUTHY_STRINGS: [&str; 6] = ["on", "true", "yes", "1", "approve", "enabled"];
+const ENV_TRUTHY_STRINGS: [&str; 4] = ["1", "true", "yes", "on"];
+const UNATTENDED_PLATFORMS: [&str; 3] = ["webhook", "msgraph_webhook", "api_server"];
 const DESTRUCTIVE_ACTIONS: [&str; 3] = ["replace", "remove", "patch"];
 
 // --- Config resolution ---
@@ -257,10 +269,67 @@ pub fn pending_count(home: &ProfileHome, subsystem: &str) -> usize {
 
 // --- Write origin ---
 
-/// `foreground` or `background_review`; the Rust port has no background-review
-/// provenance context yet, so turns are foreground.
-pub fn current_origin() -> String {
-    "foreground".to_owned()
+fn origin_registry() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static ORIGINS: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    ORIGINS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Restores the previous write origin for a profile when dropped.
+pub struct WriteOriginGuard {
+    home: PathBuf,
+    previous: Option<String>,
+}
+
+impl Drop for WriteOriginGuard {
+    fn drop(&mut self) {
+        let mut origins = origin_registry()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match self.previous.take() {
+            Some(previous) => {
+                origins.insert(self.home.clone(), previous);
+            }
+            None => {
+                origins.remove(&self.home);
+            }
+        }
+    }
+}
+
+/// Mark writes for `home` as `foreground` or `background_review` until the
+/// returned guard drops. The oracle uses a ContextVar in the review fork; the
+/// Rust tool dispatcher runs handlers on worker threads, so provenance is keyed
+/// by profile rather than thread-local and survives that hand-off.
+pub fn set_write_origin(home: &ProfileHome, origin: &str) -> WriteOriginGuard {
+    let key = home.home.clone();
+    let origin = if origin.is_empty() {
+        FOREGROUND
+    } else {
+        origin
+    };
+    let mut origins = origin_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous = origins.insert(key.clone(), origin.to_owned());
+    WriteOriginGuard {
+        home: key,
+        previous,
+    }
+}
+
+/// `foreground` or `background_review` for writes against this profile.
+pub fn current_origin(home: &ProfileHome) -> String {
+    origin_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&home.home)
+        .cloned()
+        .unwrap_or_else(|| FOREGROUND.to_owned())
+}
+
+/// True while the profile's provenance is the background review fork.
+pub fn is_background_review(home: &ProfileHome) -> bool {
+    current_origin(home) == BACKGROUND_REVIEW
 }
 
 // --- Gate decision ---
@@ -276,8 +345,22 @@ pub struct GateDecision {
 fn env_truthy(name: &str) -> bool {
     std::env::var(name)
         .ok()
-        .map(|value| TRUTHY_STRINGS.contains(&value.trim().to_ascii_lowercase().as_str()))
+        .map(|value| ENV_TRUTHY_STRINGS.contains(&value.trim().to_ascii_lowercase().as_str()))
         .unwrap_or(false)
+}
+
+fn session_platform() -> String {
+    std::env::var("HERMES_SESSION_PLATFORM")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("HERMES_PLATFORM").ok())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn unattended_platform() -> bool {
+    UNATTENDED_PLATFORMS.contains(&session_platform().as_str())
 }
 
 /// Whether the active turn has a human who can type `/<subsystem> pending`.
@@ -293,17 +376,18 @@ pub fn slash_review_surface() -> bool {
     if env_truthy("HERMES_CRON_SESSION") {
         return false;
     }
-    let platform = std::env::var("HERMES_SESSION_PLATFORM")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| std::env::var("HERMES_PLATFORM").ok())
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    !matches!(
-        platform.as_str(),
-        "webhook" | "msgraph_webhook" | "api_server"
-    )
+    !unattended_platform()
+}
+
+/// Whether an inline memory prompt would reach nobody: single-query (`-q`,
+/// including the kanban workers it spawns), cron, and unattended programmatic
+/// platforms. Mirrors the oracle's `approval.context._no_user_can_answer`;
+/// gateway admission context is not tracked here, so the env markers are the
+/// process-wide signal.
+fn no_user_can_answer() -> bool {
+    env_truthy("HERMES_SINGLE_QUERY_SESSION")
+        || env_truthy("HERMES_CRON_SESSION")
+        || unattended_platform()
 }
 
 fn staged(home: &ProfileHome, subsystem: &str) -> GateDecision {
@@ -325,16 +409,48 @@ fn staged(home: &ProfileHome, subsystem: &str) -> GateDecision {
     }
 }
 
-/// Gate off → allow; gate on → stage (skills and memory alike; the Rust port
-/// has no interactive inline memory prompt).
-pub fn evaluate_gate(home: &ProfileHome, subsystem: &str) -> GateDecision {
+/// Gate decision with the oracle's inline memory-approval mapping.
+///
+/// Gate off → allow regardless of `inline_choice`. Skills and background-review
+/// writes always stage, even with `Some(true)`. When no user can answer
+/// (single-query, cron, unattended platforms) a foreground memory write also
+/// stages without consulting `inline_choice`: the oracle's prompt returns
+/// `None` before calling any callback. Otherwise for gated foreground memory
+/// writes, `Some(true)` (prompt answered once/session) allows, `Some(false)`
+/// (deny) blocks, and `None` (no interactive answer) stages.
+pub fn evaluate_gate_with_choice(
+    home: &ProfileHome,
+    subsystem: &str,
+    inline_choice: Option<bool>,
+) -> GateDecision {
     if !write_approval_enabled(home, subsystem) {
         return GateDecision {
             allow: true,
             ..GateDecision::default()
         };
     }
-    staged(home, subsystem)
+    if subsystem == SKILLS || is_background_review(home) || no_user_can_answer() {
+        return staged(home, subsystem);
+    }
+    match inline_choice {
+        Some(true) => GateDecision {
+            allow: true,
+            ..GateDecision::default()
+        },
+        Some(false) => GateDecision {
+            blocked: true,
+            message: "Memory write denied by user. The change was not saved.".to_owned(),
+            ..GateDecision::default()
+        },
+        None => staged(home, subsystem),
+    }
+}
+
+/// Tool-dispatcher gate entry point. The dispatcher has no interactive inline
+/// memory-approval callback yet, so it supplies no choice and gated writes
+/// stage.
+pub fn evaluate_gate(home: &ProfileHome, subsystem: &str) -> GateDecision {
+    evaluate_gate_with_choice(home, subsystem, None)
 }
 
 /// The JSON tool result a staged write returns.

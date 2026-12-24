@@ -3,10 +3,14 @@
 //!
 //! Fixtures live in temp profile homes and use fixed clocks wherever the
 //! behaviour is time-dependent. Nothing here spawns a scheduler daemon or
-//! touches the network; the sole subprocess is `true`, used to obtain a pid
-//! that is provably gone.
+//! touches the network; the sole subprocess is a short-lived native shell
+//! command, used to obtain a pid that is provably gone.
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
+use hermes_agent_rs::cron::delivery::{
+    delivery_verification_updates, is_reconnect_only, live_rejection_is_queueable,
+    plan_live_reconnect_queue, queue_live_reconnect, LiveReconnectAttempt,
+};
 use hermes_agent_rs::cron::{
     build_delivery_payload, current_boot_id, policy_for_job, turn_verdict, DeliveryError,
     DeliveryTarget, DeterministicWorker, Job, JobWorker, MediaKind, OwnershipClaim, RetryAttempt,
@@ -88,7 +92,13 @@ fn iso(at: DateTime<Utc>) -> String {
 }
 
 fn dead_pid() -> u32 {
+    #[cfg(unix)]
     let mut child = std::process::Command::new("true").spawn().unwrap();
+    #[cfg(windows)]
+    let mut child = std::process::Command::new("cmd")
+        .args(["/C", "exit", "0"])
+        .spawn()
+        .unwrap();
     let pid = child.id();
     child.wait().unwrap();
     pid
@@ -615,6 +625,227 @@ fn a_missing_transport_is_unavailable_not_a_silent_drop() {
             assert!(detail.contains("no delivery transport"), "{detail}");
         }
     }
+}
+
+#[test]
+fn delivery_verification_scopes_reached_none_to_its_execution() {
+    let mut job = json!({
+        "execution_id": "run-1",
+        "_delivery_reached_none": true,
+        "_bot_chat_delivery_receipts": {
+            "bot-chat:(own)": {"status": "queued"},
+            "bot-chat:other": {"status": "claimed"},
+            "bot-chat:done": {"status": "delivered"},
+            "bot-chat:ambiguous": {"status": "ambiguous"},
+            "bot-chat:malformed": {},
+        },
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    let mut changes = delivery_verification_updates(&mut job, &["telegram:-100".to_owned()]);
+    assert_eq!(
+        changes.remove("last_delivery_reached_none"),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(
+        changes.remove("last_delivery_reached_none_execution_id"),
+        Some(Value::String("run-1".to_owned()))
+    );
+    assert_eq!(
+        changes.remove("last_delivery_unverified"),
+        Some(json!(["telegram:-100"]))
+    );
+    assert_eq!(
+        changes.remove("last_delivery_queued"),
+        Some(json!({
+            "bot-chat:(own)": {"status": "queued"},
+            "bot-chat:other": {"status": "claimed"},
+        }))
+    );
+    assert!(changes.is_empty(), "{changes:?}");
+    assert!(!job.contains_key("_delivery_reached_none"));
+
+    // The next manual run starts clean: it must not inherit the previous run's
+    // reached-none verdict or execution id.
+    job.insert("execution_id".to_owned(), json!("run-2"));
+    job.insert("_delivery_reached_none".to_owned(), json!(false));
+    job.remove("_bot_chat_delivery_receipts");
+    let mut changes = delivery_verification_updates(&mut job, &[]);
+    assert_eq!(
+        changes.remove("last_delivery_reached_none"),
+        Some(Value::Null)
+    );
+    assert_eq!(
+        changes.remove("last_delivery_reached_none_execution_id"),
+        Some(Value::Null)
+    );
+    assert_eq!(
+        changes.remove("last_delivery_unverified"),
+        Some(Value::Null)
+    );
+    assert_eq!(changes.remove("last_delivery_queued"), Some(Value::Null));
+    assert!(changes.is_empty(), "{changes:?}");
+    assert_eq!(job["last_delivery_reached_none_execution_id"], Value::Null);
+
+    let again = delivery_verification_updates(&mut job, &[]);
+    assert!(again.is_empty(), "{again:?}");
+}
+
+#[test]
+fn live_reconnect_queue_plan_matches_reconnect_only_and_pre_send_rules() {
+    assert!(is_reconnect_only(Some("send_path_degraded")));
+    assert!(is_reconnect_only(Some("  Send_Path_Degraded ")));
+    assert!(is_reconnect_only(Some(
+        "relay routing metadata unavailable"
+    )));
+    assert!(!is_reconnect_only(Some("chat not found")));
+    assert!(!is_reconnect_only(None));
+
+    assert!(live_rejection_is_queueable(
+        Some("send_path_degraded"),
+        false
+    ));
+    assert!(live_rejection_is_queueable(
+        Some("relay routing metadata unavailable"),
+        false
+    ));
+    assert!(live_rejection_is_queueable(Some("Not connected"), true));
+    assert!(!live_rejection_is_queueable(Some("Not connected"), false));
+    assert!(!live_rejection_is_queueable(Some("not connected"), true));
+    assert!(!live_rejection_is_queueable(Some("chat not found"), true));
+    assert!(!live_rejection_is_queueable(None, true));
+
+    let plan = plan_live_reconnect_queue(LiveReconnectAttempt {
+        platform: "telegram",
+        chat_id: "-100",
+        thread_id: Some("42"),
+        job_id: Some("j1"),
+        content: "the report",
+        media_count: 2,
+        live_error: Some("send_path_degraded"),
+        live_retryable: false,
+        ledger_enabled: true,
+        active_profile: "job-owner",
+        adapter_profile: Some("owner"),
+    })
+    .expect("queue plan");
+    assert_eq!(plan.session_key, "cron:telegram:-100:42");
+    assert_eq!(plan.obligation_id, "23cea417a4cf71a9fedcd3d4");
+    assert_eq!(plan.platform, "telegram");
+    assert_eq!(plan.chat_id, "-100");
+    assert_eq!(plan.thread_id.as_deref(), Some("42"));
+    assert_eq!(plan.content, "the report");
+    assert_eq!(plan.routing_profile, "job-owner");
+    assert_eq!(plan.adapter_profile.as_deref(), Some("owner"));
+    assert_eq!(
+        plan.note,
+        "queued text for telegram:-100:42 for redelivery once the live adapter reconnects (2 attachment(s) not queued)"
+    );
+
+    let plan = plan_live_reconnect_queue(LiveReconnectAttempt {
+        platform: "slack",
+        chat_id: "C1",
+        thread_id: None,
+        job_id: None,
+        content: "hello",
+        media_count: 0,
+        live_error: Some("Not connected"),
+        live_retryable: true,
+        ledger_enabled: true,
+        active_profile: "job-owner",
+        adapter_profile: None,
+    })
+    .expect("pre-send retryable plan");
+    assert_eq!(plan.session_key, "cron:slack:C1");
+    assert_eq!(plan.obligation_id, "c00f5933a1e495763d2cbb7b");
+    assert_eq!(plan.thread_id, None);
+    assert_eq!(
+        plan.note,
+        "queued text for slack:C1 for redelivery once the live adapter reconnects"
+    );
+
+    let base = || LiveReconnectAttempt {
+        platform: "slack",
+        chat_id: "C1",
+        thread_id: None,
+        job_id: None,
+        content: "hello",
+        media_count: 0,
+        live_error: Some("send_path_degraded"),
+        live_retryable: false,
+        ledger_enabled: true,
+        active_profile: "job-owner",
+        adapter_profile: None,
+    };
+    assert!(plan_live_reconnect_queue(base()).is_some());
+    assert!(plan_live_reconnect_queue(LiveReconnectAttempt {
+        ledger_enabled: false,
+        ..base()
+    })
+    .is_none());
+    assert!(plan_live_reconnect_queue(LiveReconnectAttempt {
+        live_error: Some("chat not found"),
+        live_retryable: true,
+        ..base()
+    })
+    .is_none());
+}
+
+#[test]
+fn a_recorded_reconnect_obligation_stays_queued_when_retry_stamping_fails() {
+    let plan = plan_live_reconnect_queue(LiveReconnectAttempt {
+        platform: "telegram",
+        chat_id: "-100",
+        thread_id: Some("42"),
+        job_id: Some("j1"),
+        content: "the report",
+        media_count: 0,
+        live_error: Some("send_path_degraded"),
+        live_retryable: false,
+        ledger_enabled: true,
+        active_profile: "job-owner",
+        adapter_profile: None,
+    })
+    .expect("queue plan");
+
+    let mut recorded = None;
+    let mut stamp_called = false;
+    let outcome = queue_live_reconnect(
+        &plan,
+        |value| {
+            recorded = Some(value.obligation_id.clone());
+            true
+        },
+        |_| {
+            stamp_called = true;
+            false
+        },
+    );
+    assert!(
+        outcome.queued,
+        "a recorded pending row is recoverable even if the retry stamp fails"
+    );
+    assert!(!outcome.stamped);
+    assert_eq!(recorded.as_deref(), Some("23cea417a4cf71a9fedcd3d4"));
+    assert!(stamp_called);
+
+    let mut stamp_called = false;
+    let outcome = queue_live_reconnect(
+        &plan,
+        |_| false,
+        |_| {
+            stamp_called = true;
+            true
+        },
+    );
+    assert!(!outcome.queued);
+    assert!(!outcome.stamped);
+    assert!(
+        !stamp_called,
+        "a failed obligation record must not stamp a retry"
+    );
 }
 
 // ── Worker bootstrap seam ──────────────────────────────────────────────────

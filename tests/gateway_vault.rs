@@ -722,8 +722,8 @@ async fn model_save_key_disconnect_credentials_and_managed_refusals() {
     assert_eq!(
         message,
         format!(
-            "Cannot set ANTHROPIC_API_KEY: it is managed by your administrator ({}/.env) and cannot be changed.",
-            managed_dir.display()
+            "Cannot set ANTHROPIC_API_KEY: it is managed by your administrator ({}) and cannot be changed.",
+            managed_dir.join(".env").display()
         )
     );
     assert_eq!(

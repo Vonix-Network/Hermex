@@ -1261,7 +1261,15 @@ async fn redirect_claims_the_live_turn_and_runs_the_replacement() {
 async fn lifecycle_verbs_map_to_the_stores_or_refuse_explicitly() {
     let harness = Harness::start(None).await;
     let mut socket = connect_ready(&harness).await;
-    let session_id = create_session(&mut socket, 1, json!({"source": "tui"})).await;
+    // Give the live row a title so the later `never_active_days: 0` sweep cannot match it.
+    // Without a title this active session is a valid never-active candidate whenever the
+    // clock ticks between creation and the prune call (a real Windows CI flake).
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "title": "lifecycle live session"}),
+    )
+    .await;
 
     let status = call_ok(
         &mut socket,
@@ -1516,6 +1524,22 @@ fn captured_request_text(fixture: &FixtureServer, index: usize) -> String {
     String::from_utf8_lossy(&requests[index]).into_owned()
 }
 
+fn captured_request_messages_text(fixture: &FixtureServer, index: usize) -> String {
+    let raw = captured_request_text(fixture, index);
+    let body = raw
+        .split_once("\r\n\r\n")
+        .expect("request header terminator")
+        .1;
+    let payload: Value = serde_json::from_str(body).expect("request JSON body");
+    payload["messages"]
+        .as_array()
+        .expect("messages array")
+        .iter()
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn attachments_are_staged_cache_path_notes_for_steer_and_submit() {
     let fixture = fixture_server(vec![
@@ -1634,9 +1658,10 @@ async fn attachments_are_staged_cache_path_notes_for_steer_and_submit() {
     assert_eq!(second_complete["params"]["payload"]["text"], "steered");
 
     fixture.wait_for_requests(2);
-    let steered_request = captured_request_text(&fixture, 1);
+    let staged_expected = fs::canonicalize(&staged_path).expect("canonical staged attachment");
+    let steered_request = captured_request_messages_text(&fixture, 1);
     assert!(
-        steered_request.contains(&staged_path.to_string_lossy().to_string()),
+        steered_request.contains(&staged_expected.to_string_lossy().to_string()),
         "steered provider request must carry the staged attachment path: {steered_request}"
     );
     assert!(
@@ -1669,8 +1694,8 @@ async fn attachments_are_staged_cache_path_notes_for_steer_and_submit() {
     assert_eq!(submit_complete["params"]["type"], "message.complete");
     assert_eq!(submit_complete["params"]["payload"]["text"], "attached");
     fixture.wait_for_requests(3);
-    let submitted_request = captured_request_text(&fixture, 2);
-    assert!(submitted_request.contains(&staged_path.to_string_lossy().to_string()));
+    let submitted_request = captured_request_messages_text(&fixture, 2);
+    assert!(submitted_request.contains(&staged_expected.to_string_lossy().to_string()));
     assert!(submitted_request.contains("describe the attachment"));
 
     fixture.finish();
@@ -1835,8 +1860,61 @@ async fn prompt_suggestion_emits_after_a_cached_second_turn() {
     harness.shutdown().await;
 }
 
+#[tokio::test]
+async fn session_create_refuses_unknown_and_off_route_persistent_reasoning() {
+    let provider = GatewayProviderConfig::new("http://127.0.0.1:9/v1", "gpt-6.3-astra");
+    let harness = Harness::start(Some(provider)).await;
+    let mut socket = connect_ready(&harness).await;
+
+    let unknown = call_error(
+        &mut socket,
+        1,
+        "session.create",
+        json!({"source": "tui", "reasoning": "galaxy"}),
+    )
+    .await;
+    assert_error_reason(&unknown, 4001, "invalid_params");
+    assert_eq!(unknown["data"]["field"], "reasoning");
+    assert!(unknown["data"]["details"]
+        .as_str()
+        .unwrap()
+        .contains("not a known effort level"));
+
+    let persistent = call_error(
+        &mut socket,
+        2,
+        "session.create",
+        json!({"source": "desktop", "reasoning": "persistent"}),
+    )
+    .await;
+    assert_error_reason(&persistent, 4001, "invalid_params");
+    assert_eq!(persistent["data"]["field"], "reasoning");
+    assert!(persistent["data"]["details"]
+        .as_str()
+        .unwrap()
+        .contains("current model: gpt-6.3-astra"));
+
+    let high = create_session(
+        &mut socket,
+        3,
+        json!({"source": "tui", "reasoning": "high"}),
+    )
+    .await;
+    let none = create_session(
+        &mut socket,
+        4,
+        json!({"source": "desktop", "reasoning": "none"}),
+    )
+    .await;
+    assert_eq!(high, "session-1");
+    assert_eq!(none, "session-2");
+
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn slash_exec_unavailable_and_interrupt_admission_replaces_the_active_turn() {
+async fn slash_exec_serves_live_status_and_interrupt_admission_replaces_the_active_turn() {
     let fixture = fixture_server(vec![
         FixtureResponse {
             body: final_body("stale answer"),
@@ -1850,25 +1928,94 @@ async fn slash_exec_unavailable_and_interrupt_admission_replaces_the_active_turn
     let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
     let mut socket = connect_ready(&harness).await;
 
-    let unavailable = call_error(
-        &mut socket,
-        1,
-        "slash.exec",
-        json!({"session_id": "any", "command": "status"}),
-    )
-    .await;
-    assert_error_reason(&unavailable, -32601, "method_not_available");
-    assert_eq!(unavailable["data"]["method"], "slash.exec");
-
     let session_id = create_session(
         &mut socket,
-        2,
+        1,
         json!({"source": "tui", "toolsets": ["clarify"]}),
     )
     .await;
-    let first_receipt = call_ok(
+
+    let slash_status = call_ok(
+        &mut socket,
+        2,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/status"}),
+    )
+    .await;
+    let status_output = slash_status["output"].as_str().unwrap();
+    assert!(status_output.contains("Hermes TUI Status"));
+    assert!(status_output.contains(&format!("session_id: {session_id}")));
+    assert!(status_output.contains("profile: default"));
+    assert!(status_output.contains("model: gateway-core-fixture"));
+    assert!(status_output.contains("agent_running: no"));
+
+    // The leading slash is optional, and the read is answerable from live state without events.
+    let bare_status = call_ok(
         &mut socket,
         3,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "status"}),
+    )
+    .await;
+    assert_eq!(bare_status["output"].as_str().unwrap(), status_output);
+
+    let missing = call_error(
+        &mut socket,
+        4,
+        "slash.exec",
+        json!({"session_id": "any", "command": "/status"}),
+    )
+    .await;
+    assert_eq!(missing["code"], 4001);
+    assert_eq!(missing["message"], "not_found");
+
+    let wrong_profile = call_error(
+        &mut socket,
+        5,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/status", "profile": "other"}),
+    )
+    .await;
+    assert_error_reason(&wrong_profile, 4001, "profile_mismatch");
+
+    let worker_only = call_error(
+        &mut socket,
+        6,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/compress"}),
+    )
+    .await;
+    assert_error_reason(&worker_only, -32601, "method_not_available");
+    assert_eq!(worker_only["data"]["method"], "slash.exec");
+    assert_eq!(worker_only["data"]["capability"], "slash_command_worker");
+
+    let empty = call_error(
+        &mut socket,
+        7,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "   /   "}),
+    )
+    .await;
+    assert_error_reason(&empty, 4001, "invalid_params");
+    assert_eq!(empty["data"]["field"], "command");
+
+    let attached = call_error(
+        &mut socket,
+        8,
+        "slash.exec",
+        json!({
+            "session_id": session_id,
+            "command": "/status",
+            "attachments": [{"path": "/tmp/not-staged.png", "mime": "image/png"}]
+        }),
+    )
+    .await;
+    assert_error_reason(&attached, 4001, "invalid_params");
+    assert_eq!(attached["data"]["field"], "attachments");
+
+    let first_receipt = call_ok(
+        &mut socket,
+        9,
         "prompt.submit",
         json!({"session_id": session_id, "text": "old direction", "input_id": "int-1"}),
     )
@@ -1880,7 +2027,7 @@ async fn slash_exec_unavailable_and_interrupt_admission_replaces_the_active_turn
 
     let replacement = call_ok(
         &mut socket,
-        4,
+        10,
         "prompt.submit",
         json!({
             "session_id": session_id,
@@ -1915,6 +2062,246 @@ async fn slash_exec_unavailable_and_interrupt_admission_replaces_the_active_turn
     assert_eq!(second_complete["params"]["payload"]["text"], "fresh answer");
 
     fixture.wait_for_requests(2);
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slash_exec_context_reports_live_conversation_counts_and_model() {
+    let fixture = fixture_server(vec![FixtureResponse {
+        body: final_body("context answer"),
+        delay: Duration::ZERO,
+    }]);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+
+    let empty = call_ok(
+        &mut socket,
+        2,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/context"}),
+    )
+    .await;
+    assert_eq!(
+        empty["output"].as_str().unwrap(),
+        "Conversation is empty (no messages yet).\n  user: 0, assistant: 0, tool: 0, system: 0\nModel: gateway-core-fixture\nProvider: auto"
+    );
+
+    // Bare command and extra arguments resolve to the same live read.
+    let bare = call_ok(
+        &mut socket,
+        3,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "context details"}),
+    )
+    .await;
+    assert_eq!(bare["output"], empty["output"]);
+
+    let receipt = call_ok(
+        &mut socket,
+        4,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": "hello", "input_id": "ctx-turn"}),
+    )
+    .await;
+    assert!(receipt["admission_id"].is_string());
+    let start = next_event(&mut socket).await;
+    assert_eq!(start["params"]["type"], "message.start");
+    let complete = next_event(&mut socket).await;
+    assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["payload"]["text"], "context answer");
+
+    let populated = call_ok(
+        &mut socket,
+        5,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/context"}),
+    )
+    .await;
+    assert_eq!(
+        populated["output"].as_str().unwrap(),
+        "Conversation: 2 messages\n  user: 1, assistant: 1, tool: 0, system: 0\nModel: gateway-core-fixture\nProvider: auto"
+    );
+
+    fixture.wait_for_requests(1);
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slash_exec_usage_reports_live_token_totals_and_message_count() {
+    let fixture = fixture_server(vec![FixtureResponse {
+        body: usage_body("usage answer", 120, 45, 20),
+        delay: Duration::ZERO,
+    }]);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+
+    let unused = call_ok(
+        &mut socket,
+        2,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/usage"}),
+    )
+    .await;
+    assert_eq!(
+        unused["output"].as_str().unwrap(),
+        "(._.) No active agent -- send a message first."
+    );
+
+    let receipt = call_ok(
+        &mut socket,
+        3,
+        "prompt.submit",
+        json!({"session_id": session_id, "text": "hello", "input_id": "usage-turn"}),
+    )
+    .await;
+    assert!(receipt["admission_id"].is_string());
+    let start = next_event(&mut socket).await;
+    assert_eq!(start["params"]["type"], "message.start");
+    let complete = next_event(&mut socket).await;
+    assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["payload"]["text"], "usage answer");
+
+    let usage = call_ok(
+        &mut socket,
+        4,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/usage"}),
+    )
+    .await;
+    let expected = [
+        "Session Token Usage",
+        "────────────────────────────────────────",
+        "Model: gateway-core-fixture",
+        "Input tokens:                 100",
+        "Output tokens:                45",
+        "Prompt tokens:                120",
+        "Completion tokens:            45",
+        "Total tokens:                 165",
+        "API calls:                    1",
+        "Messages:                     2",
+        "Compressions:                 0",
+    ]
+    .join("\n");
+    assert_eq!(usage["output"].as_str().unwrap(), expected);
+
+    let bare = call_ok(
+        &mut socket,
+        5,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "usage"}),
+    )
+    .await;
+    assert_eq!(bare["output"], usage["output"]);
+
+    fixture.wait_for_requests(1);
+    fixture.finish();
+    socket.close(None).await.unwrap();
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slash_exec_model_reports_current_model_and_refuses_switching() {
+    let fixture = fixture_server(vec![]);
+    let harness = Harness::start(Some(provider(fixture.base_url.clone()))).await;
+    let mut socket = connect_ready(&harness).await;
+
+    let session_id = create_session(
+        &mut socket,
+        1,
+        json!({"source": "tui", "toolsets": ["clarify"]}),
+    )
+    .await;
+
+    let model = call_ok(
+        &mut socket,
+        2,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/model"}),
+    )
+    .await;
+    assert_eq!(
+        model["output"].as_str().unwrap(),
+        "Current model: gateway-core-fixture (custom)"
+    );
+
+    // Leading slash optional, like the other live reads.
+    let bare = call_ok(
+        &mut socket,
+        3,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "model"}),
+    )
+    .await;
+    assert_eq!(bare["output"], model["output"]);
+
+    // `/model <name>` mutates the live route; this gateway has no switch seam, so it must refuse
+    // instead of reporting success or echoing the old model as if the switch happened.
+    let switch = call_error(
+        &mut socket,
+        4,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/model other/model"}),
+    )
+    .await;
+    assert_error_reason(&switch, -32601, "method_not_available");
+    assert_eq!(switch["data"]["method"], "slash.exec");
+    assert_eq!(switch["data"]["capability"], "slash_command_worker");
+
+    let unchanged = call_ok(
+        &mut socket,
+        5,
+        "slash.exec",
+        json!({"session_id": session_id, "command": "/model"}),
+    )
+    .await;
+    assert_eq!(unchanged["output"], model["output"]);
+
+    let missing = call_error(
+        &mut socket,
+        6,
+        "slash.exec",
+        json!({"session_id": "any", "command": "/model"}),
+    )
+    .await;
+    assert_eq!(missing["code"], 4001);
+    assert_eq!(missing["message"], "not_found");
+
+    // No configured route: no model to report, and never fabricate one.
+    let bare_harness = Harness::start(None).await;
+    let mut bare_socket = connect_ready(&bare_harness).await;
+    let bare_session = create_session(&mut bare_socket, 1, json!({"source": "tui"})).await;
+    let unknown = call_ok(
+        &mut bare_socket,
+        2,
+        "slash.exec",
+        json!({"session_id": bare_session, "command": "/model"}),
+    )
+    .await;
+    assert_eq!(
+        unknown["output"].as_str().unwrap(),
+        "Current model: (unknown)"
+    );
+    bare_socket.close(None).await.unwrap();
+    bare_harness.shutdown().await;
+
     fixture.finish();
     socket.close(None).await.unwrap();
     harness.shutdown().await;

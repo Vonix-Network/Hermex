@@ -27,18 +27,48 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+trap {
+    $invocation = $_.InvocationInfo
+    $failedScript = if ($invocation -and -not [string]::IsNullOrWhiteSpace($invocation.ScriptName)) { [System.IO.Path]::GetFileName($invocation.ScriptName) } else { "uninstall.ps1" }
+    $failedLine = if ($invocation -and $invocation.ScriptLineNumber) { $invocation.ScriptLineNumber } else { 0 }
+    [Console]::Error.WriteLine("${failedScript}:${failedLine}: $($_.Exception.Message)")
+    exit 1
+}
+
+function Get-ShellKnownFolderPath {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet("Programs", "Startup")][string]$Name
+    )
+    $resolved = [Environment]::GetFolderPath($Name)
+    if (-not [string]::IsNullOrWhiteSpace($resolved)) {
+        return $resolved
+    }
+    $roaming = $env:APPDATA
+    if ([string]::IsNullOrWhiteSpace($roaming) -and -not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $roaming = Join-Path $env:USERPROFILE "AppData\Roaming"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($roaming)) {
+        $programs = Join-Path $roaming "Microsoft\Windows\Start Menu\Programs"
+        if ($Name -eq "Programs") {
+            return $programs
+        }
+        return (Join-Path $programs "Startup")
+    }
+    throw "Could not resolve the Windows shell '$Name' known folder: [Environment]::GetFolderPath('$Name') returned empty and neither APPDATA nor USERPROFILE is set."
+}
+
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\Hermex"
 $InstalledExes = @(
     (Join-Path $InstallDir "hermex.exe"),
     (Join-Path $InstallDir "hermex-desktop.exe")
 )
 $ProfileDir = Join-Path $env:USERPROFILE ".hermex"
-$StartupDir = [Environment]::GetFolderPath("Startup")
+$StartupDir = Get-ShellKnownFolderPath "Startup"
 $ShortcutPaths = @(
     (Join-Path $StartupDir "Hermex.lnk"),
     (Join-Path $StartupDir "HermexTray.lnk")
 )
-$StartMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "Hermex"
+$StartMenuDir = Join-Path (Get-ShellKnownFolderPath "Programs") "Hermex"
 $TaskName = "HermexGateway"
 
 if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) {

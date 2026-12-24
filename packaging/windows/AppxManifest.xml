@@ -8,7 +8,7 @@
   <Identity
       Name="Vonix.Hermex"
       Publisher="CN=Vonix"
-      Version="1.0.8.0"
+      Version="1.1.0.0"
       ProcessorArchitecture="x64" />
 
   <Properties>

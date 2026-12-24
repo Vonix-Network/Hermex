@@ -286,7 +286,8 @@ fn fingerprint_moves_with_python_and_manifest_and_snapshot_is_private() {
 
     let first = tree_fingerprint(&plugin_dir).unwrap();
     assert_eq!(first.len(), 12);
-    fs::write(plugin_dir.join("pkg/mod.py"), "X = 12\n").unwrap();
+    // Same byte length as "X = 1\n": Windows can report the same mtime for both writes.
+    fs::write(plugin_dir.join("pkg/mod.py"), "X = 2\n").unwrap();
     let second = tree_fingerprint(&plugin_dir).unwrap();
     assert_ne!(first, second);
     fs::write(
@@ -304,7 +305,7 @@ fn fingerprint_moves_with_python_and_manifest_and_snapshot_is_private() {
     assert_eq!(copy, root.join("demo_abc123").join("demo"));
     assert_eq!(
         fs::read_to_string(copy.join("pkg/mod.py")).unwrap(),
-        "X = 12\n"
+        "X = 2\n"
     );
     // The snapshot copies the tree (oracle `_SNAPSHOT_IGNORE` only drops cache/VCS dirs); only the
     // fingerprint ignores `tests/`.
@@ -412,6 +413,7 @@ fn runtime_load_unchanged_failure_and_success() {
     });
     assert_eq!(unchanged, ProviderPluginLoad::Unchanged);
 
+    // Same length as "X = 1\n": fingerprint must move on content even when Windows mtime does not.
     fs::write(plugin_dir.join("main.py"), "X = 2\n").unwrap();
     let failed = runtime.load("demo", &plugin_dir, |_, _| {
         Err("syntax error in plugin".to_owned())

@@ -44,7 +44,7 @@ impl TempHome {
 
     fn run(&self, args: &[&str]) -> Output {
         Command::new(HERMES)
-            .env("HERMES_HOME", &self.root)
+            .env("HERMEX_HOME", &self.root)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .arg("--profile")
             .arg("alpha")
@@ -55,7 +55,7 @@ impl TempHome {
 
     fn run_stdin(&self, args: &[&str], input: &str) -> Output {
         let mut child = Command::new(HERMES)
-            .env("HERMES_HOME", &self.root)
+            .env("HERMEX_HOME", &self.root)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .arg("--profile")
             .arg("alpha")
@@ -76,7 +76,7 @@ impl TempHome {
 
     fn run_with_env(&self, args: &[&str], key: &str, value: &str) -> Output {
         Command::new(HERMES)
-            .env("HERMES_HOME", &self.root)
+            .env("HERMEX_HOME", &self.root)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .env(key, value)
             .arg("--profile")
@@ -98,11 +98,11 @@ impl Drop for TempHome {
 }
 
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
 }
 
 fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n")
 }
 
 fn success(output: &Output) -> String {
@@ -154,7 +154,7 @@ fn repl_unknown_slash_command_and_version() {
     );
     let text = success(&output);
     assert!(text.contains("Unknown command: /bogus. Type /help for commands."));
-    assert!(text.contains("hermes 1.0.8"));
+    assert!(text.contains("hermes 1.1.0"));
 }
 
 #[test]
@@ -342,13 +342,19 @@ fn pm_local_lifecycle_and_bundle_refusal() {
 
     let env = success(&home.run(&["pm", "env", "requests"]));
     let env_json: Value = serde_json::from_str(&env).unwrap();
-    assert!(env_json["HERMES_PM_ENV_REQUESTS"]
+    let env_value = env_json["HERMES_PM_ENV_REQUESTS"]
         .as_str()
-        .unwrap()
-        .contains("environments/requests"));
+        .expect("HERMES_PM_ENV_REQUESTS");
+    assert!(
+        Path::new(env_value).ends_with(Path::new("environments").join("requests")),
+        "{env_value}"
+    );
 
     let environment = success(&home.run(&["pm", "environment", "cli", "--extra", "root"]));
-    assert!(environment.trim().ends_with("bin/python"), "{environment}");
+    assert!(
+        Path::new(environment.trim()).ends_with(Path::new("bin").join("python")),
+        "{environment}"
+    );
     let both = home.run(&[
         "pm",
         "environment",

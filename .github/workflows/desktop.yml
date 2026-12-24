@@ -2,14 +2,22 @@ name: desktop
 
 on:
   workflow_dispatch:
+  pull_request:
   push:
-    branches: [port/full-v1.0.4-rs]
+    branches: [main, ci/full-hermex-verification, port/full-v1.0.4-rs]
     # Tag pushes always run this workflow (GitHub skips paths filters for tag refs) so the
     # desktop artifact is attached to every v<upstream>-rs release.
     tags: ['v*-rs']
     paths:
       - 'desktop/**'
       - 'packaging/**'
+      - 'scripts/harness/windows-desktop-smoke.ps1'
+      - 'scripts/harness/windows-desktop-chat.ps1'
+      - 'scripts/harness/windows-desktop-chat.mjs'
+      - 'scripts/harness/renderer-chat-driver.mjs'
+      - 'scripts/harness/renderer-chat-driver.test.mjs'
+      - 'scripts/harness/stream-fixture.mjs'
+      - 'scripts/harness/stream-fixture.test.mjs'
       - '.github/workflows/desktop.yml'
 
 permissions:
@@ -24,6 +32,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: repo
+          persist-credentials: false
 
       - name: Checkout upstream Hermes v1.0.8 (oracle)
         run: |
@@ -36,6 +45,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '26'
+
+      - name: Run desktop chat harness tests
+        working-directory: repo
+        run: |
+          node --test scripts/harness/stream-fixture.test.mjs scripts/harness/renderer-chat-driver.test.mjs
 
       - name: Install pnpm 12
         uses: pnpm/action-setup@v4
@@ -77,14 +91,20 @@ jobs:
     timeout-minutes: 45
     env:
       HERMEX_BUILD_TAG: ${{ github.ref_name }}
-    # Write access is only used by the tag-only release-asset step below.
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Node 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.99.1
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -125,19 +145,142 @@ jobs:
             dist/hermex-desktop-windows.zip.sha256
           if-no-files-found: error
 
-      # Tag-only: attach hermex-desktop-windows.zip (+ .sha256) to the same GitHub release
-      # that release.yml publishes. Uses the preinstalled `gh` CLI instead of
-      # softprops/action-gh-release so the two workflows never race to create/overwrite the
-      # release body: create only when missing, otherwise upload with --clobber.
-      - name: Attach desktop zip to release (tags)
+      # The tag-only release attachment job runs in its own read-only checkout and
+      # downloads only these two files; build jobs never hold a write token.
+      - name: Upload release desktop archive (tags)
         if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermex-desktop-release
+          path: |
+            dist/hermex-desktop-windows.zip
+            dist/hermex-desktop-windows.zip.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+      # Build a separate, unpackaged test-only executable after the production artifact was
+      # uploaded and zipped. Tauri forwards its own additionalBrowserArgs to WebView2, so the
+      # registry/env overrides cannot open CDP on the production binary. This config override
+      # bakes the loopback debug port into the test binary only; the released zip is untouched.
+      - name: Build CDP test executable (test-only, not packaged)
         shell: pwsh
+        run: |
+          $browserArgs = "--remote-debugging-port=9223 --remote-allow-origins=* --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+          $config = Get-Content -LiteralPath "desktop/tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $windows = @($config.app.windows)
+          $main = @($windows | Where-Object { $_.label -eq "main" })
+          if ($main.Count -ne 1) { throw "FAIL: expected exactly one main window in tauri.conf.json, found $($main.Count)" }
+          $main[0] | Add-Member -NotePropertyName additionalBrowserArgs -NotePropertyValue $browserArgs -Force
+          $config.app.windows = $windows
+          $overridePath = Join-Path $env:RUNNER_TEMP "hermex-desktop-cdp-test-config.json"
+          $config | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $overridePath -Encoding utf8
+          Push-Location "desktop/tauri"
+          try {
+            tauri build --no-bundle --config $overridePath
+            if ($LASTEXITCODE -ne 0) { throw "FAIL: CDP test build exited $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+          $testDir = "dist/hermex-desktop-cdp-test"
+          Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $testDir | Out-Null
+          Copy-Item -LiteralPath "desktop/tauri/target/release/hermex-desktop.exe" -Destination "$testDir/hermex-desktop.exe" -Force
+
+      - name: Smoke packaged desktop launch (Windows)
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -File scripts/harness/windows-desktop-smoke.ps1 `
+            -ArchivePath dist/hermex-desktop-windows.zip `
+            -Sha256Path dist/hermex-desktop-windows.zip.sha256
+
+      - name: Test desktop streaming chat and restart persistence (Windows)
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -File scripts/harness/windows-desktop-chat.ps1 `
+            -ExePath dist/hermex-desktop-cdp-test/hermex-desktop.exe `
+            -CdpPort 9223
+
+  attach-release:
+    name: Attach desktop archive to release (tags)
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [renderer, desktop-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download desktop release archive
+        uses: actions/download-artifact@v4
+        with:
+          name: hermex-desktop-release
+          path: dist
+
+      # TEAM.md §7: the tag upload must not skip the main test gate. release.yml runs
+      # the full fmt/check/all-target test gate on this tag; wait for that run (gate,
+      # platforms builds and release) to succeed before attaching the desktop archive.
+      - name: Wait for build-release gate on this commit
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          echo "waiting for build-release on $SHA to succeed (gate + builds + release)"
+          for i in $(seq 1 120); do
+            run_id="$(gh run list --repo "$GH_REPO" --workflow release.yml --commit "$SHA" --event push --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            if [ -n "$run_id" ]; then
+              read -r status conclusion < <(gh run view "$run_id" --repo "$GH_REPO" --json status,conclusion --jq '"\(.status) \(.conclusion)"')
+              echo "build-release run $run_id status=$status conclusion=$conclusion"
+              if [ "$status" = "completed" ]; then
+                if [ "$conclusion" = "success" ]; then
+                  echo "build-release gate and release succeeded"
+                  exit 0
+                fi
+                echo "::error::build-release concluded $conclusion for $SHA"
+                exit 1
+              fi
+            else
+              echo "no build-release run observed yet for $SHA"
+            fi
+            sleep 30
+          done
+          echo "::error::timed out waiting for build-release on $SHA"
+          exit 1
+
+      - name: Attach desktop zip to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release view $env:TAG *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $env:TAG --title $env:TAG --generate-notes
-          }
-          gh release upload $env:TAG dist/hermex-desktop-windows.zip dist/hermex-desktop-windows.zip.sha256 --clobber
+          set -euo pipefail
+          # Look up by list (includes draft releases) so this works whether the
+          # owner has published the draft yet or it is still a draft.
+          release_id="$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)"
+          if [ -z "$release_id" ]; then
+            echo "::error::no release found for tag $TAG"
+            exit 1
+          fi
+          echo "release id $release_id for $TAG"
+          upload_url="$(gh api "repos/$GH_REPO/releases/$release_id" --jq .upload_url)"
+          base="${upload_url%%\{*}"
+          for file in dist/hermex-desktop-windows.zip dist/hermex-desktop-windows.zip.sha256; do
+            name="$(basename "$file")"
+            for asset_id in $(gh api --paginate "repos/$GH_REPO/releases/$release_id/assets" \
+              --jq ".[] | select(.name == \"$name\") | .id"); do
+              gh api --method DELETE "repos/$GH_REPO/releases/assets/$asset_id"
+            done
+            case "$name" in
+              *.zip) content_type=application/zip ;;
+              *) content_type=text/plain ;;
+            esac
+            curl -fsS -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: $content_type" \
+              --data-binary "@$file" \
+              "$base?name=$name" > /dev/null
+            echo "uploaded $name"
+          done

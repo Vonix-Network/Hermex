@@ -170,6 +170,24 @@ pub fn shell_path() -> PathBuf {
     }
 }
 
+/// Build the shell invocation. Unix passes the command as one argv entry; Windows hands cmd.exe
+/// one raw command line because Rust's default Windows argv quoting escapes inner `"` with
+/// backslashes, which cmd.exe does not understand.
+fn shell_command(shell: &Path, command_text: &str) -> Command {
+    let mut command = Command::new(shell);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let line = format!("/D /S /C \"{command_text}\"");
+        command.raw_arg(line.as_str());
+    }
+    #[cfg(not(windows))]
+    {
+        command.args(shell_args(false, command_text));
+    }
+    command
+}
+
 fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
@@ -274,9 +292,8 @@ pub(crate) struct SpawnedProcess {
 pub(crate) fn spawn_process(spec: &TerminalSpec) -> Result<SpawnedProcess, TerminalError> {
     validate_spec(spec)?;
     let shell = shell_path();
-    let mut command = Command::new(&shell);
+    let mut command = shell_command(&shell, &spec.command);
     command
-        .args(shell_args(cfg!(windows), &spec.command))
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

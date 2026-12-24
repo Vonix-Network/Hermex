@@ -15,6 +15,8 @@ use hermes_agent_rs::tools::{
 };
 use serde_json::{json, Value};
 use std::fs;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -150,6 +152,24 @@ fn kill(runtime: &ToolRuntime, session_id: &str) -> Value {
     dispatch_ok(
         runtime,
         &json!({"action": "kill", "session_id": session_id}),
+    )
+}
+
+/// Pick the command spelling for the shell the runtime actually uses:
+/// `/bin/sh -c` on Unix, `cmd.exe /C` on Windows.
+fn platform_command(unix: &str, windows: &str) -> String {
+    if cfg!(windows) {
+        windows.to_owned()
+    } else {
+        unix.to_owned()
+    }
+}
+
+/// Portable shell delay. The sanitized Windows PATH has no Unix `sleep`.
+fn delay_command(seconds: u64) -> String {
+    platform_command(
+        &format!("sleep {seconds}"),
+        &format!("ping -n {} 127.0.0.1 >nul", seconds + 1),
     )
 }
 
@@ -439,7 +459,13 @@ fn catalogue_and_registry_record_the_integrated_policy() {
 #[test]
 fn terminal_background_spawn_list_poll_log_and_wait() {
     let runtime = ToolRuntime::production();
-    let (session_id, pid) = spawn(&runtime, "printf 'alpha\\n'; sleep 0.15; printf 'omega\\n'");
+    let (session_id, pid) = spawn(
+        &runtime,
+        &platform_command(
+            "printf 'alpha\\n'; sleep 0.15; printf 'omega\\n'",
+            "echo alpha&ping -n 2 127.0.0.1 >nul&echo omega",
+        ),
+    );
 
     let listed = dispatch_ok(&runtime, &json!({"action": "list"}));
     let entries = listed["processes"].as_array().expect("process list");
@@ -503,7 +529,10 @@ fn write_submit_and_close_drive_stdin() {
     let runtime = ToolRuntime::production();
     let (session_id, _) = spawn(
         &runtime,
-        "IFS= read -r line; printf 'got:%s\\n' \"$line\"; IFS= read -r rest; printf 'rest:%s\\n' \"$rest\"; printf 'done\\n'",
+        &platform_command(
+            "IFS= read -r line; printf 'got:%s\\n' \"$line\"; IFS= read -r rest; printf 'rest:%s\\n' \"$rest\"; printf 'done\\n'",
+            "setlocal enabledelayedexpansion\r\nset /p \"line=\"\r\necho got:!line!\r\nset /p \"rest=\"\r\necho rest:!rest!\r\necho done\r\nexit /b 0",
+        ),
     );
 
     let written = dispatch_ok(
@@ -539,7 +568,13 @@ fn write_submit_and_close_drive_stdin() {
         .expect("preview")
         .contains("done"));
 
-    let (closed_id, _) = spawn(&runtime, "IFS= read -r line; printf 'eof:%s\\n' \"$line\"");
+    let (closed_id, _) = spawn(
+        &runtime,
+        &platform_command(
+            "IFS= read -r line; printf 'eof:%s\\n' \"$line\"",
+            "setlocal enabledelayedexpansion\r\nset /p \"line=\"\r\necho eof:!line!\r\nexit /b 0",
+        ),
+    );
     let closed = dispatch_ok(
         &runtime,
         &json!({"action": "close", "session_id": closed_id}),
@@ -568,7 +603,13 @@ fn write_submit_and_close_drive_stdin() {
 #[test]
 fn write_after_close_is_refused_while_the_process_runs() {
     let runtime = ToolRuntime::production();
-    let (session_id, _) = spawn(&runtime, "IFS= read -r line; sleep 0.4");
+    let (session_id, _) = spawn(
+        &runtime,
+        &platform_command(
+            "IFS= read -r line; sleep 0.4",
+            "setlocal enabledelayedexpansion\r\nset /p \"line=\"\r\nping -n 4 127.0.0.1 >nul",
+        ),
+    );
     let closed = dispatch_ok(
         &runtime,
         &json!({"action": "close", "session_id": session_id}),
@@ -589,15 +630,18 @@ fn write_after_close_is_refused_while_the_process_runs() {
 
 #[test]
 fn kill_targets_only_the_owned_child_and_is_retained() {
+    // Unix reports the SIGKILL signal as -9; Windows TerminateProcess exits 1.
+    let killed_exit_code = if cfg!(windows) { 1 } else { -9 };
     let runtime = ToolRuntime::production();
-    let (first, _) = spawn(&runtime, "sleep 5");
-    let (second, _) = spawn(&runtime, "sleep 5");
+    let delay = delay_command(5);
+    let (first, _) = spawn(&runtime, &delay);
+    let (second, _) = spawn(&runtime, &delay);
 
     let killed = kill(&runtime, &first);
     assert_eq!(killed["status"], "killed");
     assert_eq!(killed["completion_reason"], "killed");
     assert_eq!(killed["termination_source"], "process.kill");
-    assert_eq!(killed["exit_code"], -9);
+    assert_eq!(killed["exit_code"], killed_exit_code);
 
     let value = poll(&runtime, &first);
     assert_eq!(value["status"], "exited");
@@ -611,7 +655,7 @@ fn kill_targets_only_the_owned_child_and_is_retained() {
 
     let killed = kill(&runtime, &first);
     assert_eq!(killed["status"], "already_exited");
-    assert_eq!(killed["exit_code"], -9);
+    assert_eq!(killed["exit_code"], killed_exit_code);
 
     let logged = dispatch_ok(
         &runtime,
@@ -620,10 +664,96 @@ fn kill_targets_only_the_owned_child_and_is_retained() {
     assert_eq!(logged["status"], "exited");
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_kill_terminates_the_descendant_tree() {
+    let runtime = ToolRuntime::production();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("hermes-tree-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&dir).expect("temp dir for tree test");
+    let pid_file = dir.join("grandchild.pid");
+    let script_file = dir.join("grandchild.ps1");
+    let pid_path = pid_file.to_string_lossy().replace('\'', "''");
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let ping_path = system_root.join("System32").join("ping.exe");
+    let ping_path = ping_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $child = Start-Process -FilePath '{ping_path}' -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru\n\
+         [System.IO.File]::WriteAllText('{pid_path}', [string]$child.Id)\n\
+         $child.WaitForExit()\n"
+    );
+    fs::write(&script_file, script).expect("write helper script");
+
+    let powershell = system_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let powershell = if powershell.is_file() {
+        powershell.to_string_lossy().into_owned()
+    } else {
+        "powershell.exe".to_owned()
+    };
+
+    // The managed child is cmd.exe -> powershell.exe -> ping.exe. Killing only
+    // the cmd.exe wrapper would leave the grandchild (and its handles) alive.
+    let command = format!(
+        "{} -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {}",
+        shell_quote(&powershell),
+        shell_quote(&script_file.to_string_lossy())
+    );
+    let (session_id, wrapper_pid) = spawn(&runtime, &command);
+
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let grandchild_pid = loop {
+        if let Ok(text) = fs::read_to_string(&pid_file) {
+            if let Ok(pid) = text.trim().parse::<u64>() {
+                break pid;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "grandchild pid file was not written"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_ne!(grandchild_pid, wrapper_pid);
+    assert!(
+        process_exists(grandchild_pid),
+        "grandchild {grandchild_pid} was not running before kill"
+    );
+
+    let killed = kill(&runtime, &session_id);
+    assert_eq!(killed["status"], "killed");
+    assert_eq!(killed["completion_reason"], "killed");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while process_exists(grandchild_pid) {
+        assert!(
+            Instant::now() < deadline,
+            "grandchild {grandchild_pid} survived process_manage kill"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn wait_timeout_is_bounded_and_reports_partial_output() {
     let runtime = ToolRuntime::production();
-    let (session_id, _) = spawn(&runtime, "printf 'start\\n'; sleep 3");
+    let (session_id, _) = spawn(
+        &runtime,
+        &platform_command(
+            "printf 'start\\n'; sleep 3",
+            "echo start&ping -n 4 127.0.0.1 >nul",
+        ),
+    );
     let started = Instant::now();
     let waited = dispatch_ok(
         &runtime,
@@ -655,7 +785,7 @@ fn wait_clamps_to_the_candidate_and_dispatch_limits() {
     .expect("two-second test limits");
     let runtime = ToolRuntime::from_registry_with_limits(production_registry(), limits)
         .expect("bounded wait runtime");
-    let (session_id, _) = spawn(&runtime, "sleep 3");
+    let (session_id, _) = spawn(&runtime, &delay_command(3));
     let started = Instant::now();
     let waited = dispatch_ok(
         &runtime,
@@ -679,7 +809,7 @@ fn wait_clamps_to_the_candidate_and_dispatch_limits() {
 #[test]
 fn cancellation_interrupts_wait_without_killing_the_process() {
     let runtime = ToolRuntime::production();
-    let (session_id, _) = spawn(&runtime, "sleep 5");
+    let (session_id, _) = spawn(&runtime, &delay_command(5));
     let cancel = CancelToken::new();
     let signal = cancel.clone();
     let canceller = thread::spawn(move || {
@@ -701,7 +831,7 @@ fn cancellation_interrupts_wait_without_killing_the_process() {
 #[test]
 fn foreign_and_arbitrary_ids_are_not_enumerable_or_actionable() {
     let owner = ToolRuntime::production();
-    let (session_id, pid) = spawn(&owner, "sleep 5");
+    let (session_id, pid) = spawn(&owner, &delay_command(5));
     let suffix = session_id
         .strip_prefix("proc_")
         .expect("generated id has the proc_ prefix")
@@ -750,7 +880,10 @@ fn foreign_and_arbitrary_ids_are_not_enumerable_or_actionable() {
 #[test]
 fn stdin_and_log_bounds_are_enforced() {
     let runtime = ToolRuntime::production();
-    let (session_id, _) = spawn(&runtime, "cat >/dev/null");
+    let (session_id, _) = spawn(
+        &runtime,
+        &platform_command("cat >/dev/null", "set /p \"line=\""),
+    );
     let oversized = "x".repeat(9_000);
     let outcome = dispatch(
         &runtime,
@@ -760,10 +893,12 @@ fn stdin_and_log_bounds_are_enforced() {
     assert_eq!(outcome.code, Some(ToolErrorCode::ArgumentLimit));
     assert_eq!(kill(&runtime, &session_id)["status"], "killed");
 
-    let (logs_id, _) = spawn(
-        &runtime,
-        "i=0; while [ \"$i\" -lt 300 ]; do printf '%0100d\\n' \"$i\"; i=$((i + 1)); done",
-    );
+    let logs_command = if cfg!(windows) {
+        format!("for /L %i in (1,1,300) do @echo {}", "x".repeat(100))
+    } else {
+        "i=0; while [ \"$i\" -lt 300 ]; do printf '%0100d\\n' \"$i\"; i=$((i + 1)); done".to_owned()
+    };
+    let (logs_id, _) = spawn(&runtime, &logs_command);
     let value = wait_for_exit(&runtime, &logs_id);
     assert_eq!(value["exit_code"], 0);
     let (outcome, logged) = dispatch_json(
@@ -892,7 +1027,12 @@ fn terminal_foreground_returns_the_oracle_envelope() {
     let (outcome, parsed) = dispatch_json_tool(
         &runtime,
         "terminal",
-        &json!({"command": "printf 'hello\\n'; printf 'oops\\n' >&2; exit 3"}),
+        &json!({
+            "command": platform_command(
+                "printf 'hello\\n'; printf 'oops\\n' >&2; exit 3",
+                "echo hello&echo oops 1>&2&exit /b 3",
+            )
+        }),
     );
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
     assert_eq!(parsed["exit_code"], 3);
@@ -916,19 +1056,23 @@ fn terminal_foreground_tracks_cwd_per_session() {
     fs::create_dir_all(&root).expect("temp cwd");
     let root_text = root.to_string_lossy().into_owned();
 
+    let change_dir = platform_command(
+        &format!("cd {} && pwd", shell_quote(&root_text)),
+        &format!("cd /d {} && cd", shell_quote(&root_text)),
+    );
+    let print_cwd = if cfg!(windows) { "cd" } else { "pwd" };
     let first = runtime.dispatch(
-        DispatchRequest::new(
-            "terminal",
-            &json!({"command": format!("cd {} && pwd", shell_quote(&root_text))}).to_string(),
-        )
-        .session("session-a"),
+        DispatchRequest::new("terminal", &json!({"command": change_dir}).to_string())
+            .session("session-a"),
     );
     let first: Value = serde_json::from_str(&first.content).expect("first result");
     assert_eq!(first["exit_code"], 0, "{first}");
     assert_eq!(first["cwd"], json!(root_text), "{first}");
 
-    let second = runtime
-        .dispatch(DispatchRequest::new("terminal", r#"{"command":"pwd"}"#).session("session-a"));
+    let second = runtime.dispatch(
+        DispatchRequest::new("terminal", &json!({"command": print_cwd}).to_string())
+            .session("session-a"),
+    );
     let second: Value = serde_json::from_str(&second.content).expect("second result");
     assert_eq!(second["exit_code"], 0, "{second}");
     assert!(second["output"]
@@ -936,8 +1080,10 @@ fn terminal_foreground_tracks_cwd_per_session() {
         .expect("output")
         .contains(&root_text));
 
-    let other = runtime
-        .dispatch(DispatchRequest::new("terminal", r#"{"command":"pwd"}"#).session("session-b"));
+    let other = runtime.dispatch(
+        DispatchRequest::new("terminal", &json!({"command": print_cwd}).to_string())
+            .session("session-b"),
+    );
     let other: Value = serde_json::from_str(&other.content).expect("other result");
     assert!(!other["output"]
         .as_str()
@@ -953,7 +1099,13 @@ fn terminal_foreground_timeout_returns_124_and_partial_output() {
     let (outcome, parsed) = dispatch_json_tool(
         &runtime,
         "terminal",
-        &json!({"command": "printf 'before\\n'; sleep 5", "timeout": 1}),
+        &json!({
+            "command": platform_command(
+                "printf 'before\\n'; sleep 5",
+                "echo before&ping -n 6 127.0.0.1 >nul",
+            ),
+            "timeout": 1,
+        }),
     );
     let elapsed = started.elapsed();
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
@@ -976,11 +1128,17 @@ fn terminal_foreground_timeout_returns_124_and_partial_output() {
 #[test]
 fn terminal_foreground_truncates_head_and_tail() {
     let runtime = ToolRuntime::production();
-    let (outcome, parsed) = dispatch_json_tool(
-        &runtime,
-        "terminal",
-        &json!({"command": "head -c 60000 /dev/zero | tr '\\0' 'a'; printf 'END\\n'"}),
-    );
+    let command = if cfg!(windows) {
+        // cmd has no /dev/zero; 600 lines of 100 bytes exceed the 50 KB capture window.
+        // Multi-line Windows commands run as a batch file, so the FOR variable is %%i.
+        format!(
+            "for /L %%i in (1,1,600) do @echo {}\r\necho END",
+            "a".repeat(100)
+        )
+    } else {
+        "head -c 60000 /dev/zero | tr '\\0' 'a'; printf 'END\\n'".to_owned()
+    };
+    let (outcome, parsed) = dispatch_json_tool(&runtime, "terminal", &json!({"command": command}));
     assert_eq!(outcome.status, DispatchStatus::Ok, "{}", outcome.content);
     let output = parsed["output"].as_str().expect("output");
     assert!(output.contains("[OUTPUT TRUNCATED"), "{}", output.len());
@@ -1006,7 +1164,11 @@ fn terminal_foreground_runs_on_an_ephemeral_runtime() {
 }
 
 fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
+    if cfg!(windows) {
+        format!("\"{value}\"")
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
 }
 
 fn dispatch_json_tool(
@@ -1019,16 +1181,51 @@ fn dispatch_json_tool(
     (outcome, parsed)
 }
 
+#[cfg(unix)]
+fn process_exists(pid: u64) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(windows)]
+fn process_exists(pid: u64) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", filter.as_str(), "/NH", "/FO", "CSV"])
+        .output();
+    let Ok(output) = output else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let wanted = pid.to_string();
+    String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+        line.split(',')
+            .nth(1)
+            .map(|field| field.trim_matches('"') == wanted)
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_exists(_pid: u64) -> bool {
+    false
+}
+
 #[test]
 fn dropping_the_runtime_reaps_owned_children() {
     let runtime = ToolRuntime::production();
-    let (_, pid) = spawn(&runtime, "sleep 5");
+    let command = platform_command("sleep 5", "ping -n 6 127.0.0.1 >nul");
+    let (_, pid) = spawn(&runtime, &command);
+    assert!(
+        process_exists(pid),
+        "child {pid} was not running before drop"
+    );
     drop(runtime);
-    let path = format!("/proc/{pid}");
     // Generous on purpose: these loops wait for a real child process, and a 2s window failed
     // whenever another lane was compiling alongside the suite.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while std::path::Path::new(&path).exists() {
+    while process_exists(pid) {
         assert!(
             Instant::now() < deadline,
             "child {pid} survived runtime drop"

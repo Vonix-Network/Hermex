@@ -11,16 +11,21 @@
 //!   alike — and the turn that spends the last one yields a paused decision with the recorded
 //!   reason `turn budget exhausted (<used>/<max>)`;
 //! - `blocked` / `needs_user` pause the goal with the judge's reason instead of burning turns;
+//! - a `needs_user` pause re-checks its blocker on each following reply: only a judge `done`
+//!   clears it and resumes with the budget kept, and after [`MAX_BLOCKER_CHECKS`] misses the
+//!   goal becomes a plain hold instead of calling the judge again. A `blocked` pause is never
+//!   re-judged;
 //! - repeated judge *parse* and *transport* failures auto-pause, so a broken judge cannot drain
 //!   the whole budget;
 //! - while this session's subagents still owe a result the goal holds (no judge call, no turn
 //!   counted, no continuation) with a `subagents` decision; the turn delivering the last result
 //!   sees zero and resumes;
 //! - a judge `wait` verdict is a timed back-off only: it parks the goal until the deadline with
-//!   no continuation, and later turns return a `waiting` decision without burning a turn.
+//!   no continuation, and later turns return a `waiting` decision without burning a turn;
+//! - a goal set after a turn arrived does not judge that turn (`judges_turn_at`).
 //!
-//! Persistence, gates and the needs-user blocker re-check are orchestration a later surface can
-//! add around this state machine; nothing here touches the network.
+//! Persistence and quality gates are orchestration a later surface can add around this state
+//! machine; nothing here touches the network.
 
 use crate::error::AppError;
 
@@ -30,6 +35,8 @@ pub use crate::session_rules::DEFAULT_MAX_TURNS;
 pub const DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES: u32 = 3;
 /// Consecutive judge transport failures before the loop auto-pauses.
 pub const DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES: u32 = 5;
+/// Reply-driven blocker checks before a `needs_user` pause becomes a plain hold.
+pub const MAX_BLOCKER_CHECKS: u32 = 3;
 
 /// Recorded pause reason prefix for a judge `needs_user` verdict.
 pub const NEEDS_USER_PAUSE_PREFIX: &str = "waiting on you: ";
@@ -267,6 +274,8 @@ pub enum Verdict {
     Waiting,
     /// Loop state only: the goal is holding because subagents still owe a result (no judge ran).
     Subagents,
+    /// Loop state only: a `needs_user` blocker cleared and the goal resumed (budget kept).
+    Cleared,
 }
 
 impl Verdict {
@@ -280,6 +289,7 @@ impl Verdict {
             Self::Skipped => "skipped",
             Self::Waiting => "waiting",
             Self::Subagents => "subagents",
+            Self::Cleared => "cleared",
         }
     }
 
@@ -328,6 +338,8 @@ impl GoalStatus {
 pub struct GoalState {
     pub goal: String,
     pub status: GoalStatus,
+    /// Epoch seconds when the goal was set; a turn that arrived earlier is not judged by it.
+    pub created_at: f64,
     pub turns_used: u32,
     pub max_turns: u32,
     pub last_verdict: Option<Verdict>,
@@ -346,12 +358,19 @@ pub struct GoalState {
     pub waiting_on_delegations: u32,
     /// Why the goal is waiting (`waiting_reason`).
     pub waiting_reason: Option<String>,
+    /// Reply-driven blocker checks spent since the goal paused on `needs_user`.
+    pub blocker_checks: u32,
 }
 
 impl GoalState {
     /// Create an active goal. Empty goal text is refused; `max_turns` of `None` or `0` uses the
     /// oracle default rather than an unbounded loop.
     pub fn new(goal: &str, max_turns: Option<u32>) -> Result<Self, AppError> {
+        Self::new_at(goal, max_turns, now_epoch_secs())
+    }
+
+    /// [`Self::new`] with an explicit creation clock (epoch seconds) for deterministic callers.
+    pub fn new_at(goal: &str, max_turns: Option<u32>, created_at: f64) -> Result<Self, AppError> {
         let goal = goal.trim();
         if goal.is_empty() {
             return Err(AppError::InvalidInput("goal text is empty".to_owned()));
@@ -359,6 +378,7 @@ impl GoalState {
         Ok(Self {
             goal: goal.to_owned(),
             status: GoalStatus::Active,
+            created_at,
             turns_used: 0,
             max_turns: max_turns
                 .filter(|max| *max > 0)
@@ -372,6 +392,7 @@ impl GoalState {
             waiting_until: 0.0,
             waiting_on_delegations: 0,
             waiting_reason: None,
+            blocker_checks: 0,
         })
     }
 
@@ -379,12 +400,44 @@ impl GoalState {
         self.status == GoalStatus::Active
     }
 
+    /// Paused by a `needs_user` verdict whose blocker checks are not used up.
+    pub fn awaiting_user(&self) -> bool {
+        self.status == GoalStatus::Paused
+            && self
+                .paused_reason
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(NEEDS_USER_PAUSE_PREFIX))
+    }
+
+    /// Whether a post-turn hook should judge: an active goal, or a paused `needs_user` goal whose
+    /// blocker may have been cleared by the user's reply (`judges_after_turn`).
+    pub fn judges_after_turn(&self) -> bool {
+        self.is_active() || self.awaiting_user()
+    }
+
+    /// Whether a turn that arrived at `turn_received_at` (epoch seconds) is eligible for this goal.
+    /// A goal set after the turn arrived — a local mid-run `/goal` — is not judged by that turn;
+    /// its client submits the kickoff once the turn settles. `None` carries no arrival stamp.
+    pub fn accepts_turn_at(&self, turn_received_at: Option<f64>) -> bool {
+        match turn_received_at {
+            Some(received) => !(received < self.created_at),
+            None => true,
+        }
+    }
+
+    /// The gateway post-turn guard: the goal is eligible to judge and predates the turn's arrival
+    /// (`_post_turn_goal_continuation`'s `judges_after_turn` + `turn_received_at` check).
+    pub fn judges_turn_at(&self, turn_received_at: Option<f64>) -> bool {
+        self.judges_after_turn() && self.accepts_turn_at(turn_received_at)
+    }
+
     /// Run one post-turn judge pass and return the caller's decision.
     ///
     /// Every pass on an active goal consumes one turn, including one that ends in `done`,
-    /// `blocked` or `needs_user`: the oracle counts a judged turn before branching. A paused,
-    /// done or cleared goal is inactive and is not judged again. While a wait barrier holds or
-    /// the session's subagents still owe a result no judge runs and no turn is counted.
+    /// `blocked` or `needs_user`: the oracle counts a judged turn before branching. A paused
+    /// `needs_user` goal re-checks its blocker without spending a turn; a `blocked`, done or
+    /// cleared goal is inactive and is not judged again. While a wait barrier holds or the
+    /// session's subagents still owe a result no judge runs and no turn is counted.
     pub fn after_turn(&mut self, judge: &dyn GoalJudge, last_response: &str) -> GoalDecision {
         self.after_turn_at(judge, last_response, now_epoch_secs(), 0)
     }
@@ -416,9 +469,10 @@ impl GoalState {
 
     /// Core post-turn pass with an explicit clock (epoch seconds) and live delegation count.
     ///
-    /// Oracle `evaluate_after_turn` order: inactive goal → inactive decision; unexpired wait
-    /// barrier → waiting decision; live delegations → `subagents` hold; then the turn is counted
-    /// and the judge runs. No path here can return `done` without a judge verdict.
+    /// Oracle `evaluate_after_turn` order: a paused `needs_user` goal re-checks its blocker;
+    /// inactive goal → inactive decision; unexpired wait barrier → waiting decision; live
+    /// delegations → `subagents` hold; then the turn is counted and the judge runs. No path here
+    /// can return `done` without a judge verdict.
     pub fn after_turn_at(
         &mut self,
         judge: &dyn GoalJudge,
@@ -426,6 +480,9 @@ impl GoalState {
         now: f64,
         active_delegations: u32,
     ) -> GoalDecision {
+        if self.awaiting_user() {
+            return self.check_blocker(judge, last_response);
+        }
         if self.status != GoalStatus::Active {
             return GoalDecision::inactive(self.status, "no active goal");
         }
@@ -469,6 +526,7 @@ impl GoalState {
                 }
             }
             Verdict::NeedsUser => {
+                self.blocker_checks = 0;
                 self.pause(format!("{NEEDS_USER_PAUSE_PREFIX}{}", judged.reason));
                 GoalDecision {
                     status: self.status,
@@ -537,7 +595,11 @@ impl GoalState {
                     wait: judged.wait,
                 }
             }
-            Verdict::Continue | Verdict::Skipped | Verdict::Waiting | Verdict::Subagents => {
+            Verdict::Continue
+            | Verdict::Skipped
+            | Verdict::Waiting
+            | Verdict::Subagents
+            | Verdict::Cleared => {
                 if self.consecutive_transport_failures >= DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES
                 {
                     let turns = self.consecutive_transport_failures;
@@ -637,6 +699,7 @@ impl GoalState {
         }
         self.status = GoalStatus::Active;
         self.paused_reason = None;
+        self.blocker_checks = 0;
         self.consecutive_parse_failures = 0;
         self.consecutive_transport_failures = 0;
         if reset_budget {
@@ -662,6 +725,87 @@ impl GoalState {
     fn pause(&mut self, reason: String) {
         self.status = GoalStatus::Paused;
         self.paused_reason = Some(reason);
+    }
+
+    /// One reply-driven blocker check on a `needs_user` pause (oracle `check_blocker`). Only a
+    /// judge `done` clears the blocker and resumes with the budget kept; any other verdict —
+    /// including a parse or transport failure — is a miss. After [`MAX_BLOCKER_CHECKS`] misses the
+    /// pause reason loses the `needs_user` prefix, so the goal holds until an explicit resume.
+    fn check_blocker(&mut self, judge: &dyn GoalJudge, last_response: &str) -> GoalDecision {
+        let blocker = self
+            .paused_reason
+            .as_deref()
+            .and_then(|reason| reason.strip_prefix(NEEDS_USER_PAUSE_PREFIX))
+            .unwrap_or("")
+            .to_owned();
+        let judged = if last_response.trim().is_empty() {
+            JudgeVerdict::new(Verdict::Continue, "empty response (nothing to evaluate)")
+        } else {
+            let check_goal = format!(
+                "The user has done or answered what this goal was waiting on: {blocker}\n(Goal: {})",
+                self.goal
+            );
+            judge.judge(&JudgeRequest::new(&check_goal, last_response))
+        };
+        self.last_reason = Some(judged.reason.clone());
+
+        if judged.verdict == Verdict::Done {
+            self.resume(false);
+            let cleared_reason = judged.reason.clone();
+            if self.turns_used >= self.max_turns {
+                self.pause(format!(
+                    "{BUDGET_PAUSE_PREFIX} ({}/{})",
+                    self.turns_used, self.max_turns
+                ));
+                return GoalDecision {
+                    status: self.status,
+                    should_continue: false,
+                    continuation_prompt: None,
+                    verdict: Some(Verdict::Cleared),
+                    reason: cleared_reason,
+                    message: format!(
+                        "⏸ Goal paused — {}/{} turns used (blocker cleared). Use /goal continue for {} more turns (or /goal continue <N>), or /goal clear to stop.",
+                        self.turns_used, self.max_turns, self.max_turns
+                    ),
+                    wait: None,
+                };
+            }
+            return GoalDecision {
+                status: self.status,
+                should_continue: true,
+                continuation_prompt: self.next_continuation_prompt(),
+                verdict: Some(Verdict::Cleared),
+                reason: cleared_reason,
+                message: "▶ Blocker cleared, resuming the goal.".to_owned(),
+                wait: None,
+            };
+        }
+
+        self.blocker_checks = self.blocker_checks.saturating_add(1);
+        if self.blocker_checks >= MAX_BLOCKER_CHECKS {
+            let checks = self.blocker_checks;
+            self.pause(format!("still blocked after {checks} checks: {blocker}"));
+            return GoalDecision {
+                status: self.status,
+                should_continue: false,
+                continuation_prompt: None,
+                verdict: Some(Verdict::NeedsUser),
+                reason: judged.reason.clone(),
+                message: format!(
+                    "⏸ Still waiting on you after {checks} checks — the goal holds until /goal resume."
+                ),
+                wait: None,
+            };
+        }
+        GoalDecision {
+            status: self.status,
+            should_continue: false,
+            continuation_prompt: None,
+            verdict: Some(Verdict::NeedsUser),
+            reason: judged.reason,
+            message: String::new(),
+            wait: None,
+        }
     }
 
     /// Park until `seconds` from now (`wait_for_seconds`), optionally also lifting as soon as

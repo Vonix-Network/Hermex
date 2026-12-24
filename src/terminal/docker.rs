@@ -25,7 +25,9 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+#[cfg(not(unix))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -211,11 +213,6 @@ impl DockerBackend {
     fn argv(&self, spec: &TerminalSpec) -> Result<Vec<String>, TerminalError> {
         let container_workspace =
             container_path(&self.config.container_workspace, "workspace mount")?;
-        if let Some(refusal) = reserved_container_path(&self.config.container_workspace) {
-            return Err(TerminalError::InvalidSpec(format!(
-                "docker workspace mount {container_workspace} is refused: {refusal}"
-            )));
-        }
 
         let network = match self.config.network.as_deref().map(str::trim) {
             Some(value) if value.eq_ignore_ascii_case("host") => {
@@ -234,15 +231,7 @@ impl DockerBackend {
         };
 
         validate_workspace(&self.config.workspace)?;
-        let workspace_text = self.config.workspace.to_str().ok_or_else(|| {
-            TerminalError::InvalidSpec("docker workspace path is not UTF-8".to_owned())
-        })?;
-        if workspace_text.contains(':') {
-            return Err(TerminalError::InvalidSpec(format!(
-                "docker workspace {} contains ':' and cannot be expressed as a -v mount",
-                self.config.workspace.display()
-            )));
-        }
+        let workspace_text = host_mount_path_text(&self.config.workspace, "workspace")?;
 
         if self.config.image.trim().is_empty() {
             return Err(TerminalError::InvalidSpec(
@@ -282,22 +271,14 @@ impl DockerBackend {
             if self.config.read_only { ":ro" } else { "" }
         ));
         for mount in &self.config.mounts {
-            let host = mount.host.to_str().ok_or_else(|| {
-                TerminalError::InvalidSpec("docker mount host path is not UTF-8".to_owned())
-            })?;
-            if host.contains(':') {
-                return Err(TerminalError::InvalidSpec(format!(
-                    "docker mount host {} contains ':' and cannot be expressed as a -v mount",
-                    mount.host.display()
-                )));
-            }
+            let host = host_mount_path_text(&mount.host, "mount host")?;
             if !mount.host.is_absolute() {
                 return Err(TerminalError::InvalidSpec(format!(
                     "docker mount host {} must be absolute",
                     mount.host.display()
                 )));
             }
-            path_safety::validate_within_dir(&mount.host, &self.config.workspace).map_err(|error| {
+            validate_mount_host(&mount.host, &self.config.workspace).map_err(|error| {
                 TerminalError::InvalidSpec(format!(
                     "docker mount {} -> {} is refused: host path is not inside workspace {}: {error}",
                     mount.host.display(),
@@ -306,21 +287,7 @@ impl DockerBackend {
                 ))
             })?;
             let container = container_path(&mount.container, "mount target")?;
-            if container.contains(':') {
-                return Err(TerminalError::InvalidSpec(format!(
-                    "docker mount target {container} contains ':'"
-                )));
-            }
-            if let Some(refusal) = reserved_container_path(&mount.container) {
-                return Err(TerminalError::InvalidSpec(format!(
-                    "docker mount target {container} is refused: {refusal}"
-                )));
-            }
-            if self
-                .config
-                .container_workspace
-                .starts_with(&mount.container)
-            {
+            if posix_path_starts_with(&container_workspace, &container) {
                 return Err(TerminalError::InvalidSpec(format!(
                     "docker mount target {container} would shadow the workspace mount {container_workspace}"
                 )));
@@ -471,11 +438,16 @@ fn validate_workspace(workspace: &Path) -> Result<(), TerminalError> {
     }
 }
 
+/// Validate a Docker container path with POSIX rules, independently of the host OS.
+///
+/// Container paths always use `/`; on Windows `Path::is_absolute` and component parsing follow
+/// drive/UNC semantics and would reject `/workspace` or accept Windows forms. The returned value
+/// is normalized: trailing slashes, repeated separators and `.` segments are removed.
 fn container_path(path: &Path, what: &str) -> Result<String, TerminalError> {
     let text = path
         .to_str()
         .ok_or_else(|| TerminalError::InvalidSpec(format!("docker {what} path is not UTF-8")))?;
-    if !path.is_absolute() {
+    if !text.starts_with('/') {
         return Err(TerminalError::InvalidSpec(format!(
             "docker {what} {text} must be an absolute container path"
         )));
@@ -485,39 +457,197 @@ fn container_path(path: &Path, what: &str) -> Result<String, TerminalError> {
             "docker {what} {text} is refused: {error}"
         )));
     }
-    if path_safety::has_traversal_component(text) {
-        return Err(TerminalError::InvalidSpec(format!(
-            "docker {what} {text} contains a traversal component"
-        )));
-    }
     if path_safety::has_unsafe_path_chars(text) {
         return Err(TerminalError::InvalidSpec(format!(
             "docker {what} {text} contains control characters"
         )));
     }
-    Ok(text.to_owned())
+    if text.contains(':') {
+        return Err(TerminalError::InvalidSpec(format!(
+            "docker {what} {text} contains ':'"
+        )));
+    }
+    let trimmed = text.trim_end_matches('/');
+    let body = trimmed.strip_prefix('/').unwrap_or("");
+    let mut normalized = String::with_capacity(text.len());
+    for segment in body.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            return Err(TerminalError::InvalidSpec(format!(
+                "docker {what} {text} contains a traversal component"
+            )));
+        }
+        normalized.push('/');
+        normalized.push_str(segment);
+    }
+    if normalized.is_empty() {
+        // A leading `//` was refused above, so every surviving root form (including `/` and
+        // `/./`) refers to the container root.
+        if let Some(refusal) = reserved_posix_path("/") {
+            return Err(TerminalError::InvalidSpec(format!(
+                "docker {what} / is refused: {refusal}"
+            )));
+        }
+    }
+    if let Some(refusal) = reserved_posix_path(&normalized) {
+        return Err(TerminalError::InvalidSpec(format!(
+            "docker {what} {normalized} is refused: {refusal}"
+        )));
+    }
+    Ok(normalized)
+}
+
+/// Host mount path text; Windows drive prefixes carry a `:` that `-v` requires, while any other
+/// colon would make the `host:container[:mode]` specification ambiguous.
+fn host_mount_path_text(path: &Path, what: &str) -> Result<String, TerminalError> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| TerminalError::InvalidSpec(format!("docker {what} path is not UTF-8")))?;
+    if host_path_has_delimiter_colon(text) {
+        return Err(TerminalError::InvalidSpec(format!(
+            "docker {what} {} contains ':' and cannot be expressed as a -v mount",
+            path.display()
+        )));
+    }
+    Ok(ordinary_mount_host_text(text).to_owned())
+}
+
+/// Docker's `-v` grammar on Windows takes an ordinary drive path; `fs::canonicalize` produces the
+/// extended-length `\\?\C:\...` form, so strip that prefix from verbatim disk paths only.
+fn ordinary_mount_host_text(text: &str) -> &str {
+    #[cfg(windows)]
+    {
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/')
+            {
+                return rest;
+            }
+        }
+    }
+    text
+}
+
+fn host_path_has_delimiter_colon(text: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let candidate = text
+            .strip_prefix(r"\\?\")
+            .or_else(|| text.strip_prefix(r"\\.\"))
+            .unwrap_or(text);
+        let bytes = candidate.as_bytes();
+        let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+        let rest = if drive { &candidate[2..] } else { candidate };
+        rest.contains(':')
+    }
+    #[cfg(not(windows))]
+    {
+        text.contains(':')
+    }
+}
+
+#[cfg(unix)]
+fn validate_mount_host(host: &Path, workspace: &Path) -> Result<(), String> {
+    path_safety::validate_within_dir(host, workspace)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(unix))]
+fn validate_mount_host(host: &Path, workspace: &Path) -> Result<(), String> {
+    let Some(text) = host.to_str() else {
+        return Err("host path is not UTF-8".to_owned());
+    };
+    if path_safety::has_unsafe_path_chars(text) {
+        return Err("host path contains control characters".to_owned());
+    }
+    if host
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err("path contains a traversal component".to_owned());
+    }
+    let root =
+        fs::canonicalize(workspace).map_err(|error| format!("{}: {error}", workspace.display()))?;
+    let resolved = resolve_host_path(host)?;
+    if resolved.starts_with(&root) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is outside {}",
+            resolved.display(),
+            root.display()
+        ))
+    }
+}
+
+#[cfg(not(unix))]
+fn resolve_host_path(path: &Path) -> Result<PathBuf, String> {
+    if let Ok(resolved) = fs::canonicalize(path) {
+        return Ok(resolved);
+    }
+    let mut existing = path.to_path_buf();
+    let mut tail: Vec<OsString> = Vec::new();
+    loop {
+        match fs::symlink_metadata(&existing) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!("{} is a dangling symlink", existing.display()));
+            }
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Some(name) = existing.file_name() else {
+                    return Err(format!("{} has no existing ancestor", path.display()));
+                };
+                tail.push(name.to_os_string());
+                if !existing.pop() {
+                    return Err(format!("{} has no existing ancestor", path.display()));
+                }
+            }
+            Err(error) => return Err(format!("{}: {error}", existing.display())),
+        }
+    }
+    let mut resolved =
+        fs::canonicalize(&existing).map_err(|error| format!("{}: {error}", existing.display()))?;
+    for component in tail.iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
 }
 
 /// Why a container path is reserved, or `None` when it is safe to mount.
 fn reserved_container_path(path: &Path) -> Option<String> {
-    let mut components = path.components();
-    match components.next() {
-        Some(Component::RootDir) => {}
-        _ => return Some("container path must be absolute".to_owned()),
+    path.to_str().and_then(reserved_posix_path)
+}
+
+/// Component-aware POSIX reserved-path check; independent of the host `Path` implementation.
+fn reserved_posix_path(text: &str) -> Option<String> {
+    if !text.starts_with('/') {
+        return Some("container path must be absolute".to_owned());
     }
+    let mut components = text.split('/').skip(1).filter(|part| !part.is_empty());
     match components.next() {
         None => Some("the container root would hide the image filesystem".to_owned()),
-        Some(Component::Normal(name)) if name == "proc" => {
-            Some("/proc cannot be shadowed".to_owned())
-        }
-        Some(Component::Normal(name)) if name == "sys" => {
-            Some("/sys cannot be shadowed".to_owned())
-        }
-        Some(Component::Normal(name)) if name == "dev" => {
-            Some("/dev cannot be shadowed".to_owned())
-        }
+        Some("proc") => Some("/proc cannot be shadowed".to_owned()),
+        Some("sys") => Some("/sys cannot be shadowed".to_owned()),
+        Some("dev") => Some("/dev cannot be shadowed".to_owned()),
         _ => None,
     }
+}
+
+/// True when `path` equals `prefix` or is nested beneath it, comparing POSIX components.
+fn posix_path_starts_with(path: &str, prefix: &str) -> bool {
+    let mut path_parts = path.split('/').filter(|part| !part.is_empty());
+    for prefix_part in prefix.split('/').filter(|part| !part.is_empty()) {
+        if path_parts.next() != Some(prefix_part) {
+            return false;
+        }
+    }
+    true
 }
 
 fn has_control(value: &str) -> bool {
@@ -804,6 +934,48 @@ mod tests {
         assert!(reserved_container_path(Path::new("/procfs")).is_none());
         assert!(reserved_container_path(Path::new("/workspace")).is_none());
         assert!(reserved_container_path(Path::new("workspace")).is_some());
+    }
+
+    #[test]
+    fn container_paths_follow_posix_rules_on_every_host() {
+        assert_eq!(
+            container_path(Path::new("/workspace"), "mount target").expect("valid"),
+            "/workspace"
+        );
+        assert_eq!(
+            container_path(Path::new("/workspace/data/"), "mount target").expect("trailing slash"),
+            "/workspace/data"
+        );
+        assert_eq!(
+            container_path(Path::new("/a//./b"), "mount target").expect("normalized"),
+            "/a/b"
+        );
+        assert!(container_path(Path::new("/procfs"), "mount target").is_ok());
+        for refused in [
+            "workspace",
+            "/a/../b",
+            "/proc/../workspace",
+            "/./proc/data",
+            "/",
+            "/.",
+            "/proc",
+            "/proc/self",
+            "/sys/fs",
+            "/dev/shm",
+            "//workspace",
+            r"\workspace",
+            "/work:space",
+        ] {
+            assert!(
+                container_path(Path::new(refused), "mount target").is_err(),
+                "{refused} must be refused"
+            );
+        }
+        assert!(posix_path_starts_with("/workspace", "/workspace"));
+        assert!(posix_path_starts_with("/workspace", "/"));
+        assert!(!posix_path_starts_with("/workspace", "/proc"));
+        assert!(!posix_path_starts_with("/workspace", "/workspace/sub"));
+        assert!(!posix_path_starts_with("/workspace2", "/workspace"));
     }
 
     #[test]

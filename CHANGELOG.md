@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- **TEAM.md saved and fact-checked** (Hermex autonomous dev-team charter, 23 Dec 2026; planning
+  provenance per owner: Sonnet 5.6 was the final planning model). Repo checks confirmed the
+  v1.1.0 upstream pin (`064c0c9d`), v1.0.8 desktop renderer pin, `feat/gpui-native-gui` branch,
+  `windows-install-e2e`, 18/18 recorded CLI replay, and the model names/prices in the charter
+  (DeepSeek V4.1 Flash 1214, GPT-6 Luna 0.10/0.50, Grok 4.7 2/6, MiniMax M4 0.80/3.10, Gemini
+  Hydrogen — checked against Dec 2026 vendor/tracker pages). Corrected the GPUI gate wording to
+  reference every job in the `GPUI Desktop` workflow. Added `docs/REBRAND-AUDIT.md` (scope,
+  compat breaks, alias/migration plan) and `docs/TEAM-TASKS.md` (12 proposed Phase 1 tasks,
+  owner approval pending).
+- **Phase 0 referee gates**: pinned Rust 1.99.1 (`rust-toolchain.toml` + workflow toolchain
+  refs); Clippy warning ratchet (`scripts/parity/clippy-ratchet.py`, baseline 414 warnings in
+  `parity/clippy-baseline.json`); `cargo deny` policy (`deny.toml`, advisories/bans/licenses/
+  sources job); `desktop/tauri` cargo test job; passed-test ratchet
+  (`scripts/parity/test-count.py`, baseline 1,839 passed / 1 ignored in
+  `parity/test-counts.json`); nightly CI schedule; `.github/CODEOWNERS` for TEAM.md §2
+  protected paths.
+- **Release/CI hardening**: `desktop.yml` PR build job now read-only with
+  `persist-credentials: false`; desktop release attachment moved to a tag-only `attach-release`
+  job that waits for the `build-release` gate on the same commit and uploads via the release API
+  (works with draft releases); `release.yml` publishes **drafts** with least-privilege tokens;
+  `windows-install-e2e` now also runs on `main` pushes. Repository settings: `main` protected
+  (strict, required checks: `All required checks pass`, `renderer (upstream v1.0.8 React UI)`,
+  `Hermex desktop (Tauri v2, Windows)`, `windows-install-e2e`; code-owner review for protected
+  paths; no force pushes/deletions), `v*-rs` tag ruleset restricts creation/update/deletion to
+  the owner/admin role, secret scanning + push protection enabled.
+- **Windows CI flake fixed**: `tests/gateway_core.rs` `lifecycle_verbs_map_to_the_stores_or_refuse_explicitly`
+  now titles its live fixture session so the `never_active_days: 0` sweep cannot race a clock
+  tick and delete it alongside the intended never-active row.
+- **Dependency security**: bumped `rustix` 1.1.5 → 1.1.6 (RUSTSEC-2026-0486 unsound xattr
+  handling); `deny.toml` records reviewed, expiring ignores for unmaintained-only notices on
+  `chrono`, `chrono-tz` and `rustls-pemfile` pending owner-approved replacement tasks.
+- **Parity ledgers regenerated** (`parity/PORT-MAP.md`, `parity/RULES.md`,
+  `parity/OBLIGATIONS-RECONCILED.md`) so `scripts/parity/docs-check.sh` reports `DOCS_OK` again.
 - **Hermex Desktop documented as the full desktop product** (Windows 10/11 x64): upstream v1.0.8
   renderer pin, frameless top bar/custom window controls, in-process loopback web + gateway,
   clean exit with no background service, unified per-user Windows installer/MSIX (Desktop +
@@ -13,6 +46,42 @@
   remaining bridge/shell channels). `install.ps1` copies `conpty-helper.ps1`/README when present
   and checks WebView2; `build-msix.ps1` stages bundled skills.
 - **README rebuilt** with the Hermex Agent banner (`assets/hermex-banner.png`): download/install for Windows, Desktop, and Linux, quick start, parity/status, build-from-source, security, and contributing sections; fixed the stale release-download link (now points at this repo's releases).
+
+## v1.1.0-rs (upstream v1.1.0, commit 064c0c9df2d1df27a813b5978bcd11fd757dcb2d)
+
+- Re-pinned oracle/parity/version identity to upstream v1.1.0 (tag object
+  `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`, commit
+  `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`, tree
+  `cafe8345752c572fa74e948fd2df5e61d61eed22`; D28) and opened L22 (6 delta items). Upstream delta
+  v1.0.8→v1.1.0: 2,187 commits; 6,054 files (+235,955/−136,519), or 4,361 files
+  (+180,888/−96,438) excluding `apps/desktop`; 928 backend/runtime Python files
+  (+66,211/−11,799) excluding tests and apps; Python LOC 3,483,546→3,544,253 across 14,608
+  tracked `.py` files. Candidate version `1.1.0` across Cargo, packaging, Appx manifest, provider
+  catalog, ACP, CLI and help assets; refreshed obligations (`v1.1.0-inline-obligations`: 52,866
+  exports, 577 commands, 2,591 flags, 480 routes, 586 env, 13,525 error paths), CLI coverage,
+  reconciliation, port map and RULES; re-captured changed v1.1.0 help assets (`version`, `skills`,
+  `plugins`, `connectors`, `update`) and corpus cases (`example-001`, `007`, `015`; 18/18 replay).
+- Skill revocation (L22-02): ported v1.1.0's revoked-skills list (`assets/revoked-skills.json`,
+  72 entries shipped from `hermes_cli/data/revoked-skills.json`) plus saved
+  `<home>/cache/revoked-skills.json`; matches `owner/repo` from identifiers, metadata and GitHub/
+  raw/codeload/api.github.com/jsDelivr/`github.io` URLs and `sha256:<16>` content hashes; refuses
+  `skills install`/`update` with `--force`/`--yes` unable to override; refuses revoked hub installs
+  via lock record and hand-copied hash matches at `skill_view`; `skills list`/`show` hide or fail
+  revoked skills, `skills check` reports `revoked`, `skills update` refuses with the notice.
+  Online refresh of the saved list is not ported (reasoned gap in L22-02).
+- Targeted v1.1.0 help/parser surfaces captured (`approvals test`, `plugins manifest`, `validate
+  --require-sdk`, `remove/disable --force`, `connectors call`, `update --check-state-compat`,
+  `gateway restart --listener-only`, `sessions recover --allow-partial`); plugin-SDK manifest
+  generation, hosted connector calls, new backend tool/router/persistence delta and the upstream
+  desktop renderer remain reasoned L22 gaps. Desktop lane (`desktop/**`,
+  `.github/workflows/desktop.yml`) is untouched and still embeds the upstream v1.0.8 renderer.
+  Windows update/ACL/relaunch changes in the delta cannot be validated by Wine/GNU and require a
+  real Windows runner or VM per `AGENTS.md`.
+- Other Hermex fixes since `v1.0.8-rs`: gateway durable stored-session hydration on resume and
+  restart fixes (`afc9019`, `c12672f`, `fac6c61`, `631d3f8`, `63d7ae8`, `3b2f716`), desktop
+  provider turn streaming/session-open fixes (`26d08f5`, `2f68873`), and desktop/stream test
+  reliability fixes across the 179 commits on the branch. Preserved identity/isolation/launcher
+  patches (D14/D16/D18/D20) remain intact.
 
 ## v1.0.8-rs (upstream v1.0.8, commit a6a705983d77be85fa50121eb5f7768f4f6c321d)
 

@@ -462,7 +462,10 @@ fn dashboard_html_matches_golden() {
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         fs::write(&golden, &html).expect("update golden");
     }
-    assert_eq!(html, include_str!("golden/dashboard.html"));
+    assert_eq!(
+        html.replace("\r\n", "\n"),
+        include_str!("golden/dashboard.html").replace("\r\n", "\n")
+    );
 }
 
 // --- server harness ---------------------------------------------------------

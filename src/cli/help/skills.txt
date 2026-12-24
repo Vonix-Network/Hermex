@@ -1,8 +1,9 @@
 usage: hermes skills [-h]
                      {trust,untrust,browse,search,install,inspect,list,check,update,audit,uninstall,reset,list-modified,diff,opt-out,opt-in,repair-official,publish,snapshot,tap,config} ...
 
-Search, install, inspect, audit, configure, and manage skills from skills.sh,
-well-known agent skill endpoints, GitHub, ClawHub, and other registries.
+Search, install, inspect, audit, configure, and manage skills from the Hermes
+index, well-known agent skill endpoints, GitHub, and other registries. Hermes
+no longer sources skills from skills.sh or ClawHub.
 
 positional arguments:
   {trust,untrust,browse,search,install,inspect,list,check,update,audit,uninstall,reset,list-modified,diff,opt-out,opt-in,repair-official,publish,snapshot,tap,config}

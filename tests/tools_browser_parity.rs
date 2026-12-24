@@ -203,9 +203,23 @@ async fn browser_cdp_maps_protocol_errors_and_redacts_websocket_endpoint() {
     );
 
     let closed = temp_home("cdp-ws-error");
+    // A loopback listener that accepts and immediately closes fails the
+    // WebSocket handshake promptly on every platform; a closed port can make
+    // Windows wait out the connect timeout instead.
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("closed websocket listener bind");
+    let address = listener.local_addr().expect("closed websocket address");
+    let closer = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
     write_config(
         &closed,
-        "browser:\n  cdp_url: \"ws://127.0.0.1:1/devtools/browser/x?token=sekret-token\"\n  allow_private_urls: true\n",
+        &format!(
+            "browser:\n  cdp_url: \"ws://{address}/devtools/browser/x?token=sekret-token\"\n  allow_private_urls: true\n"
+        ),
     );
     let runtime = ToolRuntime::production_for_home(closed);
     let (_status, out, raw) = call(
@@ -213,6 +227,7 @@ async fn browser_cdp_maps_protocol_errors_and_redacts_websocket_endpoint() {
         "browser_cdp",
         json!({"method": "Target.getTargets", "timeout": 2}),
     );
+    closer.abort();
     let message = error_text(&out, &raw);
     assert!(
         message.contains("WebSocket error talking to CDP at"),

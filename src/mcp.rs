@@ -1038,7 +1038,7 @@ fn validate_source_root(root: &Path) -> Result<(), McpError> {
         || raw.len() > MAX_SOURCE_ROOT_BYTES
         || raw.chars().any(char::is_control)
         || !root.is_absolute()
-        || has_windows_prefix(raw)
+        || !source_root_prefix_allowed(root, raw)
         || root
             .components()
             .any(|part| matches!(part, Component::ParentDir))
@@ -1049,6 +1049,23 @@ fn validate_source_root(root: &Path) -> Result<(), McpError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn source_root_prefix_allowed(_root: &Path, raw: &str) -> bool {
+    !has_windows_prefix(raw)
+}
+
+#[cfg(windows)]
+fn source_root_prefix_allowed(root: &Path, _raw: &str) -> bool {
+    matches!(
+        root.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(
+                prefix.kind(),
+                std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+            )
+    )
 }
 
 fn ensure_within(root: &Path, relative: &str) -> Result<(), McpError> {

@@ -1669,12 +1669,7 @@ pub fn normalize_jitter_seconds(value: Option<&Value>) -> Result<Option<i64>, St
 
 fn spread_salt(home: &ProfileHome) -> String {
     let dir = store::cron_dir(home);
-    #[cfg(unix)]
     if store::ensure_private_dir(&dir).is_err() {
-        return String::new();
-    }
-    #[cfg(not(unix))]
-    if fs::create_dir_all(&dir).is_err() {
         return String::new();
     }
     let path = dir.join("spread_salt");
@@ -1700,6 +1695,9 @@ fn spread_salt(home: &ProfileHome) -> String {
         })
     };
     let _ = created;
+    if store::validate_private_store_file(&path).is_err() {
+        return String::new();
+    }
     match fs::read_to_string(&path) {
         Ok(text) => text.trim_start_matches('\u{feff}').trim().to_owned(),
         Err(_) => String::new(),

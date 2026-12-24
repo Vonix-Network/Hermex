@@ -306,30 +306,108 @@ fn elevenlabs_error_detail_reads_flat_and_nested_shapes() {
 // Command provider (real spawns)
 // ---------------------------------------------------------------------------
 
+// The command provider interprets its configured string through the platform
+// shell, so each fixture has a native Unix-shell and cmd.exe equivalent.
+
+#[cfg(not(windows))]
+fn echo_stdin_command() -> String {
+    "cat".to_string()
+}
+
+#[cfg(windows)]
+fn powershell_command(script: &str) -> String {
+    use base64::Engine as _;
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    format!(
+        "powershell -NoProfile -NonInteractive -EncodedCommand {}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// Request/response script that copies stdin to stdout unchanged.
+#[cfg(windows)]
+fn echo_stdin_command() -> String {
+    powershell_command("$input | ForEach-Object { [Console]::Out.Write($_) }")
+}
+
+#[cfg(not(windows))]
+fn emit_ogg_command() -> String {
+    "cat >/dev/null; printf 'OggS\\000\\002\\000\\000'".to_string()
+}
+
+#[cfg(windows)]
+fn emit_ogg_command() -> String {
+    powershell_command(
+        "$b=[byte[]](79,103,103,83,0,2,0,0);$o=[Console]::OpenStandardOutput();$o.Write($b,0,$b.Length);$o.Flush()",
+    )
+}
+
+#[cfg(not(windows))]
+fn emit_64_zero_bytes_command() -> String {
+    "cat >/dev/null; head -c 64 /dev/zero".to_string()
+}
+
+#[cfg(windows)]
+fn emit_64_zero_bytes_command() -> String {
+    powershell_command(
+        "$b=[System.Array]::CreateInstance([byte],64);$o=[Console]::OpenStandardOutput();$o.Write($b,0,64);$o.Flush()",
+    )
+}
+
+#[cfg(not(windows))]
+fn stall_command() -> String {
+    "cat >/dev/null; sleep 5".to_string()
+}
+
+/// A busy wait inside cmd itself (no child holding stdout after a kill).
+#[cfg(windows)]
+fn stall_command() -> String {
+    "for /L %i in (1,1,200000000) do @rem".to_string()
+}
+
+#[cfg(not(windows))]
+fn fail_with_exit_7_command() -> String {
+    "cat >/dev/null; printf 'boom' >&2; exit 7".to_string()
+}
+
+#[cfg(windows)]
+fn fail_with_exit_7_command() -> String {
+    "echo boom 1>&2 & exit 7".to_string()
+}
+
+#[cfg(not(windows))]
+fn empty_output_command() -> String {
+    "cat >/dev/null".to_string()
+}
+
+#[cfg(windows)]
+fn empty_output_command() -> String {
+    "exit 0".to_string()
+}
+
 #[test]
 fn command_provider_pipes_text_on_stdin_and_captures_stdout() {
-    let provider = CommandProvider::new("cat").with_timeout(Duration::from_secs(5));
+    let provider = CommandProvider::new(echo_stdin_command()).with_timeout(Duration::from_secs(5));
     let audio = provider
         .synthesize(&SpeechRequest::new("hello from stdin"))
-        .expect("cat echoes stdin");
+        .expect("the command echoes stdin");
     assert_eq!(audio.bytes, b"hello from stdin");
     assert_eq!(audio.mime, "audio/mpeg");
 }
 
 #[test]
 fn command_provider_sniffs_the_container_it_actually_got() {
-    let provider = CommandProvider::new("cat >/dev/null; printf 'OggS\\000\\002\\000\\000'")
-        .with_timeout(Duration::from_secs(5));
+    let provider = CommandProvider::new(emit_ogg_command()).with_timeout(Duration::from_secs(5));
     let audio = provider
         .synthesize(&SpeechRequest::new("ignored"))
-        .expect("printf produces audio");
+        .expect("the command produces audio");
     assert_eq!(audio.bytes, b"OggS\x00\x02\x00\x00");
     assert_eq!(audio.mime, "audio/ogg");
 }
 
 #[test]
 fn command_provider_enforces_the_byte_cap() {
-    let provider = CommandProvider::new("cat >/dev/null; head -c 64 /dev/zero")
+    let provider = CommandProvider::new(emit_64_zero_bytes_command())
         .with_max_output_bytes(16)
         .with_timeout(Duration::from_secs(5));
     let error = provider
@@ -343,8 +421,7 @@ fn command_provider_enforces_the_byte_cap() {
 
 #[test]
 fn command_provider_enforces_the_timeout() {
-    let provider =
-        CommandProvider::new("cat >/dev/null; sleep 5").with_timeout(Duration::from_millis(150));
+    let provider = CommandProvider::new(stall_command()).with_timeout(Duration::from_millis(150));
     let started = Instant::now();
     let error = provider
         .synthesize(&SpeechRequest::new("ignored"))
@@ -357,10 +434,71 @@ fn command_provider_enforces_the_timeout() {
     );
 }
 
+#[cfg(windows)]
+fn windows_pid_is_running(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", filter.as_str(), "/NH", "/FO", "CSV"])
+        .output()
+        .expect("tasklist runs");
+    String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+}
+
+#[cfg(windows)]
+fn wait_for_windows_pid_exit(pid: u32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if !windows_pid_is_running(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The provider spawns `cmd /C powershell ...`, so `ping` is a grandchild of the
+/// provider's direct child. Killing only `cmd.exe` leaves both powershell (holding
+/// stdout) and `ping` alive; the timeout must terminate the whole tree promptly.
+#[cfg(windows)]
+#[test]
+fn command_provider_timeout_terminates_windows_descendants() {
+    let pid_file = std::env::temp_dir().join(format!(
+        "hermes-speech-grandchild-{}.pid",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&pid_file);
+    let escaped = pid_file.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$p = Start-Process -FilePath ping -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden; Set-Content -Path '{escaped}' -Value $p.Id -Encoding ascii; Start-Sleep -Seconds 120"
+    );
+    let provider =
+        CommandProvider::new(powershell_command(&script)).with_timeout(Duration::from_secs(8));
+    let started = Instant::now();
+    let error = provider
+        .synthesize(&SpeechRequest::new("ignored"))
+        .expect_err("a command with a long-lived descendant times out");
+    let elapsed = started.elapsed();
+    assert!(matches!(error, SpeechError::Timeout { .. }), "{error:?}");
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "timeout must not wait for surviving descendants: {elapsed:?}"
+    );
+    let pid_text = std::fs::read_to_string(&pid_file)
+        .expect("the spawned descendant reported its pid before the timeout");
+    let pid: u32 = pid_text.trim().parse().expect("pid file holds a number");
+    let _ = std::fs::remove_file(&pid_file);
+    assert!(
+        wait_for_windows_pid_exit(pid),
+        "grandchild process {pid} survived the command provider timeout"
+    );
+}
+
 #[test]
 fn command_provider_reports_bad_exits_and_empty_output() {
-    let provider = CommandProvider::new("cat >/dev/null; printf 'boom' >&2; exit 7")
-        .with_timeout(Duration::from_secs(5));
+    let provider =
+        CommandProvider::new(fail_with_exit_7_command()).with_timeout(Duration::from_secs(5));
     let error = provider
         .synthesize(&SpeechRequest::new("ignored"))
         .expect_err("non-zero exit is an error");
@@ -373,7 +511,7 @@ fn command_provider_reports_bad_exits_and_empty_output() {
     }
     assert!(error.to_string().contains("code 7"), "{error}");
 
-    let empty = CommandProvider::new("cat >/dev/null").with_timeout(Duration::from_secs(5));
+    let empty = CommandProvider::new(empty_output_command()).with_timeout(Duration::from_secs(5));
     let error = empty
         .synthesize(&SpeechRequest::new("ignored"))
         .expect_err("no stdout is an error");
@@ -513,7 +651,7 @@ fn provider_selection_refuses_missing_configuration() {
     let error = no_command.provider().err().expect("no command is refused");
     assert!(matches!(error, SpeechError::InvalidRequest(_)));
 
-    let config = TtsConfig::command("cat");
+    let config = TtsConfig::command(echo_stdin_command());
     let provider = config.provider().expect("command provider builds");
     let audio = provider
         .synthesize(&SpeechRequest::new("configured command"))

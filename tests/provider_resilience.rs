@@ -42,6 +42,9 @@ impl ScriptedServer {
                 }
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        stream
+                            .set_nonblocking(false)
+                            .expect("accepted stream blocking");
                         let mut request = Vec::new();
                         let _ = stream.read_to_end(&mut request);
                         if let Some(response) = responses.get(served) {
@@ -411,7 +414,9 @@ fn connection_failure_fails_over_to_the_next_route() {
         .resolve_chain(&config, &primary, &chain_auth(&config, &env))
         .expect("two-route chain");
     let messages = [ProviderMessage::user("hello")];
-    let policy = deterministic_policy(1, Duration::from_millis(5), Duration::from_secs(2));
+    // Windows loopback reports ECONNREFUSED after roughly two seconds, so
+    // the chain deadline must exceed that refusal latency.
+    let policy = deterministic_policy(1, Duration::from_millis(5), Duration::from_secs(5));
 
     let outcome = registry
         .execute_chain(&chain, &request(&messages), &policy)
@@ -517,7 +522,7 @@ fn model_set_accepts_an_alias_and_aliases_lists_it() {
 
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_hermes-agent-rs"))
-            .env("HERMES_HOME", &root)
+            .env("HERMEX_HOME", &root)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .arg("--profile")
             .arg("alpha")

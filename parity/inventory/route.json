@@ -1,6 +1,6 @@
 {
  "family": "route",
- "total": 477,
+ "total": 480,
  "items": [
   {
    "id": "route:evals/api_delegation_http_probe.py#POST /v1/chat/completions",
@@ -46,7 +46,7 @@
    "id": "route:gateway/platforms/api_server.py#ANY /p/{profile}/{tail:.*}",
    "family": "route",
    "name": "ANY /p/{profile}/{tail:.*}",
-   "site": "gateway/platforms/api_server.py:3856",
+   "site": "gateway/platforms/api_server.py:3835",
    "unit": "acp_adapter/",
    "detail": "handler self._handle_profile_ingress"
   },
@@ -102,7 +102,7 @@
    "id": "route:hermes_cli/dashboard_auth/routes.py#GET /api/auth/me",
    "family": "route",
    "name": "GET /api/auth/me",
-   "site": "hermes_cli/dashboard_auth/routes.py:666",
+   "site": "hermes_cli/dashboard_auth/routes.py:667",
    "unit": "acp_adapter/",
    "detail": "handler api_auth_me; relative to a mount prefix that was not read"
   },
@@ -110,7 +110,7 @@
    "id": "route:hermes_cli/dashboard_auth/routes.py#GET /api/auth/providers",
    "family": "route",
    "name": "GET /api/auth/providers",
-   "site": "hermes_cli/dashboard_auth/routes.py:291",
+   "site": "hermes_cli/dashboard_auth/routes.py:292",
    "unit": "acp_adapter/",
    "detail": "handler api_auth_providers; relative to a mount prefix that was not read"
   },
@@ -118,7 +118,7 @@
    "id": "route:hermes_cli/dashboard_auth/routes.py#GET /auth/callback",
    "family": "route",
    "name": "GET /auth/callback",
-   "site": "hermes_cli/dashboard_auth/routes.py:467",
+   "site": "hermes_cli/dashboard_auth/routes.py:468",
    "unit": "acp_adapter/",
    "detail": "handler auth_callback; relative to a mount prefix that was not read"
   },
@@ -126,7 +126,7 @@
    "id": "route:hermes_cli/dashboard_auth/routes.py#GET /auth/login",
    "family": "route",
    "name": "GET /auth/login",
-   "site": "hermes_cli/dashboard_auth/routes.py:311",
+   "site": "hermes_cli/dashboard_auth/routes.py:312",
    "unit": "acp_adapter/",
    "detail": "handler auth_login; relative to a mount prefix that was not read"
   },
@@ -134,7 +134,7 @@
    "id": "route:hermes_cli/dashboard_auth/routes.py#GET /auth/native/authorize",
    "family": "route",
    "name": "GET /auth/native/authorize",
-   "site": "hermes_cli/dashboard_auth/routes.py:391",
+   "site": "hermes_cli/dashboard_auth/routes.py:392",
    "unit": "acp_adapter/",
    "detail": "handler auth_native_authorize; relative to a mount prefix that was not read"
   },
@@ -142,7 +142,7 @@
    "id": "route:hermes_cli/dashboard_auth/routes.py#GET /login",
    "family": "route",
    "name": "GET /login",
-   "site": "hermes_cli/dashboard_auth/routes.py:281",
+   "site": "hermes_cli/dashboard_auth/routes.py:282",
    "unit": "acp_adapter/",
    "detail": "handler login_page; relative to a mount prefix that was not read"
   },
@@ -150,7 +150,7 @@
    "id": "route:hermes_cli/dashboard_auth/routes.py#POST /api/auth/ws-ticket",
    "family": "route",
    "name": "POST /api/auth/ws-ticket",
-   "site": "hermes_cli/dashboard_auth/routes.py:698",
+   "site": "hermes_cli/dashboard_auth/routes.py:699",
    "unit": "acp_adapter/",
    "detail": "handler api_auth_ws_ticket; relative to a mount prefix that was not read"
   },
@@ -158,15 +158,23 @@
    "id": "route:hermes_cli/dashboard_auth/routes.py#POST /auth/logout",
    "family": "route",
    "name": "POST /auth/logout",
-   "site": "hermes_cli/dashboard_auth/routes.py:630",
+   "site": "hermes_cli/dashboard_auth/routes.py:631",
    "unit": "acp_adapter/",
    "detail": "handler auth_logout; relative to a mount prefix that was not read"
+  },
+  {
+   "id": "route:hermes_cli/dashboard_auth/routes.py#POST /auth/native/logout",
+   "family": "route",
+   "name": "POST /auth/native/logout",
+   "site": "hermes_cli/dashboard_auth/routes.py:743",
+   "unit": "acp_adapter/",
+   "detail": "handler auth_native_logout; relative to a mount prefix that was not read"
   },
   {
    "id": "route:hermes_cli/dashboard_auth/routes.py#POST /auth/native/refresh",
    "family": "route",
    "name": "POST /auth/native/refresh",
-   "site": "hermes_cli/dashboard_auth/routes.py:741",
+   "site": "hermes_cli/dashboard_auth/routes.py:761",
    "unit": "acp_adapter/",
    "detail": "handler auth_native_refresh; relative to a mount prefix that was not read"
   },
@@ -174,7 +182,7 @@
    "id": "route:hermes_cli/dashboard_auth/routes.py#POST /auth/native/token",
    "family": "route",
    "name": "POST /auth/native/token",
-   "site": "hermes_cli/dashboard_auth/routes.py:720",
+   "site": "hermes_cli/dashboard_auth/routes.py:721",
    "unit": "acp_adapter/",
    "detail": "handler auth_native_token; relative to a mount prefix that was not read"
   },
@@ -182,7 +190,7 @@
    "id": "route:hermes_cli/dashboard_auth/routes.py#POST /auth/password-login",
    "family": "route",
    "name": "POST /auth/password-login",
-   "site": "hermes_cli/dashboard_auth/routes.py:579",
+   "site": "hermes_cli/dashboard_auth/routes.py:580",
    "unit": "acp_adapter/",
    "detail": "handler auth_password_login; relative to a mount prefix that was not read"
   },
@@ -222,7 +230,7 @@
    "id": "route:hermes_cli/web_routers/actions.py#GET /api/actions/{name}/status",
    "family": "route",
    "name": "GET /api/actions/{name}/status",
-   "site": "hermes_cli/web_routers/actions.py:765",
+   "site": "hermes_cli/web_routers/actions.py:762",
    "unit": "acp_adapter/",
    "detail": "handler get_action_status; relative to a mount prefix that was not read"
   },
@@ -238,7 +246,7 @@
    "id": "route:hermes_cli/web_routers/actions.py#GET /api/hermes/update/active-work",
    "family": "route",
    "name": "GET /api/hermes/update/active-work",
-   "site": "hermes_cli/web_routers/actions.py:264",
+   "site": "hermes_cli/web_routers/actions.py:261",
    "unit": "acp_adapter/",
    "detail": "handler get_update_active_work; relative to a mount prefix that was not read"
   },
@@ -246,7 +254,7 @@
    "id": "route:hermes_cli/web_routers/actions.py#GET /api/hermes/update/check",
    "family": "route",
    "name": "GET /api/hermes/update/check",
-   "site": "hermes_cli/web_routers/actions.py:598",
+   "site": "hermes_cli/web_routers/actions.py:595",
    "unit": "acp_adapter/",
    "detail": "handler check_hermes_update; relative to a mount prefix that was not read"
   },
@@ -254,7 +262,7 @@
    "id": "route:hermes_cli/web_routers/actions.py#GET /api/hermes/update/receipt",
    "family": "route",
    "name": "GET /api/hermes/update/receipt",
-   "site": "hermes_cli/web_routers/actions.py:950",
+   "site": "hermes_cli/web_routers/actions.py:947",
    "unit": "acp_adapter/",
    "detail": "handler get_update_receipt; relative to a mount prefix that was not read"
   },
@@ -286,7 +294,7 @@
    "id": "route:hermes_cli/web_routers/actions.py#POST /api/hermes/update",
    "family": "route",
    "name": "POST /api/hermes/update",
-   "site": "hermes_cli/web_routers/actions.py:314",
+   "site": "hermes_cli/web_routers/actions.py:311",
    "unit": "acp_adapter/",
    "detail": "handler update_hermes; relative to a mount prefix that was not read"
   },
@@ -294,7 +302,7 @@
    "id": "route:hermes_cli/web_routers/actions.py#POST /api/hermes/update/cancel",
    "family": "route",
    "name": "POST /api/hermes/update/cancel",
-   "site": "hermes_cli/web_routers/actions.py:406",
+   "site": "hermes_cli/web_routers/actions.py:403",
    "unit": "acp_adapter/",
    "detail": "handler cancel_hermes_update; relative to a mount prefix that was not read"
   },
@@ -302,7 +310,7 @@
    "id": "route:hermes_cli/web_routers/actions.py#POST /api/hermes/update/channel",
    "family": "route",
    "name": "POST /api/hermes/update/channel",
-   "site": "hermes_cli/web_routers/actions.py:614",
+   "site": "hermes_cli/web_routers/actions.py:611",
    "unit": "acp_adapter/",
    "detail": "handler set_hermes_update_channel; relative to a mount prefix that was not read"
   },
@@ -694,7 +702,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#DELETE /api/cron/jobs/{job_id}",
    "family": "route",
    "name": "DELETE /api/cron/jobs/{job_id}",
-   "site": "hermes_cli/web_routers/cron.py:905",
+   "site": "hermes_cli/web_routers/cron.py:912",
    "unit": "acp_adapter/",
    "detail": "handler delete_cron_job; relative to a mount prefix that was not read"
   },
@@ -702,7 +710,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#GET /api/cron/blueprints",
    "family": "route",
    "name": "GET /api/cron/blueprints",
-   "site": "hermes_cli/web_routers/cron.py:1028",
+   "site": "hermes_cli/web_routers/cron.py:1035",
    "unit": "acp_adapter/",
    "detail": "handler list_cron_blueprints; relative to a mount prefix that was not read"
   },
@@ -710,7 +718,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#GET /api/cron/delivery-targets",
    "family": "route",
    "name": "GET /api/cron/delivery-targets",
-   "site": "hermes_cli/web_routers/cron.py:852",
+   "site": "hermes_cli/web_routers/cron.py:859",
    "unit": "acp_adapter/",
    "detail": "handler get_cron_delivery_targets; relative to a mount prefix that was not read"
   },
@@ -718,7 +726,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#GET /api/cron/jobs",
    "family": "route",
    "name": "GET /api/cron/jobs",
-   "site": "hermes_cli/web_routers/cron.py:799",
+   "site": "hermes_cli/web_routers/cron.py:806",
    "unit": "acp_adapter/",
    "detail": "handler list_cron_jobs; relative to a mount prefix that was not read"
   },
@@ -726,7 +734,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#GET /api/cron/jobs/paused/{draft_id}",
    "family": "route",
    "name": "GET /api/cron/jobs/paused/{draft_id}",
-   "site": "hermes_cli/web_routers/cron.py:831",
+   "site": "hermes_cli/web_routers/cron.py:838",
    "unit": "acp_adapter/",
    "detail": "handler paused_cron_target; relative to a mount prefix that was not read"
   },
@@ -734,7 +742,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#GET /api/cron/jobs/{job_id}",
    "family": "route",
    "name": "GET /api/cron/jobs/{job_id}",
-   "site": "hermes_cli/web_routers/cron.py:804",
+   "site": "hermes_cli/web_routers/cron.py:811",
    "unit": "acp_adapter/",
    "detail": "handler get_cron_job; relative to a mount prefix that was not read"
   },
@@ -742,7 +750,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#GET /api/cron/jobs/{job_id}/runs",
    "family": "route",
    "name": "GET /api/cron/jobs/{job_id}/runs",
-   "site": "hermes_cli/web_routers/cron.py:809",
+   "site": "hermes_cli/web_routers/cron.py:816",
    "unit": "acp_adapter/",
    "detail": "handler list_cron_job_runs; relative to a mount prefix that was not read"
   },
@@ -750,7 +758,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#POST /api/cron/blueprints/instantiate",
    "family": "route",
    "name": "POST /api/cron/blueprints/instantiate",
-   "site": "hermes_cli/web_routers/cron.py:1047",
+   "site": "hermes_cli/web_routers/cron.py:1054",
    "unit": "acp_adapter/",
    "detail": "handler instantiate_blueprint; relative to a mount prefix that was not read"
   },
@@ -758,7 +766,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#POST /api/cron/fire",
    "family": "route",
    "name": "POST /api/cron/fire",
-   "site": "hermes_cli/web_routers/cron.py:910",
+   "site": "hermes_cli/web_routers/cron.py:917",
    "unit": "acp_adapter/",
    "detail": "handler cron_fire_webhook; relative to a mount prefix that was not read"
   },
@@ -766,7 +774,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#POST /api/cron/jobs",
    "family": "route",
    "name": "POST /api/cron/jobs",
-   "site": "hermes_cli/web_routers/cron.py:814",
+   "site": "hermes_cli/web_routers/cron.py:821",
    "unit": "acp_adapter/",
    "detail": "handler create_cron_job; relative to a mount prefix that was not read"
   },
@@ -774,7 +782,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#POST /api/cron/jobs/paused/{draft_id}",
    "family": "route",
    "name": "POST /api/cron/jobs/paused/{draft_id}",
-   "site": "hermes_cli/web_routers/cron.py:837",
+   "site": "hermes_cli/web_routers/cron.py:844",
    "unit": "acp_adapter/",
    "detail": "handler create_paused_cron_job; relative to a mount prefix that was not read"
   },
@@ -782,7 +790,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#POST /api/cron/jobs/{job_id}/cancel",
    "family": "route",
    "name": "POST /api/cron/jobs/{job_id}/cancel",
-   "site": "hermes_cli/web_routers/cron.py:900",
+   "site": "hermes_cli/web_routers/cron.py:907",
    "unit": "acp_adapter/",
    "detail": "handler cancel_cron_job; relative to a mount prefix that was not read"
   },
@@ -790,7 +798,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#POST /api/cron/jobs/{job_id}/pause",
    "family": "route",
    "name": "POST /api/cron/jobs/{job_id}/pause",
-   "site": "hermes_cli/web_routers/cron.py:883",
+   "site": "hermes_cli/web_routers/cron.py:890",
    "unit": "acp_adapter/",
    "detail": "handler pause_cron_job; relative to a mount prefix that was not read"
   },
@@ -798,7 +806,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#POST /api/cron/jobs/{job_id}/resume",
    "family": "route",
    "name": "POST /api/cron/jobs/{job_id}/resume",
-   "site": "hermes_cli/web_routers/cron.py:888",
+   "site": "hermes_cli/web_routers/cron.py:895",
    "unit": "acp_adapter/",
    "detail": "handler resume_cron_job; relative to a mount prefix that was not read"
   },
@@ -806,7 +814,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#POST /api/cron/jobs/{job_id}/trigger",
    "family": "route",
    "name": "POST /api/cron/jobs/{job_id}/trigger",
-   "site": "hermes_cli/web_routers/cron.py:893",
+   "site": "hermes_cli/web_routers/cron.py:900",
    "unit": "acp_adapter/",
    "detail": "handler trigger_cron_job; relative to a mount prefix that was not read"
   },
@@ -814,7 +822,7 @@
    "id": "route:hermes_cli/web_routers/cron.py#PUT /api/cron/jobs/{job_id}",
    "family": "route",
    "name": "PUT /api/cron/jobs/{job_id}",
-   "site": "hermes_cli/web_routers/cron.py:878",
+   "site": "hermes_cli/web_routers/cron.py:885",
    "unit": "acp_adapter/",
    "detail": "handler update_cron_job; relative to a mount prefix that was not read"
   },
@@ -822,7 +830,7 @@
    "id": "route:hermes_cli/web_routers/dashboard_ui.py#DELETE /api/dashboard/agent-plugins/{name:path}",
    "family": "route",
    "name": "DELETE /api/dashboard/agent-plugins/{name:path}",
-   "site": "hermes_cli/web_routers/dashboard_ui.py:304",
+   "site": "hermes_cli/web_routers/dashboard_ui.py:305",
    "unit": "acp_adapter/",
    "detail": "handler delete_agent_plugin; relative to a mount prefix that was not read"
   },
@@ -886,7 +894,7 @@
    "id": "route:hermes_cli/web_routers/dashboard_ui.py#GET /dashboard-plugins/@{profile}/{plugin_name}/{file_path:path}",
    "family": "route",
    "name": "GET /dashboard-plugins/@{profile}/{plugin_name}/{file_path:path}",
-   "site": "hermes_cli/web_routers/dashboard_ui.py:409",
+   "site": "hermes_cli/web_routers/dashboard_ui.py:411",
    "unit": "acp_adapter/",
    "detail": "handler serve_profile_plugin_asset; relative to a mount prefix that was not read"
   },
@@ -894,7 +902,7 @@
    "id": "route:hermes_cli/web_routers/dashboard_ui.py#GET /dashboard-plugins/{plugin_name}/{file_path:path}",
    "family": "route",
    "name": "GET /dashboard-plugins/{plugin_name}/{file_path:path}",
-   "site": "hermes_cli/web_routers/dashboard_ui.py:416",
+   "site": "hermes_cli/web_routers/dashboard_ui.py:418",
    "unit": "acp_adapter/",
    "detail": "handler serve_plugin_asset; relative to a mount prefix that was not read"
   },
@@ -902,7 +910,7 @@
    "id": "route:hermes_cli/web_routers/dashboard_ui.py#POST /api/dashboard/agent-plugins/activate",
    "family": "route",
    "name": "POST /api/dashboard/agent-plugins/activate",
-   "site": "hermes_cli/web_routers/dashboard_ui.py:310",
+   "site": "hermes_cli/web_routers/dashboard_ui.py:312",
    "unit": "acp_adapter/",
    "detail": "handler post_agent_plugin_activate; relative to a mount prefix that was not read"
   },
@@ -942,7 +950,7 @@
    "id": "route:hermes_cli/web_routers/dashboard_ui.py#POST /api/dashboard/agent-plugins/{name:path}/update",
    "family": "route",
    "name": "POST /api/dashboard/agent-plugins/{name:path}/update",
-   "site": "hermes_cli/web_routers/dashboard_ui.py:287",
+   "site": "hermes_cli/web_routers/dashboard_ui.py:288",
    "unit": "acp_adapter/",
    "detail": "handler post_agent_plugin_update; relative to a mount prefix that was not read"
   },
@@ -950,7 +958,7 @@
    "id": "route:hermes_cli/web_routers/dashboard_ui.py#POST /api/dashboard/plugins/{name:path}/visibility",
    "family": "route",
    "name": "POST /api/dashboard/plugins/{name:path}/visibility",
-   "site": "hermes_cli/web_routers/dashboard_ui.py:370",
+   "site": "hermes_cli/web_routers/dashboard_ui.py:372",
    "unit": "acp_adapter/",
    "detail": "handler post_plugin_visibility; relative to a mount prefix that was not read"
   },
@@ -966,7 +974,7 @@
    "id": "route:hermes_cli/web_routers/dashboard_ui.py#PUT /api/dashboard/plugin-providers",
    "family": "route",
    "name": "PUT /api/dashboard/plugin-providers",
-   "site": "hermes_cli/web_routers/dashboard_ui.py:341",
+   "site": "hermes_cli/web_routers/dashboard_ui.py:343",
    "unit": "acp_adapter/",
    "detail": "handler put_plugin_providers; relative to a mount prefix that was not read"
   },
@@ -1070,7 +1078,7 @@
    "id": "route:hermes_cli/web_routers/files.py#DELETE /api/files",
    "family": "route",
    "name": "DELETE /api/files",
-   "site": "hermes_cli/web_routers/files.py:1271",
+   "site": "hermes_cli/web_routers/files.py:1273",
    "unit": "acp_adapter/",
    "detail": "handler delete_managed_file; relative to a mount prefix that was not read"
   },
@@ -1078,7 +1086,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/files",
    "family": "route",
    "name": "GET /api/files",
-   "site": "hermes_cli/web_routers/files.py:914",
+   "site": "hermes_cli/web_routers/files.py:916",
    "unit": "acp_adapter/",
    "detail": "handler list_managed_files; relative to a mount prefix that was not read"
   },
@@ -1086,7 +1094,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/files/download",
    "family": "route",
    "name": "GET /api/files/download",
-   "site": "hermes_cli/web_routers/files.py:1112",
+   "site": "hermes_cli/web_routers/files.py:1114",
    "unit": "acp_adapter/",
    "detail": "handler download_managed_file; relative to a mount prefix that was not read"
   },
@@ -1094,7 +1102,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/files/read",
    "family": "route",
    "name": "GET /api/files/read",
-   "site": "hermes_cli/web_routers/files.py:972",
+   "site": "hermes_cli/web_routers/files.py:974",
    "unit": "acp_adapter/",
    "detail": "handler read_managed_file; relative to a mount prefix that was not read"
   },
@@ -1102,7 +1110,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/files/stream",
    "family": "route",
    "name": "GET /api/files/stream",
-   "site": "hermes_cli/web_routers/files.py:1132",
+   "site": "hermes_cli/web_routers/files.py:1134",
    "unit": "acp_adapter/",
    "detail": "handler stream_managed_file; relative to a mount prefix that was not read"
   },
@@ -1110,7 +1118,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/fs/default-cwd",
    "family": "route",
    "name": "GET /api/fs/default-cwd",
-   "site": "hermes_cli/web_routers/files.py:1981",
+   "site": "hermes_cli/web_routers/files.py:1983",
    "unit": "acp_adapter/",
    "detail": "handler fs_default_cwd; relative to a mount prefix that was not read"
   },
@@ -1118,7 +1126,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/fs/download",
    "family": "route",
    "name": "GET /api/fs/download",
-   "site": "hermes_cli/web_routers/files.py:1937",
+   "site": "hermes_cli/web_routers/files.py:1939",
    "unit": "acp_adapter/",
    "detail": "handler fs_download; relative to a mount prefix that was not read"
   },
@@ -1126,7 +1134,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/fs/git-root",
    "family": "route",
    "name": "GET /api/fs/git-root",
-   "site": "hermes_cli/web_routers/files.py:1964",
+   "site": "hermes_cli/web_routers/files.py:1966",
    "unit": "acp_adapter/",
    "detail": "handler fs_git_root; relative to a mount prefix that was not read"
   },
@@ -1134,7 +1142,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/fs/list",
    "family": "route",
    "name": "GET /api/fs/list",
-   "site": "hermes_cli/web_routers/files.py:1319",
+   "site": "hermes_cli/web_routers/files.py:1321",
    "unit": "acp_adapter/",
    "detail": "handler fs_list; relative to a mount prefix that was not read"
   },
@@ -1142,7 +1150,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/fs/read-data-url",
    "family": "route",
    "name": "GET /api/fs/read-data-url",
-   "site": "hermes_cli/web_routers/files.py:1650",
+   "site": "hermes_cli/web_routers/files.py:1652",
    "unit": "acp_adapter/",
    "detail": "handler fs_read_data_url; relative to a mount prefix that was not read"
   },
@@ -1150,7 +1158,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/fs/read-text",
    "family": "route",
    "name": "GET /api/fs/read-text",
-   "site": "hermes_cli/web_routers/files.py:1342",
+   "site": "hermes_cli/web_routers/files.py:1344",
    "unit": "acp_adapter/",
    "detail": "handler fs_read_text; relative to a mount prefix that was not read"
   },
@@ -1158,7 +1166,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/fs/stat",
    "family": "route",
    "name": "GET /api/fs/stat",
-   "site": "hermes_cli/web_routers/files.py:1788",
+   "site": "hermes_cli/web_routers/files.py:1790",
    "unit": "acp_adapter/",
    "detail": "handler fs_stat; relative to a mount prefix that was not read"
   },
@@ -1174,7 +1182,7 @@
    "id": "route:hermes_cli/web_routers/files.py#GET /api/media/proxy",
    "family": "route",
    "name": "GET /api/media/proxy",
-   "site": "hermes_cli/web_routers/files.py:672",
+   "site": "hermes_cli/web_routers/files.py:674",
    "unit": "acp_adapter/",
    "detail": "handler proxy_remote_media; relative to a mount prefix that was not read"
   },
@@ -1182,7 +1190,7 @@
    "id": "route:hermes_cli/web_routers/files.py#HEAD /api/files/stream",
    "family": "route",
    "name": "HEAD /api/files/stream",
-   "site": "hermes_cli/web_routers/files.py:1133",
+   "site": "hermes_cli/web_routers/files.py:1135",
    "unit": "acp_adapter/",
    "detail": "handler stream_managed_file; relative to a mount prefix that was not read"
   },
@@ -1190,7 +1198,7 @@
    "id": "route:hermes_cli/web_routers/files.py#HEAD /api/fs/download",
    "family": "route",
    "name": "HEAD /api/fs/download",
-   "site": "hermes_cli/web_routers/files.py:1938",
+   "site": "hermes_cli/web_routers/files.py:1940",
    "unit": "acp_adapter/",
    "detail": "handler fs_download; relative to a mount prefix that was not read"
   },
@@ -1198,7 +1206,7 @@
    "id": "route:hermes_cli/web_routers/files.py#POST /api/chat/image-upload",
    "family": "route",
    "name": "POST /api/chat/image-upload",
-   "site": "hermes_cli/web_routers/files.py:806",
+   "site": "hermes_cli/web_routers/files.py:808",
    "unit": "acp_adapter/",
    "detail": "handler upload_chat_image; relative to a mount prefix that was not read"
   },
@@ -1206,7 +1214,7 @@
    "id": "route:hermes_cli/web_routers/files.py#POST /api/chat/media-upload",
    "family": "route",
    "name": "POST /api/chat/media-upload",
-   "site": "hermes_cli/web_routers/files.py:864",
+   "site": "hermes_cli/web_routers/files.py:866",
    "unit": "acp_adapter/",
    "detail": "handler upload_chat_media; relative to a mount prefix that was not read"
   },
@@ -1214,7 +1222,7 @@
    "id": "route:hermes_cli/web_routers/files.py#POST /api/files/mkdir",
    "family": "route",
    "name": "POST /api/files/mkdir",
-   "site": "hermes_cli/web_routers/files.py:1260",
+   "site": "hermes_cli/web_routers/files.py:1262",
    "unit": "acp_adapter/",
    "detail": "handler create_managed_directory; relative to a mount prefix that was not read"
   },
@@ -1222,7 +1230,7 @@
    "id": "route:hermes_cli/web_routers/files.py#POST /api/files/ticket",
    "family": "route",
    "name": "POST /api/files/ticket",
-   "site": "hermes_cli/web_routers/files.py:1065",
+   "site": "hermes_cli/web_routers/files.py:1067",
    "unit": "acp_adapter/",
    "detail": "handler issue_file_ticket; relative to a mount prefix that was not read"
   },
@@ -1230,7 +1238,7 @@
    "id": "route:hermes_cli/web_routers/files.py#POST /api/files/upload",
    "family": "route",
    "name": "POST /api/files/upload",
-   "site": "hermes_cli/web_routers/files.py:1180",
+   "site": "hermes_cli/web_routers/files.py:1182",
    "unit": "acp_adapter/",
    "detail": "handler upload_managed_file; relative to a mount prefix that was not read"
   },
@@ -1238,7 +1246,7 @@
    "id": "route:hermes_cli/web_routers/files.py#POST /api/files/upload-stream",
    "family": "route",
    "name": "POST /api/files/upload-stream",
-   "site": "hermes_cli/web_routers/files.py:1239",
+   "site": "hermes_cli/web_routers/files.py:1241",
    "unit": "acp_adapter/",
    "detail": "handler upload_managed_file_stream; relative to a mount prefix that was not read"
   },
@@ -1246,7 +1254,7 @@
    "id": "route:hermes_cli/web_routers/files.py#POST /api/fs/rename",
    "family": "route",
    "name": "POST /api/fs/rename",
-   "site": "hermes_cli/web_routers/files.py:1524",
+   "site": "hermes_cli/web_routers/files.py:1526",
    "unit": "acp_adapter/",
    "detail": "handler fs_rename; relative to a mount prefix that was not read"
   },
@@ -1254,7 +1262,7 @@
    "id": "route:hermes_cli/web_routers/files.py#POST /api/fs/write-text",
    "family": "route",
    "name": "POST /api/fs/write-text",
-   "site": "hermes_cli/web_routers/files.py:1426",
+   "site": "hermes_cli/web_routers/files.py:1428",
    "unit": "acp_adapter/",
    "detail": "handler fs_write_text; relative to a mount prefix that was not read"
   },
@@ -1558,7 +1566,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#DELETE /api/local-models/models/{model_id}",
    "family": "route",
    "name": "DELETE /api/local-models/models/{model_id}",
-   "site": "hermes_cli/web_routers/local_models.py:812",
+   "site": "hermes_cli/web_routers/local_models.py:914",
    "unit": "acp_adapter/",
    "detail": "handler local_models_delete; relative to a mount prefix that was not read"
   },
@@ -1566,7 +1574,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#GET /api/local-models/catalog",
    "family": "route",
    "name": "GET /api/local-models/catalog",
-   "site": "hermes_cli/web_routers/local_models.py:681",
+   "site": "hermes_cli/web_routers/local_models.py:720",
    "unit": "acp_adapter/",
    "detail": "handler local_models_catalog; relative to a mount prefix that was not read"
   },
@@ -1574,7 +1582,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#GET /api/local-models/hardware",
    "family": "route",
    "name": "GET /api/local-models/hardware",
-   "site": "hermes_cli/web_routers/local_models.py:600",
+   "site": "hermes_cli/web_routers/local_models.py:637",
    "unit": "acp_adapter/",
    "detail": "handler local_models_hardware; relative to a mount prefix that was not read"
   },
@@ -1582,7 +1590,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#GET /api/local-models/jobs",
    "family": "route",
    "name": "GET /api/local-models/jobs",
-   "site": "hermes_cli/web_routers/local_models.py:1009",
+   "site": "hermes_cli/web_routers/local_models.py:1131",
    "unit": "acp_adapter/",
    "detail": "handler local_models_jobs; relative to a mount prefix that was not read"
   },
@@ -1590,7 +1598,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#GET /api/local-models/jobs/{job_id}",
    "family": "route",
    "name": "GET /api/local-models/jobs/{job_id}",
-   "site": "hermes_cli/web_routers/local_models.py:1019",
+   "site": "hermes_cli/web_routers/local_models.py:1141",
    "unit": "acp_adapter/",
    "detail": "handler local_models_job; relative to a mount prefix that was not read"
   },
@@ -1598,7 +1606,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#GET /api/local-models/search",
    "family": "route",
    "name": "GET /api/local-models/search",
-   "site": "hermes_cli/web_routers/local_models.py:1029",
+   "site": "hermes_cli/web_routers/local_models.py:1151",
    "unit": "acp_adapter/",
    "detail": "handler local_models_search; relative to a mount prefix that was not read"
   },
@@ -1606,7 +1614,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#GET /api/local-models/search/files",
    "family": "route",
    "name": "GET /api/local-models/search/files",
-   "site": "hermes_cli/web_routers/local_models.py:1038",
+   "site": "hermes_cli/web_routers/local_models.py:1160",
    "unit": "acp_adapter/",
    "detail": "handler local_models_search_files; relative to a mount prefix that was not read"
   },
@@ -1614,7 +1622,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#GET /api/local-models/status",
    "family": "route",
    "name": "GET /api/local-models/status",
-   "site": "hermes_cli/web_routers/local_models.py:548",
+   "site": "hermes_cli/web_routers/local_models.py:580",
    "unit": "acp_adapter/",
    "detail": "handler local_models_status; relative to a mount prefix that was not read"
   },
@@ -1622,7 +1630,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#POST /api/local-models/activate",
    "family": "route",
    "name": "POST /api/local-models/activate",
-   "site": "hermes_cli/web_routers/local_models.py:980",
+   "site": "hermes_cli/web_routers/local_models.py:1093",
    "unit": "acp_adapter/",
    "detail": "handler local_models_activate; relative to a mount prefix that was not read"
   },
@@ -1630,7 +1638,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#POST /api/local-models/download",
    "family": "route",
    "name": "POST /api/local-models/download",
-   "site": "hermes_cli/web_routers/local_models.py:773",
+   "site": "hermes_cli/web_routers/local_models.py:874",
    "unit": "acp_adapter/",
    "detail": "handler local_models_download; relative to a mount prefix that was not read"
   },
@@ -1638,7 +1646,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#POST /api/local-models/download-browsed",
    "family": "route",
    "name": "POST /api/local-models/download-browsed",
-   "site": "hermes_cli/web_routers/local_models.py:1047",
+   "site": "hermes_cli/web_routers/local_models.py:1169",
    "unit": "acp_adapter/",
    "detail": "handler local_models_download_browsed; relative to a mount prefix that was not read"
   },
@@ -1646,7 +1654,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#POST /api/local-models/download/pause",
    "family": "route",
    "name": "POST /api/local-models/download/pause",
-   "site": "hermes_cli/web_routers/local_models.py:790",
+   "site": "hermes_cli/web_routers/local_models.py:892",
    "unit": "acp_adapter/",
    "detail": "handler local_models_download_pause; relative to a mount prefix that was not read"
   },
@@ -1654,7 +1662,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#POST /api/local-models/download/resume",
    "family": "route",
    "name": "POST /api/local-models/download/resume",
-   "site": "hermes_cli/web_routers/local_models.py:803",
+   "site": "hermes_cli/web_routers/local_models.py:905",
    "unit": "acp_adapter/",
    "detail": "handler local_models_download_resume; relative to a mount prefix that was not read"
   },
@@ -1662,7 +1670,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#POST /api/local-models/eject",
    "family": "route",
    "name": "POST /api/local-models/eject",
-   "site": "hermes_cli/web_routers/local_models.py:962",
+   "site": "hermes_cli/web_routers/local_models.py:1075",
    "unit": "acp_adapter/",
    "detail": "handler local_models_eject; relative to a mount prefix that was not read"
   },
@@ -1670,7 +1678,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#POST /api/local-models/quickstart",
    "family": "route",
    "name": "POST /api/local-models/quickstart",
-   "site": "hermes_cli/web_routers/local_models.py:870",
+   "site": "hermes_cli/web_routers/local_models.py:972",
    "unit": "acp_adapter/",
    "detail": "handler local_models_quickstart; relative to a mount prefix that was not read"
   },
@@ -1678,7 +1686,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#POST /api/local-models/runtime/install",
    "family": "route",
    "name": "POST /api/local-models/runtime/install",
-   "site": "hermes_cli/web_routers/local_models.py:727",
+   "site": "hermes_cli/web_routers/local_models.py:809",
    "unit": "acp_adapter/",
    "detail": "handler local_models_runtime_install; relative to a mount prefix that was not read"
   },
@@ -1686,7 +1694,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#POST /api/local-models/server",
    "family": "route",
    "name": "POST /api/local-models/server",
-   "site": "hermes_cli/web_routers/local_models.py:942",
+   "site": "hermes_cli/web_routers/local_models.py:1049",
    "unit": "acp_adapter/",
    "detail": "handler local_models_server; relative to a mount prefix that was not read"
   },
@@ -1694,7 +1702,7 @@
    "id": "route:hermes_cli/web_routers/local_models.py#POST /api/local-models/sideload",
    "family": "route",
    "name": "POST /api/local-models/sideload",
-   "site": "hermes_cli/web_routers/local_models.py:1097",
+   "site": "hermes_cli/web_routers/local_models.py:1219",
    "unit": "acp_adapter/",
    "detail": "handler local_models_sideload; relative to a mount prefix that was not read"
   },
@@ -1830,7 +1838,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#DELETE /api/messaging/telegram/onboarding/{pairing_id}",
    "family": "route",
    "name": "DELETE /api/messaging/telegram/onboarding/{pairing_id}",
-   "site": "hermes_cli/web_routers/messaging.py:989",
+   "site": "hermes_cli/web_routers/messaging.py:993",
    "unit": "acp_adapter/",
    "detail": "handler cancel_telegram_onboarding; relative to a mount prefix that was not read"
   },
@@ -1838,7 +1846,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#DELETE /api/messaging/whatsapp/onboarding/{pairing_id}",
    "family": "route",
    "name": "DELETE /api/messaging/whatsapp/onboarding/{pairing_id}",
-   "site": "hermes_cli/web_routers/messaging.py:819",
+   "site": "hermes_cli/web_routers/messaging.py:823",
    "unit": "acp_adapter/",
    "detail": "handler cancel_whatsapp_onboarding; relative to a mount prefix that was not read"
   },
@@ -1846,7 +1854,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#GET /api/messaging/platforms",
    "family": "route",
    "name": "GET /api/messaging/platforms",
-   "site": "hermes_cli/web_routers/messaging.py:999",
+   "site": "hermes_cli/web_routers/messaging.py:1003",
    "unit": "acp_adapter/",
    "detail": "handler get_messaging_platforms; relative to a mount prefix that was not read"
   },
@@ -1854,7 +1862,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#GET /api/messaging/platforms/signature",
    "family": "route",
    "name": "GET /api/messaging/platforms/signature",
-   "site": "hermes_cli/web_routers/messaging.py:1023",
+   "site": "hermes_cli/web_routers/messaging.py:1027",
    "unit": "acp_adapter/",
    "detail": "handler get_messaging_platforms_signature; relative to a mount prefix that was not read"
   },
@@ -1862,7 +1870,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#GET /api/messaging/telegram/onboarding/{pairing_id}",
    "family": "route",
    "name": "GET /api/messaging/telegram/onboarding/{pairing_id}",
-   "site": "hermes_cli/web_routers/messaging.py:907",
+   "site": "hermes_cli/web_routers/messaging.py:911",
    "unit": "acp_adapter/",
    "detail": "handler get_telegram_onboarding_status; relative to a mount prefix that was not read"
   },
@@ -1870,7 +1878,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#GET /api/messaging/whatsapp/onboarding/{pairing_id}",
    "family": "route",
    "name": "GET /api/messaging/whatsapp/onboarding/{pairing_id}",
-   "site": "hermes_cli/web_routers/messaging.py:753",
+   "site": "hermes_cli/web_routers/messaging.py:757",
    "unit": "acp_adapter/",
    "detail": "handler get_whatsapp_onboarding_status; relative to a mount prefix that was not read"
   },
@@ -1878,7 +1886,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#POST /api/messaging/catalog/{name}/install",
    "family": "route",
    "name": "POST /api/messaging/catalog/{name}/install",
-   "site": "hermes_cli/web_routers/messaging.py:1036",
+   "site": "hermes_cli/web_routers/messaging.py:1040",
    "unit": "acp_adapter/",
    "detail": "handler install_messaging_catalog_platform; relative to a mount prefix that was not read"
   },
@@ -1886,7 +1894,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#POST /api/messaging/platforms/{platform_id}/test",
    "family": "route",
    "name": "POST /api/messaging/platforms/{platform_id}/test",
-   "site": "hermes_cli/web_routers/messaging.py:1356",
+   "site": "hermes_cli/web_routers/messaging.py:1360",
    "unit": "acp_adapter/",
    "detail": "handler test_messaging_platform; relative to a mount prefix that was not read"
   },
@@ -1894,7 +1902,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#POST /api/messaging/telegram/onboarding/start",
    "family": "route",
    "name": "POST /api/messaging/telegram/onboarding/start",
-   "site": "hermes_cli/web_routers/messaging.py:884",
+   "site": "hermes_cli/web_routers/messaging.py:888",
    "unit": "acp_adapter/",
    "detail": "handler start_telegram_onboarding; relative to a mount prefix that was not read"
   },
@@ -1902,7 +1910,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#POST /api/messaging/telegram/onboarding/{pairing_id}/apply",
    "family": "route",
    "name": "POST /api/messaging/telegram/onboarding/{pairing_id}/apply",
-   "site": "hermes_cli/web_routers/messaging.py:946",
+   "site": "hermes_cli/web_routers/messaging.py:950",
    "unit": "acp_adapter/",
    "detail": "handler apply_telegram_onboarding; relative to a mount prefix that was not read"
   },
@@ -1910,7 +1918,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#POST /api/messaging/whatsapp/onboarding/start",
    "family": "route",
    "name": "POST /api/messaging/whatsapp/onboarding/start",
-   "site": "hermes_cli/web_routers/messaging.py:702",
+   "site": "hermes_cli/web_routers/messaging.py:706",
    "unit": "acp_adapter/",
    "detail": "handler start_whatsapp_onboarding; relative to a mount prefix that was not read"
   },
@@ -1918,7 +1926,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#POST /api/messaging/whatsapp/onboarding/{pairing_id}/apply",
    "family": "route",
    "name": "POST /api/messaging/whatsapp/onboarding/{pairing_id}/apply",
-   "site": "hermes_cli/web_routers/messaging.py:762",
+   "site": "hermes_cli/web_routers/messaging.py:766",
    "unit": "acp_adapter/",
    "detail": "handler apply_whatsapp_onboarding; relative to a mount prefix that was not read"
   },
@@ -1926,7 +1934,7 @@
    "id": "route:hermes_cli/web_routers/messaging.py#PUT /api/messaging/platforms/{platform_id}",
    "family": "route",
    "name": "PUT /api/messaging/platforms/{platform_id}",
-   "site": "hermes_cli/web_routers/messaging.py:1091",
+   "site": "hermes_cli/web_routers/messaging.py:1095",
    "unit": "acp_adapter/",
    "detail": "handler update_messaging_platform; relative to a mount prefix that was not read"
   },
@@ -2318,7 +2326,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#DELETE /api/profiles/{name}",
    "family": "route",
    "name": "DELETE /api/profiles/{name}",
-   "site": "hermes_cli/web_routers/profiles.py:1174",
+   "site": "hermes_cli/web_routers/profiles.py:1187",
    "unit": "acp_adapter/",
    "detail": "handler delete_profile_endpoint; relative to a mount prefix that was not read"
   },
@@ -2326,7 +2334,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#GET /api/profiles",
    "family": "route",
    "name": "GET /api/profiles",
-   "site": "hermes_cli/web_routers/profiles.py:1028",
+   "site": "hermes_cli/web_routers/profiles.py:1041",
    "unit": "acp_adapter/",
    "detail": "handler list_profiles_endpoint; relative to a mount prefix that was not read"
   },
@@ -2334,7 +2342,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#GET /api/profiles/active",
    "family": "route",
    "name": "GET /api/profiles/active",
-   "site": "hermes_cli/web_routers/profiles.py:1080",
+   "site": "hermes_cli/web_routers/profiles.py:1093",
    "unit": "acp_adapter/",
    "detail": "handler get_active_profile_endpoint; relative to a mount prefix that was not read"
   },
@@ -2342,7 +2350,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#GET /api/profiles/projects/tree",
    "family": "route",
    "name": "GET /api/profiles/projects/tree",
-   "site": "hermes_cli/web_routers/profiles.py:914",
+   "site": "hermes_cli/web_routers/profiles.py:938",
    "unit": "acp_adapter/",
    "detail": "handler get_profiles_projects_tree; relative to a mount prefix that was not read"
   },
@@ -2366,7 +2374,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#GET /api/profiles/{name}/desktop-overlay",
    "family": "route",
    "name": "GET /api/profiles/{name}/desktop-overlay",
-   "site": "hermes_cli/web_routers/profiles.py:1402",
+   "site": "hermes_cli/web_routers/profiles.py:1415",
    "unit": "acp_adapter/",
    "detail": "handler get_profile_desktop_overlay; relative to a mount prefix that was not read"
   },
@@ -2374,7 +2382,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#GET /api/profiles/{name}/setup-command",
    "family": "route",
    "name": "GET /api/profiles/{name}/setup-command",
-   "site": "hermes_cli/web_routers/profiles.py:1112",
+   "site": "hermes_cli/web_routers/profiles.py:1125",
    "unit": "acp_adapter/",
    "detail": "handler get_profile_setup_command; relative to a mount prefix that was not read"
   },
@@ -2382,7 +2390,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#GET /api/profiles/{name}/soul",
    "family": "route",
    "name": "GET /api/profiles/{name}/soul",
-   "site": "hermes_cli/web_routers/profiles.py:1195",
+   "site": "hermes_cli/web_routers/profiles.py:1208",
    "unit": "acp_adapter/",
    "detail": "handler get_profile_soul; relative to a mount prefix that was not read"
   },
@@ -2390,7 +2398,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#PATCH /api/profiles/{name}",
    "family": "route",
    "name": "PATCH /api/profiles/{name}",
-   "site": "hermes_cli/web_routers/profiles.py:1155",
+   "site": "hermes_cli/web_routers/profiles.py:1168",
    "unit": "acp_adapter/",
    "detail": "handler rename_profile_endpoint; relative to a mount prefix that was not read"
   },
@@ -2398,7 +2406,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#POST /api/profiles",
    "family": "route",
    "name": "POST /api/profiles",
-   "site": "hermes_cli/web_routers/profiles.py:1033",
+   "site": "hermes_cli/web_routers/profiles.py:1046",
    "unit": "acp_adapter/",
    "detail": "handler create_profile_endpoint; relative to a mount prefix that was not read"
   },
@@ -2406,7 +2414,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#POST /api/profiles/active",
    "family": "route",
    "name": "POST /api/profiles/active",
-   "site": "hermes_cli/web_routers/profiles.py:1101",
+   "site": "hermes_cli/web_routers/profiles.py:1114",
    "unit": "acp_adapter/",
    "detail": "handler set_active_profile_endpoint; relative to a mount prefix that was not read"
   },
@@ -2414,7 +2422,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#POST /api/profiles/import",
    "family": "route",
    "name": "POST /api/profiles/import",
-   "site": "hermes_cli/web_routers/profiles.py:1373",
+   "site": "hermes_cli/web_routers/profiles.py:1386",
    "unit": "acp_adapter/",
    "detail": "handler import_profile_endpoint; relative to a mount prefix that was not read"
   },
@@ -2422,7 +2430,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#POST /api/profiles/sessions/pull-requests",
    "family": "route",
    "name": "POST /api/profiles/sessions/pull-requests",
-   "site": "hermes_cli/web_routers/profiles.py:967",
+   "site": "hermes_cli/web_routers/profiles.py:980",
    "unit": "acp_adapter/",
    "detail": "handler post_profiles_sessions_pull_requests; relative to a mount prefix that was not read"
   },
@@ -2430,7 +2438,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#POST /api/profiles/{name}/describe-auto",
    "family": "route",
    "name": "POST /api/profiles/{name}/describe-auto",
-   "site": "hermes_cli/web_routers/profiles.py:1262",
+   "site": "hermes_cli/web_routers/profiles.py:1275",
    "unit": "acp_adapter/",
    "detail": "handler describe_profile_auto_endpoint; relative to a mount prefix that was not read"
   },
@@ -2438,7 +2446,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#POST /api/profiles/{name}/export",
    "family": "route",
    "name": "POST /api/profiles/{name}/export",
-   "site": "hermes_cli/web_routers/profiles.py:1336",
+   "site": "hermes_cli/web_routers/profiles.py:1349",
    "unit": "acp_adapter/",
    "detail": "handler export_profile_endpoint; relative to a mount prefix that was not read"
   },
@@ -2446,7 +2454,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#POST /api/profiles/{name}/export/download",
    "family": "route",
    "name": "POST /api/profiles/{name}/export/download",
-   "site": "hermes_cli/web_routers/profiles.py:1354",
+   "site": "hermes_cli/web_routers/profiles.py:1367",
    "unit": "acp_adapter/",
    "detail": "handler download_profile_export_endpoint; relative to a mount prefix that was not read"
   },
@@ -2454,7 +2462,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#POST /api/profiles/{name}/open-terminal",
    "family": "route",
    "name": "POST /api/profiles/{name}/open-terminal",
-   "site": "hermes_cli/web_routers/profiles.py:1133",
+   "site": "hermes_cli/web_routers/profiles.py:1146",
    "unit": "acp_adapter/",
    "detail": "handler open_profile_terminal_endpoint; relative to a mount prefix that was not read"
   },
@@ -2462,7 +2470,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#PUT /api/profiles/{name}/description",
    "family": "route",
    "name": "PUT /api/profiles/{name}/description",
-   "site": "hermes_cli/web_routers/profiles.py:1232",
+   "site": "hermes_cli/web_routers/profiles.py:1245",
    "unit": "acp_adapter/",
    "detail": "handler update_profile_description_endpoint; relative to a mount prefix that was not read"
   },
@@ -2470,7 +2478,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#PUT /api/profiles/{name}/model",
    "family": "route",
    "name": "PUT /api/profiles/{name}/model",
-   "site": "hermes_cli/web_routers/profiles.py:1246",
+   "site": "hermes_cli/web_routers/profiles.py:1259",
    "unit": "acp_adapter/",
    "detail": "handler update_profile_model_endpoint; relative to a mount prefix that was not read"
   },
@@ -2478,7 +2486,7 @@
    "id": "route:hermes_cli/web_routers/profiles.py#PUT /api/profiles/{name}/soul",
    "family": "route",
    "name": "PUT /api/profiles/{name}/soul",
-   "site": "hermes_cli/web_routers/profiles.py:1210",
+   "site": "hermes_cli/web_routers/profiles.py:1223",
    "unit": "acp_adapter/",
    "detail": "handler update_profile_soul; relative to a mount prefix that was not read"
   },
@@ -2502,7 +2510,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#DELETE /api/sessions/empty",
    "family": "route",
    "name": "DELETE /api/sessions/empty",
-   "site": "hermes_cli/web_routers/sessions.py:738",
+   "site": "hermes_cli/web_routers/sessions.py:740",
    "unit": "acp_adapter/",
    "detail": "handler delete_empty_sessions_endpoint; relative to a mount prefix that was not read"
   },
@@ -2510,7 +2518,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#DELETE /api/sessions/{session_id}",
    "family": "route",
    "name": "DELETE /api/sessions/{session_id}",
-   "site": "hermes_cli/web_routers/sessions.py:1239",
+   "site": "hermes_cli/web_routers/sessions.py:1249",
    "unit": "acp_adapter/",
    "detail": "handler delete_session_endpoint; relative to a mount prefix that was not read"
   },
@@ -2518,7 +2526,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions",
    "family": "route",
    "name": "GET /api/sessions",
-   "site": "hermes_cli/web_routers/sessions.py:357",
+   "site": "hermes_cli/web_routers/sessions.py:359",
    "unit": "acp_adapter/",
    "detail": "handler get_sessions; relative to a mount prefix that was not read"
   },
@@ -2526,7 +2534,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/empty/count",
    "family": "route",
    "name": "GET /api/sessions/empty/count",
-   "site": "hermes_cli/web_routers/sessions.py:730",
+   "site": "hermes_cli/web_routers/sessions.py:732",
    "unit": "acp_adapter/",
    "detail": "handler count_empty_sessions_endpoint; relative to a mount prefix that was not read"
   },
@@ -2534,7 +2542,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/search",
    "family": "route",
    "name": "GET /api/sessions/search",
-   "site": "hermes_cli/web_routers/sessions.py:469",
+   "site": "hermes_cli/web_routers/sessions.py:471",
    "unit": "acp_adapter/",
    "detail": "handler search_sessions; relative to a mount prefix that was not read"
   },
@@ -2542,7 +2550,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/stats",
    "family": "route",
    "name": "GET /api/sessions/stats",
-   "site": "hermes_cli/web_routers/sessions.py:764",
+   "site": "hermes_cli/web_routers/sessions.py:766",
    "unit": "acp_adapter/",
    "detail": "handler get_session_stats; relative to a mount prefix that was not read"
   },
@@ -2550,7 +2558,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/{session_id}",
    "family": "route",
    "name": "GET /api/sessions/{session_id}",
-   "site": "hermes_cli/web_routers/sessions.py:788",
+   "site": "hermes_cli/web_routers/sessions.py:790",
    "unit": "acp_adapter/",
    "detail": "handler get_session_detail; relative to a mount prefix that was not read"
   },
@@ -2558,7 +2566,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/{session_id}/export",
    "family": "route",
    "name": "GET /api/sessions/{session_id}/export",
-   "site": "hermes_cli/web_routers/sessions.py:1339",
+   "site": "hermes_cli/web_routers/sessions.py:1349",
    "unit": "acp_adapter/",
    "detail": "handler export_session_endpoint; relative to a mount prefix that was not read"
   },
@@ -2566,7 +2574,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/{session_id}/latest-descendant",
    "family": "route",
    "name": "GET /api/sessions/{session_id}/latest-descendant",
-   "site": "hermes_cli/web_routers/sessions.py:853",
+   "site": "hermes_cli/web_routers/sessions.py:860",
    "unit": "acp_adapter/",
    "detail": "handler get_session_latest_descendant; relative to a mount prefix that was not read"
   },
@@ -2574,7 +2582,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/{session_id}/messages",
    "family": "route",
    "name": "GET /api/sessions/{session_id}/messages",
-   "site": "hermes_cli/web_routers/sessions.py:1060",
+   "site": "hermes_cli/web_routers/sessions.py:1069",
    "unit": "acp_adapter/",
    "detail": "handler get_session_messages; relative to a mount prefix that was not read"
   },
@@ -2582,7 +2590,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/{session_id}/messages/around",
    "family": "route",
    "name": "GET /api/sessions/{session_id}/messages/around",
-   "site": "hermes_cli/web_routers/sessions.py:1175",
+   "site": "hermes_cli/web_routers/sessions.py:1185",
    "unit": "acp_adapter/",
    "detail": "handler get_session_messages_around; relative to a mount prefix that was not read"
   },
@@ -2590,7 +2598,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/{session_id}/messages/{message_id}",
    "family": "route",
    "name": "GET /api/sessions/{session_id}/messages/{message_id}",
-   "site": "hermes_cli/web_routers/sessions.py:1202",
+   "site": "hermes_cli/web_routers/sessions.py:1212",
    "unit": "acp_adapter/",
    "detail": "handler get_session_message; relative to a mount prefix that was not read"
   },
@@ -2598,7 +2606,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/{session_id}/mutation-snapshot",
    "family": "route",
    "name": "GET /api/sessions/{session_id}/mutation-snapshot",
-   "site": "hermes_cli/web_routers/sessions.py:832",
+   "site": "hermes_cli/web_routers/sessions.py:839",
    "unit": "acp_adapter/",
    "detail": "handler get_session_mutation_snapshot; relative to a mount prefix that was not read"
   },
@@ -2606,7 +2614,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#GET /api/sessions/{session_id}/timeline",
    "family": "route",
    "name": "GET /api/sessions/{session_id}/timeline",
-   "site": "hermes_cli/web_routers/sessions.py:1150",
+   "site": "hermes_cli/web_routers/sessions.py:1160",
    "unit": "acp_adapter/",
    "detail": "handler get_session_timeline; relative to a mount prefix that was not read"
   },
@@ -2614,7 +2622,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#PATCH /api/sessions/{session_id}",
    "family": "route",
    "name": "PATCH /api/sessions/{session_id}",
-   "site": "hermes_cli/web_routers/sessions.py:1320",
+   "site": "hermes_cli/web_routers/sessions.py:1330",
    "unit": "acp_adapter/",
    "detail": "handler rename_session_endpoint; relative to a mount prefix that was not read"
   },
@@ -2622,7 +2630,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#POST /api/sessions/bulk-delete",
    "family": "route",
    "name": "POST /api/sessions/bulk-delete",
-   "site": "hermes_cli/web_routers/sessions.py:672",
+   "site": "hermes_cli/web_routers/sessions.py:674",
    "unit": "acp_adapter/",
    "detail": "handler bulk_delete_sessions_endpoint; relative to a mount prefix that was not read"
   },
@@ -2630,7 +2638,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#POST /api/sessions/import",
    "family": "route",
    "name": "POST /api/sessions/import",
-   "site": "hermes_cli/web_routers/sessions.py:711",
+   "site": "hermes_cli/web_routers/sessions.py:713",
    "unit": "acp_adapter/",
    "detail": "handler import_sessions_endpoint; relative to a mount prefix that was not read"
   },
@@ -2638,7 +2646,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#POST /api/sessions/owner-backfill",
    "family": "route",
    "name": "POST /api/sessions/owner-backfill",
-   "site": "hermes_cli/web_routers/sessions.py:1284",
+   "site": "hermes_cli/web_routers/sessions.py:1294",
    "unit": "acp_adapter/",
    "detail": "handler backfill_session_owner_profiles; relative to a mount prefix that was not read"
   },
@@ -2646,7 +2654,7 @@
    "id": "route:hermes_cli/web_routers/sessions.py#POST /api/sessions/prune",
    "family": "route",
    "name": "POST /api/sessions/prune",
-   "site": "hermes_cli/web_routers/sessions.py:1374",
+   "site": "hermes_cli/web_routers/sessions.py:1384",
    "unit": "acp_adapter/",
    "detail": "handler prune_sessions_endpoint; relative to a mount prefix that was not read"
   },
@@ -2670,7 +2678,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#GET /api/skills",
    "family": "route",
    "name": "GET /api/skills",
-   "site": "hermes_cli/web_routers/skills.py:366",
+   "site": "hermes_cli/web_routers/skills.py:387",
    "unit": "acp_adapter/",
    "detail": "handler get_skills; relative to a mount prefix that was not read"
   },
@@ -2678,7 +2686,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#GET /api/skills/content",
    "family": "route",
    "name": "GET /api/skills/content",
-   "site": "hermes_cli/web_routers/skills.py:459",
+   "site": "hermes_cli/web_routers/skills.py:490",
    "unit": "acp_adapter/",
    "detail": "handler get_skill_content; relative to a mount prefix that was not read"
   },
@@ -2686,7 +2694,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#GET /api/skills/hub/official",
    "family": "route",
    "name": "GET /api/skills/hub/official",
-   "site": "hermes_cli/web_routers/skills.py:147",
+   "site": "hermes_cli/web_routers/skills.py:143",
    "unit": "acp_adapter/",
    "detail": "handler list_official_skills; relative to a mount prefix that was not read"
   },
@@ -2694,7 +2702,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#GET /api/skills/hub/preview",
    "family": "route",
    "name": "GET /api/skills/hub/preview",
-   "site": "hermes_cli/web_routers/skills.py:251",
+   "site": "hermes_cli/web_routers/skills.py:272",
    "unit": "acp_adapter/",
    "detail": "handler preview_skill_hub; relative to a mount prefix that was not read"
   },
@@ -2702,7 +2710,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#GET /api/skills/hub/scan",
    "family": "route",
    "name": "GET /api/skills/hub/scan",
-   "site": "hermes_cli/web_routers/skills.py:289",
+   "site": "hermes_cli/web_routers/skills.py:310",
    "unit": "acp_adapter/",
    "detail": "handler scan_skill_hub; relative to a mount prefix that was not read"
   },
@@ -2710,7 +2718,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#GET /api/skills/hub/search",
    "family": "route",
    "name": "GET /api/skills/hub/search",
-   "site": "hermes_cli/web_routers/skills.py:209",
+   "site": "hermes_cli/web_routers/skills.py:208",
    "unit": "acp_adapter/",
    "detail": "handler search_skills_hub; relative to a mount prefix that was not read"
   },
@@ -2718,7 +2726,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#GET /api/skills/hub/sources",
    "family": "route",
    "name": "GET /api/skills/hub/sources",
-   "site": "hermes_cli/web_routers/skills.py:171",
+   "site": "hermes_cli/web_routers/skills.py:167",
    "unit": "acp_adapter/",
    "detail": "handler list_skills_hub_sources; relative to a mount prefix that was not read"
   },
@@ -2726,7 +2734,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#GET /api/skills/hub/updates",
    "family": "route",
    "name": "GET /api/skills/hub/updates",
-   "site": "hermes_cli/web_routers/skills.py:141",
+   "site": "hermes_cli/web_routers/skills.py:137",
    "unit": "acp_adapter/",
    "detail": "handler list_skill_hub_updates; relative to a mount prefix that was not read"
   },
@@ -2734,23 +2742,39 @@
    "id": "route:hermes_cli/web_routers/skills.py#POST /api/skills",
    "family": "route",
    "name": "POST /api/skills",
-   "site": "hermes_cli/web_routers/skills.py:480",
+   "site": "hermes_cli/web_routers/skills.py:511",
    "unit": "acp_adapter/",
    "detail": "handler create_skill; relative to a mount prefix that was not read"
+  },
+  {
+   "id": "route:hermes_cli/web_routers/skills.py#POST /api/skills/hub/confirm",
+   "family": "route",
+   "name": "POST /api/skills/hub/confirm",
+   "site": "hermes_cli/web_routers/skills.py:31",
+   "unit": "acp_adapter/",
+   "detail": "handler missing_extension; relative to a mount prefix that was not read"
   },
   {
    "id": "route:hermes_cli/web_routers/skills.py#POST /api/skills/hub/install",
    "family": "route",
    "name": "POST /api/skills/hub/install",
-   "site": "hermes_cli/web_routers/skills.py:99",
+   "site": "hermes_cli/web_routers/skills.py:95",
    "unit": "acp_adapter/",
    "detail": "handler install_skill_hub; relative to a mount prefix that was not read"
+  },
+  {
+   "id": "route:hermes_cli/web_routers/skills.py#POST /api/skills/hub/review",
+   "family": "route",
+   "name": "POST /api/skills/hub/review",
+   "site": "hermes_cli/web_routers/skills.py:30",
+   "unit": "acp_adapter/",
+   "detail": "handler missing_extension; relative to a mount prefix that was not read"
   },
   {
    "id": "route:hermes_cli/web_routers/skills.py#POST /api/skills/hub/uninstall",
    "family": "route",
    "name": "POST /api/skills/hub/uninstall",
-   "site": "hermes_cli/web_routers/skills.py:109",
+   "site": "hermes_cli/web_routers/skills.py:105",
    "unit": "acp_adapter/",
    "detail": "handler uninstall_skill_hub; relative to a mount prefix that was not read"
   },
@@ -2758,7 +2782,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#POST /api/skills/hub/update",
    "family": "route",
    "name": "POST /api/skills/hub/update",
-   "site": "hermes_cli/web_routers/skills.py:119",
+   "site": "hermes_cli/web_routers/skills.py:115",
    "unit": "acp_adapter/",
    "detail": "handler update_skills_hub; relative to a mount prefix that was not read"
   },
@@ -2766,7 +2790,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#PUT /api/skills/content",
    "family": "route",
    "name": "PUT /api/skills/content",
-   "site": "hermes_cli/web_routers/skills.py:495",
+   "site": "hermes_cli/web_routers/skills.py:526",
    "unit": "acp_adapter/",
    "detail": "handler update_skill_content; relative to a mount prefix that was not read"
   },
@@ -2774,7 +2798,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#PUT /api/skills/lock",
    "family": "route",
    "name": "PUT /api/skills/lock",
-   "site": "hermes_cli/web_routers/skills.py:418",
+   "site": "hermes_cli/web_routers/skills.py:445",
    "unit": "acp_adapter/",
    "detail": "handler lock_skill; relative to a mount prefix that was not read"
   },
@@ -2782,7 +2806,7 @@
    "id": "route:hermes_cli/web_routers/skills.py#PUT /api/skills/toggle",
    "family": "route",
    "name": "PUT /api/skills/toggle",
-   "site": "hermes_cli/web_routers/skills.py:441",
+   "site": "hermes_cli/web_routers/skills.py:468",
    "unit": "acp_adapter/",
    "detail": "handler toggle_skill; relative to a mount prefix that was not read"
   },
@@ -2790,7 +2814,7 @@
    "id": "route:hermes_cli/web_routers/status.py#DELETE /api/learning/node",
    "family": "route",
    "name": "DELETE /api/learning/node",
-   "site": "hermes_cli/web_routers/status.py:981",
+   "site": "hermes_cli/web_routers/status.py:902",
    "unit": "acp_adapter/",
    "detail": "handler delete_learning_node; relative to a mount prefix that was not read"
   },
@@ -2798,7 +2822,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/curator",
    "family": "route",
    "name": "GET /api/curator",
-   "site": "hermes_cli/web_routers/status.py:899",
+   "site": "hermes_cli/web_routers/status.py:820",
    "unit": "acp_adapter/",
    "detail": "handler get_curator_status; relative to a mount prefix that was not read"
   },
@@ -2806,7 +2830,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/health",
    "family": "route",
    "name": "GET /api/health",
-   "site": "hermes_cli/web_routers/status.py:157",
+   "site": "hermes_cli/web_routers/status.py:161",
    "unit": "acp_adapter/",
    "detail": "handler get_health; relative to a mount prefix that was not read"
   },
@@ -2814,7 +2838,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/health/idle",
    "family": "route",
    "name": "GET /api/health/idle",
-   "site": "hermes_cli/web_routers/status.py:200",
+   "site": "hermes_cli/web_routers/status.py:204",
    "unit": "acp_adapter/",
    "detail": "handler get_health_idle; relative to a mount prefix that was not read"
   },
@@ -2822,7 +2846,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/host/identity",
    "family": "route",
    "name": "GET /api/host/identity",
-   "site": "hermes_cli/web_routers/status.py:171",
+   "site": "hermes_cli/web_routers/status.py:175",
    "unit": "acp_adapter/",
    "detail": "handler get_host_identity; relative to a mount prefix that was not read"
   },
@@ -2830,7 +2854,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/learning/graph",
    "family": "route",
    "name": "GET /api/learning/graph",
-   "site": "hermes_cli/web_routers/status.py:947",
+   "site": "hermes_cli/web_routers/status.py:868",
    "unit": "acp_adapter/",
    "detail": "handler get_learning_graph; relative to a mount prefix that was not read"
   },
@@ -2838,7 +2862,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/learning/node",
    "family": "route",
    "name": "GET /api/learning/node",
-   "site": "hermes_cli/web_routers/status.py:974",
+   "site": "hermes_cli/web_routers/status.py:895",
    "unit": "acp_adapter/",
    "detail": "handler get_learning_node; relative to a mount prefix that was not read"
   },
@@ -2846,7 +2870,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/logs",
    "family": "route",
    "name": "GET /api/logs",
-   "site": "hermes_cli/web_routers/status.py:1099",
+   "site": "hermes_cli/web_routers/status.py:1020",
    "unit": "acp_adapter/",
    "detail": "handler get_logs; relative to a mount prefix that was not read"
   },
@@ -2854,7 +2878,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/portal",
    "family": "route",
    "name": "GET /api/portal",
-   "site": "hermes_cli/web_routers/status.py:1003",
+   "site": "hermes_cli/web_routers/status.py:924",
    "unit": "acp_adapter/",
    "detail": "handler get_portal_status; relative to a mount prefix that was not read"
   },
@@ -2862,7 +2886,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/ssh/ownership",
    "family": "route",
    "name": "GET /api/ssh/ownership",
-   "site": "hermes_cli/web_routers/status.py:147",
+   "site": "hermes_cli/web_routers/status.py:151",
    "unit": "acp_adapter/",
    "detail": "handler get_ssh_ownership; relative to a mount prefix that was not read"
   },
@@ -2870,7 +2894,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/status",
    "family": "route",
    "name": "GET /api/status",
-   "site": "hermes_cli/web_routers/status.py:666",
+   "site": "hermes_cli/web_routers/status.py:587",
    "unit": "acp_adapter/",
    "detail": "handler get_status; relative to a mount prefix that was not read"
   },
@@ -2878,7 +2902,7 @@
    "id": "route:hermes_cli/web_routers/status.py#GET /api/system/stats",
    "family": "route",
    "name": "GET /api/system/stats",
-   "site": "hermes_cli/web_routers/status.py:839",
+   "site": "hermes_cli/web_routers/status.py:760",
    "unit": "acp_adapter/",
    "detail": "handler get_system_stats; relative to a mount prefix that was not read"
   },
@@ -2886,7 +2910,7 @@
    "id": "route:hermes_cli/web_routers/status.py#POST /api/curator/run",
    "family": "route",
    "name": "POST /api/curator/run",
-   "site": "hermes_cli/web_routers/status.py:938",
+   "site": "hermes_cli/web_routers/status.py:859",
    "unit": "acp_adapter/",
    "detail": "handler run_curator; relative to a mount prefix that was not read"
   },
@@ -2894,7 +2918,7 @@
    "id": "route:hermes_cli/web_routers/status.py#POST /api/health/retirement",
    "family": "route",
    "name": "POST /api/health/retirement",
-   "site": "hermes_cli/web_routers/status.py:210",
+   "site": "hermes_cli/web_routers/status.py:214",
    "unit": "acp_adapter/",
    "detail": "handler post_health_retirement; relative to a mount prefix that was not read"
   },
@@ -2902,7 +2926,7 @@
    "id": "route:hermes_cli/web_routers/status.py#POST /api/ops/config-migrate",
    "family": "route",
    "name": "POST /api/ops/config-migrate",
-   "site": "hermes_cli/web_routers/status.py:1063",
+   "site": "hermes_cli/web_routers/status.py:984",
    "unit": "acp_adapter/",
    "detail": "handler run_config_migrate; relative to a mount prefix that was not read"
   },
@@ -2910,7 +2934,7 @@
    "id": "route:hermes_cli/web_routers/status.py#POST /api/ops/debug-share",
    "family": "route",
    "name": "POST /api/ops/debug-share",
-   "site": "hermes_cli/web_routers/status.py:1068",
+   "site": "hermes_cli/web_routers/status.py:989",
    "unit": "acp_adapter/",
    "detail": "handler run_debug_share_endpoint; relative to a mount prefix that was not read"
   },
@@ -2918,7 +2942,7 @@
    "id": "route:hermes_cli/web_routers/status.py#POST /api/ops/dump",
    "family": "route",
    "name": "POST /api/ops/dump",
-   "site": "hermes_cli/web_routers/status.py:1058",
+   "site": "hermes_cli/web_routers/status.py:979",
    "unit": "acp_adapter/",
    "detail": "handler run_dump; relative to a mount prefix that was not read"
   },
@@ -2926,7 +2950,7 @@
    "id": "route:hermes_cli/web_routers/status.py#POST /api/ops/prompt-size",
    "family": "route",
    "name": "POST /api/ops/prompt-size",
-   "site": "hermes_cli/web_routers/status.py:1053",
+   "site": "hermes_cli/web_routers/status.py:974",
    "unit": "acp_adapter/",
    "detail": "handler run_prompt_size; relative to a mount prefix that was not read"
   },
@@ -2934,7 +2958,7 @@
    "id": "route:hermes_cli/web_routers/status.py#PUT /api/curator/paused",
    "family": "route",
    "name": "PUT /api/curator/paused",
-   "site": "hermes_cli/web_routers/status.py:919",
+   "site": "hermes_cli/web_routers/status.py:840",
    "unit": "acp_adapter/",
    "detail": "handler set_curator_paused; relative to a mount prefix that was not read"
   },
@@ -2942,7 +2966,7 @@
    "id": "route:hermes_cli/web_routers/status.py#PUT /api/learning/node",
    "family": "route",
    "name": "PUT /api/learning/node",
-   "site": "hermes_cli/web_routers/status.py:992",
+   "site": "hermes_cli/web_routers/status.py:913",
    "unit": "acp_adapter/",
    "detail": "handler update_learning_node; relative to a mount prefix that was not read"
   },
@@ -3230,7 +3254,7 @@
    "id": "route:hermes_cli/web_server_dashboard.py#DELETE /api/plugins/{name}/{path:path}",
    "family": "route",
    "name": "DELETE /api/plugins/{name}/{path:path}",
-   "site": "hermes_cli/web_server_dashboard.py:1471",
+   "site": "hermes_cli/web_server_dashboard.py:1476",
    "unit": "acp_adapter/",
    "detail": "handler _plugin_api_hot_mount"
   },
@@ -3238,7 +3262,7 @@
    "id": "route:hermes_cli/web_server_dashboard.py#GET /api/plugins/{name}/{path:path}",
    "family": "route",
    "name": "GET /api/plugins/{name}/{path:path}",
-   "site": "hermes_cli/web_server_dashboard.py:1471",
+   "site": "hermes_cli/web_server_dashboard.py:1476",
    "unit": "acp_adapter/",
    "detail": "handler _plugin_api_hot_mount"
   },
@@ -3246,7 +3270,7 @@
    "id": "route:hermes_cli/web_server_dashboard.py#GET /assets/{filename}.css",
    "family": "route",
    "name": "GET /assets/{filename}.css",
-   "site": "hermes_cli/web_server_dashboard.py:267",
+   "site": "hermes_cli/web_server_dashboard.py:272",
    "unit": "acp_adapter/",
    "detail": "handler serve_css"
   },
@@ -3262,7 +3286,7 @@
    "id": "route:hermes_cli/web_server_dashboard.py#GET /{full_path:path}~2",
    "family": "route",
    "name": "GET /{full_path:path}",
-   "site": "hermes_cli/web_server_dashboard.py:311",
+   "site": "hermes_cli/web_server_dashboard.py:316",
    "unit": "acp_adapter/",
    "detail": "handler serve_spa"
   },
@@ -3270,7 +3294,7 @@
    "id": "route:hermes_cli/web_server_dashboard.py#HEAD /api/plugins/{name}/{path:path}",
    "family": "route",
    "name": "HEAD /api/plugins/{name}/{path:path}",
-   "site": "hermes_cli/web_server_dashboard.py:1471",
+   "site": "hermes_cli/web_server_dashboard.py:1476",
    "unit": "acp_adapter/",
    "detail": "handler _plugin_api_hot_mount"
   },
@@ -3278,7 +3302,7 @@
    "id": "route:hermes_cli/web_server_dashboard.py#OPTIONS /api/plugins/{name}/{path:path}",
    "family": "route",
    "name": "OPTIONS /api/plugins/{name}/{path:path}",
-   "site": "hermes_cli/web_server_dashboard.py:1471",
+   "site": "hermes_cli/web_server_dashboard.py:1476",
    "unit": "acp_adapter/",
    "detail": "handler _plugin_api_hot_mount"
   },
@@ -3286,7 +3310,7 @@
    "id": "route:hermes_cli/web_server_dashboard.py#PATCH /api/plugins/{name}/{path:path}",
    "family": "route",
    "name": "PATCH /api/plugins/{name}/{path:path}",
-   "site": "hermes_cli/web_server_dashboard.py:1471",
+   "site": "hermes_cli/web_server_dashboard.py:1476",
    "unit": "acp_adapter/",
    "detail": "handler _plugin_api_hot_mount"
   },
@@ -3294,7 +3318,7 @@
    "id": "route:hermes_cli/web_server_dashboard.py#POST /api/plugins/{name}/{path:path}",
    "family": "route",
    "name": "POST /api/plugins/{name}/{path:path}",
-   "site": "hermes_cli/web_server_dashboard.py:1471",
+   "site": "hermes_cli/web_server_dashboard.py:1476",
    "unit": "acp_adapter/",
    "detail": "handler _plugin_api_hot_mount"
   },
@@ -3302,7 +3326,7 @@
    "id": "route:hermes_cli/web_server_dashboard.py#PUT /api/plugins/{name}/{path:path}",
    "family": "route",
    "name": "PUT /api/plugins/{name}/{path:path}",
-   "site": "hermes_cli/web_server_dashboard.py:1471",
+   "site": "hermes_cli/web_server_dashboard.py:1476",
    "unit": "acp_adapter/",
    "detail": "handler _plugin_api_hot_mount"
   },
@@ -3814,7 +3838,7 @@
    "id": "route:plugins/platforms/teams/adapter.py#GET /health",
    "family": "route",
    "name": "GET /health",
-   "site": "plugins/platforms/teams/adapter.py:626",
+   "site": "plugins/platforms/teams/adapter.py:631",
    "unit": "plugins/platforms/teams/",
    "detail": "handler lambda _: web.Response(text=\"ok\")"
   }

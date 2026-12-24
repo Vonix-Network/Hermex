@@ -2509,6 +2509,55 @@ impl Agent {
         provider: &dyn Provider,
         options: &AgentToolOptions,
     ) -> Result<(String, UsageRecord), AppError> {
+        self.chat_existing_with_tools_options_and_provider_current_turn_with_usage_inner(
+            session_id,
+            message,
+            provider,
+            options,
+            CompletionMode::NonStreaming,
+            &mut no_events,
+        )
+    }
+
+    /// Streaming variant of
+    /// [`Self::chat_existing_with_tools_options_and_provider_current_turn_with_usage`].
+    ///
+    /// Uses the same current-prompt-only provider contract and durable final assistant commit
+    /// while forwarding native provider text deltas as [`TurnEvent::TextDelta`].
+    pub fn chat_existing_with_tools_options_and_provider_current_turn_with_usage_streaming(
+        &self,
+        session_id: &str,
+        message: &str,
+        provider: &dyn Provider,
+        options: &AgentToolOptions,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<(String, UsageRecord), AppError> {
+        let result = self
+            .chat_existing_with_tools_options_and_provider_current_turn_with_usage_inner(
+                session_id,
+                message,
+                provider,
+                options,
+                CompletionMode::Streaming,
+                emit,
+            );
+        if let Err(error) = &result {
+            let _ = emit(TurnEvent::Error {
+                message: error.to_string(),
+            });
+        }
+        result
+    }
+
+    fn chat_existing_with_tools_options_and_provider_current_turn_with_usage_inner(
+        &self,
+        session_id: &str,
+        message: &str,
+        provider: &dyn Provider,
+        options: &AgentToolOptions,
+        mode: CompletionMode,
+        emit: &mut dyn FnMut(TurnEvent) -> Result<(), AppError>,
+    ) -> Result<(String, UsageRecord), AppError> {
         self.validate_existing_tool_turn(session_id, message, options)?;
         self.store.append_message(session_id, "user", message)?;
         self.run_tool_turn(
@@ -2517,9 +2566,9 @@ impl Agent {
             provider,
             &self.route,
             options,
-            CompletionMode::NonStreaming,
+            mode,
             false,
-            &mut no_events,
+            emit,
         )
     }
 
@@ -3445,6 +3494,8 @@ mod tests {
 
         assert!(error.to_string().contains("streaming"));
         assert_eq!(agent.sessions(10).unwrap()[0].message_count, 1);
+        // The agent's store holds the SQLite handle; close it before deleting the temp root.
+        drop(agent);
         fs::remove_dir_all(root).unwrap();
     }
 }

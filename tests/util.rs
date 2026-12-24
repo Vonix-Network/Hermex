@@ -6,11 +6,19 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static SCRATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+fn set_fixture_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("fixture mode");
+}
+
+#[cfg(not(unix))]
+fn set_fixture_mode(_path: &Path, _mode: u32) {}
 
 fn scratch(tag: &str) -> PathBuf {
     let base = match option_env!("CARGO_TARGET_TMPDIR") {
@@ -21,7 +29,7 @@ fn scratch(tag: &str) -> PathBuf {
     let path = base.join(format!("util-{tag}-{}-{sequence}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).expect("scratch directory");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("scratch mode");
+    set_fixture_mode(&path, 0o700);
     path
 }
 
@@ -42,87 +50,119 @@ mod paths {
     use super::*;
     use hermes_agent_rs::util::paths::{self, PathError};
 
+    fn abs(posix: &str) -> String {
+        if cfg!(windows) {
+            format!("C:\\{}", posix.trim_start_matches('/').replace('/', "\\"))
+        } else {
+            posix.to_owned()
+        }
+    }
+
+    fn abs_path(posix: &str) -> PathBuf {
+        PathBuf::from(abs(posix))
+    }
+
+    fn user_home() -> PathBuf {
+        abs_path("/home/u")
+    }
+
+    fn default_home_name() -> &'static str {
+        if cfg!(windows) {
+            ".hermex"
+        } else {
+            ".hermes"
+        }
+    }
+
     #[test]
     fn default_layout_uses_dot_hermes_under_user_home() {
         let env = lookup(&[]);
-        let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/u/.hermes"));
+        let home = user_home();
+        let layout = paths::resolve(&env, &home, None).unwrap();
+        let expected_home = home.join(default_home_name());
+        assert_eq!(layout.home, expected_home);
         assert_eq!(layout.root, layout.home);
         assert_eq!(layout.profile, None);
-        assert_eq!(layout.state_dir, PathBuf::from("/home/u/.hermes/state"));
-        assert_eq!(layout.cache_dir, PathBuf::from("/home/u/.hermes/cache"));
+        assert_eq!(layout.state_dir, expected_home.join("state"));
+        assert_eq!(layout.cache_dir, expected_home.join("cache"));
         assert_eq!(
             layout.scratch_dir,
-            PathBuf::from("/home/u/.hermes/cache/scratch")
+            expected_home.join("cache").join("scratch")
         );
-        assert_eq!(
-            layout.config_path,
-            PathBuf::from("/home/u/.hermes/config.yaml")
-        );
-        assert_eq!(layout.env_path, PathBuf::from("/home/u/.hermes/.env"));
-        assert_eq!(
-            layout.sessions_dir,
-            PathBuf::from("/home/u/.hermes/sessions")
-        );
+        assert_eq!(layout.config_path, expected_home.join("config.yaml"));
+        assert_eq!(layout.env_path, expected_home.join(".env"));
+        assert_eq!(layout.sessions_dir, expected_home.join("sessions"));
     }
 
     #[test]
     fn data_dir_suffix_only_affects_the_platform_default() {
+        let home = user_home();
         let env = lookup(&[("HERMES_DATA_DIR_SUFFIX", "-dev")]);
-        let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/u/.hermes-dev"));
+        let layout = paths::resolve(&env, &home, None).unwrap();
+        assert_eq!(
+            layout.home,
+            home.join(format!("{}-dev", default_home_name()))
+        );
 
-        let env = lookup(&[
+        let srv_home = abs("/srv/hermes");
+        let entries = [
             ("HERMES_DATA_DIR_SUFFIX", "-dev"),
-            ("HERMES_HOME", "/srv/hermes"),
-        ]);
-        let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/srv/hermes"));
+            ("HERMES_HOME", srv_home.as_str()),
+        ];
+        let env = lookup(&entries);
+        let layout = paths::resolve(&env, &home, None).unwrap();
+        assert_eq!(layout.home, abs_path("/srv/hermes"));
     }
 
     #[test]
     fn hermes_home_env_wins_over_default_and_profile_suffix_is_split() {
-        let env = lookup(&[("HERMES_HOME", "/srv/hermes/profiles/work")]);
-        let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/srv/hermes/profiles/work"));
-        assert_eq!(layout.root, PathBuf::from("/srv/hermes"));
+        let profile_home = abs("/srv/hermes/profiles/work");
+        let entries = [("HERMES_HOME", profile_home.as_str())];
+        let env = lookup(&entries);
+        let layout = paths::resolve(&env, &user_home(), None).unwrap();
+        assert_eq!(layout.home, abs_path("/srv/hermes/profiles/work"));
+        assert_eq!(layout.root, abs_path("/srv/hermes"));
         assert_eq!(layout.profile.as_deref(), Some("work"));
         assert_eq!(
             layout.state_dir,
-            PathBuf::from("/srv/hermes/profiles/work/state")
+            abs_path("/srv/hermes/profiles/work/state")
         );
     }
 
     #[test]
     fn home_expansion_uses_the_injected_environment_only() {
-        let env = lookup(&[("HOME", "/home/injected"), ("NAME", "work")]);
-        let layout = paths::resolve(&env, Path::new("/home/real"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/real/.hermes"));
+        let real_home = abs_path("/home/real");
+        let injected = abs("/home/injected");
+        let entries = [("HOME", injected.as_str()), ("NAME", "work")];
+        let env = lookup(&entries);
+        let layout = paths::resolve(&env, &real_home, None).unwrap();
+        assert_eq!(layout.home, real_home.join(default_home_name()));
 
-        let env = lookup(&[("HOME", "/home/injected"), ("NAME", "work")]);
-        let layout =
-            paths::resolve(&env, Path::new("/home/real"), Some("~/profiles/$NAME")).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/real/profiles/work"));
+        let env = lookup(&entries);
+        let layout = paths::resolve(&env, &real_home, Some("~/profiles/$NAME")).unwrap();
+        assert_eq!(layout.home, real_home.join("profiles").join("work"));
 
-        let env = lookup(&[("HOME", "/home/injected"), ("NAME", "work")]);
-        let layout = paths::resolve(&env, Path::new("/home/real"), Some("${HOME}/h")).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/injected/h"));
+        let env = lookup(&entries);
+        let layout = paths::resolve(&env, &real_home, Some("${HOME}/h")).unwrap();
+        assert_eq!(layout.home, Path::new(&injected).join("h"));
 
-        let env = lookup(&[("HOME", "/home/injected")]);
-        let layout = paths::resolve(&env, Path::new("/home/real"), Some("%HOME%/win")).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/injected/win"));
+        let entries = [("HOME", injected.as_str())];
+        let env = lookup(&entries);
+        let layout = paths::resolve(&env, &real_home, Some("%HOME%/win")).unwrap();
+        assert_eq!(layout.home, Path::new(&injected).join("win"));
     }
 
     #[test]
     fn relative_and_undefined_homes_are_refused() {
+        let home = user_home();
         let env = lookup(&[]);
         assert_eq!(
-            paths::resolve(&env, Path::new("/home/u"), Some("relative/dir")),
+            paths::resolve(&env, &home, Some("relative/dir")),
             Err(PathError::Relative("home", PathBuf::from("relative/dir")))
         );
         let env = lookup(&[]);
         assert_eq!(
-            paths::resolve(&env, Path::new("/home/u"), Some("${MISSING}/x")),
+            paths::resolve(&env, &home, Some("${MISSING}/x")),
             Err(PathError::UndefinedVariable("MISSING".into()))
         );
         let env = lookup(&[]);
@@ -131,99 +171,96 @@ mod paths {
 
     #[test]
     fn whitespace_only_hermes_home_is_unset() {
+        let home = user_home();
         let env = lookup(&[("HERMES_HOME", "   ")]);
-        let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-        assert_eq!(layout.home, PathBuf::from("/home/u/.hermes"));
+        let layout = paths::resolve(&env, &home, None).unwrap();
+        assert_eq!(layout.home, home.join(default_home_name()));
     }
 
     #[test]
     fn state_cache_and_scratch_precedence_table() {
-        let cases: [(&[(&str, &str)], &str, &str, &str); 5] = [
+        let home = user_home();
+        let default_home = home.join(default_home_name());
+        let xdg_state = abs("/xdg/state");
+        let xdg_cache = abs("/xdg/cache");
+        let explicit_state = abs("/explicit/state");
+        let explicit_cache = abs("/explicit/cache");
+        let explicit_scratch = abs("/explicit/scratch");
+        let s = abs("/s");
+        let c = abs("/c");
+        let sc = abs("/sc");
+        let cases: [(&[(&str, &str)], PathBuf, PathBuf, PathBuf); 5] = [
             (
                 &[],
-                "/home/u/.hermes/state",
-                "/home/u/.hermes/cache",
-                "/home/u/.hermes/cache/scratch",
+                default_home.join("state"),
+                default_home.join("cache"),
+                default_home.join("cache").join("scratch"),
             ),
             (
                 &[
-                    ("XDG_STATE_HOME", "/xdg/state"),
-                    ("XDG_CACHE_HOME", "/xdg/cache"),
+                    ("XDG_STATE_HOME", &xdg_state),
+                    ("XDG_CACHE_HOME", &xdg_cache),
                 ],
-                "/xdg/state/hermes",
-                "/xdg/cache/hermes",
-                "/xdg/cache/hermes/scratch",
+                abs_path("/xdg/state/hermes"),
+                abs_path("/xdg/cache/hermes"),
+                abs_path("/xdg/cache/hermes/scratch"),
             ),
             (
                 &[
-                    ("XDG_STATE_HOME", "/xdg/state"),
-                    ("XDG_CACHE_HOME", "/xdg/cache"),
-                    ("HERMES_STATE_DIR", "/explicit/state"),
+                    ("XDG_STATE_HOME", &xdg_state),
+                    ("XDG_CACHE_HOME", &xdg_cache),
+                    ("HERMES_STATE_DIR", &explicit_state),
                 ],
-                "/explicit/state",
-                "/xdg/cache/hermes",
-                "/xdg/cache/hermes/scratch",
+                abs_path("/explicit/state"),
+                abs_path("/xdg/cache/hermes"),
+                abs_path("/xdg/cache/hermes/scratch"),
             ),
             (
                 &[
                     ("XDG_STATE_HOME", "relative/ignored"),
-                    ("XDG_CACHE_HOME", "/xdg/cache"),
-                    ("HERMES_CACHE_DIR", "/explicit/cache"),
-                    ("HERMES_SCRATCH", "/explicit/scratch"),
+                    ("XDG_CACHE_HOME", &xdg_cache),
+                    ("HERMES_CACHE_DIR", &explicit_cache),
+                    ("HERMES_SCRATCH", &explicit_scratch),
                 ],
-                "/home/u/.hermes/state",
-                "/explicit/cache",
-                "/explicit/scratch",
+                default_home.join("state"),
+                abs_path("/explicit/cache"),
+                abs_path("/explicit/scratch"),
             ),
             (
                 &[
-                    ("HERMES_STATE_DIR", "/s"),
-                    ("HERMES_CACHE_DIR", "/c"),
-                    ("HERMES_SCRATCH", "/sc"),
+                    ("HERMES_STATE_DIR", s.as_str()),
+                    ("HERMES_CACHE_DIR", c.as_str()),
+                    ("HERMES_SCRATCH", sc.as_str()),
                 ],
-                "/s",
-                "/c",
-                "/sc",
+                abs_path("/s"),
+                abs_path("/c"),
+                abs_path("/sc"),
             ),
         ];
         for (env_pairs, state, cache, scratch_dir) in cases {
             let env = lookup(env_pairs);
-            let layout = paths::resolve(&env, Path::new("/home/u"), None).unwrap();
-            assert_eq!(
-                layout.state_dir,
-                PathBuf::from(state),
-                "state for {env_pairs:?}"
-            );
-            assert_eq!(
-                layout.cache_dir,
-                PathBuf::from(cache),
-                "cache for {env_pairs:?}"
-            );
-            assert_eq!(
-                layout.scratch_dir,
-                PathBuf::from(scratch_dir),
-                "scratch for {env_pairs:?}"
-            );
+            let layout = paths::resolve(&env, &home, None).unwrap();
+            assert_eq!(layout.state_dir, state, "state for {env_pairs:?}");
+            assert_eq!(layout.cache_dir, cache, "cache for {env_pairs:?}");
+            assert_eq!(layout.scratch_dir, scratch_dir, "scratch for {env_pairs:?}");
         }
     }
 
     #[test]
     fn explicit_home_beats_env_and_dot_components_are_applied() {
-        let env = lookup(&[("HERMES_HOME", "/from/env")]);
-        let layout = paths::resolve(
-            &env,
-            Path::new("/home/u"),
-            Some("/from/override/../explicit"),
-        )
-        .unwrap();
-        assert_eq!(layout.home, PathBuf::from("/from/explicit"));
-        assert_eq!(layout.root, PathBuf::from("/from/explicit"));
+        let from_env = abs("/from/env");
+        let entries = [("HERMES_HOME", from_env.as_str())];
+        let env = lookup(&entries);
+        let explicit = abs("/from/override/../explicit");
+        let layout = paths::resolve(&env, &user_home(), Some(&explicit)).unwrap();
+        assert_eq!(layout.home, abs_path("/from/explicit"));
+        assert_eq!(layout.root, abs_path("/from/explicit"));
     }
 
     #[test]
     fn relative_dir_overrides_are_refused() {
         let env = lookup(&[("HERMES_SCRATCH", "relative")]);
-        let error = paths::resolve(&env, Path::new("/home/u"), None).unwrap_err();
+        let error = paths::resolve(&env, &user_home(), None).unwrap_err();
         assert_eq!(
             error,
             PathError::Relative("HERMES_SCRATCH", PathBuf::from("relative"))
@@ -232,16 +269,17 @@ mod paths {
 
     #[test]
     fn profile_home_matches_the_layout_rules() {
+        let root = abs_path("/srv/h");
         assert_eq!(
-            paths::profile_home(Path::new("/srv/h"), "default").unwrap(),
-            PathBuf::from("/srv/h")
+            paths::profile_home(&root, "default").unwrap(),
+            abs_path("/srv/h")
         );
         assert_eq!(
-            paths::profile_home(Path::new("/srv/h"), "work").unwrap(),
-            PathBuf::from("/srv/h/profiles/work")
+            paths::profile_home(&root, "work").unwrap(),
+            abs_path("/srv/h/profiles/work")
         );
-        assert!(paths::profile_home(Path::new("/srv/h"), "../escape").is_err());
-        assert!(paths::profile_home(Path::new("/srv/h"), "").is_err());
+        assert!(paths::profile_home(&root, "../escape").is_err());
+        assert!(paths::profile_home(&root, "").is_err());
     }
 }
 
@@ -552,7 +590,6 @@ mod atomic {
     use super::*;
     use hermes_agent_rs::util::atomic::{write_atomic, write_atomic_if_absent, write_atomic_with};
     use std::io::{self, Write};
-    use std::os::unix::fs::PermissionsExt;
 
     fn temp_files(dir: &Path) -> Vec<PathBuf> {
         fs::read_dir(dir)
@@ -573,8 +610,14 @@ mod atomic {
         let target = dir.join("config.yaml");
         write_atomic(&target, b"first").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"first");
-        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        let metadata = fs::metadata(&target).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(not(unix))]
+        assert!(!metadata.permissions().readonly());
         assert!(temp_files(&dir).is_empty());
     }
 
@@ -631,9 +674,8 @@ mod path_safety {
     use super::*;
     use hermes_agent_rs::util::path_safety::{
         has_traversal_component, has_unsafe_path_chars, refuse_windows_form, validate_relative,
-        validate_within_dir, PathSafetyError,
+        validate_windows_path_form, validate_within_dir, PathSafetyError,
     };
-    use std::os::unix::fs::symlink;
 
     #[test]
     fn traversal_and_windows_forms_are_refused() {
@@ -699,7 +741,104 @@ mod path_safety {
     }
 
     #[test]
+    fn windows_native_paths_accept_normal_forms_and_refuse_namespaces() {
+        assert!(validate_windows_path_form(r"C:\Users\hermes\public\index.html").is_ok());
+        assert!(validate_windows_path_form("C:/Users/hermes/public/index.html").is_ok());
+        assert!(validate_windows_path_form(r"nested\file.txt").is_ok());
+        assert_eq!(
+            validate_windows_path_form(r"C:\Users\hermes\public\..\secret.txt"),
+            Err(PathSafetyError::Traversal)
+        );
+        assert_eq!(
+            validate_windows_path_form(r"nested\..\..\secret.txt"),
+            Err(PathSafetyError::Traversal)
+        );
+        for refused in [
+            r"\\?\C:\Users\hermes\public\index.html",
+            r"\\.\pipe\hermes",
+            r"\\server\share\public\index.html",
+            "//server/share/public/index.html",
+            r"\Device\HarddiskVolume1\public\index.html",
+            r"\??\C:\Users\hermes\public\index.html",
+            r"C:relative\index.html",
+            "C:",
+            r"C:\Users\hermes\public\index.html:secret",
+            r"C:\Users\hermes\public\file.txt::$DATA",
+            r"relative\file.txt:stream",
+        ] {
+            let error = validate_windows_path_form(refused).unwrap_err();
+            assert!(
+                matches!(error, PathSafetyError::WindowsPath(_)),
+                "{refused:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_within_dir_accepts_a_normal_absolute_path_inside_root() {
+        let dir = scratch("path-safety-absolute");
+        let root = dir.join("public");
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::write(root.join("index.html"), b"x").unwrap();
+
+        let inside = root.join("index.html");
+        let resolved =
+            validate_within_dir(&inside, &root).expect("native absolute path inside root");
+        assert_eq!(resolved, fs::canonicalize(&inside).unwrap());
+
+        let traversal = root.join("nested").join("..").join("index.html");
+        assert_eq!(
+            validate_within_dir(&traversal, &root),
+            Err(PathSafetyError::Traversal)
+        );
+
+        let outside = dir.join("secret.txt");
+        fs::write(&outside, b"s").unwrap();
+        let escaped = validate_within_dir(&outside, &root).unwrap_err();
+        assert!(matches!(escaped, PathSafetyError::Escape(_)));
+
+        for refused in [
+            r"\\?\C:\Windows\System32\drivers\etc\hosts",
+            r"\\.\pipe\hermes",
+            r"\\server\share\public\index.html",
+            "//server/share/public/index.html",
+            r"C:\Users\hermes\public\index.html:secret",
+        ] {
+            let error = validate_within_dir(Path::new(refused), &root).unwrap_err();
+            assert!(
+                matches!(error, PathSafetyError::WindowsPath(_)),
+                "{refused:?}: {error}"
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_still_refuses_windows_forms_in_validate_within_dir() {
+        let dir = scratch("path-safety-unix-forms");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        for refused in [
+            r"C:\Users\hermes\public\index.html",
+            r"C:relative\index.html",
+            r"\\?\C:\Users\hermes\public\index.html",
+            r"\\server\share\index.html",
+            "//server/share/index.html",
+            r"nested\file.txt",
+        ] {
+            let error = validate_within_dir(Path::new(refused), &root).unwrap_err();
+            assert!(
+                matches!(error, PathSafetyError::WindowsPath(_)),
+                "{refused:?}: {error}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn symlink_escape_is_refused_even_for_a_new_leaf() {
+        use std::os::unix::fs::symlink;
+
         let dir = scratch("path-safety");
         let root = dir.join("root");
         let outside = dir.join("outside");
@@ -731,9 +870,9 @@ mod path_safety {
         let dir = scratch("path-safety-traversal");
         let root = dir.join("root");
         fs::create_dir_all(root.join("sub")).unwrap();
-        let attempt = root.join("sub").join("..").join("..").join("outside");
+        let attempt = Path::new("sub/../../outside");
         assert_eq!(
-            validate_within_dir(&attempt, &root),
+            validate_within_dir(attempt, &root),
             Err(PathSafetyError::Traversal)
         );
     }
@@ -741,7 +880,7 @@ mod path_safety {
     #[test]
     fn missing_root_is_an_io_error() {
         let dir = scratch("path-safety-root");
-        let error = validate_within_dir(&dir.join("x"), &dir.join("missing")).unwrap_err();
+        let error = validate_within_dir(Path::new("x"), &dir.join("missing")).unwrap_err();
         assert!(matches!(error, PathSafetyError::Io(_)));
     }
 }
@@ -949,10 +1088,7 @@ mod url_safety {
 
 mod dirs {
     use super::*;
-    use hermes_agent_rs::util::dirs::{
-        dir_mode, ensure_private_dir, ensure_private_dir_repair, DirError,
-    };
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use hermes_agent_rs::util::dirs::{dir_mode, ensure_private_dir, DirError};
 
     #[test]
     fn creates_the_whole_tree_owner_only() {
@@ -970,12 +1106,15 @@ mod dirs {
         assert!(!ensure_private_dir(&target).unwrap().repaired);
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_and_then_repairs_a_group_readable_state_dir() {
+        use hermes_agent_rs::util::dirs::ensure_private_dir_repair;
+
         let dir = scratch("dirs-repair");
         let target = dir.join("state");
         fs::create_dir(&target).unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        set_fixture_mode(&target, 0o755);
         assert_eq!(
             ensure_private_dir(&target),
             Err(DirError::WorldAccessible {
@@ -989,8 +1128,11 @@ mod dirs {
         assert_eq!(dir_mode(&target).unwrap(), 0o700);
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_a_symlinked_state_dir() {
+        use std::os::unix::fs::symlink;
+
         let dir = scratch("dirs-symlink");
         let real = dir.join("real");
         let link = dir.join("link");

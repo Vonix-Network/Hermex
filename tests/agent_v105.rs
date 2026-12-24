@@ -643,14 +643,16 @@ fn pool_persistence_roundtrip_atomic_and_symlink_refusal() {
     assert_eq!(written.len(), 1);
 
     // Symlink auth.json is refused.
-    let target = home.home.join("real.json");
-    fs::write(&target, "{}").unwrap();
-    let link_home = temp_home("symlink");
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&target, auth_json_path(&link_home)).unwrap();
-    let mut store = Map::new();
-    store.insert("version".into(), json!(1));
-    assert!(write_auth_store(&link_home, &store).is_err());
+    {
+        let target = home.home.join("real.json");
+        fs::write(&target, "{}").unwrap();
+        let link_home = temp_home("symlink");
+        std::os::unix::fs::symlink(&target, auth_json_path(&link_home)).unwrap();
+        let mut store = Map::new();
+        store.insert("version".into(), json!(1));
+        assert!(write_auth_store(&link_home, &store).is_err());
+    }
 
     // Pool save/load via manual rows (no env hydration needed).
     let saved = CredentialPool::new(

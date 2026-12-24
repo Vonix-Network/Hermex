@@ -18,7 +18,10 @@ mod compat;
 pub mod delta;
 mod vault;
 
-use crate::agent::{tool_loop_cancelled, Agent, AgentToolOptions, ToolRoundCommitFence};
+use crate::agent::{
+    persistent_rejection, tool_loop_cancelled, Agent, AgentToolOptions, ReasoningConfig,
+    ToolRoundCommitFence, TurnEvent,
+};
 use crate::config;
 use crate::controls::{
     ApprovalPrompt, CancelReason, ClarifyPrompt, ControlError, ControlPlane, ControlView,
@@ -1215,6 +1218,21 @@ pub struct SessionStatusParams {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionStatusResult {
     pub output: String,
+}
+
+/// `tui_gateway/contracts/tools_commands.py::SlashExecParams`. `command` carries the raw slash
+/// input (`/status`, `status`, `/status with args`); the leading slash is optional.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlashExecParams {
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub session_id: String,
+    pub command: String,
+    #[serde(default)]
+    pub ask_owner: Option<String>,
+    #[serde(default)]
+    pub attachments: Option<Vec<Attachment>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2757,6 +2775,8 @@ struct SessionRecord {
     hidden: bool,
     archived: bool,
     owner_subject: String,
+    /// Profile that owns this live session; one gateway process serves every profile in its home.
+    profile_id: String,
     started_at: f64,
     last_active_at: f64,
     /// Provider API calls this session's turns have made (one per response read).
@@ -2823,6 +2843,9 @@ struct GatewayTurnJob {
     cancel: CancelToken,
     profile_home: PathBuf,
     toolsets: Vec<String>,
+    /// Desktop renders live provider text from `message.delta`; other routes keep the
+    /// buffered provider contract unchanged.
+    stream_deltas: bool,
 }
 
 struct GatewayTurnAdmission {
@@ -5549,6 +5572,38 @@ fn serde_field_hint(message: &str) -> String {
     "params".to_owned()
 }
 
+/// v1.0.6 `gateway/session_policy.py::_apply_launch_overrides`: an explicit
+/// `reasoning` launch level must name the shared effort vocabulary, and
+/// `persistent` must be supported by the route this gateway session runs on.
+fn validate_session_reasoning(
+    id: &JsonRpcId,
+    params: &SessionCreateParams,
+    provider: Option<&GatewayProviderConfig>,
+) -> Result<(), JsonRpcResponse> {
+    let Some(reasoning) = params.reasoning.as_deref() else {
+        return Ok(());
+    };
+    if ReasoningConfig::parse(&Value::String(reasoning.to_owned())).is_none() {
+        return Err(invalid_params_field(
+            id.clone(),
+            "reasoning",
+            &format!("not a known effort level: {reasoning:?}"),
+        ));
+    }
+    let model = provider
+        .map(|route| route.model.as_str())
+        .or(params.model.as_deref())
+        .unwrap_or("");
+    let (provider_name, base_url) = match provider {
+        Some(route) => ("custom", Some(route.base_url.as_str())),
+        None => ("", None),
+    };
+    if let Some(refusal) = persistent_rejection(reasoning, provider_name, model, base_url, None) {
+        return Err(invalid_params_field(id.clone(), "reasoning", &refusal));
+    }
+    Ok(())
+}
+
 /// `session.create` is strict for non-desktop clients (unknown fields are a 4001 invalid-params
 /// error), while the canonical desktop/webapp payload may carry additive fields. The latter is
 /// parsed through the same struct after dropping fields this version does not know about.
@@ -5572,7 +5627,7 @@ fn parse_session_create_params(
         .get("source")
         .and_then(Value::as_str)
         .unwrap_or("cli");
-    if matches!(source, "desktop" | "webapp") {
+    if matches!(source, "desktop" | "webapp" | "gui") {
         let known: Option<Vec<String>> = serde_json::to_value(SessionCreateParams::default())
             .ok()
             .and_then(|default| default.as_object().cloned())
@@ -5629,6 +5684,19 @@ fn event_watermark(params: Option<&Value>) -> u64 {
     object.get("last_seen").and_then(Value::as_u64).unwrap_or(0)
 }
 
+fn gateway_root_path(config: &GatewayConfig) -> std::path::PathBuf {
+    if config.profile_id != "default" {
+        if let Some(parent) = config.profile_home.parent() {
+            if parent.file_name().is_some_and(|name| name == "profiles") {
+                if let Some(root) = parent.parent() {
+                    return root.to_path_buf();
+                }
+            }
+        }
+    }
+    config.profile_home.clone()
+}
+
 fn dispatch_request(
     state: &Arc<Mutex<GatewayState>>,
     connection: &mut ConnectionContext,
@@ -5652,6 +5720,33 @@ fn dispatch_request(
             }
         }
     };
+    // A single gateway process serves every profile under its home root. The desktop selects an
+    // agent/profile by sending `profile` on each request (and may interleave connections for
+    // different agents), so switch the active profile before dispatch and remember it on this
+    // connection for requests that omit the field.
+    let requested_profile = request
+        .params
+        .as_ref()
+        .and_then(|params| params.get("profile"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let target_profile = requested_profile
+        .clone()
+        .unwrap_or_else(|| connection.grant.profile_id.clone());
+    if target_profile != state.config.profile_id {
+        let root = gateway_root_path(&state.config);
+        if let Ok(home) = crate::profile_lifecycle::profile_home(&root, &target_profile) {
+            if target_profile == "default" || home.home.is_dir() {
+                state.config.profile_id = target_profile.clone();
+                state.config.profile_home = home.home;
+            }
+        }
+    }
+    if target_profile == state.config.profile_id {
+        connection.grant.profile_id = target_profile;
+    }
     let result = match request.method.as_str() {
         "ping" => match typed_params::<RuntimeDescribeParams>(&id, request.params) {
             Ok(_) => Ok((success_response(id, json!({"pong": true})), Vec::new())),
@@ -6247,11 +6342,10 @@ fn dispatch_request(
             "command.observe",
             "command_hooks",
         )),
-        "slash.exec" => Err(method_not_available_response(
-            id,
-            "slash.exec",
-            "slash_command_worker",
-        )),
+        "slash.exec" => match typed_params_strict::<SlashExecParams>(&id, request.params) {
+            Ok(params) => state.slash_exec(id, params, connection),
+            Err(error) => Err(error),
+        },
         "worker.register" | "worker.adopt" | "worker.persist" => Err(unsupported_host_response(
             id,
             &request.method,
@@ -7141,11 +7235,12 @@ impl GatewayState {
         {
             return Err(invalid_params(id, "source is not supported"));
         }
+        validate_session_reasoning(&id, &params, self.config.provider.as_ref())?;
         // Desktop / canonical session.create may carry provider/model override hints; the gateway
         // uses its configured provider route, so tolerate (ignore) those fields for desktop/webapp
         // sources while keeping the strict rejection for CLI/TUI/GUI callers.
         if params.client_env.is_some()
-            || (!matches!(params.source.as_str(), "desktop" | "webapp")
+            || (!matches!(params.source.as_str(), "desktop" | "webapp" | "gui")
                 && (params.provider.is_some()
                     || params.base_url.is_some()
                     || params.api_key.is_some()))
@@ -7264,6 +7359,11 @@ impl GatewayState {
                 })
                 .flatten()
         });
+        let started_at = unix_timestamp();
+        let profile_id = self.config.profile_id.clone();
+        let stored_title = (!title.trim().is_empty()).then(|| title.clone());
+        let stored_model = model.clone().unwrap_or_default();
+        let durable_for_store = durable_session_id.clone();
         self.sessions.insert(
             session_id.clone(),
             SessionRecord {
@@ -7276,8 +7376,9 @@ impl GatewayState {
                 hidden: params.hidden,
                 archived: false,
                 owner_subject: owner_subject.to_owned(),
-                started_at: unix_timestamp(),
-                last_active_at: unix_timestamp(),
+                profile_id: profile_id.clone(),
+                started_at,
+                last_active_at: started_at,
                 api_calls: 0,
                 model,
                 replay_epoch: random_epoch(),
@@ -7297,6 +7398,17 @@ impl GatewayState {
                 client,
             },
         );
+        // Upstream's session.create writes the durable row immediately, so profile rosters and
+        // restarted desktops see an empty freshly-created session before its first turn.
+        if let Ok(store) = self.open_store() {
+            let _ = store.create_session_with_id(
+                &durable_for_store,
+                &profile_id,
+                &stored_model,
+                stored_title.as_deref(),
+                started_at as i64,
+            );
+        }
         session_id
     }
 
@@ -7346,6 +7458,59 @@ impl GatewayState {
                 .map(|session| session.id.clone())
                 .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?
         };
+        let live_pristine = self.sessions.get(&session_id).is_some_and(|session| {
+            session.messages.is_empty() && session.title.is_empty() && session.active_turn.is_none()
+        });
+        if !self.sessions.contains_key(&session_id) || live_pristine {
+            // Desktop sessions survive an app restart in the durable store even though the
+            // embedded gateway's live map is process-local. Hydrate a resumable record from the
+            // stored transcript so a sidebar click reopens the conversation after restart.
+            if let Ok(store) = self.open_store() {
+                let stored_session_id = session_id.clone();
+                let resume = store.resume(&session_id).ok();
+                if let Some(resume) = resume {
+                    let creation_sequence = self.next_session;
+                    self.next_session += 1;
+                    let record = SessionRecord {
+                        id: session_id.clone(),
+                        creation_sequence,
+                        source: "gui".to_owned(),
+                        cwd: None,
+                        workspace: None,
+                        title: resume.session.title.clone().unwrap_or_default(),
+                        hidden: resume.session.hidden,
+                        archived: resume.session.archived,
+                        owner_subject: connection.grant.subject.clone(),
+                        profile_id: self.config.profile_id.clone(),
+                        started_at: resume.session.started_at as f64,
+                        last_active_at: resume.session.last_active_at as f64,
+                        api_calls: 0,
+                        model: (!resume.session.model.is_empty())
+                            .then(|| resume.session.model.clone()),
+                        replay_epoch: random_epoch(),
+                        messages: resume
+                            .messages
+                            .iter()
+                            .map(stored_transcript_message)
+                            .collect(),
+                        attached_images: Vec::new(),
+                        attached_media: Vec::new(),
+                        events: VecDeque::new(),
+                        event_bytes: 0,
+                        submissions: HashMap::new(),
+                        revision: 1,
+                        next_sequence: 0,
+                        execution_generation: 0,
+                        toolsets: Vec::new(),
+                        durable_session_id: stored_session_id.clone(),
+                        active_turn: None,
+                        pending_corrections: Vec::new(),
+                        client: None,
+                    };
+                    self.sessions.insert(session_id.clone(), record);
+                }
+            }
+        }
         if !self.sessions.contains_key(&session_id) {
             return Err(error_response(id, INVALID_PARAMS_CODE, "not_found", None));
         }
@@ -7879,14 +8044,11 @@ impl GatewayState {
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
         self.authorize(connection, &id, "session:read")?;
         self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
-        if params.scope == "stored" {
-            return Err(unsupported_response(
-                id,
-                "stored session listing requires durable persistence",
-            ));
+        if params.scope != "live" && params.scope != "stored" {
+            return Err(invalid_params(id, "scope is invalid"));
         }
-        if params.scope != "live" || !(1..=200).contains(&params.limit) {
-            return Err(invalid_params(id, "scope or limit is invalid"));
+        if !(1..=200).contains(&params.limit) {
+            return Err(invalid_params(id, "limit is invalid"));
         }
         let offset = match params.cursor.as_deref() {
             None => 0,
@@ -7894,10 +8056,102 @@ impl GatewayState {
                 .parse::<usize>()
                 .map_err(|_| invalid_params(id.clone(), "cursor is invalid"))?,
         };
+        if params.scope == "stored" {
+            let store = self.open_store().map_err(|error| {
+                error_response(
+                    id.clone(),
+                    5006,
+                    &format!("stored session listing failed: {error}"),
+                    None,
+                )
+            })?;
+            let mut summaries = store.list_filtered(1000, 0, true).map_err(|error| {
+                error_response(
+                    id.clone(),
+                    5006,
+                    &format!("stored session listing failed: {error}"),
+                    None,
+                )
+            })?;
+            summaries.retain(|summary| !summary.hidden || params.include_hidden);
+            summaries.retain(|summary| !summary.archived || params.include_archived);
+            if let Some(title) = params.title.as_deref() {
+                summaries.retain(|summary| summary.title.as_deref() == Some(title));
+            }
+            let mut rows = Vec::new();
+            for summary in summaries
+                .into_iter()
+                .skip(offset)
+                .take(params.limit as usize + 1)
+            {
+                let title = summary.title.clone().unwrap_or_default();
+                let preview = store
+                    .resume(&summary.id)
+                    .ok()
+                    .and_then(|resume| {
+                        resume
+                            .messages
+                            .into_iter()
+                            .find(|message| message.role == "user")
+                            .map(|message| message.content)
+                    })
+                    .map(|text| text.chars().take(500).collect::<String>())
+                    .unwrap_or_default();
+                if let Some(query) = params.query.as_deref() {
+                    let query = query.to_ascii_lowercase();
+                    if !title.to_ascii_lowercase().contains(&query)
+                        && !preview.to_ascii_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                }
+                let running = self.sessions.values().any(|session| {
+                    session.durable_session_id == summary.id && session.active_turn.is_some()
+                });
+                let mut extra = BTreeMap::new();
+                extra.insert("profile".to_owned(), json!(summary.profile));
+                extra.insert("preview".to_owned(), json!(preview));
+                extra.insert("hidden".to_owned(), json!(summary.hidden));
+                extra.insert("archived".to_owned(), json!(summary.archived));
+                extra.insert("ended_at".to_owned(), json!(summary.ended_at));
+                extra.insert(
+                    "last_active".to_owned(),
+                    json!(summary.last_active_at as f64),
+                );
+                rows.push(CanonicalSessionListRow {
+                    session_id: summary.id.clone(),
+                    id: summary.id.clone(),
+                    title: title.clone(),
+                    source: Some("tui".to_owned()),
+                    message_count: summary.message_count.max(0) as u64,
+                    running,
+                    model: (!summary.model.is_empty()).then_some(summary.model),
+                    resolved_id: Some(summary.id),
+                    root_title: Some(title),
+                    started_at: Some(summary.started_at as f64),
+                    extra,
+                });
+            }
+            let next_cursor = (rows.len() > params.limit as usize)
+                .then(|| (offset + params.limit as usize).to_string());
+            let sessions = rows.into_iter().take(params.limit as usize).collect();
+            return Ok((
+                success_response(
+                    id,
+                    CanonicalListResult {
+                        sessions,
+                        scope: params.scope,
+                        next_cursor,
+                    },
+                ),
+                Vec::new(),
+            ));
+        }
         let mut matching = self
             .sessions
             .values()
             .filter(|session| session.owner_subject == connection.grant.subject)
+            .filter(|session| session.profile_id == self.config.profile_id)
             .filter(|session| !session.hidden || params.include_hidden)
             .filter(|session| !session.archived || params.include_archived)
             .filter(|session| {
@@ -8062,7 +8316,7 @@ impl GatewayState {
             live_message_count: session.messages.len() as u64,
             running,
             turn_started_at: session.active_turn.as_ref().map(|turn| turn.started_at),
-            stored_session_id: session.id.clone(),
+            stored_session_id: session.durable_session_id.clone(),
             session_key: session.id.clone(),
             execution_generation: session.execution_generation,
             revision: session.revision,
@@ -8629,6 +8883,18 @@ impl GatewayState {
             .get(&params.session_id)
             .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
         self.check_session_access(connection, session, &id)?;
+        Ok((
+            success_response(
+                id,
+                SessionStatusResult {
+                    output: self.session_status_output(session),
+                },
+            ),
+            Vec::new(),
+        ))
+    }
+
+    fn session_status_output(&self, session: &SessionRecord) -> String {
         let totals = self.session_usage_totals(session);
         let started = chrono::DateTime::<chrono::Utc>::from_timestamp(session.started_at as i64, 0)
             .map(|value| value.format("%Y-%m-%d %H:%M:%S UTC").to_string())
@@ -8637,7 +8903,7 @@ impl GatewayState {
             chrono::DateTime::<chrono::Utc>::from_timestamp(session.last_active_at as i64, 0)
                 .map(|value| value.format("%Y-%m-%d %H:%M:%S UTC").to_string())
                 .unwrap_or_else(|| session.last_active_at.to_string());
-        let output = [
+        [
             "Hermes TUI Status".to_owned(),
             String::new(),
             format!("session_id: {}", session.id),
@@ -8675,11 +8941,198 @@ impl GatewayState {
                 }
             ),
         ]
-        .join("\n");
-        Ok((
-            success_response(id, SessionStatusResult { output }),
-            Vec::new(),
-        ))
+        .join("\n")
+    }
+
+    /// TUI `/context` (`gateway/session_tui_reads.py::_context` and Main's
+    /// `_format_live_context_output`): live transcript counts in the fixed role order, the
+    /// resolved model, and the provider line. This gateway hosts no resident agent or context
+    /// compressor, so breakdown and usage lines are omitted rather than fabricated.
+    fn session_context_output(&self, session: &SessionRecord) -> String {
+        const ROLES: [&str; 4] = ["user", "assistant", "tool", "system"];
+        let counts = ROLES.map(|role| {
+            session
+                .messages
+                .iter()
+                .filter(|message| message.role == role)
+                .count()
+        });
+        let mut lines = vec![
+            if session.messages.is_empty() {
+                "Conversation is empty (no messages yet).".to_owned()
+            } else {
+                format!("Conversation: {} messages", session.messages.len())
+            },
+            format!(
+                "  {}",
+                ROLES
+                    .iter()
+                    .zip(counts)
+                    .map(|(role, count)| format!("{role}: {count}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ];
+        if let Some(model) = session
+            .model
+            .as_deref()
+            .or_else(|| {
+                self.config
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.as_str())
+            })
+            .filter(|model| !model.is_empty())
+        {
+            lines.push(format!("Model: {model}"));
+        }
+        lines.push("Provider: auto".to_owned());
+        lines.join("\n")
+    }
+
+    /// TUI `/model` with no argument (`tui_gateway/methods_slash.py::_format_live_model_output`):
+    /// report the resolved route model and its provider label. `/model <name>` mutates the live
+    /// route, which this gateway cannot do, so the argument form stays with the slash worker.
+    fn session_model_output(&self, session: &SessionRecord) -> String {
+        let model = session
+            .model
+            .as_deref()
+            .or_else(|| {
+                self.config
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.as_str())
+            })
+            .filter(|model| !model.is_empty());
+        let Some(model) = model else {
+            return "Current model: (unknown)".to_owned();
+        };
+        match self.config.provider.as_ref() {
+            Some(provider) => format!("Current model: {model} ({})", provider.route().provider),
+            None => format!("Current model: {model}"),
+        }
+    }
+
+    /// TUI `/usage` (`tui_gateway/methods_slash.py::_format_live_usage_tokens`): the session's
+    /// durable token ledger, call count, message count and resolved model. This gateway hosts no
+    /// resident agent or context compressor, so account blocks and context/cost lines are omitted
+    /// rather than fabricated.
+    fn session_usage_output(&self, session: &SessionRecord) -> String {
+        let totals = self.session_usage_totals(session);
+        if session.messages.is_empty()
+            && session.api_calls == 0
+            && totals == SessionUsageTotals::default()
+        {
+            return "(._.) No active agent -- send a message first.".to_owned();
+        }
+        let n = |value: u64| -> String {
+            let digits = value.to_string();
+            let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
+            for (index, digit) in digits.chars().enumerate() {
+                if index > 0 && (digits.len() - index) % 3 == 0 {
+                    formatted.push(',');
+                }
+                formatted.push(digit);
+            }
+            formatted
+        };
+        let mut rows: Vec<(&str, String)> = vec![
+            ("Input tokens:", n(totals.input_tokens)),
+            ("Output tokens:", n(totals.output_tokens)),
+        ];
+        if totals.reasoning_tokens > 0 {
+            rows.push(("Reasoning tokens:", n(totals.reasoning_tokens)));
+        }
+        rows.extend([
+            ("Prompt tokens:", n(totals.prompt_tokens)),
+            ("Completion tokens:", n(totals.output_tokens)),
+            ("Total tokens:", n(totals.total_tokens)),
+            ("API calls:", n(session.api_calls)),
+            ("Messages:", n(session.messages.len() as u64)),
+            ("Compressions:", n(0)),
+        ]);
+        let model = session
+            .model
+            .as_deref()
+            .or_else(|| {
+                self.config
+                    .provider
+                    .as_ref()
+                    .map(|provider| provider.model.as_str())
+            })
+            .filter(|model| !model.is_empty())
+            .unwrap_or("(unknown)");
+        let mut lines = vec![
+            "Session Token Usage".to_owned(),
+            "────────────────────────────────────────".to_owned(),
+            format!("Model: {model}"),
+        ];
+        lines.extend(
+            rows.into_iter()
+                .map(|(label, value)| format!("{label:<30}{value}")),
+        );
+        lines.join("\n")
+    }
+
+    /// `slash.exec`: live-owned slash commands answer from gateway state. Mirrors the oracle's
+    /// session admission (`gateway/session_commands.py::execute_command`): every command requires
+    /// `session:read`, the requested profile, an existing session and session ownership. Commands
+    /// that need the CLI slash worker stay explicitly unavailable; nothing is faked.
+    fn slash_exec(
+        &self,
+        id: JsonRpcId,
+        params: SlashExecParams,
+        connection: &ConnectionContext,
+    ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
+        self.authorize(connection, &id, "session:read")?;
+        self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
+        let session = self
+            .sessions
+            .get(&params.session_id)
+            .ok_or_else(|| error_response(id.clone(), INVALID_PARAMS_CODE, "not_found", None))?;
+        self.check_session_access(connection, session, &id)?;
+        let command = params.command.trim();
+        let body = command.strip_prefix('/').unwrap_or(command).trim_start();
+        let mut parts = body.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or_default().to_ascii_lowercase();
+        let arg = parts.next().unwrap_or_default().trim();
+        if name.is_empty() {
+            return Err(invalid_params_field(
+                id,
+                "command",
+                "command must not be empty",
+            ));
+        }
+        if params.attachments.is_some() {
+            return Err(invalid_params_field(
+                id,
+                "attachments",
+                &format!("/{name} does not take attachments"),
+            ));
+        }
+        match name.as_str() {
+            "status" => Ok((
+                success_response(id, json!({"output": self.session_status_output(session)})),
+                Vec::new(),
+            )),
+            "context" => Ok((
+                success_response(id, json!({"output": self.session_context_output(session)})),
+                Vec::new(),
+            )),
+            "usage" => Ok((
+                success_response(id, json!({"output": self.session_usage_output(session)})),
+                Vec::new(),
+            )),
+            "model" if arg.is_empty() => Ok((
+                success_response(id, json!({"output": self.session_model_output(session)})),
+                Vec::new(),
+            )),
+            _ => Err(method_not_available_response(
+                id,
+                "slash.exec",
+                "slash_command_worker",
+            )),
+        }
     }
 
     fn session_stats(
@@ -9507,8 +9960,8 @@ impl GatewayState {
         {
             return Err(quota_response(id, "text quota exceeded"));
         }
-        let gateway_capability =
-            !session.toolsets.is_empty() || matches!(session.source.as_str(), "desktop" | "webapp");
+        let gateway_capability = !session.toolsets.is_empty()
+            || matches!(session.source.as_str(), "desktop" | "webapp" | "gui");
         if let Some(provider) = self.config.provider.clone().filter(|_| gateway_capability) {
             return self.prompt_submit_gateway_turn(
                 id,
@@ -9627,6 +10080,7 @@ impl GatewayState {
         let execution_generation = session.execution_generation.saturating_add(1);
         let durable_session_id = session.durable_session_id.clone();
         let title = session.title.clone();
+        let stream_deltas = matches!(session.source.as_str(), "desktop" | "gui");
         let admission_id = format!("admission-{}", self.next_admission);
         self.next_admission += 1;
         let text_bytes = params.text.len();
@@ -9645,6 +10099,7 @@ impl GatewayState {
             cancel: cancel.clone(),
             profile_home: self.config.profile_home.clone(),
             toolsets: session.toolsets.clone(),
+            stream_deltas,
         };
         let (start_tx, start_rx) = std::sync::mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
@@ -9861,7 +10316,7 @@ impl GatewayState {
         let pending = Self::pending_admissions(session);
         Ok(CanonicalSnapshot {
             session_id: session.id.clone(),
-            stored_session_id: session.id.clone(),
+            stored_session_id: session.durable_session_id.clone(),
             messages: if omit_messages {
                 Vec::new()
             } else {
@@ -10555,6 +11010,7 @@ impl GatewayState {
             let title = session.title.clone();
             let subject = session.owner_subject.clone();
             let toolsets = session.toolsets.clone();
+            let stream_deltas = matches!(session.source.as_str(), "desktop" | "gui");
             let text = correction.text;
             let text_bytes = text.len();
             self.total_text_bytes = self.total_text_bytes.saturating_add(text_bytes);
@@ -10617,6 +11073,7 @@ impl GatewayState {
                 cancel,
                 profile_home: self.config.profile_home.clone(),
                 toolsets,
+                stream_deltas,
             };
             job
         };
@@ -10901,12 +11358,61 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
         defer_final_assistant_commit: true,
         tool_round_fence: Some(tool_round_fence),
     };
-    agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage(
-        &job.durable_session_id,
-        &job.text,
-        &provider,
-        &options,
-    )
+    if job.stream_deltas {
+        agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage_streaming(
+            &job.durable_session_id,
+            &job.text,
+            &provider,
+            &options,
+            &mut |event| emit_gateway_delta(job, event),
+        )
+    } else {
+        agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage(
+            &job.durable_session_id,
+            &job.text,
+            &provider,
+            &options,
+        )
+    }
+}
+
+/// Forward one provider text delta to attached desktop viewers as `message.delta`.
+///
+/// The gateway lock serializes this with cancellation, redirect claims, and turn settlement;
+/// a delta is appended only while this exact admission/generation is still the live turn and
+/// has not already been claimed terminal.
+fn emit_gateway_delta(job: &GatewayTurnJob, event: TurnEvent) -> Result<(), AppError> {
+    let TurnEvent::TextDelta { text } = event else {
+        return Ok(());
+    };
+    if text.is_empty() {
+        return Ok(());
+    }
+    let mut state = match job.state.lock() {
+        Ok(state) => state,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let admitted = state.sessions.get(&job.session_id).is_some_and(|session| {
+        session.execution_generation == job.execution_generation
+            && session.active_turn.as_ref().is_some_and(|turn| {
+                turn.admission_id == job.admission_id
+                    && turn.execution_generation == job.execution_generation
+                    && !turn.cancel.is_cancelled()
+            })
+            && !session.submissions.values().any(|submission| {
+                submission.receipt.admission_id == job.admission_id
+                    && submission.receipt.status == "terminal"
+            })
+    });
+    if admitted {
+        state.emit_session_event(
+            &job.session_id,
+            "message.delta",
+            json!({"text": text}),
+            Some(job.admission_id.clone()),
+        );
+    }
+    Ok(())
 }
 
 fn event_frame(event: CanonicalReplayEvent) -> GatewayEvent {
@@ -13108,9 +13614,9 @@ mod tests {
             &mut authorized,
             request("session.list", 4, json!({"scope": "stored"})),
         );
-        let stored_error = stored.response.unwrap().error.unwrap();
-        assert_eq!(stored_error.code, -32601);
-        assert_eq!(stored_error.message, "unsupported");
+        let stored_response = stored.response.unwrap();
+        assert!(stored_response.error.is_none(), "{stored_response:?}");
+        assert_eq!(stored_response.result.unwrap()["scope"], "stored");
 
         let poisoned = Arc::clone(&state);
         let _ = std::thread::spawn(move || {

@@ -17,8 +17,9 @@
 //!   actionable after its spawning runtime is released.
 //! - Process handles are generated (`proc_` plus 16 random hex digits) and
 //!   resolved only against owned records. No action accepts or looks up a host
-//!   PID, and `kill` signals exactly the [`std::process::Child`] the registry
-//!   spawned (descendants are not controlled).
+//!   PID. `kill`, timeout, and owner-release termination stop the managed
+//!   process tree (its process group on Unix, `taskkill /F /T /PID` on Windows), so
+//!   descendants cannot outlive the owned [`std::process::Child`] handle.
 //! - Each command runs through `/bin/sh -c` (or `script -qefc` for a PTY) in a
 //!   sanitized environment with a private `HOME`/`TMPDIR`; no parent secret
 //!   environment entries are inherited. The child gets its own process group.
@@ -27,7 +28,7 @@
 //!   oracle envelope (`output`/`exit_code`/`error` plus optional `cwd` and
 //!   `exit_code_meaning`). A shell marker records the session cwd for the next
 //!   call; `workdir` is per-command and never recorded. A timeout kills the
-//!   child and returns `exit_code: 124`.
+//!   child's process tree and returns `exit_code: 124`.
 //! - Background output is a rolling 200,000-byte tail. Poll previews are 1,000
 //!   bytes, wait/kill snapshots 2,000 bytes, and log pages at most 16,000
 //!   bytes / 2,000 lines so a result stays inside the dispatch result cap. ANSI
@@ -63,7 +64,9 @@ use super::{
     PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolErrorCode, ToolRegistry,
     ToolSchema, MAX_TOOL_TIMEOUT,
 };
-use crate::terminal::local::{default_shell_program, shell_args};
+use crate::terminal::local::default_shell_program;
+#[cfg(not(windows))]
+use crate::terminal::local::shell_args;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -327,6 +330,89 @@ impl Process {
     }
 }
 
+/// Terminate the child and every descendant the shell wrapper spawned.
+///
+/// Unix children are already in their own process group (`process_group(0)`),
+/// so the group is killed before the direct handle. Windows has no group to
+/// signal through `Child::kill`; `taskkill /F /T /PID` walks the live
+/// parent/child tree from the wrapper PID first (while the wrapper is still
+/// alive) so grandchildren are not orphaned, then the handle kill is a safety
+/// net.
+#[cfg(not(windows))]
+fn terminate_child(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{kill_process_group, Pid, Signal};
+        if let Ok(raw) = i32::try_from(child.id()) {
+            if let Some(pid) = Pid::from_raw(raw) {
+                let _ = kill_process_group(pid, Signal::KILL);
+            }
+        }
+    }
+    child.kill()
+}
+
+#[cfg(windows)]
+fn terminate_child(child: &mut Child) -> std::io::Result<()> {
+    // Do not run taskkill against a PID that has already exited and may have
+    // been reused; the supervisor reaps the child handle itself.
+    if let Ok(Some(_)) = child.try_wait() {
+        return Ok(());
+    }
+    let pid = child.id();
+    // Invoke taskkill directly with argv (no shell wrapper, so nothing is
+    // re-parsed or needs quoting). The documented tree-kill form is
+    // `/F /T /PID <decimal pid>`.
+    let tree = crate::util::hidden_command("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    match tree {
+        Ok(status) if status.success() => {
+            let _ = child.kill();
+            Ok(())
+        }
+        Ok(status) if status.code() == Some(128) => {
+            // 128 is taskkill's "no running instance with that PID": the
+            // wrapper exited between `try_wait` and taskkill (the supervisor
+            // may not have reaped the handle yet). Confirm the child handle
+            // actually signalled before treating the tree as terminated.
+            let deadline = Instant::now() + Duration::from_millis(200);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return Ok(()),
+                    Ok(None) if Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Ok(None) => {
+                        return Err(std::io::Error::other(format!(
+                            "taskkill /F /T /PID {pid} exited with {status} but the owned child is still running"
+                        )));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(status) => child.kill().and_then(|()| {
+            Err(std::io::Error::other(format!(
+                "taskkill /F /T /PID {pid} exited with {status}"
+            )))
+        }),
+        Err(error) => child.kill().and_then(|()| {
+            Err(std::io::Error::other(format!(
+                "taskkill /F /T /PID {pid} could not be started: {error}"
+            )))
+        }),
+    }
+}
+
+fn terminate_process(process: &Process) -> std::io::Result<()> {
+    let mut child = lock_mutex(&process.child);
+    terminate_child(&mut child)
+}
+
 fn trim_output_tail(output: &mut String) {
     if output.len() <= MAX_OUTPUT_BYTES {
         return;
@@ -564,6 +650,50 @@ fn sanitized_command(home: &Path) -> Command {
     sanitized_program(default_shell_program(cfg!(windows)), home)
 }
 
+/// Run command text through the platform shell.
+///
+/// On Windows Rust's default argv quoting backslash-escapes inner quotes, which
+/// `cmd.exe` does not understand; `/S` makes cmd strip the outer wrapping quotes
+/// and preserve the command verbatim. `cmd.exe /C` stops at the first line break,
+/// so multi-line text is written to a private `.cmd` batch file and invoked there.
+fn apply_shell_command(
+    command: &mut Command,
+    command_text: &str,
+    home: &Path,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if command_text.contains('\r') || command_text.contains('\n') {
+            let script = windows_batch_script(command_text);
+            let path = write_windows_cmd_file(home, "command.cmd", &script)?;
+            command.raw_arg(format!("/D /S /C \"\"{}\"\"", path.display()));
+        } else {
+            command.raw_arg(format!("/D /S /C \"{command_text}\""));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = home;
+        command.args(shell_args(false, command_text));
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn windows_batch_script(script: &str) -> String {
+    let normalized = script.replace("\r\n", "\n").replace('\r', "\n");
+    format!("@echo off\r\n{}\r\n", normalized.trim_end_matches('\n'))
+}
+
+#[cfg(windows)]
+fn write_windows_cmd_file(home: &Path, name: &str, script: &str) -> std::io::Result<PathBuf> {
+    let path = home.join(name);
+    fs::write(&path, script)?;
+    Ok(path)
+}
+
 fn sanitized_program(program: &str, home: &Path) -> Command {
     let mut command = Command::new(program);
     command.env_clear();
@@ -584,6 +714,31 @@ fn sanitized_program(program: &str, home: &Path) -> Command {
         command.env("USERPROFILE", home);
         command.env("TEMP", home);
         command.env("TMP", home);
+        // These are OS-required process environment entries, not profile
+        // credentials: cmd.exe and Windows PowerShell fail to start or resolve
+        // executables without them after env_clear().
+        let system_root = std::env::var_os("SystemRoot")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| r"C:\Windows".into());
+        let comspec = std::env::var_os("COMSPEC")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| {
+                let mut path = PathBuf::from(system_root.as_os_str());
+                path.push("System32");
+                path.push("cmd.exe");
+                path.into_os_string()
+            });
+        let path_ext = std::env::var_os("PATHEXT")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC".into());
+        let system_drive = std::env::var_os("SystemDrive")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "C:".into());
+        command.env("SystemRoot", &system_root);
+        command.env("WINDIR", &system_root);
+        command.env("COMSPEC", comspec);
+        command.env("PATHEXT", path_ext);
+        command.env("SystemDrive", system_drive);
     }
     for key in [
         "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL",
@@ -596,11 +751,18 @@ fn sanitized_program(program: &str, home: &Path) -> Command {
     command
 }
 
+/// Match the oracle's `os.path.isabs` semantics: on Windows a drive-rooted
+/// path such as `/tmp/x` is absolute even without a drive prefix, while
+/// `Path::is_absolute` requires one.
+fn is_absolute_workdir(path: &Path) -> bool {
+    path.is_absolute() || (cfg!(windows) && path.has_root())
+}
+
 fn resolve_workdir(context: &ToolContext, workdir: Option<&str>) -> Result<PathBuf, ToolError> {
     let candidate = match workdir {
         Some(value) if !value.is_empty() => {
             let path = PathBuf::from(value);
-            if !path.is_absolute() {
+            if !is_absolute_workdir(&path) {
                 return Err(ToolError::invalid_argument(
                     "workdir must be an absolute path",
                 ));
@@ -655,17 +817,21 @@ struct SpawnOptions {
     persist_on_release: bool,
 }
 
-fn pipe_command(home: &Path, command_text: &str, cwd: &Path) -> Command {
+fn pipe_command(home: &Path, command_text: &str, cwd: &Path) -> Result<Command, ToolError> {
     let mut command = sanitized_command(home);
+    apply_shell_command(&mut command, command_text, home).map_err(|error| {
+        ToolError::handler(format!(
+            "could not prepare the background command script: {error}"
+        ))
+    })?;
     command
-        .args(shell_args(cfg!(windows), command_text))
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
     command.process_group(0);
-    command
+    Ok(command)
 }
 
 /// Spawn under util-linux `script`, which allocates a real pseudo-terminal:
@@ -748,7 +914,13 @@ fn spawn_background(
     let mut child = match pty_child {
         Some(child) => child,
         None => {
-            let mut command = pipe_command(&home, command_text, &cwd);
+            let mut command = match pipe_command(&home, command_text, &cwd) {
+                Ok(command) => command,
+                Err(error) => {
+                    remove_home(&home);
+                    return Err(error);
+                }
+            };
             match command.spawn() {
                 Ok(child) => child,
                 Err(error) => {
@@ -798,7 +970,7 @@ fn spawn_background(
         prune_locked(&mut state);
         if state.processes.len() >= MAX_TRACKED_PROCESSES || state.processes.contains_key(&id) {
             drop(state);
-            let _ = lock_mutex(&process.child).kill();
+            let _ = terminate_process(&process);
             remove_home(&home);
             return Err(ToolError::handler(format!(
                 "process registry is full ({MAX_TRACKED_PROCESSES} tracked records) or the generated id collided; kill or wait for a finished process first"
@@ -819,7 +991,7 @@ fn spawn_background(
     }
     if let Some(error) = supervision_error {
         let _ = lock_mutex(registry()).processes.remove(&id);
-        let _ = lock_mutex(&process.child).kill();
+        let _ = terminate_process(&process);
         remove_home(&home);
         return Err(ToolError::handler(format!(
             "could not start process supervision: {error}"
@@ -898,7 +1070,7 @@ fn reap_owner(owner: &str) {
             process_state.kill_requested = true;
             process_state.freeze_output = true;
             drop(process_state);
-            let _ = lock_mutex(&process.child).kill();
+            let _ = terminate_process(process);
         }
     }
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -1241,10 +1413,7 @@ fn kill_process(process: &Process, context: &ToolContext) -> Result<Value, ToolE
         process_state.kill_requested = true;
         process_state.freeze_output = true;
     }
-    let kill_error = {
-        let mut child = lock_mutex(&process.child);
-        child.kill().err()
-    };
+    let kill_error = terminate_process(process).err();
     if let Some(error) = kill_error {
         let process_state = lock_mutex(&process.state);
         if !process_state.exited {
@@ -1800,7 +1969,7 @@ fn foreground_cwd(
             ));
         }
         let path = PathBuf::from(value);
-        if !path.is_absolute() {
+        if !is_absolute_workdir(&path) {
             return Err(ToolError::invalid_argument(
                 "workdir must be an absolute path",
             ));
@@ -1859,18 +2028,40 @@ fn run_foreground(
     let deadline = Instant::now() + requested.min(remaining - FOREGROUND_DEADLINE_MARGIN);
     let home = create_private_home("fg")?;
     let marker = format!("__HERMES_CWD_{:016x}__", rand::random::<u64>());
-    let script = if cfg!(windows) {
-        format!(
-            "{command_text}\r\nset \"__hermes_rc=%ERRORLEVEL%\"\r\necho.\r\necho {marker}%CD%\r\nexit /b %__hermes_rc%\r\n"
-        )
-    } else {
-        format!(
-            "{command_text}\n__hermes_rc=$?\nprintf '\\n{marker}%s\\n' \"$PWD\"\nexit $__hermes_rc"
-        )
-    };
     let mut command = sanitized_command(&home);
+    #[cfg(windows)]
+    let prepared = if command_text.contains('\r') || command_text.contains('\n') {
+        let script = format!(
+            "{command_text}\r\nset \"__hermes_rc=%ERRORLEVEL%\"\r\necho.\r\necho {marker}%CD%\r\nexit /b %__hermes_rc%"
+        );
+        apply_shell_command(&mut command, &script, &home)
+    } else {
+        // Keep single-line commands on the cmd /C command line so
+        // command-line FOR variables (`%i`) stay valid. The helper is a batch
+        // file so `%ERRORLEVEL%` and `%CD%` expand after the user's command
+        // rather than when the whole /C line is parsed.
+        let helper = format!(
+            "@set \"__hermes_rc=%ERRORLEVEL%\"\r\n@echo.\r\n@echo {marker}%CD%\r\n@exit /b %__hermes_rc%\r\n"
+        );
+        write_windows_cmd_file(&home, "cwd-marker.cmd", &helper).and_then(|helper_path| {
+            let line = format!("{command_text} & call \"{}\"", helper_path.display());
+            apply_shell_command(&mut command, &line, &home)
+        })
+    };
+    #[cfg(not(windows))]
+    let prepared = {
+        let script = format!(
+            "{command_text}\n__hermes_rc=$?\nprintf '\\n{marker}%s\\n' \"$PWD\"\nexit $__hermes_rc"
+        );
+        apply_shell_command(&mut command, &script, &home)
+    };
+    if let Err(error) = prepared {
+        remove_home(&home);
+        return Err(ToolError::handler(format!(
+            "could not prepare foreground command: {error}"
+        )));
+    }
     command
-        .args(shell_args(cfg!(windows), &script))
         .current_dir(&cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1899,7 +2090,7 @@ fn run_foreground(
     let mut timed_out = false;
     let status = loop {
         if context.is_cancelled() {
-            let _ = child.kill();
+            let _ = terminate_child(&mut child);
             let _ = child.wait();
             remove_home(&home);
             return Err(ToolError::new(
@@ -1911,7 +2102,7 @@ fn run_foreground(
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(error) => {
-                let _ = child.kill();
+                let _ = terminate_child(&mut child);
                 let _ = child.wait();
                 remove_home(&home);
                 return Err(ToolError::handler(format!(
@@ -1920,7 +2111,7 @@ fn run_foreground(
             }
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
+            let _ = terminate_child(&mut child);
             let status = match child.wait() {
                 Ok(status) => status,
                 Err(error) => {
@@ -1934,7 +2125,7 @@ fn run_foreground(
             break status;
         }
         if let Err(error) = context.interruptible_sleep(FOREGROUND_POLL) {
-            let _ = child.kill();
+            let _ = terminate_child(&mut child);
             let _ = child.wait();
             remove_home(&home);
             return Err(error);

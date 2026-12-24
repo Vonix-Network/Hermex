@@ -311,17 +311,54 @@ fn resolve_script_path(home: &ProfileHome, script: &str) -> Result<PathBuf, Stri
     Ok(path)
 }
 
+fn render_script_path(path: &Path) -> Result<String, String> {
+    let Some(text) = path.to_str() else {
+        return Err(format!(
+            "Script path is not valid UTF-8: {}",
+            path.display()
+        ));
+    };
+    #[cfg(windows)]
+    {
+        // `canonicalize` returns a verbatim `\\?\` path; strip it so Python,
+        // PowerShell, and cmd all receive an ordinary drive/UNC path.
+        if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+            return Ok(format!("\\\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix("\\\\?\\") {
+            return Ok(rest.to_owned());
+        }
+    }
+    Ok(text.to_owned())
+}
+
 fn script_argv(job: &Map<String, Value>, path: &Path) -> Result<Vec<String>, String> {
-    let rendered = path
-        .to_str()
-        .ok_or_else(|| format!("Script path is not valid UTF-8: {}", path.display()))?;
+    let rendered = render_script_path(path)?;
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
     if extension == "sh" || extension == "bash" {
-        return Ok(vec!["bash".to_owned(), rendered.to_owned()]);
+        #[cfg(windows)]
+        {
+            let bash = resolve_windows_bash().ok_or_else(|| {
+                let name = path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or(rendered.as_str());
+                format!(
+                    "Cannot run .sh/.bash script '{name}': bash not found on PATH. \
+                     On Windows, install Git for Windows (which ships Git Bash) or \
+                     rewrite the script as Python (.py)."
+                )
+            })?;
+            return Ok(vec![bash, rendered.replace('\\', "/")]);
+        }
+        #[cfg(not(windows))]
+        {
+            return Ok(vec!["bash".to_owned(), rendered]);
+        }
     }
     if let Some(interpreter) = job
         .get("interpreter")
@@ -329,9 +366,81 @@ fn script_argv(job: &Map<String, Value>, path: &Path) -> Result<Vec<String>, Str
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return Ok(vec![interpreter.to_owned(), rendered.to_owned()]);
+        return Ok(vec![interpreter.to_owned(), rendered]);
     }
-    Ok(vec!["python3".to_owned(), rendered.to_owned()])
+    #[cfg(windows)]
+    {
+        if extension == "cmd" || extension == "bat" {
+            return Ok(vec![
+                "cmd.exe".to_owned(),
+                "/D".to_owned(),
+                "/S".to_owned(),
+                "/C".to_owned(),
+                rendered,
+            ]);
+        }
+    }
+    #[cfg(windows)]
+    let python = "python";
+    #[cfg(not(windows))]
+    let python = "python3";
+    Ok(vec![python.to_owned(), rendered])
+}
+
+#[cfg(windows)]
+fn resolve_windows_bash() -> Option<String> {
+    let mut candidates = Vec::new();
+    for variable in [
+        "ProgramFiles",
+        "ProgramW6432",
+        "ProgramFiles(x86)",
+        "LOCALAPPDATA",
+    ] {
+        let Some(base) = std::env::var_os(variable) else {
+            continue;
+        };
+        let base = PathBuf::from(base);
+        for relative in [
+            "Git/bin/bash.exe",
+            "Git/usr/bin/bash.exe",
+            "Programs/Git/bin/bash.exe",
+            "Programs/Git/usr/bin/bash.exe",
+        ] {
+            candidates.push(base.join(relative));
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&path) {
+            let lower = directory.to_string_lossy().to_ascii_lowercase();
+            if lower.contains("\\windows\\system32") || lower.contains("\\microsoft\\windowsapps") {
+                continue;
+            }
+            candidates.push(directory.join("bash.exe"));
+            if let Some(parent) = directory.parent() {
+                candidates.push(parent.join("bin/bash.exe"));
+                candidates.push(parent.join("usr/bin/bash.exe"));
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.to_string_lossy().into_owned())
+}
+
+fn script_command(argv: &[String]) -> Command {
+    #[cfg(windows)]
+    {
+        if argv.len() == 5 && argv[0].eq_ignore_ascii_case("cmd.exe") {
+            use std::os::windows::process::CommandExt;
+            let mut command = Command::new("cmd.exe");
+            command.raw_arg(format!("/D /S /C \"\"{}\"\"", argv[4]));
+            return command;
+        }
+    }
+    let mut command = Command::new(&argv[0]);
+    command.args(&argv[1..]);
+    command
 }
 
 fn run_monitor_script(
@@ -341,9 +450,8 @@ fn run_monitor_script(
 ) -> Result<String, String> {
     let path = resolve_script_path(home, script)?;
     let argv = script_argv(job, &path)?;
-    let mut command = Command::new(&argv[0]);
+    let mut command = script_command(&argv);
     command
-        .args(&argv[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -424,6 +532,16 @@ fn run_monitor_script(
 
 fn terminate(_child: &mut Child, pid: u32) {
     super::cancel::terminate_process_group(pid);
+    #[cfg(windows)]
+    {
+        let pid = pid.to_string();
+        let _ = crate::util::hidden_command("taskkill")
+            .args(["/PID", pid.as_str(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = _child.kill();

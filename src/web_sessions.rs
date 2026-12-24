@@ -33,8 +33,9 @@ fn meta_entry<'a>(meta: &'a Map<String, Value>, session_id: &str) -> &'a Value {
         .unwrap_or_else(|| EMPTY.get_or_init(|| json!({})))
 }
 
-/// Sidecar flags exposed by the upstream desktop contract. The bounded session table has no
-/// columns for them; this file keeps PATCH results observable across detail/list reads.
+/// Sidecar flags exposed by the upstream desktop contract. `hidden` is also persisted durably
+/// in the store's `state_meta` for default-list filtering; the sidecar keeps all flags observable
+/// across non-owned detail/list reads.
 pub fn apply_session_meta(home: &ProfileHome, session: &mut Value) {
     let Some(id) = session.get("id").and_then(Value::as_str).map(str::to_owned) else {
         return;
@@ -51,10 +52,18 @@ pub fn apply_session_meta(home: &ProfileHome, session: &mut Value) {
         "project_id",
         "project_membership",
     ] {
-        let value = entry.get(key).cloned().unwrap_or_else(|| match key {
+        let mut value = entry.get(key).cloned().unwrap_or_else(|| match key {
             "pinned" | "unread" | "hidden" => Value::Bool(false),
             _ => Value::Null,
         });
+        if key == "hidden"
+            && object
+                .get("hidden")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
+            value = Value::Bool(true);
+        }
         object.insert(key.to_owned(), value);
     }
 }
@@ -812,13 +821,48 @@ fn patch_session(request: &Request, home: &ProfileHome, session_id: &str) -> Res
             return detail(500, error.to_string());
         }
     }
-    let mut flags = Map::new();
+    let mut requested_flags = Map::new();
     for key in ["pinned", "unread", "hidden"] {
         if let Some(raw) = body.get(key) {
             let Some(value) = raw.as_bool() else {
                 return detail(400, &format!("{key} must be a boolean"));
             };
-            flags.insert(key.to_owned(), Value::Bool(value));
+            requested_flags.insert(key.to_owned(), Value::Bool(value));
+        }
+    }
+    if let Some(hidden) = requested_flags.get("hidden").and_then(Value::as_bool) {
+        if let Err(error) = store.set_hidden(session_id, hidden) {
+            return detail(500, error.to_string());
+        }
+    }
+    let updated = store.get(session_id).ok().flatten().unwrap_or(existing);
+    let mut final_hidden = updated.hidden;
+    let mut flags = requested_flags;
+    if flags.get("pinned").and_then(Value::as_bool) == Some(true) {
+        // Upstream `set_session_pinned`: pinning clears `hidden` so the row stays in the default
+        // list; the hidden canonical Bot Chat keeps its hidden flag. A pin in the same request
+        // wins over an explicit `hidden`, matching the oracle's hidden-then-pinned order.
+        let effective_hidden = match flags.get("hidden").and_then(Value::as_bool) {
+            Some(value) => value,
+            None => {
+                let meta = load_meta(&profile);
+                updated.hidden
+                    || meta_entry(&meta, session_id)
+                        .get("hidden")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+            }
+        };
+        let canonical_bot_chat = effective_hidden && updated.title.as_deref() == Some("Bot Chat");
+        if canonical_bot_chat {
+            final_hidden = true;
+            flags.insert("hidden".to_owned(), Value::Bool(true));
+        } else {
+            if let Err(error) = store.set_hidden(session_id, false) {
+                return detail(500, error.to_string());
+            }
+            final_hidden = false;
+            flags.insert("hidden".to_owned(), Value::Bool(false));
         }
     }
     let mut project_id: Option<Value> = None;
@@ -850,7 +894,6 @@ fn patch_session(request: &Request, home: &ProfileHome, session_id: &str) -> Res
         }
         flags.insert("project_membership".to_owned(), raw.clone());
     }
-    let updated = store.get(session_id).ok().flatten().unwrap_or(existing);
     if !flags.is_empty() {
         let mut meta = load_meta(&profile);
         let entry = meta
@@ -879,6 +922,7 @@ fn patch_session(request: &Request, home: &ProfileHome, session_id: &str) -> Res
         "ended_at": updated.ended_at,
         "end_reason": updated.end_reason,
         "archived": updated.archived,
+        "hidden": final_hidden,
         "message_count": updated.message_count,
         "last_active_at": updated.last_active_at,
     });

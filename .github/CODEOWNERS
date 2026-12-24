@@ -1,0 +1,9 @@
+# Protected paths — owner review required (TEAM.md §2).
+# These paths are also listed in TEAM.md; changing this file is itself owner-protected.
+/.github/ @Vonix-Network
+/parity/ @Vonix-Network
+/scripts/harness/ @Vonix-Network
+/scripts/parity/ @Vonix-Network
+/desktop/gpui/parity/ @Vonix-Network
+/AGENTS.md @Vonix-Network
+/TEAM.md @Vonix-Network

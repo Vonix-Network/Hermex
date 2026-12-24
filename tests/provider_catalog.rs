@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 #[test]
 fn catalog_loads_every_builtin_provider_with_a_source() {
     let catalog = catalog::catalog();
-    assert_eq!(catalog.version, "hermes-agent 1.0.8");
+    assert_eq!(catalog.version, "hermes-agent 1.1.0");
     assert!(catalog.providers.len() >= 35);
     assert!(catalog
         .generated_from
@@ -120,4 +120,47 @@ fn google_alias_resolves_to_the_gemini_row() {
     let gemini = catalog::require("gemini").expect("gemini row");
     let alias = catalog::require("google").expect("google alias");
     assert_eq!(gemini.slug, alias.slug);
+}
+
+#[test]
+fn small_vendor_picker_lists_match_v108_static_catalog() {
+    // The smallest remaining oracle `_PROVIDER_MODELS` rows: moa's preset, plus the three-model
+    // StepFun, Arcee and Tencent catalog floors. Order is the picker order.
+    let picker = |slug: &str| {
+        catalog::picker_models(slug)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(picker("moa"), vec!["default"]);
+    assert_eq!(
+        picker("stepfun"),
+        vec!["step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603"]
+    );
+    assert_eq!(
+        picker("arcee"),
+        vec![
+            "trinity-large-thinking",
+            "trinity-large-preview",
+            "trinity-mini"
+        ]
+    );
+    for provider in ["tencent-tokenhub", "tencent-tokenplan"] {
+        assert_eq!(
+            picker(provider),
+            vec!["hy4-preview", "hy3", "hy3-preview"],
+            "{provider} picker floor"
+        );
+        assert!(catalog::offers_picker_model(provider, "HY4-PREVIEW"));
+        assert!(catalog::owns_picker_model(provider, "hy4-preview"));
+        assert!(catalog::relisted_models(provider).is_empty());
+    }
+    assert!(catalog::offers_picker_model("moa", "default"));
+    assert!(catalog::owns_picker_model("moa", "default"));
+    assert!(catalog::offers_picker_model(
+        "stepfun",
+        "Step-3.5-Flash-2603"
+    ));
+    assert!(catalog::owns_picker_model("arcee", "trinity-large-preview"));
+    assert!(catalog::relisted_models("arcee").is_empty());
 }

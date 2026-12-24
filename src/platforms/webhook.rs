@@ -134,6 +134,47 @@ pub(crate) fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// Signature headers for the CLI's batch-control POST, mirroring the oracle's
+/// `_test_signature_headers`: pinned provider routes sign like that provider,
+/// and every other route gets a timestamp-bound V2 signature. `timestamp` is
+/// Unix seconds; it is only used by the V2 scheme.
+pub fn batch_control_headers(
+    signature_pin: Option<&str>,
+    secret: &str,
+    body: &[u8],
+    timestamp: i64,
+) -> Vec<(String, String)> {
+    let body_mac = hex_hmac(secret, body);
+    match signature_pin {
+        Some("github") => vec![
+            (
+                "X-Hub-Signature-256".to_string(),
+                format!("sha256={body_mac}"),
+            ),
+            ("X-GitHub-Event".to_string(), "test".to_string()),
+        ],
+        Some("linear") => vec![("Linear-Signature".to_string(), body_mac)],
+        Some("gitlab") => vec![
+            ("X-Gitlab-Token".to_string(), secret.to_string()),
+            ("X-Gitlab-Event".to_string(), "test".to_string()),
+        ],
+        _ => {
+            let timestamp = timestamp.to_string();
+            let mut signed = Vec::with_capacity(timestamp.len() + 1 + body.len());
+            signed.extend_from_slice(timestamp.as_bytes());
+            signed.push(b'.');
+            signed.extend_from_slice(body);
+            vec![
+                (
+                    "X-Webhook-Signature-V2".to_string(),
+                    hex_hmac(secret, &signed),
+                ),
+                ("X-Webhook-Timestamp".to_string(), timestamp),
+            ]
+        }
+    }
+}
+
 fn timestamp_fresh(raw: &str) -> bool {
     let Ok(timestamp) = raw.trim().parse::<i64>() else {
         return false;

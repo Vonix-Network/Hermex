@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -241,4 +242,232 @@ pub fn resolve_shared_route_adapters(
         return vec![(platform.to_owned(), adapter.to_owned())];
     }
     relay_adapters.to_vec()
+}
+
+/// Oracle `cron.scheduler_delivery::_record_delivery_verification`: persist unverified
+/// targets, queued Bot Chat receipts, and the execution that failed to reach any target.
+/// Stamping the execution id (v1.0.6 delta) keeps a later manual run from inheriting an
+/// earlier run's reached-none verdict. Mutates `job` and returns only changed fields.
+pub fn delivery_verification_updates(
+    job: &mut Map<String, Value>,
+    unverified_targets: &[String],
+) -> Map<String, Value> {
+    let unverified = if unverified_targets.is_empty() {
+        Value::Null
+    } else {
+        Value::Array(
+            unverified_targets
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        )
+    };
+    let queued = job
+        .get("_bot_chat_delivery_receipts")
+        .and_then(Value::as_object)
+        .map(|receipts| {
+            receipts
+                .iter()
+                .filter(|(_, receipt)| {
+                    matches!(
+                        receipt.get("status").and_then(Value::as_str),
+                        Some("queued" | "claimed")
+                    )
+                })
+                .map(|(target, receipt)| (target.clone(), receipt.clone()))
+                .collect::<Map<String, Value>>()
+        })
+        .filter(|receipts| !receipts.is_empty())
+        .map(Value::Object)
+        .unwrap_or(Value::Null);
+    let reached_none = match job.remove("_delivery_reached_none") {
+        Some(value) if truthy(&value) => value,
+        _ => Value::Null,
+    };
+    let reached_none_execution = if truthy(&reached_none) {
+        job.get("execution_id").cloned().unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
+    let candidates = [
+        ("last_delivery_unverified", unverified),
+        ("last_delivery_queued", queued),
+        ("last_delivery_reached_none", reached_none),
+        (
+            "last_delivery_reached_none_execution_id",
+            reached_none_execution,
+        ),
+    ];
+    let mut changes = Map::new();
+    for (key, value) in candidates {
+        let current = job
+            .get(key)
+            .filter(|value| truthy(value))
+            .cloned()
+            .unwrap_or(Value::Null);
+        if current != value {
+            changes.insert(key.to_owned(), value);
+        }
+    }
+    for (key, value) in &changes {
+        job.insert(key.clone(), value.clone());
+    }
+    changes
+}
+
+/// Oracle `cron.scheduler_delivery_standalone::_PRE_SEND_LIVE_REJECTIONS`: rejections that
+/// precede any send and may be queued only when the adapter marked them retryable (the
+/// same wording is permanent when it is not).
+const PRE_SEND_LIVE_REJECTIONS: &[&str] = &["Not connected"];
+
+/// Oracle `gateway.delivery_ledger::_RUNTIME_RETRYABLE_ERRORS`: errors whose send contract
+/// proves the platform never saw the request, retried on adapter reconnect without backoff.
+const RECONNECT_ONLY_ERRORS: &[&str] =
+    &["send_path_degraded", "relay routing metadata unavailable"];
+
+/// True for a live-lane rejection only an adapter reconnect may retry.
+pub fn is_reconnect_only(error: Option<&str>) -> bool {
+    error
+        .map(|value| value.trim().to_ascii_lowercase())
+        .is_some_and(|value| RECONNECT_ONLY_ERRORS.contains(&value.as_str()))
+}
+
+/// A live-lane rejection is queueable for post-reconnect redelivery when its error proves the
+/// send never started: the reconnect-only contract errors, or a pre-send rejection the
+/// adapter itself marked retryable. "Can try again" (`live_retryable`) alone is not enough
+/// for errors that may follow a failed POST that already landed.
+pub fn live_rejection_is_queueable(live_error: Option<&str>, live_retryable: bool) -> bool {
+    is_reconnect_only(live_error)
+        || (live_retryable
+            && live_error.is_some_and(|error| PRE_SEND_LIVE_REJECTIONS.contains(&error)))
+}
+
+/// Inputs `_queue_for_live_reconnect` reads from the target, the live lane and the active
+/// profile.
+#[derive(Clone, Copy, Debug)]
+pub struct LiveReconnectAttempt<'a> {
+    pub platform: &'a str,
+    pub chat_id: &'a str,
+    pub thread_id: Option<&'a str>,
+    pub job_id: Option<&'a str>,
+    pub content: &'a str,
+    pub media_count: usize,
+    pub live_error: Option<&'a str>,
+    pub live_retryable: bool,
+    pub ledger_enabled: bool,
+    pub active_profile: &'a str,
+    pub adapter_profile: Option<&'a str>,
+}
+
+/// One queued-for-reconnect delivery obligation, ready for the delivery-ledger write and
+/// the delivery-error note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveReconnectQueue {
+    pub session_key: String,
+    pub obligation_id: String,
+    pub platform: String,
+    pub chat_id: String,
+    pub thread_id: Option<String>,
+    pub content: String,
+    /// `routing_metadata["profile"]` (v1.0.6): the job-owning profile, not the adapter's.
+    pub routing_profile: String,
+    pub adapter_profile: Option<String>,
+    /// Note appended to delivery errors when queueing completes; attachments are
+    /// reported as not queued.
+    pub note: String,
+}
+
+/// Oracle `cron.scheduler_delivery_standalone::_queue_for_live_reconnect` planning half:
+/// `None` when the rejection is not retryable or the ledger is disabled, else the
+/// obligation id (first 24 hex chars of sha256(session_key|job:<id>|content)), session key
+/// and routing metadata to persist.
+pub fn plan_live_reconnect_queue(attempt: LiveReconnectAttempt<'_>) -> Option<LiveReconnectQueue> {
+    if !attempt.ledger_enabled
+        || !live_rejection_is_queueable(attempt.live_error, attempt.live_retryable)
+    {
+        return None;
+    }
+    let thread = attempt.thread_id.filter(|thread_id| !thread_id.is_empty());
+    let target = match thread {
+        Some(thread_id) => format!("{}:{}:{}", attempt.platform, attempt.chat_id, thread_id),
+        None => format!("{}:{}", attempt.platform, attempt.chat_id),
+    };
+    let session_key = format!("cron:{target}");
+    let message_ref = format!("job:{}", attempt.job_id.unwrap_or("?"));
+    let mut hasher = Sha256::new();
+    hasher.update(session_key.as_bytes());
+    hasher.update(b"|");
+    hasher.update(message_ref.as_bytes());
+    hasher.update(b"|");
+    hasher.update(attempt.content.as_bytes());
+    let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut obligation_id = String::with_capacity(24);
+    for &byte in &digest[..12] {
+        obligation_id.push(HEX[(byte >> 4) as usize] as char);
+        obligation_id.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    let mut note =
+        format!("queued text for {target} for redelivery once the live adapter reconnects");
+    if attempt.media_count > 0 {
+        note.push_str(&format!(
+            " ({} attachment(s) not queued)",
+            attempt.media_count
+        ));
+    }
+    Some(LiveReconnectQueue {
+        session_key,
+        obligation_id,
+        platform: attempt.platform.to_owned(),
+        chat_id: attempt.chat_id.to_owned(),
+        thread_id: thread.map(str::to_owned),
+        content: attempt.content.to_owned(),
+        routing_profile: attempt.active_profile.to_owned(),
+        adapter_profile: attempt.adapter_profile.map(str::to_owned),
+        note,
+    })
+}
+
+/// Outcome of queueing a live-reconnect payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveReconnectOutcome {
+    /// The pending obligation row was recorded (or proved already present), so startup can
+    /// recover it; a manual run counts the payload as reached even if later steps fail.
+    pub queued: bool,
+    /// The retry stamp (and drain arming) completed, so the success note is reported.
+    pub stamped: bool,
+}
+
+/// Oracle `cron.scheduler_delivery_standalone::_queue_for_live_reconnect` write half:
+/// recording the pending obligation is what makes the row recoverable, so `queued` stays
+/// true even when the retry stamp (or drain arming) fails afterward. The success note is
+/// appended only when the whole sequence completes, matching the oracle's `try` scope.
+pub fn queue_live_reconnect(
+    plan: &LiveReconnectQueue,
+    record: impl FnOnce(&LiveReconnectQueue) -> bool,
+    stamp_retry: impl FnOnce(&LiveReconnectQueue) -> bool,
+) -> LiveReconnectOutcome {
+    if !record(plan) {
+        return LiveReconnectOutcome {
+            queued: false,
+            stamped: false,
+        };
+    }
+    LiveReconnectOutcome {
+        queued: true,
+        stamped: stamp_retry(plan),
+    }
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().map_or(true, |number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
 }

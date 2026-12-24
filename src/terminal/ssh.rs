@@ -674,22 +674,34 @@ fn run_command_with_stdin(
 
     let started = Instant::now();
     let deadline = started + spec.timeout;
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            return Err(TerminalError::BackendUnavailable {
-                backend,
-                reason: format!(
-                    "{backend} executable {} was not found; install it and make it available on PATH",
-                    executable.display()
-                ),
-            })
-        }
-        Err(source) => {
-            return Err(TerminalError::Spawn {
-                shell: executable.to_path_buf(),
-                source,
-            })
+    let mut busy_attempts = 0;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(source)
+                if source.kind() == io::ErrorKind::ExecutableFileBusy && busy_attempts < 20 =>
+            {
+                // A concurrently written/replaced executable (or a sibling test process holding
+                // a writable descriptor across fork) yields ETXTBSY briefly. Retry instead of
+                // surfacing a spurious transport failure.
+                busy_attempts += 1;
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                return Err(TerminalError::BackendUnavailable {
+                    backend,
+                    reason: format!(
+                        "{backend} executable {} was not found; install it and make it available on PATH",
+                        executable.display()
+                    ),
+                })
+            }
+            Err(source) => {
+                return Err(TerminalError::Spawn {
+                    shell: executable.to_path_buf(),
+                    source,
+                })
+            }
         }
     };
     let pid = child.id();

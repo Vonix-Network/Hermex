@@ -10,6 +10,12 @@ profile homes and diff exit code, stdout and stderr.
 Usage:
   scripts/parity/diff-cli.py [--cases parity/app-cases] [--rust target/debug/hermes-agent-rs]
                              [--oracle <wrapper>] [--json OUT] [--update]
+  scripts/parity/diff-cli.py --recorded [--cases parity/app-cases]
+                             [--rust target/debug/hermes-agent-rs] [--json OUT]
+
+  --recorded compares the Rust binary against the committed `<case>.stdout`,
+  `<case>.stderr` and `status.code` fixtures in `--cases` instead of invoking the
+  oracle, so CI can run without a Python upstream install.
 
 Exit code 1 when any case differs, so it can gate.
 """
@@ -28,7 +34,7 @@ import time
 from pathlib import Path
 
 DEFAULT_ORACLE = os.path.expanduser(
-    "~/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v108/bin/hermes-oracle"
+    "~/.hermes/profiles/murphy/cache/scratch/hermes-oracle-v110/bin/hermes-oracle"
 )
 
 
@@ -39,6 +45,27 @@ def parse_case(toml_path: Path) -> list[str]:
         return []
     body = match.group(1)
     return [m.group(1) or m.group(2) for m in re.finditer(r'"((?:[^"\\]|\\.)*)"|\'([^\']*)\'', body)]
+
+
+def parse_status_code(toml_path: Path) -> int:
+    text = toml_path.read_text(encoding="utf-8")
+    match = re.search(r"^status\.code\s*=\s*(\d+)\s*$", text, re.M)
+    if not match:
+        raise ValueError(f"{toml_path}: missing status.code")
+    return int(match.group(1))
+
+
+def checked_path(cases_dir: Path, candidate: Path, kind: str) -> Path:
+    root = cases_dir.resolve()
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"missing {kind} {candidate}: {exc}") from exc
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"{kind} escapes cases dir: {candidate}")
+    if not resolved.is_file():
+        raise ValueError(f"{kind} is not a file: {candidate}")
+    return resolved
 
 
 def run(binary: list[str], args: list[str], home: Path) -> tuple[int, str, str]:
@@ -124,6 +151,23 @@ def normalize(text: str) -> str:
     return text
 
 
+_SANDBOX_PATH_RE = re.compile(
+    r"(?:/[A-Za-z0-9._-]+)+/(?:cli-record|cli-diff)-[A-Za-z0-9._-]+"
+)
+
+
+def normalize_recorded(text: str, home: Path) -> str:
+    """Same normalizations as live mode plus the temporary sandbox root.
+
+    Recorded fixtures were captured with a `cli-record-*` sandbox and runs use
+    `cli-diff-*`; only that path root is rewritten. Everything else, including
+    install paths and arbitrary temporary filenames, must match byte for byte.
+    """
+    text = text.replace(str(home), "<sandbox>")
+    text = _SANDBOX_PATH_RE.sub("<sandbox>", text)
+    return normalize(text)
+
+
 def strip_update_status(text: str) -> str:
     """Drop the trailing passive update-status line: upstream contacts GitHub, so it varies
     with network state ("Up to date" when unreachable, "Update available ..." when reachable)."""
@@ -137,6 +181,11 @@ def main() -> int:
     ap.add_argument("--oracle", default=DEFAULT_ORACLE)
     ap.add_argument("--json")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument(
+        "--recorded",
+        action="store_true",
+        help="compare against committed stdout/stderr/status.code fixtures; do not run the oracle",
+    )
     args = ap.parse_args()
 
     cases_dir = Path(args.cases)
@@ -153,7 +202,30 @@ def main() -> int:
     results = []
     for toml_path in tomls[: args.limit or None]:
         name = toml_path.stem
-        argv = parse_case(toml_path)
+        argv: list[str] = []
+        recorded_fixture: tuple[int, str, str] | None = None
+        if args.recorded:
+            try:
+                checked_toml = checked_path(cases_dir, toml_path, "case")
+                stdout_path = checked_path(
+                    cases_dir, toml_path.with_suffix(".stdout"), "stdout fixture"
+                )
+                stderr_path = checked_path(
+                    cases_dir, toml_path.with_suffix(".stderr"), "stderr fixture"
+                )
+                argv = parse_case(checked_toml)
+                recorded_fixture = (
+                    parse_status_code(checked_toml),
+                    stdout_path.read_text(encoding="utf-8"),
+                    stderr_path.read_text(encoding="utf-8"),
+                )
+            except (OSError, ValueError) as exc:
+                results.append(
+                    {"case": name, "args": argv, "ok": False, "problems": [str(exc)]}
+                )
+                continue
+        else:
+            argv = parse_case(toml_path)
         with tempfile.TemporaryDirectory(prefix="cli-diff-", ignore_cleanup_errors=True) as sandbox:
             # Both binaries must see the same HOME path: `config show` prints
             # absolute profile paths, so two random sandboxes can never match.
@@ -161,18 +233,29 @@ def main() -> int:
             # writes.
             home = Path(sandbox)
             try:
-                o_rc, o_out, o_err = run(oracle, argv, home)
-                kill_sandbox_processes(home)
-                remove_tree(home)
-                home.mkdir(mode=0o700)
-                r_rc, r_out, r_err = run(rust, argv, home)
+                if args.recorded:
+                    r_rc, r_out, r_err = run(rust, argv, home)
+                else:
+                    o_rc, o_out, o_err = run(oracle, argv, home)
+                    kill_sandbox_processes(home)
+                    remove_tree(home)
+                    home.mkdir(mode=0o700)
+                    r_rc, r_out, r_err = run(rust, argv, home)
                 kill_sandbox_processes(home)
                 remove_tree(home)
             except subprocess.TimeoutExpired:
                 results.append({"case": name, "args": argv, "ok": False, "reason": "timeout"})
                 continue
-        o_out, r_out = normalize(o_out), normalize(r_out)
-        o_err, r_err = normalize(o_err), normalize(r_err)
+        if args.recorded:
+            assert recorded_fixture is not None
+            o_rc, o_out, o_err = recorded_fixture
+            o_out = normalize_recorded(o_out, home)
+            o_err = normalize_recorded(o_err, home)
+            r_out = normalize_recorded(r_out, home)
+            r_err = normalize_recorded(r_err, home)
+        else:
+            o_out, r_out = normalize(o_out), normalize(r_out)
+            o_err, r_err = normalize(o_err), normalize(r_err)
         if "--version" in argv:
             o_out, r_out = strip_update_status(o_out), strip_update_status(r_out)
         problems = []
@@ -182,27 +265,39 @@ def main() -> int:
             problems.append("stdout differs")
         if o_err != r_err:
             problems.append("stderr differs")
-        results.append(
-            {
-                "case": name,
-                "args": argv,
-                "ok": not problems,
-                "problems": problems,
-                "oracle_exit": o_rc,
-                "rust_exit": r_rc,
-                "oracle_stdout_head": o_out.splitlines()[:3],
-                "rust_stdout_head": r_out.splitlines()[:3],
-            }
-        )
+        result = {
+            "case": name,
+            "args": argv,
+            "ok": not problems,
+            "problems": problems,
+            "rust_exit": r_rc,
+            "rust_stdout_head": r_out.splitlines()[:3],
+        }
+        if args.recorded:
+            result.update(
+                {
+                    "recorded_exit": o_rc,
+                    "recorded_stdout_head": o_out.splitlines()[:3],
+                }
+            )
+        else:
+            result.update(
+                {
+                    "oracle_exit": o_rc,
+                    "oracle_stdout_head": o_out.splitlines()[:3],
+                }
+            )
+        results.append(result)
 
     passed = sum(1 for r in results if r["ok"])
     total = len(results)
+    expected_label = "recorded" if args.recorded else "oracle"
     for r in results:
         mark = "PASS" if r["ok"] else "FAIL"
         detail = "" if r["ok"] else " — " + "; ".join(str(p) for p in r.get("problems", []))
         print(f"{mark} {r['case']} {' '.join(str(a) for a in r.get('args') or [])}{detail}")
         if not r["ok"]:
-            print(f"     oracle: {r.get('oracle_stdout_head')}")
+            print(f"     {expected_label}: {r.get(f'{expected_label}_stdout_head')}")
             print(f"     rust:   {r.get('rust_stdout_head')}")
     print(f"\nCLI_PARITY {passed}/{total}")
 

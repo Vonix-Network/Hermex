@@ -1,4 +1,5 @@
 use hermes_agent_rs::home::ProfileHome;
+use hermes_agent_rs::persistence::authority::{settle_auto_refusal, AutoRefusal};
 use hermes_agent_rs::persistence::{ExportFormat, MessageInput, RetentionPolicy, SessionStore};
 use rusqlite::Connection;
 use serde_json::json;
@@ -101,6 +102,7 @@ fn restart_persists_transcript_and_lifecycle() {
     assert_eq!(final_state.session.ended_at, None);
     assert_eq!(final_state.session.end_reason, None);
     assert_eq!(final_state.messages.len(), 3);
+    drop(reopened);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -121,6 +123,7 @@ fn failed_batch_append_rolls_back_all_rows() {
         .is_err());
     assert!(store.read_messages("rollback-session").unwrap().is_empty());
     assert_eq!(store.list(10).unwrap()[0].message_count, 0);
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -152,6 +155,7 @@ fn schema_corruption_is_refused_without_resetting_data() {
         )
         .unwrap();
     assert_eq!(count, 1);
+    drop(connection);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -183,6 +187,7 @@ fn newer_schema_is_refused_without_downgrade() {
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, 99);
+    drop(connection);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -222,6 +227,7 @@ fn known_unversioned_schema_is_migrated_in_place() {
     assert_eq!(resumed.session.message_count, 1);
     assert_eq!(resumed.messages[0].content, "old data");
     assert_eq!(resumed.messages[0].created_at, 12);
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -290,6 +296,7 @@ fn separate_connections_see_committed_rows_and_concurrent_appends_are_ordered() 
         final_store.list(10).unwrap()[0].message_count,
         (workers * per_worker) as i64
     );
+    drop(final_store);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -375,6 +382,7 @@ fn oracle_title_sanitization_fixtures_match_store_rows() {
         store.get("boundary").unwrap().unwrap().title.as_deref(),
         Some(boundary.as_str())
     );
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -489,6 +497,7 @@ fn oracle_title_conflicts_yield_only_to_ended_empty_holders() {
         "a refused create must not partially clear the ghost holder"
     );
     assert!(store.get("mixed-new").unwrap().is_none());
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -541,6 +550,7 @@ fn oracle_recency_ranks_sessions_by_freshest_message_or_start() {
     store.end_session_at("a", "agent_close", 900).unwrap();
     assert_eq!(store.get("a").unwrap().unwrap().last_active_at, 500);
     assert_eq!(listed(10), ["a", "d", "c", "b"]);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -588,6 +598,7 @@ fn oracle_end_first_wins_and_plain_reopen_clears_stamps() {
     let error = store.end_session_at("lifecycle", "   ", 600).unwrap_err();
     assert!(error.to_string().contains("must not be empty"));
     assert_eq!(store.get("lifecycle").unwrap().unwrap().ended_at, None);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -639,6 +650,7 @@ fn oracle_append_conflicts_and_insertion_order() {
     ];
     assert!(store.append_messages("append", &batch).is_err());
     assert_eq!(store.read_messages("append").unwrap().len(), 2);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -767,6 +779,8 @@ fn oracle_v1_schema_migrates_forward_without_losing_rows() {
         )
         .unwrap();
     assert_eq!(preserved, 1);
+    drop(connection);
+    drop(reopened);
 
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(bad_root).unwrap();
@@ -847,6 +861,7 @@ fn v2_schema_migrates_to_tool_rows_without_losing_history() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!((version, user_version), (7, 7));
+    drop(connection);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -901,6 +916,7 @@ fn tool_call_and_result_rows_round_trip_atomically() {
     )];
     assert!(store.append_messages("tool-session", &malformed).is_err());
     assert_eq!(store.read_messages("tool-session").unwrap().len(), 2);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -990,6 +1006,7 @@ fn oracle_schema_refusals_preserve_rows() {
             )
             .unwrap();
         assert_eq!(preserved, 1, "{label}: refusal must not reset or drop data");
+        drop(connection);
         fs::remove_dir_all(root).unwrap();
     }
 }
@@ -1020,6 +1037,7 @@ fn oracle_foreign_key_violation_is_refused_without_repair() {
         .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
         .unwrap();
     assert_eq!((sessions, messages), (1, 1));
+    drop(connection);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -1086,6 +1104,7 @@ fn title_mutation_persists_and_respects_the_shared_title_rules() {
         Some("Delta"),
         "a mutated title survives reopen"
     );
+    drop(reopened);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1173,6 +1192,7 @@ fn v3_schema_migrates_to_fts5_and_backfills_history() {
         reopened.search_messages("needle", 10, None).unwrap().len(),
         1
     );
+    drop(reopened);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1282,6 +1302,7 @@ fn search_scopes_profile_and_session_and_guards_blank_queries() {
         .end_session_at("search-b", "agent_close", 200)
         .unwrap();
     assert_eq!(store.search_messages("rust", 10, None).unwrap().len(), 2);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -1365,6 +1386,7 @@ fn retention_prunes_only_ended_sessions_outside_age_keep_and_active_rules() {
     assert!(empty.removed_ids.is_empty());
     assert_eq!(empty.removed_messages, 0);
     assert_eq!(empty.reclaimed_bytes, 0);
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -1411,6 +1433,7 @@ fn retention_size_cap_and_vacuum_are_reportable_and_opt_in() {
     assert!(report.vacuumed);
     assert!(store.get("size-new").unwrap().is_some());
     assert!(store.get("size-active").unwrap().is_some());
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -1454,7 +1477,7 @@ fn export_is_deterministic_and_matches_golden_files() {
         .unwrap();
     assert_eq!(
         markdown,
-        include_str!("golden/persistence/session-export.md")
+        include_str!("golden/persistence/session-export.md").replace("\r\n", "\n")
     );
     assert_eq!(
         markdown,
@@ -1467,7 +1490,10 @@ fn export_is_deterministic_and_matches_golden_files() {
     let html = store
         .export_session("export-session", ExportFormat::Html)
         .unwrap();
-    assert_eq!(html, include_str!("golden/persistence/session-export.html"));
+    assert_eq!(
+        html,
+        include_str!("golden/persistence/session-export.html").replace("\r\n", "\n")
+    );
     assert_eq!(
         html,
         store
@@ -1482,6 +1508,7 @@ fn export_is_deterministic_and_matches_golden_files() {
         .export_session("missing", ExportFormat::Markdown)
         .unwrap_err();
     assert!(error.to_string().contains("session not found: missing"));
+    drop(store);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -1539,6 +1566,7 @@ fn archive_delete_and_empty_sweep_are_durable() {
         .unwrap()
         .is_empty());
     assert!(!store.delete_session("kept").unwrap());
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1562,4 +1590,424 @@ fn storage_space_probes_and_reserve_round_trip() {
         assert!(!storage_space::release_reserve_at(&state_path));
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn hidden_sessions_are_filtered_by_default_and_survive_reopen() {
+    let (root, home) = test_home("hidden-listing");
+    let store = SessionStore::open(&home).unwrap();
+    store
+        .create_session_with_id("visible", "default", "model", None, 10)
+        .unwrap();
+    store
+        .append_message_at("visible", "user", "visible payload", 10)
+        .unwrap();
+    store
+        .create_session_with_id("hidden", "default", "model", None, 20)
+        .unwrap();
+    store
+        .append_message_at("hidden", "user", "hidden payload", 20)
+        .unwrap();
+    store
+        .create_session_with_id("hidden-empty", "default", "model", None, 30)
+        .unwrap();
+    store
+        .end_session_at("hidden-empty", "agent_close", 31)
+        .unwrap();
+
+    assert!(!store.set_hidden("missing", true).unwrap());
+    let (before_revision, _) = store.session_projection_revision().unwrap().unwrap();
+    assert!(store.set_hidden("hidden", true).unwrap());
+    assert!(store.set_hidden("hidden-empty", true).unwrap());
+    let (revision, _) = store.session_projection_revision().unwrap().unwrap();
+    assert_eq!(revision, before_revision + 2);
+    assert_eq!(
+        store
+            .journaled_session_ids(before_revision, revision)
+            .unwrap(),
+        Some(vec!["hidden".to_owned(), "hidden-empty".to_owned()])
+    );
+    assert!(store.set_hidden("hidden", true).unwrap());
+    assert_eq!(
+        store.session_projection_revision().unwrap().unwrap().0,
+        revision,
+        "a no-op hidden write must not bump the list revision"
+    );
+
+    let hidden = store.get("hidden").unwrap().unwrap();
+    assert!(hidden.hidden);
+    assert!(store.resume("hidden").unwrap().session.hidden);
+    assert_eq!(store.resume("hidden").unwrap().messages.len(), 1);
+    assert!(!store.get("visible").unwrap().unwrap().hidden);
+
+    let visible_ids = |rows: Vec<hermes_agent_rs::persistence::SessionSummary>| {
+        rows.into_iter().map(|row| row.id).collect::<Vec<_>>()
+    };
+    assert_eq!(visible_ids(store.list(10).unwrap()), ["visible"]);
+    assert_eq!(visible_ids(store.list_page(10, 0).unwrap()), ["visible"]);
+    assert_eq!(
+        visible_ids(store.list_filtered(10, 0, false).unwrap()),
+        ["visible"]
+    );
+    assert_eq!(
+        visible_ids(store.list_filtered(10, 0, true).unwrap()),
+        ["hidden-empty", "hidden", "visible"]
+    );
+    assert_eq!(
+        visible_ids(store.list_filtered(1, 1, true).unwrap()),
+        ["hidden"]
+    );
+    assert!(store.list_filtered(1, 1, false).unwrap().is_empty());
+    assert!(
+        store
+            .list_filtered(10, 0, true)
+            .unwrap()
+            .iter()
+            .find(|row| row.id == "hidden")
+            .unwrap()
+            .hidden
+    );
+
+    // Hidden empty sessions are exempt from the empty-session sweeps, like the oracle.
+    assert!(!store.delete_if_empty("hidden-empty").unwrap());
+    assert!(store.delete_empty().unwrap().is_empty());
+    assert!(store.get("hidden-empty").unwrap().is_some());
+
+    // Visibility is durable across reopen and can be cleared again.
+    assert!(store.set_hidden("hidden", false).unwrap());
+    assert!(store.list(10).unwrap().iter().any(|row| row.id == "hidden"));
+    drop(store);
+    let reopened = SessionStore::open(&home).unwrap();
+    assert!(!reopened.get("hidden").unwrap().unwrap().hidden);
+    assert!(reopened.get("hidden-empty").unwrap().unwrap().hidden);
+    assert_eq!(
+        visible_ids(reopened.list(10).unwrap()),
+        ["hidden", "visible"]
+    );
+    assert!(reopened.set_hidden("hidden", true).unwrap());
+    drop(reopened);
+    let reopened = SessionStore::open(&home).unwrap();
+    assert_eq!(visible_ids(reopened.list(10).unwrap()), ["visible"]);
+    assert_eq!(
+        visible_ids(reopened.list_filtered(10, 0, true).unwrap()),
+        ["hidden-empty", "hidden", "visible"]
+    );
+    assert!(reopened.delete_session("hidden").unwrap());
+    drop(reopened);
+
+    let connection = Connection::open(home.state_path()).unwrap();
+    let hidden_keys: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM state_meta WHERE key = 'session_hidden:hidden'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(hidden_keys, 0, "deleting a session clears its hidden state");
+    drop(connection);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn hidden_sessions_are_exempt_from_title_conflicts() {
+    let (root, home) = test_home("hidden-title");
+    let store = SessionStore::open(&home).unwrap();
+    store
+        .create_session_with_id("hidden-title", "default", "model", Some("Shared"), 10)
+        .unwrap();
+    assert!(store.set_hidden("hidden-title", true).unwrap());
+    store
+        .create_session_with_id("visible-title", "default", "model", Some("Shared"), 20)
+        .unwrap();
+    assert_eq!(
+        store.get("hidden-title").unwrap().unwrap().title.as_deref(),
+        Some("Shared"),
+        "the hidden holder keeps its title even when the visible session claims it"
+    );
+    let error = store
+        .create_session_with_id("third", "default", "model", Some("Shared"), 30)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Title 'Shared' is already in use by session visible-title"),
+        "{error}"
+    );
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn session_counts_share_hidden_visibility_and_archived_recovery() {
+    let (root, home) = test_home("hidden-counts");
+    let store = SessionStore::open(&home).unwrap();
+    for (id, started_at) in [
+        ("visible", 10),
+        ("hidden", 20),
+        ("archived-visible", 30),
+        ("archived-hidden", 40),
+    ] {
+        store
+            .create_session_with_id(id, "default", "model", None, started_at)
+            .unwrap();
+        store
+            .append_message_at(id, "user", &format!("{id} payload"), started_at)
+            .unwrap();
+    }
+    store.archive_session("archived-visible", true).unwrap();
+    store.archive_session("archived-hidden", true).unwrap();
+    store.set_hidden("hidden", true).unwrap();
+    store.set_hidden("archived-hidden", true).unwrap();
+
+    let ids = |rows: Vec<hermes_agent_rs::persistence::SessionSummary>| {
+        rows.into_iter().map(|row| row.id).collect::<Vec<_>>()
+    };
+
+    // Oracle v1.0.7: SessionCountQuery includes hidden rows by default
+    // (storage/usage totals stay inclusive), while paired listings opt out.
+    assert_eq!(store.count_sessions().unwrap(), 4);
+    assert_eq!(store.count_sessions_filtered(true, false).unwrap(), 4);
+    assert_eq!(store.count_sessions_filtered(false, false).unwrap(), 2);
+    assert_eq!(
+        ids(store.list_filtered(10, 0, false).unwrap()),
+        ["archived-visible", "visible"]
+    );
+    assert_eq!(
+        ids(store.list_filtered(10, 0, true).unwrap()),
+        ["archived-hidden", "archived-visible", "hidden", "visible"]
+    );
+    assert_eq!(
+        store.list_filtered(10, 0, false).unwrap().len() as i64,
+        store.count_sessions_filtered(false, false).unwrap()
+    );
+
+    // Archived-only is the recovery view for hidden Bot Mode sessions: it keeps hidden rows
+    // reachable even when the caller's normal listing excludes them.
+    assert_eq!(store.count_sessions_filtered(false, true).unwrap(), 2);
+    assert_eq!(store.count_sessions_filtered(true, true).unwrap(), 2);
+    assert_eq!(
+        ids(store.list_archived_only(10, 0).unwrap()),
+        ["archived-hidden", "archived-visible"]
+    );
+    assert_eq!(
+        ids(store.list_archived_only(1, 1).unwrap()),
+        ["archived-visible"]
+    );
+    assert_eq!(
+        store.list_archived_only(10, 0).unwrap().len() as i64,
+        store.count_sessions_filtered(false, true).unwrap()
+    );
+
+    // Visibility changes update the counts; the default total remains inclusive.
+    store.set_hidden("visible", true).unwrap();
+    assert_eq!(store.count_sessions().unwrap(), 4);
+    assert_eq!(store.count_sessions_filtered(false, false).unwrap(), 1);
+    drop(store);
+
+    let reopened = SessionStore::open(&home).unwrap();
+    assert_eq!(reopened.count_sessions().unwrap(), 4);
+    assert_eq!(reopened.count_sessions_filtered(false, false).unwrap(), 1);
+    assert_eq!(reopened.count_sessions_filtered(false, true).unwrap(), 2);
+    assert!(reopened.delete_session("archived-hidden").unwrap());
+    assert_eq!(reopened.count_sessions().unwrap(), 3);
+    assert_eq!(reopened.count_sessions_filtered(false, true).unwrap(), 1);
+    assert_eq!(
+        ids(reopened.list_archived_only(10, 0).unwrap()),
+        ["archived-visible"]
+    );
+    drop(reopened);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn settle_auto_refusal_matches_v106_claim_and_refund_guards() {
+    // Oracle: persistence/sqlite/authority/subagents.py::settle_auto_refusal (v1.0.6).
+    let owner = 4242;
+    let claimed = json!({
+        "state": "claimed",
+        "owner_pid": owner,
+        "updated_at": 10.0,
+        "document": {
+            "auto_attempts": 1,
+            "auto_last_at": 11.0,
+            "auto_claim": "parent-1",
+            "auto_note": "previous",
+            "cwd": "/w"
+        }
+    });
+    let snapshot = claimed.clone();
+
+    let cancelled = settle_auto_refusal(
+        Some(&claimed),
+        11.0,
+        AutoRefusal::Cancelled,
+        0,
+        "cancelled",
+        owner,
+    )
+    .expect("an unstarted automatic claim settles");
+    assert_eq!(cancelled["state"], "resumable");
+    assert_eq!(cancelled["updated_at"], 10.0);
+    assert_eq!(cancelled["document"]["auto_attempts"], 0);
+    assert_eq!(
+        cancelled["document"]["auto_note"], "previous",
+        "cancelled refunds only the attempt count"
+    );
+    assert_eq!(cancelled["document"]["cwd"], "/w");
+    assert!(cancelled["document"].get("auto_claim").is_none());
+    assert_eq!(claimed, snapshot, "settling never mutates the caller's row");
+
+    let transient = settle_auto_refusal(
+        Some(&claimed),
+        11.0,
+        AutoRefusal::Transient,
+        0,
+        "busy",
+        owner,
+    )
+    .expect("a transient refusal settles an unstarted claim");
+    assert_eq!(transient["state"], "resumable");
+    assert_eq!(transient["document"]["auto_attempts"], 0);
+    assert_eq!(transient["document"]["auto_note"], "busy");
+    assert!(transient["document"].get("auto_claim").is_none());
+    assert!(transient["document"].get("auto_off").is_none());
+
+    let permanent = settle_auto_refusal(
+        Some(&claimed),
+        11.0,
+        AutoRefusal::Permanent,
+        0,
+        "off",
+        owner,
+    )
+    .expect("a permanent refusal settles an unstarted claim");
+    assert_eq!(permanent["state"], "resumable");
+    assert_eq!(
+        permanent["document"]["auto_attempts"], 1,
+        "permanent refusal keeps the spent attempt"
+    );
+    assert_eq!(permanent["document"]["auto_off"], "off");
+    assert_eq!(permanent["document"]["auto_note"], "off");
+    assert!(permanent["document"].get("auto_claim").is_none());
+
+    assert_eq!(
+        settle_auto_refusal(Some(&claimed), 12.0, AutoRefusal::Cancelled, 0, "n", owner),
+        None,
+        "a stale claim stamp may not settle"
+    );
+    assert_eq!(
+        settle_auto_refusal(
+            Some(&claimed),
+            11.0,
+            AutoRefusal::Cancelled,
+            0,
+            "n",
+            owner + 1
+        ),
+        None,
+        "another owner's claim may not settle"
+    );
+    assert_eq!(
+        settle_auto_refusal(Some(&claimed), 11.0, AutoRefusal::Cancelled, 1, "n", owner),
+        None,
+        "the attempt count must match the spent claim"
+    );
+    assert_eq!(
+        settle_auto_refusal(None, 11.0, AutoRefusal::Cancelled, 0, "n", owner),
+        None
+    );
+
+    for state in ["stopped", "superseded"] {
+        let dismissed = json!({
+            "state": state,
+            "owner_pid": owner,
+            "updated_at": 10.0,
+            "document": {
+                "auto_attempts": 1,
+                "auto_last_at": 11.0,
+                "auto_note": "dismissed"
+            }
+        });
+        let settled = settle_auto_refusal(
+            Some(&dismissed),
+            11.0,
+            AutoRefusal::Transient,
+            0,
+            "pool full",
+            owner,
+        )
+        .expect("a transient refusal after dismissal refunds the attempt");
+        assert_eq!(settled["state"], state);
+        assert_eq!(settled["updated_at"], 10.0);
+        assert_eq!(settled["document"]["auto_attempts"], 0);
+        assert_eq!(
+            settled["document"]["auto_note"], "dismissed",
+            "the refund must not rewrite the dismissal note"
+        );
+        assert!(settled["document"].get("auto_off").is_none());
+        assert_eq!(
+            settle_auto_refusal(
+                Some(&settled),
+                11.0,
+                AutoRefusal::Transient,
+                0,
+                "pool full",
+                owner
+            ),
+            None,
+            "a refunded attempt cannot be refunded twice"
+        );
+        assert_eq!(
+            settle_auto_refusal(
+                Some(&dismissed),
+                11.0,
+                AutoRefusal::Permanent,
+                0,
+                "off",
+                owner
+            ),
+            None,
+            "a permanent refusal does not rewrite a dismissed row"
+        );
+        let cancelled_refund = settle_auto_refusal(
+            Some(&dismissed),
+            11.0,
+            AutoRefusal::Cancelled,
+            0,
+            "cancelled",
+            owner,
+        )
+        .expect("a cancelled refusal after dismissal refunds the attempt");
+        assert_eq!(cancelled_refund["document"]["auto_attempts"], 0);
+        assert_eq!(cancelled_refund["document"]["auto_note"], "dismissed");
+    }
+
+    let manual = json!({
+        "state": "claimed",
+        "owner_pid": owner,
+        "updated_at": 10.0,
+        "document": {"auto_attempts": 1, "auto_last_at": 11.0}
+    });
+    assert_eq!(
+        settle_auto_refusal(Some(&manual), 11.0, AutoRefusal::Cancelled, 0, "n", owner),
+        None,
+        "a stale refusal leaves a newer manual claim intact"
+    );
+    let resumable = json!({
+        "state": "resumable",
+        "owner_pid": owner,
+        "updated_at": 10.0,
+        "document": {"auto_attempts": 1, "auto_last_at": 11.0}
+    });
+    assert_eq!(
+        settle_auto_refusal(
+            Some(&resumable),
+            11.0,
+            AutoRefusal::Transient,
+            0,
+            "n",
+            owner
+        ),
+        None
+    );
 }

@@ -4,7 +4,12 @@
 //! Fail-closed divergences: profile `skills/` root only (no external/project/
 //! plugin tiers); symlinks are refused; secret-like content is rejected before
 //! disk; patch matching is exact-substring (no fuzzy similarity tiers or
-//! read-before-write guard); no mutation ledger.
+//! read-before-write guard).
+//!
+//! Successful mutations append a best-effort telemetry entry to the profile's
+//! `skills/.curator_ledger.jsonl` with content-addressed before/after manifests
+//! under `<home>/.curator_backups/blobs/` (upstream `skill_ledger.py` shape).
+//! Ledger failures never gate a write; rollback/compaction/GC remain open.
 //!
 //! `skills.write_approval` gates every `skill_manage` write: when on, a
 //! validated flat call or batch is staged under `pending/skills/` for
@@ -15,10 +20,14 @@ use super::{
     ObjectProperty, PropertySchema, RegistryError, Scope, ToolContext, ToolError, ToolRegistry,
     ToolSchema,
 };
+use rand::{rngs::OsRng, RngCore};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashSet};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_NAME_LENGTH: usize = 64;
 const MAX_DESCRIPTION_LENGTH: usize = 1024;
@@ -35,6 +44,20 @@ const LINKED_SUBDIRS: [(&str, &[&str], bool); 4] = [
     ("assets", &[], true),
     ("scripts", &["py", "sh", "bash", "js", "ts", "rb"], false),
 ];
+const LEDGER_FILE: &str = ".curator_ledger.jsonl";
+const TRANSIENT_DIRS: [&str; 10] = [
+    ".venv",
+    "venv",
+    "env",
+    ".env",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".git",
+];
+static LEDGER_TEMP: AtomicU64 = AtomicU64::new(0);
 const LINT_HINT: &str = "The write succeeded. These are advisory authoring-convention findings (not blockers) — fix them with skill_manage(action='patch') to match Hermes skill standards.";
 const IDENTICAL_ERR: &str = "No edit was applied because old_string and new_string are identical. Provide the existing text to replace in old_string and the changed replacement text in new_string.";
 const PATCH_OLD_ERR: &str = "old_string is required for 'patch' and must be the EXACT text currently in the file. Read the target file first (read_file on the skill's SKILL.md, or the file named by file_path) and copy the snippet verbatim, then retry 'patch'. Do NOT fall back to action='write_file' — that rewrites the entire file and destroys unrelated content.";
@@ -486,6 +509,7 @@ fn skills_list_handler(context: &ToolContext, arguments: &Value) -> Result<Value
             category
                 .map(|c| e.category.as_deref() == Some(c))
                 .unwrap_or(true)
+                && crate::skill_revocation::load_refusal(&e.dir, &home.home).is_none()
         })
         .collect();
     if filtered.is_empty() {
@@ -557,6 +581,9 @@ fn skill_view_handler(context: &ToolContext, arguments: &Value) -> Result<Value,
             "hint": "Use skills_list to see all available skills",
         }));
     };
+    if let Some(notice) = crate::skill_revocation::load_refusal(&entry.dir, &home.home) {
+        return Ok(json!({"success": false, "error": notice, "revoked": true}));
+    }
     if let Some(file_path) = sval(arguments, "file_path").filter(|p| !p.trim().is_empty()) {
         return Ok(view_file(&entry, file_path.trim()));
     }
@@ -1618,6 +1645,243 @@ fn do_delete(
     json!({"success": true, "message": format!("Skill '{name}' deleted.{note}")})
 }
 
+fn ledger_enabled(home: &crate::home::ProfileHome) -> bool {
+    let Ok(cfg) = crate::config::load(home, false) else {
+        return true;
+    };
+    crate::config::get(&cfg, "skills")
+        .and_then(|skills| skills.get("ledger"))
+        .map(|value| yaml_truthy(Some(value)))
+        .unwrap_or(true)
+}
+
+fn hex_digest(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn store_blob(home: &crate::home::ProfileHome, data: &[u8]) -> Result<String, String> {
+    let digest = hex_digest(data);
+    let dir = home.home.join(".curator_backups").join("blobs");
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let dest = dir.join(&digest);
+    if fs::symlink_metadata(&dest)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(format!("{} is a symlink", dest.display()));
+    }
+    if let Ok(existing) = fs::read(&dest) {
+        if hex_digest(&existing) == digest {
+            return Ok(digest);
+        }
+    }
+    let seq = LEDGER_TEMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".tmp-{}-{seq}-{digest}", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp).map_err(|error| error.to_string())?;
+    if let Err(error) = file.write_all(data).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.to_string());
+    }
+    drop(file);
+    #[cfg(windows)]
+    let _ = fs::remove_file(&dest);
+    if let Err(error) = fs::rename(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.to_string());
+    }
+    Ok(digest)
+}
+
+fn collect_ledger_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let read = fs::read_dir(dir).map_err(|error| error.to_string())?;
+    for item in read {
+        let item = item.map_err(|error| error.to_string())?;
+        let path = item.path();
+        let meta = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            let name = item.file_name();
+            let name = name.to_string_lossy();
+            let name = name.as_ref();
+            if TRANSIENT_DIRS.contains(&name) {
+                continue;
+            }
+            collect_ledger_files(&path, out)?;
+        } else if meta.is_file() {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn snapshot_paths(
+    home: &crate::home::ProfileHome,
+    root: Option<&Path>,
+) -> Result<Vec<Value>, String> {
+    let Some(root) = root else {
+        return Ok(Vec::new());
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    if root.is_file() {
+        files.push(root.to_path_buf());
+    } else if root.is_dir() {
+        collect_ledger_files(root, &mut files)?;
+    }
+    files.sort();
+    let mut out = Vec::with_capacity(files.len());
+    for path in files {
+        let data = fs::read(&path).map_err(|error| error.to_string())?;
+        let sha = store_blob(home, &data)?;
+        out.push(json!({"path": path.to_string_lossy(), "sha256": sha}));
+    }
+    Ok(out)
+}
+
+fn ledger_delta(before: Vec<Value>, after: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
+    let sha_of = |items: &[Value]| -> HashMap<String, String> {
+        items
+            .iter()
+            .filter_map(|item| {
+                Some((
+                    item.get("path")?.as_str()?.to_owned(),
+                    item.get("sha256")?.as_str()?.to_owned(),
+                ))
+            })
+            .collect()
+    };
+    let before_sha = sha_of(&before);
+    let after_sha = sha_of(&after);
+    let unchanged: HashSet<String> = before_sha
+        .iter()
+        .filter(|(path, sha)| after_sha.get(*path) == Some(*sha))
+        .map(|(path, _)| path.clone())
+        .collect();
+    let keep = |items: Vec<Value>| -> Vec<Value> {
+        items
+            .into_iter()
+            .filter(|item| {
+                !item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(|path| unchanged.contains(path))
+                    .unwrap_or(false)
+            })
+            .collect()
+    };
+    (keep(before), keep(after))
+}
+
+fn ledger_id() -> String {
+    let mut bytes = [0u8; 6];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn ledger_capture(home: &crate::home::ProfileHome, root: &Path, name: &str) -> Option<Vec<Value>> {
+    if !ledger_enabled(home) {
+        return None;
+    }
+    match find_skill(root, name) {
+        Some(entry) => snapshot_paths(home, Some(&entry.dir)).ok(),
+        None => Some(Vec::new()),
+    }
+}
+
+fn record_ledger_mutation(
+    home: &crate::home::ProfileHome,
+    root: &Path,
+    action: &str,
+    name: &str,
+    before: Option<Vec<Value>>,
+    args: &Value,
+) {
+    if !ledger_enabled(home) {
+        return;
+    }
+    let Some(before) = before else {
+        return;
+    };
+    let after = match find_skill(root, name) {
+        Some(entry) => snapshot_paths(home, Some(&entry.dir)).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let (before, after) = ledger_delta(before, after);
+    let mut evidence = Map::new();
+    if action == "delete" {
+        let absorbed = args
+            .get("absorbed_into")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|target| !target.is_empty())
+            .map(|target| json!(target))
+            .unwrap_or(Value::Null);
+        evidence.insert("absorbed_into".into(), absorbed);
+        evidence.insert("archived".into(), json!(false));
+    } else if let Some(file_path) = args
+        .get("file_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        evidence.insert("file_path".into(), json!(file_path));
+    }
+    let actor = if crate::write_approval::is_background_review(home) {
+        "curator"
+    } else {
+        "agent"
+    };
+    let entry = json!({
+        "id": ledger_id(),
+        "ts": chrono::Utc::now().to_rfc3339(),
+        "actor": actor,
+        "action": action,
+        "skill": name,
+        "evidence": Value::Object(evidence),
+        "before": before,
+        "after": after,
+    });
+    let line = format!("{entry}\n");
+    if fs::symlink_metadata(root)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let _ = fs::create_dir_all(root);
+    let ledger_path = root.join(LEDGER_FILE);
+    if fs::symlink_metadata(&ledger_path)
+        .map(|meta| meta.file_type().is_symlink() || !meta.is_file())
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let Ok(mut file) = options.open(&ledger_path) else {
+        return;
+    };
+    let _ = file.write_all(line.as_bytes());
+}
+
 fn execute_action(
     home: &crate::home::ProfileHome,
     root: &Path,
@@ -1625,7 +1889,8 @@ fn execute_action(
     name: &str,
     args: &Value,
 ) -> Value {
-    match action {
+    let before = ledger_capture(home, root, name);
+    let result = match action {
         "create" => do_create(
             home,
             root,
@@ -1651,7 +1916,15 @@ fn execute_action(
         other => err(format!(
             "Unknown action '{other}'. Use: create, edit, patch, delete, write_file, remove_file"
         )),
+    };
+    if result
+        .get("success")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        record_ledger_mutation(home, root, action, name, before, args);
     }
+    result
 }
 
 fn flat_handler(home: &crate::home::ProfileHome, root: &Path, arguments: &Value) -> Value {
@@ -1833,12 +2106,7 @@ fn batch_handler(home: &crate::home::ProfileHome, root: &Path, arguments: &Value
         if !name_ok {
             return err(invalid_name_error(nm));
         }
-        return do_delete(
-            home,
-            root,
-            nm,
-            op.get("absorbed_into").and_then(Value::as_str),
-        );
+        return execute_action(home, root, "delete", nm, op);
     }
     let actions = match batch_validate(root, operations, default_name) {
         Ok(a) => a,
@@ -2040,7 +2308,7 @@ fn stage_skill_write(home: &crate::home::ProfileHome, arguments: &Value) -> Valu
             crate::write_approval::SKILLS,
             payload,
             &gist,
-            &crate::write_approval::current_origin(),
+            &crate::write_approval::current_origin(home),
         );
         let mut response = crate::write_approval::staged_response(&record, &decision);
         response["gist"] = json!(gist);
@@ -2085,7 +2353,7 @@ fn stage_skill_write(home: &crate::home::ProfileHome, arguments: &Value) -> Valu
         crate::write_approval::SKILLS,
         payload,
         &gist,
-        &crate::write_approval::current_origin(),
+        &crate::write_approval::current_origin(home),
     );
     let mut response = crate::write_approval::staged_response(&record, &decision);
     response["gist"] = json!(gist);

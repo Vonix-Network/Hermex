@@ -2,8 +2,8 @@
 # CLI coverage: upstream command families vs Rust front door
 
 - Upstream modules: `hermes_cli/subcommands/*.py` → **65** command families
-- Rust `Command` variants: **34** (`chat`, `checkpoints`, `completion`, `config`, `cron`, `dashboard`, `desktop`, `doctor`, `dump`, `gateway`, `hooks`, `kanban`, `logs`, `machines`, `mcp`, `memory`, `model`, `models`, `plugins`, `pm`, `profile`, `project`, `prompt-size`, `providers`, `secrets`, `sessions`, `setup`, `skills`, `skin`, `status`, `tools`, `update`, `verify`, `worktree`)
-- Covered families: **26/65**
+- Rust `Command` variants: **35** (`chat`, `checkpoints`, `completion`, `config`, `cron`, `dashboard`, `desktop`, `doctor`, `dump`, `gateway`, `hooks`, `kanban`, `logs`, `machines`, `mcp`, `memory`, `model`, `models`, `plugins`, `pm`, `profile`, `project`, `prompt-size`, `providers`, `secrets`, `sessions`, `setup`, `skills`, `skin`, `status`, `tools`, `update`, `verify`, `webhook`, `worktree`)
+- Covered families: **27/65**
 
 A `yes` means the Rust front door has a command of that name; it does not mean the
 commands and flags inside it match. Per-command flag parity is the `flag` inventory in
@@ -73,7 +73,7 @@ commands and flags inside it match. Per-command flag parity is the `flag` invent
 | vault | `vault.py` | no |  |
 | verify | `verify.py` | yes |  |
 | webapp | `webapp.py` | no |  |
-| webhook | `webhook.py` | no |  |
+| webhook | `webhook.py` | yes | pending, flush |
 | whatsapp | `whatsapp.py` | no |  |
 | worktree | `worktree.py` | yes |  |
 

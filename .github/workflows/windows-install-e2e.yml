@@ -1,0 +1,143 @@
+name: windows-install-e2e
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - ci/full-hermex-verification
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-install-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-install-e2e:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      HERMEX_BUILD_TAG: ${{ github.ref_name }}
+      PREVIOUS_HERMEX_RELEASE_TAG: v1.0.8-p9-rs
+      PREVIOUS_HERMEX_WINDOWS_ZIP: hermex-windows-x64.zip
+      PREVIOUS_HERMEX_WINDOWS_ZIP_SHA256: dcfb5e34164aee1448a8a0ba3423980f558a89dc4af1e3659cfdfdf66706de2b
+      PREVIOUS_HERMEX_VERSION: "1.0.8"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate PowerShell syntax
+        shell: pwsh
+        run: |
+          $failed = $false
+          $files = @(
+            "scripts/harness/windows-install-smoke.ps1",
+            "packaging/windows/install.ps1",
+            "packaging/windows/uninstall.ps1"
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path -LiteralPath $file).Path,
+              [ref]$tokens,
+              [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              foreach ($error in $errors) {
+                Write-Host "::error file=$file::$($error.Message)"
+              }
+            } else {
+              Write-Host "PowerShell syntax OK: $file"
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@1.99.1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Build current candidate and stage local release archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $dir = "dist/windows/hermex-windows-x64"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item target/release/hermes-agent-rs.exe "$dir/hermex.exe" -Force
+          Copy-Item packaging/windows/* "$dir/" -Recurse -Force
+          Copy-Item skills "$dir/skills" -Recurse -Force
+          Copy-Item PORTING.md, CHANGELOG.md, Dockerfile, .dockerignore "$dir/" -ErrorAction SilentlyContinue
+
+          # install.ps1 requires hermex-desktop.exe beside it. The real Tauri desktop
+          # build lives in desktop.yml; this installer E2E only needs a stable PE for
+          # copy/preserve/remove assertions and never launches it.
+          $fixtureSource = Join-Path $env:RUNNER_TEMP "hermex-desktop-install-fixture.rs"
+          @'
+          fn main() {
+              println!("hermex-desktop install/e2e fixture; desktop shell is not launched");
+          }
+          '@ | Set-Content -LiteralPath $fixtureSource -Encoding ASCII
+          rustc --edition 2021 $fixtureSource -o "$dir/hermex-desktop.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $zip = "dist/windows/hermex-windows-x64.zip"
+          Compress-Archive -Path "$dir/*" -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  hermex-windows-x64.zip" | Set-Content "dist/windows/hermex-windows-x64.zip.sha256"
+
+      - name: Download and verify pinned previous Hermex release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = $env:PREVIOUS_HERMEX_RELEASE_TAG
+          $asset = $env:PREVIOUS_HERMEX_WINDOWS_ZIP
+          $pinned = $env:PREVIOUS_HERMEX_WINDOWS_ZIP_SHA256.ToLowerInvariant()
+          if ($tag -ne "v1.0.8-p9-rs") {
+            throw "Previous release pin changed unexpectedly: $tag"
+          }
+          $dir = "dist/windows/previous"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $zipPath = Join-Path $dir $asset
+          $shaPath = "$zipPath.sha256"
+          $base = "https://github.com/Vonix-Network/Hermex/releases/download/$tag"
+          Invoke-WebRequest -Uri "$base/$asset" -OutFile $zipPath -UseBasicParsing
+          Invoke-WebRequest -Uri "$base/$asset.sha256" -OutFile $shaPath -UseBasicParsing
+          $sidecar = (Get-Content -LiteralPath $shaPath -Raw).Trim()
+          $match = [regex]::Match($sidecar, '^([0-9a-fA-F]{64})\s+hermex-windows-x64\.zip$')
+          if (-not $match.Success) {
+            throw "Unexpected previous release checksum format: $sidecar"
+          }
+          $sidecarHash = $match.Groups[1].Value.ToLowerInvariant()
+          $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $sidecarHash) {
+            throw "Previous release archive SHA-256 mismatch: actual=$actualHash sidecar=$sidecarHash"
+          }
+          if ($actualHash -ne $pinned) {
+            throw "Previous release archive SHA-256 does not match pinned checksum: actual=$actualHash pinned=$pinned"
+          }
+          Write-Host "Verified $tag/$asset SHA-256=$actualHash"
+
+      - name: Run disposable Windows install/uninstall smoke
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -File scripts/harness/windows-install-smoke.ps1 `
+            -ArchivePath dist/windows/hermex-windows-x64.zip `
+            -ExpectedVersion ((Get-Content packaging/VERSION -Raw).Trim()) `
+            -PreviousArchivePath "dist/windows/previous/$env:PREVIOUS_HERMEX_WINDOWS_ZIP" `
+            -PreviousArchiveSha256 $env:PREVIOUS_HERMEX_WINDOWS_ZIP_SHA256 `
+            -PreviousReleaseTag $env:PREVIOUS_HERMEX_RELEASE_TAG `
+            -PreviousExpectedVersion $env:PREVIOUS_HERMEX_VERSION `
+            -DesktopFixture

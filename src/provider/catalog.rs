@@ -16,7 +16,7 @@ use super::Usage;
 use crate::error::AppError;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,14 @@ pub struct ProviderEntry {
     pub base_url_env_var: String,
     pub api_key_env_vars: Vec<String>,
     pub default_model: Option<String>,
+    /// Curated static picker ids (`hermes_cli/models_catalog_static.py#_PROVIDER_MODELS`,
+    /// `OPENROUTER_MODELS` for OpenRouter). Empty when the oracle defines no static list.
+    #[serde(default)]
+    pub picker_models: Vec<String>,
+    /// Lowercased ids the provider lists but does not own (`_RELISTED_MODELS`): offered by
+    /// pickers, excluded from vendor/family ownership (`models_detect.owned_models`).
+    #[serde(default)]
+    pub relisted_models: Vec<String>,
     pub capabilities: Capabilities,
     pub context_window: Option<u64>,
     pub pricing: Option<Pricing>,
@@ -125,6 +133,113 @@ pub fn require_default_model(slug: &str) -> Result<&'static str, AppError> {
             entry.slug
         ))
     })
+}
+
+/// The provider's static picker model ids, or an empty slice when the oracle defines none.
+pub fn picker_models(slug: &str) -> &'static [String] {
+    find(slug)
+        .map(|entry| entry.picker_models.as_slice())
+        .unwrap_or(&[])
+}
+
+/// Lowercased picker ids the provider relists without owning (`_RELISTED_MODELS`).
+pub fn relisted_models(slug: &str) -> &'static [String] {
+    find(slug)
+        .map(|entry| entry.relisted_models.as_slice())
+        .unwrap_or(&[])
+}
+
+/// Whether the provider's static picker offers `model` (case-insensitive).
+pub fn offers_picker_model(slug: &str, model: &str) -> bool {
+    let model = model.trim();
+    !model.is_empty()
+        && picker_models(slug)
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(model))
+}
+
+/// Whether the provider's static picker offers and OWNS `model`. Relisted foreign ids (MiniMax's
+/// `DeepSeek-Flash`) are offered but excluded, mirroring `models_detect.owned_models`.
+pub fn owns_picker_model(slug: &str, model: &str) -> bool {
+    if !offers_picker_model(slug, model) {
+        return false;
+    }
+    let model = model.trim();
+    !relisted_models(slug)
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(model))
+}
+
+/// Providers whose live `/v1/models` endpoint is the authoritative picker catalog: the picker
+/// merges live ids first and appends curated-only rows. Every other provider keeps curated-first
+/// so a deliberately surfaced newest model leads when the live API lags.
+/// Oracle: `hermes_cli/models_catalog_static.py#_LIVE_FIRST_PICKER_PROVIDERS`.
+pub const LIVE_FIRST_PICKER_PROVIDERS: &[&str] = &["opencode-zen", "opencode-go", "meta-ai"];
+
+/// `-free` slugs the OpenCode relays still list but no longer serve. Live-first pickers drop them
+/// from the final rows regardless of source so a stale live listing or curated floor cannot
+/// resurrect a slug that 401s. Oracle: `hermes_cli/models.py#_OPENCODE_FREE_EXCLUDED_MODELS`.
+const OPENCODE_FREE_EXCLUDED_MODELS: &[&str] = &[
+    "ox-alpha-free",
+    "deepseek-v4-flash-free",
+    "x-preview-f-free",
+];
+
+fn is_live_first_picker(slug: &str) -> bool {
+    LIVE_FIRST_PICKER_PROVIDERS.contains(&slug)
+}
+
+/// Picker model ids for `slug`: registered live `/v1/models` ids merged with the curated static
+/// picker list the way the oracle's picker does (`provider_model_ids` / `merge_profile_catalog`).
+/// Curated rows lead by default; `LIVE_FIRST_PICKER_PROVIDERS` lead with live ids. Dedup is
+/// case-insensitive and keeps the primary row's casing. The live-first rows also drop delisted
+/// OpenCode free slugs from either side. Empty when neither source has ids.
+pub fn picker_model_ids(slug: &str) -> Vec<String> {
+    let normalized = normalize_provider(slug);
+    let curated = entries()
+        .iter()
+        .find(|entry| entry.slug == normalized)
+        .map(|entry| entry.picker_models.clone())
+        .unwrap_or_default();
+    let live = live_catalog()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .model_ids(&normalized);
+    let rows = if live.is_empty() {
+        curated
+    } else if curated.is_empty() {
+        live
+    } else if is_live_first_picker(&normalized) {
+        merge_unique(live, curated)
+    } else {
+        merge_unique(curated, live)
+    };
+    if is_live_first_picker(&normalized) {
+        rows.into_iter()
+            .filter(|id| {
+                !OPENCODE_FREE_EXCLUDED_MODELS
+                    .iter()
+                    .any(|excluded| id.eq_ignore_ascii_case(*excluded))
+            })
+            .collect()
+    } else {
+        rows
+    }
+}
+
+/// `primary` verbatim, then `secondary` entries whose case-insensitive id is new.
+fn merge_unique(
+    primary: impl IntoIterator<Item = String>,
+    secondary: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let mut merged = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for id in primary.into_iter().chain(secondary) {
+        if seen.insert(id.to_ascii_lowercase()) {
+            merged.push(id);
+        }
+    }
+    merged
 }
 
 /// Normalize a provider key through the shared alias table.
@@ -225,6 +340,14 @@ impl LiveCatalog {
         self.models
             .get(&normalize_provider(provider))?
             .get(model.trim())
+    }
+
+    /// Registered live model ids for `provider` (sorted; the live catalog keys rows in a map).
+    pub fn model_ids(&self, provider: &str) -> Vec<String> {
+        self.models
+            .get(&normalize_provider(provider))
+            .map(|models| models.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     pub fn pricing(&self, provider: &str, model: &str) -> Option<&Pricing> {

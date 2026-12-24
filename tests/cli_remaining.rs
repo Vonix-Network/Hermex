@@ -1,3 +1,4 @@
+use hermes_agent_rs::backup_keep_host::import_record::{self, ImportEntry};
 use hermes_agent_rs::cli::frontdoor;
 use hermes_agent_rs::cli::worktree::{
     configured_min_free_bytes, format_size, shortfall_message, shortfall_summary,
@@ -12,6 +13,53 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const HERMES: &str = env!("CARGO_BIN_EXE_hermes-agent-rs");
 static NEXT_TEMP: AtomicU32 = AtomicU32::new(0);
+
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(text) = path.to_str() {
+            if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = text.strip_prefix(r"\\?\") {
+                if rest.as_bytes().get(1) == Some(&b':') {
+                    return PathBuf::from(rest);
+                }
+            }
+        }
+    }
+    path
+}
+
+fn canonical_test_path(path: &Path) -> PathBuf {
+    let mut current = path;
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(canonical) = fs::canonicalize(current) {
+            let mut result = strip_windows_verbatim(canonical);
+            for part in tail.iter().rev() {
+                result.push(part);
+            }
+            return result;
+        }
+        let Some(name) = current.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        if parent == current {
+            break;
+        }
+        current = parent;
+    }
+    path.to_path_buf()
+}
+
+fn same_test_path(actual: &str, expected: &Path) -> bool {
+    canonical_test_path(Path::new(actual)) == canonical_test_path(expected)
+}
 
 struct Sandbox {
     root: PathBuf,
@@ -32,6 +80,8 @@ impl Sandbox {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let root = canonical_test_path(&root);
         let home = root.join("home");
         let repo = root.join("repo");
         fs::create_dir_all(&home).unwrap();
@@ -54,7 +104,7 @@ impl Sandbox {
 
     fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
         Command::new(HERMES)
-            .env("HERMES_HOME", &self.home)
+            .env("HERMEX_HOME", &self.home)
             .env_remove("HERMES_IGNORE_USER_CONFIG")
             .current_dir(cwd)
             .args(args)
@@ -101,11 +151,25 @@ fn write(path: &Path, content: &str) {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
+    // Match the product's isolated git environment: ambient Windows `core.autocrlf`
+    // would check out CRLF fixtures while product git (config-neutralized) sees them
+    // as modified, making clean trees look dirty and freshly touched.
+    let null_config = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let output = Command::new("git")
         .current_dir(cwd)
+        .args([
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.safecrlf=false",
+            "-c",
+            "core.eol=lf",
+        ])
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_config)
         .output()
         .expect("git failed to start");
     assert!(
@@ -118,12 +182,16 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    lf(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    lf(&String::from_utf8_lossy(&output.stderr))
 }
 
 fn success(output: &Output) -> String {
@@ -141,12 +209,21 @@ fn json(output: &Output) -> Value {
 }
 
 fn touch_old(path: &Path, days: u32) {
-    let stamp = format!("{days} days ago");
-    let status = Command::new("touch")
-        .args(["-d", &stamp, path.to_str().unwrap()])
-        .status()
-        .expect("touch failed to start");
-    assert!(status.success());
+    let stamp = std::time::SystemTime::now()
+        - std::time::Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::File::options()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .expect("open tree path for mtime update")
+    };
+    #[cfg(not(windows))]
+    let file = fs::File::open(path).expect("open tree path for mtime update");
+    file.set_modified(stamp).expect("set tree mtime");
 }
 
 #[test]
@@ -178,7 +255,7 @@ fn worktree_help_matches_captured_oracle_text() {
             stderr(&output)
         );
         assert!(output.stderr.is_empty(), "stderr: {}", stderr(&output));
-        assert_eq!(stdout(&output), expected, "help mismatch for {args:?}");
+        assert_eq!(stdout(&output), lf(expected), "help mismatch for {args:?}");
     }
 }
 
@@ -245,7 +322,11 @@ fn worktree_list_prune_flags_and_json() {
     let repo = sandbox.repo_str();
 
     let empty = json(&sandbox.run(&["worktree", "list", "--repo", repo, "--json"]));
-    assert_eq!(empty["repo"], repo);
+    assert!(
+        same_test_path(empty["repo"].as_str().unwrap(), &sandbox.repo),
+        "repo: {}",
+        empty["repo"]
+    );
     for key in ["trees", "external_trees", "archives"] {
         assert_eq!(empty[key].as_array().unwrap().len(), 0, "{key}");
     }
@@ -331,12 +412,12 @@ fn worktree_list_prune_flags_and_json() {
 
     let external = listed["external_trees"].as_array().unwrap();
     assert!(external.iter().any(|record| {
-        record["path"] == external_ok.to_str().unwrap()
+        same_test_path(record["path"].as_str().unwrap(), &external_ok)
             && record["branch"] == "feature/external"
             && record["missing"] == false
     }));
     assert!(external.iter().any(|record| {
-        record["path"] == external_missing.to_str().unwrap()
+        same_test_path(record["path"].as_str().unwrap(), &external_missing)
             && record["branch"] == "feature/missing"
             && record["missing"] == true
     }));
@@ -347,7 +428,11 @@ fn worktree_list_prune_flags_and_json() {
     assert!(list_text.contains("externally-registered worktree(s)"));
 
     let dry = json(&sandbox.run(&["worktree", "prune", "--repo", repo, "--dry-run", "--json"]));
-    assert_eq!(dry["repo"], repo);
+    assert!(
+        same_test_path(dry["repo"].as_str().unwrap(), &sandbox.repo),
+        "repo: {}",
+        dry["repo"]
+    );
     assert_eq!(dry["dry_run"], true);
     let actions = dry["actions"].as_array().unwrap();
     assert!(
@@ -431,7 +516,7 @@ fn worktree_list_prune_flags_and_json() {
         .as_array()
         .unwrap()
         .iter()
-        .all(|record| record["path"] != external_missing.to_str().unwrap()));
+        .all(|record| !same_test_path(record["path"].as_str().unwrap(), &external_missing)));
 
     let _trees_only_clean = sandbox.add_tree("trees-only-clean", "feature/treesonly");
     git(&sandbox.repo, &["branch", "feature/branchesonly"]);
@@ -712,5 +797,193 @@ fn worktree_space_shortfall_messages() {
     assert_eq!(
         configured_min_free_bytes(&home, false),
         2 * 1024 * 1024 * 1024
+    );
+}
+
+#[test]
+fn import_record_protects_only_local_import_state_inside_backups() {
+    let sandbox = Sandbox::new("import-record-paths");
+    let home = &sandbox.home;
+    for protected in [
+        "backups/imports.json",
+        "backups/IMPORTS.JSON",
+        "backups/imports.lock",
+        "backups/.transfer-unfinished",
+    ] {
+        assert!(
+            import_record::protected_destination(&home.join(protected)),
+            "{protected} must be protected"
+        );
+    }
+    for ordinary in [
+        "imports.json",
+        "backups/other.json",
+        "backups/imports.json.bak",
+        "imports/imports.json",
+    ] {
+        assert!(
+            !import_record::protected_destination(&home.join(ordinary)),
+            "{ordinary} must stay restorable"
+        );
+    }
+    assert!(import_record::protected_destination(Path::new(
+        "backups/imports.json"
+    )));
+    assert!(!import_record::protected_destination(Path::new(
+        "other/imports.json"
+    )));
+}
+
+#[test]
+fn import_record_parse_matches_upstream_defaults_and_rejects_bad_shapes() {
+    let legacy: Value = serde_json::from_str(r#"{"pid":2000000000}"#).unwrap();
+    let legacy = ImportEntry::parse(&legacy).expect("legacy record parses");
+    assert!(legacy.plain_restore_started, "older records assume writes");
+    assert!(!legacy.keep_host);
+    assert!(legacy.may_replace());
+    assert!(!legacy.finished());
+    assert_eq!(legacy.undo_archive, None);
+
+    let legacy_keep_host: Value =
+        serde_json::from_str(r#"{"pid":2000000000,"keep_host":true}"#).unwrap();
+    let legacy_keep_host = ImportEntry::parse(&legacy_keep_host).expect("legacy keep-host parses");
+    assert!(legacy_keep_host.plain_restore_started);
+    assert!(
+        !legacy_keep_host.may_replace(),
+        "a keep-host record without an undo point never reached the write phase"
+    );
+
+    let finished: Value = serde_json::from_str(
+        r#"{"action_id":"a1","pid":10,"exit_code":0,"plain_restore_started":false,"undo_archive":"/tmp/u.zip"}"#,
+    )
+    .unwrap();
+    let finished = ImportEntry::parse(&finished).expect("finished record parses");
+    assert!(finished.finished());
+    assert!(!finished.live());
+    assert!(!finished.may_replace());
+    let status = finished.status();
+    assert_eq!(status["action_id"], "a1");
+    assert_eq!(status["running"], false);
+    assert_eq!(status["interrupted"], false);
+    assert_eq!(status["exit_code"], 0);
+    assert_eq!(status["undo_archive"], "/tmp/u.zip");
+
+    for raw in [
+        r#"{"pid":"10"}"#,
+        r#"{"pid":10,"source":5}"#,
+        r#"{"pid":10,"undo_archive":5}"#,
+        r#"{"keep_host":true}"#,
+    ] {
+        let raw: Value = serde_json::from_str(raw).unwrap();
+        assert!(ImportEntry::parse(&raw).is_none(), "{raw} must be rejected");
+    }
+}
+
+#[test]
+fn import_record_keeps_live_entries_and_tracks_own_restore_state() {
+    let sandbox = Sandbox::new("import-record-state");
+    let home = &sandbox.home;
+    let pid = std::process::id() as i64;
+    let mut entries = Vec::new();
+    for index in 0..25 {
+        entries.push(serde_json::json!({
+            "action_id": format!("old-{index}"),
+            "pid": if index == 0 { pid } else { 2_000_000_000_i64 + index },
+            "start_time": null,
+            "keep_host": false,
+            "undo_archive": null,
+            "exit_code": if index == 0 { Value::Null } else { Value::from(0) },
+            "source": null,
+            "plain_restore_started": true,
+        }));
+    }
+    write(
+        &home.join("backups/imports.json"),
+        &serde_json::to_string(&entries).unwrap(),
+    );
+    import_record::register_child(home, "new", pid, true).expect("register child");
+    let read = import_record::read_record(home);
+    assert_eq!(
+        read.len(),
+        21,
+        "one live old entry survives the keep window"
+    );
+    assert_eq!(read[0].action_id.as_deref(), Some("old-0"));
+    assert_eq!(read.last().unwrap().action_id.as_deref(), Some("new"));
+    assert!(read
+        .iter()
+        .all(|entry| entry.action_id.as_deref() != Some("old-5")));
+    assert_eq!(
+        import_record::running(home).unwrap().action_id.as_deref(),
+        Some("new")
+    );
+    assert_eq!(import_record::find(home, "old-0").unwrap().pid, pid);
+
+    let own = import_record::find(home, "new").unwrap();
+    assert!(!own.plain_restore_started);
+    import_record::record_plain_restore_start(home).expect("record restore start");
+    let undo = home.join("backups/undo.zip");
+    import_record::record_undo_point(home, &undo, Path::new("/tmp/source.zip"))
+        .expect("record undo point");
+    let updated = import_record::find(home, "new").unwrap();
+    assert!(updated.plain_restore_started);
+    assert_eq!(updated.undo_archive.as_deref(), undo.to_str());
+    assert_eq!(updated.source.as_deref(), Some("/tmp/source.zip"));
+    assert_eq!(
+        import_record::find(home, "old-0").unwrap().undo_archive,
+        None,
+        "another process's entry is untouched"
+    );
+}
+
+#[test]
+fn import_record_undo_superseded_follows_latest_replacement_and_unfinished_marker() {
+    let sandbox = Sandbox::new("import-record-superseded");
+    let home = &sandbox.home;
+    let old_undo = home.join("backups/pre-transfer-old.zip");
+    let latest_undo = home.join("backups/pre-transfer-new.zip");
+    let write_entries = |entries: Value| {
+        write(
+            &home.join("backups/imports.json"),
+            &serde_json::to_string(&entries).unwrap(),
+        );
+    };
+    write_entries(serde_json::json!([
+        {"pid": 2_000_000_001_u64, "keep_host": true, "undo_archive": &old_undo, "exit_code": 0},
+        {"pid": 2_000_000_002_u64, "keep_host": true, "undo_archive": &latest_undo, "exit_code": 0},
+    ]));
+    assert!(import_record::undo_superseded(
+        home,
+        old_undo.to_str().unwrap()
+    ));
+    assert!(!import_record::undo_superseded(
+        home,
+        latest_undo.to_str().unwrap()
+    ));
+    assert!(!import_record::undo_superseded(
+        home,
+        home.join("backups/never-taken.zip").to_str().unwrap()
+    ));
+
+    write_entries(serde_json::json!([
+        {"pid": 2_000_000_003_u64, "keep_host": true, "undo_archive": &old_undo, "exit_code": 0},
+        {"pid": 2_000_000_004_u64, "keep_host": true, "undo_archive": &latest_undo,
+         "source": &old_undo, "exit_code": 1},
+    ]));
+    let marker = home.join("backups/.transfer-unfinished");
+    write(&marker, latest_undo.to_str().unwrap());
+    assert!(
+        !import_record::undo_superseded(home, old_undo.to_str().unwrap()),
+        "a retry continuing the same unfinished undo point does not supersede it"
+    );
+    write(&marker, old_undo.to_str().unwrap());
+    assert!(
+        import_record::undo_superseded(home, old_undo.to_str().unwrap()),
+        "a new unfinished undo point supersedes the old one"
+    );
+    fs::remove_file(&marker).unwrap();
+    assert!(
+        import_record::undo_superseded(home, old_undo.to_str().unwrap()),
+        "a missing marker leaves the stopped import superseded"
     );
 }

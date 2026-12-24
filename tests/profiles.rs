@@ -1,6 +1,7 @@
 //! Profile lifecycle, model seeding, scrubbed export/import, managed scope, and the shared-profile
 //! warning. Every fixture lives in its own private temp root; no real profile is touched.
 
+use base64::Engine as _;
 use hermes_agent_rs::config;
 use hermes_agent_rs::home::{normalize_profile_name, ProfileHome};
 use hermes_agent_rs::persistence::SessionStore;
@@ -9,16 +10,41 @@ use hermes_agent_rs::profile_lifecycle::{
     export_profile, import_profile, install_id, is_env_managed, is_key_managed, launch_model_seed,
     load_managed_env_from, managed_config_keys, pinned_terminal_backend_from, process_identity,
     rename_profile, shared_profile_warning, shared_profile_warning_for, use_profile,
-    PLACEHOLDER_ENV, PROFILE_DIRS,
+    MAX_PROFILE_ARCHIVE_COMPRESSED_BYTES, PLACEHOLDER_ENV, PROFILE_DIRS,
 };
 use serde_json::json;
 use serde_yaml::Value;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+fn set_private_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn set_private_mode(_path: &Path, _mode: u32) {}
+
+#[cfg(unix)]
+fn assert_private_mode(path: &Path, expected: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, expected, "{}", path.display());
+}
+
+#[cfg(not(unix))]
+fn assert_private_mode(path: &Path, _expected: u32) {
+    let metadata = fs::symlink_metadata(path).unwrap();
+    assert!(
+        !metadata.permissions().readonly(),
+        "{} must remain writable",
+        path.display()
+    );
+}
 
 fn temp_root(label: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -28,7 +54,7 @@ fn temp_root(label: &str) -> PathBuf {
     ));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    set_private_mode(&root, 0o700);
     root
 }
 
@@ -40,16 +66,12 @@ fn launch_home(root: &Path) -> ProfileHome {
     }
 }
 
-fn mode(path: &Path) -> u32 {
-    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
-}
-
 fn write_private(path: &Path, text: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    set_private_mode(path, 0o600);
 }
 
 fn yaml(text: &str) -> Value {
@@ -80,20 +102,20 @@ providers:
     let worker = create_profile(&root, "Worker", Some(&launch)).unwrap();
     assert_eq!(worker.name, "worker");
     assert_eq!(worker.home, root.join("profiles/worker"));
-    assert_eq!(mode(&worker.home), 0o700);
+    assert_private_mode(&worker.home, 0o700);
     for &directory in PROFILE_DIRS {
         assert!(
             worker.home.join(directory).is_dir(),
             "missing layout dir {directory}"
         );
-        assert_eq!(mode(&worker.home.join(directory)), 0o700, "{directory}");
+        assert_private_mode(&worker.home.join(directory), 0o700);
     }
-    assert_eq!(mode(&worker.config_path()), 0o600);
+    assert_private_mode(&worker.config_path(), 0o600);
     assert_eq!(
         fs::read_to_string(worker.env_path()).unwrap(),
         PLACEHOLDER_ENV
     );
-    assert_eq!(mode(&worker.env_path()), 0o600);
+    assert_private_mode(&worker.env_path(), 0o600);
 
     let seeded = read_yaml(&worker.config_path());
     assert_eq!(
@@ -227,42 +249,69 @@ fn create_refuses_duplicates_reserved_and_traversal_names() {
 fn shared_profile_warning_requires_another_live_install_on_the_same_home() {
     let root = temp_root("shared-warning");
     let work = create_profile(&root, "work", None).unwrap();
-    let identity = process_identity(std::process::id()).unwrap();
     let key = fs::canonicalize(&work.home)
         .unwrap()
         .to_string_lossy()
         .into_owned();
     let own = install_id(Path::new(env!("CARGO_MANIFEST_DIR")));
-    let other = json!({
-        "install": "other-install",
-        "hermes_home": key,
-        "pid": identity.pid,
-        "create_time": identity.create_time,
-        "boot_start": identity.boot_start,
-        "boot_id": identity.boot_id,
-    });
-    let warning = shared_profile_warning_for(&work.home, &own, std::slice::from_ref(&other));
-    assert!(
-        warning.contains("Another Hermes installation is using this profile"),
-        "{warning}"
-    );
-    assert!(shared_profile_warning_for(&work.home, &own, &[]).is_empty());
-    let mut same_install = other.clone();
-    same_install["install"] = json!(own.as_str());
-    assert!(shared_profile_warning_for(&work.home, &own, &[same_install]).is_empty());
-    let mut dead_pid = other.clone();
-    dead_pid["pid"] = json!(u32::MAX);
-    assert!(shared_profile_warning_for(&work.home, &own, &[dead_pid]).is_empty());
-    assert!(shared_profile_warning_for(
-        &root.join("elsewhere"),
-        &own,
-        std::slice::from_ref(&other)
-    )
-    .is_empty());
+    let pid = std::process::id();
 
-    write_private(&root.join("spawn-ledger.json"), &json!([other]).to_string());
-    let warning = shared_profile_warning(&work).unwrap();
-    assert!(warning.contains("Another Hermes installation"), "{warning}");
+    #[cfg(target_os = "linux")]
+    {
+        let identity = process_identity(pid).expect("Linux process identity");
+        let other = json!({
+            "install": "other-install",
+            "hermes_home": key,
+            "pid": identity.pid,
+            "create_time": identity.create_time,
+            "boot_start": identity.boot_start,
+            "boot_id": identity.boot_id,
+        });
+        let warning = shared_profile_warning_for(&work.home, &own, std::slice::from_ref(&other));
+        assert!(
+            warning.contains("Another Hermes installation is using this profile"),
+            "{warning}"
+        );
+        assert!(shared_profile_warning_for(&work.home, &own, &[]).is_empty());
+        let mut same_install = other.clone();
+        same_install["install"] = json!(own.as_str());
+        assert!(shared_profile_warning_for(&work.home, &own, &[same_install]).is_empty());
+        let mut dead_pid = other.clone();
+        dead_pid["pid"] = json!(u32::MAX);
+        assert!(shared_profile_warning_for(&work.home, &own, &[dead_pid]).is_empty());
+        assert!(shared_profile_warning_for(
+            &root.join("elsewhere"),
+            &own,
+            std::slice::from_ref(&other)
+        )
+        .is_empty());
+
+        write_private(&root.join("spawn-ledger.json"), &json!([other]).to_string());
+        let warning = shared_profile_warning(&work).unwrap();
+        assert!(warning.contains("Another Hermes installation"), "{warning}");
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Process identity/liveness comes from /proc on Linux. On platforms without a
+        // process probe the ledger row cannot be proven live, so the warning must stay
+        // quiet rather than warn on a reused pid.
+        assert!(process_identity(pid).is_none());
+        let other = json!({
+            "install": "other-install",
+            "hermes_home": key,
+            "pid": pid,
+            "create_time": 0.0,
+            "boot_start": null,
+            "boot_id": null,
+        });
+        assert!(shared_profile_warning_for(&work.home, &own, &[]).is_empty());
+        assert!(
+            shared_profile_warning_for(&work.home, &own, std::slice::from_ref(&other)).is_empty()
+        );
+        write_private(&root.join("spawn-ledger.json"), &json!([other]).to_string());
+        assert!(shared_profile_warning(&work).unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -427,7 +476,7 @@ voice:
     let restored = import_profile(&restored_root, &archive, Some("restored")).unwrap();
     assert_eq!(restored.name, "restored");
     assert!(restored.home.is_dir());
-    assert_eq!(mode(&restored.home), 0o700);
+    assert_private_mode(&restored.home, 0o700);
     for &directory in PROFILE_DIRS {
         assert!(restored.home.join(directory).is_dir(), "{directory}");
     }
@@ -476,6 +525,98 @@ voice:
         .unwrap_err()
         .to_string();
     assert!(exists_error.contains("already exists"), "{exists_error}");
+}
+
+const COMPRESSED_FIXTURE_CONFIG: &str = "\
+_config_version: 59
+# nonsecret profile fixture for compressed gzip import
+_config_version: 59
+# nonsecret profile fixture for compressed gzip import
+_config_version: 59
+# nonsecret profile fixture for compressed gzip import
+_config_version: 59
+# nonsecret profile fixture for compressed gzip import
+";
+
+/// Standard GNU tar `w:gz` archive (compressed deflate blocks) with one `sample/config.yaml`.
+const COMPRESSED_GZIP_FIXTURE_BASE64: &str = "\
+H4sIADkKKmsC/+3RsQrCMBCA4cx9igN3TbUV9GVKqWkJNE1IWlGf3lLBxVVE9P+W/7jhlku1C73ZNH5obbe+1q5Xb6dne62X6tfqoiye87LP812+VaLVB0xprKOI+lPV4/PV2cRk/XCU8pCtZPBDMk00o4ToW9sbae1lnOJcH6XxLkSTkjlJd7NBrAs+jtnPn1IAAAAAAAAAAAAAAAAA8EXuFHiK1AAoAAA=";
+
+/// The same tar payload split across two compressed gzip members.
+const COMPRESSED_CONCATENATED_FIXTURE_BASE64: &str = "\
+H4sIAAAAAAAA/92RwQrCMAyGd95TBLxrq5ugLzNKTUehbUrSDfXpHRO87OhQ8bt84T8kgV9MzAF3lpLz/fZmYqhWR00clZqtllZN27zmOdf6oPcVqPVfWTJIMQzwiVO/SPdsvhuRxVM6Q3uqN5AoCVrGApnJ+YDg/LUMPJkYLMXMKIIX6O8+g4+ZuNR/v+rbXb3DA+YJqTToAwAAH4sIAAAAAAAA/+3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAA8GYL6OVEGCQAAA==";
+
+#[test]
+fn import_profile_reads_standard_compressed_gzip_members() {
+    let root = temp_root("compressed-import");
+    let archive = root.join("compressed.tar.gz");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(COMPRESSED_GZIP_FIXTURE_BASE64)
+        .unwrap();
+    fs::write(&archive, &bytes).unwrap();
+
+    let profile = import_profile(&root, &archive, Some("compressed")).unwrap();
+    assert_eq!(profile.name, "compressed");
+    assert_eq!(
+        fs::read_to_string(profile.config_path()).unwrap(),
+        COMPRESSED_FIXTURE_CONFIG
+    );
+
+    let inferred_root = temp_root("compressed-import-inferred");
+    let inferred = import_profile(&inferred_root, &archive, None).unwrap();
+    assert_eq!(inferred.name, "sample");
+    assert_eq!(
+        fs::read_to_string(inferred.config_path()).unwrap(),
+        COMPRESSED_FIXTURE_CONFIG
+    );
+}
+
+#[test]
+fn import_profile_reads_concatenated_compressed_gzip_members() {
+    let root = temp_root("concatenated-import");
+    let archive = root.join("concatenated.tar.gz");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(COMPRESSED_CONCATENATED_FIXTURE_BASE64)
+        .unwrap();
+    fs::write(&archive, &bytes).unwrap();
+
+    let profile = import_profile(&root, &archive, Some("concatenated")).unwrap();
+    assert_eq!(profile.name, "concatenated");
+    assert_eq!(
+        fs::read_to_string(profile.config_path()).unwrap(),
+        COMPRESSED_FIXTURE_CONFIG
+    );
+}
+
+#[test]
+fn import_profile_rejects_corrupt_gzip_and_oversized_archives() {
+    let root = temp_root("corrupt-gzip");
+    let archive = root.join("corrupt.tar.gz");
+    let mut bytes = base64::engine::general_purpose::STANDARD
+        .decode(COMPRESSED_GZIP_FIXTURE_BASE64)
+        .unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xFF;
+    fs::write(&archive, &bytes).unwrap();
+
+    let corrupt = import_profile(&root, &archive, Some("corrupt"))
+        .unwrap_err()
+        .to_string();
+    assert!(corrupt.contains("gzip"), "{corrupt}");
+    assert!(!root.join("profiles/corrupt").exists());
+
+    let oversized_root = temp_root("compressed-limit");
+    let oversized_archive = oversized_root.join("oversized.tar.gz");
+    let sparse = fs::File::create(&oversized_archive).unwrap();
+    sparse
+        .set_len(MAX_PROFILE_ARCHIVE_COMPRESSED_BYTES + 1)
+        .unwrap();
+    drop(sparse);
+    let oversized = import_profile(&oversized_root, &oversized_archive, Some("oversized"))
+        .unwrap_err()
+        .to_string();
+    assert!(oversized.contains("compressed limit"), "{oversized}");
+    assert!(!oversized_root.join("profiles/oversized").exists());
 }
 
 #[test]

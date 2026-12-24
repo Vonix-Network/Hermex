@@ -283,7 +283,7 @@ async fn connect_session(
         .unwrap()
         .iter()
         .any(|method| method == "clarify"));
-    let mut params = json!({"source": "gui", "title": "runner"});
+    let mut params = json!({"source": "tui", "title": "runner"});
     if let Some(toolsets) = toolsets {
         params["toolsets"] = toolsets;
     }
@@ -462,11 +462,57 @@ fn fixture_server(responses: Vec<FixtureResponse>) -> FixtureServer {
     }
 }
 
-fn http_response(body: &str) -> String {
+fn http_response_with_content_type(content_type: &str, body: &str) -> String {
     format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+fn http_response(body: &str) -> String {
+    http_response_with_content_type("application/json", body)
+}
+
+fn streaming_final_body(content: &str) -> String {
+    let body = format!(
+        "data: {}\n\n\
+         data: {}\n\n\
+         data: [DONE]\n\n",
+        json!({"choices": [{"delta": {"content": content}, "finish_reason": null}]}),
+        json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+    );
+    http_response_with_content_type("text/event-stream", &body)
+}
+
+fn write_http_chunk(stream: &mut std::net::TcpStream, body: &str) {
+    write!(stream, "{:X}\r\n", body.len()).expect("write chunk size");
+    stream.write_all(body.as_bytes()).expect("write chunk body");
+    stream.write_all(b"\r\n").expect("write chunk boundary");
+    stream.flush().expect("flush chunk");
+}
+
+struct StreamTailGate {
+    release: Option<mpsc::Sender<()>>,
+}
+
+impl StreamTailGate {
+    fn new(release: mpsc::Sender<()>) -> Self {
+        Self {
+            release: Some(release),
+        }
+    }
+
+    fn release(&mut self) {
+        if let Some(release) = self.release.take() {
+            let _ = release.send(());
+        }
+    }
+}
+
+impl Drop for StreamTailGate {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 fn tool_call_body(calls: &[(&str, &str, &str)], content: Option<&str>) -> String {
@@ -611,7 +657,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
             &mut viewer,
             id,
             "session.create",
-            json!({"source": "gui", "toolsets": toolsets}),
+            json!({"source": "tui", "toolsets": toolsets}),
         )
         .await;
         assert_eq!(error["code"], 4001, "{error}");
@@ -622,7 +668,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
         &mut viewer,
         13,
         "session.create",
-        json!({"source": "gui", "toolsets": ["clarify"], "model": "other-model"}),
+        json!({"source": "tui", "toolsets": ["clarify"], "model": "other-model"}),
     )
     .await;
     assert_eq!(mismatch["message"], "invalid_params");
@@ -635,7 +681,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
         (16, "api_key", json!("sk-not-a-real-credential")),
         (17, "client_env", json!({"HERMES_HOME": "/tmp"})),
     ] {
-        let mut params = json!({"source": "gui", "toolsets": ["clarify"]});
+        let mut params = json!({"source": "tui", "toolsets": ["clarify"]});
         params[field] = value;
         let error = call_error(&mut viewer, id, "session.create", params).await;
         assert_eq!(error["code"], 4001, "{error}");
@@ -647,7 +693,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
         &mut viewer,
         18,
         "session.create",
-        json!({"source": "gui", "toolsets": []}),
+        json!({"source": "tui", "toolsets": []}),
     )
     .await;
     assert_eq!(created["messages"], json!([]));
@@ -658,7 +704,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
         &mut viewer,
         19,
         "session.create",
-        json!({"source": "gui", "toolsets": ["code_execution"]}),
+        json!({"source": "tui", "toolsets": ["code_execution"]}),
     )
     .await;
     assert!(code["session_id"].is_string());
@@ -666,7 +712,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
         &mut viewer,
         20,
         "session.create",
-        json!({"source": "gui", "toolsets": ["code_execution", "clarify"]}),
+        json!({"source": "tui", "toolsets": ["code_execution", "clarify"]}),
     )
     .await;
     assert!(both["session_id"].is_string());
@@ -679,7 +725,7 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
             &mut viewer,
             id,
             "session.create",
-            json!({"source": "gui", "toolsets": [toolset]}),
+            json!({"source": "tui", "toolsets": [toolset]}),
         )
         .await;
         assert_eq!(error["code"], 4001);
@@ -693,7 +739,9 @@ async fn capability_negotiation_is_bounded_and_requires_a_gateway_route() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn desktop_empty_toolset_session_uses_provider_turn() {
-    let server = fixture_server(vec![fixture_response(final_body("desktop-hello"))]);
+    let server = fixture_server(vec![fixture_response(streaming_final_body(
+        "desktop-hello",
+    ))]);
     let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
     let mut viewer = connect(harness.address, &harness.ticket()).await;
     let ready = next_json(&mut viewer).await;
@@ -726,15 +774,263 @@ async fn desktop_empty_toolset_session_uses_provider_turn() {
         .unwrap();
     let receipt = next_json(&mut viewer).await;
     assert_eq!(receipt["result"]["status"], "started", "{receipt}");
+    let admission_id = receipt["result"]["admission_id"]
+        .as_str()
+        .expect("admission id")
+        .to_owned();
     let start = next_event(&mut viewer).await;
     assert_eq!(start["params"]["type"], "message.start");
+    assert_eq!(start["params"]["seq"], 1);
+    assert_eq!(start["params"]["admission_id"], admission_id);
+    let delta = next_event(&mut viewer).await;
+    assert_eq!(delta["params"]["type"], "message.delta");
+    assert_eq!(delta["params"]["seq"], 2);
+    assert_eq!(delta["params"]["admission_id"], admission_id);
+    assert_eq!(delta["params"]["payload"]["text"], "desktop-hello");
     let complete = next_event(&mut viewer).await;
     assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["seq"], 3);
+    assert_eq!(complete["params"]["admission_id"], admission_id);
     assert_eq!(complete["params"]["payload"]["text"], "desktop-hello");
     assert_eq!(complete["params"]["payload"]["status"], "complete");
     let (requests, _raw_requests) = server.finish_with_raw();
     assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["stream"], true);
     assert_eq!(requests[0]["messages"][0]["content"], "hello desktop");
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gui_empty_toolset_session_uses_provider_turn_and_streams() {
+    let server = fixture_server(vec![fixture_response(streaming_final_body("gui-hello"))]);
+    let harness = Harness::start(Some(capability_provider(server.base_url.clone()))).await;
+    let mut viewer = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut viewer).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let _ = call_ok(
+        &mut viewer,
+        1,
+        "client.capabilities",
+        json!({"server_requests": true}),
+    )
+    .await;
+    let created = call_ok(
+        &mut viewer,
+        2,
+        "session.create",
+        json!({"source": "gui", "title": "gui-chat"}),
+    )
+    .await;
+    let session_id = created["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "hello gui", "input_id": "gui-1"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started", "{receipt}");
+    let start = next_event(&mut viewer).await;
+    assert_eq!(start["params"]["type"], "message.start");
+    let delta = next_event(&mut viewer).await;
+    assert_eq!(delta["params"]["type"], "message.delta");
+    assert_eq!(delta["params"]["payload"]["text"], "gui-hello");
+    let complete = next_event(&mut viewer).await;
+    assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["payload"]["text"], "gui-hello");
+    let (requests, _raw_requests) = server.finish_with_raw();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["stream"], true);
+    assert_eq!(requests[0]["messages"][0]["content"], "hello gui");
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_provider_streams_first_delta_before_tail_and_commits_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind incremental fixture");
+    let address = listener.local_addr().expect("incremental fixture address");
+    let (request_sender, request_receiver) = mpsc::channel::<Vec<u8>>();
+    let (release_sender, release_receiver) = mpsc::channel::<()>();
+    let mut tail_gate = StreamTailGate::new(release_sender);
+    let join = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept provider request");
+        let mut request = Vec::new();
+        stream
+            .read_to_end(&mut request)
+            .expect("read provider request");
+        request_sender
+            .send(request)
+            .expect("capture provider request");
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            )
+            .expect("write stream headers");
+        stream.flush().expect("flush stream headers");
+        write_http_chunk(
+            &mut stream,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"stream-head\"},\"finish_reason\":null}]}\n\n",
+        );
+        release_receiver
+            .recv_timeout(Duration::from_secs(30))
+            .expect("test releases provider tail");
+        write_http_chunk(
+            &mut stream,
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"-tail\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":2},\"total_tokens\":12}}\n\n",
+                "data: [DONE]\n\n",
+            ),
+        );
+        stream.write_all(b"0\r\n\r\n").expect("finish chunked body");
+        stream.flush().expect("flush stream tail");
+    });
+
+    let harness = Harness::start(Some(capability_provider(format!("http://{address}")))).await;
+    let mut viewer = connect(harness.address, &harness.ticket()).await;
+    let ready = next_json(&mut viewer).await;
+    assert_eq!(ready["params"]["type"], "gateway.ready");
+    let _ = call_ok(
+        &mut viewer,
+        1,
+        "client.capabilities",
+        json!({"server_requests": true}),
+    )
+    .await;
+    let created = call_ok(
+        &mut viewer,
+        2,
+        "session.create",
+        json!({"source": "desktop", "title": "desktop-stream"}),
+    )
+    .await;
+    let session_id = created["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    viewer
+        .send(request(
+            3,
+            "prompt.submit",
+            json!({"session_id": session_id, "text": "hello desktop", "input_id": "desktop-stream-1"}),
+        ))
+        .await
+        .unwrap();
+    let receipt = next_json(&mut viewer).await;
+    assert_eq!(receipt["result"]["status"], "started", "{receipt}");
+    let admission_id = receipt["result"]["admission_id"]
+        .as_str()
+        .expect("admission id")
+        .to_owned();
+    let start = next_event(&mut viewer).await;
+    assert_eq!(start["params"]["type"], "message.start");
+    assert_eq!(start["params"]["seq"], 1);
+    assert_eq!(start["params"]["admission_id"], admission_id);
+
+    let first = timeout(Duration::from_secs(5), next_event(&mut viewer))
+        .await
+        .expect("first delta must arrive while the provider still holds its tail");
+    assert_eq!(first["params"]["type"], "message.delta");
+    assert_eq!(first["params"]["seq"], 2);
+    assert_eq!(first["params"]["execution_generation"], 1);
+    assert_eq!(first["params"]["admission_id"], admission_id);
+    assert_eq!(first["params"]["payload"]["text"], "stream-head");
+
+    let request = request_body(
+        &request_receiver
+            .try_recv()
+            .expect("provider request captured before the first delta"),
+    );
+    assert_eq!(request["stream"], true);
+    let messages = request["messages"].as_array().expect("request messages");
+    assert_eq!(
+        messages.len(),
+        1,
+        "gateway-owned stream sends only the admitted prompt"
+    );
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[0]["content"], "hello desktop");
+
+    tail_gate.release();
+    let second = next_event(&mut viewer).await;
+    assert_eq!(second["params"]["type"], "message.delta");
+    assert_eq!(second["params"]["seq"], 3);
+    assert_eq!(second["params"]["admission_id"], admission_id);
+    assert_eq!(second["params"]["payload"]["text"], "-tail");
+    let complete = next_event(&mut viewer).await;
+    assert_eq!(complete["params"]["type"], "message.complete");
+    assert_eq!(complete["params"]["seq"], 4);
+    assert_eq!(complete["params"]["execution_generation"], 1);
+    assert_eq!(complete["params"]["admission_id"], admission_id);
+    assert_eq!(complete["params"]["payload"]["status"], "complete");
+    assert_eq!(complete["params"]["payload"]["text"], "stream-head-tail");
+    assert!(complete["params"]["payload"]["failure_reason"].is_null());
+    join.join().expect("incremental fixture thread");
+
+    let (_durable_id, durable) = durable_session(&harness.root);
+    let roles = durable
+        .messages
+        .iter()
+        .map(|message| message.role.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        roles,
+        vec!["user", "assistant"],
+        "streaming final commit must not duplicate the assistant row"
+    );
+    assert_eq!(durable.messages[1].content, "stream-head-tail");
+
+    let replay = call_ok(
+        &mut viewer,
+        4,
+        "session.events.since",
+        json!({"session_id": session_id, "last_sequence": 0}),
+    )
+    .await;
+    assert_eq!(replay["count"], 4);
+    let events = replay["events"].as_array().expect("replayed events");
+    let types = events
+        .iter()
+        .map(|event| event["type"].as_str().expect("event type"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        types,
+        vec![
+            "message.start",
+            "message.delta",
+            "message.delta",
+            "message.complete"
+        ]
+    );
+    let sequences = events
+        .iter()
+        .map(|event| event["seq"].as_u64().expect("event sequence"))
+        .collect::<Vec<_>>();
+    assert_eq!(sequences, vec![1, 2, 3, 4]);
+    for event in events {
+        assert_eq!(event["admission_id"], admission_id);
+        assert_eq!(event["execution_generation"], 1);
+    }
+
+    let usage = call_ok(
+        &mut viewer,
+        5,
+        "session.usage",
+        json!({"session_id": session_id}),
+    )
+    .await;
+    assert_eq!(usage["calls"], 1);
+    assert_eq!(usage["input"], 7);
+    assert_eq!(usage["output"], 3);
+    assert_eq!(usage["prompt"], 9);
+    assert_eq!(usage["total"], 12);
+    assert_eq!(usage["cache_read"], 2);
+    assert_eq!(usage["message_count"], 2);
     harness.shutdown().await;
 }
 
@@ -1184,14 +1480,29 @@ async fn code_execution_capability_exposes_and_runs_execute_code() {
             .expect("tool result content"),
     )
     .expect("execute_code result JSON");
-    assert_eq!(script_result["status"], "success", "{script_result}");
-    assert_eq!(script_result["exit_code"], 0);
-    assert_eq!(script_result["tool_calls_made"], 0);
-    assert_eq!(script_result["kernel"]["persistent"], false);
-    assert!(script_result["output"]
-        .as_str()
-        .expect("script output")
-        .contains("script-ok"));
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(script_result["status"], "success", "{script_result}");
+        assert_eq!(script_result["exit_code"], 0);
+        assert_eq!(script_result["tool_calls_made"], 0);
+        assert_eq!(script_result["kernel"]["persistent"], false);
+        assert!(script_result["output"]
+            .as_str()
+            .expect("script output")
+            .contains("script-ok"));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        assert_eq!(script_result["code"], "handler_error", "{script_result}");
+        assert!(
+            script_result["error"]
+                .as_str()
+                .expect("refusal error")
+                .contains("execute_code has no OS-enforced sandbox on this platform"),
+            "{script_result}"
+        );
+        assert!(script_result.get("output").is_none(), "{script_result}");
+    }
 
     let durable = wait_durable(&harness.root, 4);
     let roles = durable

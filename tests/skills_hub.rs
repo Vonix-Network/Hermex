@@ -3,15 +3,17 @@
 //!
 //! Everything runs offline: catalog payloads are `&str` fixtures below, never fetched.
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_agent_rs::skills_hub::{
-    entries_from_clawhub, entries_from_github, parse_source, plan_install, sha256_hex,
-    verify_install, verify_install_with_policy, HubEntry, HubError, InstallPlan, Provenance,
-    SkillLock, Source, TrustLevel, VerificationPolicy, ACCEPTED_SOURCE_FORMS, PROVENANCE_FILE,
-    SKILL_FILE,
+    check_hub_updates, entries_from_clawhub, entries_from_github, parse_source, plan_install,
+    sha256_hex, verify_install, verify_install_with_policy, HubEntry, HubError, InstallPlan,
+    Provenance, SkillLock, Source, TrustLevel, UpdateStatus, VerificationPolicy,
+    ACCEPTED_SOURCE_FORMS, PROVENANCE_FILE, SKILL_FILE,
 };
 
 // Fixtures shaped like the upstream REST/catalog responses (strings only, no network).
@@ -548,5 +550,121 @@ fn provenance_serde_keeps_the_source_tag() {
     assert!(text.contains("\"kind\":\"github\""));
     let decoded: Provenance = serde_json::from_str(&text).expect("decode");
     assert_eq!(decoded, plan.provenance);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn hub_update_check_reports_statuses_and_fails_closed() {
+    let root = tmp_dir("update-check");
+    let skills_dir = root.join("skills");
+    fs::create_dir_all(&skills_dir).expect("skills dir");
+    let v1 = BTreeMap::from([(SKILL_FILE.to_string(), b"# v1\n".to_vec())]);
+    let v2 = BTreeMap::from([(SKILL_FILE.to_string(), b"# v2\n".to_vec())]);
+    let v1_hash = hermes_agent_rs::skills_guard::bundle_content_hash(&v1);
+    let v2_hash = hermes_agent_rs::skills_guard::bundle_content_hash(&v2);
+
+    let mut lock = SkillLock::new();
+    let mut add =
+        |name: &str, source: Source, identifier: &str, install_path: &str, content_hash: &str| {
+            let mut provenance = plan_install(&HubEntry::new(name, source, "fixture"), &skills_dir)
+                .expect("plan fixture")
+                .provenance;
+            provenance.identifier = Some(identifier.to_string());
+            provenance.install_path = Some(install_path.to_string());
+            provenance.content_hash = Some(content_hash.to_string());
+            lock.insert(name, provenance);
+        };
+    add(
+        "demo",
+        Source::Official,
+        "official/notes/demo",
+        "notes/demo",
+        &v1_hash,
+    );
+    add(
+        "edited",
+        Source::Official,
+        "official/edited",
+        "edited",
+        &v1_hash,
+    );
+    add("gone", Source::Official, "official/gone", "gone", &v1_hash);
+    add(
+        "invalid",
+        Source::Official,
+        "official/invalid",
+        "../escape/invalid",
+        &v1_hash,
+    );
+    add(
+        "remote",
+        Source::ClawHub {
+            slug: "remote".to_string(),
+        },
+        "clawhub:remote",
+        "remote",
+        &v1_hash,
+    );
+    drop(add);
+
+    for rel in ["notes/demo", "edited", "remote"] {
+        let dir = skills_dir.join(rel);
+        fs::create_dir_all(&dir).expect("install dir");
+        fs::write(dir.join(SKILL_FILE), "# installed\n").expect("installed skill");
+    }
+
+    let fetches = Cell::new(0);
+    let results = check_hub_updates(&lock, &skills_dir, None, |identifier, provenance| {
+        fetches.set(fetches.get() + 1);
+        match (provenance.source.clone(), identifier) {
+            (Source::Official, "official/notes/demo") => Some(v1.clone()),
+            (Source::Official, "official/edited") => Some(v2.clone()),
+            _ => None,
+        }
+    });
+    assert_eq!(results.len(), 5);
+    assert_eq!(fetches.get(), 3, "orphaned/invalid entries must not fetch");
+    let by_name: BTreeMap<&str, _> = results.iter().map(|row| (row.name.as_str(), row)).collect();
+
+    assert_eq!(by_name["demo"].source_id(), "official");
+    assert_eq!(by_name["demo"].status.label(), "up_to_date");
+    match &by_name["demo"].status {
+        UpdateStatus::UpToDate {
+            current_hash,
+            latest_hash,
+        } => {
+            assert_eq!(current_hash, &v1_hash);
+            assert_eq!(latest_hash, &v1_hash);
+        }
+        other => panic!("expected up_to_date, got {other:?}"),
+    }
+
+    assert_eq!(by_name["edited"].status.label(), "update_available");
+    assert!(by_name["edited"].status.is_update_available());
+    match &by_name["edited"].status {
+        UpdateStatus::UpdateAvailable {
+            current_hash,
+            latest_hash,
+        } => {
+            assert_eq!(current_hash, &v1_hash);
+            assert_eq!(latest_hash, &v2_hash);
+        }
+        other => panic!("expected update_available, got {other:?}"),
+    }
+
+    assert_eq!(by_name["gone"].status, UpdateStatus::Orphaned);
+    assert!(matches!(
+        &by_name["invalid"].status,
+        UpdateStatus::InvalidInstall { .. }
+    ));
+    assert_eq!(by_name["remote"].status, UpdateStatus::Unavailable);
+
+    let filtered = check_hub_updates(&lock, &skills_dir, Some("demo"), |_, _| Some(v1.clone()));
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].name, "demo");
+    assert!(
+        check_hub_updates(&lock, &skills_dir, Some("missing"), |_, _| Some(v1.clone())).is_empty()
+    );
+
     fs::remove_dir_all(&root).ok();
 }

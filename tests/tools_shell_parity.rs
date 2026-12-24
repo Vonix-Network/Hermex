@@ -111,12 +111,59 @@ fn wait_for_exit(runtime: &ToolRuntime, session_id: &str) -> Value {
     }
 }
 
+#[cfg(not(windows))]
+fn pid_running(pid: u64) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(windows)]
+fn pid_running(pid: u64) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", &filter, "/NH", "/FO", "CSV"])
+        .output()
+        .unwrap_or_else(|error| panic!("could not run tasklist to check pid {pid}: {error}"));
+    let needle = format!(",\"{pid}\",");
+    String::from_utf8_lossy(&output.stdout).contains(&needle)
+}
+
 fn wait_for_pid_gone(pid: u64) {
     let deadline = Instant::now() + Duration::from_secs(30);
-    while std::path::Path::new(&format!("/proc/{pid}")).exists() {
+    while pid_running(pid) {
         assert!(Instant::now() < deadline, "child {pid} survived its kill");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// A long-running command that keeps the shell wrapper alive and spawns a
+/// grandchild, printing the grandchild PID as `child_pid=<pid>`.
+#[cfg(not(windows))]
+fn long_running_tree_command() -> &'static str {
+    "sleep 30 & echo child_pid=$!; wait"
+}
+
+/// Same contract on Windows: `cmd.exe` wrapper -> `powershell.exe` ->
+/// `ping.exe`, so `taskkill /T` must walk a real process tree.
+#[cfg(windows)]
+fn long_running_tree_command() -> &'static str {
+    "powershell.exe -NoProfile -NonInteractive -Command \"$p = Start-Process -FilePath ping.exe -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden; Write-Output ('child_pid=' + $p.Id); Wait-Process -Id $p.Id\""
+}
+
+fn parse_marked_pid(value: &Value, marker: &str) -> u64 {
+    let preview = value["output_preview"]
+        .as_str()
+        .unwrap_or_else(|| panic!("poll has no output preview: {value}"));
+    let start = preview
+        .find(marker)
+        .unwrap_or_else(|| panic!("missing {marker:?} in {value}"))
+        + marker.len();
+    let digits: String = preview[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits
+        .parse()
+        .unwrap_or_else(|_| panic!("malformed pid after {marker:?} in {value}"))
 }
 
 #[test]
@@ -146,6 +193,8 @@ fn handoff_returns_the_oracle_subagent_only_error() {
     assert_eq!(parsed["error"], "session_id is required for handoff");
 }
 
+/// The production PTY path is util-linux `script`, which only exists on Linux.
+#[cfg(target_os = "linux")]
 #[test]
 fn pty_background_session_has_a_terminal_and_takes_input() {
     let runtime = ToolRuntime::production();
@@ -164,6 +213,66 @@ fn pty_background_session_has_a_terminal_and_takes_input() {
     );
     let session_id = started["session_id"].as_str().expect("session id");
     wait_for_output(&runtime, session_id, "PTY_TTY");
+    let submitted = dispatch_ok(
+        &runtime,
+        "process_manage",
+        &json!({"action": "submit", "session_id": session_id, "data": "hello"}),
+    );
+    assert_eq!(submitted["status"], "ok", "{submitted}");
+    wait_for_output(&runtime, session_id, "GOT:hello");
+    let exited = wait_for_exit(&runtime, session_id);
+    assert_eq!(exited["exit_code"], 0, "{exited}");
+}
+
+/// Windows has no winpty/pywinpty backend wired into this runtime, so
+/// `pty=true` must truthfully report the pipe fallback instead of claiming a
+/// terminal, while still keeping the oracle's silent-background hint.
+#[cfg(windows)]
+#[test]
+fn pty_background_reports_the_pipe_fallback_on_windows() {
+    let runtime = ToolRuntime::production();
+    let started = spawn_terminal(
+        &runtime,
+        json!({
+            "command": "exit /b 0",
+            "background": true,
+            "pty": true,
+        }),
+    );
+    assert_eq!(
+        started["pty_fallback"], "the PTY library (ptyprocess/pywinpty) is not installed",
+        "pty=true must report the missing Windows PTY backend: {started}"
+    );
+    let hint = started["hint"]
+        .as_str()
+        .expect("silent-background hint on fallback");
+    assert!(
+        hint.contains("runs SILENTLY"),
+        "fallback keeps the oracle's silent-background hint: {started}"
+    );
+    let session_id = started["session_id"].as_str().expect("session id");
+    let exited = wait_for_exit(&runtime, session_id);
+    assert_eq!(exited["exit_code"], 0, "{exited}");
+}
+
+/// A real Windows pipe-backed background process must still accept `submit`
+/// input even though it has no pseudo-terminal.
+#[cfg(windows)]
+#[test]
+fn pipe_background_session_takes_submit_on_windows() {
+    let runtime = ToolRuntime::production();
+    let started = spawn_terminal(
+        &runtime,
+        json!({
+            "command": "setlocal enabledelayedexpansion\r\nset /p \"line=\"\r\necho GOT:!line!\r\nexit /b 0",
+            "background": true,
+        }),
+    );
+    assert!(
+        started.get("pty_fallback").is_none(),
+        "a pipe background process must not report a PTY fallback: {started}"
+    );
+    let session_id = started["session_id"].as_str().expect("session id");
     let submitted = dispatch_ok(
         &runtime,
         "process_manage",
@@ -255,7 +364,7 @@ fn persist_on_release_survives_runtime_drop_and_can_be_killed() {
         &runtime,
         "terminal",
         &json!({
-            "command": "exec sleep 30",
+            "command": long_running_tree_command(),
             "background": true,
             "persist_on_release": true,
         }),
@@ -268,6 +377,9 @@ fn persist_on_release_survives_runtime_drop_and_can_be_killed() {
         .expect("session id")
         .to_owned();
     let pid = started["pid"].as_u64().expect("pid");
+    let tree_poll = wait_for_output(&runtime, &session_id, "child_pid=");
+    let child_pid = parse_marked_pid(&tree_poll, "child_pid=");
+    assert_ne!(child_pid, pid, "grandchild must be a distinct process");
 
     drop(runtime);
 
@@ -298,6 +410,7 @@ fn persist_on_release_survives_runtime_drop_and_can_be_killed() {
     );
     assert_eq!(killed["status"], "killed", "{killed}");
     wait_for_pid_gone(pid);
+    wait_for_pid_gone(child_pid);
 }
 
 #[test]

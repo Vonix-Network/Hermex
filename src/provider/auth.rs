@@ -728,7 +728,7 @@ impl HttpOAuthTransport {
             .map(|value| format!("Authorization: Bearer {value}\r\n"))
             .unwrap_or_default();
         let request = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs/1.0.8\r\nAccept: application/json\r\n{}Connection: close\r\n\r\n",
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs/1.1.0\r\nAccept: application/json\r\n{}Connection: close\r\n\r\n",
             parsed.request_target, parsed.authority, auth
         );
         let addresses = (parsed.host.as_str(), parsed.port)

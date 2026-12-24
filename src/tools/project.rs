@@ -602,6 +602,6 @@ mod tests {
     fn path_normalization_is_absolute_and_lexical() {
         let cwd = std::env::current_dir().unwrap();
         let normalized = normalize_path("a/./b/../c").unwrap();
-        assert_eq!(normalized, cwd.join("a/c").to_string_lossy());
+        assert_eq!(normalized, cwd.join("a").join("c").to_string_lossy());
     }
 }

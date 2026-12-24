@@ -274,7 +274,15 @@ async fn ready_profile_session_prompt_replay_and_cleanup_fixture() {
     .await;
     let session_id = created["session_id"].as_str().unwrap().to_owned();
     assert_eq!(session_id, "session-1");
-    assert_eq!(created["stored_session_id"], session_id);
+    let stored_session_id = created["stored_session_id"].as_str().unwrap();
+    assert!(
+        stored_session_id.starts_with("gateway-"),
+        "{stored_session_id}"
+    );
+    assert!(
+        stored_session_id.ends_with("-session-1"),
+        "{stored_session_id}"
+    );
     assert_eq!(created["messages"], json!([]));
     assert_eq!(created["message_count"], 0);
     assert_eq!(created["running"], false);
@@ -559,6 +567,7 @@ async fn create_and_prompt_retry_identities_fail_closed_fixture() {
     )
     .await;
     let session_id = created["session_id"].as_str().unwrap().to_owned();
+    let stored_session_id = created["stored_session_id"].as_str().unwrap().to_owned();
     let retry = call_ok(
         &mut socket,
         2,
@@ -627,7 +636,8 @@ async fn create_and_prompt_retry_identities_fail_closed_fixture() {
     assert_eq!(conflict["message"], "admission_conflict");
     assert_eq!(conflict["data"]["field"], "submission_id");
 
-    // Live listing is served; durable listing is explicitly unsupported in this candidate.
+    // Live and durable listings share the canonical row shape; stored rows come from the
+    // profile's state.db so a restarted desktop/client still sees its sidebar sessions.
     let live = call_ok(
         &mut socket,
         8,
@@ -638,9 +648,22 @@ async fn create_and_prompt_retry_identities_fail_closed_fixture() {
     assert_eq!(live["scope"], "live");
     assert_eq!(live["sessions"][0]["session_id"], session_id);
     assert_eq!(live["sessions"][0]["message_count"], 1);
-    let stored = call_error(&mut socket, 9, "session.list", json!({"scope": "stored"})).await;
-    assert_eq!(stored["code"], -32601);
-    assert_eq!(stored["message"], "unsupported");
+    let stored = call_ok(
+        &mut socket,
+        9,
+        "session.list",
+        json!({"scope": "stored", "limit": 10}),
+    )
+    .await;
+    assert_eq!(stored["scope"], "stored");
+    assert!(
+        stored["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["session_id"] == stored_session_id),
+        "{stored}"
+    );
 
     // Unknown create fields are rejected before any request id state is frozen.
     let unknown = call_error(

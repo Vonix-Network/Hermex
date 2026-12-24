@@ -1,15 +1,17 @@
 usage: hermes plugins [-h]
-                      {install,search,browse,validate,update,auto-update,autoupdate,adopt,trust-update-url,check-updates,check,remove,rm,uninstall,list,ls,enable,disable,capabilities,idle-tasks,doctor,pack,show,info,config,configure,settings} ...
+                      {install,search,browse,manifest,validate,update,auto-update,autoupdate,adopt,trust-update-url,check-updates,check,remove,rm,uninstall,list,ls,enable,disable,capabilities,idle-tasks,doctor,pack,show,info,config,configure,settings} ...
 
 Install, update, remove, list, or validate native Hermes plugins and portable
 Agent Plugins v1 packages. Portable packages install disabled.
 
 positional arguments:
-  {install,search,browse,validate,update,auto-update,autoupdate,adopt,trust-update-url,check-updates,check,remove,rm,uninstall,list,ls,enable,disable,capabilities,idle-tasks,doctor,pack,show,info,config,configure,settings}
+  {install,search,browse,manifest,validate,update,auto-update,autoupdate,adopt,trust-update-url,check-updates,check,remove,rm,uninstall,list,ls,enable,disable,capabilities,idle-tasks,doctor,pack,show,info,config,configure,settings}
     install             Install a plugin from the curated catalog, a Git URL,
                         or owner/repo
     search              Search the curated Hermes plugin catalog
     browse              List every curated plugin catalog entry
+    manifest            Update capability lists from a trusted local SDK
+                        package (imports Python code)
     validate            Validate a plugin directory for catalog admission (CI
                         gate)
     update              Update an installed plugin, or with no name every

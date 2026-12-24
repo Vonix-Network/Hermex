@@ -1142,10 +1142,8 @@ impl CommandProvider {
                 "command provider has no configured command".to_owned(),
             ));
         }
-        let mut process = shell_command();
+        let mut process = shell_process(cfg!(windows), command);
         process
-            .arg("-c")
-            .arg(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1341,24 +1339,64 @@ fn terminate(child: &mut Child) {
             let _ = kill_process_group(pid, Signal::KILL);
         }
     }
+    #[cfg(windows)]
+    terminate_windows_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }
 
-fn shell_command() -> Command {
-    #[cfg(unix)]
-    {
-        if std::path::Path::new("/bin/sh").exists() {
-            Command::new("/bin/sh")
-        } else {
-            Command::new("sh")
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let mut command = crate::util::hidden_command("cmd");
-        command.arg("/C");
-        command
+/// Kill the wrapper and every descendant while the wrapper is still alive, so its
+/// parent-PID tree is intact. Killing only `cmd.exe` would orphan grandchildren that
+/// can keep stdout/stderr pipes open past the timeout.
+#[cfg(windows)]
+fn terminate_windows_tree(pid: u32) {
+    let _ = crate::util::hidden_command("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Build the platform shell invocation: Unix `/bin/sh -c <command>`,
+/// Windows `cmd /C <command>`. The `windows` choice is a parameter so both
+/// shapes stay testable on any host.
+fn shell_process(windows: bool, command: &str) -> Command {
+    let mut process = if windows {
+        crate::util::hidden_command("cmd")
+    } else if std::path::Path::new("/bin/sh").exists() {
+        Command::new("/bin/sh")
+    } else {
+        Command::new("sh")
+    };
+    process.arg(if windows { "/C" } else { "-c" }).arg(command);
+    process
+}
+
+#[cfg(test)]
+mod shell_process_tests {
+    use super::shell_process;
+    use std::ffi::OsString;
+
+    #[test]
+    fn command_provider_uses_each_platform_shell_switch() {
+        let unix_args: Vec<OsString> = shell_process(false, "echo hi")
+            .get_args()
+            .map(|arg| OsString::from(arg))
+            .collect();
+        assert_eq!(
+            unix_args,
+            vec![OsString::from("-c"), OsString::from("echo hi")]
+        );
+
+        let windows_args: Vec<OsString> = shell_process(true, "echo hi")
+            .get_args()
+            .map(|arg| OsString::from(arg))
+            .collect();
+        assert_eq!(
+            windows_args,
+            vec![OsString::from("/C"), OsString::from("echo hi")]
+        );
     }
 }
 

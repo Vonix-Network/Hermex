@@ -9,8 +9,11 @@ if (!wsUrl || !ticket || methods.length === 0) {
 }
 const out = { ok: false, results: {} };
 const pending = new Map();
+const events = [];
+const eventWaiters = [];
 let nextId = 1;
 let settled = false;
+const desktopPrompt = process.env.HERMEX_PROBE_PROMPT || 'hello desktop';
 const socket = new WebSocket(wsUrl, ['hermes-gateway-v1', `hermes-gateway-ticket.${ticket}`]);
 const timer = setTimeout(() => finish(new Error('gateway probe timed out')), 12000);
 
@@ -18,11 +21,40 @@ function finish(error) {
   if (settled) return;
   settled = true;
   clearTimeout(timer);
+  for (const waiter of eventWaiters.splice(0)) {
+    clearTimeout(waiter.timer);
+    waiter.reject(new Error((error && error.message) || 'gateway probe finished before event'));
+  }
   if (error) out.error = String(error.message || error);
   out.ok = !out.error;
   try { socket.close(); } catch {}
   console.log(JSON.stringify(out));
   setTimeout(() => process.exit(out.ok ? 0 : 1), 30);
+}
+
+function waitForEvent(predicate, timeoutMs = 20000) {
+  const existing = events.find(predicate);
+  if (existing) return Promise.resolve(existing);
+  return new Promise((resolve, reject) => {
+    const waiter = { predicate, resolve, reject, timer: null };
+    waiter.timer = setTimeout(() => {
+      const index = eventWaiters.indexOf(waiter);
+      if (index >= 0) eventWaiters.splice(index, 1);
+      reject(new Error('gateway event wait timed out'));
+    }, timeoutMs);
+    eventWaiters.push(waiter);
+  });
+}
+
+function recordEvent(frame) {
+  events.push(frame);
+  for (const waiter of [...eventWaiters]) {
+    if (!waiter.predicate(frame)) continue;
+    const index = eventWaiters.indexOf(waiter);
+    if (index >= 0) eventWaiters.splice(index, 1);
+    clearTimeout(waiter.timer);
+    waiter.resolve(frame);
+  }
 }
 
 function rpc(method, params = {}) {
@@ -38,19 +70,39 @@ socket.addEventListener('open', async () => {
     for (const method of methods) {
       if (method === '__chat_smoke') {
         try {
-          const created = await rpc('session.create', { source: 'desktop', profile: 'default', cols: 96, fast: false, future_client_field: true });
+          const capabilities = await rpc('client.capabilities', { server_requests: true });
+          if (!capabilities || !capabilities.result) {
+            out.results[method] = { ok: false, error: capabilities && capabilities.error ? capabilities.error : 'client.capabilities failed' };
+            continue;
+          }
+          const created = await rpc('session.create', { source: 'desktop', title: 'desktop-provider-turn', profile: 'default', cols: 96, fast: false, future_client_field: true });
           if (!created || !created.result) {
             out.results[method] = { ok: false, error: created && created.error ? created.error : 'session.create failed' };
             continue;
           }
           const sessionId = created.result.session_id || created.result.id;
-          const params = { session_id: sessionId, text: 'hello', input_id: 'harness-input-1', surface: 'desktop' };
+          const params = { session_id: sessionId, text: desktopPrompt, input_id: 'harness-desktop-1', surface: 'desktop' };
           const submitted = await rpc('prompt.submit', params);
           if (submitted && Object.prototype.hasOwnProperty.call(submitted, 'result')) {
+            const admission = submitted.result;
+            const terminal = await waitForEvent(frame =>
+              frame.params && frame.params.type === 'message.complete' &&
+              frame.params.admission_id === admission.admission_id);
+            const lifecycle = events
+              .filter(frame => frame.params && frame.params.admission_id === admission.admission_id)
+              .map(frame => frame.params);
+            const resumed = await rpc('session.resume', { session_id: sessionId });
+            const since = await rpc('session.events.since', { session_id: sessionId, last_sequence: 0 });
             const replay = await rpc('prompt.submit', params);
             const rejected = await rpc('prompt.submit', { session_id: sessionId, text: '' });
             out.results[method] = { ok: true, result: {
-              session_id: sessionId, admission: submitted.result, replay: replay.result, rejected: rejected.error
+              session_id: sessionId, admission,
+              events: lifecycle,
+              terminal: terminal.params,
+              resumed: resumed && resumed.result,
+              since: since && since.result,
+              replay: replay && replay.result,
+              rejected: rejected.error
             } };
           } else {
             out.results[method] = { ok: false, error: submitted && submitted.error ? submitted.error : submitted };
@@ -75,6 +127,10 @@ socket.addEventListener('open', async () => {
 socket.addEventListener('message', event => {
   try {
     const data = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
+    if (data && data.method === 'event') {
+      recordEvent(data);
+      return;
+    }
     if (data && typeof data.id === 'number' && pending.has(data.id)) {
       if (data.jsonrpc !== '2.0' || Object.hasOwn(data, 'result') === Object.hasOwn(data, 'error')) {
         finish(new Error('invalid JSON-RPC response envelope'));

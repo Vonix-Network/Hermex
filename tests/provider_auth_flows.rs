@@ -179,7 +179,12 @@ impl MockIdp {
         let thread = thread::spawn(move || {
             while !thread_shutdown.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _)) => handle_idp_connection(stream, &thread_state),
+                    Ok((stream, _)) => {
+                        // Windows accepted sockets inherit the listener's non-blocking mode;
+                        // restore blocking I/O for the one-request-per-connection handler.
+                        let _ = stream.set_nonblocking(false);
+                        handle_idp_connection(stream, &thread_state);
+                    }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
                     }

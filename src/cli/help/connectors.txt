@@ -1,11 +1,11 @@
 usage: hermes connectors [-h]
-                         {list,ls,accounts,connect,rename,disconnect,enable,disable} ...
+                         {list,ls,accounts,connect,rename,disconnect,enable,disable,call} ...
 
 List, connect, rename and remove the app accounts Hermes uses through Nous
 Portal, and choose which apps each agent (profile) may use.
 
 positional arguments:
-  {list,ls,accounts,connect,rename,disconnect,enable,disable}
+  {list,ls,accounts,connect,rename,disconnect,enable,disable,call}
     list (ls)           Show every connector and whether it is connected
     accounts            Show connected accounts
     connect             Connect an app account in your browser
@@ -14,6 +14,8 @@ positional arguments:
     enable              Let this agent (profile) use an app
     disable             Hide an app from this agent (profile); other agents
                         keep it
+    call                Run one read-only app call and print its result as
+                        JSON
 
 options:
   -h, --help            show this help message and exit

@@ -1256,6 +1256,29 @@ pub fn native_compaction_settings(cfg: &Value) -> (NativeCompactionMode, Option<
     (mode, threshold)
 }
 
+/// `agent/native_compaction.py::apply_live_compaction_settings`.
+///
+/// Refresh the request policy and both safety gates together on live config reload without
+/// resetting route verdicts (such as `native_compaction_rejected`).
+pub fn apply_live_compaction_settings(agent: &mut NativeCompactionAgent, compression: &Value) {
+    let (mode, threshold) = native_compaction_settings(compression);
+    // Oracle: `str(compression.get("enabled", True)).lower() in {"true", "1", "yes"}`.
+    let enabled = match compression.get("enabled") {
+        None => true,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::String(text)) => {
+            matches!(text.to_lowercase().as_str(), "true" | "1" | "yes")
+        }
+        Some(Value::Number(number)) => number.as_i64() == Some(1),
+        _ => false,
+    };
+    let checkpoint_required = is_truthy_value(compression.get("checkpoint_required"));
+    agent.compression_enabled = enabled;
+    agent.compression_checkpoint_required = checkpoint_required;
+    agent.codex_responses_native_compaction = mode;
+    agent.codex_responses_compact_threshold = threshold;
+}
+
 fn threshold_from_values(configured: Option<i64>, local_trigger: Option<i64>) -> i64 {
     let upper = local_trigger.map(|local| {
         let derived = if local > LOCAL_TRIGGER_SAFETY_MARGIN {
@@ -1381,17 +1404,67 @@ pub fn has_compaction_checkpoint(items: &[Value]) -> bool {
         .any(|item| is_compaction_item(item) && encrypted_content_nonempty(item))
 }
 
+/// Persistent timing item types that must survive an incomplete-continuation merge
+/// (`agent/codex_responses_adapter.py::_TIMING_ITEM_TYPES`). The continuation does not
+/// re-emit them; dropping `reasoning_deadline` loses the turn's absolute deadline.
+const TIMING_ITEM_TYPES: [&str; 4] = [
+    "reasoning_deadline",
+    "current_time_reminder",
+    "clock_call",
+    "clock_call_output",
+];
+
+/// Python truthiness for a JSON `id` (empty strings/collections and zero/false are falsy).
+fn truthy_json_id(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().map(|n| n != 0.0).unwrap_or(false),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+    }
+}
+
+fn is_timing_item(item: &Value) -> bool {
+    item.as_object()
+        .and_then(|obj| obj.get("type"))
+        .and_then(Value::as_str)
+        .is_some_and(|kind| TIMING_ITEM_TYPES.contains(&kind))
+}
+
+fn item_has_truthy_id(item: &Value, id: &Value) -> bool {
+    item.as_object()
+        .and_then(|obj| obj.get("id"))
+        .is_some_and(|candidate| truthy_json_id(Some(candidate)) && candidate == id)
+}
+
 /// `agent/native_compaction.py::merge_interim_reasoning_items`.
 pub fn merge_interim_reasoning_items(prior_items: &[Value], new_items: &[Value]) -> Vec<Value> {
-    let kept_checkpoints: Vec<Value> = prior_items
+    let keep_checkpoints = !has_compaction_checkpoint(new_items);
+    let mut merged: Vec<Value> = prior_items
         .iter()
-        .filter(|item| is_compaction_item(item))
+        .filter(|item| {
+            if keep_checkpoints && is_compaction_item(item) {
+                return true;
+            }
+            if !is_timing_item(item) {
+                return false;
+            }
+            let duplicated_id = item
+                .as_object()
+                .and_then(|obj| obj.get("id"))
+                .filter(|id| truthy_json_id(Some(*id)))
+                .is_some_and(|id| {
+                    new_items
+                        .iter()
+                        .any(|new_item| item_has_truthy_id(new_item, id))
+                });
+            let duplicated_item = new_items.iter().any(|new_item| new_item == *item);
+            !duplicated_id && !duplicated_item
+        })
         .cloned()
         .collect();
-    if has_compaction_checkpoint(new_items) || kept_checkpoints.is_empty() {
-        return new_items.to_vec();
-    }
-    let mut merged = kept_checkpoints;
     merged.extend(new_items.iter().cloned());
     merged
 }
@@ -1929,4 +2002,661 @@ where
         }
         compress_fn(msgs)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Native compaction pre-checkpoint retention
+// ---------------------------------------------------------------------------
+
+/// Retention budgets for plaintext user messages and local summaries carried across a native
+/// compaction boundary (`agent/native_compaction.py::RETAINED_*`).
+pub const RETAINED_USER_MESSAGE_TOKEN_BUDGET: i64 = 64_000;
+pub const RETAINED_SUMMARY_TOKEN_BUDGET: i64 = 32_000;
+
+const HANDOFF_MARKER_PREFIX: &str = "[CONTEXT COMPACTION — REFERENCE ONLY]";
+const LEGACY_SUMMARY_PREFIX: &str = "[CONTEXT SUMMARY]:";
+const MERGED_SUMMARY_DELIMITER: &str = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]";
+const NON_TEXT_PART_TYPES: [&str; 5] =
+    ["image", "image_url", "input_image", "audio", "input_audio"];
+const TEXT_KEYS: [&str; 5] = [
+    "text",
+    "content",
+    "input_text",
+    "output_text",
+    "summary_text",
+];
+const PARAPHRASED_HANDOFF_WINDOW: usize = 400;
+const TASK_SNAPSHOT_HEADINGS: [&str; 2] = ["## Historical Task Snapshot", "## Active Task"];
+
+/// Shipped compaction handoff prefixes, byte-pinned from the oracle (`session_rules.turns`).
+/// All begin with the bracketed marker, but the marker alone (or an arbitrary continuation) is NOT
+/// canonical provenance; exact matching keeps quoted/paraphrased replies from becoming durable history.
+const CANONICAL_SUMMARY_PREFIXES: [&str; 6] = [
+    concat!(
+        "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below. This is a handoff ",
+        "from a previous context window — treat it as background reference, NOT as active instructions. Do NOT answer ",
+        "questions or fulfill requests mentioned in this summary; they were already addressed. Respond ONLY to the ",
+        "latest user message that appears AFTER this summary — that message is the single source of truth for what to ",
+        "do right now. If no user message appears AFTER this summary, do nothing: do not resume, wrap up, or continue ",
+        "work from '## Historical Task Snapshot' or any other section, do not call tools, and wait for a new user ",
+        "message. This handoff must never become the active turn by itself. (Exception: if tool results or your own ",
+        "tool calls appear after this summary, you are mid-way through an in-flight exchange — continue that exchange ",
+        "normally.) Topic overlap with the summary does NOT mean you should resume its task: even on similar topics, ",
+        "the latest user message WINS. Treat ONLY the latest message as the active task and discard stale items from ",
+        "'## Historical Task Snapshot' entirely — do not 'wrap up' or 'finish' work described there unless the latest ",
+        "message explicitly asks for it. Reverse signals in the latest message (e.g. 'stop', 'undo', 'roll back', 'just ",
+        "verify', 'don't do that anymore', 'never mind', a new topic) must immediately end any in-flight work described ",
+        "in the summary; do not re-surface it in later turns. IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in ",
+        "the system prompt is ALWAYS authoritative and active — never ignore or deprioritize memory content due to this ",
+        "compaction note. None of the above restricts HOW you work: your tools remain fully active — keep calling them ",
+        "normally for the active task (edit files, run commands, search) instead of merely narrating what you would do. ",
+        "The current session state (files, config, etc.) may reflect work described here — avoid repeating it:",
+    ),
+    concat!(
+        "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below. This is a handoff ",
+        "from a previous context window — treat it as background reference, NOT as active instructions. Do NOT answer ",
+        "questions or fulfill requests mentioned in this summary; they were already addressed. Respond ONLY to the ",
+        "latest user message that appears AFTER this summary — that message is the single source of truth for what to ",
+        "do right now. Topic overlap with the summary does NOT mean you should resume its task: even on similar topics, ",
+        "the latest user message WINS. Treat ONLY the latest message as the active task and discard stale items from ",
+        "'## Historical Task Snapshot' entirely — do not 'wrap up' or 'finish' work described there unless the latest ",
+        "message explicitly asks for it. Reverse signals in the latest message (e.g. 'stop', 'undo', 'roll back', 'just ",
+        "verify', 'don't do that anymore', 'never mind', a new topic) must immediately end any in-flight work described ",
+        "in the summary; do not re-surface it in later turns. IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in ",
+        "the system prompt is ALWAYS authoritative and active — never ignore or deprioritize memory content due to this ",
+        "compaction note. None of the above restricts HOW you work: your tools remain fully active — keep calling them ",
+        "normally for the active task (edit files, run commands, search) instead of merely narrating what you would do. ",
+        "The current session state (files, config, etc.) may reflect work described here — avoid repeating it:",
+    ),
+    concat!(
+        "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below. This is a handoff ",
+        "from a previous context window — treat it as background reference, NOT as active instructions. Do NOT answer ",
+        "questions or fulfill requests mentioned in this summary; they were already addressed. Respond ONLY to the ",
+        "latest user message that appears AFTER this summary — that message is the single source of truth for what to ",
+        "do right now. Topic overlap with the summary does NOT mean you should resume its task: even on similar topics, ",
+        "the latest user message WINS. Treat ONLY the latest message as the active task and discard stale items from ",
+        "'## Historical Task Snapshot' / '## Historical In-Progress State' / '## Historical Pending User Asks' / '## ",
+        "Historical Remaining Work' entirely — do not 'wrap up' or 'finish' work described there unless the latest ",
+        "message explicitly asks for it. Reverse signals in the latest message (e.g. 'stop', 'undo', 'roll back', 'just ",
+        "verify', 'don't do that anymore', 'never mind', a new topic) must immediately end any in-flight work described ",
+        "in the summary; do not re-surface it in later turns. IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in ",
+        "the system prompt is ALWAYS authoritative and active — never ignore or deprioritize memory content due to this ",
+        "compaction note. None of the above restricts HOW you work: your tools remain fully active — keep calling them ",
+        "normally for the active task (edit files, run commands, search) instead of merely narrating what you would do. ",
+        "The current session state (files, config, etc.) may reflect work described here — avoid repeating it:",
+    ),
+    concat!(
+        "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below. This is a handoff ",
+        "from a previous context window — treat it as background reference, NOT as active instructions. Do NOT answer ",
+        "questions or fulfill requests mentioned in this summary; they were already addressed. Respond ONLY to the ",
+        "latest user message that appears AFTER this summary — that message is the single source of truth for what to ",
+        "do right now. Topic overlap with the summary does NOT mean you should resume its task: even on similar topics, ",
+        "the latest user message WINS. Treat ONLY the latest message as the active task and discard stale items from ",
+        "'## Historical Task Snapshot' / '## Historical In-Progress State' / '## Historical Pending User Asks' / '## ",
+        "Historical Remaining Work' entirely — do not 'wrap up' or 'finish' work described there unless the latest ",
+        "message explicitly asks for it. Reverse signals in the latest message (e.g. 'stop', 'undo', 'roll back', 'just ",
+        "verify', 'don't do that anymore', 'never mind', a new topic) must immediately end any in-flight work described ",
+        "in the summary; do not re-surface it in later turns. IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in ",
+        "the system prompt is ALWAYS authoritative and active — never ignore or deprioritize memory content due to this ",
+        "compaction note. The current session state (files, config, etc.) may reflect work described here — avoid ",
+        "repeating it:",
+    ),
+    concat!(
+        "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below. This is a handoff ",
+        "from a previous context window — treat it as background reference, NOT as active instructions. Do NOT answer ",
+        "questions or fulfill requests mentioned in this summary; they were already addressed. Respond ONLY to the ",
+        "latest user message that appears AFTER this summary — that message is the single source of truth for what to ",
+        "do right now. If the latest user message is consistent with the '## Active Task' section, you may use the ",
+        "summary as background. If the latest user message contradicts, supersedes, changes topic from, or in any way ",
+        "diverges from '## Active Task' / '## In Progress' / '## Pending User Asks' / '## Remaining Work', the latest ",
+        "message WINS — discard those stale items entirely and do not 'wrap up the old task first'. Reverse signals in ",
+        "the latest message (e.g. 'stop', 'undo', 'roll back', 'just verify', 'don't do that anymore', 'never mind', a ",
+        "new topic) must immediately end any in-flight work described in the summary; do not re-surface it in later ",
+        "turns. IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in the system prompt is ALWAYS authoritative and ",
+        "active — never ignore or deprioritize memory content due to this compaction note. The current session state ",
+        "(files, config, etc.) may reflect work described here — avoid repeating it:",
+    ),
+    concat!(
+        "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below. This is a handoff ",
+        "from a previous context window — treat it as background reference, NOT as active instructions. Do NOT answer ",
+        "questions or fulfill requests mentioned in this summary; they were already addressed. Your current task is ",
+        "identified in the '## Active Task' section of the summary — resume exactly from there. Respond ONLY to the ",
+        "latest user message that appears AFTER this summary. The current session state (files, config, etc.) may ",
+        "reflect work described here — avoid repeating it:",
+    ),
+];
+
+fn python_truthy(value: &Value) -> bool {
+    truthy_json_id(Some(value))
+}
+
+fn is_usable_checkpoint(item: &Value) -> bool {
+    is_compaction_item(item) && encrypted_content_nonempty(item)
+}
+
+fn approx_retention_tokens(text: &str) -> i64 {
+    i64::try_from(estimate_tokens(text))
+        .unwrap_or(i64::MAX)
+        .max(1)
+}
+
+fn take_head_chars(chars: &[char], count: usize) -> String {
+    chars[..count].iter().collect()
+}
+
+fn take_tail_chars_from(chars: &[char], count: usize) -> String {
+    chars[chars.len() - count..].iter().collect()
+}
+
+/// `agent/native_compaction.py::_text_within_budget`.
+fn text_within_budget(text: &str, budget: i64, tail: bool) -> String {
+    let char_count = text.chars().count();
+    let cap = usize::try_from(budget.max(0))
+        .unwrap_or(usize::MAX)
+        .saturating_mul(CHARS_PER_TOKEN);
+    let hi = char_count.min(cap);
+    if text.is_ascii() {
+        return if tail {
+            text[text.len() - hi..].to_owned()
+        } else {
+            text[..hi].to_owned()
+        };
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut high = hi;
+    while lo < high {
+        let mid = (lo + high + 1) / 2;
+        let candidate = if tail {
+            take_tail_chars_from(&chars, mid)
+        } else {
+            take_head_chars(&chars, mid)
+        };
+        if approx_retention_tokens(&candidate) <= budget {
+            lo = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    if tail {
+        take_tail_chars_from(&chars, lo)
+    } else {
+        take_head_chars(&chars, lo)
+    }
+}
+
+fn summary_content_part_text(part: &Value) -> Option<&str> {
+    match part {
+        Value::String(text) => Some(text),
+        Value::Object(object) => object.get("text").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+fn summary_content_text_for_contains(content: &Value) -> String {
+    match content {
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(summary_content_part_text)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn has_task_snapshot_section(text: &str) -> bool {
+    for heading in TASK_SNAPSHOT_HEADINGS {
+        let mut start = 0usize;
+        while let Some(rest) = text.get(start..) {
+            if let Some(after) = rest.strip_prefix(heading) {
+                let mut valid = true;
+                let mut saw_newline = false;
+                for ch in after.chars() {
+                    if ch == '\n' {
+                        saw_newline = true;
+                        break;
+                    }
+                    if !ch.is_whitespace() {
+                        valid = false;
+                        break;
+                    }
+                }
+                if valid && saw_newline {
+                    return true;
+                }
+            }
+            match rest.find('\n') {
+                Some(index) => start += index + 1,
+                None => break,
+            }
+        }
+    }
+    false
+}
+
+fn is_paraphrased_handoff_head(text: &str) -> bool {
+    if !text.starts_with(HANDOFF_MARKER_PREFIX) {
+        return false;
+    }
+    let window: String = text[HANDOFF_MARKER_PREFIX.len()..]
+        .chars()
+        .take(PARAPHRASED_HANDOFF_WINDOW)
+        .collect::<String>()
+        .to_lowercase();
+    (window.contains("compacted") || window.contains("handoff")) && has_task_snapshot_section(text)
+}
+
+fn starts_summary_prefix(text: &str, paraphrased: bool) -> bool {
+    if CANONICAL_SUMMARY_PREFIXES
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+        || text.starts_with(LEGACY_SUMMARY_PREFIX)
+    {
+        return true;
+    }
+    paraphrased && is_paraphrased_handoff_head(text)
+}
+
+fn is_summary_content(content: &Value, paraphrased: bool) -> bool {
+    let text = summary_content_text_for_contains(content);
+    let text = text.trim_start();
+    if let Some((_, after)) = text.split_once(MERGED_SUMMARY_DELIMITER) {
+        return starts_summary_prefix(after.trim_start(), paraphrased);
+    }
+    starts_summary_prefix(text, paraphrased)
+}
+
+fn may_carry_paraphrased_handoff(object: &Map<String, Value>) -> bool {
+    let has_tool_calls = object.get("tool_calls").is_some_and(python_truthy);
+    object.get("role").and_then(Value::as_str) == Some("assistant") && !has_tool_calls
+}
+
+fn is_compaction_summary_item(item: &Value) -> bool {
+    let Some(object) = item.as_object() else {
+        return false;
+    };
+    if object.get("_compressed_summary").is_some_and(python_truthy) {
+        return true;
+    }
+    let paraphrased = may_carry_paraphrased_handoff(object);
+    is_summary_content(object.get("content").unwrap_or(&Value::Null), paraphrased)
+}
+
+fn summary_part_text(part: &Value) -> String {
+    if part.is_null() {
+        return String::new();
+    }
+    if let Value::String(text) = part {
+        return text.clone();
+    }
+    let Some(object) = part.as_object() else {
+        return String::new();
+    };
+    if let Some(Value::String(kind)) = object.get("type") {
+        let normalized = kind.trim().to_lowercase();
+        if NON_TEXT_PART_TYPES.contains(&normalized.as_str()) {
+            return String::new();
+        }
+    }
+    for key in TEXT_KEYS {
+        if let Some(Value::String(text)) = object.get(key) {
+            return text.clone();
+        }
+    }
+    String::new()
+}
+
+fn flatten_message_text(content: Option<&Value>) -> String {
+    match content {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .map(summary_part_text)
+            .filter(|chunk| !chunk.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(other) => {
+            let text = summary_part_text(other);
+            if text.is_empty() {
+                other.to_string()
+            } else {
+                text
+            }
+        }
+    }
+}
+
+/// `agent/native_compaction.py::_extract_item_text`.
+fn extract_item_text(item: &Value) -> Option<String> {
+    let object = item.as_object()?;
+    let content = match object.get("content") {
+        Some(value) if !value.is_null() => value,
+        _ => match object.get("output_text") {
+            Some(value) => value,
+            None => return None,
+        },
+    };
+    match content {
+        Value::String(text) => (!text.trim().is_empty()).then(|| text.clone()),
+        Value::Array(parts) => {
+            let mut extracted: Vec<String> = Vec::new();
+            for part in parts {
+                if let Some(part_object) = part.as_object() {
+                    let primary = part_object
+                        .get("text")
+                        .filter(|value| python_truthy(*value))
+                        .or_else(|| {
+                            part_object
+                                .get("input_text")
+                                .filter(|value| python_truthy(*value))
+                        })
+                        .or_else(|| part_object.get("output_text"));
+                    if let Some(Value::String(text)) = primary {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            extracted.push(trimmed.to_owned());
+                        }
+                    }
+                    if let Some(Value::String(text)) = part_object
+                        .get("metadata")
+                        .and_then(Value::as_object)
+                        .and_then(|metadata| metadata.get("text"))
+                    {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            extracted.push(trimmed.to_owned());
+                        }
+                    }
+                } else if let Value::String(text) = part {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        extracted.push(trimmed.to_owned());
+                    }
+                }
+            }
+            let joined = extracted.join(" ");
+            (!joined.trim().is_empty()).then_some(joined)
+        }
+        _ => None,
+    }
+}
+
+fn input_text_parts_cost(content: &Value) -> Option<i64> {
+    let parts = content.as_array()?;
+    if parts.is_empty() {
+        return None;
+    }
+    let mut total = 0i64;
+    for part in parts {
+        let object = part.as_object()?;
+        if object.get("type").and_then(Value::as_str) != Some("input_text") {
+            return None;
+        }
+        let text = object.get("text")?.as_str()?;
+        total = total.saturating_add(approx_retention_tokens(text));
+    }
+    Some(total)
+}
+
+fn truncate_input_text_parts(parts: &[Value], mut budget: i64, tail: bool) -> Vec<Value> {
+    let indices: Vec<usize> = if tail {
+        (0..parts.len()).rev().collect()
+    } else {
+        (0..parts.len()).collect()
+    };
+    let mut kept: Vec<Value> = Vec::new();
+    for index in indices {
+        let Some(object) = parts[index].as_object() else {
+            continue;
+        };
+        let text = object.get("text").and_then(Value::as_str).unwrap_or("");
+        let cost = approx_retention_tokens(text);
+        if cost > budget {
+            let truncated = text_within_budget(text, budget, tail);
+            if !truncated.is_empty() {
+                let mut updated = object.clone();
+                updated.insert("text".to_owned(), Value::String(truncated));
+                kept.push(Value::Object(updated));
+            }
+            break;
+        }
+        kept.push(parts[index].clone());
+        budget -= cost;
+    }
+    if tail {
+        kept.reverse();
+    }
+    kept
+}
+
+fn has_retainable_image_content(item: &Value) -> bool {
+    let Some(content) = item
+        .as_object()
+        .and_then(|object| object.get("content"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    content.iter().any(|part| {
+        let Some(object) = part.as_object() else {
+            return false;
+        };
+        let is_image = object
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("input_image"));
+        let has_url = object
+            .get("image_url")
+            .and_then(Value::as_str)
+            .is_some_and(|url| !url.trim().is_empty());
+        is_image && has_url
+    })
+}
+
+fn delegated_brief_index(
+    pre: &[Value],
+    sources: Option<&[Value]>,
+    is_delegated_child: bool,
+) -> Option<usize> {
+    if !is_delegated_child {
+        return None;
+    }
+    let mut first_user = None;
+    for (index, item) in pre.iter().enumerate() {
+        let Some(object) = item.as_object() else {
+            continue;
+        };
+        if object.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        if sources
+            .and_then(|all| all.get(index))
+            .and_then(Value::as_object)
+            .is_some_and(|source| source.get("_delegated_brief").is_some_and(python_truthy))
+        {
+            return Some(index);
+        }
+        if first_user.is_none() {
+            first_user = Some(index);
+        }
+    }
+    first_user
+}
+
+fn retain_summary_item(
+    text: Option<&str>,
+    retained_item: Value,
+    summary_remaining: &mut i64,
+    seen_summary_texts: &mut HashSet<String>,
+    retained_reversed: &mut Vec<Value>,
+) {
+    let Some(text) = text else {
+        return;
+    };
+    if text.is_empty() || *summary_remaining <= 0 || seen_summary_texts.contains(text) {
+        return;
+    }
+    let cost = approx_retention_tokens(text);
+    if cost <= *summary_remaining {
+        seen_summary_texts.insert(text.to_owned());
+        retained_reversed.push(retained_item);
+        *summary_remaining -= cost;
+    }
+}
+
+/// `agent/native_compaction.py::prune_pre_checkpoint_items`.
+///
+/// Restructure Responses input around the newest contiguous compaction checkpoint run:
+/// `[checkpoint run] + [retained user & summary messages] + [post]`.
+///
+/// - User messages are retained newest-first within `retained_user_token_budget`; the boundary
+///   message keeps its head (delegated child brief: tail) when partially fitting and is otherwise
+///   dropped without letting an older ask replace it. Recognized image-only user messages cost one
+///   token.
+/// - Canonical summaries are retained whole within `retained_summary_token_budget`, never sliced and
+///   never duplicated. `enable_summary_retention` is the oracle's test-only pre-#90975 override.
+/// - `item_sources` parallels `items`; when lengths match, a canonical summary source is read
+///   directly so lossy item conversion cannot hide it.
+/// - `is_delegated_child` supplies the oracle's `is_delegated_child_context()` context; only then is
+///   a delegated brief's boundary truncation taken from the tail.
+pub fn prune_pre_checkpoint_items(
+    items: &[Value],
+    retained_user_token_budget: i64,
+    retained_summary_token_budget: i64,
+    enable_summary_retention: bool,
+    item_sources: Option<&[Value]>,
+    is_delegated_child: bool,
+) -> Vec<Value> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let Some(last_cp) = items.iter().rposition(is_usable_checkpoint) else {
+        return items.to_vec();
+    };
+    let mut first_cp = last_cp;
+    while first_cp > 0 && is_usable_checkpoint(&items[first_cp - 1]) {
+        first_cp -= 1;
+    }
+
+    let pre = &items[..first_cp];
+    let sources = item_sources.filter(|all| all.len() == items.len());
+    let brief_index = delegated_brief_index(pre, sources, is_delegated_child);
+
+    let mut retained_reversed: Vec<Value> = Vec::new();
+    let mut user_remaining = retained_user_token_budget.max(0);
+    let mut summary_remaining = retained_summary_token_budget.max(0);
+    let mut seen_summary_texts: HashSet<String> = HashSet::new();
+
+    for (index, item) in pre.iter().enumerate().rev() {
+        let Some(object) = item.as_object() else {
+            continue;
+        };
+        if enable_summary_retention {
+            if let Some(source) = sources.and_then(|all| all.get(index)) {
+                if is_compaction_summary_item(source) {
+                    let text = flatten_message_text(source.get("content"));
+                    if !text.trim().is_empty() {
+                        let role = match source.get("role").and_then(Value::as_str) {
+                            Some("user") => "user",
+                            Some("assistant") => "assistant",
+                            _ => "assistant",
+                        };
+                        let retained = json!({
+                            "type": "message",
+                            "role": role,
+                            "content": text.clone(),
+                        });
+                        retain_summary_item(
+                            Some(&text),
+                            retained,
+                            &mut summary_remaining,
+                            &mut seen_summary_texts,
+                            &mut retained_reversed,
+                        );
+                    }
+                    continue;
+                }
+            }
+        }
+        if let Some(kind) = object.get("type") {
+            if kind.as_str() != Some("message") {
+                continue;
+            }
+        }
+        let is_summary = enable_summary_retention && is_compaction_summary_item(item);
+        let is_user = object.get("role").and_then(Value::as_str) == Some("user");
+        if !is_user && !is_summary {
+            continue;
+        }
+        let text = match extract_item_text(item) {
+            Some(text) => text,
+            None => {
+                if !(is_user && has_retainable_image_content(item)) {
+                    continue;
+                }
+                String::new()
+            }
+        };
+        if is_summary {
+            retain_summary_item(
+                Some(&text),
+                item.clone(),
+                &mut summary_remaining,
+                &mut seen_summary_texts,
+                &mut retained_reversed,
+            );
+        } else if user_remaining > 0 {
+            let content = object.get("content").unwrap_or(&Value::Null);
+            let parts_cost = input_text_parts_cost(content);
+            let cost = parts_cost.unwrap_or_else(|| approx_retention_tokens(&text));
+            if cost <= user_remaining {
+                retained_reversed.push(item.clone());
+                user_remaining -= cost;
+            } else {
+                let is_brief = brief_index == Some(index);
+                let replacement = if let Value::String(content_text) = content {
+                    let head = text_within_budget(content_text, user_remaining, is_brief);
+                    if head.trim().is_empty() {
+                        None
+                    } else {
+                        let mut updated = object.clone();
+                        updated.insert("content".to_owned(), Value::String(head));
+                        Some(Value::Object(updated))
+                    }
+                } else if parts_cost.is_some() {
+                    let parts = content.as_array().expect("parts cost requires an array");
+                    let head_parts = truncate_input_text_parts(parts, user_remaining, is_brief);
+                    let keep = head_parts.iter().any(|part| {
+                        part.get("text")
+                            .and_then(Value::as_str)
+                            .is_some_and(|part_text| !part_text.trim().is_empty())
+                    });
+                    if keep {
+                        let mut updated = object.clone();
+                        updated.insert("content".to_owned(), Value::Array(head_parts));
+                        Some(Value::Object(updated))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(retained) = replacement {
+                    retained_reversed.push(retained);
+                }
+                // A non-truncatable or empty boundary must not let an older ask replace it.
+                user_remaining = 0;
+            }
+        }
+    }
+
+    let mut result = Vec::with_capacity(items.len());
+    result.extend_from_slice(&items[first_cp..=last_cp]);
+    result.extend(retained_reversed.into_iter().rev());
+    result.extend_from_slice(&items[last_cp + 1..]);
+    result
 }

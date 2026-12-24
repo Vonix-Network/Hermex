@@ -974,6 +974,7 @@ mod tests {
         assert_eq!(count_sudo_invocations("printf '%s' 'sudo'"), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn password_is_not_in_the_rewritten_command_or_debug() {
         let config = SudoConfig::without_password().with_password("hunter2");
@@ -982,6 +983,21 @@ mod tests {
         assert!(!format!("{plan:?}").contains("hunter2"));
         assert!(plan.command().contains("sudo -A"));
         assert!(plan.command().starts_with("SUDO_ASKPASS="));
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn password_askpass_is_refused_without_leaking_the_secret() {
+        let config = SudoConfig::without_password().with_password("hunter2");
+        let error = config
+            .prepare("sudo -u root true")
+            .expect_err("askpass is offered without a Unix helper protocol");
+        assert!(
+            matches!(error, SudoError::Unsupported { .. }),
+            "unexpected error: {error}"
+        );
+        assert!(!error.to_string().contains("hunter2"));
+        assert!(!format!("{config:?}").contains("hunter2"));
     }
 
     #[test]

@@ -3,8 +3,14 @@ use hermes_agent_rs::plugins;
 use serde_json::{json, Value};
 use std::path::Path;
 
+#[cfg(not(windows))]
 const MCP_ROOT: &str = "/srv/hermes-fixtures/mcp";
+#[cfg(windows)]
+const MCP_ROOT: &str = r"C:\srv\hermes-fixtures\mcp";
+#[cfg(not(windows))]
 const PLUGIN_ROOT: &str = "/srv/hermes-fixtures/plugins/fixture-plugin";
+#[cfg(windows)]
+const PLUGIN_ROOT: &str = r"C:\srv\hermes-fixtures\plugins\fixture-plugin";
 
 fn mcp_spec(yaml: &str) -> mcp::McpServerSpec {
     let mut specs = mcp::parse_manifest(yaml).expect("fixture manifest must parse");

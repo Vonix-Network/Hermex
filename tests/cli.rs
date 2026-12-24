@@ -15,6 +15,12 @@ use std::thread::{self, JoinHandle};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn run_cli(args: &[&str]) -> Result<String, String> {
     let args = args.iter().map(OsString::from).collect::<Vec<_>>();
     cli::parse(args)
@@ -121,9 +127,9 @@ fn cli_final_body(content: &str) -> String {
 
 #[test]
 fn project_cli_reaches_the_profile_bound_project_tool() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("project-cli");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
 
     let created = run_cli(&[
         "hermes",
@@ -152,7 +158,7 @@ fn project_cli_reaches_the_profile_bound_project_tool() {
     assert_eq!(switched["success"], true);
     assert_eq!(switched["slug"], slug);
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
@@ -196,7 +202,7 @@ fn unsupported_provider_fails_closed() {
 
 #[test]
 fn local_chat_persists_in_the_selected_profile() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("chat");
     let alpha = ProfileHome::resolve_from(Some("alpha"), Some(root.clone().into_os_string()), None)
         .unwrap();
@@ -207,7 +213,7 @@ fn local_chat_persists_in_the_selected_profile() {
         alpha.home.display()
     );
     config::set(&alpha, "model.provider", "mock").unwrap();
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     let args = vec![
         OsString::from("hermes"),
         OsString::from("-p"),
@@ -225,7 +231,7 @@ fn local_chat_persists_in_the_selected_profile() {
         .unwrap();
     assert!(alpha.state_path().is_file());
     assert!(!root.join("profiles/beta/state.db").exists());
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
@@ -290,9 +296,9 @@ fn gateway_cli_requires_provider_base_and_model_together() {
 
 #[test]
 fn gateway_issue_ticket_rejects_unprotected_cli_handoff_without_exposing_a_token() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("ticket-output");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     let cli = cli::parse([
         "hermes",
         "gateway",
@@ -306,7 +312,7 @@ fn gateway_issue_ticket_rejects_unprotected_cli_handoff_without_exposing_a_token
     ])
     .unwrap();
     let error = cli::execute(cli).unwrap_err().to_string();
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
     assert!(error.contains("no protected credential handoff"));
     assert!(!error.contains("eyJ"));
 }
@@ -314,7 +320,7 @@ fn gateway_issue_ticket_rejects_unprotected_cli_handoff_without_exposing_a_token
 #[cfg(unix)]
 #[test]
 fn profile_marker_and_random_temp_paths_do_not_follow_symlinks() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     use std::os::unix::fs::symlink;
 
     let root = temp_home("profile-file-safety");
@@ -328,7 +334,7 @@ fn profile_marker_and_random_temp_paths_do_not_follow_symlinks() {
     ));
     fs::write(&outside, "outside").unwrap();
     symlink(&outside, root.join("active_profile")).unwrap();
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     let rejected = cli::execute(cli::parse(["hermes", "profile", "use", "alpha"]).unwrap());
     assert!(rejected.is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
@@ -337,7 +343,7 @@ fn profile_marker_and_random_temp_paths_do_not_follow_symlinks() {
     let predictable = root.join(format!(".active_profile.tmp-{}", std::process::id()));
     symlink(&outside, &predictable).unwrap();
     let output = cli::execute(cli::parse(["hermes", "profile", "use", "alpha"]).unwrap()).unwrap();
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
     assert_eq!(output, "active profile: alpha\n");
     assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
     assert!(predictable.is_symlink());
@@ -354,7 +360,7 @@ fn profile_marker_and_random_temp_paths_do_not_follow_symlinks() {
     let beta_target = root.join("profiles/beta");
     symlink(&outside_profile, &beta_target).unwrap();
     let rejected_target = cli::execute(cli::parse(["hermes", "profile", "use", "beta"]).unwrap());
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
     assert!(rejected_target.is_err());
     assert!(outside_profile.is_dir());
 }
@@ -376,9 +382,9 @@ fn profile_root_validation_rejects_a_symlinked_configured_root() {
 
 #[test]
 fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("tools-cli");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
 
     let listed = run_cli(&["hermes", "tools", "list", "--json"]).unwrap();
     let listed: Value = serde_json::from_str(&listed).unwrap();
@@ -596,14 +602,14 @@ fn tools_cli_lists_and_dispatches_through_the_production_runtime() {
     assert_eq!(bounded["truncated"], true);
     assert_eq!(bounded["redacted"], true);
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
 fn chat_tools_flag_executes_the_bounded_loop_and_persists_once() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("chat-tools");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     let server = cli_fixture_server(vec![
         cli_tool_call_body(
             "call_cli",
@@ -660,15 +666,16 @@ fn chat_tools_flag_executes_the_bounded_loop_and_persists_once() {
     );
     assert_eq!(resumed.messages[3].content, "cli tool done");
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
+    drop(store);
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn chat_tools_default_path_does_not_advertise_or_run_clarify() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("chat-tools-clarify-default");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     let server = cli_fixture_server(vec![
         cli_tool_call_body(
             "call_clarify",
@@ -719,15 +726,15 @@ fn chat_tools_default_path_does_not_advertise_or_run_clarify() {
     assert!(result["error"].as_str().unwrap().contains("catalogued"));
     assert!(result.get("responses").is_none());
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn chat_tools_executes_todo_list_and_reads_its_state_in_the_same_turn() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("chat-tools-todo");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     let server = cli_fixture_server(vec![
         cli_tool_call_body(
             "call_todo_write",
@@ -783,15 +790,15 @@ fn chat_tools_executes_todo_list_and_reads_its_state_in_the_same_turn() {
     .expect("read tool content JSON");
     assert_eq!(read_back, written);
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn unexpanded_config_preserves_environment_references_while_load_resolves_them() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("config-unexpanded");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     std::env::set_var("HERMES_RS_EXPANSION_FIXTURE", "resolved-value");
     fs::write(
         root.join("config.yaml"),
@@ -832,14 +839,15 @@ mcp_servers:
             .as_str(),
         Some("${HERMES_RS_MCP_UNSET_FIXTURE}")
     );
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
 fn mcp_cli_validates_profile_config_and_requires_explicit_enablement() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("mcp-cli");
-    std::env::set_var("HERMES_HOME", &root);
+    let root = fs::canonicalize(&root).expect("canonicalize MCP fixture home");
+    std::env::set_var("HERMEX_HOME", &root);
     std::env::remove_var("FIXTURE_MCP_TOKEN");
     fs::write(
         root.join("config.yaml"),
@@ -917,14 +925,14 @@ mcp_servers:
     let error = run_cli(&["hermes", "mcp", "status"]).unwrap_err();
     assert!(error.contains("inline_secret"), "{error}");
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
 fn plugin_cli_validates_registers_and_requires_explicit_consent() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("plugin-cli");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     let plugin_dir = root.join("fixture-plugin");
     fs::create_dir_all(plugin_dir.join("fixture_plugin")).unwrap();
     let manifest = plugin_dir.join("plugin.yaml");
@@ -1042,14 +1050,14 @@ requires_env:
     let error = run_cli(&["hermes", "plugins", "inspect", leaky.to_str().unwrap()]).unwrap_err();
     assert!(error.contains("inline_secret"), "{error}");
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
 fn operational_preflights_are_local_deterministic_and_profile_scoped() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("operational-preflight");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
 
     let first = run_cli(&["hermes", "setup", "--non-interactive"]).unwrap();
     let second = run_cli(&["hermes", "setup", "--non-interactive"]).unwrap();
@@ -1062,11 +1070,11 @@ fn operational_preflights_are_local_deterministic_and_profile_scoped() {
     assert_eq!(report["checks"]["config"]["status"], "missing");
     assert_eq!(report["checks"]["redaction"]["credentials_read"], false);
     assert_eq!(report["checks"]["packaging"]["status"], "ready");
-    assert_eq!(report["release"]["version"], "1.0.8");
+    assert_eq!(report["release"]["version"], "1.1.0");
     assert_eq!(report["release"]["date"], "2026.9.24");
     assert_eq!(
         report["release"]["upstream_commit"],
-        "a6a705983d77be85fa50121eb5f7768f4f6c321d"
+        "064c0c9df2d1df27a813b5978bcd11fd757dcb2d"
     );
 
     let alpha = run_cli(&[
@@ -1087,14 +1095,14 @@ fn operational_preflights_are_local_deterministic_and_profile_scoped() {
     assert!(root.join("profiles/alpha").is_dir());
     assert!(!root.join("config.yaml").exists());
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
 fn update_and_pm_effects_fail_closed_without_touching_output_paths() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("operational-refusal");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
 
     let error = run_cli(&["hermes", "setup"]).unwrap_err();
     assert!(error.contains("error: unsupported effect: interactive setup"));
@@ -1110,14 +1118,14 @@ fn update_and_pm_effects_fail_closed_without_touching_output_paths() {
     assert!(error.contains("error: unsupported effect: doctor live probes"));
     assert!(cli::parse(["hermes", "update", "--check", "--channel", "bad/name"]).is_err());
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
 fn doctor_rejects_malformed_config_without_emitting_config_values() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("operational-malformed");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     fs::write(
         root.join("config.yaml"),
         "model: [unclosed\nsecret: value\n",
@@ -1129,33 +1137,33 @@ fn doctor_rejects_malformed_config_without_emitting_config_values() {
     assert!(!error.contains("secret"));
     assert!(!error.contains("value"));
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[cfg(unix)]
 #[test]
 fn doctor_rejects_symlinked_profile_files() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     use std::os::unix::fs::symlink;
 
     let root = temp_home("operational-symlink");
     let outside = root.with_file_name("hermes-rs-operational-symlink-outside");
     fs::write(&outside, "model: {}\n").unwrap();
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     symlink(&outside, root.join("config.yaml")).unwrap();
 
     let error = run_cli(&["hermes", "doctor"]).unwrap_err();
     assert!(error.contains("config path is unsafe"));
     assert_eq!(fs::read_to_string(&outside).unwrap(), "model: {}\n");
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
 fn config_check_reports_version_missing_keys_and_emits_no_values() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("config-check");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     fs::write(
         root.join("config.yaml"),
         "_config_version: 12\nmodel:\n  provider: secret-provider-value\n",
@@ -1228,14 +1236,14 @@ fn config_check_reports_version_missing_keys_and_emits_no_values() {
     assert_eq!(alpha["checks"]["config"]["current_version"], 59);
     assert_eq!(alpha["missing_config_keys"], json!([]));
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
 fn ignored_user_config_refuses_writes_and_never_reads_the_user_file() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("config-ignored");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     let malformed = "model: [unclosed\nsecret_marker: leaked\n";
     fs::write(root.join("config.yaml"), malformed).unwrap();
 
@@ -1318,14 +1326,14 @@ fn ignored_user_config_refuses_writes_and_never_reads_the_user_file() {
     assert!(error.contains("config.yaml is ignored"), "{error}");
     std::env::remove_var("HERMES_IGNORE_USER_CONFIG");
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
 fn config_edit_and_migrate_use_the_editor_and_migration_ladder() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("config-edit-migrate");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     fs::write(root.join("config.yaml"), "_config_version: 1\nmodel: {}\n").unwrap();
 
     let migrated = run_cli(&["hermes", "config", "migrate"]).unwrap();
@@ -1337,19 +1345,20 @@ fn config_edit_and_migrate_use_the_editor_and_migration_ladder() {
         "migration did not keep a backup"
     );
 
-    std::env::set_var("EDITOR", "true");
+    let noop_editor = if cfg!(windows) { "where.exe" } else { "true" };
+    std::env::set_var("EDITOR", noop_editor);
     run_cli(&["hermes", "config", "edit"]).unwrap();
     assert!(root.join("config.yaml").is_file());
     std::env::remove_var("EDITOR");
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[test]
 fn update_branch_is_trimmed_and_option_like_values_fail_closed() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     let root = temp_home("update-branch");
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
 
     let blank: Value =
         serde_json::from_str(&run_cli(&["hermes", "update", "--check", "--branch", "  "]).unwrap())
@@ -1367,24 +1376,24 @@ fn update_branch_is_trimmed_and_option_like_values_fail_closed() {
     let error = run_cli(&["hermes", "update", "--check", "--branch", "a b"]).unwrap_err();
     assert!(error.contains("invalid update branch"), "{error}");
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }
 
 #[cfg(unix)]
 #[test]
 fn config_check_rejects_a_symlinked_config_without_following_it() {
-    let _env_guard = ENV_LOCK.lock().unwrap();
+    let _env_guard = env_lock();
     use std::os::unix::fs::symlink;
 
     let root = temp_home("config-check-symlink");
     let outside = root.with_file_name("hermes-rs-config-check-symlink-outside");
     fs::write(&outside, "model: {}\n").unwrap();
-    std::env::set_var("HERMES_HOME", &root);
+    std::env::set_var("HERMEX_HOME", &root);
     symlink(&outside, root.join("config.yaml")).unwrap();
 
     let error = run_cli(&["hermes", "config", "check"]).unwrap_err();
     assert!(error.contains("config path is unsafe"), "{error}");
     assert_eq!(fs::read_to_string(&outside).unwrap(), "model: {}\n");
 
-    std::env::remove_var("HERMES_HOME");
+    std::env::remove_var("HERMEX_HOME");
 }

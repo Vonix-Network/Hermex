@@ -1,6 +1,6 @@
 //! Argv-level witnesses for the Docker and SSH terminal backends.
 //!
-//! No daemon and no network: each test writes a fake `docker`/`ssh` shell script that records its
+//! No daemon and no network: each test writes a fake `docker`/`ssh` executable that records its
 //! argv and emits scripted stdout/stderr/exit status. The backend only ever sees that executable,
 //! so the assertions are about the exact command line the production code builds and the cleanup
 //! calls it issues.
@@ -58,8 +58,76 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(not(windows))]
 fn shell_quote_test(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// A process environment variable present on both Unix (`HOME`) and Windows (`USERPROFILE`).
+fn shell_env_var() -> (&'static str, String) {
+    for name in ["HOME", "USERPROFILE"] {
+        if let Ok(value) = std::env::var(name) {
+            return (name, value);
+        }
+    }
+    panic!("test host defines HOME or USERPROFILE");
+}
+
+/// Publish a fake CLI without leaving a write descriptor in the test process.
+///
+/// Writing directly from a multithreaded test process races with concurrent forks:
+/// a child forked during the write inherits the descriptor until exec, and another
+/// test executing the same script in that window gets ETXTBSY. The writer child owns
+/// the descriptor and exits before the script is published to the backend.
+#[cfg(unix)]
+fn write_fixture_executable(path: &Path, contents: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create fixture parent");
+    }
+    let mut writer = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("cat > \"$1\"")
+        .arg("sh")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn fixture writer");
+    let mut stdin = writer.stdin.take().expect("fixture writer stdin");
+    stdin
+        .write_all(contents.as_bytes())
+        .expect("write fake CLI");
+    drop(stdin);
+    let status = writer.wait().expect("wait for fixture writer");
+    assert!(status.success(), "fixture writer failed: {status}");
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_fixture_executable(path: &Path, contents: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create fixture parent");
+    }
+    fs::write(path, contents).expect("write fixture file");
+}
+
+#[cfg(windows)]
+fn ps_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(windows)]
+fn windows_launcher(fixture: &Fixture, name: &str, powershell: &str) -> PathBuf {
+    fixture.file(&format!("bin/{name}.ps1"), powershell);
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let batch = format!(
+        "@echo off\r\n\
+         set \"SystemRoot={system_root}\"\r\n\
+         \"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0{name}.ps1\" %*\r\n\
+         exit /b %ERRORLEVEL%\r\n"
+    );
+    fixture.file(&format!("bin/{name}.cmd"), &batch)
 }
 
 /// Write a fake CLI that records one `@@CALL` block of argv per invocation, then emits the
@@ -73,31 +141,110 @@ fn fake_cli(
     exit_code: i32,
     sleep_seconds: Option<u32>,
 ) -> PathBuf {
-    let stdout_path = fixture.file(&format!("streams/{name}.stdout"), stdout);
-    let stderr_path = fixture.file(&format!("streams/{name}.stderr"), stderr);
-    let sleep_line = sleep_seconds
-        .map(|seconds| format!("if [ \"$1\" != \"rm\" ]; then sleep {seconds}; fi\n"))
-        .unwrap_or_default();
-    let script = format!(
-        "#!/bin/sh\n\
-         printf '%s\\n' '@@CALL' >> {log}\n\
-         for arg in \"$@\"; do printf '%s\\n' \"$arg\" >> {log}; done\n\
-         {sleep_line}\
-         cat {stdout}\n\
-         cat {stderr} >&2\n\
-         exit {exit_code}\n",
-        log = shell_quote_test(&argv_log.to_string_lossy()),
-        stdout = shell_quote_test(&stdout_path.to_string_lossy()),
-        stderr = shell_quote_test(&stderr_path.to_string_lossy()),
-    );
-    let path = fixture.file(&format!("bin/{name}"), &script);
-    #[cfg(unix)]
+    // Build stream paths from joined components so Windows cmd.exe receives native `\`
+    // separators; a `/` inside the Docker batch fixture makes `if exist`/`type` skip the file.
+    let streams = fixture.dir("streams");
+    let stdout_path = streams.join(format!("{name}.stdout"));
+    let stderr_path = streams.join(format!("{name}.stderr"));
+    fs::write(&stdout_path, stdout).expect("write fixture stdout");
+    fs::write(&stderr_path, stderr).expect("write fixture stderr");
+    #[cfg(not(windows))]
     {
-        let mut permissions = fs::metadata(&path).expect("fake metadata").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&path, permissions).expect("fake executable");
+        let sleep_line = sleep_seconds
+            .map(|seconds| format!("if [ \"$1\" != \"rm\" ]; then sleep {seconds}; fi\n"))
+            .unwrap_or_default();
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' '@@CALL' >> {log}\n\
+             for arg in \"$@\"; do printf '%s\\n' \"$arg\" >> {log}; done\n\
+             {sleep_line}\
+             cat {stdout}\n\
+             cat {stderr} >&2\n\
+             exit {exit_code}\n",
+            log = shell_quote_test(&argv_log.to_string_lossy()),
+            stdout = shell_quote_test(&stdout_path.to_string_lossy()),
+            stderr = shell_quote_test(&stderr_path.to_string_lossy()),
+        );
+        let path = fixture.path(&format!("bin/{name}"));
+        write_fixture_executable(&path, &script);
+        #[cfg(unix)]
+        {
+            let mut permissions = fs::metadata(&path).expect("fake metadata").permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&path, permissions).expect("fake executable");
+        }
+        path
     }
-    path
+    #[cfg(windows)]
+    {
+        if name == "docker" {
+            // Docker cleanup spawns the client with all stdio null. A batch script built from
+            // cmd.exe builtins keeps that path fast and avoids a PowerShell host startup there;
+            // the argument log, streams, exit code and timeout sleep stay identical.
+            let sleep = sleep_seconds
+                .map(|seconds| {
+                    format!(
+                        "if /i not \"%FIRST%\"==\"rm\" ping -n {} 127.0.0.1 >nul\r\n",
+                        seconds + 1
+                    )
+                })
+                .unwrap_or_default();
+            let script = format!(
+                "@echo off\r\n\
+                 setlocal DisableDelayedExpansion\r\n\
+                 set \"LOG={log}\"\r\n\
+                 set \"FIRST=%~1\"\r\n\
+                 >>\"%LOG%\" echo @@CALL\r\n\
+                 call :log_args %*\r\n\
+                 goto :after_log\r\n\
+                 :log_args\r\n\
+                 if \"%~1\"==\"\" goto :eof\r\n\
+                 >>\"%LOG%\" echo \"%~1\"\r\n\
+                 shift\r\n\
+                 goto :log_args\r\n\
+                 :after_log\r\n\
+                 {sleep}\
+                 type \"{stdout}\"\r\n\
+                 type \"{stderr}\" 1>&2\r\n\
+                 exit /b {exit_code}\r\n",
+                log = argv_log.display(),
+                stdout = stdout_path.display(),
+                stderr = stderr_path.display(),
+                sleep = sleep,
+                exit_code = exit_code,
+            );
+            let path = fixture.file(&format!("bin/{name}.cmd"), &script);
+            return path;
+        }
+        let sleep = sleep_seconds
+            .map(|seconds| {
+                format!(
+                    "if ($args.Length -eq 0 -or $args[0] -ne 'rm') {{ Start-Sleep -Seconds {seconds} }}\r\n"
+                )
+            })
+            .unwrap_or_default();
+        let script = format!(
+            "$log = {log}\r\n\
+             $utf8 = New-Object System.Text.UTF8Encoding($false)\r\n\
+             [System.IO.File]::AppendAllText($log, \"@@CALL`n\", $utf8)\r\n\
+             foreach ($arg in $args) {{ [System.IO.File]::AppendAllText($log, ([string]$arg + \"`n\"), $utf8) }}\r\n\
+             {sleep}\
+             $bytes = [System.IO.File]::ReadAllBytes({stdout})\r\n\
+             $stream = [Console]::OpenStandardOutput()\r\n\
+             $stream.Write($bytes, 0, $bytes.Length)\r\n\
+             $stream.Flush()\r\n\
+             $bytes = [System.IO.File]::ReadAllBytes({stderr})\r\n\
+             $stream = [Console]::OpenStandardError()\r\n\
+             $stream.Write($bytes, 0, $bytes.Length)\r\n\
+             $stream.Flush()\r\n\
+             exit {exit_code}\r\n",
+            log = ps_quote(&argv_log.to_string_lossy()),
+            stdout = ps_quote(&stdout_path.to_string_lossy()),
+            stderr = ps_quote(&stderr_path.to_string_lossy()),
+            sleep = sleep,
+        );
+        windows_launcher(fixture, name, &script)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -115,6 +262,7 @@ fn calls(log: &Path) -> Vec<Call> {
     let Ok(text) = fs::read_to_string(log) else {
         return Vec::new();
     };
+    let text = text.replace("\r\n", "\n");
     text.split("@@CALL\n")
         .skip(1)
         .map(|block| Call {
@@ -122,10 +270,45 @@ fn calls(log: &Path) -> Vec<Call> {
                 .strip_suffix('\n')
                 .unwrap_or(block)
                 .split('\n')
-                .map(str::to_owned)
+                .map(parse_logged_arg)
                 .collect(),
         })
         .collect()
+}
+
+/// The Windows Docker batch fixture wraps each logged argument in double quotes so cmd.exe keeps
+/// spaces and metacharacters literal.
+fn parse_logged_arg(raw: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(inner) = raw
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+        {
+            return inner.to_owned();
+        }
+    }
+    raw.to_owned()
+}
+
+/// Host path text expected in a `-v` argument: on Windows the backend strips the extended-length
+/// prefix that `fs::canonicalize` adds to drive paths.
+fn expected_mount_host(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/')
+            {
+                return rest.to_owned();
+            }
+        }
+    }
+    text.into_owned()
 }
 
 fn strings(values: &[&str]) -> Vec<String> {
@@ -182,7 +365,8 @@ fn docker_argv_has_lifecycle_egress_user_mounts_and_cleanup() {
     let mut config = docker_config(executable, workspace.clone());
     config.mounts = vec![DockerMount::new(mounted.clone(), "/data").read_only()];
     let backend = DockerBackend::new(config);
-    let spec = TerminalSpec::new("printf hi").with_env_allowlist(["HOME"]);
+    let (env_name, _) = shell_env_var();
+    let spec = TerminalSpec::new("printf hi").with_env_allowlist([env_name]);
     let name = backend.container_name(&spec);
 
     let outcome = backend.run(&spec).expect("fake docker succeeds");
@@ -206,13 +390,13 @@ fn docker_argv_has_lifecycle_egress_user_mounts_and_cleanup() {
         "--user".to_owned(),
         "4242:4343".to_owned(),
         "-v".to_owned(),
-        format!("{}:/workspace", workspace.display()),
+        format!("{}:/workspace", expected_mount_host(&workspace)),
         "-v".to_owned(),
-        format!("{}:/data:ro", mounted.display()),
+        format!("{}:/data:ro", expected_mount_host(&mounted)),
         "-w".to_owned(),
         "/workspace".to_owned(),
         "-e".to_owned(),
-        "HOME".to_owned(),
+        env_name.to_owned(),
         "alpine:3.20".to_owned(),
         "/bin/sh".to_owned(),
         "-c".to_owned(),
@@ -241,7 +425,7 @@ fn docker_read_only_workspace_appends_ro_and_skips_ownership_scan() {
     let index = run.iter().position(|arg| arg == "-v").expect("-v flag");
     assert_eq!(
         run[index + 1],
-        format!("{}:/workspace:ro", workspace.display())
+        format!("{}:/workspace:ro", expected_mount_host(&workspace))
     );
 }
 
@@ -390,8 +574,8 @@ fn ssh_argv_has_batchmode_port_identity_separator_and_cd_env_prefix() {
         None,
     );
     let backend = SshBackend::new(ssh_config(executable));
-    let spec = TerminalSpec::new("printf hi").with_env_allowlist(["HOME"]);
-    let home = std::env::var("HOME").expect("test host defines HOME");
+    let (env_name, env_value) = shell_env_var();
+    let spec = TerminalSpec::new("printf hi").with_env_allowlist([env_name]);
 
     let outcome = backend.run(&spec).expect("fake ssh succeeds");
     assert_eq!(outcome.stdout, "remote-out\n");
@@ -412,8 +596,8 @@ fn ssh_argv_has_batchmode_port_identity_separator_and_cd_env_prefix() {
         "--".to_owned(),
         "alice@example.test".to_owned(),
         format!(
-            "cd '/srv/work' && env HOME={} printf hi",
-            shell_quote(&home)
+            "cd '/srv/work' && env {env_name}={} printf hi",
+            shell_quote(&env_value)
         ),
     ];
     assert_eq!(calls[0].as_strings(), expected);

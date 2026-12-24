@@ -10,6 +10,7 @@ use hermes_agent_rs::agent::{
 use hermes_agent_rs::goal::{
     goal_kick_prompt, GoalJudge, GoalState, GoalStatus, JudgeRequest, JudgeVerdict, Verdict,
     WaitDirective, GOAL_ALREADY_SEEN_KICK, JUDGE_SYSTEM_PROMPT, JUDGE_USER_PROMPT_TEMPLATE,
+    MAX_BLOCKER_CHECKS,
 };
 use serde_json::json;
 use std::collections::VecDeque;
@@ -262,6 +263,134 @@ fn goal_kick_prompt_uses_pointer_only_for_a_full_repaste() {
     // Short goals are always re-sent verbatim.
     assert_eq!(goal_kick_prompt("ship it", "ship it"), "ship it");
     assert_eq!(goal_kick_prompt(&long_goal, "unrelated"), long_goal);
+}
+
+#[test]
+fn goal_needs_user_rechecks_replies_and_resumes_only_when_cleared() {
+    let judge = ScriptedJudge::new([
+        JudgeVerdict::new(Verdict::NeedsUser, "sign in over VNC first"),
+        JudgeVerdict::new(Verdict::Continue, "the user has not signed in yet"),
+        JudgeVerdict::new(Verdict::Done, "the user says they signed in"),
+    ]);
+    let mut goal = GoalState::new("drive the chat apps over VNC", Some(5)).expect("goal");
+
+    let paused = goal.after_turn(&judge, "I need you to sign in first.");
+    assert_eq!(paused.status, GoalStatus::Paused);
+    assert_eq!(paused.verdict, Some(Verdict::NeedsUser));
+    assert!(goal.awaiting_user());
+    assert!(goal.judges_after_turn());
+    assert_eq!(goal.turns_used, 1);
+
+    let miss = goal.after_turn(&judge, "Okay, waiting for you.");
+    assert_eq!(miss.status, GoalStatus::Paused);
+    assert!(!miss.should_continue);
+    assert!(miss.message.is_empty());
+    assert_eq!(miss.verdict, Some(Verdict::NeedsUser));
+    assert_eq!(miss.reason, "the user has not signed in yet");
+    assert_eq!(goal.turns_used, 1);
+    assert_eq!(goal.blocker_checks, 1);
+    assert_eq!(judge.calls(), 2);
+
+    let cleared = goal.after_turn(&judge, "Thanks, I'll continue now that you're signed in.");
+    assert!(cleared.should_continue);
+    assert_eq!(cleared.status, GoalStatus::Active);
+    assert_eq!(cleared.verdict, Some(Verdict::Cleared));
+    assert_eq!(cleared.message, "▶ Blocker cleared, resuming the goal.");
+    assert!(cleared
+        .continuation_prompt
+        .as_deref()
+        .is_some_and(|prompt| prompt.contains("drive the chat apps over VNC")));
+    assert_eq!(goal.status, GoalStatus::Active);
+    assert_eq!(goal.turns_used, 1);
+    assert_eq!(goal.blocker_checks, 0);
+    assert!(!goal.awaiting_user());
+    assert_eq!(judge.calls(), 3);
+}
+
+#[test]
+fn goal_needs_user_recheck_is_bounded_and_blocked_pauses_never_rejudge() {
+    let judge = ScriptedJudge::new([
+        JudgeVerdict::new(Verdict::NeedsUser, "sign in first"),
+        JudgeVerdict::unavailable("judge unreachable"),
+        JudgeVerdict::new(Verdict::Continue, "still not"),
+        JudgeVerdict::new(Verdict::Continue, "still waiting"),
+    ]);
+    let mut goal = GoalState::new("publish", Some(5)).expect("goal");
+    goal.after_turn(&judge, "needs sign in");
+
+    for expected in 1..MAX_BLOCKER_CHECKS {
+        let miss = goal.after_turn(&judge, "reply");
+        assert_eq!(miss.status, GoalStatus::Paused);
+        assert!(!miss.should_continue);
+        assert_eq!(miss.verdict, Some(Verdict::NeedsUser));
+        assert!(miss.message.is_empty());
+        assert_eq!(goal.blocker_checks, expected);
+        assert!(goal.awaiting_user());
+        assert!(goal.judges_after_turn());
+    }
+
+    let held_miss = goal.after_turn(&judge, "one more reply");
+    assert_eq!(held_miss.status, GoalStatus::Paused);
+    assert!(!held_miss.should_continue);
+    assert_eq!(held_miss.verdict, Some(Verdict::NeedsUser));
+    assert_eq!(goal.blocker_checks, MAX_BLOCKER_CHECKS);
+    assert_eq!(
+        goal.paused_reason.as_deref(),
+        Some("still blocked after 3 checks: sign in first")
+    );
+    assert_eq!(
+        held_miss.message,
+        "⏸ Still waiting on you after 3 checks — the goal holds until /goal resume."
+    );
+    assert_eq!(goal.last_verdict, Some(Verdict::NeedsUser));
+    assert!(!goal.awaiting_user());
+    assert!(!goal.judges_after_turn());
+
+    let calls = judge.calls();
+    let inactive = goal.after_turn(&judge, "another reply");
+    assert_eq!(inactive.verdict, None);
+    assert_eq!(inactive.status, GoalStatus::Paused);
+    assert_eq!(judge.calls(), calls);
+
+    let blocked_judge = ScriptedJudge::new([JudgeVerdict::new(Verdict::Blocked, "no route")]);
+    let mut blocked = GoalState::new("reach the host", Some(5)).expect("goal");
+    blocked.after_turn(&blocked_judge, "the host has no route");
+    assert!(!blocked.awaiting_user());
+    assert!(!blocked.judges_after_turn());
+    let still_paused = blocked.after_turn(&blocked_judge, "try again");
+    assert_eq!(still_paused.verdict, None);
+    assert_eq!(still_paused.status, GoalStatus::Paused);
+    assert_eq!(blocked_judge.calls(), 1);
+}
+
+#[test]
+fn goal_created_mid_turn_does_not_judge_that_turn() {
+    let mut goal = GoalState::new_at("ship the port", Some(4), 2_000.0).expect("goal");
+    assert_eq!(goal.created_at, 2_000.0);
+
+    // A turn that arrived before the goal was set is not judged by it; a turn at/after
+    // creation (or one without an arrival stamp) is.
+    assert!(goal.judges_after_turn());
+    assert!(!goal.judges_turn_at(Some(1_999.9)));
+    assert!(goal.judges_turn_at(Some(2_000.0)));
+    assert!(goal.judges_turn_at(Some(2_001.0)));
+    assert!(goal.judges_turn_at(None));
+
+    // A paused needs_user goal re-checks replies, but still ignores a pre-creation turn.
+    let judge = ScriptedJudge::new([JudgeVerdict::new(Verdict::NeedsUser, "sign in first")]);
+    goal.after_turn_at(&judge, "I need you to sign in", 2_010.0, 0);
+    assert!(goal.awaiting_user());
+    assert!(!goal.judges_turn_at(Some(1_999.0)));
+    assert!(goal.judges_turn_at(Some(2_000.0)));
+
+    // A done goal is inactive regardless of the arrival stamp.
+    let done = ScriptedJudge::new([JudgeVerdict::new(Verdict::Done, "done")]);
+    goal.resume(true);
+    goal.after_turn_at(&done, "finished", 2_020.0, 0);
+    assert_eq!(goal.status, GoalStatus::Done);
+    assert!(!goal.judges_turn_at(Some(2_030.0)));
+    assert_eq!(judge.calls(), 1);
+    assert_eq!(done.calls(), 1);
 }
 
 #[test]

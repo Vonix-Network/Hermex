@@ -635,7 +635,8 @@ async fn create_and_prompt_retry_identities_fail_closed_fixture() {
     assert_eq!(conflict["message"], "admission_conflict");
     assert_eq!(conflict["data"]["field"], "submission_id");
 
-    // Live listing is served; durable listing is explicitly unsupported in this candidate.
+    // Live and durable listings share the canonical row shape; stored rows come from the
+    // profile's state.db so a restarted desktop/client still sees its sidebar sessions.
     let live = call_ok(
         &mut socket,
         8,
@@ -646,9 +647,22 @@ async fn create_and_prompt_retry_identities_fail_closed_fixture() {
     assert_eq!(live["scope"], "live");
     assert_eq!(live["sessions"][0]["session_id"], session_id);
     assert_eq!(live["sessions"][0]["message_count"], 1);
-    let stored = call_error(&mut socket, 9, "session.list", json!({"scope": "stored"})).await;
-    assert_eq!(stored["code"], -32601);
-    assert_eq!(stored["message"], "unsupported");
+    let stored = call_ok(
+        &mut socket,
+        9,
+        "session.list",
+        json!({"scope": "stored", "limit": 10}),
+    )
+    .await;
+    assert_eq!(stored["scope"], "stored");
+    assert!(
+        stored["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["session_id"] == stored_session_id),
+        "{stored}"
+    );
 
     // Unknown create fields are rejected before any request id state is frozen.
     let unknown = call_error(

@@ -5,7 +5,7 @@ use super::write_private;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const PROFILE_YAML: &str = "profile.yaml";
 
@@ -35,8 +35,17 @@ fn ok(id: JsonRpcId, value: Value) -> Result<JsonRpcResponse, JsonRpcResponse> {
     Ok(success_response(id, value))
 }
 
-fn gateway_root(config: &GatewayConfig) -> &Path {
-    &config.profile_home
+fn gateway_root(config: &GatewayConfig) -> PathBuf {
+    if config.profile_id != "default" {
+        if let Some(parent) = config.profile_home.parent() {
+            if parent.file_name().is_some_and(|name| name == "profiles") {
+                if let Some(root) = parent.parent() {
+                    return root.to_path_buf();
+                }
+            }
+        }
+    }
+    config.profile_home.clone()
 }
 
 fn resolve_profile(
@@ -48,21 +57,15 @@ fn resolve_profile(
     if name.is_empty() {
         return Err(fail(id, 4063, "name required"));
     }
+    let root = gateway_root(config);
     if name == "default" {
         return Ok(ProfileHome {
-            root: config.profile_home.clone(),
-            home: config.profile_home.clone(),
+            root: root.clone(),
+            home: root.clone(),
             name: "default".to_owned(),
         });
     }
-    if name == config.profile_id && config.profile_id != "default" {
-        return Ok(ProfileHome {
-            root: config.profile_home.clone(),
-            home: config.profile_home.clone(),
-            name: name.to_owned(),
-        });
-    }
-    let home = crate::profile_lifecycle::profile_home(gateway_root(config), name)
+    let home = crate::profile_lifecycle::profile_home(&root, name)
         .map_err(|_| fail(id, 4064, format!("profile '{name}' not found")))?;
     if !home.home.is_dir() {
         return Err(fail(id, 4064, format!("profile '{name}' not found")));
@@ -184,44 +187,30 @@ pub(crate) fn profile_rows(
     last_session: Option<ProfileSessionPreview>,
 ) -> Vec<CanonicalProfileRow> {
     let mut rows = Vec::new();
-    let own_home = ProfileHome {
-        root: config.profile_home.clone(),
-        home: config.profile_home.clone(),
-        name: config.profile_id.clone(),
-    };
-    let _ = own_home;
-    let mut primary = row_for_profile(
-        config,
-        &config.profile_id,
-        config.profile_home.to_string_lossy().into_owned(),
-        true,
-    );
-    primary.last_session = last_session;
-    rows.push(primary);
     let root = gateway_root(config);
-    let profiles = match fs::read_dir(root.join("profiles")) {
-        Ok(entries) => entries,
-        Err(_) => return rows,
-    };
-    let mut names = profiles
-        .flatten()
-        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| crate::home::validate_profile_name(name).is_ok())
-        .filter(|name| name != &config.profile_id)
-        .collect::<Vec<_>>();
-    names.sort();
+    let mut names = crate::profile_lifecycle::list_profiles(&root).unwrap_or_default();
+    if names.is_empty() {
+        names.push("default".to_owned());
+    }
+    if !names.contains(&config.profile_id) {
+        names.insert(0, config.profile_id.clone());
+    }
     for name in names {
-        if let Ok(home) = crate::profile_lifecycle::profile_home(root, &name) {
-            let mut row = row_for_profile(
-                config,
-                &name,
-                home.home.to_string_lossy().into_owned(),
-                false,
-            );
-            row.last_session = None;
-            rows.push(row);
+        let path = if name == "default" {
+            root.clone()
+        } else {
+            root.join("profiles").join(&name)
+        };
+        let mut row = row_for_profile(
+            config,
+            &name,
+            path.to_string_lossy().into_owned(),
+            name == "default",
+        );
+        if name == config.profile_id {
+            row.last_session = last_session.clone();
         }
+        rows.push(row);
     }
     rows
 }
@@ -355,17 +344,42 @@ fn profiles_create(
     if name.is_empty() {
         return Err(fail(&id, 4061, "name required"));
     }
-    let home = crate::profile_lifecycle::create_profile(gateway_root(config), name, None).map_err(
-        |error| {
+    let root = gateway_root(config);
+    let clone_all = map
+        .get("clone_all")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let clone_source_name = map
+        .get("clone_from")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            map.get("clone_from_default")
+                .and_then(Value::as_bool)
+                .filter(|value| *value)
+                .map(|_| "default".to_owned())
+        });
+    let clone_source = match clone_source_name.as_deref() {
+        Some(source) => {
+            let source_home = crate::profile_lifecycle::profile_home(&root, source)
+                .map_err(|_| fail(&id, 4062, format!("profile '{source}' not found")))?;
+            if !source_home.home.is_dir() {
+                return Err(fail(&id, 4062, format!("profile '{source}' not found")));
+            }
+            Some(source_home)
+        }
+        None => None,
+    };
+    let home = crate::profile_lifecycle::create_profile(&root, name, clone_source.as_ref())
+        .map_err(|error| {
             let message = error.to_string();
-            let code = if message.to_lowercase().contains("already exists") {
-                4062
-            } else {
-                4062
-            };
-            error_response(id.clone(), code, &message, None)
-        },
-    )?;
+            error_response(id.clone(), 4062, &message, None)
+        })?;
+    if let Some(source) = clone_source.as_ref() {
+        crate::web_profiles::clone_profile_files(source, &home, clone_all);
+    }
     let mut yaml = json!({"name": home.name.clone()});
     if let Some(description) = map.get("description").and_then(Value::as_str) {
         yaml["description"] = json!(description);
@@ -394,14 +408,7 @@ fn profiles_create(
         write_private(&home.home.join("SOUL.md"), soul.as_bytes())
             .map_err(|error| fail(&id, 5062, error.to_string()))?;
     }
-    let mut warning_rows = Vec::new();
-    if map
-        .get("clone_from")
-        .and_then(Value::as_str)
-        .is_some_and(|value| !value.is_empty())
-    {
-        warning_rows.push(json!("clone_from is not supported in this gateway"));
-    }
+    let warning_rows: Vec<String> = Vec::new();
     write_yaml(&home.home, &yaml).map_err(|error| fail(&id, 5062, error.to_string()))?;
     let soul_written = map
         .get("soul")
@@ -413,7 +420,7 @@ fn profiles_create(
         "path": home.home.to_string_lossy(),
         "soul_written": soul_written,
         "model_set": !model.is_empty(),
-        "mirrored": false,
+        "mirrored": clone_source.is_some(),
         "warnings": warning_rows,
     });
     if map.get("report").and_then(Value::as_bool) == Some(true) {

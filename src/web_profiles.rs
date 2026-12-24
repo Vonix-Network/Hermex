@@ -165,7 +165,7 @@ fn copy_tree_contents(source: &Path, target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn clone_profile_files(source: &ProfileHome, target: &ProfileHome, clone_all: bool) {
+pub(crate) fn clone_profile_files(source: &ProfileHome, target: &ProfileHome, clone_all: bool) {
     let allowed = [
         "config.yaml",
         "config.json",

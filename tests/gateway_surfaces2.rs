@@ -881,3 +881,94 @@ async fn bot_relay_surfaces_and_multi_gateway_isolation() {
     assert_eq!(second_profiles["profiles"][0]["name"], "default");
     assert_ne!(first.root, second.root);
 }
+
+#[tokio::test]
+async fn cloned_profiles_serve_scoped_sessions_and_durable_listing() {
+    let harness = Harness::start().await;
+    fs::write(
+        harness.root.join("config.yaml"),
+        "model:\n  provider: custom\n  default: copied-model\n",
+    )
+    .unwrap();
+    fs::write(harness.root.join("SOUL.md"), "Source profile soul\n").unwrap();
+    let mut socket = connect_ready(&harness).await;
+
+    let created = call_ok(
+        &mut socket,
+        1,
+        "profiles.create",
+        json!({"name": "copy", "clone_from": "default", "description": "Cloned agent"}),
+    )
+    .await;
+    assert_eq!(created["ok"], true);
+    assert_eq!(created["mirrored"], true);
+    assert!(
+        created["warnings"]
+            .as_array()
+            .is_some_and(|warnings| warnings.is_empty()),
+        "{created}"
+    );
+    let copy_path = PathBuf::from(created["path"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(copy_path.join("SOUL.md")).unwrap(),
+        "Source profile soul\n"
+    );
+    assert!(fs::read_to_string(copy_path.join("config.yaml"))
+        .unwrap()
+        .contains("copied-model"));
+
+    // A non-default profile may use profiles.list and session.* on the same gateway process.
+    let listed = call_ok(&mut socket, 2, "profiles.list", json!({"profile": "copy"})).await;
+    let rows = listed["profiles"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["name"] == "copy"), "{listed}");
+    assert!(
+        rows.iter()
+            .any(|row| row["name"] == "default" && row["is_default"] == true),
+        "{listed}"
+    );
+
+    let session = call_ok(
+        &mut socket,
+        3,
+        "session.create",
+        json!({"profile": "copy", "source": "gui", "title": "Copy chat"}),
+    )
+    .await;
+    let stored_id = session["stored_session_id"].as_str().unwrap().to_owned();
+    let stored = call_ok(
+        &mut socket,
+        4,
+        "session.list",
+        json!({"profile": "copy", "scope": "stored", "limit": 10}),
+    )
+    .await;
+    assert!(
+        stored["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["session_id"] == stored_id),
+        "{stored}"
+    );
+
+    // The live session belongs to the copy profile, not the default profile's listing.
+    let copy_live = call_ok(
+        &mut socket,
+        5,
+        "session.list",
+        json!({"profile": "copy", "scope": "live"}),
+    )
+    .await;
+    assert_eq!(copy_live["sessions"].as_array().unwrap().len(), 1);
+    let default_live = call_ok(
+        &mut socket,
+        6,
+        "session.list",
+        json!({"profile": "default", "scope": "live"}),
+    )
+    .await;
+    assert!(
+        default_live["sessions"].as_array().unwrap().is_empty(),
+        "{default_live}"
+    );
+}

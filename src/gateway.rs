@@ -2775,6 +2775,8 @@ struct SessionRecord {
     hidden: bool,
     archived: bool,
     owner_subject: String,
+    /// Profile that owns this live session; one gateway process serves every profile in its home.
+    profile_id: String,
     started_at: f64,
     last_active_at: f64,
     /// Provider API calls this session's turns have made (one per response read).
@@ -5682,6 +5684,19 @@ fn event_watermark(params: Option<&Value>) -> u64 {
     object.get("last_seen").and_then(Value::as_u64).unwrap_or(0)
 }
 
+fn gateway_root_path(config: &GatewayConfig) -> std::path::PathBuf {
+    if config.profile_id != "default" {
+        if let Some(parent) = config.profile_home.parent() {
+            if parent.file_name().is_some_and(|name| name == "profiles") {
+                if let Some(root) = parent.parent() {
+                    return root.to_path_buf();
+                }
+            }
+        }
+    }
+    config.profile_home.clone()
+}
+
 fn dispatch_request(
     state: &Arc<Mutex<GatewayState>>,
     connection: &mut ConnectionContext,
@@ -5705,6 +5720,31 @@ fn dispatch_request(
             }
         }
     };
+    // A single gateway process serves every profile under its home root. The desktop selects an
+    // agent/profile by sending `profile` on each request (and may interleave connections for
+    // different agents), so switch the active profile before dispatch and remember it on this
+    // connection for requests that omit the field.
+    let requested_profile = request
+        .params
+        .as_ref()
+        .and_then(|params| params.get("profile"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let target_profile = requested_profile
+        .clone()
+        .unwrap_or_else(|| connection.grant.profile_id.clone());
+    if target_profile != state.config.profile_id {
+        let root = gateway_root_path(&state.config);
+        if let Ok(home) = crate::profile_lifecycle::profile_home(&root, &target_profile) {
+            if target_profile == "default" || home.home.is_dir() {
+                state.config.profile_id = target_profile.clone();
+                state.config.profile_home = home.home;
+                connection.grant.profile_id = target_profile;
+            }
+        }
+    }
     let result = match request.method.as_str() {
         "ping" => match typed_params::<RuntimeDescribeParams>(&id, request.params) {
             Ok(_) => Ok((success_response(id, json!({"pong": true})), Vec::new())),
@@ -7329,6 +7369,7 @@ impl GatewayState {
                 hidden: params.hidden,
                 archived: false,
                 owner_subject: owner_subject.to_owned(),
+                profile_id: self.config.profile_id.clone(),
                 started_at: unix_timestamp(),
                 last_active_at: unix_timestamp(),
                 api_calls: 0,
@@ -7438,6 +7479,7 @@ impl GatewayState {
                         hidden: resume.session.hidden,
                         archived: resume.session.archived,
                         owner_subject: connection.grant.subject.clone(),
+                        profile_id: self.config.profile_id.clone(),
                         started_at: resume.session.started_at as f64,
                         last_active_at: resume.session.last_active_at as f64,
                         api_calls: 0,
@@ -8000,14 +8042,11 @@ impl GatewayState {
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
         self.authorize(connection, &id, "session:read")?;
         self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
-        if params.scope == "stored" {
-            return Err(unsupported_response(
-                id,
-                "stored session listing requires durable persistence",
-            ));
+        if params.scope != "live" && params.scope != "stored" {
+            return Err(invalid_params(id, "scope is invalid"));
         }
-        if params.scope != "live" || !(1..=200).contains(&params.limit) {
-            return Err(invalid_params(id, "scope or limit is invalid"));
+        if !(1..=200).contains(&params.limit) {
+            return Err(invalid_params(id, "limit is invalid"));
         }
         let offset = match params.cursor.as_deref() {
             None => 0,
@@ -8015,10 +8054,102 @@ impl GatewayState {
                 .parse::<usize>()
                 .map_err(|_| invalid_params(id.clone(), "cursor is invalid"))?,
         };
+        if params.scope == "stored" {
+            let store = self.open_store().map_err(|error| {
+                error_response(
+                    id.clone(),
+                    5006,
+                    &format!("stored session listing failed: {error}"),
+                    None,
+                )
+            })?;
+            let mut summaries = store.list_filtered(1000, 0, true).map_err(|error| {
+                error_response(
+                    id.clone(),
+                    5006,
+                    &format!("stored session listing failed: {error}"),
+                    None,
+                )
+            })?;
+            summaries.retain(|summary| !summary.hidden || params.include_hidden);
+            summaries.retain(|summary| !summary.archived || params.include_archived);
+            if let Some(title) = params.title.as_deref() {
+                summaries.retain(|summary| summary.title.as_deref() == Some(title));
+            }
+            let mut rows = Vec::new();
+            for summary in summaries
+                .into_iter()
+                .skip(offset)
+                .take(params.limit as usize + 1)
+            {
+                let title = summary.title.clone().unwrap_or_default();
+                let preview = store
+                    .resume(&summary.id)
+                    .ok()
+                    .and_then(|resume| {
+                        resume
+                            .messages
+                            .into_iter()
+                            .find(|message| message.role == "user")
+                            .map(|message| message.content)
+                    })
+                    .map(|text| text.chars().take(500).collect::<String>())
+                    .unwrap_or_default();
+                if let Some(query) = params.query.as_deref() {
+                    let query = query.to_ascii_lowercase();
+                    if !title.to_ascii_lowercase().contains(&query)
+                        && !preview.to_ascii_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                }
+                let running = self.sessions.values().any(|session| {
+                    session.durable_session_id == summary.id && session.active_turn.is_some()
+                });
+                let mut extra = BTreeMap::new();
+                extra.insert("profile".to_owned(), json!(summary.profile));
+                extra.insert("preview".to_owned(), json!(preview));
+                extra.insert("hidden".to_owned(), json!(summary.hidden));
+                extra.insert("archived".to_owned(), json!(summary.archived));
+                extra.insert("ended_at".to_owned(), json!(summary.ended_at));
+                extra.insert(
+                    "last_active".to_owned(),
+                    json!(summary.last_active_at as f64),
+                );
+                rows.push(CanonicalSessionListRow {
+                    session_id: summary.id.clone(),
+                    id: summary.id.clone(),
+                    title: title.clone(),
+                    source: Some("tui".to_owned()),
+                    message_count: summary.message_count.max(0) as u64,
+                    running,
+                    model: (!summary.model.is_empty()).then_some(summary.model),
+                    resolved_id: Some(summary.id),
+                    root_title: Some(title),
+                    started_at: Some(summary.started_at as f64),
+                    extra,
+                });
+            }
+            let next_cursor = (rows.len() > params.limit as usize)
+                .then(|| (offset + params.limit as usize).to_string());
+            let sessions = rows.into_iter().take(params.limit as usize).collect();
+            return Ok((
+                success_response(
+                    id,
+                    CanonicalListResult {
+                        sessions,
+                        scope: params.scope,
+                        next_cursor,
+                    },
+                ),
+                Vec::new(),
+            ));
+        }
         let mut matching = self
             .sessions
             .values()
             .filter(|session| session.owner_subject == connection.grant.subject)
+            .filter(|session| session.profile_id == self.config.profile_id)
             .filter(|session| !session.hidden || params.include_hidden)
             .filter(|session| !session.archived || params.include_archived)
             .filter(|session| {

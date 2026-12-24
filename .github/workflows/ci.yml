@@ -94,7 +94,7 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
         run: |
           set -euo pipefail
-          cargo nextest run --all-targets --locked 2>&1 | tee test-output.log
+          cargo nextest run --all-targets --locked --no-fail-fast 2>&1 | tee test-output.log
           python3 scripts/parity/test-count.py --log test-output.log \
             --baseline parity/test-counts.json --check
 
@@ -167,7 +167,7 @@ jobs:
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
-        run: cargo nextest run --all-targets --locked
+        run: cargo nextest run --all-targets --locked --no-fail-fast
 
   runtime-harness:
     name: Linux runtime harness (exact test binary)

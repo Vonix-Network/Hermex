@@ -93,15 +93,18 @@ fn iso(at: DateTime<Utc>) -> String {
 
 fn dead_pid() -> u32 {
     #[cfg(unix)]
-    let mut child = std::process::Command::new("true").spawn().unwrap();
+    {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
     #[cfg(windows)]
-    let mut child = std::process::Command::new("cmd")
-        .args(["/C", "exit", "0"])
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    child.wait().unwrap();
-    pid
+    {
+        // 0 is never a live process in `process_alive` and cannot be reused by a parallel
+        // nextest process, unlike a freshly exited `cmd /C exit` PID on Windows.
+        0
+    }
 }
 
 fn write_owner(home: &ProfileHome, pid: u32, boot_id: &str, heartbeat_at: DateTime<Utc>) {

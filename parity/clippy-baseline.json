@@ -1,0 +1,7 @@
+{
+ "schema": "hermex/clippy-baseline@1",
+ "toolchain": "1.99.1",
+ "warnings": 414,
+ "recorded_commit": "a841b2f21c2ffa55fd69205b20afb78e0e4dd995",
+ "method": "cargo clippy --all-targets --locked --message-format=json; deduped diagnostics"
+}

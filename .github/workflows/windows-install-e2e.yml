@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches:
+      - main
       - ci/full-hermex-verification
 
 permissions:
@@ -27,6 +28,8 @@ jobs:
       PREVIOUS_HERMEX_VERSION: "1.0.8"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Validate PowerShell syntax
         shell: pwsh
@@ -57,7 +60,7 @@ jobs:
           if ($failed) { exit 1 }
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.99.1
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2

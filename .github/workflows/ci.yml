@@ -6,6 +6,9 @@ on:
     branches:
       - main
       - ci/full-hermex-verification
+  schedule:
+    # Nightly integration run on main (TEAM.md §4.7).
+    - cron: '25 3 * * *'
 
 # One run per PR/branch; cancel superseded PR and verification-branch runs, never main.
 concurrency:
@@ -43,7 +46,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: rustfmt
 
@@ -66,7 +69,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.99.1
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -75,8 +78,14 @@ jobs:
 
       # One `cargo test --all-targets` builds and runs every locked target; no
       # separate `cargo check` step (it would duplicate compilation metadata).
+      # The passed-test ratchet fails if the passed count drops below the recorded
+      # baseline (owner-approved edits live in parity/test-counts.json).
       - name: Test all locked targets
-        run: cargo test --all-targets --locked --no-fail-fast
+        run: |
+          set -euo pipefail
+          cargo test --all-targets --locked --no-fail-fast 2>&1 | tee test-output.log
+          python3 scripts/parity/test-count.py --log test-output.log \
+            --baseline parity/test-counts.json --check
 
       # Reuse the test target dir; this only links the normal CLI binary needed
       # by the runtime harness (dependencies are already built above).
@@ -126,7 +135,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.99.1
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -242,6 +251,75 @@ jobs:
             | tee "$LOG"
           echo "redacted harness log: $LOG"
 
+  clippy:
+    name: Clippy ratchet
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/chromium-browser /opt/google/chrome /usr/lib/jvm /opt/az || true
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Run clippy and enforce warning ratchet
+        run: |
+          set -euo pipefail
+          cargo clippy --all-targets --locked --message-format=json > clippy.json
+          python3 scripts/parity/clippy-ratchet.py clippy.json \
+            --baseline parity/clippy-baseline.json --check
+
+  deny:
+    name: Cargo deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check dependency policy (advisories, bans, licenses, sources)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
+          arguments: --all-features
+
+  desktop-tauri-test:
+    name: Desktop Tauri tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@1.99.1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop/tauri -> target"
+
+      - name: Test desktop/tauri crate
+        run: cargo test --manifest-path desktop/tauri/Cargo.toml
+
   all-checks-pass:
     name: All required checks pass
     needs:
@@ -249,6 +327,9 @@ jobs:
       - test-linux
       - test-windows
       - runtime-harness
+      - clippy
+      - deny
+      - desktop-tauri-test
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -264,7 +345,7 @@ jobs:
           import os
           import sys
 
-          expected = {"fmt", "test-linux", "test-windows", "runtime-harness"}
+          expected = {"fmt", "test-linux", "test-windows", "runtime-harness", "clippy", "deny", "desktop-tauri-test"}
           needs = json.loads(os.environ["NEEDS_JSON"])
           problems = []
 

@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **CLI 1:1 parity wave 1 (bare invocation, flags, chat line-editor TUI)**:
+  - Bare `hermex` now defaults to chat (upstream `_default_to_chat`) instead of printing a stale
+    one-line `Use \`hermes --help\` …` help dump; piped stdin still normalises to one-shot `-z`-style
+    query runs. Accepted at top level (and mapped to chat): `-m/--model`, `--provider`,
+    `--base-url`, `--reasoning`, `-t/--toolsets`, `-s/--skills`, `-r/--resume`, `-c/--continue
+    [NAME]`, `-w/--worktree`, `--no-restore-cwd`, `--in`, `--accept-hooks`, `--pass-session-id`,
+    `--checkpoints`, `--yolo`, `--ignore-rules`, `--safe-mode`, `--source`, `--tui`,
+    `--native/--tui-native`, `--cli`, `--dev`, `--usage-file`, `--cpu-profile`; `-c/--continue`
+    resolves latest/id/title/unique prefix. `chat` also accepts `--image`, `--api-key`, `-v`,
+    `--create-if-missing`, `--max-turns` (mapped to the tool-round cap), `--run-budget` (mapped to
+    the per-turn deadline), `--safe-mode` (implies `--ignore-user-config`), `--in`, `--reasoning`
+    (validated against none=minimal…ultra/persistent).
+  - `hermex chat` TTY sessions now run on a Rustyline line editor: startup clear-screen +
+    compact banner, arrow-key history recall over the persistent `~/.hermes_history`, slash and
+    `@file` tab completion, Ctrl-C prompt interrupt / turn cancel, Ctrl-D exit, Ctrl-L redraw,
+    bracketed paste; `/clear` + `/redraw` repaint the banner (with scrollback clear); exit prints
+    the session resume summary (`hermex --resume <id>`, messages, duration). Windows enables
+    `ENABLE_VIRTUAL_TERMINAL_PROCESSING` through `crossterm::ansi_support` (no `unsafe`).
+  - New REPL commands `/redraw`, `/usage` (session token/cost totals), `/title <name>`,
+    `/skin [name]`; prompt is `hermex> ` and `/version` reports `hermex 1.1.0`.
+  - New deps: `rustyline` 19 (line editing/history/completion) and `crossterm` 0.29 (Windows ANSI
+    enable). Tests: `tests/cli_parity.rs`; Windows install smoke covers bare routing + scripted
+    chat REPL; `docs/CLI-PARITY-AUDIT.md` + `docs/CLI-PARITY-BACKLOG.md` track the remaining waves.
+
 - **RB-06 brand-audit ratchet**: `scripts/parity/brand-audit.py` counts remaining
   `Hermes`/`hermes` brand occurrences in product surfaces (allowlist: LICENSE, parity/,
   candidate-pins/, PORT-*.md, PORTING.md, CHANGELOG.md, TEAM.md, AGENTS.md, docs/, skills/,

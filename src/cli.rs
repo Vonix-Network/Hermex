@@ -93,11 +93,84 @@ pub struct Cli {
     pub profile: Option<String>,
     #[arg(long = "ignore-user-config", global = true)]
     pub ignore_user_config: bool,
+    /// Model override for this invocation (applies to bare/chat and one-shot runs).
+    #[arg(short = 'm', long = "model")]
+    pub model: Option<String>,
+    /// Provider override for this invocation.
+    #[arg(long = "provider")]
+    pub provider: Option<String>,
+    /// OpenAI-compatible endpoint override (with --provider custom).
+    #[arg(long = "base-url")]
+    pub base_url: Option<String>,
+    /// Reasoning effort for this run: none, minimal, low, medium, high, xhigh, max, ultra.
+    #[arg(long = "reasoning")]
+    pub reasoning: Option<String>,
+    /// Comma-separated toolsets to enable for this run.
+    #[arg(short = 't', long = "toolsets", value_delimiter = ',')]
+    pub toolsets: Vec<String>,
+    /// Preload one or more skills for the session (repeat flag or comma-separate).
+    #[arg(short = 's', long = "skills", value_delimiter = ',')]
+    pub skills: Vec<String>,
+    /// Resume a previous session by ID or title, or 'latest'.
+    #[arg(short = 'r', long = "resume")]
+    pub resume: Option<String>,
+    /// Resume a session by name, or the most recent when no name is given.
+    #[arg(short = 'c', long = "continue", num_args = 0..=1, default_missing_value = "")]
+    pub continue_session: Option<String>,
+    /// Run in an isolated git worktree.
+    #[arg(short = 'w', long = "worktree")]
+    pub worktree: bool,
+    /// Do not restore a resumed session's recorded working directory.
+    #[arg(long = "no-restore-cwd")]
+    pub no_restore_cwd: bool,
+    /// Change into DIR before starting or resuming.
+    #[arg(long = "in")]
+    pub in_dir: Option<String>,
+    /// Auto-approve unseen shell hooks declared in config.
+    #[arg(long = "accept-hooks")]
+    pub accept_hooks: bool,
+    /// Include the session ID in the agent system prompt.
+    #[arg(long = "pass-session-id")]
+    pub pass_session_id: bool,
+    /// Enable filesystem checkpoints before destructive file operations.
+    #[arg(long = "checkpoints")]
+    pub checkpoints: bool,
+    /// Bypass dangerous command approval prompts.
+    #[arg(long = "yolo")]
+    pub yolo: bool,
+    /// Skip AGENTS.md / SOUL.md / memory / preloaded skill injection.
+    #[arg(long = "ignore-rules")]
+    pub ignore_rules: bool,
+    /// Troubleshooting mode: disable customizations (implies --ignore-user-config).
+    #[arg(long = "safe-mode")]
+    pub safe_mode: bool,
+    /// Session source tag (default: cli).
+    #[arg(long = "source")]
+    pub source: Option<String>,
+    /// Launch the modern TUI (currently maps to the interactive REPL).
+    #[arg(long = "tui")]
+    pub tui: bool,
+    /// Use native terminal scrollback / disable mouse tracking (TUI mode).
+    #[arg(long = "native", alias = "tui-native")]
+    pub native: bool,
+    /// Force the classic REPL (overrides display.interface=tui).
+    #[arg(long = "cli")]
+    pub cli_mode: bool,
+    /// Run TUI TypeScript sources in dev mode.
+    #[arg(long = "dev")]
+    pub dev: bool,
+    /// One-shot mode only: write a JSON usage report to PATH.
+    #[arg(long = "usage-file")]
+    pub usage_file: Option<String>,
+    /// Profile this process and write pstats to PATH.
+    #[arg(long = "cpu-profile")]
+    pub cpu_profile: Option<String>,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     Chat(ChatArgs),
     Config(ConfigArgs),
@@ -589,6 +662,76 @@ pub struct ChatArgs {
     /// Run the chat session in a dedicated git worktree (v1.0.4 -w/--worktree)
     #[arg(short = 'w', long = "worktree")]
     pub worktree: bool,
+    /// Optional local image path to attach to a single query.
+    #[arg(long = "image")]
+    pub image: Option<String>,
+    /// Comma-separated toolsets to enable for this session.
+    #[arg(short = 't', long = "toolsets", value_delimiter = ',')]
+    pub toolsets: Vec<String>,
+    /// Reasoning effort for this session: none, minimal, low, medium, high, xhigh,
+    /// max, ultra, or persistent.
+    #[arg(long = "reasoning")]
+    pub reasoning: Option<String>,
+    /// Preload one or more skills for the session (repeat flag or comma-separate).
+    #[arg(short = 's', long = "skills", value_delimiter = ',')]
+    pub skills: Vec<String>,
+    /// API key for this launch only; not persisted.
+    #[arg(long = "api-key")]
+    pub api_key: Option<String>,
+    /// Verbose output.
+    #[arg(short = 'v', long = "verbose")]
+    pub verbose: bool,
+    /// Do not restore a resumed session's recorded working directory.
+    #[arg(long = "no-restore-cwd")]
+    pub no_restore_cwd: bool,
+    /// Change into DIR before starting or resuming.
+    #[arg(long = "in")]
+    pub in_dir: Option<String>,
+    /// Resume a session by name, or the most recent if no name is given.
+    #[arg(short = 'c', long = "continue", num_args = 0..=1, default_missing_value = "")]
+    pub continue_session: Option<String>,
+    /// With -c/--continue <name>: create the named session when missing.
+    #[arg(long = "create-if-missing")]
+    pub create_if_missing: bool,
+    /// Auto-approve unseen shell hooks declared in config.
+    #[arg(long = "accept-hooks")]
+    pub accept_hooks: bool,
+    /// Enable filesystem checkpoints before destructive file operations.
+    #[arg(long = "checkpoints")]
+    pub checkpoints: bool,
+    /// Maximum tool-calling iterations per conversation turn.
+    #[arg(long = "max-turns")]
+    pub max_turns: Option<u32>,
+    /// Wall-clock budget in seconds for each conversation run.
+    #[arg(long = "run-budget")]
+    pub run_budget: Option<u64>,
+    /// Bypass all dangerous command approval prompts.
+    #[arg(long = "yolo")]
+    pub yolo: bool,
+    /// Include the session ID in the agent system prompt.
+    #[arg(long = "pass-session-id")]
+    pub pass_session_id: bool,
+    /// Skip AGENTS.md / SOUL.md / memory / preloaded skill injection.
+    #[arg(long = "ignore-rules")]
+    pub ignore_rules: bool,
+    /// Disable all customizations (implies --ignore-user-config and --ignore-rules).
+    #[arg(long = "safe-mode")]
+    pub safe_mode: bool,
+    /// Session source tag for filtering (default: cli).
+    #[arg(long = "source")]
+    pub source: Option<String>,
+    /// Launch the modern TUI instead of the classic REPL.
+    #[arg(long = "tui")]
+    pub tui: bool,
+    /// With --tui: native terminal scrollback, no mouse tracking.
+    #[arg(long = "native", alias = "tui-native")]
+    pub native: bool,
+    /// Force the classic REPL (overrides display.interface=tui).
+    #[arg(long = "cli")]
+    pub cli_mode: bool,
+    /// With --tui: run TypeScript sources via tsx.
+    #[arg(long = "dev")]
+    pub dev: bool,
 }
 
 #[derive(Debug, Clone, ValueEnum)]
@@ -861,9 +1004,13 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
     // loaders honour that variable too (`config_backend.user_config_ignored`).
     let ignore_user_config = cli.ignore_user_config
         || std::env::var("HERMEX_IGNORE_USER_CONFIG").is_ok_and(|value| value == "1")
-        || std::env::var("HERMES_IGNORE_USER_CONFIG").is_ok_and(|value| value == "1");
+        || std::env::var("HERMES_IGNORE_USER_CONFIG").is_ok_and(|value| value == "1")
+        || cli.safe_mode;
+    // Bare `hermex` (optionally with top-level chat flags) defaults to chat,
+    // mirroring upstream `_default_to_chat(args)`.
+    let default_chat = chat_args_from_top_level(&cli);
     match cli.command {
-        None => Ok(help_text()),
+        None => chat(&home, ignore_user_config, default_chat),
         Some(Command::Config(args)) => config_command(&home, ignore_user_config, args.command),
         Some(Command::Profile(args)) => profile_command(&home, ignore_user_config, args.command),
         Some(Command::Sessions(args)) => sessions_command(&home, args.command),
@@ -910,6 +1057,53 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Worktree(args)) => worktree::worktree_command(&home, args),
         Some(Command::Machines(args)) => crate::machines::run(&home, args),
         Some(Command::Webhook(args)) => webhook_command(&home, ignore_user_config, args),
+    }
+}
+
+/// Build the chat arguments a bare top-level invocation carries, matching the
+/// upstream `_default_to_chat(args)` mapping from top-level flags to chat flags.
+fn chat_args_from_top_level(cli: &Cli) -> ChatArgs {
+    ChatArgs {
+        query: None,
+        query_file: None,
+        oneshot: false,
+        quiet: false,
+        json: false,
+        model: cli.model.clone(),
+        provider: cli.provider.clone(),
+        base_url: cli.base_url.clone(),
+        format: OutputFormat::Text,
+        resume: cli.resume.clone(),
+        tools: false,
+        max_tool_rounds: None,
+        max_tool_calls: None,
+        tool_scope: None,
+        tool_timeout_ms: None,
+        repl: false,
+        worktree: cli.worktree,
+        image: None,
+        toolsets: cli.toolsets.clone(),
+        reasoning: cli.reasoning.clone(),
+        skills: cli.skills.clone(),
+        api_key: None,
+        verbose: false,
+        no_restore_cwd: cli.no_restore_cwd,
+        in_dir: cli.in_dir.clone(),
+        continue_session: cli.continue_session.clone(),
+        create_if_missing: false,
+        accept_hooks: cli.accept_hooks,
+        checkpoints: cli.checkpoints,
+        max_turns: None,
+        run_budget: None,
+        yolo: cli.yolo,
+        pass_session_id: cli.pass_session_id,
+        ignore_rules: cli.ignore_rules,
+        safe_mode: cli.safe_mode,
+        source: cli.source.clone(),
+        tui: cli.tui,
+        native: cli.native,
+        cli_mode: cli.cli_mode,
+        dev: cli.dev,
     }
 }
 
@@ -981,6 +1175,7 @@ fn top_level_flag_takes_value(token: &str) -> bool {
             | "--toolsets"
             | "-s"
             | "--skills"
+            | "--source"
             | "--usage-file"
             | "--in"
             | "--cpu-profile"
@@ -1855,9 +2050,83 @@ fn push_table_row(output: &mut String, cells: &[String], widths: &[usize]) {
     output.push('\n');
 }
 
-fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppError> {
+fn validate_reasoning_level(level: &str) -> Result<(), AppError> {
+    let normalized = level.trim().to_ascii_lowercase();
+    let valid = normalized == "none"
+        || crate::agent::REASONING_EFFORTS.contains(&normalized.as_str())
+        || normalized == "persistent";
+    if valid {
+        Ok(())
+    } else {
+        Err(AppError::InvalidInput(format!(
+            "invalid --reasoning level: {level} (expected none, minimal, low, medium, high, xhigh, max, ultra, or persistent)"
+        )))
+    }
+}
+
+/// Resolve `-c/--continue [name]` to a session id: empty name picks the most recent
+/// session, otherwise an exact id, exact title, or unique id prefix (upstream `-c`).
+fn resolve_continue_session(home: &ProfileHome, name: &str) -> Result<Option<String>, AppError> {
+    let store = crate::persistence::SessionStore::open(home)?;
+    let sessions = store.list(500)?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(sessions.into_iter().next().map(|session| session.id));
+    }
+    if let Some(found) = sessions.iter().find(|session| session.id == name) {
+        return Ok(Some(found.id.clone()));
+    }
+    if let Some(found) = sessions
+        .iter()
+        .find(|session| session.title.as_deref() == Some(name))
+    {
+        return Ok(Some(found.id.clone()));
+    }
+    let prefix: Vec<_> = sessions
+        .iter()
+        .filter(|session| session.id.starts_with(name))
+        .collect();
+    if prefix.len() == 1 {
+        return Ok(Some(prefix[0].id.clone()));
+    }
+    Ok(None)
+}
+
+fn chat(home: &ProfileHome, ignore: bool, mut args: ChatArgs) -> Result<String, AppError> {
+    let ignore = ignore || args.safe_mode;
+    if let Some(directory) = args.in_dir.as_deref() {
+        std::env::set_current_dir(directory).map_err(|error| {
+            AppError::InvalidInput(format!("cannot change into --in {directory}: {error}"))
+        })?;
+    }
+    if let Some(level) = args.reasoning.as_deref() {
+        validate_reasoning_level(level)?;
+    }
+    if matches!(args.max_turns, Some(0)) {
+        return Err(AppError::InvalidInput(
+            "--max-turns must be at least 1".into(),
+        ));
+    }
     if args.worktree {
         return Err(operations::unsupported_effect("worktree chat sessions"));
+    }
+    if args.resume.is_none() {
+        if let Some(name) = args.continue_session.clone() {
+            match resolve_continue_session(home, &name)? {
+                Some(id) => args.resume = Some(id),
+                None if args.create_if_missing => {}
+                None => {
+                    let label = if name.trim().is_empty() {
+                        "most recent".to_owned()
+                    } else {
+                        format!("'{}'", name.trim())
+                    };
+                    return Err(AppError::InvalidInput(format!(
+                        "no session to continue ({label}): no matching session exists (pass --create-if-missing to start one)"
+                    )));
+                }
+            }
+        }
     }
     let wants_repl = args.query.is_none()
         && args.query_file.is_none()
@@ -1869,8 +2138,8 @@ fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppE
             args.model.as_deref(),
             args.base_url.as_deref(),
         )?;
-        let agent = Agent::open(home.clone(), route)?;
-        return repl::run(home, ignore, agent, args);
+        let agent = Agent::open(home.clone(), route.clone())?;
+        return repl::run(home, ignore, agent, args, &route);
     }
     let query = match (args.query, args.query_file) {
         (Some(query), None) => query,
@@ -1896,7 +2165,7 @@ fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppE
     let agent = Agent::open(home.clone(), route)?;
     let (session, response) = if args.tools {
         let mut options = AgentToolOptions::default();
-        if let Some(rounds) = args.max_tool_rounds {
+        if let Some(rounds) = args.max_tool_rounds.or(args.max_turns) {
             options.max_rounds = rounds;
         }
         if let Some(calls) = args.max_tool_calls {
@@ -1910,6 +2179,9 @@ fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppE
         }
         if let Some(millis) = args.tool_timeout_ms {
             options.timeout = Some(Duration::from_millis(millis));
+        }
+        if let Some(seconds) = args.run_budget {
+            options.deadline = Some(std::time::Instant::now() + Duration::from_secs(seconds));
         }
         agent.chat_with_tools_options(&query, args.resume.as_deref(), None, &options)?
     } else {
@@ -2524,9 +2796,4 @@ fn profile_names(home: &ProfileHome) -> Result<Vec<String>, AppError> {
     }
     names.sort();
     Ok(names)
-}
-
-fn help_text() -> String {
-    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, project, mcp, plugins, setup, update, pm, doctor, status, cron, memory, skills, models, model, logs, checkpoints, completion, dump, hooks, prompt-size, secrets, verify, machines\n"
-        .into()
 }

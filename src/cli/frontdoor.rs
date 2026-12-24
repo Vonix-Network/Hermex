@@ -238,6 +238,8 @@ fn known_command(name: &str) -> bool {
 /// Top-level flags that consume a following value. Anything not listed takes
 /// no value; `--flag=value` is one token.
 const VALUE_FLAGS: &[&str] = &[
+    "--base-url",
+    "--continue",
     "--cpu-profile",
     "--in",
     "--model",
@@ -247,8 +249,10 @@ const VALUE_FLAGS: &[&str] = &[
     "--reasoning",
     "--resume",
     "--skills",
+    "--source",
     "--toolsets",
     "--usage-file",
+    "-c",
     "-m",
     "-p",
     "-r",
@@ -261,7 +265,6 @@ const FLAGS: &[&str] = &[
     "--accept-hooks",
     "--checkpoints",
     "--cli",
-    "--continue",
     "--dev",
     "--help",
     "--ignore-rules",
@@ -276,7 +279,6 @@ const FLAGS: &[&str] = &[
     "--worktree",
     "--yolo",
     "-V",
-    "-c",
     "-h",
     "-w",
 ];
@@ -325,6 +327,14 @@ pub fn intercept(raw: &[OsString]) -> Option<FrontDoorError> {
             "-h" | "--help" => return Some(help_response(top_help())),
             "--version" | "-V" => return Some(help_response(version_text())),
             _ => {}
+        }
+        if matches!(token, "-c" | "--continue") {
+            let next = argv.get(index + 1).map(String::as_str);
+            index += match next {
+                Some(value) if !value.starts_with('-') => 2,
+                _ => 1,
+            };
+            continue;
         }
         if let Some(consumed) = flag_consumed(token) {
             index += consumed;

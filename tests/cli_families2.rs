@@ -124,7 +124,7 @@ fn repl_runs_scripted_session_and_persists_history() {
         "/help\nhello world\n/model\n/history\n/exit\n",
     );
     let text = success(&output);
-    assert!(text.contains("hermes> "), "missing prompt:\n{text}");
+    assert!(text.contains("hermex> "), "missing prompt:\n{text}");
     assert!(text.contains("Slash commands:"), "missing help:\n{text}");
     assert!(
         text.contains("mock: hello world"),
@@ -154,7 +154,7 @@ fn repl_unknown_slash_command_and_version() {
     );
     let text = success(&output);
     assert!(text.contains("Unknown command: /bogus. Type /help for commands."));
-    assert!(text.contains("hermes 1.1.0"));
+    assert!(text.contains("hermex 1.1.0"));
 }
 
 #[test]

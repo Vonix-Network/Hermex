@@ -452,6 +452,14 @@ fn top_level_command(argv: &[String]) -> Option<(&str, &[String])> {
             return None;
         }
         if token.starts_with('-') {
+            if matches!(token, "-c" | "--continue") {
+                let next = argv.get(index + 1).map(String::as_str);
+                index += match next {
+                    Some(value) if !value.starts_with('-') => 2,
+                    _ => 1,
+                };
+                continue;
+            }
             let takes_value = matches!(
                 token,
                 "-p" | "--profile"
@@ -459,14 +467,18 @@ fn top_level_command(argv: &[String]) -> Option<(&str, &[String])> {
                     | "--model"
                     | "--provider"
                     | "--base-url"
+                    | "--reasoning"
                     | "--resume"
                     | "-r"
+                    | "--continue"
+                    | "-c"
                     | "-z"
                     | "--oneshot"
                     | "-t"
                     | "--toolsets"
                     | "-s"
                     | "--skills"
+                    | "--source"
                     | "--usage-file"
                     | "--in"
                     | "--cpu-profile"

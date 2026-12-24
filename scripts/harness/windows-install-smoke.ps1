@@ -185,7 +185,8 @@ function Invoke-CapturedProcess {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
         [string[]]$Arguments = @(),
-        [string]$WorkingDirectory = ""
+        [string]$WorkingDirectory = "",
+        [AllowEmptyString()][string]$StandardInput = $null
     )
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $FilePath
@@ -193,6 +194,10 @@ function Invoke-CapturedProcess {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    if ($null -ne $StandardInput) {
+        $psi.RedirectStandardInput = $true
+        $psi.StandardInputEncoding = (New-Object System.Text.UTF8Encoding($false))
+    }
     $psi.CreateNoWindow = $true
     if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
         $psi.WorkingDirectory = $WorkingDirectory
@@ -201,6 +206,10 @@ function Invoke-CapturedProcess {
     $process.StartInfo = $psi
     try {
         [void]$process.Start()
+        if ($null -ne $StandardInput) {
+            $process.StandardInput.Write($StandardInput)
+            $process.StandardInput.Close()
+        }
         $stdout = $process.StandardOutput.ReadToEnd()
         $stderr = $process.StandardError.ReadToEnd()
         $process.WaitForExit()
@@ -430,6 +439,15 @@ try {
     $statusJson = $statusResult.Stdout | ConvertFrom-Json
     Assert-Condition ((Normalize-WindowsPath ([string]$statusJson.home)) -eq (Normalize-WindowsPath $HermexHomeDir)) "status reports isolated USERPROFILE\.hermex as profile home"
     Assert-Condition ((Normalize-WindowsPath ([string]$statusJson.config)) -eq (Normalize-WindowsPath (Join-Path $HermexHomeDir "config.yaml"))) "status reports config.yaml under .hermex"
+
+    Write-Step "Installed CLI chat parity smoke (bare default + scripted REPL)"
+    $bareResult = Invoke-CapturedProcess -FilePath $installedCli -Arguments @("--provider", "mock") -WorkingDirectory $SandboxHome -StandardInput ""
+    Assert-Condition ($bareResult.ExitCode -eq 1) "installed hermex.exe bare (non-TTY) routes to chat, exit 1"
+    Assert-Condition ($bareResult.Stderr -match "chat requires -q/--query") "installed hermex.exe bare reports the chat non-interactive contract instead of a help line"
+    $chatResult = Invoke-CapturedProcess -FilePath $installedCli -Arguments @("chat", "--repl", "--provider", "mock") -WorkingDirectory $SandboxHome -StandardInput "/usage`n/exit`n"
+    Assert-Condition ($chatResult.ExitCode -eq 0) "installed hermex.exe scripted chat REPL exits 0"
+    Assert-Condition ($chatResult.Stdout -match "hermex> ") "installed hermex.exe scripted chat REPL prints the hermex> prompt"
+    Assert-Condition ($chatResult.Stdout -match "Usage \(this session\)") "installed hermex.exe /usage answers in the REPL"
 
     Assert-Condition ((Get-TreeSnapshot $HermesHomeDir) -eq $hermesHomeSnapshotBefore) "installed CLI ignored HERMES_HOME and left dummy .hermes unchanged"
     Assert-Condition ((Get-TreeSnapshot $HermesInstallDir) -eq $hermesInstallSnapshotBefore) "installed CLI left dummy Hermes install directory unchanged"

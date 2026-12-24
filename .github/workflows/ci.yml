@@ -336,6 +336,21 @@ jobs:
           python3 scripts/harness/latency_bench.py --binary "$HERMEX_BIN" \
             --baseline parity/latency-baseline.json --check
 
+  brand-audit:
+    name: Brand audit ratchet
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run brand audit self-test and ratchet
+        run: |
+          python3 scripts/parity/brand-audit.py --self-test
+          python3 scripts/parity/brand-audit.py --check --baseline parity/brand-baseline.json
+
   deny:
     name: Cargo deny
     runs-on: ubuntu-latest
@@ -390,6 +405,7 @@ jobs:
       - deny
       - desktop-tauri-test
       - latency
+      - brand-audit
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -405,7 +421,7 @@ jobs:
           import os
           import sys
 
-          expected = {"fmt", "test-linux", "test-windows", "runtime-harness", "clippy", "deny", "desktop-tauri-test", "latency"}
+          expected = {"fmt", "test-linux", "test-windows", "runtime-harness", "clippy", "deny", "desktop-tauri-test", "latency", "brand-audit"}
           needs = json.loads(os.environ["NEEDS_JSON"])
           problems = []
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **RB-06 brand-audit ratchet**: `scripts/parity/brand-audit.py` counts remaining
+  `Hermes`/`hermes` brand occurrences in product surfaces (allowlist: LICENSE, parity/,
+  candidate-pins/, PORT-*.md, PORTING.md, CHANGELOG.md, TEAM.md, AGENTS.md, docs/, skills/,
+  tests/, plugins/, `src/cli/help/oracle-*`), with `--self-test` fixtures and a recorded
+  baseline in `parity/brand-baseline.json` (529 capital / 1,322 lowercase across 256 files at
+  baseline). CI job `Brand audit ratchet` fails if the count rises and is part of `All required
+  checks pass`.
 - **v1 approvals recorded (24 Dec 2026)**: Pargon/Venix approved the 11/11 parallel Phase 0 proof
   on `main` `e7e20c7`, `docs/V1-SCOPE.md` + `docs/TEAM-TASKS.md` (12 tasks), machine account/fork/
   sandbox setup, the $25 warn / $40 hard-stop launch-sprint cap and the three expiring cargo-deny

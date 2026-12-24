@@ -28,6 +28,7 @@ pub fn normalize(raw: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
     let mut query_file: Option<String> = None;
     let mut json = false;
     let mut saw_oneshot = false;
+    let mut force_repl = false;
     let mut index = 1;
 
     while index < raw.len() {
@@ -36,7 +37,14 @@ pub fn normalize(raw: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
             break;
         }
         if !token.starts_with('-') || token == "-" {
-            // A real subcommand follows: this is not a top-level one-shot.
+            if token == "chat" && !pass_through.is_empty() {
+                let mut rewritten = prefix;
+                rewritten.push(OsString::from("chat"));
+                rewritten.extend(pass_through);
+                rewritten.extend(raw[index + 1..].iter().cloned());
+                return Ok(rewritten);
+            }
+            // A real subcommand follows: this is not a top-level one-shot/bare invocation.
             return Ok(raw);
         }
 
@@ -45,11 +53,9 @@ pub fn normalize(raw: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
             None => (token, None),
         };
         match flag {
+            "-h" | "--help" | "-V" | "--version" => return Ok(raw),
             "-p" | "--profile" | "--ignore-user-config" => {
-                if inline_value.is_some() {
-                    prefix.push(raw[index].clone());
-                    index += 1;
-                } else if flag == "--ignore-user-config" {
+                if inline_value.is_some() || flag == "--ignore-user-config" {
                     prefix.push(raw[index].clone());
                     index += 1;
                 } else {
@@ -60,14 +66,6 @@ pub fn normalize(raw: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
                     prefix.push(OsString::from(value));
                     index += 2;
                 }
-            }
-            "-m" | "--model" | "--provider" | "--base-url" | "--resume" | "-r" => {
-                let Some(value) = inline_value.or(next_value(&tokens, index)?) else {
-                    return Ok(raw);
-                };
-                pass_through.push(OsString::from(if flag == "-r" { "--resume" } else { flag }));
-                pass_through.push(OsString::from(value));
-                index += 1 + usize::from(tokens[index].split_once('=').is_none());
             }
             "-q" | "--query" | "-z" | "--oneshot" => {
                 let Some(value) = inline_value.or(next_value(&tokens, index)?) else {
@@ -97,6 +95,66 @@ pub fn normalize(raw: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
                 json = true;
                 index += 1;
             }
+            "-m" | "--model" | "--provider" | "--base-url" | "-r" | "--resume" | "--reasoning"
+            | "-t" | "--toolsets" | "-s" | "--skills" | "--api-key" | "--in" | "--max-turns"
+            | "--run-budget" | "--source" | "--usage-file" | "--cpu-profile" | "--image" => {
+                let Some(value) = inline_value.or(next_value(&tokens, index)?) else {
+                    return Ok(raw);
+                };
+                let canonical = match flag {
+                    "-r" => "--resume",
+                    other => other,
+                };
+                pass_through.push(OsString::from(canonical));
+                pass_through.push(OsString::from(value));
+                index += 1 + usize::from(tokens[index].split_once('=').is_none());
+            }
+            "-c" | "--continue" => {
+                if let Some(value) = inline_value {
+                    pass_through.push(OsString::from("--continue"));
+                    pass_through.push(OsString::from(value));
+                    index += 1;
+                } else if let Some(next) = tokens.get(index + 1) {
+                    if !next.starts_with('-') && next != "chat" {
+                        pass_through.push(OsString::from("--continue"));
+                        pass_through.push(OsString::from(next.clone()));
+                        index += 2;
+                    } else {
+                        pass_through.push(OsString::from("--continue"));
+                        index += 1;
+                    }
+                } else {
+                    pass_through.push(OsString::from("--continue"));
+                    index += 1;
+                }
+            }
+            "--tui"
+            | "--native"
+            | "--tui-native"
+            | "--cli"
+            | "--dev"
+            | "--no-restore-cwd"
+            | "--create-if-missing"
+            | "--accept-hooks"
+            | "--checkpoints"
+            | "--yolo"
+            | "--pass-session-id"
+            | "--ignore-rules"
+            | "--safe-mode"
+            | "-w"
+            | "--worktree"
+            | "-v"
+            | "--verbose"
+            | "--repl"
+            | "--tools"
+            | "-Q"
+            | "--quiet" => {
+                if matches!(flag, "--repl" | "--tui" | "--native" | "--tui-native") {
+                    force_repl = true;
+                }
+                pass_through.push(raw[index].clone());
+                index += 1;
+            }
             _ => {
                 // An unsupported top-level flag: leave the invocation to the
                 // front door so its recorded argparse error is unchanged.
@@ -106,8 +164,13 @@ pub fn normalize(raw: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
     }
 
     if !saw_oneshot {
+        if force_repl {
+            let mut rewritten = prefix;
+            rewritten.push(OsString::from("chat"));
+            rewritten.extend(pass_through);
+            return Ok(rewritten);
+        }
         // A bare non-interactive invocation reads its prompt from stdin.
-        // An empty pipe keeps the historical no-argument behavior.
         if !std::io::stdin().is_terminal() {
             let mut input = String::new();
             if std::io::stdin().read_to_string(&mut input).is_ok() && !input.trim().is_empty() {
@@ -116,7 +179,12 @@ pub fn normalize(raw: Vec<OsString>) -> Result<Vec<OsString>, CliError> {
             }
         }
         if !saw_oneshot {
-            return Ok(raw);
+            // Bare `hermex` (and top-level flags without a subcommand) defaults to chat,
+            // matching upstream `_default_to_chat`.
+            let mut rewritten = prefix;
+            rewritten.push(OsString::from("chat"));
+            rewritten.extend(pass_through);
+            return Ok(rewritten);
         }
     }
 

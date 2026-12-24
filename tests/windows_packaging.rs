@@ -45,7 +45,9 @@ fn install_script_installs_both_exes_with_opt_in_tray_and_autostart() {
         "Programs\\Hermex",
         "HermexGateway",
         "Hermex.lnk",
+        "Hermex Chat.lnk",
         "Hermex CLI.lnk",
+        "Hermex Dashboard.lnk",
         "Hermex Tray.lnk",
         "uninstall.ps1",
         "ScheduledTask",
@@ -69,8 +71,16 @@ fn install_script_installs_both_exes_with_opt_in_tray_and_autostart() {
         "install.ps1 default Start Menu shortcut must launch Hermex Desktop"
     );
     assert!(
-        script.contains("$cliShortcut.TargetPath = $StartCmd"),
-        "install.ps1 must keep the classic CLI/start-hermex.cmd shortcut"
+        script.contains("$chatShortcut.TargetPath = $TargetExe"),
+        "install.ps1 must create a Hermex Chat shortcut that opens the chat console"
+    );
+    assert!(
+        script.contains("$cliShortcut.TargetPath = $TargetExe"),
+        "install.ps1 must retarget the Hermex CLI shortcut to Hermex Chat"
+    );
+    assert!(
+        script.contains("$dashboardShortcut.TargetPath = $StartCmd"),
+        "install.ps1 must keep the browser dashboard as its own shortcut"
     );
     assert!(
         script.contains("-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File"),

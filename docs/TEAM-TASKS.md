@@ -7,8 +7,19 @@ together under the launch-sprint amendment (Luna review + owner merges remain th
 two open agent PRs, only one touching `src/gateway.rs`). Per-task ceiling per TEAM.md §5:
 3M/150k tokens, 90 active min, $1.08 worst case.
 
+**P0 addition (owner order 24 Dec): full 1:1 CLI parity, ahead of RB-02.** Pargon: "We want 1:1
+commands and usage of the products, apart from a name change, there is 0 difference." Every
+command, subcommand, flag, slash command, default behavior, TUI/chat experience, output format
+and exit code is in scope — only the name Hermex differs. The 41 refused commands, 23 unsupported
+chat flags and 67 missing slash commands in `docs/HERMEX-CLI-PARITY-AUDIT.md` are implementation
+work, not deferrals. Tracked as `CLI-P0` (bare hermex → chat + top-level flags + chat chrome +
+line editor + Windows console bootstrap + branding + installer Chat shortcut + tests), then
+`CLI-P1` (chat flag/slash parity), `CLI-P2` (remaining command surface), `CMD-41` (refused
+commands), `SLASH-67` (missing slash commands).
+
 | ID | Title | Seat | Files (allowlist) | Test / evidence (fail → pass) |
 |---|---|---|---|---|
+| CLI-P0 | CLI parity audit P0: bare `hermex` defaults to chat, top-level/chat flags accepted, chat clear+banner+exit summary, rustyline editor (history/completion/Ctrl-C/L/D) with non-TTY `--repl` preserved, Windows VT/UTF-8 console init, Hermex branding, Hermex Chat shortcut, tests incl. windows-install-smoke chat smoke | Builder A+B | `src/cli.rs`, `src/cli/oneshot.rs`, `src/cli/repl.rs`, `packaging/windows/**`, `scripts/harness/windows-install-smoke.ps1`, `tests/**`, `docs/HERMEX-CLI-PARITY-AUDIT.md` | `tests/cli_families2.rs` bare/top-level/chat-flag tests + PTY banner/history/exit check + `windows-install-e2e` chat smoke |
 | RB-01 | Env/home compatibility layer: canonical `HERMEX_*` aliases bridged to `HERMES_*`, legacy `~/.hermes` detection notice, no silent home switch | Builder A | `src/brand.rs`, `src/home.rs`, `src/util.rs`, `src/main.rs`, `docs/MIGRATION-TO-HERMEX.md` | `tests/rebrand_compat.rs` / brand unit tests; existing isolation tests stay green |
 | RB-02 | CLI front door/help/version say Hermex; oracle parity kept via explicit brand normalization + ADR | Builder A | `src/cli.rs`, `src/cli/help/**`, `scripts/parity/diff-cli.py`, `parity/BRAND-NORMALIZATION.md` | diff-cli brand-normalization unit test; recorded corpus 18/18; new `tests/cli_brand.rs` |
 | RB-03 | Identity/default profile: `HERMES_AGENT_IDENTITY` → Hermex, SOUL seed, bridge default `display_name: Hermex`, Tauri branding | Builder A | `src/agent.rs`, `src/bundled_skills.rs`, `desktop/bridge/desktop-bridge.js`, `desktop/tauri/src/lib.rs` | identity/seed tests updated; old SOUL.md never overwritten; bridge contract audit green |

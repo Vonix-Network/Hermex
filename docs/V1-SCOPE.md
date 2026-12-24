@@ -4,6 +4,15 @@ Owner direction (24 Dec 2026, Pargon): v1 is **upstream parity + full Hermex reb
 Tauri properly wired + CI/harness green + installer works**. GPUI, new features and
 re-pins beyond upstream v1.1.0 are post-v1. Scope discipline is the speed lever.
 
+**Full 1:1 parity order (24 Dec, Pargon verbatim):** "We want 1:1 commands and usage of the
+products, apart from a name change, there is 0 difference. Make it stop holding back and steer it
+fully." Every command, subcommand, flag, slash command, default behavior, TUI/chat experience,
+output format and exit code must match Hermes exactly — only the name Hermex differs. The 41
+refused commands, 23 unsupported chat flags and 67 missing slash commands listed in
+`docs/HERMEX-CLI-PARITY-AUDIT.md` are in scope to implement, not defer. P0 CLI parity
+(`CLI-P0`) lands ahead of RB-02; remaining CLI/command/slash work continues as `CLI-P1`,
+`CLI-P2`, `CMD-41`, `SLASH-67` through PRs/gates/changelog.
+
 ## 1. In scope for v1
 
 1. **Upstream parity**: faithful to pinned upstream Hermes Agent v1.1.0 (`064c0c9d`), all

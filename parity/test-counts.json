@@ -1,9 +1,9 @@
 {
  "schema": "hermex/test-count@1",
- "recorded_commit": "6214b93",
- "recorded_from": "CI PR #2 test-linux (cargo-nextest; includes 2 brand unit tests)",
+ "recorded_commit": "cli-p0",
+ "recorded_from": "CLI-P0: 2 brand unit tests + 3 CLI P0 tests",
  "suites": 1,
- "passed": 1841,
+ "passed": 1844,
  "failed": 0,
  "ignored": 1
 }

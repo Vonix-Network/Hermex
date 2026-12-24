@@ -83,10 +83,10 @@ impl From<clap::Error> for CliError {
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "hermes",
-    bin_name = "hermes",
+    name = "hermex",
+    bin_name = "hermex",
     version = "1.1.0",
-    about = "Hermes Agent - AI assistant with tool-calling capabilities"
+    about = "Hermex Agent - AI assistant with tool-calling capabilities"
 )]
 pub struct Cli {
     #[arg(short = 'p', long = "profile", global = true)]
@@ -589,6 +589,113 @@ pub struct ChatArgs {
     /// Run the chat session in a dedicated git worktree (v1.0.4 -w/--worktree)
     #[arg(short = 'w', long = "worktree")]
     pub worktree: bool,
+    /// Attach one or more images to the opening message
+    #[arg(long = "image")]
+    pub image: Vec<String>,
+    /// Comma-separated toolset names (upstream -t/--toolsets)
+    #[arg(short = 't', long = "toolsets")]
+    pub toolsets: Option<String>,
+    /// Reasoning effort override (upstream --reasoning)
+    #[arg(long = "reasoning")]
+    pub reasoning: Option<String>,
+    /// Comma-separated or repeated skill names (upstream -s/--skills)
+    #[arg(short = 's', long = "skills")]
+    pub skills: Vec<String>,
+    /// Provider API key override (upstream --api-key)
+    #[arg(long = "api-key")]
+    pub api_key: Option<String>,
+    /// Increase log verbosity (upstream -v/--verbose)
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
+    pub verbose: u8,
+    #[arg(long = "no-restore-cwd")]
+    pub no_restore_cwd: bool,
+    /// Run from another working directory (upstream --in)
+    #[arg(long = "in")]
+    pub in_dir: Option<String>,
+    /// Continue a session, optionally by name (upstream -c/--continue)
+    #[arg(short = 'c', long = "continue", num_args = 0..=1, default_missing_value = "latest")]
+    pub continue_session: Option<String>,
+    #[arg(long = "create-if-missing")]
+    pub create_if_missing: bool,
+    #[arg(long = "accept-hooks")]
+    pub accept_hooks: bool,
+    #[arg(long = "checkpoints")]
+    pub checkpoints: bool,
+    #[arg(long = "max-turns")]
+    pub max_turns: Option<u32>,
+    #[arg(long = "run-budget")]
+    pub run_budget: Option<f64>,
+    #[arg(long = "yolo")]
+    pub yolo: bool,
+    #[arg(long = "pass-session-id")]
+    pub pass_session_id: bool,
+    #[arg(long = "ignore-rules")]
+    pub ignore_rules: bool,
+    #[arg(long = "safe-mode")]
+    pub safe_mode: bool,
+    #[arg(long = "source")]
+    pub source: Option<String>,
+    #[arg(long = "tui")]
+    pub tui: bool,
+    #[arg(long = "native", alias = "tui-native")]
+    pub native: bool,
+    #[arg(long = "cli")]
+    pub cli: bool,
+    #[arg(long = "dev")]
+    pub dev: bool,
+    #[arg(long = "usage-file", hide = true)]
+    pub usage_file: Option<String>,
+    #[arg(long = "cpu-profile", hide = true)]
+    pub cpu_profile: Option<String>,
+}
+
+impl Default for ChatArgs {
+    fn default() -> Self {
+        Self {
+            query: None,
+            query_file: None,
+            oneshot: false,
+            quiet: false,
+            json: false,
+            model: None,
+            provider: None,
+            base_url: None,
+            format: OutputFormat::Text,
+            resume: None,
+            tools: false,
+            max_tool_rounds: None,
+            max_tool_calls: None,
+            tool_scope: None,
+            tool_timeout_ms: None,
+            repl: false,
+            worktree: false,
+            image: Vec::new(),
+            toolsets: None,
+            reasoning: None,
+            skills: Vec::new(),
+            api_key: None,
+            verbose: 0,
+            no_restore_cwd: false,
+            in_dir: None,
+            continue_session: None,
+            create_if_missing: false,
+            accept_hooks: false,
+            checkpoints: false,
+            max_turns: None,
+            run_budget: None,
+            yolo: false,
+            pass_session_id: false,
+            ignore_rules: false,
+            safe_mode: false,
+            source: None,
+            tui: false,
+            native: false,
+            cli: false,
+            dev: false,
+            usage_file: None,
+            cpu_profile: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, ValueEnum)]
@@ -863,7 +970,7 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         || std::env::var("HERMEX_IGNORE_USER_CONFIG").is_ok_and(|value| value == "1")
         || std::env::var("HERMES_IGNORE_USER_CONFIG").is_ok_and(|value| value == "1");
     match cli.command {
-        None => Ok(help_text()),
+        None => chat(&home, ignore_user_config, ChatArgs::default()),
         Some(Command::Config(args)) => config_command(&home, ignore_user_config, args.command),
         Some(Command::Profile(args)) => profile_command(&home, ignore_user_config, args.command),
         Some(Command::Sessions(args)) => sessions_command(&home, args.command),
@@ -1855,13 +1962,23 @@ fn push_table_row(output: &mut String, cells: &[String], widths: &[usize]) {
     output.push('\n');
 }
 
-fn chat(home: &ProfileHome, ignore: bool, args: ChatArgs) -> Result<String, AppError> {
+fn chat(home: &ProfileHome, ignore: bool, mut args: ChatArgs) -> Result<String, AppError> {
     if args.worktree {
         return Err(operations::unsupported_effect("worktree chat sessions"));
     }
+    if let Some(dir) = args.in_dir.clone() {
+        std::env::set_current_dir(&dir).map_err(|error| {
+            AppError::InvalidInput(format!("--in {dir}: cannot change directory: {error}"))
+        })?;
+    }
+    if args.resume.is_none() {
+        if let Some(session) = args.continue_session.clone() {
+            args.resume = Some(session);
+        }
+    }
     let wants_repl = args.query.is_none()
         && args.query_file.is_none()
-        && (args.repl || std::io::stdin().is_terminal());
+        && (args.repl || args.tui || args.native || std::io::stdin().is_terminal());
     if wants_repl {
         let route = provider::route_with_base_url(
             &config::load(home, ignore)?,
@@ -2524,9 +2641,4 @@ fn profile_names(home: &ProfileHome) -> Result<Vec<String>, AppError> {
     }
     names.sort();
     Ok(names)
-}
-
-fn help_text() -> String {
-    "Use `hermes --help` for help. Commands: chat, config, profile, sessions, gateway, tools, project, mcp, plugins, setup, update, pm, doctor, status, cron, memory, skills, models, model, logs, checkpoints, completion, dump, hooks, prompt-size, secrets, verify, machines\n"
-        .into()
 }

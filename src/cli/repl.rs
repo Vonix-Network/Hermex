@@ -12,14 +12,138 @@ use crate::error::AppError;
 use crate::home::ProfileHome;
 use crate::provider;
 use crate::tools::{self, CancelToken};
+use rustyline::completion::{Completer, Pair};
+use rustyline::error::ReadlineError;
+use rustyline::highlight::Highlighter;
+use rustyline::hint::Hinter;
+use rustyline::history::FileHistory;
+use rustyline::validate::Validator;
+use rustyline::{Config as RustylineConfig, Editor, Helper, Result as RustylineResult};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HISTORY_LIMIT: usize = 1000;
+const PROMPT: &str = "hermex> ";
+const CLEAR_SCREEN: &str = "\x1b[2J\x1b[3J\x1b[H";
+const SLASH_COMMANDS: &[&str] = &[
+    "/help",
+    "/exit",
+    "/quit",
+    "/clear",
+    "/redraw",
+    "/history",
+    "/model",
+    "/models",
+    "/sessions",
+    "/resume",
+    "/new",
+    "/status",
+    "/doctor",
+    "/update",
+    "/config",
+    "/version",
+    "/memory",
+    "/skills",
+];
+
+struct HermexHelper;
+
+impl Completer for HermexHelper {
+    type Candidate = Pair;
+
+    fn complete(
+        &self,
+        line: &str,
+        pos: usize,
+        _ctx: &rustyline::Context<'_>,
+    ) -> RustylineResult<(usize, Vec<Pair>)> {
+        let clamped = pos.min(line.len());
+        let start = line[..clamped]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_whitespace())
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(0);
+        let word = &line[start..clamped];
+        let mut candidates = Vec::new();
+        if word.starts_with('/') {
+            for command in SLASH_COMMANDS {
+                if command.starts_with(word) {
+                    candidates.push(Pair {
+                        display: (*command).to_owned(),
+                        replacement: (*command).to_owned(),
+                    });
+                }
+            }
+        } else if let Some(prefix) = word.strip_prefix('@') {
+            if let Ok(entries) = fs::read_dir(".") {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(prefix) {
+                        candidates.push(Pair {
+                            display: name.clone(),
+                            replacement: format!("@{name}"),
+                        });
+                    }
+                }
+            }
+        }
+        Ok((start, candidates))
+    }
+}
+
+impl Helper for HermexHelper {}
+impl Hinter for HermexHelper {
+    type Hint = String;
+}
+impl Highlighter for HermexHelper {}
+impl Validator for HermexHelper {}
+
+fn make_editor(history_path: &PathBuf) -> Result<Editor<HermexHelper, FileHistory>, AppError> {
+    let config = RustylineConfig::builder().auto_add_history(false).build();
+    let mut editor = Editor::<HermexHelper, FileHistory>::with_config(config)
+        .map_err(|error| AppError::InvalidInput(format!("line editor init failed: {error}")))?;
+    editor.set_helper(Some(HermexHelper));
+    if history_path.is_file() {
+        let _ = editor.load_history(history_path);
+    }
+    Ok(editor)
+}
+
+#[cfg(windows)]
+fn configure_console() {
+    // Safe wrappers only: enable VT processing for ANSI clear/colour on classic conhost and
+    // switch the shared console code page to UTF-8 so Hermex banners/prompts render.
+    let _ = enable_ansi_support::enable_ansi_support();
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "chcp", "65001"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[cfg(not(windows))]
+fn configure_console() {}
+
+fn banner_text(agent: &Agent, home: &ProfileHome) -> String {
+    let route = agent.route();
+    let cwd = std::env::current_dir()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "?".to_owned());
+    format!(
+        "Hermex v{} · {}/{}\nProfile: {}\nCwd: {}\nType /help for commands · /exit to quit\n\n",
+        crate::operations::RELEASE_VERSION,
+        route.provider,
+        route.model,
+        home.home.display(),
+        cwd
+    )
+}
 
 pub fn run(
     home: &ProfileHome,
@@ -29,6 +153,7 @@ pub fn run(
 ) -> Result<String, AppError> {
     let stdin_is_tty = std::io::stdin().is_terminal();
     let stdout_is_tty = std::io::stdout().is_terminal();
+    let interactive = stdin_is_tty && stdout_is_tty && !args.repl;
     let history_path = home.home.join(".hermes_history");
     let mut history = load_history(&history_path);
     let mut session_id = args.resume.clone();
@@ -37,24 +162,63 @@ pub fn run(
     if stdin_is_tty {
         spawn_interrupt_watcher(cancel_slot.clone(), in_turn.clone());
     }
+    let banner = if interactive {
+        configure_console();
+        let text = banner_text(&agent, home);
+        write!(std::io::stdout(), "{CLEAR_SCREEN}{text}")?;
+        std::io::stdout().flush()?;
+        text
+    } else {
+        String::new()
+    };
+    let mut editor = if interactive {
+        Some(make_editor(&history_path)?)
+    } else {
+        None
+    };
+    let started = Instant::now();
+    let mut turns: u64 = 0;
 
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     loop {
-        write!(std::io::stdout(), "hermes> ")?;
-        std::io::stdout().flush()?;
-        let line = match lines.next() {
-            Some(Ok(line)) => line,
-            Some(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Some(Err(error)) if error.kind() == std::io::ErrorKind::InvalidData => {
-                return Err(AppError::Io(error))
-            }
-            Some(Err(error)) => return Err(AppError::Io(error)),
-            None => {
-                if stdout_is_tty {
-                    writeln!(std::io::stdout())?;
+        let line = if let Some(editor) = editor.as_mut() {
+            match editor.readline(PROMPT) {
+                Ok(line) => {
+                    let _ = editor.add_history_entry(line.as_str());
+                    line
                 }
-                break;
+                Err(ReadlineError::Interrupted) => {
+                    writeln!(std::io::stdout(), "^C")?;
+                    std::io::stdout().flush()?;
+                    continue;
+                }
+                Err(ReadlineError::Eof) => {
+                    writeln!(std::io::stdout())?;
+                    break;
+                }
+                Err(error) => {
+                    return Err(AppError::InvalidInput(format!(
+                        "line editor read failed: {error}"
+                    )))
+                }
+            }
+        } else {
+            write!(std::io::stdout(), "{PROMPT}")?;
+            std::io::stdout().flush()?;
+            match lines.next() {
+                Some(Ok(line)) => line,
+                Some(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Some(Err(error)) if error.kind() == std::io::ErrorKind::InvalidData => {
+                    return Err(AppError::Io(error))
+                }
+                Some(Err(error)) => return Err(AppError::Io(error)),
+                None => {
+                    if stdout_is_tty {
+                        writeln!(std::io::stdout())?;
+                    }
+                    break;
+                }
             }
         };
         let input = line.trim();
@@ -70,6 +234,7 @@ pub fn run(
                 &mut agent,
                 &mut session_id,
                 &history,
+                interactive.then_some(banner.as_str()),
             )? {
                 SlashOutcome::Continue(output) => {
                     if !output.is_empty() {
@@ -82,6 +247,7 @@ pub fn run(
             continue;
         }
 
+        turns += 1;
         let width = terminal_width();
         let token = CancelToken::new();
         *cancel_slot.lock().unwrap() = Some(token.clone());
@@ -233,6 +399,21 @@ pub fn run(
         }
         std::io::stdout().flush()?;
     }
+    if interactive {
+        let mut out = std::io::stdout();
+        write!(out, "{CLEAR_SCREEN}")?;
+        writeln!(out, "Hermex session ended")?;
+        if let Some(id) = &session_id {
+            writeln!(out, "Session: {id}")?;
+            writeln!(out, "Resume: hermex --resume {id}")?;
+        }
+        writeln!(
+            out,
+            "Turns: {turns} · Duration: {:.1}s",
+            started.elapsed().as_secs_f64()
+        )?;
+        out.flush()?;
+    }
     Ok(String::new())
 }
 
@@ -248,6 +429,7 @@ fn handle_slash(
     agent: &mut Agent,
     session_id: &mut Option<String>,
     history: &[String],
+    banner: Option<&str>,
 ) -> Result<SlashOutcome, AppError> {
     let (name, argument) = command
         .split_once(char::is_whitespace)
@@ -256,11 +438,11 @@ fn handle_slash(
     let output = match name {
         "exit" | "quit" => return Ok(SlashOutcome::Exit),
         "help" => {
-            "Slash commands:\n  /help                 Show this help\n  /exit, /quit          Leave the REPL\n  /clear                Clear the screen\n  /history              Show input history\n  /model [provider/model] Show or set the default model\n  /models               List configured providers\n  /sessions             List recent sessions\n  /resume <session-id>  Resume a session\n  /new                  Start a new session\n  /status               Show profile and model status\n  /doctor               Show doctor preflight checks\n  /update               Show update guidance\n  /config               Show config path\n  /memory [pending|approve|reject|approval]  Review pending memory writes\n  /skills pending|diff|approve|reject|approval  Review pending skill writes\n".to_owned()
+            "Slash commands:\n  /help                 Show this help\n  /exit, /quit          Leave the REPL\n  /clear, /redraw       Clear the screen and repaint the banner\n  /history              Show input history\n  /model [provider/model] Show or set the default model\n  /models               List configured providers\n  /sessions             List recent sessions\n  /resume <session-id>  Resume a session\n  /new                  Start a new session\n  /status               Show profile and model status\n  /doctor               Show doctor preflight checks\n  /update               Show update guidance\n  /config               Show config path\n  /version              Show the Hermex version\n  /memory [pending|approve|reject|approval]  Review pending memory writes\n  /skills pending|diff|approve|reject|approval  Review pending skill writes\n".to_owned()
         }
-        "clear" => {
-            if std::io::stdout().is_terminal() {
-                "\x1b[2J\x1b[H".to_owned()
+        "clear" | "redraw" => {
+            if let Some(banner) = banner {
+                format!("{CLEAR_SCREEN}{banner}")
             } else {
                 "[cleared]\n".to_owned()
             }
@@ -336,11 +518,11 @@ fn handle_slash(
         "status" => super::status(home, ignore_user_config)?,
         "doctor" => crate::operations::doctor_preflight(home, ignore_user_config)?,
         "update" => {
-            "Run `hermes update --check` to inspect updates; live updates are not implemented.\n"
+            "Run `hermex update --check` to inspect updates; live updates are not implemented.\n"
                 .to_owned()
         }
         "config" => format!("{}\n", home.config_path().display()),
-        "version" => format!("hermes {}\n", crate::operations::RELEASE_VERSION),
+        "version" => format!("hermex {}\n", crate::operations::RELEASE_VERSION),
         "memory" => {
             let args: Vec<&str> = argument.split_whitespace().collect();
             let body = crate::write_approval::handle_pending_subcommand(
@@ -424,7 +606,7 @@ fn spawn_interrupt_watcher(cancel_slot: Arc<Mutex<Option<CancelToken>>>, in_turn
                     }
                     let _ = writeln!(std::io::stderr(), "\n^C cancelling turn");
                 } else {
-                    let _ = writeln!(std::io::stderr(), "\n(Use /exit or Ctrl-D to leave Hermes)");
+                    let _ = writeln!(std::io::stderr(), "\n(Use /exit or Ctrl-D to leave Hermex)");
                 }
             }
         });

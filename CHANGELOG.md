@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **CLI-P0 (full 1:1 parity order, ahead of RB-02)** — `docs/HERMEX-CLI-PARITY-AUDIT.md` merged
+  into the sprint queue. Bare `hermex` now defaults to chat (matching upstream `_default_to_chat`)
+  and top-level `-m/--model`, `--provider`, `--base-url`, `-r/--resume`, `-c/--continue`,
+  `--tui`/`--native`/`--cli`/`--dev`, `--reasoning`, `-t/--toolsets`, `-s/--skills`, `--api-key`,
+  `-v/--verbose`, `--in`, `--yolo`, `--checkpoints`, `--safe-mode`, `--ignore-rules`,
+  `--accept-hooks`, `--pass-session-id`, `--no-restore-cwd`, `--create-if-missing`,
+  `--max-turns`, `--run-budget`, `--source`, `--usage-file`, `--cpu-profile`, `--image` are
+  accepted (no more clap `unexpected argument`; the stale `Use hermex --help` line is gone).
+  `chat` accepts the same upstream flags. Interactive chat now clears screen + prints a compact
+  Hermex banner (version, provider/model, profile, cwd), uses a real `rustyline` line editor
+  with history recall, `/`-command and `@file` completion, Ctrl-C/Ctrl-D/Ctrl-L and bracketed
+  paste, `/clear`/`/redraw` clear scrollback + repaint the banner, and prints an exit summary
+  (session id, resume hint, turns, duration); non-TTY `--repl` and one-shot paths stay
+  byte-stable. Windows enables VT processing via `enable-ansi-support` and sets console UTF-8
+  (`chcp 65001`) for legacy conhost. Prompt/`/version`/banner use Hermex branding. Windows
+  installer adds a `Hermex Chat` shortcut, retargets `Hermex CLI` to chat and keeps the browser
+  dashboard as `Hermex Dashboard`; `windows-install-smoke.ps1` adds a piped `--provider mock
+  --repl` `/exit` chat smoke. Tests: bare/top-level/chat-flag integration tests in
+  `tests/cli_families2.rs`; PTY banner/history/exit summary check.
 - **RB-06 brand-audit ratchet**: `scripts/parity/brand-audit.py` counts remaining
   `Hermes`/`hermes` brand occurrences in product surfaces (allowlist: LICENSE, parity/,
   candidate-pins/, PORT-*.md, PORTING.md, CHANGELOG.md, TEAM.md, AGENTS.md, docs/, skills/,

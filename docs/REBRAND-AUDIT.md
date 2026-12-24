@@ -94,8 +94,12 @@ fixtures and internal compat identifiers.
 - **Landed**: `HERMEX_*` → `HERMES_*` environment alias bridge in `src/brand.rs` (called at CLI
   and desktop process entry; explicit legacy values never overwritten); bridge/Tauri labels
   (`display_name: Hermex`, "Hermex is ready", Tauri `branding: Hermex by Zeryn Agents`,
-  `hermex://` deep-link alias accepted alongside `hermes://`/`hermes-dev://`).
+  `hermex://` deep-link alias accepted alongside `hermes://`/`hermes-dev://`); agent identity
+  `HERMES_AGENT_IDENTITY` now starts "You are Hermex, an Agent by Zeryn Agents — a full 1:1+
+  (same and improved) Rust port of Hermes Agent." (D30) and new-profile SOUL seeds inherit it;
+  existing SOUL.md files are never overwritten. Windows packaged `--version` is Hermex-branded
+  and no longer leaks the build-host path/Python lines (D12).
 - **Staged (not yet changed)**: Unix default home switch `~/.hermes` → `~/.hermex` with legacy
-  detection notice; CLI help/identity label sweep + brand-normalization ADR; renderer build-time
+  detection notice; CLI help/version label sweep + brand-normalization ADR; renderer build-time
   brand patch; packaging/systemd/asset renames; bundled-skill policy. These remain owner-approved
   v1 tasks in `docs/TEAM-TASKS.md` (RB-01..06).

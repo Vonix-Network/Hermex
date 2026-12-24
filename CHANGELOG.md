@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **v1 approvals recorded (24 Dec 2026)**: Pargon/Venix approved the 11/11 parallel Phase 0 proof
+  on `main` `e7e20c7`, `docs/V1-SCOPE.md` + `docs/TEAM-TASKS.md` (12 tasks), machine account/fork/
+  sandbox setup, the $25 warn / $40 hard-stop launch-sprint cap and the three expiring cargo-deny
+  unmaintained-only exceptions.
+- **RB-03 identity rebrand (D30)**: `HERMES_AGENT_IDENTITY` now reads "You are Hermex, an Agent by
+  Zeryn Agents — a full 1:1+ (same and improved) Rust port of Hermes Agent."; default-profile SOUL
+  seeds inherit it; existing user SOUL.md files are never overwritten.
 - **v1 launch-sprint scope + team task list** (`docs/V1-SCOPE.md`, revised `docs/TEAM-TASKS.md`):
   v1 = upstream v1.1.0 parity + full Hermex rebrand + Tauri properly wired + CI/harness green +
   installer works; GPUI/new features/re-pins are post-v1. Builders A and B run in parallel under

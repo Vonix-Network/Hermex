@@ -12,7 +12,7 @@ scripts/parity/rules.py --add --title "Short rule" --body "What the port must do
   --status accepted --affects L0-08
 ```
 
-Decisions: **29** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`, `D25`, `D26`, `D27`, `D28`, `D29`
+Decisions: **30** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10`, `D11`, `D12`, `D13`, `D14`, `D15`, `D16`, `D17`, `D18`, `D19`, `D20`, `D21`, `D22`, `D23`, `D24`, `D25`, `D26`, `D27`, `D28`, `D29`, `D30`
 
 ## Index
 
@@ -47,6 +47,7 @@ Decisions: **29** — `D1`, `D2`, `D3`, `D4`, `D5`, `D6`, `D7`, `D8`, `D9`, `D10
 | `D27` | The active oracle is v1.0.8 (tag object `23d9d59566e36e5ac6c611ec73328ed4af73762c`, commit `a6a705983d77be85fa50121eb5f7768f4f6c321d`, tree… | accepted | L21-01..06, all lanes |
 | `D28` | The active oracle is v1.1.0 (tag object `da0bc9ced4a3a70c3c2458c23bd4fa187012638a`, commit `064c0c9df2d1df27a813b5978bcd11fd757dcb2d`, tree… | accepted | L22-01..06, all lanes |
 | `D29` | The production artifact is the Rust backend plus the Tauri desktop shell. Each L18–L22 item is closed on reachable Rust code, deterministic… | accepted | L18-01..05, L19-02..06, L20-04..06, L21-04..06, L22-04..06 |
+| `D30` | The owner/Pargon v1 rebrand changes the system-prompt identity constant from upstream's Hermes framing to: **You are Hermex, an Agent by Ze… | accepted (rebrand, v1) | — |
 
 ## D1 — CLI help and refusal text is captured verbatim from the oracle
 
@@ -833,3 +834,11 @@ exclusions keeps the checklist honest while allowing the port to close on its st
 
 a roadmap item explicitly adopts the Python plugin SDK, hosted connectors, a
 v1.1.0 desktop renderer re-pin, or Windows Store/MSIX live verification.
+
+## D30 — Hermex agent identity rebrand
+
+**Status:** accepted (rebrand, v1)
+
+**Rule**
+
+The owner/Pargon v1 rebrand changes the system-prompt identity constant from upstream's Hermes framing to: **You are Hermex, an Agent by Zeryn Agents — a full 1:1+ (same and improved) Rust port of Hermes Agent.** Existing user SOUL.md files are never overwritten; default-profile seeding uses the new identity. Upstream parity surfaces (CLI oracle corpus, behavior) are unchanged; this is an intentional brand delta on top of D16.

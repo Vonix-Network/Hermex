@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Native GPUI desktop shell (`desktop/gpui`, binary `hermex-gpui`)**: pure-Rust GUI on
+  `gpui =0.3.0` (nightly toolchain) as a standalone crate beside the untouched Tauri shell and
+  root workspace. Starts the in-process Hermex web server + gateway, renders a frameless Hermex
+  window (custom titlebar, 237px sidebar with recent sessions/model badge/status, chat transcript
+  with streaming markdown + code highlighting + tool-call cards, composer with attachments and
+  stop control, model picker, seven settings tabs incl. the 10 upstream color presets and
+  light/dark/system modes against a loopback REST + SSE backend). Fixture mode (`--fixture`)
+  seeds an isolated profile for deterministic screenshots; `desktop/gpui/parity/run.sh` provides
+  normalized-RMSE screenshot gates, and `.github/workflows/gpui.yml` builds on Ubuntu/macOS/Windows.
+- **GPUI desktop hardening**: fixed Ctrl/Cmd keybindings (Linux/Windows `ctrl-*`, macOS `cmd-*`)
+  after `cmd-` resolved to Super on all platforms; preserved the General config `Saved` status
+  across the post-save reload until explicit Reload; fixed System theme resolution from preset
+  background luminance and platform appearance observation; stopped streaming ghost updates after
+  Stop; fixed model-picker stacking/scope, placeholder panic, Environment reload, and attachment
+  chip naming (keep user filename, size in B/KB/MB; headless test hook `HERMEX_GPUI_ATTACH_PATH`);
+  cleaned warnings/dead code in `hermex-gpui`; parity harness now uses ImageMagick 6-compatible
+  normalized RMSE similarity, pins fixture mode to `--mode light`, and CI installs the X11 XKB/XInput
+  dev packages.
 - **Hermex Desktop documented as the full desktop product** (Windows 10/11 x64): upstream v1.0.8
   renderer pin, frameless top bar/custom window controls, in-process loopback web + gateway,
   clean exit with no background service, unified per-user Windows installer/MSIX (Desktop +

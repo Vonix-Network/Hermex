@@ -7359,6 +7359,11 @@ impl GatewayState {
                 })
                 .flatten()
         });
+        let started_at = unix_timestamp();
+        let profile_id = self.config.profile_id.clone();
+        let stored_title = (!title.trim().is_empty()).then(|| title.clone());
+        let stored_model = model.clone().unwrap_or_default();
+        let durable_for_store = durable_session_id.clone();
         self.sessions.insert(
             session_id.clone(),
             SessionRecord {
@@ -7371,9 +7376,9 @@ impl GatewayState {
                 hidden: params.hidden,
                 archived: false,
                 owner_subject: owner_subject.to_owned(),
-                profile_id: self.config.profile_id.clone(),
-                started_at: unix_timestamp(),
-                last_active_at: unix_timestamp(),
+                profile_id: profile_id.clone(),
+                started_at,
+                last_active_at: started_at,
                 api_calls: 0,
                 model,
                 replay_epoch: random_epoch(),
@@ -7393,6 +7398,17 @@ impl GatewayState {
                 client,
             },
         );
+        // Upstream's session.create writes the durable row immediately, so profile rosters and
+        // restarted desktops see an empty freshly-created session before its first turn.
+        if let Ok(store) = self.open_store() {
+            let _ = store.create_session_with_id(
+                &durable_for_store,
+                &profile_id,
+                &stored_model,
+                stored_title.as_deref(),
+                started_at as i64,
+            );
+        }
         session_id
     }
 
@@ -13614,9 +13630,9 @@ mod tests {
             &mut authorized,
             request("session.list", 4, json!({"scope": "stored"})),
         );
-        let stored_error = stored.response.unwrap().error.unwrap();
-        assert_eq!(stored_error.code, -32601);
-        assert_eq!(stored_error.message, "unsupported");
+        let stored_response = stored.response.unwrap();
+        assert!(stored_response.error.is_none(), "{stored_response:?}");
+        assert_eq!(stored_response.result.unwrap()["scope"], "stored");
 
         let poisoned = Arc::clone(&state);
         let _ = std::thread::spawn(move || {

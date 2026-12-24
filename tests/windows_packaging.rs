@@ -262,7 +262,10 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
         "tags: ['v*-rs']",
         "hermex-desktop-windows.zip",
         "hermex-desktop-windows.zip.sha256",
-        "gh release upload",
+        "persist-credentials: false",
+        "contents: read",
+        "Wait for build-release gate on this commit",
+        "releases/$release_id/assets",
         "embed-bridge.mjs",
     ] {
         assert!(
@@ -277,6 +280,8 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
         "matrix.artifact }}.zip.sha256",
         "hermex-desktop-windows.zip",
         "cargo test --all-targets --locked",
+        "draft: true",
+        "persist-credentials: false",
     ] {
         assert!(
             release.contains(needle),

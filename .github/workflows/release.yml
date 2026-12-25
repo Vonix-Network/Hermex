@@ -151,18 +151,18 @@ jobs:
           draft: true
           generate_release_notes: true
           body: |
-            Hermes, an Agent by Zeryn Agents — a full 1:1+ Rust version of Hermes Agent (`${{ github.ref_name }}`).
+            Hermex, an Agent by Zeryn Agents — a full 1:1+ Rust version of Hermes Agent (`${{ github.ref_name }}`).
             Upstream oracle pin: see `parity/UPSTREAM-PIN.json`; changes: see `CHANGELOG.md` in the archive.
             Release tag grammar: `v<upstream>-rs` for an upstream release; `v<upstream>-pN-rs` for local patches on that upstream.
 
             Assets:
             - `hermes-agent-rs-linux-x64.tar.gz` (`hermes-agent-rs` binary + packaging contract files + bundled `skills/`)
-            - `hermex-windows-x64.zip` (Hermex Windows distribution: `hermex.exe` + PowerShell installer/tray/MSIX/conpty scripts + bundled `skills\`; profile home `%USERPROFILE%\.hermex` isolated from a normal Hermes `.hermes` install via `HERMEX_HOME`/D18)
-            - `hermex-desktop-windows.zip` (+ `.sha256`) — Hermex Desktop Tauri v2 shell (`hermex-desktop.exe`) attached by the `desktop` workflow on tag builds; place it beside `hermex.exe`/`install.ps1` for the unified desktop+CLI install
+            - `hermex-windows-x64.zip` (Hermex Windows distribution: `hermex.exe` and `hermex-desktop.exe` + PowerShell installer/tray/MSIX/conpty scripts + bundled `skills\`; profile home `%USERPROFILE%\.hermex` isolated from a normal Hermes `.hermes` install via `HERMEX_HOME`/D18)
+            - `hermex-desktop-windows.zip` (+ `.sha256`) — Hermex Desktop Tauri v2 shell (`hermex-desktop.exe`) also attached separately; the unified `hermex-windows-x64.zip` already carries this matching desktop build
             - `.sha256` checksums for each archive plus a combined `SHA256SUMS`
 
-            Windows (Hermex): extract `hermex-windows-x64.zip`, place `hermex-desktop.exe` from
-            `hermex-desktop-windows.zip` beside `install.ps1`, and run `install.ps1` from PowerShell
+            Windows (Hermex): extract `hermex-windows-x64.zip` (which bundles both `hermex.exe`
+            and `hermex-desktop.exe`) and run `install.ps1` from PowerShell
             (`Hermex` Start Menu shortcut launches Hermex Desktop; `Hermex Chat` and `Hermex CLI`
             open the chat console; `Hermex Dashboard` opens the classic browser dashboard; add
             `-Autostart` / `-Tray` for opt-in background/tray). Install dir

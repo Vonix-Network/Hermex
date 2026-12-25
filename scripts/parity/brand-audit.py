@@ -50,6 +50,9 @@ ALLOW_EXACT = {
 ALLOW_GLOBS = (
     "PORT-*.md",
     "src/cli/help/oracle-*",
+    # Renderer brand patch tooling/tests must name both brands by design; not product surfaces.
+    "desktop/scripts/patch-renderer-brand*",
+    "desktop/bridge/*.test.mjs",
 )
 
 

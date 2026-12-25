@@ -69,6 +69,8 @@ $ShortcutPaths = @(
     (Join-Path $StartupDir "HermexTray.lnk")
 )
 $StartMenuDir = Join-Path (Get-ShellKnownFolderPath "Programs") "Hermex"
+$DesktopRoot = try { [Environment]::GetFolderPath("Desktop") } catch { "" }
+$DesktopShortcutPath = if ([string]::IsNullOrWhiteSpace($DesktopRoot)) { "" } else { Join-Path $DesktopRoot "Hermex.lnk" }
 $TaskName = "HermexGateway"
 
 if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) {
@@ -97,7 +99,12 @@ foreach ($shortcutPath in $ShortcutPaths) {
 
 if (Test-Path -LiteralPath $StartMenuDir) {
     Remove-Item -LiteralPath $StartMenuDir -Recurse -Force
-    Write-Host "Removed Start Menu shortcuts $StartMenuDir (Hermex Desktop, Hermex CLI, Hermex Tray)"
+    Write-Host "Removed Start Menu shortcuts $StartMenuDir (Hermex Desktop, Hermex Chat, Hermex CLI, Hermex Dashboard, Hermex Tray)"
+}
+
+if (-not [string]::IsNullOrWhiteSpace($DesktopShortcutPath) -and (Test-Path -LiteralPath $DesktopShortcutPath -PathType Leaf)) {
+    Remove-Item -LiteralPath $DesktopShortcutPath -Force
+    Write-Host "Removed Desktop shortcut $DesktopShortcutPath"
 }
 
 $userPath = try {

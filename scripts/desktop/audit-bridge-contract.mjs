@@ -21,7 +21,7 @@ requireMatch('screenshot explicitly undefined (darwin-only upstream)', /screensh
 requireMatch('gatewayService explicitly undefined', /gatewayService:\s*undefined/);
 requireMatch('setNativeTheme sync void', /setNativeTheme:\s*\(\)\s*=>\s*undefined/);
 requireMatch('setTitleBarTheme sync void', /setTitleBarTheme:\s*\(\)\s*=>\s*undefined/);
-requireMatch('getAgentRoster returns DesktopAgentRoster', /getAgentRoster:\s*async\s*\(\)\s*=>\s*\(\{[\s\S]*?primaryConnectionId:\s*'local'[\s\S]*?sources:\s*\[[\s\S]*?agents:\s*\[\]/);
+requireMatch('getAgentRoster returns DesktopAgentRoster', /getAgentRoster:\s*async\s*\(\)\s*=>\s*\{[\s\S]*?primaryConnectionId:\s*'local'[\s\S]*?sources:\s*\[[\s\S]*?agents/);
 requireMatch('local connection config save/apply implemented', /saveConnectionConfig:\s*async\s*payload\s*=>\s*saveLocalConnectionConfig\(payload\)[\s\S]*?applyConnectionConfig:\s*async\s*payload\s*=>\s*saveLocalConnectionConfig\(payload\)/);
 if (bridge.includes("unsupported('Connection reconfiguration')")) {
   failures.push("save/applyConnectionConfig still throws unsupported('Connection reconfiguration')");

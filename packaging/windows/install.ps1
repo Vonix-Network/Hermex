@@ -134,7 +134,7 @@ if ([string]::IsNullOrWhiteSpace($DesktopSource)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($DesktopSource) -or -not (Test-Path -LiteralPath $DesktopSource -PathType Leaf)) {
-    throw "$DesktopExeName not found. Build it with the Tauri v2 CI job (desktop.yml) or pass -DesktopSource <path>; the unified Hermex install ships both $ExeName and $DesktopExeName."
+    throw "$DesktopExeName not found next to install.ps1. Download the same-release hermex-windows-x64.zip (which bundles both hermex.exe and hermex-desktop.exe) or hermex-desktop-windows.zip from https://github.com/Vonix-Network/Hermex/releases, or pass -DesktopSource <path>; the unified Hermex install ships both $ExeName and $DesktopExeName together."
 }
 
 $Source = (Resolve-Path -LiteralPath $Source).Path
@@ -331,6 +331,18 @@ $trayShortcut.WindowStyle = 7
 $trayShortcut.Description = "Hermex tray menu"
 $trayShortcut.Save()
 Write-Host "Created Start Menu shortcuts in $StartMenuDir (Hermex Desktop default; Hermex Chat; Hermex CLI; Hermex Dashboard; Hermex Tray)"
+
+# Desktop shortcut for the Hermex Desktop app (per-user Desktop; skipped where the shell has no Desktop known folder).
+$DesktopDir = try { [Environment]::GetFolderPath("Desktop") } catch { "" }
+if (-not [string]::IsNullOrWhiteSpace($DesktopDir) -and (Test-Path -LiteralPath $DesktopDir -PathType Container)) {
+    $desktopShortcut = $wsh.CreateShortcut((Join-Path $DesktopDir "Hermex.lnk"))
+    $desktopShortcut.TargetPath = $DesktopTargetExe
+    $desktopShortcut.WorkingDirectory = $InstallDir
+    $desktopShortcut.WindowStyle = 1
+    $desktopShortcut.Description = "Hermex Desktop"
+    $desktopShortcut.Save()
+    Write-Host "Created Desktop shortcut $(Join-Path $DesktopDir 'Hermex.lnk')"
+}
 
 if ($Autostart) {
     $registered = $false

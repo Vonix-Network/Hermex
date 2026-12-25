@@ -21,6 +21,8 @@
   - Renderer error log spam cut: identical console errors are emitted to `desktop-bridge.log` at most
     once per 60s with in-memory repeat counts; the in-memory ring is capped at 50 entries.
   - Update/apply copy says `hermex update` (not `hermes update`).
+  - Windows installer creates a per-user Desktop shortcut `Hermex.lnk` (Hermex Desktop) and
+    `uninstall.ps1` removes it.
   - Embedded desktop gateway now runs the loopback transport instead of publishing the
     profile-wide AF_UNIX/named-pipe control endpoint (`run_until_loopback`). A leftover/older
     desktop instance (or a second window) could previously collide on that fixed control endpoint,

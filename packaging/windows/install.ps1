@@ -332,6 +332,18 @@ $trayShortcut.Description = "Hermex tray menu"
 $trayShortcut.Save()
 Write-Host "Created Start Menu shortcuts in $StartMenuDir (Hermex Desktop default; Hermex Chat; Hermex CLI; Hermex Dashboard; Hermex Tray)"
 
+# Desktop shortcut for the Hermex Desktop app (per-user Desktop; skipped where the shell has no Desktop known folder).
+$DesktopDir = try { [Environment]::GetFolderPath("Desktop") } catch { "" }
+if (-not [string]::IsNullOrWhiteSpace($DesktopDir) -and (Test-Path -LiteralPath $DesktopDir -PathType Container)) {
+    $desktopShortcut = $wsh.CreateShortcut((Join-Path $DesktopDir "Hermex.lnk"))
+    $desktopShortcut.TargetPath = $DesktopTargetExe
+    $desktopShortcut.WorkingDirectory = $InstallDir
+    $desktopShortcut.WindowStyle = 1
+    $desktopShortcut.Description = "Hermex Desktop"
+    $desktopShortcut.Save()
+    Write-Host "Created Desktop shortcut $(Join-Path $DesktopDir 'Hermex.lnk')"
+}
+
 if ($Autostart) {
     $registered = $false
     try {

@@ -289,3 +289,41 @@ jobs:
               "$base?name=$name" > /dev/null
             echo "uploaded $name"
           done
+
+      - name: Upload combined SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          release_id="$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)"
+          if [ -z "$release_id" ]; then
+            echo "::error::no release found for tag $TAG"
+            exit 1
+          fi
+          upload_url="$(gh api "repos/$GH_REPO/releases/$release_id" --jq .upload_url)"
+          base="${upload_url%%\{*}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          gh api --paginate "repos/$GH_REPO/releases/$release_id/assets" \
+            --jq '.[] | select(.name | endswith(".sha256")) | "\(.id)\t\(.name)"' \
+            | while IFS=$'\t' read -r asset_id asset_name; do
+                [ -n "$asset_id" ] || continue
+                gh api -H "Accept: application/octet-stream" \
+                  "repos/$GH_REPO/releases/assets/$asset_id" > "$tmp/$asset_name"
+              done
+          cat "$tmp"/*.sha256 | sort -k2 > "$tmp/SHA256SUMS"
+          cat "$tmp/SHA256SUMS"
+          for asset_id in $(gh api --paginate "repos/$GH_REPO/releases/$release_id/assets" \
+            --jq '.[] | select(.name == "SHA256SUMS") | .id'); do
+            gh api --method DELETE "repos/$GH_REPO/releases/assets/$asset_id"
+          done
+          curl -fsS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: text/plain" \
+            --data-binary "@$tmp/SHA256SUMS" \
+            "$base?name=SHA256SUMS" > /dev/null
+          echo "uploaded SHA256SUMS"

@@ -138,7 +138,7 @@ jobs:
           Copy-Item packaging/windows/README.md "$stage/README.md" -Force
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/hermex-desktop-windows.zip" -Force
           $hash = (Get-FileHash "dist/hermex-desktop-windows.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  hermex-desktop-windows.zip" | Set-Content "dist/hermex-desktop-windows.zip.sha256"
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist").Path "hermex-desktop-windows.zip.sha256"), "$hash  hermex-desktop-windows.zip`n")
 
       - name: Upload desktop exe and zip
         uses: actions/upload-artifact@v4
@@ -314,7 +314,7 @@ jobs:
                 gh api -H "Accept: application/octet-stream" \
                   "repos/$GH_REPO/releases/assets/$asset_id" > "$tmp/$asset_name"
               done
-          cat "$tmp"/*.sha256 | sort -k2 > "$tmp/SHA256SUMS"
+          cat "$tmp"/*.sha256 | tr -d '\r' | sort -k2 > "$tmp/SHA256SUMS"
           cat "$tmp/SHA256SUMS"
           for asset_id in $(gh api --paginate "repos/$GH_REPO/releases/$release_id/assets" \
             --jq '.[] | select(.name == "SHA256SUMS") | .id'); do

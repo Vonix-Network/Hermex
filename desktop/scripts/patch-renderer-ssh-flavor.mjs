@@ -11,13 +11,13 @@ if (!root) {
   process.exit(2)
 }
 
-function apply(file, replacements) {
+function apply(file, replacements, marker = 'sshRemoteFlavor') {
   if (!fs.existsSync(file)) {
     console.error(`missing file: ${file}`)
     process.exit(1)
   }
   let text = fs.readFileSync(file, 'utf8')
-  if (text.includes('sshRemoteFlavor')) {
+  if (text.includes(marker)) {
     return false
   }
   for (const [before, after] of replacements) {
@@ -25,7 +25,7 @@ function apply(file, replacements) {
       console.error(`patch anchor not found in ${file}: ${before.slice(0, 90).replace(/\n/g, '\\n')}`)
       process.exit(1)
     }
-    text = text.replace(before, after)
+    text = text.split(before).join(after)
   }
   fs.writeFileSync(file, text)
   return true
@@ -65,7 +65,39 @@ apply(path.join(root, 'apps/desktop/src/global.d.ts'), [
   [
     "  sshRemoteHermesPath?: string\n  sshRemoteProfile?: string",
     "  sshRemoteHermesPath?: string\n  sshRemoteFlavor?: 'auto' | 'hermes' | 'hermex'\n  sshRemoteProfile?: string"
+  ],
+  [
+    "  remoteHermesPath?: string\n  remoteProfile?: string",
+    "  remoteHermesPath?: string\n  remoteFlavor?: 'auto' | 'hermes' | 'hermex'\n  remoteProfile?: string"
   ]
 ])
+
+// The connection registry editor (Settings → Gateways → Add connection → SSH) is the primary SSH
+// setup flow; it needs the same target-installation selector as the classic gateway settings form.
+apply(path.join(root, 'apps/desktop/src/app/settings/connections-registry.tsx'), [
+  [
+    "  remoteHermesPath: string\n  agentExec: boolean",
+    "  remoteHermesPath: string\n  remoteFlavor: 'auto' | 'hermes' | 'hermex'\n  agentExec: boolean"
+  ],
+  [
+    "    remoteHermesPath: conn.remoteHermesPath || '',\n    agentExec: Boolean(conn.agentExec),",
+    "    remoteHermesPath: conn.remoteHermesPath || '',\n    remoteFlavor: conn.remoteFlavor === 'hermes' || conn.remoteFlavor === 'hermex' ? conn.remoteFlavor : 'auto',\n    agentExec: Boolean(conn.agentExec),"
+  ],
+  [
+    "    remoteHermesPath: '',\n    agentExec: false,",
+    "    remoteHermesPath: '',\n    remoteFlavor: 'auto',\n    agentExec: false,"
+  ],
+  [
+    "          payload.remoteHermesPath = editor.remoteHermesPath.trim()\n          payload.agentExec = editor.agentExec",
+    "          payload.remoteHermesPath = editor.remoteHermesPath.trim()\n          payload.remoteFlavor = editor.remoteFlavor\n          payload.agentExec = editor.agentExec"
+  ]
+], 'remoteFlavor')
+
+apply(path.join(root, 'apps/desktop/src/app/settings/connection-editor.tsx'), [
+  [
+    "          <ListRow\n            action={\n              <Input\n                onChange={e => onEditorChange({ ...editor, remoteHermesPath: e.target.value })}",
+    "          <ListRow\n            action={\n              <select\n                aria-label=\"Target installation\"\n                className=\"h-8 rounded-md border border-input bg-background px-2 text-sm\"\n                onChange={e =>\n                  onEditorChange({\n                    ...editor,\n                    remoteFlavor: e.target.value as EditorState['remoteFlavor']\n                  })\n                }\n                value={editor.remoteFlavor}\n              >\n                <option value=\"auto\">Auto-detect (Hermex first)</option>\n                <option value=\"hermex\">Hermex home (~/.hermex)</option>\n                <option value=\"hermes\">Hermes home (~/.hermes)</option>\n              </select>\n            }\n            description=\"Choose whether this SSH host runs a Hermex or upstream Hermes installation. Auto prefers ~/.hermex, then ~/.hermes.\"\n            title=\"Target installation\"\n          />\n          <ListRow\n            action={\n              <Input\n                onChange={e => onEditorChange({ ...editor, remoteHermesPath: e.target.value })}"
+  ]
+], 'Target installation')
 
 console.log('renderer ssh flavor patch applied:', root)

@@ -1353,13 +1353,14 @@ fn sessions_routes(request: &Request, root: &ProfileHome, rest: &str) -> Respons
                 Ok(store) => match store.list(5000) {
                     Ok(sessions) => {
                         let meta = read_session_meta(&profile);
+                        let usage_by_session = store.usage_totals_all().unwrap_or_default();
                         let mut eligible: Vec<crate::persistence::SessionSummary> = Vec::new();
                         let mut cron: Vec<crate::persistence::SessionSummary> = Vec::new();
                         let mut messaging: Vec<crate::persistence::SessionSummary> = Vec::new();
                         let mut tokens = 0u64;
                         let mut cost = 0.0f64;
                         for session in sessions {
-                            if let Ok(totals) = store.usage(&session.id) {
+                            if let Some(totals) = usage_by_session.get(&session.id) {
                                 tokens = tokens.saturating_add(totals.total_tokens);
                                 cost += totals.cost_usd.unwrap_or(0.0);
                             }

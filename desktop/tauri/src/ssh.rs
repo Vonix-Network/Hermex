@@ -151,7 +151,12 @@ pub fn probe(payload: &Value) -> Value {
     let user = payload.get("sshUser").or_else(|| payload.get("user")).and_then(Value::as_str).unwrap_or("");
     let port = payload.get("sshPort").or_else(|| payload.get("port")).and_then(Value::as_u64);
     let key_path = payload.get("sshKeyPath").or_else(|| payload.get("keyPath")).and_then(Value::as_str).unwrap_or("");
-    let flavor = payload.get("sshRemoteFlavor").or_else(|| payload.get("flavor")).and_then(Value::as_str).unwrap_or("auto");
+    let flavor = payload
+        .get("sshRemoteFlavor")
+        .or_else(|| payload.get("remoteFlavor"))
+        .or_else(|| payload.get("flavor"))
+        .and_then(Value::as_str)
+        .unwrap_or("auto");
     let explicit_path = payload
         .get("sshRemoteHermesPath")
         .or_else(|| payload.get("remoteHermesPath"))

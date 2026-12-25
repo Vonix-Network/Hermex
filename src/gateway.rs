@@ -7465,49 +7465,59 @@ impl GatewayState {
             // Desktop sessions survive an app restart in the durable store even though the
             // embedded gateway's live map is process-local. Hydrate a resumable record from the
             // stored transcript so a sidebar click reopens the conversation after restart.
+            let stored_session_id = session_id.clone();
+            let subject = connection.grant.subject.clone();
+            let mut hydrated = false;
             if let Ok(store) = self.open_store() {
-                let stored_session_id = session_id.clone();
-                let resume = store.resume(&session_id).ok();
-                if let Some(resume) = resume {
-                    let creation_sequence = self.next_session;
-                    self.next_session += 1;
-                    let record = SessionRecord {
-                        id: session_id.clone(),
-                        creation_sequence,
-                        source: "gui".to_owned(),
-                        cwd: None,
-                        workspace: None,
-                        title: resume.session.title.clone().unwrap_or_default(),
-                        hidden: resume.session.hidden,
-                        archived: resume.session.archived,
-                        owner_subject: connection.grant.subject.clone(),
-                        profile_id: self.config.profile_id.clone(),
-                        started_at: resume.session.started_at as f64,
-                        last_active_at: resume.session.last_active_at as f64,
-                        api_calls: 0,
-                        model: (!resume.session.model.is_empty())
-                            .then(|| resume.session.model.clone()),
-                        replay_epoch: random_epoch(),
-                        messages: resume
-                            .messages
-                            .iter()
-                            .map(stored_transcript_message)
-                            .collect(),
-                        attached_images: Vec::new(),
-                        attached_media: Vec::new(),
-                        events: VecDeque::new(),
-                        event_bytes: 0,
-                        submissions: HashMap::new(),
-                        revision: 1,
-                        next_sequence: 0,
-                        execution_generation: 0,
-                        toolsets: Vec::new(),
-                        durable_session_id: stored_session_id.clone(),
-                        active_turn: None,
-                        pending_corrections: Vec::new(),
-                        client: None,
+                if let Ok(resume) = store.resume(&session_id) {
+                    let profile_id = self.config.profile_id.clone();
+                    self.insert_hydrated_session(
+                        &session_id,
+                        &subject,
+                        &profile_id,
+                        stored_session_id.clone(),
+                        resume,
+                    );
+                    hydrated = true;
+                }
+            }
+            if !hydrated {
+                // The sidebar aggregates every profile under this home, and a request can arrive
+                // without an explicit profile after another route switched the connection. Look in
+                // the sibling profile stores before refusing the resume as not_found.
+                let root = gateway_root_path(&self.config);
+                let base = ProfileHome {
+                    root: root.clone(),
+                    home: root.clone(),
+                    name: "default".to_owned(),
+                };
+                let names = crate::profile_lifecycle::list_profiles(&root).unwrap_or_default();
+                for name in names {
+                    if name == self.config.profile_id {
+                        continue;
+                    }
+                    let Ok(profile) = base.for_name(&name) else {
+                        continue;
                     };
-                    self.sessions.insert(session_id.clone(), record);
+                    if !profile.home.is_dir() {
+                        continue;
+                    }
+                    let Ok(store) = SessionStore::open(&profile) else {
+                        continue;
+                    };
+                    if let Ok(resume) = store.resume(&session_id) {
+                        self.config.profile_id = profile.name.clone();
+                        self.config.profile_home = profile.home.clone();
+                        connection.grant.profile_id = profile.name.clone();
+                        self.insert_hydrated_session(
+                            &session_id,
+                            &subject,
+                            &profile.name,
+                            stored_session_id.clone(),
+                            resume,
+                        );
+                        break;
+                    }
                 }
             }
         }
@@ -7524,6 +7534,54 @@ impl GatewayState {
             .map_err(|reason| invalid_params(id.clone(), reason))?;
         connection.attached_sessions.insert(session_id);
         Ok((success_response(id, snapshot), Vec::new()))
+    }
+
+    fn insert_hydrated_session(
+        &mut self,
+        session_id: &str,
+        subject: &str,
+        profile_id: &str,
+        stored_session_id: String,
+        resume: crate::persistence::SessionResume,
+    ) {
+        let creation_sequence = self.next_session;
+        self.next_session += 1;
+        let record = SessionRecord {
+            id: session_id.to_owned(),
+            creation_sequence,
+            source: "gui".to_owned(),
+            cwd: None,
+            workspace: None,
+            title: resume.session.title.clone().unwrap_or_default(),
+            hidden: resume.session.hidden,
+            archived: resume.session.archived,
+            owner_subject: subject.to_owned(),
+            profile_id: profile_id.to_owned(),
+            started_at: resume.session.started_at as f64,
+            last_active_at: resume.session.last_active_at as f64,
+            api_calls: 0,
+            model: (!resume.session.model.is_empty()).then(|| resume.session.model.clone()),
+            replay_epoch: random_epoch(),
+            messages: resume
+                .messages
+                .iter()
+                .map(stored_transcript_message)
+                .collect(),
+            attached_images: Vec::new(),
+            attached_media: Vec::new(),
+            events: VecDeque::new(),
+            event_bytes: 0,
+            submissions: HashMap::new(),
+            revision: 1,
+            next_sequence: 0,
+            execution_generation: 0,
+            toolsets: Vec::new(),
+            durable_session_id: stored_session_id,
+            active_turn: None,
+            pending_corrections: Vec::new(),
+            client: None,
+        };
+        self.sessions.insert(session_id.to_owned(), record);
     }
 
     fn session_close(

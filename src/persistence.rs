@@ -1326,6 +1326,81 @@ impl SessionStore {
         })
     }
 
+    /// Every session's durable usage ledger in one read transaction. The sidebar enumerates
+    /// sessions per profile; calling [`Self::usage`] per row repeated transaction setup thousands
+    /// of times and made cold boot wait on the session list.
+    pub fn usage_totals_all(
+        &self,
+    ) -> Result<std::collections::HashMap<String, SessionUsageTotals>, AppError> {
+        self.read_transaction(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT session_id, prompt_tokens, completion_tokens, cached_tokens,
+                        cache_creation_tokens, reasoning_tokens, calls,
+                        priced_calls, unpriced_calls, cost_usd
+                 FROM usage",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, f64>(9)?,
+                ))
+            })?;
+            let mut totals = std::collections::HashMap::new();
+            for row in rows {
+                let (
+                    session_id,
+                    prompt,
+                    completion,
+                    cached,
+                    creation,
+                    reasoning,
+                    calls,
+                    priced_calls,
+                    unpriced_calls,
+                    cost,
+                ) = row?;
+                let prompt_tokens = nonnegative(prompt);
+                let cached_tokens = nonnegative(cached).min(prompt_tokens);
+                let cache_creation_tokens =
+                    nonnegative(creation).min(prompt_tokens.saturating_sub(cached_tokens));
+                let output_tokens = nonnegative(completion);
+                let calls = nonnegative(calls);
+                let priced_calls = nonnegative(priced_calls);
+                let unpriced_calls = nonnegative(unpriced_calls);
+                let cost_usd =
+                    (calls > 0 && unpriced_calls == 0 && priced_calls > 0 && cost.is_finite())
+                        .then_some(cost);
+                totals.insert(
+                    session_id,
+                    SessionUsageTotals {
+                        input_tokens: prompt_tokens
+                            .saturating_sub(cached_tokens)
+                            .saturating_sub(cache_creation_tokens),
+                        output_tokens,
+                        prompt_tokens,
+                        cached_tokens,
+                        cache_creation_tokens,
+                        reasoning_tokens: nonnegative(reasoning),
+                        total_tokens: prompt_tokens.saturating_add(output_tokens),
+                        calls,
+                        priced_calls,
+                        unpriced_calls,
+                        cost_usd,
+                    },
+                );
+            }
+            Ok(totals)
+        })
+    }
+
     /// Default listing excludes hidden sessions, matching `SessionQuery.include_hidden = False`.
     pub fn list(&self, limit: u32) -> Result<Vec<SessionSummary>, AppError> {
         self.list_filtered(limit, 0, false)

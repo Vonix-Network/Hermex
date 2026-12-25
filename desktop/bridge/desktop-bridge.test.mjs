@@ -9,6 +9,7 @@ const source = readFileSync(join(here, 'desktop-bridge.js'), 'utf8')
 
 function loadBridge(invokeImpl) {
   const storage = new Map()
+  const calls = []
   const localStorage = {
     getItem: key => (storage.has(key) ? storage.get(key) : null),
     setItem: (key, value) => storage.set(key, String(value)),
@@ -46,11 +47,16 @@ function loadBridge(invokeImpl) {
     __TAURI__: {}
   }
   sandbox.window = sandbox
+  const wrapped = async (...args) => {
+    calls.push(args[1] && args[1].channel)
+    return invokeImpl(...args)
+  }
+  sandbox.__TAURI_INTERNALS__.invoke = wrapped
   vm.runInNewContext(source, sandbox, { filename: 'desktop-bridge.js' })
-  return { desktop: sandbox.hermesDesktop, storage, sandbox }
+  return { desktop: sandbox.hermesDesktop, storage, sandbox, calls }
 }
 
-const { desktop } = loadBridge(async (cmd, args) => {
+const { desktop, calls } = loadBridge(async (cmd, args) => {
   assert.equal(cmd, 'hermes_bridge')
   const { channel, payload } = args
   switch (channel) {
@@ -76,6 +82,10 @@ const { desktop } = loadBridge(async (cmd, args) => {
       return { supported: true, updateAvailable: false, currentVersion: '1.1.0-p2-rs' }
     case 'hermes:events:drain':
       return []
+    case 'hermes:health:heartbeat':
+      return { ok: true, seq: 1 }
+    case 'hermes:ssh:probe':
+      return { ok: true, reachable: true, flavor: payload.sshRemoteFlavor || 'auto', message: 'hermex target found', version: '1.1.0', home: '/home/u/.hermex' }
     case 'hermes:log-error':
       return null
     default:
@@ -84,6 +94,7 @@ const { desktop } = loadBridge(async (cmd, args) => {
 })
 
 assert.ok(desktop, 'bridge should expose window.hermesDesktop')
+assert.ok(calls.includes('hermes:health:heartbeat'), 'bridge should send an initial renderer heartbeat')
 assert.equal(typeof desktop.userDevice, 'object', 'userDevice must be a bridge object (not a function)')
 assert.equal(typeof desktop.userDevice.state, 'function', 'userDevice.state must be a function')
 const deviceState = await desktop.userDevice.state()
@@ -109,6 +120,18 @@ assert.deepEqual(JSON.parse(journal), {})
 const applied = await desktop.updates.apply()
 assert.match(applied.command, /^hermex update$/)
 assert.match(applied.message, /`hermex update`/)
+
+// A remote-scoped API call must never be answered with local profiles (local agents under remote).
+const remoteProfiles = await desktop.api({ path: '/api/profiles', method: 'GET', connectionId: 'conn-2' })
+assert.equal(remoteProfiles.profiles.length, 0)
+const localProfiles = await desktop.api({ path: '/api/profiles', method: 'GET' })
+assert.equal(localProfiles.profiles.length, 2)
+
+const sshSaved = await desktop.connections.save({ kind: 'ssh', label: 'Remote box', host: 'user@box:2222', remoteFlavor: 'hermex' })
+const sshTest = await desktop.connections.test(sshSaved.connection.id)
+assert.equal(sshTest.ok, true)
+assert.equal(sshTest.flavor, 'hermex')
+assert.ok(calls.includes('hermes:ssh:probe'), 'SSH connection test should probe through hermes:ssh:probe')
 
 const saved = await desktop.connections.save({ name: 'Probe', kind: 'ssh', host: 'example' })
 assert.equal(saved.ok, true)

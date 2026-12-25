@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 mod events;
 mod files;
+mod health;
 mod instance;
 mod native;
 mod plugins;
@@ -184,7 +185,9 @@ fn start_backend() -> Result<BackendInfo, String> {
             // per profile, so a second desktop window (or an older instance still running after
             // an update) would otherwise fail to start its gateway and every WS dial would close
             // during handshake (code 1006). Loopback transport has no discovery side effects.
-            let _ = server.run_until_loopback(std::future::pending::<()>()).await;
+            if let Err(error) = server.run_until_loopback(std::future::pending::<()>()).await {
+                crate::health::append_log("gateway", &format!("gateway transport exited: {error}"));
+            }
         });
     });
     let (gateway_addr, tickets) = gw_rx
@@ -251,6 +254,14 @@ fn mint_ws_url(info: &BackendInfo) -> Result<String, String> {
     ))
 }
 
+fn requested_remote(payload: &Value) -> bool {
+    payload
+        .get("connectionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|id| !id.is_empty() && id != "local")
+}
+
 /// Transport for `window.hermesDesktop` bridge calls.
 #[tauri::command]
 async fn hermes_bridge(
@@ -260,13 +271,22 @@ async fn hermes_bridge(
 ) -> Result<Value, String> {
     match channel.as_str() {
         "hermes:connection" | "hermes:connection:for" | "hermes:connection:revalidate" => {
+            if requested_remote(&payload) {
+                return Err("Remote connections are not supported by this local Hermex Desktop build.".into());
+            }
             Ok(connection_value(backend()?, &window))
         }
         "hermes:gateway:ws-url" | "hermes:gateway:ws-url-for" => {
+            if requested_remote(&payload) {
+                return Err("Remote connections are not supported by this local Hermex Desktop build.".into());
+            }
             let info = backend()?;
             Ok(json!({ "ok": true, "wsUrl": mint_ws_url(info)? }))
         }
         "hermes:api" => {
+            if requested_remote(&payload) {
+                return Err("Remote connections are not supported by this local Hermex Desktop build.".into());
+            }
             let info = backend()?;
             let target = payload
                 .get("path")
@@ -498,6 +518,8 @@ async fn hermes_bridge(
             }
             Ok(json!({ "ok": true, "log": log.to_string_lossy() }))
         }
+        "hermes:health:heartbeat" | "hermes:heartbeat" => Ok(health::heartbeat(&payload)),
+        "hermes:health:status" => Ok(health::status()),
         _ => Err("HERMEX_DESKTOP_UNIMPLEMENTED: unknown bridge channel".into()),
     }
 }
@@ -545,7 +567,9 @@ pub fn run() {
     }
     // Start the embedded Hermex services before the window loads so the renderer can connect
     // immediately. A failure is recorded and surfaced to the bridge (connection calls error).
-    let _ = backend();
+    if let Err(error) = backend() {
+        health::append_log("backend", &format!("backend startup failed: {error}"));
+    }
     tauri::Builder::default()
         .setup(|app| {
             use tauri::Manager;
@@ -569,6 +593,7 @@ pub fn run() {
                     _ => {}
                 });
             }
+            health::start_watchdog(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![hermes_bridge])

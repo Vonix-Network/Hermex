@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## v1.1.0-p4-rs (upstream v1.1.0, commit 064c0c9df2d1df27a813b5978bcd11fd757dcb2d)
+
+- **Renderer watchdog + heartbeat (hang resilience)**: `desktop-bridge.js` sends a heartbeat every 2s
+  (`hermes:health:heartbeat`); the native shell records it in `desktop-heartbeat.json` and a background
+  watcher logs stalls/boot timeouts to `desktop-bridge.log` and reloads the webview (20s stall timeout,
+  45s boot grace, 20s reload backoff, max 5 reloads) so a wedged renderer is recovered and leaves an
+  audit trail instead of freezing silently. Backend startup failures and unexpected gateway transport
+  exits are logged too. Tests cover the heartbeat channel.
+- **Local agents under remote fixed**: the bridge no longer answers a remote-scoped API request
+  (`connectionId` not `local`) with local data — `/api/profiles` returns an empty profile list and
+  other remote-scoped routes return their empty shape or a clear "remote not available in this local
+  build" error; `hermes:connection`, `hermes:gateway:ws-url`, and `hermes:api` reject remote
+  `connectionId`s natively. Local profiles now stay only under This computer, never under a saved
+  remote connection grouping. Regression-tested in the bridge test.
+- **SSH setup Hermex/Hermes selector restored**: the connection-registry SSH editor
+  (Settings → Gateways → Add connection → SSH, and edit) now has a Target installation selector
+  (`Auto-detect (Hermex first)` / `Hermex home (~/.hermex)` / `Hermes home (~/.hermes)`) matching the
+  classic gateway form, persisted as `remoteFlavor`; the classic gateway selector remains. Connection
+  test for saved SSH entries now calls the Rust `hermes:ssh:probe` with host/user/port/remote flavor
+  (which accepts `remoteFlavor`), instead of reporting local-only.
+- **Resume not_found hardening**: durable-session hydration searches sibling profile stores under the
+  gateway root when the active store lacks the session id (sidebar aggregates all profiles and a
+  request can omit its profile), switching the active profile to the owning profile before returning
+  the snapshot.
+- **Boot latency**: `/api/profiles/sessions/sidebar` now loads every session's usage totals in one
+  SQL read (`SessionStore::usage_totals_all`) instead of one read transaction per session; the bridge
+  logs any `hermes:api` call taking ≥1s to `desktop-bridge.log` (`slow-api`) for further profiling.
+- **Traceability**: `docs/HERMEX-FULL-TEST-DEV-CONTINUE-PROMPT.md` records Pargon's Dec 25 full
+  test/development/handoff prompt.
+
 ## v1.1.0-p3-rs (upstream v1.1.0, commit 064c0c9df2d1df27a813b5978bcd11fd757dcb2d)
 
 - **Desktop live-error fixes (Pargon laptop log, Dec 25)**:

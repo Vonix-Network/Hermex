@@ -103,6 +103,24 @@
   window.addEventListener('error', event => reportError('error', event.error || (event.message + ' @ ' + event.filename + ':' + event.lineno)));
   window.addEventListener('unhandledrejection', event => reportError('rejection', event.reason));
 
+  // Renderer liveness heartbeat. The native watchdog reloads the webview if this interval stops
+  // (JS main thread wedged) and records the stall in desktop-bridge.log / desktop-heartbeat.json.
+  const sendHeartbeat = () => {
+    try {
+      call('hermes:health:heartbeat', {
+        at: Date.now(),
+        phase: (typeof document !== 'undefined' && document.visibilityState) || 'visible',
+        errors: (window.__hermexErrors && window.__hermexErrors.length) || 0
+      }).catch(() => {});
+    } catch {}
+  };
+  sendHeartbeat();
+  const heartbeatTimer = typeof setInterval === 'function' ? setInterval(sendHeartbeat, 2000) : null;
+  if (heartbeatTimer && typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', sendHeartbeat);
+  }
+
   // The upstream entry catches boot errors and reports them via console.error -> showBootFailure.
   // Hook console.error so the exact error text/stack reaches the diagnostic strip + log file.
   const __origConsoleError = console.error.bind(console);
@@ -376,7 +394,27 @@
   };
   const apiStub = async request => {
     const path = (request && request.path) || '';
+    // The embedded profile serves only This computer. Never answer a request scoped to a saved
+    // remote connection with local data: the renderer would attach local profiles/sessions to
+    // that remote's sidebar group (local agents under remote).
+    const connectionId =
+      typeof (request && request.connectionId) === 'string' ? request.connectionId.trim() : '';
+    if (connectionId && connectionId !== 'local') {
+      if (path.split('?')[0] === '/api/profiles') {
+        return { profiles: [], unfinished_deletes: [] };
+      }
+      const fallback = emptyApiValue(path);
+      if (fallback !== undefined) return fallback;
+      throw new Error('Remote connections are not available in this Hermex Desktop local build.');
+    }
+    const apiStarted = Date.now();
     const result = await call('hermes:api', request);
+    const elapsed = Date.now() - apiStarted;
+    if (elapsed >= 1000) {
+      try {
+        call('hermes:log-error', { kind: 'slow-api', message: JSON.stringify({ path, connectionId, durationMs: elapsed }) }).catch(() => {});
+      } catch {}
+    }
     if (result && result.hermesIpc === 'ok') {
       return normalizeApiValue(path, result.value);
     }
@@ -542,7 +580,58 @@
       saveConnectionsRegistry(registry);
       return { ok: true, registry };
     },
-    test: async id => ({ ok: id === 'local', reachable: id === 'local', message: id === 'local' ? 'Local Hermex backend is active.' : 'Only the embedded local connection is available.', models: [] }),
+    test: async id => {
+      const registry = loadConnectionsRegistry();
+      const entry = registry.connections.find(item => item.id === id);
+      if (id === 'local' || (entry && entry.kind === 'local')) {
+        return { ok: true, reachable: true, message: 'Local Hermex backend is active.', models: [] };
+      }
+      if (entry && entry.kind === 'ssh') {
+        let host = String(entry.host || '').trim();
+        let user = String(entry.user || '').trim();
+        let port = entry.port ?? null;
+        const at = host.lastIndexOf('@');
+        if (at >= 0) {
+          user = host.slice(0, at);
+          host = host.slice(at + 1);
+        }
+        const colon = host.lastIndexOf(':');
+        if (colon > 0 && /^\d+$/.test(host.slice(colon + 1))) {
+          port = Number(host.slice(colon + 1));
+          host = host.slice(0, colon);
+        }
+        try {
+          const result = await call('hermes:ssh:probe', {
+            sshHost: host,
+            sshUser: user,
+            sshPort: port,
+            sshKeyPath: entry.keyPath || '',
+            sshRemoteHermesPath: entry.remoteHermesPath || '',
+            sshRemoteFlavor: entry.remoteFlavor || entry.sshRemoteFlavor || 'auto'
+          });
+          const ok = Boolean(result && result.ok);
+          return {
+            ok,
+            reachable: ok,
+            message: (result && (result.message || result.error)) || (ok ? 'SSH target reachable.' : 'SSH target unreachable.'),
+            version: (result && result.version) || null,
+            flavor: (result && result.flavor) || normalizeSshFlavor(entry.remoteFlavor || entry.sshRemoteFlavor),
+            home: (result && result.home) || '',
+            models: []
+          };
+        } catch (error) {
+          return { ok: false, reachable: false, message: String(error && error.message ? error.message : error), models: [] };
+        }
+      }
+      return {
+        ok: false,
+        reachable: false,
+        message: entry
+          ? 'Only local and SSH connections are available in this Hermex Desktop build.'
+          : 'Only the embedded local connection is available.',
+        models: []
+      };
+    },
     updateManaged: async () => ({ ok: false, reason: 'local-only', message: 'Managed remote updates are not applicable to this local installation.' }),
     updateAll: async () => ({
       ok: true,

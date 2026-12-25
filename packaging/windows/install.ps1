@@ -134,7 +134,7 @@ if ([string]::IsNullOrWhiteSpace($DesktopSource)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($DesktopSource) -or -not (Test-Path -LiteralPath $DesktopSource -PathType Leaf)) {
-    throw "$DesktopExeName not found. Build it with the Tauri v2 CI job (desktop.yml) or pass -DesktopSource <path>; the unified Hermex install ships both $ExeName and $DesktopExeName."
+    throw "$DesktopExeName not found next to install.ps1. Download the same-release hermex-windows-x64.zip (which bundles both hermex.exe and hermex-desktop.exe) or hermex-desktop-windows.zip from https://github.com/Vonix-Network/Hermex/releases, or pass -DesktopSource <path>; the unified Hermex install ships both $ExeName and $DesktopExeName together."
 }
 
 $Source = (Resolve-Path -LiteralPath $Source).Path

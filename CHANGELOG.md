@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+## v1.1.0-p3-rs (upstream v1.1.0, commit 064c0c9df2d1df27a813b5978bcd11fd757dcb2d)
+
+- **Desktop live-error fixes (Pargon laptop log, Dec 25)**:
+  - `TypeError: e.state is not a function` fixed by removing the bogus `userDevice` function stub from
+    `desktop-bridge.js` (`window.hermesDesktop.userDevice` is now absent, so the renderer's
+    `hostHas('userDeviceExecution')` check returns false instead of calling `.state()` on a function).
+  - Top-bar `unknown (update)` / `Unknown` fixed: `hermes:app:version` now returns the full
+    `DesktopVersionInfo` shape (`appVersion`, `clientVersion`, `backendVersion`, `platform`,
+    `hermesRoot`, `channel`, `distribution`, `updateMechanism`, `source`, while keeping the legacy
+    `version`/`branding`/`singleBinary` fields).
+  - `New agent · Loading…` for This computer fixed: `getAgentRoster` is now dynamic, reading
+    `/api/profiles` and emitting local roster agents (`connectionId: local`, profile metadata) instead
+    of returning an empty agent list; default profile is always present as a fallback.
+  - `Restore image draft` `"undefined" is not valid JSON` / `readPreparedJournal is not defined` hardened:
+    the bridge journal read always returns a JSON object string; regression tests cover
+    `preparedSubmissions.read`, `connections.save` returning `registry`, and version/roster surfaces.
+  - Renderer error log spam cut: identical console errors are emitted to `desktop-bridge.log` at most
+    once per 60s with in-memory repeat counts; the in-memory ring is capped at 50 entries.
+  - Update/apply copy says `hermex update` (not `hermes update`).
+  - Embedded desktop gateway now runs the loopback transport instead of publishing the
+    profile-wide AF_UNIX/named-pipe control endpoint (`run_until_loopback`). A leftover/older
+    desktop instance (or a second window) could previously collide on that fixed control endpoint,
+    causing the gateway task to exit after bind and every WebSocket dial to fail with handshake
+    code 1006; loopback has no discovery side effects and supports concurrent desktop instances.
+- **Renderer brand patch (RB-05)**: new `desktop/scripts/patch-renderer-brand.mjs` runs on the built
+  upstream React renderer before bridge embedding and converts user-visible `Hermes` labels to `Hermex`
+  (`Hermes Agent`, `Message Hermes`, `Talk to Hermes`, `Hermes Market`, document/pane titles, Settings
+  `Your Nous account` → `Your Hermex account`) and CLI command references (`hermes update` → `hermex
+  update`, etc.) while leaving protocol identifiers (`window.hermesDesktop`, `/api/hermes/*`,
+  `hermes://`, `HermesGateway`) and license files untouched. Unit test included.
+- **Unified Windows upgrade path**: tag releases now bundle `hermex-desktop.exe` into
+  `hermex-windows-x64.zip` (in the `desktop` workflow's `attach-release` job), so extracting and running
+  `install.ps1` updates both `hermex.exe` and `hermex-desktop.exe` together; the separate
+  `hermex-desktop-windows.zip` remains for manual desktop updates and the installer error names both
+  assets. `install.ps1` keeps the prior binaries as `.prev`.
+
 ## v1.1.0-p2-rs (upstream v1.1.0, commit 064c0c9df2d1df27a813b5978bcd11fd757dcb2d)
 
 - **v1.1.0-p2-rs release**: includes CLI-P0 (bare `hermex` opens chat, TUI chrome, rustyline

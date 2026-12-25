@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const source = readFileSync(join(here, 'desktop-bridge.js'), 'utf8')
+
+function loadBridge(invokeImpl) {
+  const storage = new Map()
+  const localStorage = {
+    getItem: key => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: key => storage.delete(key)
+  }
+  const document = {
+    readyState: 'complete',
+    documentElement: { dataset: {} },
+    body: {},
+    addEventListener: () => {},
+    getElementById: () => null,
+    querySelectorAll: () => [],
+    createElement: () => ({ style: {}, textContent: '', setAttribute: () => {} })
+  }
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => ({ unref: () => {} }),
+    clearInterval: () => {},
+    Promise,
+    URL,
+    URLSearchParams,
+    AbortController,
+    TextEncoder,
+    TextDecoder,
+    localStorage,
+    document,
+    location: { href: 'http://tauri.localhost/' },
+    navigator: {},
+    Element: class Element {},
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    addEventListener: () => {},
+    __TAURI_INTERNALS__: { invoke: invokeImpl },
+    __TAURI__: {}
+  }
+  sandbox.window = sandbox
+  vm.runInNewContext(source, sandbox, { filename: 'desktop-bridge.js' })
+  return { desktop: sandbox.hermesDesktop, storage, sandbox }
+}
+
+const { desktop } = loadBridge(async (cmd, args) => {
+  assert.equal(cmd, 'hermes_bridge')
+  const { channel, payload } = args
+  switch (channel) {
+    case 'hermes:app:version':
+      return {
+        version: '1.1.0-p2-rs',
+        appVersion: '1.1.0-p2-rs',
+        clientVersion: '1.1.0-p2-rs',
+        backendVersion: '1.1.0-p2-rs',
+        branding: 'Hermex by Zeryn Agents',
+        platform: 'windows',
+        channel: 'stable'
+      }
+    case 'hermes:api':
+      if (payload.path === '/api/profiles') {
+        return {
+          hermesIpc: 'ok',
+          value: { profiles: [{ name: 'default', display_name: 'Hermex' }, { name: 'work' }] }
+        }
+      }
+      return { hermesIpc: 'ok', value: {} }
+    case 'hermes:updates:check':
+      return { supported: true, updateAvailable: false, currentVersion: '1.1.0-p2-rs' }
+    case 'hermes:events:drain':
+      return []
+    case 'hermes:log-error':
+      return null
+    default:
+      return null
+  }
+})
+
+assert.ok(desktop, 'bridge should expose window.hermesDesktop')
+assert.equal(desktop.userDevice, undefined, 'userDevice must be absent (hostHas userDeviceExecution throws otherwise)')
+
+const version = await desktop.getVersion()
+assert.equal(version.appVersion, '1.1.0-p2-rs')
+assert.equal(version.clientVersion, '1.1.0-p2-rs')
+
+const roster = await desktop.getAgentRoster()
+assert.equal(roster.primaryConnectionId, 'local')
+assert.equal(roster.sources[0].connectionId, 'local')
+assert.equal(JSON.stringify(roster.agents.map(agent => agent.profile)), JSON.stringify(['default', 'work']))
+assert.equal(roster.agents[0].connectionId, 'local')
+assert.equal(roster.agents[0].handle, 'default')
+assert.equal(roster.agents[0].profileMetadata.display_name, 'Hermex')
+
+const journal = await desktop.preparedSubmissions.read()
+assert.equal(typeof journal, 'string')
+assert.deepEqual(JSON.parse(journal), {})
+
+const applied = await desktop.updates.apply()
+assert.match(applied.command, /^hermex update$/)
+assert.match(applied.message, /`hermex update`/)
+
+const saved = await desktop.connections.save({ name: 'Probe', kind: 'ssh', host: 'example' })
+assert.equal(saved.ok, true)
+assert.ok(saved.registry && Array.isArray(saved.registry.connections), 'connections.save returns registry')
+
+console.log('desktop bridge tests OK')

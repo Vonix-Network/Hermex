@@ -179,7 +179,12 @@ fn start_backend() -> Result<BackendInfo, String> {
             if gw_tx.send(Ok((addr, tickets))).is_err() {
                 return;
             }
-            let _ = server.run().await;
+            // Embedded desktop dials the loopback WebSocket directly and mints tickets in-process;
+            // it must not publish an AF_UNIX/named-pipe control endpoint. That endpoint is fixed
+            // per profile, so a second desktop window (or an older instance still running after
+            // an update) would otherwise fail to start its gateway and every WS dial would close
+            // during handshake (code 1006). Loopback transport has no discovery side effects.
+            let _ = server.run_until_loopback(std::future::pending::<()>()).await;
         });
     });
     let (gateway_addr, tickets) = gw_rx
@@ -308,12 +313,35 @@ async fn hermes_bridge(
             }
             Ok(json!({"ok": true}))
         }
-        "hermes:app:version" => Ok(json!({
-            "version": hermes_agent_rs::operations::build_version(),
-            "backendVersion": hermes_agent_rs::operations::build_version(),
-            "branding": "Hermex by Zeryn Agents",
-            "singleBinary": true,
-        })),
+        "hermes:app:version" => {
+            let mut version = hermes_agent_rs::operations::build_version();
+            if version.is_empty() {
+                version = "1.1.0";
+            }
+            let platform = if cfg!(target_os = "windows") {
+                "windows"
+            } else if cfg!(target_os = "macos") {
+                "macos"
+            } else {
+                "linux"
+            };
+            Ok(json!({
+                "version": version,
+                "appVersion": version,
+                "clientVersion": version,
+                "backendVersion": version,
+                "branding": "Hermex by Zeryn Agents",
+                "singleBinary": true,
+                "channel": "stable",
+                "electronVersion": "",
+                "nodeVersion": "",
+                "platform": platform,
+                "hermesRoot": profile_home(),
+                "updateMechanism": "external",
+                "distribution": "desktop-app",
+                "source": "local",
+            }))
+        }
         "hermes:events:drain" => Ok(json!(events::drain())),
         "hermes:ssh:probe" => Ok(ssh::probe(&payload)),
         "hermes:open-external" => shell::open_external(&payload),

@@ -49,7 +49,7 @@ jobs:
       - name: Run desktop chat harness tests
         working-directory: repo
         run: |
-          node --test scripts/harness/stream-fixture.test.mjs scripts/harness/renderer-chat-driver.test.mjs
+          node --test scripts/harness/stream-fixture.test.mjs scripts/harness/renderer-chat-driver.test.mjs desktop/scripts/patch-renderer-brand.test.mjs desktop/bridge/desktop-bridge.test.mjs
 
       - name: Install pnpm 12
         uses: pnpm/action-setup@v4
@@ -68,6 +68,9 @@ jobs:
           rm -rf "$OUT"
           pnpm exec vite build --outDir "$OUT" --emptyOutDir
           test -f "$OUT/index.html"
+
+      - name: Patch renderer brand — Hermes → Hermex
+        run: node repo/desktop/scripts/patch-renderer-brand.mjs "$GITHUB_WORKSPACE/repo/desktop/tauri/renderer-dist"
 
       - name: Embed Hermex desktop bridge
         run: |
@@ -253,6 +256,39 @@ jobs:
           echo "::error::timed out waiting for build-release on $SHA"
           exit 1
 
+      - name: Bundle desktop exe into Windows archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          release_id="$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)"
+          if [ -z "$release_id" ]; then
+            echo "::error::no release found for tag $TAG"
+            exit 1
+          fi
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          asset_id="$(gh api --paginate "repos/$GH_REPO/releases/$release_id/assets" \
+            --jq '.[] | select(.name == "hermex-windows-x64.zip") | .id' | head -n 1)"
+          if [ -z "$asset_id" ]; then
+            echo "::error::hermex-windows-x64.zip missing from release $TAG"
+            exit 1
+          fi
+          gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$asset_id" > "$tmp/win.zip"
+          mkdir -p "$tmp/win" "$tmp/desktop"
+          unzip -q "$tmp/win.zip" -d "$tmp/win"
+          unzip -q dist/hermex-desktop-windows.zip -d "$tmp/desktop"
+          test -f "$tmp/desktop/hermex-desktop.exe"
+          cp "$tmp/desktop/hermex-desktop.exe" "$tmp/win/hermex-desktop.exe"
+          (cd "$tmp/win" && zip -qr "$tmp/hermex-windows-x64.zip" .)
+          cp "$tmp/hermex-windows-x64.zip" dist/hermex-windows-x64.zip
+          hash="$(sha256sum dist/hermex-windows-x64.zip | awk '{print $1}')"
+          printf '%s  hermex-windows-x64.zip\n' "$hash" > dist/hermex-windows-x64.zip.sha256
+          echo "bundled hermex-desktop.exe into hermex-windows-x64.zip ($hash)"
+
       - name: Attach desktop zip to release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -271,7 +307,7 @@ jobs:
           echo "release id $release_id for $TAG"
           upload_url="$(gh api "repos/$GH_REPO/releases/$release_id" --jq .upload_url)"
           base="${upload_url%%\{*}"
-          for file in dist/hermex-desktop-windows.zip dist/hermex-desktop-windows.zip.sha256; do
+          for file in dist/hermex-windows-x64.zip dist/hermex-windows-x64.zip.sha256 dist/hermex-desktop-windows.zip dist/hermex-desktop-windows.zip.sha256; do
             name="$(basename "$file")"
             for asset_id in $(gh api --paginate "repos/$GH_REPO/releases/$release_id/assets" \
               --jq ".[] | select(.name == \"$name\") | .id"); do

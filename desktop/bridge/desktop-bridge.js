@@ -66,25 +66,39 @@
 
   // Collect renderer errors so the desktop can report exactly why a boot failed.
   window.__hermexErrors = window.__hermexErrors || [];
+  const errorLogSeen = new Map();
   function reportError(kind, detail) {
     const message = String((detail && (detail.stack || detail.message)) || detail || 'unknown error');
-    const entry = { kind, message, at: new Date().toISOString() };
-    window.__hermexErrors.push(entry);
-    try { call('hermes:log-error', entry).catch(() => {}); } catch {}
-    // Paint a small visible diagnostic strip under the upstream boot-failure screen so a
-    // screenshot carries the real JS error without needing devtools.
-    try {
-      const paint = () => {
-        if (document.getElementById('hermex-bridge-diagnostic')) return;
-        const el = document.createElement('pre');
-        el.id = 'hermex-bridge-diagnostic';
-        el.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;max-height:35vh;overflow:auto;z-index:2147483647;margin:0;padding:8px;background:#111;color:#ffb4b4;font:11px/1.35 ui-monospace,Consolas,monospace;border:1px solid #553333;border-radius:4px;white-space:pre-wrap';
-        el.textContent = 'Hermex bridge diagnostic:\n' + window.__hermexErrors.slice(-3).map(e => e.kind + ': ' + e.message.slice(0, 1200)).join('\n');
-        (document.body || document.documentElement).appendChild(el);
-      };
-      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', paint, { once: true });
-      else paint();
-    } catch {}
+    const now = Date.now();
+    const dedupeKey = kind + '\n' + message.slice(0, 240);
+    const previous = errorLogSeen.get(dedupeKey);
+    errorLogSeen.set(dedupeKey, now);
+    const repeat = previous !== undefined && now - previous < 60_000;
+    if (!repeat) {
+      window.__hermexErrors.push({ kind, message, at: new Date(now).toISOString() });
+      if (window.__hermexErrors.length > 50) window.__hermexErrors.splice(0, window.__hermexErrors.length - 50);
+      try { call('hermes:log-error', { kind, message, at: new Date(now).toISOString() }).catch(() => {}); } catch {}
+      // Paint a small visible diagnostic strip under the upstream boot-failure screen so a
+      // screenshot carries the real JS error without needing devtools.
+      try {
+        const paint = () => {
+          if (document.getElementById('hermex-bridge-diagnostic')) return;
+          const el = document.createElement('pre');
+          el.id = 'hermex-bridge-diagnostic';
+          el.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;max-height:35vh;overflow:auto;z-index:2147483647;margin:0;padding:8px;background:#111;color:#ffb4b4;font:11px/1.35 ui-monospace,Consolas,monospace;border:1px solid #553333;border-radius:4px;white-space:pre-wrap';
+          el.textContent = 'Hermex bridge diagnostic:\n' + window.__hermexErrors.slice(-3).map(e => e.kind + ': ' + e.message.slice(0, 1200)).join('\n');
+          (document.body || document.documentElement).appendChild(el);
+        };
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', paint, { once: true });
+        else paint();
+      } catch {}
+      return;
+    }
+    // Keep the in-memory ring accurate for diagnostics without rewriting the log every render.
+    const tail = window.__hermexErrors[window.__hermexErrors.length - 1];
+    if (tail && tail.kind === kind && tail.message.slice(0, 200) === message.slice(0, 200)) {
+      tail.repeats = (tail.repeats || 1) + 1;
+    }
   }
   window.addEventListener('error', event => reportError('error', event.error || (event.message + ' @ ' + event.filename + ':' + event.lineno)));
   window.addEventListener('unhandledrejection', event => reportError('rejection', event.reason));
@@ -155,7 +169,22 @@
       try {
         return await call('hermes:app:version');
       } catch {
-        return { version: '1.0.8', backendVersion: '1.0.8' };
+        return {
+          version: '1.1.0',
+          appVersion: '1.1.0',
+          clientVersion: '1.1.0',
+          backendVersion: '1.1.0',
+          branding: 'Hermex by Zeryn Agents',
+          channel: 'stable',
+          electronVersion: '',
+          nodeVersion: '',
+          platform: 'windows',
+          hermesRoot: '',
+          updateMechanism: 'external',
+          distribution: 'desktop-app',
+          source: 'local',
+          singleBinary: true
+        };
       }
     },
     getConnectionConfig: async () => loadConnectionConfig(),
@@ -786,7 +815,7 @@
       takeRendererCrashes: safeArray
     },
     updates: {
-      apply: async () => ({ ok: false, manual: true, command: 'hermes update', message: 'Run `hermes update` to update this installation.' }),
+      apply: async () => ({ ok: false, manual: true, command: 'hermex update', message: 'Run `hermex update` to update this installation.' }),
       check: () => call('hermes:updates:check'),
       onProgress: unsubscribe,
       onStatus: unsubscribe,
@@ -863,7 +892,7 @@
     getRecentLogs: () => call('hermes:logs:recent'),
     takeCrashRecoveryNotices: safeArray,
     launchId: 'hermex-desktop-local',
-    userDevice: async () => ({}),
+    userDevice: undefined,
     recycleBackend: async () => ({ ok: false }),
     refreshServedProfile: async () => undefined,
     dropPreviewSigninsForProfile: noopVoid,
@@ -927,11 +956,43 @@
     localSkin: null,
     launchId: undefined,
     getEmbedHostOrigin: async () => 'http://tauri.localhost',
-    getAgentRoster: async () => ({
-      primaryConnectionId: 'local',
-      sources: [{ connectionId: 'local', label: 'This computer', kind: 'local', reachable: true }],
-      agents: []
-    }),
+    getAgentRoster: async () => {
+      let profiles = [];
+      try {
+        const response = await apiStub({ path: '/api/profiles', method: 'GET' });
+        if (response && Array.isArray(response.profiles)) {
+          profiles = response.profiles;
+        }
+      } catch {}
+      const byName = new Map();
+      for (const row of profiles) {
+        if (row && typeof row.name === 'string' && row.name) {
+          byName.set(row.name, row);
+        }
+      }
+      const names = Array.from(byName.keys());
+      if (!names.includes('default')) names.unshift('default');
+      const agents = names.map(name => {
+        const meta = byName.get(name) || {};
+        const profileMetadata = {};
+        if (typeof meta.display_name === 'string' && meta.display_name) profileMetadata.display_name = meta.display_name;
+        if (typeof meta.bot_title === 'string' && meta.bot_title) profileMetadata.title = meta.bot_title;
+        return {
+          connectionId: 'local',
+          connectionKind: 'local',
+          connectionLabel: 'This computer',
+          handle: name,
+          profile: name,
+          targetProfile: name,
+          ...(Object.keys(profileMetadata).length ? { profileMetadata } : {})
+        };
+      });
+      return {
+        primaryConnectionId: 'local',
+        sources: [{ connectionId: 'local', kind: 'local', label: 'This computer', reachable: true }],
+        agents
+      };
+    },
     zoom: {
       get: async () => ({ level: 0, percent: 100 }),
       factor: () => 1,

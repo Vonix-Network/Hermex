@@ -52,7 +52,7 @@ jobs:
           cp -r skills "dist/${{ matrix.artifact }}/skills"
           cp PORTING.md CHANGELOG.md Dockerfile .dockerignore "dist/${{ matrix.artifact }}/"
           tar -czf "dist/${{ matrix.artifact }}.tar.gz" -C dist "${{ matrix.artifact }}"
-          sha256sum "dist/${{ matrix.artifact }}.tar.gz" > "dist/${{ matrix.artifact }}.tar.gz.sha256"
+          (cd dist && sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256")
 
       - name: Verify packaged Linux CLI against recorded Hermes fixtures
         if: runner.os == 'Linux'
@@ -81,7 +81,7 @@ jobs:
           Copy-Item PORTING.md, CHANGELOG.md, Dockerfile, .dockerignore "$dir/" -ErrorAction SilentlyContinue
           Compress-Archive -Path "$dir/*" -DestinationPath "dist/${{ matrix.artifact }}.zip" -Force
           $hash = (Get-FileHash "dist/${{ matrix.artifact }}.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  ${{ matrix.artifact }}.zip" | Set-Content "dist/${{ matrix.artifact }}.zip.sha256"
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist").Path "${{ matrix.artifact }}.zip.sha256"), "$hash  ${{ matrix.artifact }}.zip`n")
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

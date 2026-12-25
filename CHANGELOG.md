@@ -5,9 +5,10 @@
 ## v1.1.0-p3-rs (upstream v1.1.0, commit 064c0c9df2d1df27a813b5978bcd11fd757dcb2d)
 
 - **Desktop live-error fixes (Pargon laptop log, Dec 25)**:
-  - `TypeError: e.state is not a function` fixed by removing the bogus `userDevice` function stub from
-    `desktop-bridge.js` (`window.hermesDesktop.userDevice` is now absent, so the renderer's
-    `hostHas('userDeviceExecution')` check returns false instead of calling `.state()` on a function).
+  - `TypeError: e.state is not a function` fixed by replacing the bogus `userDevice` function stub with a
+    full upstream-shaped `UserDeviceBridge` object (`state()`, `setMode()`, `forgetAgent()`,
+    `authorize()`, `exec()`, `cancel()`, `release()`, `onChanged()`), so agent settings' local-device
+    check receives a real state descriptor instead of calling `.state()` on a function.
   - Top-bar `unknown (update)` / `Unknown` fixed: `hermes:app:version` now returns the full
     `DesktopVersionInfo` shape (`appVersion`, `clientVersion`, `backendVersion`, `platform`,
     `hermesRoot`, `channel`, `distribution`, `updateMechanism`, `source`, while keeping the legacy

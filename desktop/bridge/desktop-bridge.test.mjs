@@ -84,7 +84,11 @@ const { desktop } = loadBridge(async (cmd, args) => {
 })
 
 assert.ok(desktop, 'bridge should expose window.hermesDesktop')
-assert.equal(desktop.userDevice, undefined, 'userDevice must be absent (hostHas userDeviceExecution throws otherwise)')
+assert.equal(typeof desktop.userDevice, 'object', 'userDevice must be a bridge object (not a function)')
+assert.equal(typeof desktop.userDevice.state, 'function', 'userDevice.state must be a function')
+const deviceState = await desktop.userDevice.state()
+assert.equal(typeof deviceState.descriptor.os, 'string')
+assert.equal(typeof deviceState.agents, 'object')
 
 const version = await desktop.getVersion()
 assert.equal(version.appVersion, '1.1.0-p2-rs')

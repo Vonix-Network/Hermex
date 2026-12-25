@@ -892,7 +892,45 @@
     getRecentLogs: () => call('hermes:logs:recent'),
     takeCrashRecoveryNotices: safeArray,
     launchId: 'hermex-desktop-local',
-    userDevice: undefined,
+    userDevice: (() => {
+      const agents = {};
+      const descriptor = () => {
+        const ua = (typeof navigator !== 'undefined' && (navigator.userAgent || navigator.platform)) || '';
+        const os = /Win/i.test(ua) ? 'windows' : /Mac/i.test(ua) ? 'macos' : 'linux';
+        return {
+          device_id: 'hermex-desktop-local',
+          os,
+          os_version: '',
+          arch: '',
+          hostname: '',
+          username: '',
+          home: '',
+          shell: '',
+          shell_available: false,
+          cwd: '',
+          temp_dir: '',
+          computer_use: false
+        };
+      };
+      const snapshot = () => ({ descriptor: descriptor(), agents: { ...agents } });
+      const unavailable = async () => ({ ok: false, message: 'Execution on this computer is not available in Hermex Desktop.' });
+      return {
+        state: async () => snapshot(),
+        setMode: async (agent, mode) => {
+          if (agent && agent.profile) agents[JSON.stringify([agent.connectionId || 'local', agent.profile])] = mode;
+          return snapshot();
+        },
+        forgetAgent: async agent => {
+          if (agent && agent.profile) delete agents[JSON.stringify([agent.connectionId || 'local', agent.profile])];
+          return snapshot();
+        },
+        authorize: unavailable,
+        exec: unavailable,
+        cancel: unavailable,
+        release: unavailable,
+        onChanged: () => () => undefined
+      };
+    })(),
     recycleBackend: async () => ({ ok: false }),
     refreshServedProfile: async () => undefined,
     dropPreviewSigninsForProfile: noopVoid,

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## v1.1.0-p2-rs (upstream v1.1.0, commit 064c0c9df2d1df27a813b5978bcd11fd757dcb2d)
+
+- **v1.1.0-p2-rs release**: includes CLI-P0 (bare `hermex` opens chat, TUI chrome, rustyline
+  line editor, Windows console VT/UTF-8 init, Hermex Chat shortcut), RB-03 identity rebrand,
+  RB-06 brand-audit ratchet, Phase 0 referee gates (Clippy/cargo-deny/passed-test/latency/brand
+  ratchets, protected main, `v*-rs` tag ruleset, secret scanning), sccache + cargo-nextest +
+  parallel `workflow_dispatch` CI proof, and the Windows installer/smoke chat path. Base candidate
+  version remains `1.1.0` per D28; the local patch is encoded in the release tag grammar
+  `v<upstream>-pN-rs`.
 - **CLI-P0 (full 1:1 parity order, ahead of RB-02)** — `docs/HERMEX-CLI-PARITY-AUDIT.md` merged
   into the sprint queue. Bare `hermex` now defaults to chat (matching upstream `_default_to_chat`)
   and top-level `-m/--model`, `--provider`, `--base-url`, `-r/--resume`, `-c/--continue`,

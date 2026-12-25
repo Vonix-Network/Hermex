@@ -60,7 +60,7 @@ jobs:
           ARTIFACT: ${{ matrix.artifact }}
         run: |
           set -euo pipefail
-          sha256sum -c "dist/$ARTIFACT.tar.gz.sha256"
+          (cd dist && sha256sum -c "$ARTIFACT.tar.gz.sha256")
           extracted="$(mktemp -d)"
           trap 'rm -rf -- "$extracted"' EXIT
           tar -xzf "dist/$ARTIFACT.tar.gz" -C "$extracted"

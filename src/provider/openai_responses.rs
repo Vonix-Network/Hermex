@@ -322,6 +322,8 @@ pub fn encode_request(
     body.insert("model".into(), json!(model));
     body.insert("input".into(), Value::Array(input));
     body.insert("stream".into(), json!(stream));
+    // Codex Responses contract: the ChatGPT backend rejects requests without `store: false`.
+    body.insert("store".into(), json!(false));
     if let Some(system) = system {
         validate_system(system)?;
         body.insert("instructions".into(), json!(system));

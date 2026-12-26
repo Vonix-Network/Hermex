@@ -715,6 +715,104 @@ impl OAuthHttp for HttpOAuthTransport {
 }
 
 impl HttpOAuthTransport {
+    /// JSON POST transport for OpenAI Codex device-code login (verified TLS for https).
+    pub fn post_json(
+        &self,
+        url: &str,
+        json_body: &str,
+        timeout: Duration,
+    ) -> Result<HttpResponse, OAuthError> {
+        let parsed = parse_http_url(url)?;
+        let request = format!(
+            "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: hermes-agent-rs/1.1.0\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            parsed.request_target,
+            parsed.authority,
+            json_body.len()
+        );
+        let addresses = (parsed.host.as_str(), parsed.port)
+            .to_socket_addrs()
+            .map_err(|error| OAuthError::new(format!("cannot resolve {url}: {error}")))?;
+        let mut last_error = None;
+        let mut tcp = None;
+        for address in addresses {
+            match TcpStream::connect_timeout(&address, timeout) {
+                Ok(stream) => {
+                    tcp = Some(stream);
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let tcp = tcp.ok_or_else(|| {
+            OAuthError::new(format!(
+                "cannot connect to {url}: {}",
+                last_error
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "no address resolved".into())
+            ))
+        })?;
+        let mut stream = HttpStream::establish(parsed.secure, tcp, &parsed.host, timeout, None)
+            .map_err(|error| OAuthError::new(format!("cannot establish {url}: {error}")))?;
+        stream
+            .write_all(request.as_bytes())
+            .and_then(|()| stream.write_all(json_body.as_bytes()))
+            .and_then(|()| stream.flush())
+            .map_err(|error| OAuthError::new(format!("cannot send request to {url}: {error}")))?;
+
+        read_http_response(BufReader::new(stream), url)
+    }
+
+    /// GET with explicit request headers (e.g. Codex `/models` account headers).
+    pub fn get_with_headers(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        timeout: Duration,
+    ) -> Result<HttpResponse, OAuthError> {
+        let parsed = parse_http_url(url)?;
+        let mut request = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n",
+            parsed.request_target, parsed.authority
+        );
+        for (name, value) in headers {
+            request.push_str(name);
+            request.push_str(": ");
+            request.push_str(value);
+            request.push_str("\r\n");
+        }
+        request.push_str("Connection: close\r\n\r\n");
+        let addresses = (parsed.host.as_str(), parsed.port)
+            .to_socket_addrs()
+            .map_err(|error| OAuthError::new(format!("cannot resolve {url}: {error}")))?;
+        let mut last_error = None;
+        let mut tcp = None;
+        for address in addresses {
+            match TcpStream::connect_timeout(&address, timeout) {
+                Ok(stream) => {
+                    tcp = Some(stream);
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let tcp = tcp.ok_or_else(|| {
+            OAuthError::new(format!(
+                "cannot connect to {url}: {}",
+                last_error
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "no address resolved".into())
+            ))
+        })?;
+        let mut stream = HttpStream::establish(parsed.secure, tcp, &parsed.host, timeout, None)
+            .map_err(|error| OAuthError::new(format!("cannot establish {url}: {error}")))?;
+        stream
+            .write_all(request.as_bytes())
+            .and_then(|()| stream.flush())
+            .map_err(|error| OAuthError::new(format!("cannot send request to {url}: {error}")))?;
+
+        read_http_response(BufReader::new(stream), url)
+    }
+
     /// Minimal GET JSON transport for endpoint validation/discovery (verified TLS for https).
     pub fn get(
         &self,

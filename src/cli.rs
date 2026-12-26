@@ -17,8 +17,11 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod auth;
+mod backup;
 mod cron;
 mod doctor;
+mod extras;
 pub mod families;
 pub mod frontdoor;
 mod logs;
@@ -26,11 +29,14 @@ mod memory;
 mod models;
 mod models_picker;
 mod oneshot;
+mod pause;
 mod pm;
 mod repl;
+mod serve;
 mod setup;
 mod skills;
 mod update;
+mod usage;
 pub mod worktree;
 
 pub use cron::CronArgs;
@@ -100,6 +106,16 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     Chat(ChatArgs),
+    /// Manage pooled provider credentials (OAuth login, API keys, priority, cooldowns)
+    Auth(auth::AuthArgs),
+    /// Clear authentication for an inference provider
+    Logout(auth::LogoutArgs),
+    /// Back up the Hermex home directory to a zip file
+    Backup(backup::BackupArgs),
+    /// Restore a Hermex backup from a zip file
+    Import(backup::ImportArgs),
+    /// Deprecated: use `hermex auth` / `hermex model` / `hermex setup`
+    Login(auth::LoginArgs),
     Config(ConfigArgs),
     Profile(ProfileArgs),
     Sessions(SessionsArgs),
@@ -152,10 +168,47 @@ pub enum Command {
     /// Build and launch the native desktop app
     #[command(alias = "gui")]
     Desktop(DesktopArgs),
+    /// Start the headless Hermex backend server (REST + gateway WebSocket)
+    Serve(serve::ServeArgs),
+    /// Show account rate-limit windows without starting a session
+    Usage(usage::UsageArgs),
     /// Audit, reclaim and restore accumulated git worktrees
     Worktree(worktree::WorktreeArgs),
     /// Manage dynamic webhook subscriptions
     Webhook(WebhookArgs),
+    /// Configure the Mix of Agents provider/model slots
+    Moa(extras::MoaArgs),
+    /// Manage the fallback provider chain
+    Fallback(extras::FallbackArgs),
+    /// Approval-prompt tools (mine history into allowlist proposals, dry-run verdicts)
+    Approvals(extras::ApprovalsArgs),
+    /// Inspect gateway monitoring settings and export posture
+    Monitoring(extras::MonitoringArgs),
+    /// Show usage insights and analytics
+    Insights(extras::InsightsArgs),
+    /// Create, list, and manage skill bundles
+    Bundles(extras::BundlesArgs),
+    /// Read this machine's clipboard (device-local)
+    Clipboard(extras::ClipboardArgs),
+    /// Open the curated Hermex command console
+    Console(extras::ConsoleArgs),
+    /// Run the Hermex ACP (Agent Client Protocol) stdio adapter
+    Acp(extras::AcpArgs),
+    /// Emergency stop: pause cron/kanban dispatch and new gateway turns
+    Pause(pause::PauseArgs),
+    /// Lift the emergency stop set by `hermex pause`
+    Resume(pause::ResumeArgs),
+    /// Real-profile browsing helpers (close-profile, export-signins)
+    Browser(extras::BrowserArgs),
+    /// Manage DM pairing codes for user authorization
+    Pairing(extras::PairingArgs),
+    /// Manage the local encrypted autofill vault
+    Vault(extras::VaultArgs),
+    /// Timeline of learned skills + memories over time
+    #[command(alias = "learning", alias = "memory-graph")]
+    Journey(extras::JourneyArgs),
+    /// Set up Nous Portal (login, model pick, Tool Gateway)
+    Portal(extras::PortalArgs),
 }
 
 #[derive(Debug, Args)]
@@ -166,6 +219,50 @@ pub struct WebhookArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum WebhookCommand {
+    /// Create a webhook subscription
+    #[command(alias = "add")]
+    Subscribe {
+        /// Route name (used in URL: /webhooks/<name>)
+        name: String,
+        #[arg(long, default_value = "")]
+        prompt: String,
+        #[arg(long, default_value = "")]
+        events: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long, default_value = "")]
+        skills: String,
+        #[arg(long, default_value = "log")]
+        deliver: String,
+        #[arg(long = "deliver-chat-id", default_value = "")]
+        deliver_chat_id: String,
+        #[arg(long, default_value = "")]
+        secret: String,
+        #[arg(long)]
+        signature: Option<String>,
+        #[arg(long = "route-profile")]
+        route_profile: Option<String>,
+        #[arg(long = "deliver-only")]
+        deliver_only: bool,
+        #[arg(long = "mirror-to-session")]
+        mirror_to_session: bool,
+        #[arg(long, default_value = "")]
+        script: String,
+        #[arg(long = "cron-job", default_value = "")]
+        cron_job: String,
+    },
+    /// List all dynamic subscriptions
+    #[command(alias = "ls")]
+    List,
+    /// Remove a subscription
+    #[command(alias = "rm")]
+    Remove { name: String },
+    /// Send a test POST to a webhook route
+    Test {
+        name: String,
+        #[arg(long, default_value = "")]
+        payload: String,
+    },
     /// Show events queued for a batched cron route
     Pending { name: String },
     /// Run a batched cron route's queued events now
@@ -986,6 +1083,11 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Doctor(args)) => doctor::doctor_command(&home, ignore_user_config, args),
         Some(Command::Status) => status(&home, ignore_user_config),
         Some(Command::Chat(args)) => chat(&home, ignore_user_config, args),
+        Some(Command::Auth(args)) => auth::auth_command(&home, args),
+        Some(Command::Logout(args)) => auth::logout_command(&home, args),
+        Some(Command::Backup(args)) => backup::backup_command(&home, args),
+        Some(Command::Import(args)) => backup::import_command(&home, args),
+        Some(Command::Login(args)) => auth::login_command(args),
         Some(Command::Cron(args)) => cron::cron_command(&home, args),
         Some(Command::Memory(args)) => memory::memory_command(&home, args),
         Some(Command::Skills(args)) => skills::skills_command(&home, args),
@@ -1014,9 +1116,35 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
             crate::skin::skin_command(&home, ignore_user_config, command)
         }
         Some(Command::Desktop(args)) => crate::desktop::desktop_command(&home, &args),
+        Some(Command::Serve(args)) => serve::serve_command(&home, args),
+        Some(Command::Usage(args)) => usage::usage_command(&home, args),
         Some(Command::Worktree(args)) => worktree::worktree_command(&home, args),
         Some(Command::Machines(args)) => crate::machines::run(&home, args),
         Some(Command::Webhook(args)) => webhook_command(&home, ignore_user_config, args),
+        Some(Command::Pause(args)) => pause::pause_command(&home, args),
+        Some(Command::Resume(_args)) => pause::resume_command(&home),
+        Some(Command::Moa(args)) => extras::moa_command(&home, ignore_user_config, args),
+        Some(Command::Fallback(args)) => {
+            extras::fallback_command(&home, ignore_user_config, args)
+        }
+        Some(Command::Approvals(args)) => {
+            extras::approvals_command(&home, ignore_user_config, args)
+        }
+        Some(Command::Monitoring(args)) => {
+            extras::monitoring_command(&home, ignore_user_config, args)
+        }
+        Some(Command::Insights(args)) => extras::insights_command(&home, ignore_user_config, args),
+        Some(Command::Bundles(args)) => extras::bundles_command(&home, args),
+        Some(Command::Clipboard(args)) => extras::clipboard_command(args),
+        Some(Command::Console(_args)) => extras::console_command(),
+        Some(Command::Acp(args)) => extras::acp_command(&home, ignore_user_config, args),
+        Some(Command::Browser(args)) => {
+            extras::browser_command(&home, ignore_user_config, args)
+        }
+        Some(Command::Pairing(args)) => extras::pairing_command(&home, args),
+        Some(Command::Vault(args)) => extras::vault_command(&home, ignore_user_config, args),
+        Some(Command::Journey(args)) => extras::journey_command(&home, args),
+        Some(Command::Portal(args)) => extras::portal_command(&home, ignore_user_config, args),
     }
 }
 
@@ -1100,6 +1228,45 @@ fn webhook_command(
     args: WebhookArgs,
 ) -> Result<String, AppError> {
     let (action, name) = match args.command {
+        WebhookCommand::Subscribe {
+            name,
+            prompt,
+            events,
+            description,
+            skills,
+            deliver,
+            deliver_chat_id,
+            secret,
+            signature,
+            route_profile,
+            deliver_only,
+            mirror_to_session,
+            script,
+            cron_job,
+        } => {
+            return extras::webhook_subscribe(
+                home,
+                &name,
+                &prompt,
+                &events,
+                &description,
+                &skills,
+                &deliver,
+                &deliver_chat_id,
+                &secret,
+                signature.as_deref(),
+                route_profile.as_deref(),
+                deliver_only,
+                mirror_to_session,
+                &script,
+                &cron_job,
+            );
+        }
+        WebhookCommand::List => return extras::webhook_list(home),
+        WebhookCommand::Remove { name } => return extras::webhook_remove(home, &name),
+        WebhookCommand::Test { name, payload } => {
+            return extras::webhook_test(home, &name, Some(&payload));
+        }
         WebhookCommand::Pending { name } => ("status", name),
         WebhookCommand::Flush { name } => ("flush", name),
     };
@@ -1387,10 +1554,13 @@ fn gateway_command(home: &ProfileHome, args: GatewayArgs) -> Result<String, AppE
                 .provider_base_url
                 .zip(args.provider_model)
                 .map(|(base_url, model)| {
-                    GatewayProviderConfig::new(base_url, model).with_timeouts(
-                        Duration::from_millis(args.provider_timeout_ms),
-                        Duration::from_millis(args.turn_timeout_ms),
-                    )
+                    GatewayProviderConfig::new(base_url, model)
+                        .with_provider("custom")
+                        .with_profile_home(home.clone())
+                        .with_timeouts(
+                            Duration::from_millis(args.provider_timeout_ms),
+                            Duration::from_millis(args.turn_timeout_ms),
+                        )
                 }),
         });
         let gateway = server
@@ -1965,6 +2135,14 @@ fn push_table_row(output: &mut String, cells: &[String], widths: &[usize]) {
 fn chat(home: &ProfileHome, ignore: bool, mut args: ChatArgs) -> Result<String, AppError> {
     if args.worktree {
         return Err(operations::unsupported_effect("worktree chat sessions"));
+    }
+    if let Some((_, reason)) = crate::estop::state(home) {
+        let detail = reason
+            .map(|reason| format!(" — reason: {reason}"))
+            .unwrap_or_default();
+        return Err(AppError::InvalidInput(format!(
+            "Hermex is paused{detail}. Run `hermex resume` to lift the pause."
+        )));
     }
     if let Some(dir) = args.in_dir.clone() {
         std::env::set_current_dir(&dir).map_err(|error| {

@@ -24,12 +24,29 @@ use super::{
 use crate::config;
 use crate::error::AppError;
 use crate::home::ProfileHome;
+use crate::tls::HttpStream;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
+
+/// Minimal bidirectional stream abstraction so one request path serves both the
+/// loopback plain-TCP fixture transport and verified-TLS remote providers.
+trait HttpIo: Read + Write {
+    fn shutdown_write(&mut self) -> std::io::Result<()>;
+}
+impl HttpIo for TcpStream {
+    fn shutdown_write(&mut self) -> std::io::Result<()> {
+        self.shutdown(std::net::Shutdown::Write)
+    }
+}
+impl HttpIo for HttpStream {
+    fn shutdown_write(&mut self) -> std::io::Result<()> {
+        self.flush()
+    }
+}
 
 pub use azure_foundry::{
     AZURE_FOUNDRY_API_KEY_REFUSAL, AZURE_FOUNDRY_API_VERSION, AZURE_FOUNDRY_BASE_URL_REFUSAL,
@@ -403,7 +420,9 @@ pub(crate) fn encode_openai_chat(request: &ModeRequest<'_>) -> Result<Value, Pro
     Ok(Value::Object(body))
 }
 
-/// Provider that serves one [`ApiMode`] over the loopback transport.
+/// Provider that serves one [`ApiMode`]. By default it is restricted to a loopback
+/// `http://` endpoint (deterministic fixtures); [`ApiModeProvider::with_remote`]
+/// enables verified rustls `https://` endpoints for real hosted providers.
 pub struct ApiModeProvider {
     mode: ApiMode,
     base_url: String,
@@ -418,6 +437,10 @@ pub struct ApiModeProvider {
     bedrock_signing_timestamp: Option<String>,
     virtual_host: Option<String>,
     api_version: Option<String>,
+    remote: bool,
+    extra_headers: Vec<(String, String)>,
+    path_override: Option<String>,
+    force_streaming: bool,
 }
 
 impl ApiModeProvider {
@@ -436,11 +459,43 @@ impl ApiModeProvider {
             bedrock_signing_timestamp: None,
             virtual_host: None,
             api_version: None,
+            remote: false,
+            extra_headers: Vec::new(),
+            path_override: None,
+            force_streaming: false,
         }
     }
 
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = Some(api_key.into());
+        self
+    }
+
+    /// Allow verified-TLS `https://` base URLs on any host (plain `http://` stays
+    /// loopback-only so API keys never cross the wire in clear text).
+    pub fn with_remote(mut self, remote: bool) -> Self {
+        self.remote = remote;
+        self
+    }
+
+    /// Extra request headers (e.g. Codex `originator` / account headers). Auth
+    /// headers from the mode still win on a case-insensitive collision.
+    pub fn with_extra_headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.extra_headers = headers;
+        self
+    }
+
+    /// Override the mode's default request path (Codex uses `/responses` under
+    /// `https://chatgpt.com/backend-api/codex`).
+    pub fn with_path_override(mut self, path: impl Into<String>) -> Self {
+        self.path_override = Some(path.into());
+        self
+    }
+
+    /// Always send `stream: true` and decode the SSE response even for a
+    /// non-streaming caller (the ChatGPT Codex backend rejects non-streaming).
+    pub fn with_force_streaming(mut self, force: bool) -> Self {
+        self.force_streaming = force;
         self
     }
 
@@ -511,12 +566,20 @@ impl ApiModeProvider {
         mode: CompletionMode,
         sink: Option<&mut dyn DeltaSink>,
     ) -> Result<ProviderResponse, ProviderError> {
+        let wire_mode = if self.force_streaming {
+            CompletionMode::Streaming
+        } else {
+            mode
+        };
         let (endpoint_base_url, base_url_api_version) = if self.mode == ApiMode::AzureFoundry {
             parse_azure_foundry_base_url(&self.base_url)?
         } else {
             (self.base_url.clone(), None)
         };
-        let path = if self.mode == ApiMode::AzureFoundry {
+        let path = if let Some(overridden) = self.path_override.as_ref() {
+            validate_model(model)?;
+            overridden.clone()
+        } else if self.mode == ApiMode::AzureFoundry {
             let api_version = self
                 .api_version
                 .as_deref()
@@ -525,7 +588,7 @@ impl ApiModeProvider {
             azure_foundry::request_path_with_api_version(model, api_version)?
         } else {
             self.mode
-                .request_path(model, mode == CompletionMode::Streaming)?
+                .request_path(model, wire_mode == CompletionMode::Streaming)?
         };
         let request = ModeRequest {
             model,
@@ -533,7 +596,7 @@ impl ApiModeProvider {
             tools,
             system: system.or(self.system.as_deref()),
             max_tokens: self.max_tokens,
-            mode,
+            mode: wire_mode,
             prompt_cache: self.prompt_cache,
             num_ctx: self.num_ctx,
         };
@@ -548,7 +611,11 @@ impl ApiModeProvider {
                 "provider request exceeds the bounded request size",
             ));
         }
-        let endpoint = ModeEndpoint::parse(&endpoint_base_url)?;
+        let endpoint = if self.remote {
+            ModeEndpoint::parse_with_remote(&endpoint_base_url, true)?
+        } else {
+            ModeEndpoint::parse(&endpoint_base_url)?
+        };
         let target = endpoint.request_target(&path);
         if let Some(host) = &self.virtual_host {
             if host.is_empty() || !host.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -579,7 +646,8 @@ impl ApiModeProvider {
             ("Content-Type".to_string(), "application/json".to_string()),
             ("Content-Length".to_string(), body.len().to_string()),
         ];
-        let mut headers = super::merge_headers_ci(&[&base_headers, &auth_headers]);
+        let mut headers =
+            super::merge_headers_ci(&[&base_headers, &self.extra_headers, &auth_headers]);
         if !headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("connection"))
@@ -598,23 +666,24 @@ impl ApiModeProvider {
                 "provider resolved no loopback address",
             ));
         }
-        if addresses.iter().any(|address| !address.ip().is_loopback()) {
+        let loopback_only = !self.remote || !endpoint.secure;
+        if loopback_only && addresses.iter().any(|address| !address.ip().is_loopback()) {
             return Err(ProviderError::invalid_request(
                 "provider URL resolved outside loopback",
             ));
         }
-        let mut stream = None;
+        let mut tcp = None;
         let mut last_error = None;
         for address in &addresses {
             match TcpStream::connect_timeout(address, self.timeout) {
                 Ok(value) => {
-                    stream = Some(value);
+                    tcp = Some(value);
                     break;
                 }
                 Err(error) => last_error = Some(error),
             }
         }
-        let mut stream = stream.ok_or_else(|| {
+        let tcp = tcp.ok_or_else(|| {
             ProviderError::from_io(
                 "connection",
                 last_error.unwrap_or_else(|| {
@@ -625,12 +694,28 @@ impl ApiModeProvider {
                 }),
             )
         })?;
-        stream
-            .set_read_timeout(Some(self.timeout))
-            .map_err(|error| ProviderError::from_io("read timeout setup", error))?;
-        stream
-            .set_write_timeout(Some(self.timeout))
-            .map_err(|error| ProviderError::from_io("write timeout setup", error))?;
+        let mut stream: Box<dyn HttpIo> = if self.remote && endpoint.secure {
+            let host = endpoint.tls_host();
+            Box::new(
+                HttpStream::establish(true, tcp, &host, self.timeout, None).map_err(|error| {
+                    let kind = match &error {
+                        crate::tls::TlsError::Handshake(message)
+                            if message.contains("timed out") =>
+                        {
+                            ProviderErrorKind::Timeout
+                        }
+                        _ => ProviderErrorKind::Connection,
+                    };
+                    ProviderError::new(kind, error.to_string())
+                })?,
+            )
+        } else {
+            tcp.set_read_timeout(Some(self.timeout))
+                .map_err(|error| ProviderError::from_io("read timeout setup", error))?;
+            tcp.set_write_timeout(Some(self.timeout))
+                .map_err(|error| ProviderError::from_io("write timeout setup", error))?;
+            Box::new(tcp)
+        };
         let mut request_head = format!("POST {} HTTP/1.1\r\n", target);
         for (name, value) in headers {
             request_head.push_str(&name);
@@ -646,9 +731,9 @@ impl ApiModeProvider {
             .write_all(&body)
             .map_err(|error| ProviderError::from_io("request body write", error))?;
         stream
-            .shutdown(std::net::Shutdown::Write)
+            .shutdown_write()
             .map_err(|error| ProviderError::from_io("request shutdown", error))?;
-        if mode == CompletionMode::Streaming {
+        if wire_mode == CompletionMode::Streaming {
             if let Some(sink) = sink {
                 let mut reader = BufReader::new(stream);
                 let head = super::read_http_stream_head(&mut reader)?;
@@ -669,10 +754,35 @@ impl ApiModeProvider {
                 }
                 return Ok(response);
             }
+            if self.force_streaming {
+                struct NullSink;
+                impl DeltaSink for NullSink {
+                    fn on_delta(&mut self, _delta: crate::provider::ProviderDelta) {}
+                }
+                let mut reader = BufReader::new(stream);
+                let head = super::read_http_stream_head(&mut reader)?;
+                if !(200..300).contains(&head.status) {
+                    return Err(ProviderError::http_status_with_retry_after(
+                        head.status,
+                        head.retry_after,
+                    ));
+                }
+                let mut body = super::HttpBodyReader::new(&mut reader, head.framing);
+                let mut sink = NullSink;
+                let mut response = self.mode.decode_stream_reader(&mut body, &mut sink)?;
+                response.mode = mode;
+                if response.usage.cost_usd.is_none() {
+                    response.usage.cost_usd = super::catalog::usage_cost_usd(
+                        self.mode.provider_slug(),
+                        model,
+                        &response.usage,
+                    );
+                }
+                return Ok(response);
+            }
         }
         let mut response = Vec::new();
-        stream
-            .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
+        Read::take(&mut *stream, (MAX_HTTP_RESPONSE_BYTES + 1) as u64)
             .read_to_end(&mut response)
             .map_err(|error| ProviderError::from_io("response read", error))?;
         if response.len() > MAX_HTTP_RESPONSE_BYTES {
@@ -796,13 +906,29 @@ pub(crate) struct ModeEndpoint {
     host: String,
     port: u16,
     base_path: String,
+    secure: bool,
 }
 
 impl ModeEndpoint {
     pub(crate) fn parse(raw: &str) -> Result<Self, ProviderError> {
-        let rest = raw.strip_prefix("http://").ok_or_else(|| {
-            ProviderError::invalid_request("provider requires an http:// loopback base URL")
-        })?;
+        Self::parse_with_remote(raw, false)
+    }
+
+    pub(crate) fn parse_with_remote(raw: &str, remote: bool) -> Result<Self, ProviderError> {
+        let (secure, rest) = if let Some(rest) = raw.strip_prefix("https://") {
+            if !remote {
+                return Err(ProviderError::invalid_request(
+                    "provider requires an http:// loopback base URL",
+                ));
+            }
+            (true, rest)
+        } else if let Some(rest) = raw.strip_prefix("http://") {
+            (false, rest)
+        } else {
+            return Err(ProviderError::invalid_request(
+                "provider requires an http:// loopback base URL",
+            ));
+        };
         if rest.contains('@') || rest.contains('?') || rest.contains('#') {
             return Err(ProviderError::invalid_request(
                 "provider URL contains unsupported components",
@@ -817,17 +943,44 @@ impl ModeEndpoint {
             ));
         }
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let (host, port) = authority.rsplit_once(':').ok_or_else(|| {
-            ProviderError::invalid_request("provider URL must include an explicit port")
-        })?;
-        if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) if !host.ends_with(']') || host.starts_with('[') => {
+                (host, Some(port))
+            }
+            _ if secure => (authority, None),
+            _ => {
+                return Err(ProviderError::invalid_request(
+                    "provider URL must include an explicit port",
+                ))
+            }
+        };
+        if host.is_empty() {
+            return Err(ProviderError::invalid_request(
+                "provider URL has an invalid host",
+            ));
+        }
+        let loopback_host = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+        if (!remote || !secure) && !loopback_host {
             return Err(ProviderError::invalid_request(
                 "provider is restricted to localhost/loopback",
             ));
         }
-        let port = port
-            .parse::<u16>()
-            .map_err(|_| ProviderError::invalid_request("provider URL has an invalid port"))?;
+        if !remote && port.is_none() {
+            return Err(ProviderError::invalid_request(
+                "provider URL must include an explicit port",
+            ));
+        }
+        let port = match port {
+            Some(port) => port
+                .parse::<u16>()
+                .map_err(|_| ProviderError::invalid_request("provider URL has an invalid port"))?,
+            None if secure => 443,
+            None => {
+                return Err(ProviderError::invalid_request(
+                    "provider URL must include an explicit port",
+                ))
+            }
+        };
         if port == 0 {
             return Err(ProviderError::invalid_request(
                 "provider URL cannot use port 0",
@@ -847,19 +1000,31 @@ impl ModeEndpoint {
             host: host.into(),
             port,
             base_path,
+            secure,
         })
     }
 
     pub(crate) fn socket_address(&self) -> String {
-        if self.host == "[::1]" {
-            format!("[::1]:{}", self.port)
+        if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]:{}", self.host, self.port)
         } else {
             format!("{}:{}", self.host, self.port)
         }
     }
 
+    pub(crate) fn tls_host(&self) -> String {
+        self.host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned()
+    }
+
     pub(crate) fn host_header(&self) -> String {
-        format!("{}:{}", self.host, self.port)
+        if (self.secure && self.port == 443) || (!self.secure && self.port == 80) {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
     }
 
     pub(crate) fn base_path(&self) -> &str {

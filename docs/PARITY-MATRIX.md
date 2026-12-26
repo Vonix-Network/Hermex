@@ -17,13 +17,13 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 
 | Area | Status | Evidence |
 |---|---|---|
-| Single binary / installer / update | **partial/in-progress** | p5 working tree: `hermex.exe` hosts CLI+Tauri; `hermex desktop` / `hermex update` drafted; not yet CI/released |
-| CLI top-level commands | **partial** — 32/73 wired, 41 missing | `docs/HERMEX-CLI-PARITY-AUDIT.md` Part 3; 41 refused list below |
-| CLI flags / chat flags / slash commands | **missing/partial** | CLI-P0 wired top-level flags only; slash inventory not yet audited |
-| TUI (banner, editor, history, completion, animated logo) | **partial/missing** | CLI-P0 banner/rustyline/exit summary wired; animated launch logo/banner (OMP-style) missing |
-| Desktop shell (Tauri v2) | **partial** | p4 live: boot 3.36s, zero error log, local roster/branding; remote transport broken; local chat completion broken |
-| Gateway / providers | **broken/missing** | OpenAI/Codex provider setup/login broken on fresh reset; providerless turns now fail fast (p5 draft); many gateway methods/connectors incomplete |
-| Connections / remote SSH | **broken/missing** | local connections + SSH selector UI exist; remote gateway transport (SSH attach/tunnel or URL proxy) not implemented in Tauri; p4 returned empty remote scope |
+| Single binary / installer / update | **partial/in-progress** | p5 merged: unified `hermex.exe` hosts CLI+Tauri (`hermex desktop` / `hermex update`); local MinGW builds need `WebView2Loader.dll` beside the exe; not yet CI/released |
+| CLI top-level commands | **partial** — 48/64 family entries wired + `serve`, `resume`, `portal`, `learning`/`memory-graph`; 20 still refused | `src/cli/families.rs`; list below; `tests/cli_families.rs` 9/9 pass |
+| CLI flags / chat flags / slash commands | **partial** | `ChatArgs` top-level flags wired; REPL slash extensions (`/whoami`, `/profile`, `/context`, `/usage`, `/title`, `/save`, `/compress`, `/reasoning`, `/tools`, `/toolsets`, `/approvals`, `/yolo`, `/verbose`, `/skin`, `/diff`, `/stop`, `/reload`); full upstream slash compare pending |
+| TUI (banner, editor, history, completion, animated logo) | **partial** | `src/cli/repl.rs` OMP-style 20-frame launch logo in interactive TTY + rustyline + exit summary; PTY visual proof pending |
+| Desktop shell (Tauri v2) | **partial** | embedded renderer live: Hermex branding, local roster, Codex chat completes in ~2s (`HELLOUI`, `AGAIN` live via CDP; fix: JS-safe `authority_epoch`); remote roster/API/WS ticket verified over SSH fake harness |
+| Gateway / providers | **partial** | `src/provider/runtime.rs`: all catalog routes + per-mode transport; live Codex `PONG`/`STREAMOK` and desktop turns; signed-out fails fast (~0.4s); other providers not yet live-tested |
+| Connections / remote SSH | **partial** | `desktop/tauri/src/remote.rs`: real OpenSSH `serve --json` launch, `-L` forwards, `/api/profiles` roster (`default` + `Remote Work` verified), remote ticket WS URL, `/api/health` proxy; live remote UI chat still unverified |
 | Rebrand RB-01 / RB-02 / RB-04 | **missing** | `docs/REBRAND-AUDIT.md` §2–6 |
 | Ticket close-button lane | **unknown/external** | separate dispatch, no ticket-channel code in Hermex repo |
 
@@ -59,17 +59,17 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 Audit detail and per-command notes live in `docs/HERMEX-CLI-PARITY-AUDIT.md` Part 3; statuses below
 are the matrix baseline (wired = partial until each is behavior-verified against upstream).
 
-**Refused / missing (41):** `moa`, `fallback`, `browser`, `egress`, `migrate`, `codex-runtime`,
-`proxy`, `lsp`, `whatsapp`, `whatsapp-cloud`, `slack`, `send`, `logout`, `auth`, `pause`, `resume`,
-`peer`, `portal`, `security`, `approvals`, `debug`, `backup`, `import`, `cloud`, `console`,
-`pairing`, `bundles`, `curator`, `pets`, `clipboard`, `computer-use`, `connectors`,
-`connector-transfer`, `insights`, `usage`, `monitoring`, `vault`, `uninstall`, `acp`, `serve`,
-`webapp`.
+**Refused / missing (20):** `cloud`, `codex-runtime`, `computer-use`, `connectors`, `curator`,
+`debug`, `egress`, `migrate`, `peer`, `pets`, `security`, `slack`, `uninstall`, `webapp`,
+`whatsapp`, `connector-transfer`, `lsp`, `proxy`, `send`, `whatsapp-cloud`.
 
-**Wired / partial (32):** `chat`, `model`, `worktree`, `secrets`, `gateway`, `setup`, `status`,
-`cron`, `webhook`, `kanban`, `project`, `hooks`, `doctor`, `verify`, `dump`, `checkpoints`,
-`config`, `skin`, `skills`, `machines`, `plugins`, `memory`, `tools`, `mcp`, `sessions`, `update`,
-`profile`, `completion`, `dashboard`, `desktop`, `logs`, `prompt-size`.
+**Wired / partial (48 family entries + extras):** `acp`, `approvals`, `auth`, `backup`, `browser`,
+`bundles`, `checkpoints`, `clipboard`, `completion`, `config`, `console`, `cron`, `dashboard`,
+`doctor`, `dump`, `fallback`, `gateway`, `desktop`, `hooks`, `import`, `insights`, `journey`,
+`login`, `logout`, `logs`, `mcp`, `memory`, `moa`, `model`, `monitoring`, `pairing`, `pause`,
+`plugins`, `profile`, `prompt-size`, `secrets`, `sessions`, `setup`, `skills`, `skin`, `status`,
+`tools`, `update`, `usage`, `vault`, `verify`, `webhook`, `worktree`, plus candidate extras `chat`,
+`serve`, `resume`, `portal`, `learning`, `memory-graph`, `models`, `pm`, `providers`.
 
 **Port-owned extras (not upstream):** `models`, `pm`, `providers` — verify reserved names/parity.
 
@@ -98,7 +98,7 @@ subcommand differs.
 | Function | Upstream | Hermex | Status | Evidence |
 |---|---|---|---|---|
 | Launch clear + banner | clear screen + banner | compact Hermex banner (CLI-P0) | **partial** | `src/cli/repl.rs`; visual capture pending |
-| Animated launch logo / OMP-style animation | animated logo/banner on launch | none | **missing** | Pargon Dec 25 voice; no animation code |
+| Animated launch logo / OMP-style animation | animated logo/banner on launch | wired in interactive TTY launch | **partial** | `src/cli/repl.rs::play_launch_animation`; PTY visual capture pending |
 | Line editor / history / completion / Ctrl-C/L/D / paste | full TUI editor | rustyline editor wired | **partial** | CLI-P0 tests; live PTY compare pending |
 | Themes/skins | full skin system/prompt | basic skin subset | **partial** | CLI audit `skin` |
 | Exit summary/resume hint | exit summary | wired | **match** | CLI-P0 PTY test |
@@ -109,7 +109,7 @@ subcommand differs.
 |---|---|---|---|---|
 | App launch/connect | Electron desktop boot overlay | Tauri v2: p4 live boot 3.36s, zero errors, Hermex branding | **match (local)** | Venix live p4 log 2026-12-25; p5 watchdog |
 | Local roster/grouping | This computer = local profiles only | fixed p4 (default/hermex/testie under This computer) | **match** | Venix live p4; bridge test |
-| Remote roster/connection | remote/SSH gateway attach + roster | p4 empty scope → remote stuck "Loading…", no agents; Tauri has no remote transport | **broken/missing** | Pargon verbatim Dec 25; bridge log only conn:local |
+| Remote roster/connection | remote/SSH gateway attach + roster | real SSH `serve --json` + `-L` tunnels; roster/WS ticket/API verified via fake-ssh harness | **partial** | live CDP invoke 2026-12-26: `hermes:remote:roster` → `default` + `Remote Work`; `hermes:remote:api /api/health` → ok; live remote chat UI pending |
 | Remote chat | end-to-end remote gateway | connection failed / never connects | **missing** | "remote doesn't appear to be able to connect" |
 | SSH setup selector | Hermex/Hermes target selection | added p4 in both SSH forms | **match UI / transport missing** | p4 renderer artifact + tests |
 | Local chat send → reply | streamed turn completes | `hi` stuck "Waiting for response", never completes | **broken** | Venix live p4; p5 fail-fast draft |

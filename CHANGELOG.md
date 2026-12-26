@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- **Provider runtime for every catalog provider**: CLI chat, cron, delegate, and the embedded
+  gateway now resolve real hosted providers through `src/provider/runtime.rs` — catalog slugs and
+  aliases (`openai` → `openai-api`, `codex` → `openai-codex`, `google` → `gemini`, …), per-mode
+  request encoding/decoding with verified-TLS HTTPS transport (`codex_responses`,
+  `anthropic_messages`, `google_generate`, `openai_chat`, Ollama), and profile credential lookup
+  (`.env`, process env, `auth.json`, credential pool). OpenAI/Codex, Nous, Anthropic, OpenRouter,
+  DeepSeek, Gemini, xAI, Z.AI/Kimi and custom endpoints are selectable with `hermex model set`
+  (`model set` now accepts catalog providers) and `hermex -z ... --provider <slug>`.
+- **OpenAI Codex login (device code + Codex CLI adoption)**: `hermex auth add openai-codex --type oauth`
+  runs the OpenAI device-authorization flow (`auth.openai.com/api/accounts/deviceauth/*`, token
+  exchange at `/oauth/token`) or adopts an existing valid `~/.codex/auth.json` session, stores nested
+  tokens in `%USERPROFILE%\.hermex\auth.json`, activates the provider, and selects an account-visible
+  Codex model from `/backend-api/codex/models` (e.g. `gpt-6-luna`) instead of an unavailable catalog
+  default. Codex turns force streaming (`store:false`, `stream:true`) and refresh expiring tokens;
+  signed-out turns fail immediately with `hermex auth add openai-codex --type oauth` guidance.
+  Verified live: `hermex -z "Reply with exactly one word: PONG" --provider openai-codex` → `PONG`
+  in ~1.1s; signed-out run exits in ~0.4s with the login message.
+- **CLI `auth` / `logout` / `login`**: `hermex auth {add,list,remove,reset,priority,refresh,status,logout,disconnect,upgrade}`
+  is wired to the pooled credential store and OAuth device flows (Codex, Nous, xAI, OpenRouter PKCE),
+  `hermex logout [--provider]` clears stored credentials and resets the model provider, and the
+  deprecated `hermex login` prints upstream's deprecation notice. Desktop `/api/providers/oauth`
+  reports stored sign-in state and starts the Codex device flow for the Providers screen.
+- **Command families wired to real implementations**: `hermex moa` (preset list/configure/delete
+  normalized through `moa::normalize_moa_config`), `hermex fallback` (chain list/add/remove/clear
+  and live `check` against route + credential resolution), `hermex approvals {test,suggest}`
+  (dry-run approval verdicts via `ApprovalPolicy`, allowlist proposals), `hermex monitoring status`
+  (gateway health export / OTLP posture), `hermex insights` (session usage aggregation over the
+  session store), `hermex bundles {list,show,create,delete,reload}` (YAML skill bundles with
+  `HERMES_BUNDLES_DIR` override), `hermex clipboard image --out <path>` (PowerShell clipboard PNG on
+  Windows, wl-paste/xclip on Linux), `hermex console` (curated command REPL), and `hermex acp`
+  (Agent Client Protocol stdio adapter with `--version/--check/--setup`).
+- **Desktop chat completion fix (JS-safe authority epoch)**: gateway `authority_epoch` values are now
+  generated within JavaScript's safe-integer range (`2^53 - 1`). The desktop renderer validates the
+  epoch stamp as a safe integer and previously dropped `message.start`/`message.complete` frames for
+  large u64 epochs, leaving chat replies stuck on "Waiting for response"/"Working" even though deltas
+  arrived. Verified live in the embedded desktop window: two Codex turns now complete with rendered
+  replies in ~2s.
+- **More command families wired**: `hermex browser {close-profile,export-signins}` (real-profile
+  browser detection/process close; consent-gated sign-in export), `hermex pairing {list,approve,revoke,clear-pending}`
+  over the gateway pairing store, `hermex webhook {subscribe,list,remove,test}` with HMAC signing and
+  route metadata, `hermex vault {add,list,rm,sources,key}` over the local Fernet-encrypted vault
+  (hidden password prompts, metadata-only listing), `hermex journey|learning|memory-graph {list,delete,edit}`
+  with `--json` graph payload of learned skills + MEMORY/USER cards, and `hermex portal {login,info,open,tools}`
+  (Nous Portal auth via the OAuth device flow + Tool Gateway summary).
+- **Headless `hermex serve` + SSH remote transport**: `hermex serve` runs the REST API and gateway
+  WebSocket on loopback with a bearer token and a `/api/remote/ticket` endpoint; Desktop SSH
+  connections (`desktop/tauri/src/remote.rs` + bridge) start `hermex serve` over OpenSSH, forward both
+  loopback ports, load the remote profile roster, proxy remote REST calls and mint remote WebSocket
+  tickets, while local profiles stay under This computer.
+
 ## v1.1.0-p5-rs (upstream v1.1.0, commit 064c0c9df2d1df27a813b5978bcd11fd757dcb2d)
 
 - **ONE hermex.exe (single-binary distribution)**: the Windows release now ships exactly one

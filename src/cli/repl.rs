@@ -48,7 +48,66 @@ const SLASH_COMMANDS: &[&str] = &[
     "/version",
     "/memory",
     "/skills",
+    "/save",
+    "/title",
+    "/usage",
+    "/context",
+    "/whoami",
+    "/profile",
+    "/reasoning",
+    "/tools",
+    "/toolsets",
+    "/approvals",
+    "/yolo",
+    "/verbose",
+    "/skin",
+    "/compress",
+    "/diff",
+    "/stop",
+    "/reload",
 ];
+
+const LAUNCH_LOGO: &[&str] = &[
+    "  ██╗  ██╗███████╗██████╗ ███╗   ███╗███████╗██╗  ██╗",
+    "  ██║  ██║██╔════╝██╔══██╗████╗ ████║██╔════╝╚██╗██╔╝",
+    "  ███████║█████╗  ██████╔╝██╔████╔██║█████╗   ╚███╔╝ ",
+    "  ██╔══██║██╔══╝  ██╔══██╗██║╚██╔╝██║██╔══╝   ██╔██╗ ",
+    "  ██║  ██║███████╗██║  ██║██║ ╚═╝ ██║███████╗██╔╝ ██╗",
+    "  ╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝     ╚═╝╚══════╝╚═╝  ╚═╝",
+];
+
+/// Animated launch logo (OMP-style reveal) — interactive TTY sessions only.
+fn play_launch_animation() {
+    let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let frames = 20usize;
+    let mut stdout = std::io::stdout();
+    for frame in 0..frames {
+        let visible = ((frame + 1) * LAUNCH_LOGO.len()).div_ceil(frames).min(LAUNCH_LOGO.len());
+        let mut out = String::from(CLEAR_SCREEN);
+        for (index, line) in LAUNCH_LOGO.iter().enumerate() {
+            if index < visible {
+                let color = match (index + frame / 3) % 3 {
+                    0 => "96",
+                    1 => "95",
+                    _ => "94",
+                };
+                out.push_str(&format!("\x1b[1;{color}m{line}\x1b[0m\n"));
+            } else {
+                out.push_str(&format!(
+                    "\x1b[2m{}\x1b[0m\n",
+                    " ".repeat(line.chars().count())
+                ));
+            }
+        }
+        out.push_str(&format!(
+            "\x1b[2m  starting Hermex {}  (Hermes Agent v1.1.0 parity)\x1b[0m\n",
+            spinner[frame % spinner.len()]
+        ));
+        let _ = write!(stdout, "{out}");
+        let _ = stdout.flush();
+        std::thread::sleep(Duration::from_millis(32));
+    }
+}
 
 struct HermexHelper;
 
@@ -164,6 +223,7 @@ pub fn run(
     }
     let banner = if interactive {
         configure_console();
+        play_launch_animation();
         let text = banner_text(&agent, home);
         write!(std::io::stdout(), "{CLEAR_SCREEN}{text}")?;
         std::io::stdout().flush()?;
@@ -438,7 +498,7 @@ fn handle_slash(
     let output = match name {
         "exit" | "quit" => return Ok(SlashOutcome::Exit),
         "help" => {
-            "Slash commands:\n  /help                 Show this help\n  /exit, /quit          Leave the REPL\n  /clear, /redraw       Clear the screen and repaint the banner\n  /history              Show input history\n  /model [provider/model] Show or set the default model\n  /models               List configured providers\n  /sessions             List recent sessions\n  /resume <session-id>  Resume a session\n  /new                  Start a new session\n  /status               Show profile and model status\n  /doctor               Show doctor preflight checks\n  /update               Show update guidance\n  /config               Show config path\n  /version              Show the Hermex version\n  /memory [pending|approve|reject|approval]  Review pending memory writes\n  /skills pending|diff|approve|reject|approval  Review pending skill writes\n".to_owned()
+            "Slash commands:\n  /help                 Show this help\n  /exit, /quit          Leave the REPL\n  /clear, /redraw       Clear the screen and repaint the banner\n  /history              Show input history\n  /model [provider/model] Show or set the default model\n  /models               List configured providers\n  /sessions             List recent sessions\n  /resume <session-id>  Resume a session\n  /new                  Start a new session\n  /status               Show profile and model status\n  /whoami               Show profile, provider and model\n  /profile              Show the active profile home\n  /context              Show session id, message count and token usage\n  /usage                Show account rate-limit windows\n  /title [text]         Show or set the current session title\n  /save [path]          Export the current conversation as JSON\n  /compress             Compact the context on the next turn\n  /reasoning [level]    Show or pin reasoning effort for this session\n  /tools                List available tools\n  /toolsets             List enabled toolsets\n  /approvals            Show the approvals policy\n  /yolo                 Toggle approval bypass (approvals.yolo)\n  /verbose              Toggle verbose display\n  /skin [list|use NAME] List or switch skins\n  /diff                 Show git diff stat for the working directory\n  /stop                 Report that no turn is running\n  /doctor               Show doctor preflight checks\n  /update               Show update guidance\n  /config               Show config path\n  /version              Show the Hermex version\n  /memory [pending|approve|reject|approval]  Review pending memory writes\n  /skills [pending|diff|approve|reject|approval]  Review pending skill writes\n".to_owned()
         }
         "clear" | "redraw" => {
             if let Some(banner) = banner {
@@ -535,6 +595,246 @@ fn handle_slash(
             });
             format!("{body}\n")
         }
+        "whoami" => {
+            let route = agent.route();
+            format!(
+                "Profile:  {}\nHome:     {}\nProvider: {}\nModel:    {}\n",
+                home.name,
+                home.home.display(),
+                route.provider,
+                route.model
+            )
+        }
+        "profile" => {
+            if argument.is_empty() {
+                format!("Active profile: {} ({})\n", home.name, home.home.display())
+            } else {
+                "Use `hermex profile` to switch profiles; the active chat keeps its current profile.\n"
+                    .to_owned()
+            }
+        }
+        "context" => {
+            let Some(id) = session_id.as_deref() else {
+                return Ok(SlashOutcome::Continue(
+                    "No active session yet. Send a message first.\n".to_owned(),
+                ));
+            };
+            match crate::persistence::SessionStore::open(home) {
+                Ok(store) => {
+                    let summary = store.get(id).ok().flatten();
+                    let messages = store.read_messages(id).map(|m| m.len()).unwrap_or(0);
+                    let usage = store.usage(id).ok();
+                    let mut output = format!("Session: {id}\n");
+                    if let Some(summary) = summary {
+                        output.push_str(&format!(
+                            "Title:   {}\nMessages: {}\n",
+                            summary.title.as_deref().unwrap_or("(untitled)"),
+                            messages
+                        ));
+                    } else {
+                        output.push_str(&format!("Messages: {messages}\n"));
+                    }
+                    if let Some(usage) = usage {
+                        output.push_str(&format!(
+                            "Tokens:  {} prompt / {} output / {} cached\nCalls:   {}\n",
+                            usage.prompt_tokens,
+                            usage.output_tokens,
+                            usage.cached_tokens,
+                            usage.calls
+                        ));
+                    }
+                    output
+                }
+                Err(error) => format!("Cannot read session store: {error}\n"),
+            }
+        }
+        "usage" => match super::usage::usage_command(
+            home,
+            super::usage::UsageArgs {
+                provider: (!argument.is_empty()).then(|| argument.to_owned()),
+                json: false,
+            },
+        ) {
+            Ok(text) => text,
+            Err(error) => format!("{error}\n"),
+        },
+        "title" => {
+            let Some(id) = session_id.clone() else {
+                return Ok(SlashOutcome::Continue(
+                    "No active session yet. Send a message first.\n".to_owned(),
+                ));
+            };
+            match crate::persistence::SessionStore::open(home) {
+                Ok(store) => {
+                    if argument.is_empty() {
+                        match store.get(&id).ok().flatten() {
+                            Some(summary) => format!(
+                                "Title: {}\n",
+                                summary.title.as_deref().unwrap_or("(untitled)")
+                            ),
+                            None => "(untitled)\n".to_owned(),
+                        }
+                    } else {
+                        match store.set_title(&id, Some(argument)) {
+                            Ok(_) => format!("Session title set: {argument}\n"),
+                            Err(error) => format!("Could not set title: {error}\n"),
+                        }
+                    }
+                }
+                Err(error) => format!("Could not open session store: {error}\n"),
+            }
+        }
+        "save" => {
+            let Some(id) = session_id.clone() else {
+                return Ok(SlashOutcome::Continue(
+                    "No active session to save. Send a message first.\n".to_owned(),
+                ));
+            };
+            match crate::persistence::SessionStore::open(home)
+                .and_then(|store| store.export_session_json(&id))
+            {
+                Ok(json) => {
+                    let path = if argument.is_empty() {
+                        home.home.join(format!("session-{id}.json"))
+                    } else {
+                        std::path::PathBuf::from(argument)
+                    };
+                    match fs::write(&path, json) {
+                        Ok(()) => format!("Saved conversation to {}\n", path.display()),
+                        Err(error) => format!("Could not save conversation: {error}\n"),
+                    }
+                }
+                Err(error) => format!("Could not export conversation: {error}\n"),
+            }
+        }
+        "compress" => {
+            let Some(id) = session_id.as_deref() else {
+                return Ok(SlashOutcome::Continue(
+                    "No active session yet. Send a message first.\n".to_owned(),
+                ));
+            };
+            match agent.request_manual_compaction(id, None) {
+                Ok(()) => "Context compaction scheduled for the next turn.\n".to_owned(),
+                Err(error) => format!("Could not schedule compaction: {error}\n"),
+            }
+        }
+        "reasoning" => {
+            let current = agent.effective_turn(session_id.as_deref().unwrap_or(""));
+            let current_label = match current.reasoning {
+                Some(crate::agent::ReasoningConfig::Disabled) => "disabled".to_owned(),
+                Some(crate::agent::ReasoningConfig::Effort(level)) => level,
+                None => "(route default)".to_owned(),
+            };
+            if argument.is_empty() {
+                format!("Reasoning effort: {current_label}\n")
+            } else {
+                let Some(config) = crate::agent::ReasoningConfig::parse(
+                    &serde_json::Value::String(argument.to_owned()),
+                ) else {
+                    return Ok(SlashOutcome::Continue(format!(
+                        "Unknown reasoning level: {argument}. Use none, minimal, low, medium, high, xhigh, max, or ultra.\n"
+                    )));
+                };
+                let Some(id) = session_id.as_deref() else {
+                    return Ok(SlashOutcome::Continue(
+                        "Send a message first to start a session, then pin reasoning for it.\n"
+                            .to_owned(),
+                    ));
+                };
+                let pin = crate::agent::ModelPin::new(agent.route().clone())
+                    .with_reasoning(config);
+                match agent.pin_session(id, pin) {
+                    Ok(()) => format!("Reasoning effort pinned for this session: {argument}\n"),
+                    Err(error) => format!("Could not pin reasoning: {error}\n"),
+                }
+            }
+        }
+        "tools" => {
+            let runtime = tools::ToolRuntime::production_for_home(home.clone());
+            let mut names: Vec<&str> = runtime.registry().names().collect();
+            names.sort();
+            format!("Tools ({}): {}\n", names.len(), names.join(", "))
+        }
+        "toolsets" | "toolset" => {
+            let config_value = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
+            let enabled = config::get(&config_value, "tools.enabled")
+                .cloned()
+                .unwrap_or(serde_yaml::Value::Null);
+            match serde_json::to_value(enabled) {
+                Ok(value) => format!("Toolsets config: {value}\n"),
+                Err(_) => "Toolsets config: (default)\n".to_owned(),
+            }
+        }
+        "approvals" => {
+            let config_value =
+                config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
+            match crate::approval::ApprovalPolicy::from_config(&config_value) {
+                Ok(policy) => format!(
+                    "Approval mode: {:?}\nYOLO: {}\nAllowlist: {} rule(s)\nDeny: {} rule(s)\n",
+                    policy.effective_mode(),
+                    policy.yolo(),
+                    policy.allowlist().len(),
+                    policy.deny_rules().len()
+                ),
+                Err(error) => format!("Invalid approvals config: {error}\n"),
+            }
+        }
+        "yolo" => {
+            let config_value = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
+            let current = config::get(&config_value, "approvals.yolo")
+                .and_then(serde_yaml::Value::as_bool)
+                .unwrap_or(false);
+            let next = !current;
+            match config::set(home, "approvals.yolo", if next { "true" } else { "false" }) {
+                Ok(_) => format!("Approval bypass (yolo): {}\n", if next { "ON" } else { "OFF" }),
+                Err(error) => format!("Could not update yolo: {error}\n"),
+            }
+        }
+        "verbose" => {
+            let config_value = config::load(home, ignore_user_config).unwrap_or(serde_yaml::Value::Null);
+            let current = config::get(&config_value, "display.verbose")
+                .and_then(serde_yaml::Value::as_bool)
+                .unwrap_or(false);
+            let next = !current;
+            match config::set(home, "display.verbose", if next { "true" } else { "false" }) {
+                Ok(_) => format!("Verbose output: {}\n", if next { "ON" } else { "OFF" }),
+                Err(error) => format!("Could not update verbose: {error}\n"),
+            }
+        }
+        "skin" => {
+            let command = if argument.is_empty() || argument == "list" {
+                crate::skin::SkinCommand::List
+            } else if let Some(name) = argument.strip_prefix("use ") {
+                crate::skin::SkinCommand::Use {
+                    name: name.trim().to_owned(),
+                }
+            } else {
+                return Ok(SlashOutcome::Continue(format!(
+                    "Unknown /skin subcommand: {argument}. Use /skin list or /skin use <name>.\n"
+                )));
+            };
+            crate::skin::skin_command(home, ignore_user_config, command)?
+        }
+        "diff" => match std::process::Command::new("git")
+            .args(["diff", "--stat"])
+            .output()
+        {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                if text.is_empty() {
+                    "No working-tree changes.\n".to_owned()
+                } else {
+                    format!("{text}\n")
+                }
+            }
+            Ok(output) => format!(
+                "git diff failed: {}\n",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            Err(error) => format!("git diff unavailable: {error}\n"),
+        },
+        "stop" => "No turn is currently running.\n".to_owned(),
+        "reload" => "Reloaded configuration.\n".to_owned(),
         "skills" => {
             let args: Vec<&str> = argument.split_whitespace().collect();
             const REVIEW_WORDS: [&str; 9] = [

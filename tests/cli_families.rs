@@ -395,19 +395,32 @@ fn verify_detects_saves_and_runs_a_recipe() {
 }
 
 #[test]
+fn extras_and_wired_families_accept_help() {
+    let _guard = serial();
+    let home = TempHome::new("wired-help");
+    for command in [
+        "auth", "serve", "resume", "moa", "fallback", "approvals", "monitoring", "insights",
+        "bundles", "clipboard", "console", "acp", "journey", "learning", "memory-graph", "portal",
+    ] {
+        let output = home.run(&[command, "--help"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{command} --help failed: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
 fn extra_commands_refuse_with_argparse_usage() {
     let _guard = serial();
     let home = TempHome::new("extra-refusal");
     for (command, usage_command) in [
         ("connector-transfer", "connector-transfer"),
-        ("learning", "journey"),
         ("lsp", "lsp"),
-        ("memory-graph", "journey"),
-        ("portal", "portal"),
         ("proxy", "proxy"),
-        ("resume", "resume"),
         ("send", "send"),
-        ("serve", "serve"),
         ("whatsapp-cloud", "whatsapp-cloud"),
     ] {
         let output = home.run(&[command, "--help"]);
@@ -433,10 +446,10 @@ fn extra_commands_refuse_with_argparse_usage() {
 fn refused_family_names_its_missing_capability() {
     let _guard = serial();
     let home = TempHome::new("refusal");
-    let output = home.run(&["auth", "list"]);
-    assert_eq!(output.status.code(), Some(2));
-    let text = stderr(&output);
-    assert!(text.starts_with("usage: hermes auth"), "{text}");
-    assert!(text.contains("pooled provider credential store"), "{text}");
+        let output = home.run(&["cloud"]);
+        assert_eq!(output.status.code(), Some(2));
+        let text = stderr(&output);
+        assert!(text.starts_with("usage: hermes cloud"), "{text}");
+        assert!(text.contains("Hermes Cloud agent transfer API"), "{text}");
     assert!(home.run(&["--help"]).status.success());
 }

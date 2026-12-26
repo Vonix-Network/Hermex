@@ -19,6 +19,7 @@ pub mod ollama;
 pub mod openai_responses;
 pub mod plugin;
 pub mod resilience;
+pub mod runtime;
 pub mod vertex;
 
 pub use api_mode::azure_foundry;
@@ -1487,8 +1488,15 @@ pub fn resolve_route_with_base_url(
             "no provider is configured; pass --provider mock for a local deterministic run".into(),
         ));
     }
+    provider = runtime::canonical_provider(&provider);
     let model = if model.is_empty() {
-        registry.default_model(&provider)?.to_owned()
+        match registry.default_model(&provider) {
+            Ok(default) => default.to_owned(),
+            Err(error) => match catalog::default_model(&provider) {
+                Some(default) => default.to_owned(),
+                None => return Err(error),
+            },
+        }
     } else {
         model
     };
@@ -1497,7 +1505,13 @@ pub fn resolve_route_with_base_url(
         model,
         base_url: (!base_url.is_empty()).then_some(base_url),
     };
-    registry.validate_route(&route)?;
+    if let Err(error) = registry.validate_route(&route) {
+        if runtime::supports(&route.provider) {
+            runtime::validate_route(&route)?;
+        } else {
+            return Err(error);
+        }
+    }
     Ok(route)
 }
 

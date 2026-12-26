@@ -418,7 +418,7 @@ impl WebServer {
         // One startup line: the operator needs the credential, and it must never be logged again.
         if !state.config.quiet_startup {
             println!(
-                "hermes web server listening on http://{local_addr} (profile {}); access token: {token}",
+                "hermex web server listening on http://{local_addr} (profile {}); access token: {token}",
                 state.config.profile.name
             );
         }

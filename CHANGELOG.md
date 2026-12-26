@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Installed-binary verification + installer loader fix**: `packaging/windows/install.ps1`
+  now copies `WebView2Loader.dll` beside `hermex.exe` when the build produced one (GNU/MinGW Tauri
+  builds link it dynamically; MSVC builds do not), so `hermex desktop` launches from
+  `%LOCALAPPDATA%\Programs\Hermex` on local builds. Verified by rebuilding the unified binary,
+  running `install.ps1 -Source <release exe>`, then on the installed `hermex.exe`: `auth add
+  openai-codex --type oauth` imported `~/.codex/auth.json`, final installed CLI `-z "Reply with
+  exactly one word: FINALOK"` returned `FINALOK` (~6.3s), and the final installed desktop rendered
+  `FINALUI` for a live Codex turn (~4s, zero console errors; `hermex web server listening` log).
+  Also branded remaining server/process error
+  strings (`hermex web server listening`, `hermex chat --tools`, `hermex gateway start`,
+  `hermex gateway restart` guidance).
 - **Full CLI parity — all 64 family entries + extras wired**: `cloud`, `connectors`,
   `connector-transfer`, `computer-use`, `curator`, `egress`, `migrate`, `peer`, `pets`, `security`,
   `uninstall`, `webapp`, `whatsapp`, `whatsapp-cloud`, `lsp`, `proxy`, `send`, plus `home migrate`

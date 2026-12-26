@@ -127,6 +127,22 @@ if ($Source.TrimEnd('\').ToLowerInvariant() -ne $TargetExe.TrimEnd('\').ToLowerI
     Copy-Item -LiteralPath $Source -Destination $TargetExe -Force
 }
 Write-Host "Installed $TargetExe"
+# GNU/MinGW Tauri builds link WebView2Loader.dll dynamically; MSVC builds do not. Copy the loader
+# next to hermex.exe when the build produced one so desktop works from the installed location.
+$loaderCandidates = @(
+    (Join-Path (Split-Path -Parent $Source) "WebView2Loader.dll"),
+    (Join-Path $PSScriptRoot "WebView2Loader.dll")
+)
+foreach ($loader in $loaderCandidates) {
+    if (Test-Path -LiteralPath $loader -PathType Leaf) {
+        $loaderTarget = Join-Path $InstallDir "WebView2Loader.dll"
+        if ($loader.TrimEnd('\').ToLowerInvariant() -ne $loaderTarget.TrimEnd('\').ToLowerInvariant()) {
+            Copy-Item -LiteralPath $loader -Destination $loaderTarget -Force
+        }
+        Write-Host "Installed WebView2Loader.dll beside $ExeName"
+        break
+    }
+}
 # Single-binary migration: remove the legacy separate desktop executable if an older kit left it.
 foreach ($legacy in @((Join-Path $InstallDir "hermex-desktop.exe"), (Join-Path $InstallDir "hermex-desktop.exe.prev"))) {
     if (Test-Path -LiteralPath $legacy -PathType Leaf) {

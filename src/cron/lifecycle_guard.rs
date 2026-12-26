@@ -35,7 +35,7 @@ pub const WORKER_TIMEOUT_S: f64 = 5.0;
 const GENERIC_REJECTION: &str =
     "Blocked: cron job contains a gateway lifecycle command or persistent \
 launchctl submit operation. This is blocked to prevent agent-driven SIGTERM-respawn loops under \
-launchd/systemd supervision (#30719). Run `hermes gateway restart` from a shell outside the \
+launchd/systemd supervision (#30719). Run `hermex gateway restart` from a shell outside the \
 running gateway instead.";
 
 const REFUSAL_PREFIX: &str =

@@ -1764,7 +1764,7 @@ fn terminal_handler(context: &ToolContext, arguments: &Value) -> Result<Value, T
                 return Err(ToolError::new(
                     ToolErrorCode::ProviderUnavailable,
                     format!(
-                        "timeout {requested}s exceeds the {FOREGROUND_MAX_TIMEOUT_SECONDS}s foreground maximum, and this one-call CLI runtime cannot own the promoted background process; use a shorter timeout or `hermes chat --tools`"
+                        "timeout {requested}s exceeds the {FOREGROUND_MAX_TIMEOUT_SECONDS}s foreground maximum, and this one-call CLI runtime cannot own the promoted background process; use a shorter timeout or `hermex chat --tools`"
                     ),
                 ));
             }
@@ -1788,7 +1788,7 @@ fn terminal_handler(context: &ToolContext, arguments: &Value) -> Result<Value, T
     if !context.background_processes_allowed() {
         return Err(ToolError::new(
             ToolErrorCode::ProviderUnavailable,
-            "terminal background processes require a persistent agent runtime; this one-call CLI runtime is torn down when the call returns. Use `hermes chat --tools` to spawn and manage a background process.",
+            "terminal background processes require a persistent agent runtime; this one-call CLI runtime is torn down when the call returns. Use `hermex chat --tools` to spawn and manage a background process.",
         ));
     }
     // A heartbeat rides the completion-delivery path, so it implies notify.

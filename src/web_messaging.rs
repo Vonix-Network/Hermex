@@ -332,7 +332,7 @@ fn platforms_get(request: &Request, home: &ProfileHome) -> Response {
         &json!({
             "signature": signature(home),
             "env_path": home.env_path().to_string_lossy(),
-            "gateway_start_command": format!("hermes gateway start --profile {}", home.name),
+            "gateway_start_command": format!("hermex gateway start --profile {}", home.name),
             "platforms": platforms,
             "available": [],
         }),

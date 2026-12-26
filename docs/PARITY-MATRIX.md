@@ -18,7 +18,7 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 | Area | Status | Evidence |
 |---|---|---|
 | Single binary / installer / update | **partial/in-progress** | p5 merged: unified `hermex.exe` hosts CLI+Tauri (`hermex desktop` / `hermex update`); local MinGW builds need `WebView2Loader.dll` beside the exe; not yet CI/released |
-| CLI top-level commands | **partial** — 48/64 family entries wired + `serve`, `resume`, `portal`, `learning`/`memory-graph`; 20 still refused | `src/cli/families.rs`; list below; `tests/cli_families.rs` 9/9 pass |
+| CLI top-level commands | **partial** — 51/64 family entries wired + `serve`, `resume`, `portal`, `learning`/`memory-graph`; 17 still refused | `src/cli/families.rs`; list below; `tests/cli_families.rs` 9/9 pass |
 | CLI flags / chat flags / slash commands | **partial** | `ChatArgs` top-level flags wired; REPL slash extensions (`/whoami`, `/profile`, `/context`, `/usage`, `/title`, `/save`, `/compress`, `/reasoning`, `/tools`, `/toolsets`, `/approvals`, `/yolo`, `/verbose`, `/skin`, `/diff`, `/stop`, `/reload`); full upstream slash compare pending |
 | TUI (banner, editor, history, completion, animated logo) | **partial** | `src/cli/repl.rs` OMP-style 20-frame launch logo in interactive TTY + rustyline + exit summary; PTY visual proof pending |
 | Desktop shell (Tauri v2) | **partial** | embedded renderer live: Hermex branding, local roster, Codex chat completes in ~2s (`HELLOUI`, `AGAIN` live via CDP; fix: JS-safe `authority_epoch`); remote roster/API/WS ticket verified over SSH fake harness |
@@ -59,17 +59,18 @@ wrong), **missing** (absent/refused), **unknown** (not yet audited on this row).
 Audit detail and per-command notes live in `docs/HERMEX-CLI-PARITY-AUDIT.md` Part 3; statuses below
 are the matrix baseline (wired = partial until each is behavior-verified against upstream).
 
-**Refused / missing (20):** `cloud`, `codex-runtime`, `computer-use`, `connectors`, `curator`,
-`debug`, `egress`, `migrate`, `peer`, `pets`, `security`, `slack`, `uninstall`, `webapp`,
-`whatsapp`, `connector-transfer`, `lsp`, `proxy`, `send`, `whatsapp-cloud`.
+**Refused / missing (17):** `cloud`, `computer-use`, `connectors`, `curator`, `egress`, `migrate`,
+`peer`, `pets`, `security`, `uninstall`, `webapp`, `whatsapp`, `connector-transfer`, `lsp`, `proxy`,
+`send`, `whatsapp-cloud`.
 
-**Wired / partial (48 family entries + extras):** `acp`, `approvals`, `auth`, `backup`, `browser`,
-`bundles`, `checkpoints`, `clipboard`, `completion`, `config`, `console`, `cron`, `dashboard`,
-`doctor`, `dump`, `fallback`, `gateway`, `desktop`, `hooks`, `import`, `insights`, `journey`,
-`login`, `logout`, `logs`, `mcp`, `memory`, `moa`, `model`, `monitoring`, `pairing`, `pause`,
-`plugins`, `profile`, `prompt-size`, `secrets`, `sessions`, `setup`, `skills`, `skin`, `status`,
-`tools`, `update`, `usage`, `vault`, `verify`, `webhook`, `worktree`, plus candidate extras `chat`,
-`serve`, `resume`, `portal`, `learning`, `memory-graph`, `models`, `pm`, `providers`.
+**Wired / partial (51 family entries + extras):** `acp`, `approvals`, `auth`, `backup`, `browser`,
+`bundles`, `checkpoints`, `clipboard`, `codex-runtime`, `completion`, `config`, `console`, `cron`,
+`dashboard`, `debug`, `doctor`, `dump`, `fallback`, `gateway`, `desktop`, `hooks`, `import`,
+`insights`, `journey`, `login`, `logout`, `logs`, `mcp`, `memory`, `moa`, `model`, `monitoring`,
+`pairing`, `pause`, `plugins`, `profile`, `prompt-size`, `secrets`, `sessions`, `setup`, `skills`,
+`skin`, `slack`, `status`, `tools`, `update`, `usage`, `vault`, `verify`, `webhook`, `worktree`,
+plus candidate extras `chat`, `serve`, `resume`, `portal`, `learning`, `memory-graph`, `models`,
+`pm`, `providers`.
 
 **Port-owned extras (not upstream):** `models`, `pm`, `providers` — verify reserved names/parity.
 

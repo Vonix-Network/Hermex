@@ -91,12 +91,7 @@ pub const FAMILIES: &[Family] = &[
         "Hermes Cloud agent transfer API",
         "usage: hermes cloud [-h] {list,transfer,undo} ...",
     ),
-    refused(
-        "codex_runtime.py",
-        "codex-runtime",
-        "codex app-server runtime management",
-        "usage: hermes codex-runtime [-h] {migrate} ...",
-    ),
+    wired("codex_runtime.py", "codex-runtime"),
     wired("completion.py", "completion"),
     refused(
         "computer_use.py",
@@ -126,12 +121,7 @@ pub const FAMILIES: &[Family] = &[
         "usage: hermes curator [-h]\n                      {status,usage,run,pause,resume,pin,unpin,lock,unlock,list-unmanaged,adopt,restore,list-archived,archive,prune,backup,rollback,ledger,purge} ...",
     ),
     wired("dashboard.py", "dashboard"),
-    refused(
-        "debug.py",
-        "debug",
-        "debug report upload/delete service",
-        "usage: hermes debug [-h] {share,delete} ...",
-    ),
+    wired("debug.py", "debug"),
     wired("doctor.py", "doctor"),
     wired("dump.py", "dump"),
     refused(
@@ -189,12 +179,7 @@ pub const FAMILIES: &[Family] = &[
     wired("setup.py", "setup"),
     wired("skills.py", "skills"),
     wired("skin.py", "skin"),
-    refused(
-        "slack.py",
-        "slack",
-        "Slack app manifest generation",
-        "usage: hermes slack [-h] {manifest} ...",
-    ),
+    wired("slack.py", "slack"),
     wired("status.py", "status"),
     wired("tools.py", "tools"),
     refused(

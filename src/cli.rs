@@ -209,6 +209,12 @@ pub enum Command {
     Journey(extras::JourneyArgs),
     /// Set up Nous Portal (login, model pick, Tool Gateway)
     Portal(extras::PortalArgs),
+    /// Slack integration helpers (manifest generation)
+    Slack(extras::SlackArgs),
+    /// Debug utilities for Hermex (allowlisted debug report)
+    Debug(extras::DebugArgs),
+    /// Manage the optional codex app-server runtime (migrate MCP config)
+    CodexRuntime(extras::CodexRuntimeArgs),
 }
 
 #[derive(Debug, Args)]
@@ -1145,6 +1151,11 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Vault(args)) => extras::vault_command(&home, ignore_user_config, args),
         Some(Command::Journey(args)) => extras::journey_command(&home, args),
         Some(Command::Portal(args)) => extras::portal_command(&home, ignore_user_config, args),
+        Some(Command::Slack(args)) => extras::slack_command(&home, args),
+        Some(Command::Debug(args)) => extras::debug_command(&home, ignore_user_config, args),
+        Some(Command::CodexRuntime(args)) => {
+            extras::codex_runtime_command(&home, ignore_user_config, args)
+        }
     }
 }
 

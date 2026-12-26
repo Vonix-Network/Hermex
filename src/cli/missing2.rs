@@ -744,7 +744,7 @@ fn migrate_relay(home: &ProfileHome, no_validate: bool) -> Result<String, AppErr
     fs::write(&env_path, next)?;
     let _ = no_validate;
     Ok(format!(
-        "Converted {} legacy relay exporter variable(s) into {}\n  hermes gateway restart is required to pick up the generated relay-plugins.toml.\n",
+        "Converted {} legacy relay exporter variable(s) into {}\n  hermex gateway restart is required to pick up the generated relay-plugins.toml.\n",
         exported.len(),
         config_path.display()
     ))

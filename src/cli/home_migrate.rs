@@ -140,7 +140,7 @@ pub fn home_command(args: HomeArgs) -> Result<String, AppError> {
             let dest = to.unwrap_or_else(|| base.join(".hermex"));
             if !source.is_dir() {
                 return Err(AppError::InvalidInput(format!(
-                    "legacy Hermes home not found: {}",
+                    "legacy upstream home not found: {}",
                     source.display()
                 )));
             }
@@ -188,7 +188,7 @@ pub fn home_command(args: HomeArgs) -> Result<String, AppError> {
             }
             let mut out = String::new();
             out.push_str(&format!(
-                "{}Hermes home migration: {} -> {}\n",
+                "{}Hermex home migration from legacy profile: {} -> {}\n",
                 if dry_run { "(dry run) " } else { "" },
                 source.display(),
                 dest.display()

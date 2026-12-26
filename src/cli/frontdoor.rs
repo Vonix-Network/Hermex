@@ -22,21 +22,44 @@ use std::ffi::OsString;
 /// `config show`; the values are part of the oracle identity the port mirrors.
 pub const INSTALL_DIR: &str = "/home/vibegonex/DEV/hermes-agent-rust/hermes-agent-upstream-v1.1.0";
 
-pub fn top_help() -> &'static str {
-    include_str!("help/top.txt")
+/// Normalize upstream Hermes CLI text into Hermex product branding.
+/// Only user-facing brand tokens are rewritten; option names, identifiers and
+/// upstream attribution (`Hermes Agent <pin>`) in the version line stay accurate.
+pub fn brand_text(text: &str) -> String {
+    let mut out = text
+        .replace("usage: hermes ", "usage: hermex ")
+        .replace("usage: hermes\n", "usage: hermex\n")
+        .replace("hermes: ", "hermex: ")
+        .replace("`hermes ", "`hermex ")
+        .replace("hermes --", "hermex --")
+        .replace("`hermes`", "`hermex`")
+        .replace("~/.hermes", "~/.hermex")
+        .replace("/etc/hermes", "/etc/hermex")
+        .replace("Hermes Agent", "Hermex Agent")
+        .replace("Hermes session", "Hermex session")
+        .replace("Hermes install", "Hermex install")
+        .replace("Hermes home", "Hermex home")
+        .replace("Hermes", "Hermex");
+    out = out.replace("HERMES_", "HERMEX_");
+    if out.contains("Hermex Agent 064c0c9df2d1") {
+        out = out.replace("Hermex Agent 064c0c9df2d1", "Hermes Agent 064c0c9df2d1");
+    }
+    out
 }
 
-#[cfg(windows)]
-pub fn version_text() -> &'static str {
-    // Packaged Windows builds are Hermex: never leak the build host's oracle path or the
-    // Python/SDK lines that belong to the upstream oracle. The Unix front door keeps the
-    // recorded oracle text verbatim for the CLI parity corpus (D12).
-    "Hermex v1.1.0 (2026.9.24) · stable · upstream Hermes Agent 064c0c9df2d1\nInstall method: standalone\nProfile home: %USERPROFILE%\\.hermex\n"
+pub fn top_help() -> String {
+    brand_text(include_str!("help/top.txt"))
 }
 
-#[cfg(not(windows))]
-pub fn version_text() -> &'static str {
-    include_str!("help/version.txt")
+pub fn version_text() -> String {
+    let profile_home = if cfg!(windows) {
+        "%USERPROFILE%\\.hermex"
+    } else {
+        "~/.hermex"
+    };
+    format!(
+        "Hermex v1.1.0 (2026.9.24) · stable · upstream Hermes Agent 064c0c9df2d1\nInstall method: standalone\nProfile home: {profile_home}\n"
+    )
 }
 
 pub fn kanban_help() -> &'static str {
@@ -45,7 +68,12 @@ pub fn kanban_help() -> &'static str {
 
 /// Oracle `--help` for the commands the recorded corpus covers and for every
 /// other shared front-door command whose text the port can serve verbatim.
-pub fn command_help(command: &str) -> Option<&'static str> {
+pub fn command_help(command: &str) -> Option<String> {
+    let raw = command_help_raw(command)?;
+    Some(brand_text(raw))
+}
+
+fn command_help_raw(command: &str) -> Option<&'static str> {
     Some(match command {
         "chat" => include_str!("help/chat.txt"),
         "config" => include_str!("help/config.txt"),
@@ -53,12 +81,14 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "doctor" => include_str!("help/doctor.txt"),
         "gateway" => include_str!("help/gateway.txt"),
         "logs" => include_str!("help/logs.txt"),
+        "lsp" => include_str!("help/lsp.txt"),
         "mcp" => include_str!("help/mcp.txt"),
         "memory" => include_str!("help/memory.txt"),
         "model" => include_str!("help/model.txt"),
         "plugins" => include_str!("help/plugins.txt"),
         "profile" => include_str!("help/profile.txt"),
         "project" => include_str!("help/project.txt"),
+        "proxy" => include_str!("help/proxy.txt"),
         "sessions" => include_str!("help/sessions.txt"),
         "setup" => include_str!("help/setup.txt"),
         "skills" => include_str!("help/skills.txt"),
@@ -79,6 +109,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "codex-runtime" => include_str!("help/codex-runtime.txt"),
         "completion" => include_str!("help/completion.txt"),
         "computer-use" => include_str!("help/computer-use.txt"),
+        "connector-transfer" => include_str!("help/connector-transfer.txt"),
         "connectors" => include_str!("help/connectors.txt"),
         "console" => include_str!("help/console.txt"),
         "curator" => include_str!("help/curator.txt"),
@@ -105,6 +136,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "prompt-size" => include_str!("help/prompt-size.txt"),
         "secrets" => include_str!("help/secrets.txt"),
         "security" => include_str!("help/security.txt"),
+        "send" => include_str!("help/send.txt"),
         "skin" => include_str!("help/skin.txt"),
         "slack" => include_str!("help/slack.txt"),
         "uninstall" => include_str!("help/uninstall.txt"),
@@ -114,6 +146,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "webapp" => include_str!("help/webapp.txt"),
         "webhook" => include_str!("help/webhook.txt"),
         "whatsapp" => include_str!("help/whatsapp.txt"),
+        "whatsapp-cloud" => include_str!("help/whatsapp-cloud.txt"),
         _ => return None,
     })
 }
@@ -140,12 +173,12 @@ pub fn plugins_list_failure() -> &'static str {
 
 /// The usage block argparse prints before an `unrecognized arguments` error:
 /// the top help through the `<command> ...` positional line.
-pub fn top_usage() -> &'static str {
+pub fn top_usage() -> String {
     let text = top_help();
-    let end = text
-        .find("\n\n")
-        .expect("captured top help has a blank line after usage");
-    &text[..=end]
+    match text.find("\n\n") {
+        Some(end) => text[..=end].to_owned(),
+        None => text,
+    }
 }
 
 /// Every name the front door accepts: the pinned oracle's top-level commands
@@ -179,6 +212,7 @@ const COMMANDS: &[&str] = &[
     "fallback",
     "gateway",
     "gui",
+    "home",
     "hooks",
     "import",
     "insights",
@@ -317,15 +351,15 @@ pub fn intercept(raw: &[OsString]) -> Option<FrontDoorError> {
         return None;
     }
     if argv[0] == "--version" || argv[0] == "-V" {
-        return Some(help_response(version_text()));
+        return Some(help_response(&version_text()));
     }
 
     let mut index = 0;
     while index < argv.len() {
         let token = argv[index].as_str();
         match token {
-            "-h" | "--help" => return Some(help_response(top_help())),
-            "--version" | "-V" => return Some(help_response(version_text())),
+            "-h" | "--help" => return Some(help_response(&top_help())),
+            "--version" | "-V" => return Some(help_response(&version_text())),
             _ => {}
         }
         if let Some(consumed) = flag_consumed(token) {
@@ -360,10 +394,10 @@ pub fn intercept(raw: &[OsString]) -> Option<FrontDoorError> {
         // `tools list --help` is that subcommand's own help.
         if before.iter().all(|token| token.starts_with('-')) {
             if let Some(text) = command_help(command) {
-                return Some(help_response(text));
+                return Some(help_response(&text));
             }
         } else if let Some(text) = subcommand_help(command, before) {
-            return Some(help_response(text));
+            return Some(help_response(&text));
         }
     }
     if rest.len() == 1 && rest[0] == "list" {
@@ -382,22 +416,23 @@ pub fn has_command_help(command: &str) -> bool {
 
 /// Help for the v1.1.0 subcommands whose parser text changed; other nested
 /// help stays with clap.
-fn subcommand_help(command: &str, prefix: &[String]) -> Option<&'static str> {
-    match (command, prefix) {
+fn subcommand_help(command: &str, prefix: &[String]) -> Option<String> {
+    let raw = match (command, prefix) {
         ("plugins", [action]) if action.as_str() == "auto-update" => {
-            Some(include_str!("help/plugins-auto-update.txt"))
+            include_str!("help/plugins-auto-update.txt")
         }
         ("worktree", [action]) if action.as_str() == "prune" => {
-            Some(include_str!("help/worktree-prune.txt"))
+            include_str!("help/worktree-prune.txt")
         }
         ("worktree", [action]) if matches!(action.as_str(), "list" | "ls" | "audit") => {
-            Some(include_str!("help/worktree-list.txt"))
+            include_str!("help/worktree-list.txt")
         }
         ("worktree", [action]) if action.as_str() == "restore" => {
-            Some(include_str!("help/worktree-restore.txt"))
+            include_str!("help/worktree-restore.txt")
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(brand_text(raw))
 }
 
 fn help_response(text: &str) -> FrontDoorError {
@@ -417,17 +452,17 @@ fn refusal(text: String) -> FrontDoorError {
 }
 
 fn argparse_error(message: &str) -> FrontDoorError {
-    refusal(format!("{}hermes: error: {message}\n", top_usage()))
+    refusal(format!("{}hermex: error: {message}\n", top_usage()))
 }
 
 fn unknown_command(name: &str) -> String {
     match closest_command(name) {
         Some(suggestion) => format!(
-            "hermes: '{name}' is not a `hermes` command.\nDid you mean: {suggestion}?\n\
-             Run `hermes --help` to see all commands.\n"
+            "hermex: '{name}' is not a `hermex` command.\nDid you mean: {suggestion}?\n\
+             Run `hermex --help` to see all commands.\n"
         ),
         None => format!(
-            "hermes: '{name}' is not a `hermes` command.\nRun `hermes --help` to see all commands.\n"
+            "hermex: '{name}' is not a `hermex` command.\nRun `hermex --help` to see all commands.\n"
         ),
     }
 }

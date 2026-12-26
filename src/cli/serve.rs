@@ -77,7 +77,10 @@ fn stop_serve(home: &ProfileHome) -> Result<String, AppError> {
     let state = read_state(home).ok_or_else(|| {
         AppError::InvalidInput("Hermex is not running in serve mode for this profile.".into())
     })?;
-    let pid = state.get("pid").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let pid = state
+        .get("pid")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
     if pid == 0 || !process_alive(pid) {
         let _ = std::fs::remove_file(serve_state_path(home));
         return Ok("No running Hermex serve process was found (stale state removed).\n".to_owned());
@@ -109,14 +112,26 @@ fn status_serve(home: &ProfileHome) -> Result<String, AppError> {
     let Some(state) = read_state(home) else {
         return Ok("Hermex serve is not running for this profile.\n".to_owned());
     };
-    let pid = state.get("pid").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let pid = state
+        .get("pid")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
     if pid == 0 || !process_alive(pid) {
         let _ = std::fs::remove_file(serve_state_path(home));
         return Ok("Hermex serve is not running for this profile.\n".to_owned());
     }
-    let host = state.get("host").and_then(serde_json::Value::as_str).unwrap_or("127.0.0.1");
-    let port = state.get("web_port").and_then(serde_json::Value::as_u64).unwrap_or(0);
-    let gateway_port = state.get("gateway_port").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let host = state
+        .get("host")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("127.0.0.1");
+    let port = state
+        .get("web_port")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let gateway_port = state
+        .get("gateway_port")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
     Ok(format!(
         "Hermex serve is running (pid {pid}).\nWeb API: http://{host}:{port}\nGateway WS: ws://127.0.0.1:{gateway_port}/api/ws\n"
     ))
@@ -192,9 +207,7 @@ pub fn serve_command(home: &ProfileHome, args: ServeArgs) -> Result<String, AppE
     let gw_dir = home.home.join("serve-gateway");
     std::fs::create_dir_all(&gw_dir)?;
     let gw_config = GatewayConfig {
-        bind_addr: "127.0.0.1:0"
-            .parse()
-            .expect("loopback ephemeral address"),
+        bind_addr: "127.0.0.1:0".parse().expect("loopback ephemeral address"),
         instance_id: "hermex-serve".to_owned(),
         profile_id: home.name.clone(),
         profile_home: home.home.clone(),
@@ -252,10 +265,7 @@ pub fn serve_command(home: &ProfileHome, args: ServeArgs) -> Result<String, AppE
                 "Hermex serve listening on http://{} (profile {}); access token: {}",
                 web_addr, home.name, token
             );
-            println!(
-                "Gateway WebSocket: ws://{}/api/ws",
-                gateway_addr
-            );
+            println!("Gateway WebSocket: ws://{}/api/ws", gateway_addr);
         }
         let _ = std::io::stdout().flush();
         tokio::select! {

@@ -312,6 +312,19 @@ pub fn skills_index_prompt(
     let mut files = Vec::new();
     collect_skill_files(skills_dir, &mut files);
     files.sort();
+    if let Ok(filter) = std::env::var("HERMEX_SKILLS") {
+        let wanted: Vec<String> = filter
+            .split(',')
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty())
+            .collect();
+        if !wanted.is_empty() && !wanted.iter().any(|value| value == "*" || value == "all") {
+            files.retain(|file| {
+                let text = file.to_string_lossy().to_ascii_lowercase();
+                wanted.iter().any(|name| text.contains(name))
+            });
+        }
+    }
 
     let mut skills_by_category: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for skill_file in files {

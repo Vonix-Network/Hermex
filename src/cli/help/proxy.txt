@@ -1,0 +1,15 @@
+usage: hermes proxy [-h] {start,status,providers} ...
+
+Run a local HTTP server that forwards OpenAI-compatible requests to an OAuth-
+authenticated provider (e.g. Nous Portal). External apps send the API key in
+<HERMES_HOME>/proxy_token (`hermes proxy start` also shows it on a terminal);
+the proxy attaches your real credentials.
+
+positional arguments:
+  {start,status,providers}
+    start               Run the proxy in the foreground
+    status              Show which proxy upstreams are ready
+    providers           List available proxy upstream providers
+
+options:
+  -h, --help            show this help message and exit

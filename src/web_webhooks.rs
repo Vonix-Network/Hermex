@@ -60,7 +60,10 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
 
 // ── pairing ────────────────────────────────────────────────────────────
 
-pub(crate) fn pairing_files(dir: &std::path::Path, suffix: &str) -> Vec<(String, std::path::PathBuf)> {
+pub(crate) fn pairing_files(
+    dir: &std::path::Path,
+    suffix: &str,
+) -> Vec<(String, std::path::PathBuf)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };

@@ -15,18 +15,38 @@ use std::io::{BufRead, Write};
 
 pub fn run(home: &ProfileHome, ignore_user_config: bool) -> Result<String, AppError> {
     let registry = provider::default_provider_registry();
-    let names = registry.names();
-    let mut output = String::new();
-    output.push_str("Select a provider:\n");
-    for (index, name) in names.iter().enumerate() {
-        let label = catalog::find(name)
-            .map(|entry| entry.label.as_str())
-            .unwrap_or(name.as_str());
-        let default_model = registry.default_model(name).unwrap_or_default();
-        let pricing = catalog::find(name)
-            .and_then(|entry| entry.pricing.as_ref())
+    let mut entries: Vec<(String, String, String, String)> = Vec::new();
+    for entry in catalog::entries() {
+        if entry.slug == "mock" {
+            continue;
+        }
+        let default_model = entry.default_model.clone().unwrap_or_default();
+        let pricing = entry
+            .pricing
+            .as_ref()
             .map(models::pricing_display)
             .unwrap_or_else(|| "(not priced)".to_owned());
+        entries.push((
+            entry.slug.clone(),
+            entry.label.clone(),
+            default_model,
+            pricing,
+        ));
+    }
+    for name in registry.names() {
+        if entries.iter().any(|(slug, _, _, _)| slug == &name) {
+            continue;
+        }
+        let label = catalog::find(&name)
+            .map(|entry| entry.label.clone())
+            .unwrap_or_else(|| name.clone());
+        let default_model = registry.default_model(&name).unwrap_or_default().to_owned();
+        entries.push((name, label, default_model, "(local)".to_owned()));
+    }
+    let names: Vec<String> = entries.iter().map(|(slug, _, _, _)| slug.clone()).collect();
+    let mut output = String::new();
+    output.push_str("Select a provider:\n");
+    for (index, (name, label, default_model, pricing)) in entries.iter().enumerate() {
         output.push_str(&format!(
             "  {}. {name} - {label} (default: {default_model}; {pricing})\n",
             index + 1

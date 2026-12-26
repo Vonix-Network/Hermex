@@ -23,7 +23,11 @@ pub fn pause_command(home: &ProfileHome, args: PauseArgs) -> Result<String, AppE
         .and_then(|(_, reason)| reason)
         .map(|reason| format!(" — reason: {reason}"))
         .unwrap_or_default();
-    let verb = if already { "Still paused" } else { "Hermex paused" };
+    let verb = if already {
+        "Still paused"
+    } else {
+        "Hermex paused"
+    };
     Ok(format!(
         "⏸️  {verb}{reason}\n    sentinel: {}\n    Cron dispatch, kanban dispatch, and new gateway turns (messaging and interactive\n    CLI, TUI and Desktop turns alike) are on hold. In-flight work keeps running.\n    Run `hermex resume` to lift the pause.\n",
         path.display()

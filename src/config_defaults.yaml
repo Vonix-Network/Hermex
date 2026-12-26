@@ -19,7 +19,7 @@ max_live_sessions: 16
 session:
   terminal_continue: true
 attachments:
-  storage: hermes-home
+  storage: hermex-home
 agent:
   max_turns: null
   budget_warning_ratio: null

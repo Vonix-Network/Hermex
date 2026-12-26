@@ -6,15 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const PROFILE_REST: &str = "abcdefghijklmnopqrstuvwxyz0123456789_-";
 
-/// On-disk profile directory name under the user's home when `HERMES_HOME` is unset.
-/// The Windows distribution is branded "Hermex" and uses `.hermex` so it cannot collide
-/// with a normal Hermes installation's `.hermes` profile; unix keeps `.hermes`.
-pub const fn default_profile_dir_name(windows: bool) -> &'static str {
-    if windows {
-        ".hermex"
-    } else {
-        ".hermes"
-    }
+/// Canonical on-disk profile directory name under the user's home when no home override is set.
+/// Hermex uses `.hermex` on every platform so it never collides with a Hermes `.hermes` install.
+/// Legacy Unix `~/.hermes` directories are still detected and used with a migration notice.
+pub const fn default_profile_dir_name(_windows: bool) -> &'static str {
+    ".hermex"
 }
 
 /// Default profile root under `user_home` when `HERMES_HOME` is unset.
@@ -74,6 +70,15 @@ pub struct ProfileHome {
     pub name: String,
 }
 
+static LEGACY_HOME_WARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn warn_legacy_home_once(message: &str) {
+    if !LEGACY_HOME_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("Hermex: {message}");
+    }
+}
+
 impl ProfileHome {
     pub fn resolve(requested: Option<&str>) -> Result<Self, AppError> {
         let user_home = env::var_os("HOME").or_else(|| {
@@ -83,7 +88,33 @@ impl ProfileHome {
                 None
             }
         });
-        Self::resolve_from(requested, profile_home_env(), user_home)
+        let override_home = profile_home_env();
+        if !cfg!(windows) {
+            if override_home.is_none() {
+                if let Some(base) = user_home.as_deref().map(Path::new) {
+                    let legacy = base.join(".hermes");
+                    let canonical = base.join(".hermex");
+                    if !canonical.exists() && legacy.is_dir() {
+                        warn_legacy_home_once(
+                            "using legacy Hermes home ~/.hermes because ~/.hermex does not exist; \
+                             run `hermex home migrate` to copy config, skills, and sessions",
+                        );
+                        return Self::resolve_from(
+                            requested,
+                            Some(legacy.into_os_string()),
+                            user_home,
+                        );
+                    }
+                }
+            } else if env::var_os("HERMEX_HOME").is_none_or(|value| value.is_empty())
+                && env::var_os("HERMES_HOME").is_some_and(|value| !value.is_empty())
+            {
+                warn_legacy_home_once(
+                    "HERMES_HOME is deprecated; set HERMEX_HOME instead (accepted as a fallback)",
+                );
+            }
+        }
+        Self::resolve_from(requested, override_home, user_home)
     }
 
     pub fn resolve_from(

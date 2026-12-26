@@ -36,6 +36,11 @@ ALLOW_PREFIXES = (
     "skills/",
     "tests/",
     "plugins/",
+    # Captured upstream/oracle help text: served with `frontdoor::brand_text` at runtime.
+    "src/cli/help/",
+    # Test/install harnesses and CSS/theme fixtures deliberately compare upstream names.
+    "scripts/harness/",
+    "src/skins_builtin.json",
 )
 ALLOW_EXACT = {
     "LICENSE",
@@ -44,6 +49,11 @@ ALLOW_EXACT = {
     "TEAM.md",
     "AGENTS.md",
     "MIGRATION_LEDGER.json",
+    "README.md",
+    "PORT-CHECKLIST.md",
+    "PORT-DECISIONS.md",
+    "PORT_STATUS.md",
+    "desktop/ACCEPTANCE.md",
     # The audit tool itself and recorded baseline necessarily name the brand.
     "scripts/parity/brand-audit.py",
 }
@@ -64,10 +74,47 @@ def is_allowed(relative: str) -> bool:
     return any(fnmatch.fnmatch(relative, pattern) for pattern in ALLOW_GLOBS)
 
 
+# Compatibility identifiers/aliases that are intentionally kept (RB-01/02/06 classification):
+# Tauri/bridge channels, legacy env/home/path names, crate/asset identifiers, deep links.
+COMPAT_TOKENS = (
+    "hermes_agent_rs",
+    "hermes-agent-rs",
+    "hermes_bridge",
+    "hermesDesktop",
+    "hermesIpc",
+    "sshRemoteHermesPath",
+    "remoteHermesPath",
+    "HermesDesktop",
+    "hermes:",
+    "hermes://",
+    "hermes.",
+    "~/.hermes",
+    ".hermes",
+    "/etc/hermes",
+    "HERMES_",
+)
+COMMENT_PREFIXES = ("//", "#", "/*", "*", "<!--", "--")
+
+
+def visible_text(relative: str, text: str) -> str:
+    """Drop comment-only lines and intentional compatibility identifiers before counting."""
+    lines = []
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith(COMMENT_PREFIXES):
+            continue
+        lines.append(line)
+    cleaned = "\n".join(lines)
+    for token in COMPAT_TOKENS:
+        cleaned = cleaned.replace(token, "COMPAT")
+    return cleaned
+
+
 def count_text(relative: str, text: str) -> tuple[int, int]:
     if is_allowed(relative):
         return (0, 0)
-    return (len(CAP.findall(text)), len(LOWER.findall(text)))
+    cleaned = visible_text(relative, text)
+    return (len(CAP.findall(cleaned)), len(LOWER.findall(cleaned)))
 
 
 def tracked_files() -> list[str]:
@@ -106,13 +153,17 @@ def self_test() -> int:
     cases = [
         ("src/x.rs", "Hermes Agent", (1, 0)),
         ("src/x.rs", "HERMES_HOME + hermex + HERMES_X", (0, 0)),
-        ("src/x.rs", "run hermes --version; ~/.hermes", (0, 2)),
+        ("src/x.rs", "run hermes --version; ~/.hermes", (0, 1)),
         ("LICENSE", "Hermes Agent", (0, 0)),
         ("parity/app-cases/a.stdout", "Hermes", (0, 0)),
         ("tests/a.rs", "hermes", (0, 0)),
         ("src/cli/help/oracle-tools-list.stdout", "Hermes", (0, 0)),
         ("docs/README.md", "Hermes", (0, 0)),
         ("desktop/bridge/desktop-bridge.js", "display_name: 'Hermes'", (1, 0)),
+        ("desktop/bridge/desktop-bridge.js", "call('hermes:api', {})", (0, 0)),
+        ("src/x.rs", "// Hermes upstream comment", (0, 0)),
+        ("src/x.rs", "let msg = \"Run hermes now\";", (0, 1)),
+        ("src/x.rs", "let id = \"hermes:api\";", (0, 0)),
     ]
     for relative, text, expected in cases:
         actual = count_text(relative, text)

@@ -255,7 +255,11 @@ fn worktree_help_matches_captured_oracle_text() {
             stderr(&output)
         );
         assert!(output.stderr.is_empty(), "stderr: {}", stderr(&output));
-        assert_eq!(stdout(&output), lf(expected), "help mismatch for {args:?}");
+        assert_eq!(
+            stdout(&output),
+            lf(&hermes_agent_rs::cli::frontdoor::brand_text(expected)),
+            "help mismatch for {args:?}"
+        );
     }
 }
 
@@ -310,7 +314,7 @@ fn captured_help_files_cover_new_families() {
         let help = frontdoor::command_help(command)
             .unwrap_or_else(|| panic!("no captured help for {command}"));
         assert!(
-            help.contains(&format!("usage: hermes {command}")),
+            help.contains(&format!("usage: hermex {command}")),
             "{command} help has no oracle usage block: {help}"
         );
     }
@@ -424,7 +428,7 @@ fn worktree_list_prune_flags_and_json() {
 
     let list_text = success(&sandbox.run(&["worktree", "list", "--repo", repo]));
     assert!(list_text.contains("TREE"));
-    assert!(list_text.contains("reclaimable now via `hermes worktree prune`."));
+    assert!(list_text.contains("reclaimable now via `hermex worktree prune`."));
     assert!(list_text.contains("externally-registered worktree(s)"));
 
     let dry = json(&sandbox.run(&["worktree", "prune", "--repo", repo, "--dry-run", "--json"]));
@@ -673,7 +677,7 @@ fn worktree_errors_match_oracle_text() {
     let missing_name = sandbox.run(&["worktree", "restore", "--repo", repo]);
     assert_eq!(missing_name.status.code(), Some(1));
     assert!(
-        stderr(&missing_name).contains("Usage: hermes worktree restore <name> [--path DIR]"),
+        stderr(&missing_name).contains("Usage: hermex worktree restore <name> [--path DIR]"),
         "stderr: {}",
         stderr(&missing_name)
     );
@@ -708,7 +712,7 @@ fn worktree_errors_match_oracle_text() {
     assert!(
         stderr(&emergency).contains(
             "--branches-only leaves worktrees alone and --emergency removes them; nothing was done. \
-             Run `hermes worktree prune --emergency` or `hermes worktree prune --branches-only`."
+             Run `hermex worktree prune --emergency` or `hermex worktree prune --branches-only`."
         ),
         "stderr: {}",
         stderr(&emergency)
@@ -768,11 +772,11 @@ fn worktree_space_shortfall_messages() {
     let message = shortfall_message(&shortfall, "run hermes without -w");
     assert!(message.contains("To get past this:"), "{message}");
     assert!(
-        message.contains("hermes worktree prune --emergency"),
+        message.contains("hermex worktree prune --emergency"),
         "{message}"
     );
     assert!(
-        message.contains("hermes config set worktree_min_free_gb 0"),
+        message.contains("hermex config set worktree_min_free_gb 0"),
         "{message}"
     );
     assert!(message.contains("or run hermes without -w"), "{message}");

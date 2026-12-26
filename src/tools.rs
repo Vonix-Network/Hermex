@@ -1395,6 +1395,12 @@ impl ToolRegistry {
         Self::default()
     }
 
+    /// Keep only registered tools whose names satisfy `predicate`. Used by per-process
+    /// `--toolsets` filtering without changing the production registry defaults.
+    pub fn retain(&mut self, predicate: impl Fn(&str) -> bool) {
+        self.tools.retain(|name, _| predicate(name));
+    }
+
     pub fn register<F>(
         &mut self,
         name: &str,
@@ -2115,6 +2121,24 @@ impl ToolRuntime {
         );
         crate::secure_input::register_if_installed(&mut registry, &arc.home)
             .expect("secure-input plugin registrations are valid");
+        if let Ok(filter) = std::env::var("HERMEX_TOOLSETS") {
+            let tokens: Vec<String> = filter
+                .split(',')
+                .map(|value| value.trim().to_ascii_lowercase())
+                .filter(|value| !value.is_empty())
+                .collect();
+            if !tokens.is_empty()
+                && !tokens
+                    .iter()
+                    .any(|value| value == "*" || value == "all" || value == "hermes-cli")
+            {
+                registry.retain(|name| {
+                    tokens
+                        .iter()
+                        .any(|toolset| toolset_allows_tool(toolset, name))
+                });
+            }
+        }
         let runtime = Self::from_registry_with_limits(registry, DispatchLimits::default())
             .expect("production registry and limits are valid");
         let mut runtime = runtime;
@@ -3162,6 +3186,29 @@ pub fn production_registry_with_web_config(config: WebProviderConfig) -> ToolReg
 /// `JINA_READER_URL`, or `JINA_API_KEY` is loaded for a capability turn. The
 /// code capability reads only its explicit non-secret `HERMES_EXECUTE_CODE_*`
 /// path seams.
+fn toolset_allows_tool(toolset: &str, name: &str) -> bool {
+    let prefix = |values: &[&str]| values.iter().any(|value| name.starts_with(value));
+    match toolset {
+        "web" => matches!(
+            name,
+            "web_search" | "web_extract" | "web_fetch" | "web_crawl"
+        ),
+        "terminal" | "shell" => matches!(name, "terminal" | "process" | "execute_code"),
+        "files" | "file" | "fs" => matches!(
+            name,
+            "read_file" | "write_file" | "patch" | "search_files" | "list_dir" | "apply_patch"
+        ),
+        "browser" => prefix(&["browser"]),
+        "memory" => matches!(name, "memory" | "session_search"),
+        "skills" | "skill" => matches!(name, "skills_list" | "skill_view" | "skill_manage"),
+        "todo" | "planning" => matches!(name, "todo_list" | "todo"),
+        "delegate" | "agents" => matches!(name, "delegate_task" | "agents"),
+        "mcp" => prefix(&["mcp_"]),
+        "computer-use" | "computer_use" => prefix(&["computer_use"]),
+        other => name == other || name.starts_with(other),
+    }
+}
+
 pub fn gateway_registry_for_toolsets(toolsets: &[String]) -> Result<ToolRegistry, RegistryError> {
     gateway_registry_for_toolsets_with_code_config(toolsets, CodeExecutionConfig::from_env())
 }

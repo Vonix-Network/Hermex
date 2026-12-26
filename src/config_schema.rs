@@ -723,11 +723,11 @@ pub fn attachments_section() -> SectionSchema {
         &["attachments"],
         vec![FieldSpec::new(
             "storage",
-            Value::String("hermes-home".into()),
+            Value::String("hermex-home".into()),
             FieldKind::Str,
         )
-        .choices(&["hermes-home", "workspace"])
-        .hint("Set attachments.storage to 'hermes-home' or 'workspace'.")],
+        .choices(&["hermex-home", "hermes-home", "workspace"])
+        .hint("Set attachments.storage to 'hermex-home', legacy 'hermes-home', or 'workspace'.")],
     )
 }
 

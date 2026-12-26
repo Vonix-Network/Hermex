@@ -24,8 +24,11 @@ mod doctor;
 mod extras;
 pub mod families;
 pub mod frontdoor;
+mod home_migrate;
 mod logs;
 mod memory;
+mod missing;
+mod missing2;
 mod models;
 mod models_picker;
 mod oneshot;
@@ -213,8 +216,44 @@ pub enum Command {
     Slack(extras::SlackArgs),
     /// Debug utilities for Hermex (allowlisted debug report)
     Debug(extras::DebugArgs),
+    /// Inspect or migrate the Hermex home directory
+    Home(home_migrate::HomeArgs),
     /// Manage the optional codex app-server runtime (migrate MCP config)
     CodexRuntime(extras::CodexRuntimeArgs),
+    /// List and transfer Hermex Cloud agents
+    Cloud(missing::CloudArgs),
+    /// Manage hosted app connectors and their accounts
+    Connectors(missing::ConnectorsArgs),
+    /// Process a Desktop file transfer from standard input
+    ConnectorTransfer(missing::ConnectorTransferArgs),
+    /// Manage the Computer Use (cua-driver) backend
+    ComputerUse(missing::ComputerUseArgs),
+    /// Browse, install, and select petdex animated pets
+    Pets(missing::PetsArgs),
+    /// Curator skill lifecycle management
+    Curator(missing::CuratorArgs),
+    /// Manage iron-proxy egress firewall integration
+    Egress(missing2::EgressArgs),
+    /// Import another agent's setup or migrate retired models
+    Migrate(missing2::MigrateArgs),
+    /// Bot-to-bot DMs across peer gateways
+    Peer(missing2::PeerArgs),
+    /// Supply-chain audit against OSV.dev
+    Security(missing2::SecurityArgs),
+    /// Remove Hermex Agent from the system
+    Uninstall(missing2::UninstallArgs),
+    /// Open the Hermex Desktop workspace in a browser
+    Webapp(missing2::WebappArgs),
+    /// Configure WhatsApp and pair via QR code
+    Whatsapp(missing2::WhatsappArgs),
+    /// Set up WhatsApp Business Cloud API integration
+    WhatsappCloud(missing2::WhatsappCloudArgs),
+    /// Language Server Protocol management
+    Lsp(missing2::LspArgs),
+    /// Local OpenAI-compatible proxy to OAuth providers
+    Proxy(missing2::ProxyArgs),
+    /// Send a message to a configured platform
+    Send(missing2::SendArgs),
 }
 
 #[derive(Debug, Args)]
@@ -304,7 +343,7 @@ pub enum CliSkinCommand {
 
 #[derive(Debug, Args)]
 #[command(
-    about = "Launch the Hermes Electron desktop app. By default this installs workspace Node dependencies, builds the current OS's unpacked Electron app, then launches that packaged artifact."
+    about = "Launch the Hermex desktop app. By default this launches the native Tauri desktop shell."
 )]
 pub struct DesktopArgs {
     /// Launch via `electron .` against apps/desktop/dist instead of the packaged app
@@ -338,7 +377,7 @@ pub struct DesktopArgs {
     #[arg(long)]
     pub setup_tcc_identity: bool,
     /// Certificate name to create/use for --setup-tcc-identity
-    #[arg(long, default_value = "Hermes Local Signing")]
+    #[arg(long, default_value = "Hermex Local Signing")]
     pub identity: String,
     /// Linux only: install an AppArmor profile and exit
     #[arg(long)]
@@ -1130,9 +1169,7 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Pause(args)) => pause::pause_command(&home, args),
         Some(Command::Resume(_args)) => pause::resume_command(&home),
         Some(Command::Moa(args)) => extras::moa_command(&home, ignore_user_config, args),
-        Some(Command::Fallback(args)) => {
-            extras::fallback_command(&home, ignore_user_config, args)
-        }
+        Some(Command::Fallback(args)) => extras::fallback_command(&home, ignore_user_config, args),
         Some(Command::Approvals(args)) => {
             extras::approvals_command(&home, ignore_user_config, args)
         }
@@ -1144,18 +1181,34 @@ pub fn execute(cli: Cli) -> Result<String, AppError> {
         Some(Command::Clipboard(args)) => extras::clipboard_command(args),
         Some(Command::Console(_args)) => extras::console_command(),
         Some(Command::Acp(args)) => extras::acp_command(&home, ignore_user_config, args),
-        Some(Command::Browser(args)) => {
-            extras::browser_command(&home, ignore_user_config, args)
-        }
+        Some(Command::Browser(args)) => extras::browser_command(&home, ignore_user_config, args),
         Some(Command::Pairing(args)) => extras::pairing_command(&home, args),
         Some(Command::Vault(args)) => extras::vault_command(&home, ignore_user_config, args),
         Some(Command::Journey(args)) => extras::journey_command(&home, args),
         Some(Command::Portal(args)) => extras::portal_command(&home, ignore_user_config, args),
         Some(Command::Slack(args)) => extras::slack_command(&home, args),
         Some(Command::Debug(args)) => extras::debug_command(&home, ignore_user_config, args),
+        Some(Command::Home(args)) => home_migrate::home_command(args),
         Some(Command::CodexRuntime(args)) => {
             extras::codex_runtime_command(&home, ignore_user_config, args)
         }
+        Some(Command::Cloud(args)) => missing::cloud_command(&home, args),
+        Some(Command::Connectors(args)) => missing::connectors_command(&home, args),
+        Some(Command::ConnectorTransfer(_args)) => missing::connector_transfer_command(&home),
+        Some(Command::ComputerUse(args)) => missing::computer_use_command(&home, args),
+        Some(Command::Pets(args)) => missing::pets_command(&home, args),
+        Some(Command::Curator(args)) => missing::curator_command(&home, args),
+        Some(Command::Egress(args)) => missing2::egress_command(&home, args),
+        Some(Command::Migrate(args)) => missing2::migrate_command(&home, args),
+        Some(Command::Peer(args)) => missing2::peer_command(&home, args),
+        Some(Command::Security(args)) => missing2::security_command(&home, args),
+        Some(Command::Uninstall(args)) => missing2::uninstall_command(&home, args),
+        Some(Command::Webapp(args)) => missing2::webapp_command(&home, args),
+        Some(Command::Whatsapp(args)) => missing2::whatsapp_command(&home, args),
+        Some(Command::WhatsappCloud(args)) => missing2::whatsapp_cloud_command(&home, args),
+        Some(Command::Lsp(args)) => missing2::lsp_command(&home, args),
+        Some(Command::Proxy(args)) => missing2::proxy_command(&home, args),
+        Some(Command::Send(args)) => missing2::send_command(&home, args),
     }
 }
 
@@ -1431,7 +1484,7 @@ fn webhook_setup_hint(home: &ProfileHome) -> String {
         "Webhook platform is not enabled. To set it up:
 
   1. Run the gateway setup wizard:
-     hermes gateway setup
+     hermex gateway setup
 
   2. Or manually add to {home_display}/config.yaml:
      platforms:
@@ -1446,7 +1499,7 @@ fn webhook_setup_hint(home: &ProfileHome) -> String {
      WEBHOOK_PORT=8644
      WEBHOOK_SECRET=your-global-secret
 
-  Then start the gateway: hermes gateway run"
+  Then start the gateway: hermex gateway run"
     )
 }
 
@@ -1482,7 +1535,7 @@ fn webhook_base_url(webhook_config: Option<&serde_yaml::Value>) -> String {
 pub(crate) fn config_ignored_error() -> AppError {
     AppError::InvalidInput(
         "config.yaml is ignored in this run (--ignore-user-config, --safe-mode): \
-         start Hermes without it to change settings"
+         start Hermex without it to change settings"
             .to_owned(),
     )
 }
@@ -1725,7 +1778,7 @@ fn sessions_command(
 fn project_command(home: &ProfileHome, args: ProjectArgs) -> Result<String, AppError> {
     let (arguments, human) = match args.command {
         None => {
-            return Ok("Usage: hermes project <list|create|switch>\n".to_owned());
+            return Ok("Usage: hermex project <list|create|switch>\n".to_owned());
         }
         Some(ProjectCommand::List { json }) => (json!({"action": "list"}), !json),
         Some(ProjectCommand::Create { name, path }) => {
@@ -1760,7 +1813,7 @@ fn project_command(home: &ProfileHome, args: ProjectArgs) -> Result<String, AppE
             .map(|projects| projects.is_empty())
             .unwrap_or(true)
         {
-            return Ok("No projects yet. Create one with `hermes project create <name>`.\n".into());
+            return Ok("No projects yet. Create one with `hermex project create <name>`.\n".into());
         }
         let rows = value["projects"]
             .as_array()
@@ -2145,7 +2198,50 @@ fn push_table_row(output: &mut String, cells: &[String], widths: &[usize]) {
 
 fn chat(home: &ProfileHome, ignore: bool, mut args: ChatArgs) -> Result<String, AppError> {
     if args.worktree {
-        return Err(operations::unsupported_effect("worktree chat sessions"));
+        let (path, label) = repl::repl_create_worktree(home)?;
+        std::env::set_current_dir(&path).map_err(|error| {
+            AppError::InvalidInput(format!(
+                "worktree {label}: cannot enter {}: {error}",
+                path.display()
+            ))
+        })?;
+    }
+    if args.yolo {
+        std::env::set_var("HERMEX_YOLO", "1");
+    }
+    if args.safe_mode {
+        std::env::set_var("HERMEX_SAFE_MODE", "1");
+    }
+    if args.verbose > 0 {
+        std::env::set_var("HERMEX_VERBOSE", args.verbose.to_string());
+    }
+    if let Some(reasoning) = args.reasoning.as_deref() {
+        if crate::agent::ReasoningConfig::parse(&serde_json::Value::String(reasoning.to_owned()))
+            .is_none()
+        {
+            return Err(AppError::InvalidInput(format!(
+                "Unknown reasoning level: {reasoning}. Use none, minimal, low, medium, high, xhigh, max, or ultra."
+            )));
+        }
+        std::env::set_var("HERMEX_REASONING", reasoning);
+    }
+    if let Some(toolsets) = args.toolsets.as_deref() {
+        std::env::set_var("HERMEX_TOOLSETS", toolsets);
+    }
+    if !args.skills.is_empty() {
+        std::env::set_var("HERMEX_SKILLS", args.skills.join(","));
+    }
+    if let Some(api_key) = args.api_key.as_deref() {
+        let provider_hint = args.provider.as_deref().unwrap_or("");
+        let canonical = provider::runtime::canonical_provider(provider_hint);
+        if let Some(entry) = crate::provider::catalog::find(&canonical) {
+            for name in &entry.api_key_env_vars {
+                std::env::set_var(name, api_key);
+            }
+        }
+    }
+    if !args.image.is_empty() {
+        std::env::set_var("HERMEX_IMAGES", args.image.join(","));
     }
     if let Some((_, reason)) = crate::estop::state(home) {
         let detail = reason
@@ -2409,7 +2505,7 @@ fn show_configuration(home: &ProfileHome, ignore: bool) -> Result<String, AppErr
     let mut out = String::new();
     out.push('\n');
     out.push_str("┌─────────────────────────────────────────────────────────┐\n");
-    out.push_str("│              ☤ Hermes Configuration                    │\n");
+    out.push_str("│              ☤ Hermex Configuration                    │\n");
     out.push_str("└─────────────────────────────────────────────────────────┘\n");
 
     section(&mut out, "Paths");
@@ -2573,9 +2669,9 @@ fn show_configuration(home: &ProfileHome, ignore: bool) -> Result<String, AppErr
     out.push('\n');
     out.push_str(&"─".repeat(60));
     out.push('\n');
-    out.push_str("  hermes config edit     # Edit config file\n");
-    out.push_str("  hermes config set <key> <value>\n");
-    out.push_str("  hermes setup           # Run setup wizard\n");
+    out.push_str("  hermex config edit     # Edit config file\n");
+    out.push_str("  hermex config set <key> <value>\n");
+    out.push_str("  hermex setup           # Run setup wizard\n");
     out.push('\n');
     Ok(out)
 }
@@ -2783,7 +2879,7 @@ fn kanban_command(home: &ProfileHome, args: KanbanArgs) -> Result<String, AppErr
                 out.push_str(&format!("  {name}\n"));
             }
             out.push_str(
-                "\nNext step: start the gateway so ready tasks actually get picked up.\n  hermes gateway start\n\nThe gateway hosts an embedded dispatcher that ticks every 60 seconds\nby default (config: kanban.dispatch_interval_seconds). Without a\nrunning gateway, tasks stay in 'ready' forever.\n",
+                "\nNext step: start the gateway so ready tasks actually get picked up.\n  hermex gateway start\n\nThe gateway hosts an embedded dispatcher that ticks every 60 seconds\nby default (config: kanban.dispatch_interval_seconds). Without a\nrunning gateway, tasks stay in 'ready' forever.\n",
             );
             Ok(out)
         }
@@ -2809,7 +2905,7 @@ fn kanban_command(home: &ProfileHome, args: KanbanArgs) -> Result<String, AppErr
             let name = tokens.first().map(String::as_str).unwrap_or("subcommand");
             Err(AppError::InvalidInput(format!(
                 "kanban {name}: not available in this candidate (no ported backing surface); \
-                 `hermes kanban --help` lists the oracle subcommands"
+                 `hermex kanban --help` lists the oracle subcommands"
             )))
         }
     }

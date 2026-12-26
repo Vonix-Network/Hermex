@@ -16,7 +16,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            artifact: hermes-agent-rs-linux-x64
+            artifact: hermex-linux-x64
           - os: windows-latest
             artifact: hermex-windows-x64
     runs-on: ${{ matrix.os }}
@@ -47,12 +47,16 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p "dist/${{ matrix.artifact }}"
-          cp target/release/hermes-agent-rs "dist/${{ matrix.artifact }}/"
+          cp target/release/hermes-agent-rs "dist/${{ matrix.artifact }}/hermex"
+          cp target/release/hermes-agent-rs "dist/${{ matrix.artifact }}/hermes-agent-rs"
           cp -r packaging "dist/${{ matrix.artifact }}/packaging"
           cp -r skills "dist/${{ matrix.artifact }}/skills"
           cp PORTING.md CHANGELOG.md Dockerfile .dockerignore "dist/${{ matrix.artifact }}/"
           tar -czf "dist/${{ matrix.artifact }}.tar.gz" -C dist "${{ matrix.artifact }}"
           (cd dist && sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256")
+          # One-release compatibility alias for the pre-rename asset name.
+          cp "dist/${{ matrix.artifact }}.tar.gz" "dist/hermes-agent-rs-linux-x64.tar.gz"
+          (cd dist && sha256sum "hermes-agent-rs-linux-x64.tar.gz" > "hermes-agent-rs-linux-x64.tar.gz.sha256")
 
       - name: Verify packaged Linux CLI against recorded Hermes fixtures
         if: runner.os == 'Linux'
@@ -64,7 +68,7 @@ jobs:
           extracted="$(mktemp -d)"
           trap 'rm -rf -- "$extracted"' EXIT
           tar -xzf "dist/$ARTIFACT.tar.gz" -C "$extracted"
-          binary="$extracted/$ARTIFACT/hermes-agent-rs"
+          binary="$extracted/$ARTIFACT/hermex"
           python3 scripts/parity/diff-cli.py --recorded --rust "$binary"
           scripts/parity/no-python-check.sh "$binary"
 
@@ -156,7 +160,7 @@ jobs:
             Release tag grammar: `v<upstream>-rs` for an upstream release; `v<upstream>-pN-rs` for local patches on that upstream.
 
             Assets:
-            - `hermes-agent-rs-linux-x64.tar.gz` (`hermes-agent-rs` binary + packaging contract files + bundled `skills/`)
+            - `hermex-linux-x64.tar.gz` (`hermex` binary + `hermes-agent-rs` compatibility alias + packaging contract files + bundled `skills/`; old `hermes-agent-rs-linux-x64.tar.gz` dual-published for one release cycle)
             - `hermex-windows-x64.zip` (single-binary Hermex Windows distribution: one `hermex.exe` — bare `hermex` opens chat, `hermex desktop` opens the desktop UI, `hermex update` replaces that one binary atomically — plus PowerShell installer/tray/MSIX/conpty scripts + bundled `skills\`; profile home `%USERPROFILE%\.hermex` isolated from a normal Hermes `.hermes` install via `HERMEX_HOME`/D18)
             - `.sha256` checksums for each archive plus a combined `SHA256SUMS`
 

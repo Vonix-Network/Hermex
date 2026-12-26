@@ -106,8 +106,14 @@ pub mod paths {
                     let suffix = lookup("HERMEX_DATA_DIR_SUFFIX")
                         .or_else(|| lookup("HERMES_DATA_DIR_SUFFIX"))
                         .unwrap_or_default();
-                    let name = if cfg!(windows) { ".hermex" } else { ".hermes" };
-                    user_home.join(format!("{name}{suffix}"))
+                    if suffix.is_empty()
+                        && !user_home.join(".hermex").exists()
+                        && user_home.join(".hermes").is_dir()
+                    {
+                        user_home.join(".hermes")
+                    } else {
+                        user_home.join(format!(".hermex{suffix}"))
+                    }
                 }
             },
         };
@@ -121,7 +127,13 @@ pub mod paths {
         )?) {
             Some(dir) => dir,
             None => xdg_dir(lookup, "XDG_STATE_HOME")
-                .map(|dir| dir.join("hermes"))
+                .map(|dir| {
+                    if dir.join("hermex").exists() || !dir.join("hermes").exists() {
+                        dir.join("hermex")
+                    } else {
+                        dir.join("hermes")
+                    }
+                })
                 .unwrap_or_else(|| home.join("state")),
         };
         let cache_dir = match override_dir(lookup, "HERMEX_CACHE_DIR", user_home)?.or(override_dir(
@@ -131,7 +143,13 @@ pub mod paths {
         )?) {
             Some(dir) => dir,
             None => xdg_dir(lookup, "XDG_CACHE_HOME")
-                .map(|dir| dir.join("hermes"))
+                .map(|dir| {
+                    if dir.join("hermex").exists() || !dir.join("hermes").exists() {
+                        dir.join("hermex")
+                    } else {
+                        dir.join("hermes")
+                    }
+                })
                 .unwrap_or_else(|| home.join("cache")),
         };
         let scratch_dir = match override_dir(lookup, "HERMEX_SCRATCH", user_home)?.or(override_dir(

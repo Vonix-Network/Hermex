@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hermes Agent native installer (Linux, no root required).
+# Hermex native installer (Linux, no root required).
 #
 # Default mode installs or upgrades a binary under $PREFIX/bin, prepares a
 # private profile home, installs the systemd user unit, and verifies the
@@ -34,13 +34,13 @@ Usage: scripts/install.sh [--dry-run] [--prefix DIR] [--home DIR]
   --dry-run      print every path that would be created, overwritten, kept or
                  removed; make no changes and require no root or network
   --prefix DIR   install prefix (default: $HOME/.local)
-  --home DIR     profile home (default: $HERMES_HOME or $HOME/.hermes)
+  --home DIR     profile home (default: $HERMEX_HOME or $HOME/.hermex)
   --binary PATH  binary to install (default: target/release/hermes-agent-rs,
                  built with cargo when missing)
   --force        allow installing an older version than the recorded stamp
   --uninstall    remove the binary, its lib directory and the user unit
   --purge        with --uninstall, also remove the profile home
-  --rollback     restore $PREFIX/lib/hermes/previous over the installed binary
+  --rollback     restore $PREFIX/lib/hermex/previous over the installed binary
   -h, --help     show this help
 EOF
 }
@@ -86,7 +86,7 @@ case "$PREFIX" in /*) ;; *) die "--prefix must be an absolute path" ;; esac
 PREFIX=${PREFIX%/}
 [ -n "$PREFIX" ] || die "--prefix must not be /"
 
-[ -n "$PROFILE_HOME" ] || PROFILE_HOME="$HOME_DIR/.hermes"
+[ -n "$PROFILE_HOME" ] || PROFILE_HOME="${HERMEX_HOME:-$HOME_DIR/.hermex}"
 case "$PROFILE_HOME" in /*) ;; *) die "--home must be an absolute path" ;; esac
 PROFILE_HOME=${PROFILE_HOME%/}
 [ -n "$PROFILE_HOME" ] || die "--home must not be /"
@@ -97,13 +97,13 @@ if [ "$PURGE" = 1 ]; then
   esac
 fi
 
-BIN_PATH="$PREFIX/bin/hermes"
-LIB_DIR="$PREFIX/lib/hermes"
+BIN_PATH="$PREFIX/bin/hermex"
+LIB_DIR="$PREFIX/lib/hermex"
 PREVIOUS="$LIB_DIR/previous"
 VERSION_PATH="$LIB_DIR/VERSION"
 UNIT_DIR="$HOME_DIR/.config/systemd/user"
-UNIT_PATH="$UNIT_DIR/hermes-agent.service"
-UNIT_SOURCE="$REPO_ROOT/packaging/hermes-agent.service"
+UNIT_PATH="$UNIT_DIR/hermex.service"
+UNIT_SOURCE="$REPO_ROOT/packaging/hermex.service"
 VERSION_FILE="$REPO_ROOT/packaging/VERSION"
 
 [ -f "$UNIT_SOURCE" ] || die "missing service unit: $UNIT_SOURCE"
@@ -127,8 +127,8 @@ desired_unit() {
 require_version_line() {
   local bin=$1 line
   line=$("$bin" --version 2>/dev/null | head -n 1) || die "binary did not run: $bin"
-  if [[ ! $line =~ ^hermes[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-    die "binary did not print the version line 'hermes <X.Y.Z>' (got: ${line:-<empty>}): $bin"
+  if [[ ! $line =~ ^[Hh]ermex[[:space:]]+v?[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+    die "binary did not print the version line 'Hermex vX.Y.Z' (got: ${line:-<empty>}): $bin"
   fi
   printf '%s\n' "$line"
 }
@@ -153,7 +153,7 @@ file_plan() {
 
 plan_install() {
   local source=$1
-  printf 'hermes install plan (dry run)\n'
+  printf 'hermex install plan (dry run)\n'
   printf '  mode:    install\n'
   printf '  prefix:  %s\n' "$PREFIX"
   printf '  profile: %s\n' "$PROFILE_HOME"
@@ -205,13 +205,13 @@ plan_install() {
   else
     file_plan "$UNIT_PATH" "systemd user unit"
   fi
-  action NOTE "systemctl --user enable --now hermes-agent.service is the install step"
+  action NOTE "systemctl --user enable --now hermex.service is the install step"
   action RUN "$BIN_PATH --version"
   printf 'DRY_RUN no changes were made\n'
 }
 
 plan_uninstall() {
-  printf 'hermes uninstall plan (dry run)\n'
+  printf 'hermex uninstall plan (dry run)\n'
   printf '  prefix:  %s\n' "$PREFIX"
   printf '  profile: %s\n' "$PROFILE_HOME"
   if [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; then
@@ -243,7 +243,7 @@ plan_uninstall() {
 }
 
 plan_rollback() {
-  printf 'hermes rollback plan (dry run)\n'
+  printf 'hermex rollback plan (dry run)\n'
   printf '  prefix: %s\n' "$PREFIX"
   action RESTORE "$PREVIOUS -> $BIN_PATH"
   action UPDATE "$VERSION_PATH (version reported by the restored binary)"
@@ -286,11 +286,11 @@ write_config_example() {
     return 0
   fi
   cat >"$path" <<'EOF'
-# Hermes Agent configuration example.
+# Hermex configuration example.
 #
 # Copy this file to config.yaml and edit it there. The installer and updater
 # never create or overwrite config.yaml, so edits survive upgrades.
-# Built-in defaults apply for every key left out; run `hermes config check`
+# Built-in defaults apply for every key left out; run `hermex config check`
 # to see the effective shape and version stamp.
 EOF
   chmod 600 -- "$path"
@@ -354,10 +354,10 @@ run_install() {
   install_unit
 
   line=$(require_version_line "$BIN_PATH")
-  printf '\ninstalled hermes %s at %s\n' "$VERSION" "$BIN_PATH"
+  printf '\ninstalled hermex %s at %s\n' "$VERSION" "$BIN_PATH"
   printf 'profile: %s (mode 0700)\n' "$PROFILE_HOME"
   printf 'service: %s\n' "$UNIT_PATH"
-  printf 'enable:  systemctl --user enable --now hermes-agent.service\n'
+  printf 'enable:  systemctl --user enable --now hermex.service\n'
   printf 'verified: %s\n' "$line"
 }
 
@@ -417,7 +417,8 @@ run_rollback() {
   action RESTORE "$PREVIOUS -> $BIN_PATH"
   local line version
   line=$(require_version_line "$BIN_PATH")
-  version=${line#hermes }
+  version=${line#Hermex }
+  version=${version#v}
   version=${version%% *}
   write_version "$version"
   printf 'verified: %s\n' "$line"

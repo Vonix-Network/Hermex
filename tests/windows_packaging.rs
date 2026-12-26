@@ -284,7 +284,7 @@ fn workflows_pin_oracle_and_name_release_artifacts_consistently() {
     }
     let release = read_repo_file(".github/workflows/release.yml");
     for needle in [
-        "hermes-agent-rs-linux-x64",
+        "hermex-linux-x64",
         "artifact: hermex-windows-x64",
         "matrix.artifact }}.zip.sha256",
         "hermex.exe",

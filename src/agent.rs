@@ -2054,10 +2054,13 @@ impl Agent {
     }
 
     fn launch_turn(&self) -> EffectiveTurn {
+        let reasoning = std::env::var("HERMEX_REASONING")
+            .ok()
+            .and_then(|value| ReasoningConfig::parse(&Value::String(value)));
         EffectiveTurn {
             route: self.route.clone(),
             alias: None,
-            reasoning: None,
+            reasoning,
             service_tier: None,
             source: PinSource::Launch,
         }

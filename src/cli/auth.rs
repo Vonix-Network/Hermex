@@ -244,11 +244,7 @@ fn print_device_instructions(verification_uri: &str, user_code: &str) {
     println!("Waiting for sign-in... (press Ctrl+C to cancel)");
 }
 
-fn add_credential(
-    home: &ProfileHome,
-    provider: &str,
-    args: &AddArgs,
-) -> Result<String, AppError> {
+fn add_credential(home: &ProfileHome, provider: &str, args: &AddArgs) -> Result<String, AppError> {
     let provider = normalized_provider(provider)?;
     let requested = args
         .auth_type
@@ -291,12 +287,18 @@ fn add_credential(
             .label
             .clone()
             .filter(|label| !label.trim().is_empty())
-            .unwrap_or_else(|| credential_pool::label_from_token(&token, &format!("{provider}-api-{index}")));
+            .unwrap_or_else(|| {
+                credential_pool::label_from_token(&token, &format!("{provider}-api-{index}"))
+            });
         let mut entry = PooledCredential::new(provider.clone(), random_id(), token);
         entry.label = label.clone();
         entry.auth_type = credential_pool::AUTH_TYPE_API_KEY.to_owned();
         entry.source = credential_pool::SOURCE_MANUAL.to_owned();
-        if let Some(base_url) = args.inference_url.clone().or_else(|| provider_runtime::default_base_url(&provider)) {
+        if let Some(base_url) = args
+            .inference_url
+            .clone()
+            .or_else(|| provider_runtime::default_base_url(&provider))
+        {
             if !base_url.trim().is_empty() {
                 entry.base_url = Some(base_url);
             }
@@ -429,14 +431,23 @@ fn login_codex(home: &ProfileHome, args: &AddArgs) -> Result<String, AppError> {
     output.push_str("Waiting for sign-in... (press Ctrl+C to cancel)\n");
     print!("{output}");
     let _ = std::io::stdout().flush();
-    let timeout = Duration::from_secs(args.timeout.map(|s| (s * 60.0) as u64).unwrap_or(900).max(30));
+    let timeout = Duration::from_secs(
+        args.timeout
+            .map(|s| (s * 60.0) as u64)
+            .unwrap_or(900)
+            .max(30),
+    );
     let (access, refresh) = provider_runtime::codex_poll_device_code(&start, timeout)?;
     provider_runtime::codex_save_login(home, &access, &refresh)?;
     provider_runtime::mark_provider_active_if_unset(home, "openai-codex")?;
     let path = update_config_for_provider(
         home,
         "openai-codex",
-        Some(provider_runtime::default_base_url("openai-codex").as_deref().unwrap_or("")),
+        Some(
+            provider_runtime::default_base_url("openai-codex")
+                .as_deref()
+                .unwrap_or(""),
+        ),
     )?;
     provider_runtime::select_codex_default_model(home, &access);
     Ok(format!(
@@ -451,10 +462,18 @@ fn login_generic_device(
     mut config: DeviceFlowConfig,
     args: &AddArgs,
 ) -> Result<String, AppError> {
-    if let Some(client_id) = args.client_id.as_deref().filter(|value| !value.trim().is_empty()) {
+    if let Some(client_id) = args
+        .client_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
         config.client_id = client_id.trim().to_owned();
     }
-    if let Some(scope) = args.scope.as_deref().filter(|value| !value.trim().is_empty()) {
+    if let Some(scope) = args
+        .scope
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
         config = config.with_scope(scope);
     }
     if let Some(seconds) = args.timeout {
@@ -498,8 +517,7 @@ fn login_openrouter(home: &ProfileHome, args: &AddArgs) -> Result<String, AppErr
     let pkce = crate::provider::auth::Pkce::generate();
     let http = HttpOAuthTransport;
     let timeout_secs = args.timeout.unwrap_or(300.0).clamp(10.0, 900.0);
-    let listen = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|error| AppError::Io(error))?;
+    let listen = std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| AppError::Io(error))?;
     let port = listen
         .local_addr()
         .map_err(|error| AppError::Io(error))?
@@ -552,7 +570,9 @@ fn login_openrouter(home: &ProfileHome, args: &AddArgs) -> Result<String, AppErr
         .label
         .clone()
         .filter(|label| !label.trim().is_empty())
-        .unwrap_or_else(|| credential_pool::label_from_token(&key, &format!("openrouter-oauth-{index}")));
+        .unwrap_or_else(|| {
+            credential_pool::label_from_token(&key, &format!("openrouter-oauth-{index}"))
+        });
     let mut entry = PooledCredential::new("openrouter", random_id(), key);
     entry.label = label.clone();
     entry.auth_type = credential_pool::AUTH_TYPE_API_KEY.to_owned();
@@ -618,10 +638,7 @@ fn wait_for_callback_code(
                 let mut buffer = [0_u8; 4096];
                 let read = stream.read(&mut buffer).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..read]);
-                let target = request
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("/callback");
+                let target = request.split_whitespace().nth(1).unwrap_or("/callback");
                 let code = target
                     .split_once("code=")
                     .map(|(_, rest)| rest.split('&').next().unwrap_or(""))
@@ -647,7 +664,10 @@ fn wait_for_callback_code(
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if stdin_thread.as_ref().is_some_and(|handle| handle.is_finished()) {
+                if stdin_thread
+                    .as_ref()
+                    .is_some_and(|handle| handle.is_finished())
+                {
                     if let Some(handle) = stdin_thread.take() {
                         if let Ok(Some(code)) = handle.join() {
                             if !code.is_empty() {
@@ -750,13 +770,17 @@ fn remove_credential(home: &ProfileHome, provider: &str, target: &str) -> Result
             error.unwrap_or_else(|| "No credential target provided.".into())
         )));
     };
-    let removed = pool
-        .remove_index(index)
-        .ok_or_else(|| AppError::InvalidInput(format!("No credential matching \"{target}\" for provider {provider}.")))?;
+    let removed = pool.remove_index(index).ok_or_else(|| {
+        AppError::InvalidInput(format!(
+            "No credential matching \"{target}\" for provider {provider}."
+        ))
+    })?;
     // A singleton-seeded row re-seeds from `providers.<id>` on the next load: clear it too
     // when that was the last credential for this provider.
-    if matches!(removed.source.as_str(), "device_code" | "oauth" | "hermes_pkce")
-        && pool.entries().is_empty()
+    if matches!(
+        removed.source.as_str(),
+        "device_code" | "oauth" | "hermes_pkce"
+    ) && pool.entries().is_empty()
     {
         let mut store = credential_pool::read_auth_store(home)?;
         if let Some(providers) = store
@@ -773,7 +797,11 @@ fn remove_credential(home: &ProfileHome, provider: &str, target: &str) -> Result
     ))
 }
 
-fn reset_credentials(home: &ProfileHome, provider: &str, target: Option<&str>) -> Result<String, AppError> {
+fn reset_credentials(
+    home: &ProfileHome,
+    provider: &str,
+    target: Option<&str>,
+) -> Result<String, AppError> {
     let provider = normalized_provider(provider)?;
     let mut pool = credential_pool::load_pool(home, &provider)?;
     match target {
@@ -791,7 +819,9 @@ fn reset_credentials(home: &ProfileHome, provider: &str, target: Option<&str>) -
             pool.reset_statuses();
         }
     }
-    Ok(format!("Cleared exhaustion status for {provider} credentials.\n"))
+    Ok(format!(
+        "Cleared exhaustion status for {provider} credentials.\n"
+    ))
 }
 
 fn priority_credential(
@@ -820,7 +850,11 @@ fn priority_credential(
     ))
 }
 
-fn refresh_credential(home: &ProfileHome, provider: &str, target: Option<&str>) -> Result<String, AppError> {
+fn refresh_credential(
+    home: &ProfileHome,
+    provider: &str,
+    target: Option<&str>,
+) -> Result<String, AppError> {
     let provider = normalized_provider(provider)?;
     let mut pool = credential_pool::load_pool(home, &provider)?;
     if let Some(target) = target.filter(|target| !target.trim().is_empty()) {
@@ -841,8 +875,13 @@ fn refresh_credential(home: &ProfileHome, provider: &str, target: Option<&str>) 
     if let Some(family) = crate::provider::auth::ProviderFamily::from_id(&provider) {
         if family.is_oauth() {
             let store = OAuthTokenStore::new(home, family.id(), family.token_layout());
-            let Some(tokens) = store.load().map_err(|error| AppError::Config(error.message().to_owned()))? else {
-                return Err(AppError::Provider(format!("No stored OAuth tokens for {provider}.")));
+            let Some(tokens) = store
+                .load()
+                .map_err(|error| AppError::Config(error.message().to_owned()))?
+            else {
+                return Err(AppError::Provider(format!(
+                    "No stored OAuth tokens for {provider}."
+                )));
             };
             let (token_url, client_id) = match family {
                 crate::provider::auth::ProviderFamily::Nous => (
@@ -862,7 +901,9 @@ fn refresh_credential(home: &ProfileHome, provider: &str, target: Option<&str>) 
             let http = HttpOAuthTransport;
             let config = crate::provider::auth::RefreshConfig::new(token_url, client_id);
             let refreshed = crate::provider::auth::refresh_tokens(&http, &config, &tokens)
-                .map_err(|error| AppError::Provider(format!("Token refresh failed: {}", error.message())))?;
+                .map_err(|error| {
+                    AppError::Provider(format!("Token refresh failed: {}", error.message()))
+                })?;
             store
                 .save(&refreshed)
                 .map_err(|error| AppError::Config(error.to_string()))?;
@@ -873,7 +914,9 @@ fn refresh_credential(home: &ProfileHome, provider: &str, target: Option<&str>) 
     }
     // API-key credentials have nothing to refresh; clear cooldowns.
     pool.reset_statuses();
-    Ok(format!("Cleared cooldown/status for {provider} credentials (API keys need no refresh).\n"))
+    Ok(format!(
+        "Cleared cooldown/status for {provider} credentials (API keys need no refresh).\n"
+    ))
 }
 
 fn auth_status(home: &ProfileHome, provider: &str) -> Result<String, AppError> {
@@ -901,13 +944,15 @@ fn auth_status(home: &ProfileHome, provider: &str) -> Result<String, AppError> {
     if provider == "openai-codex" {
         let store = OAuthTokenStore::new(home, "openai-codex", TokenLayout::Nested);
         if let Ok(Some(tokens)) = store.load() {
-            let expiring = provider_runtime::codex_access_token_expiring(
-                tokens.access_token().expose(),
-                120,
-            );
+            let expiring =
+                provider_runtime::codex_access_token_expiring(tokens.access_token().expose(), 120);
             output.push_str(&format!(
                 "codex_token: {}\n",
-                if expiring { "expiring/expired" } else { "valid" }
+                if expiring {
+                    "expiring/expired"
+                } else {
+                    "valid"
+                }
             ));
         }
     }
@@ -924,7 +969,10 @@ fn auth_status(home: &ProfileHome, provider: &str) -> Result<String, AppError> {
             let keys = crate::provider::catalog::find(&provider)
                 .map(|entry| entry.api_key_env_vars.join(" / "))
                 .unwrap_or_default();
-            format!("set {} or run `hermex auth add {provider} --api-key <key>`", keys)
+            format!(
+                "set {} or run `hermex auth add {provider} --api-key <key>`",
+                keys
+            )
         };
         output.push_str(&format!("login: {hint}\n"));
     }
@@ -990,7 +1038,9 @@ pub fn logout_provider(home: &ProfileHome, requested: Option<&str>) -> Result<St
                         .and_then(serde_yaml::Value::as_str)
                         .map(str::to_owned)
                 })
-                .ok_or_else(|| AppError::InvalidInput("No provider is currently logged in.".into()))?
+                .ok_or_else(|| {
+                    AppError::InvalidInput("No provider is currently logged in.".into())
+                })?
         }
     };
     let config_value = config::load(home, false)?;
@@ -1089,7 +1139,10 @@ pub fn auth_command(home: &ProfileHome, args: AuthArgs) -> Result<String, AppErr
                 ))
             }
         }
-        AuthCommand::Upgrade { no_browser, timeout } => {
+        AuthCommand::Upgrade {
+            no_browser,
+            timeout,
+        } => {
             let add_args = AddArgs {
                 auth_type: Some("oauth".into()),
                 label: None,

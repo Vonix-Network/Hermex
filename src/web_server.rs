@@ -2437,7 +2437,10 @@ fn profiles_route(state: &Arc<ServerState>, request: &Request) -> Response {
             }))
         })
         .collect();
-    Response::json(200, &json!({"profiles": profiles, "unfinished_deletes": []}))
+    Response::json(
+        200,
+        &json!({"profiles": profiles, "unfinished_deletes": []}),
+    )
 }
 
 fn skill_frontmatter_field(text: &str, key: &str) -> Option<String> {

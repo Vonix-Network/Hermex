@@ -639,6 +639,9 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 impl From<ProviderError> for AppError {
     fn from(error: ProviderError) -> Self {
+        if error.kind == ProviderErrorKind::Timeout {
+            return Self::Deadline(error.to_string());
+        }
         Self::Provider(error.to_string())
     }
 }

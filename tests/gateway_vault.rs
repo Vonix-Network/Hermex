@@ -536,7 +536,7 @@ async fn vault_crud_encryption_conflicts_sources_and_refusals() {
     assert_code(
         &ignored,
         4001,
-        "config.yaml is ignored in this run (--ignore-user-config, --safe-mode): start Hermes without it to change settings",
+        "config.yaml is ignored in this run (--ignore-user-config, --safe-mode): start Hermex without it to change settings",
     );
     let ignored_enable = call_error(
         &mut socket,
@@ -548,7 +548,7 @@ async fn vault_crud_encryption_conflicts_sources_and_refusals() {
     assert_code(
         &ignored_enable,
         4001,
-        "config.yaml is ignored in this run (--ignore-user-config, --safe-mode): start Hermes without it to change settings",
+        "config.yaml is ignored in this run (--ignore-user-config, --safe-mode): start Hermex without it to change settings",
     );
     let raw: Value =
         serde_yaml::from_str(&fs::read_to_string(harness.config_path()).unwrap()).unwrap();

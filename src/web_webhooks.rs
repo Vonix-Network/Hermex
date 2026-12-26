@@ -60,7 +60,7 @@ pub fn handle(request: &Request, home: &ProfileHome) -> Option<Response> {
 
 // ── pairing ────────────────────────────────────────────────────────────
 
-fn pairing_files(dir: &std::path::Path, suffix: &str) -> Vec<(String, std::path::PathBuf)> {
+pub(crate) fn pairing_files(dir: &std::path::Path, suffix: &str) -> Vec<(String, std::path::PathBuf)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -80,7 +80,7 @@ fn pairing_files(dir: &std::path::Path, suffix: &str) -> Vec<(String, std::path:
     out
 }
 
-fn pairing_dir(home: &ProfileHome) -> std::path::PathBuf {
+pub(crate) fn pairing_dir(home: &ProfileHome) -> std::path::PathBuf {
     let legacy = home.home.join("platforms").join("pairing");
     if legacy.is_dir() {
         legacy
@@ -89,7 +89,7 @@ fn pairing_dir(home: &ProfileHome) -> std::path::PathBuf {
     }
 }
 
-fn pairing_list_pending(home: &ProfileHome) -> Vec<Value> {
+pub(crate) fn pairing_list_pending(home: &ProfileHome) -> Vec<Value> {
     let now = now_secs();
     let mut pending = Vec::new();
     for (platform, path) in pairing_files(&pairing_dir(home), "pending") {
@@ -127,7 +127,7 @@ fn pairing_list_pending(home: &ProfileHome) -> Vec<Value> {
     pending
 }
 
-fn pairing_list_approved(home: &ProfileHome) -> Vec<Value> {
+pub(crate) fn pairing_list_approved(home: &ProfileHome) -> Vec<Value> {
     let mut approved = Vec::new();
     for (platform, path) in pairing_files(&pairing_dir(home), "approved") {
         let Ok(data) = fs::read_to_string(&path) else {
@@ -299,7 +299,7 @@ fn pairing_route(request: &Request, home: &ProfileHome, rest: &str) -> Response 
 
 // ── webhooks ───────────────────────────────────────────────────────────
 
-fn webhook_enabled(home: &ProfileHome) -> bool {
+pub(crate) fn webhook_enabled(home: &ProfileHome) -> bool {
     config_file(home)
         .get("platforms")
         .and_then(|platforms| platforms.get("webhook"))
@@ -308,17 +308,17 @@ fn webhook_enabled(home: &ProfileHome) -> bool {
         .unwrap_or(false)
 }
 
-fn webhooks_path(home: &ProfileHome) -> std::path::PathBuf {
+pub(crate) fn webhooks_path(home: &ProfileHome) -> std::path::PathBuf {
     home.home.join("webhook_subscriptions.json")
 }
 
-fn webhook_subscriptions(home: &ProfileHome) -> Map<String, Value> {
+pub(crate) fn webhook_subscriptions(home: &ProfileHome) -> Map<String, Value> {
     read_json_file(&webhooks_path(home))
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
 }
 
-fn webhook_summary(name: &str, route: &Value, base_url: &str) -> Value {
+pub(crate) fn webhook_summary(name: &str, route: &Value, base_url: &str) -> Value {
     let route = route.as_object().cloned().unwrap_or_default();
     let string = |key: &str| {
         route
@@ -357,7 +357,7 @@ fn webhook_summary(name: &str, route: &Value, base_url: &str) -> Value {
     })
 }
 
-fn webhook_base_url(home: &ProfileHome) -> String {
+pub(crate) fn webhook_base_url(home: &ProfileHome) -> String {
     let cfg = config_file(home);
     cfg.get("gateway")
         .and_then(|gateway| gateway.get("public_url"))
@@ -372,7 +372,7 @@ fn webhook_base_url(home: &ProfileHome) -> String {
         .to_owned()
 }
 
-fn find_webhook_key(subscriptions: &Map<String, Value>, name: &str) -> Option<String> {
+pub(crate) fn find_webhook_key(subscriptions: &Map<String, Value>, name: &str) -> Option<String> {
     let key = name.trim().to_ascii_lowercase();
     subscriptions
         .keys()

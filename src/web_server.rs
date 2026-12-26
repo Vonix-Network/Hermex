@@ -100,6 +100,11 @@ pub struct WebServerConfig {
     pub provider_factory: Option<ProviderFactory>,
     /// Startup credential. `None` mints a fresh 256-bit token at construction.
     pub token: Option<String>,
+    /// Shared gateway ticket store for headless `hermex serve` / SSH remote attach.
+    /// When present, `POST /api/remote/ticket` mints an interactive WebSocket ticket.
+    pub remote_tickets: Option<Arc<crate::gateway::TicketStore>>,
+    /// Suppress the human startup line (JSON readiness callers print their own one-line document).
+    pub quiet_startup: bool,
     pub max_header_bytes: usize,
     pub max_body_bytes: usize,
     pub max_upload_bytes: usize,
@@ -120,6 +125,8 @@ impl WebServerConfig {
             provider: None,
             provider_factory: None,
             token: None,
+            remote_tickets: None,
+            quiet_startup: false,
             max_header_bytes: DEFAULT_MAX_HEADER_BYTES,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
@@ -409,10 +416,12 @@ impl WebServer {
         });
         let (shutdown_sender, shutdown_receiver) = watch::channel(false);
         // One startup line: the operator needs the credential, and it must never be logged again.
-        println!(
-            "hermes web server listening on http://{local_addr} (profile {}); access token: {token}",
-            state.config.profile.name
-        );
+        if !state.config.quiet_startup {
+            println!(
+                "hermes web server listening on http://{local_addr} (profile {}); access token: {token}",
+                state.config.profile.name
+            );
+        }
         Ok(WebServerRuntime {
             listener,
             local_addr,
@@ -425,7 +434,10 @@ impl WebServer {
 
 pub fn configured_provider_route(home: &ProfileHome) -> Option<ProviderRoute> {
     let config = crate::config::load(home, false).ok()?;
-    if let Ok(route) = crate::provider::route(&config, None, None) {
+    if let Ok(mut route) = crate::provider::route(&config, None, None) {
+        if route.base_url.is_none() {
+            route.base_url = crate::provider::runtime::default_base_url(&route.provider);
+        }
         return Some(route);
     }
     // Catalog API-key providers (openrouter, fireworks, xai, openai, ...) are not in the small
@@ -2382,23 +2394,50 @@ fn profiles_route(state: &Arc<ServerState>, request: &Request) -> Response {
         return method_not_allowed(&request.method, "GET, HEAD");
     }
     let home = &state.config.profile;
-    let route = configured_provider_route(home);
-    let skill_count = std::fs::read_dir(home.home.join("skills"))
-        .map(|entries| entries.flatten().count())
-        .unwrap_or(0);
-    let profile = json!({
-        "name": home.name,
-        "is_default": true,
-        "path": home.home.to_string_lossy(),
-        "model": route.as_ref().map(|route| route.model.clone()).unwrap_or_default(),
-        "provider": route.as_ref().map(|route| route.provider.clone()).unwrap_or_default(),
-        "has_env": home.home.join(".env").is_file(),
-        "skill_count": skill_count,
-    });
-    Response::json(
-        200,
-        &json!({"profiles": [profile], "unfinished_deletes": []}),
-    )
+    let mut names = match crate::profile_lifecycle::list_profiles(&home.root) {
+        Ok(names) => names,
+        Err(_) => vec!["default".to_owned()],
+    };
+    if !names.iter().any(|name| name == &home.name) {
+        names.push(home.name.clone());
+    }
+    names.sort();
+    names.dedup();
+    let profiles: Vec<Value> = names
+        .iter()
+        .filter_map(|name| {
+            let profile_home = home.for_name(name).ok()?;
+            if !profile_home.home.exists() && name != "default" {
+                return None;
+            }
+            let route = configured_provider_route(&profile_home);
+            let skill_count = std::fs::read_dir(profile_home.home.join("skills"))
+                .map(|entries| entries.flatten().count())
+                .unwrap_or(0);
+            let display_name = std::fs::read_to_string(profile_home.home.join("profile.yaml"))
+                .ok()
+                .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(&text).ok())
+                .and_then(|value| {
+                    value
+                        .get("display_name")
+                        .and_then(serde_yaml::Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                });
+            Some(json!({
+                "name": name,
+                "display_name": display_name.unwrap_or_else(|| name.clone()),
+                "is_default": name == "default",
+                "path": profile_home.home.to_string_lossy(),
+                "model": route.as_ref().map(|route| route.model.clone()).unwrap_or_default(),
+                "provider": route.as_ref().map(|route| route.provider.clone()).unwrap_or_default(),
+                "has_env": profile_home.home.join(".env").is_file(),
+                "skill_count": skill_count,
+            }))
+        })
+        .collect();
+    Response::json(200, &json!({"profiles": profiles, "unfinished_deletes": []}))
 }
 
 fn skill_frontmatter_field(text: &str, key: &str) -> Option<String> {
@@ -2733,6 +2772,40 @@ fn oauth_catalog_route(state: &Arc<ServerState>, request: &Request) -> Response 
         }
         providers.push(card);
     }
+    // Reflect stored credential state so the Providers screen shows signed-in providers.
+    let stored: Value = std::fs::read_to_string(home.join("auth.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    let env_keys: std::collections::BTreeSet<String> = std::env::vars().map(|(k, _)| k).collect();
+    for card in providers.iter_mut() {
+        let Some(id) = card.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let provider_state = stored
+            .get("providers")
+            .and_then(|providers| providers.get(&id))
+            .is_some_and(|state| {
+                state.get("tokens").is_some()
+                    || state.get("access_token").is_some()
+                    || state.get("api_key").is_some()
+            });
+        let pool_rows = stored
+            .get("credential_pool")
+            .and_then(|pool| pool.get(&id))
+            .and_then(Value::as_array)
+            .is_some_and(|rows| !rows.is_empty());
+        let env_present = crate::provider::catalog::find(&id)
+            .map(|entry| {
+                entry
+                    .api_key_env_vars
+                    .iter()
+                    .any(|name| env_keys.contains(name))
+            })
+            .unwrap_or(false);
+        let logged_in = provider_state || pool_rows || env_present;
+        card["status"]["logged_in"] = json!(logged_in);
+    }
     Response::json(200, &json!({"providers": providers}))
 }
 
@@ -2756,6 +2829,9 @@ fn device_flow_config_for(provider_id: &str) -> Option<crate::provider::auth::De
 }
 
 fn start_device_session(state: &Arc<ServerState>, provider_id: &str) -> Response {
+    if provider_id == "openai-codex" {
+        return start_codex_device_session(state);
+    }
     use crate::provider::auth::{DeviceFlow, HttpOAuthTransport, OAuthTokenStore, TokenLayout};
     let Some(config) = device_flow_config_for(provider_id) else {
         return oauth_detail(
@@ -2811,6 +2887,14 @@ fn start_device_session(state: &Arc<ServerState>, provider_id: &str) -> Response
                 let store = OAuthTokenStore::new(&home, &provider_owned, layout);
                 match store.save(&tokens) {
                     Ok(_) => {
+                        let _ = crate::provider::runtime::mark_provider_active_if_unset(
+                            &home,
+                            &provider_owned,
+                        );
+                        let _ = crate::provider::runtime::ensure_configured_provider(
+                            &home,
+                            &provider_owned,
+                        );
                         guard.status = "approved".to_owned();
                         guard.error_message = None;
                     }
@@ -2835,6 +2919,78 @@ fn start_device_session(state: &Arc<ServerState>, provider_id: &str) -> Response
             "verification_url": authorization.verification_uri,
             "verification_uri_complete": authorization.verification_uri_complete,
             "expires_in": authorization.expires_in,
+            "poll_interval": poll_interval,
+        }),
+    )
+}
+
+/// OpenAI Codex device login for the desktop Providers screen (`device_code` flow).
+fn start_codex_device_session(state: &Arc<ServerState>) -> Response {
+    let start = match crate::provider::runtime::codex_request_device_code() {
+        Ok(start) => start,
+        Err(error) => return oauth_detail(502, error.to_string()),
+    };
+    let session_id = new_oauth_session_id();
+    let poll_interval = start.interval_secs.max(3);
+    let user_code = start.user_code.clone();
+    let verification_uri = start.verification_uri.clone();
+    let status = Arc::new(Mutex::new(DeviceSessionStatus {
+        status: "pending".to_owned(),
+        error_message: None,
+        user_code: user_code.clone(),
+        verification_url: verification_uri.clone(),
+        verification_uri_complete: None,
+        expires_in: 900,
+        poll_interval,
+    }));
+    state
+        .oauth_device_sessions
+        .lock()
+        .expect("oauth device sessions")
+        .insert(
+            session_id.clone(),
+            DeviceSessionEntry {
+                provider: "openai-codex".to_owned(),
+                status: Arc::clone(&status),
+            },
+        );
+    let home = state.config.profile.clone();
+    std::thread::spawn(move || {
+        let result = crate::provider::runtime::codex_poll_device_code(
+            &start,
+            std::time::Duration::from_secs(900),
+        )
+        .and_then(|(access, refresh)| {
+            crate::provider::runtime::codex_save_login(&home, &access, &refresh)?;
+            crate::provider::runtime::mark_provider_active_if_unset(&home, "openai-codex")?;
+            crate::provider::runtime::ensure_configured_provider(&home, "openai-codex")?;
+            crate::provider::runtime::select_codex_default_model(&home, &access);
+            Ok(())
+        });
+        let mut guard = match status.lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        match result {
+            Ok(()) => {
+                guard.status = "approved".to_owned();
+                guard.error_message = None;
+            }
+            Err(error) => {
+                guard.status = "error".to_owned();
+                guard.error_message = Some(error.to_string());
+            }
+        }
+    });
+    Response::json(
+        200,
+        &json!({
+            "session_id": session_id,
+            "flow": "device_code",
+            "user_code": user_code,
+            "verification_url": verification_uri,
+            "verification_uri_complete": null,
+            "expires_in": 900,
             "poll_interval": poll_interval,
         }),
     )
@@ -3457,6 +3613,8 @@ const IMPLEMENTED_DESKTOP_ROUTE_TEMPLATES: &[&str] = &[
 async fn dispatch(state: &Arc<ServerState>, request: &Request, auth: AuthKind) -> Response {
     let response = if request.path == "/api/health" {
         health_response(state, request)
+    } else if request.path == "/api/remote/ticket" {
+        remote_ticket_route(state, request)
     } else if let Some(response) = new_api_routes(state, request) {
         response
     } else if request.path == "/api/sessions" {
@@ -3630,6 +3788,28 @@ fn dashboard_font_route(state: &ServerState, request: &Request) -> Response {
             }
         }
         method => method_not_allowed(method, "GET, PUT"),
+    }
+}
+
+/// `POST /api/remote/ticket`: mint one interactive gateway WebSocket ticket for a paired
+/// desktop attached over SSH (`hermex serve`). Bearer-token authenticated like every /api route.
+fn remote_ticket_route(state: &ServerState, request: &Request) -> Response {
+    if request.method != "POST" {
+        return method_not_allowed(&request.method, "POST");
+    }
+    let Some(tickets) = state.config.remote_tickets.as_ref() else {
+        return Response::error(404, "not found");
+    };
+    match tickets.mint(crate::gateway::TicketPurpose::Interactive) {
+        Ok(ticket) => Response::json(
+            200,
+            &json!({
+                "ticket": ticket,
+                "profile_id": state.config.profile.name,
+                "expires_in_seconds": 30,
+            }),
+        ),
+        Err(error) => Response::error(503, &format!("ticket mint failed: {error}")),
     }
 }
 

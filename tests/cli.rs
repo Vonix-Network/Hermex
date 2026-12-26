@@ -186,9 +186,14 @@ fn config_round_trip_and_profile_isolation() {
 #[test]
 fn unsupported_provider_fails_closed() {
     let value: serde_yaml::Value =
-        serde_yaml::from_str("model:\n  provider: openai\n  default: gpt\n").unwrap();
+        serde_yaml::from_str("model:\n  provider: not-a-provider\n  default: gpt\n").unwrap();
     let error = provider::route(&value, None, None).unwrap_err().to_string();
     assert!(error.contains("unsupported provider"));
+    // OpenAI is a supported upstream provider (catalog `openai-api`).
+    let openai: serde_yaml::Value =
+        serde_yaml::from_str("model:\n  provider: openai\n  default: gpt-6.2-sol\n").unwrap();
+    let route = provider::route(&openai, None, None).expect("openai route resolves");
+    assert_eq!(route.provider, "openai-api");
     let error = provider::route_with_base_url(
         &serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
         Some("custom"),

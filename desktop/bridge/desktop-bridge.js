@@ -400,12 +400,39 @@
     const connectionId =
       typeof (request && request.connectionId) === 'string' ? request.connectionId.trim() : '';
     if (connectionId && connectionId !== 'local') {
+      const entry = registryEntryFor(connectionId);
+      if (entry && entry.kind === 'ssh') {
+        const remoteStarted = Date.now();
+        const remoteResult = await call('hermes:remote:api', Object.assign({}, request, {
+          connection: entry,
+          connectionId,
+          profile: request.profile
+        }));
+        const remoteElapsed = Date.now() - remoteStarted;
+        if (remoteElapsed >= 1000) {
+          try {
+            call('hermes:log-error', { kind: 'slow-api', message: JSON.stringify({ path, connectionId, durationMs: remoteElapsed }) }).catch(() => {});
+          } catch {}
+        }
+        if (remoteResult && remoteResult.hermesIpc === 'ok') {
+          return normalizeApiValue(path, remoteResult.value);
+        }
+        if (remoteResult && remoteResult.hermesIpc === 'not-found') {
+          const method = (request.method || 'GET').toUpperCase();
+          if (method === 'GET' || method === 'HEAD') {
+            const fallback = emptyApiValue(path);
+            if (fallback !== undefined) return fallback;
+          }
+        }
+        throw new Error((remoteResult && remoteResult.message) || 'Remote API transport unavailable');
+      }
+      // Unknown/non-SSH connection: never answer with local profiles or sessions.
       if (path.split('?')[0] === '/api/profiles') {
         return { profiles: [], unfinished_deletes: [] };
       }
       const fallback = emptyApiValue(path);
       if (fallback !== undefined) return fallback;
-      throw new Error('Remote connections are not available in this Hermex Desktop local build.');
+      throw new Error('That saved connection is not available in this Hermex Desktop build.');
     }
     const apiStarted = Date.now();
     const result = await call('hermes:api', request);
@@ -560,6 +587,7 @@
       registry.connections = registry.connections.filter(entry => entry.id !== id || entry.kind === 'local');
       if (!registry.connections.some(entry => entry.id === registry.primary)) registry.primary = 'local';
       saveConnectionsRegistry(registry);
+      try { await call('hermes:remote:disconnect', { connectionId: id }); } catch {}
       return { ok: true, registry };
     },
     setPrimary: async id => {
@@ -1074,6 +1102,58 @@
     profile: { downloadArchive: async () => ({ ok: false, error: 'Profile archive export is managed by the Hermex CLI.' }) }
   };
 
+  const registryEntryFor = connectionId => {
+    const id = typeof connectionId === 'string' ? connectionId.trim() : '';
+    if (!id || id === 'local') return null;
+    try {
+      const registry = loadConnectionsRegistry();
+      return registry.connections.find(row => row && row.id === id) || null;
+    } catch {
+      return null;
+    }
+  };
+  const primaryRegistryEntry = () => {
+    try {
+      return registryEntryFor(loadConnectionsRegistry().primary);
+    } catch {
+      return null;
+    }
+  };
+  const remoteConnectionDescriptor = (info, entry, profile, freshWsUrl) => {
+    const host = String((entry && entry.host) || (info && info.remoteHost) || entry?.id || 'remote');
+    const user = String((entry && entry.user) || '').trim();
+    const port = entry && entry.port ? Number(entry.port) : null;
+    const remoteHost = user ? `${user}@${host}` : host;
+    const localGatewayPort = info && info.localGatewayPort;
+    const wsUrl = freshWsUrl || (localGatewayPort ? `ws://127.0.0.1:${localGatewayPort}/api/ws` : '');
+    return {
+      authMode: 'token',
+      baseUrl: info && info.baseUrl ? info.baseUrl : '',
+      connectionId: (entry && entry.id) || info?.connectionId || 'remote',
+      customWindowControls: true,
+      isFullscreen: false,
+      isMaximized: false,
+      isMinimized: false,
+      isVisible: true,
+      logs: [],
+      mode: 'remote',
+      nativeChrome: true,
+      nativeOverlayWidth: 0,
+      profile: (profile || info?.profile || (entry && entry.remoteProfile) || 'default'),
+      registryScoped: true,
+      remoteHost,
+      remoteIdentity: host,
+      remoteKind: 'ssh',
+      sharedPrimary: false,
+      sharedRemote: Boolean(profile && info?.profile && profile !== info.profile),
+      source: 'settings',
+      ssh: port ? { port } : {},
+      token: (info && info.token) || '',
+      windowButtonPosition: null,
+      wsUrl,
+      ...(entry && entry.label ? { label: entry.label } : {}),
+    };
+  };
   const hermesDesktopBase = Object.assign(window.hermesDesktop || {}, {
     __hermexTauri: true,
     glassSupported: false,
@@ -1114,10 +1194,47 @@
           ...(Object.keys(profileMetadata).length ? { profileMetadata } : {})
         };
       });
+      const sources = [{ connectionId: 'local', kind: 'local', label: 'This computer', reachable: true }];
+      const remoteAgents = [];
+      let registry = null;
+      try { registry = loadConnectionsRegistry(); } catch {}
+      for (const entry of (registry && Array.isArray(registry.connections) ? registry.connections : [])) {
+        if (!entry || entry.kind !== 'ssh') continue;
+        const label = entry.label || entry.name || ((entry.user ? `${entry.user}@` : '') + (entry.host || entry.id));
+        try {
+          const result = await call('hermes:remote:roster', { connection: entry, connectionId: entry.id });
+          const remoteProfiles = result && Array.isArray(result.profiles) ? result.profiles : [];
+          sources.push({ connectionId: entry.id, kind: 'ssh', label, reachable: true });
+          for (const row of remoteProfiles) {
+            const name = row && typeof row.name === 'string' ? row.name.trim() : '';
+            if (!name) continue;
+            const profileMetadata = {};
+            if (typeof row.display_name === 'string' && row.display_name) profileMetadata.display_name = row.display_name;
+            if (typeof row.bot_title === 'string' && row.bot_title) profileMetadata.title = row.bot_title;
+            remoteAgents.push({
+              connectionId: entry.id,
+              connectionKind: 'ssh',
+              connectionLabel: label,
+              handle: name,
+              profile: name,
+              targetProfile: name,
+              ...(Object.keys(profileMetadata).length ? { profileMetadata } : {})
+            });
+          }
+        } catch (error) {
+          sources.push({
+            connectionId: entry.id,
+            kind: 'ssh',
+            label,
+            reachable: false,
+            error: String((error && (error.message || error)) || 'Remote connection failed')
+          });
+        }
+      }
       return {
-        primaryConnectionId: 'local',
-        sources: [{ connectionId: 'local', kind: 'local', label: 'This computer', reachable: true }],
-        agents
+        primaryConnectionId: (registry && registry.primary) || 'local',
+        sources,
+        agents: [...agents, ...remoteAgents]
       };
     },
     zoom: {
@@ -1202,10 +1319,51 @@
     ...bootstrapStubs,
     presence: presenceStub,
     api: apiStub,
-    getConnection: (profile, opts) => call('hermes:connection', { profile, opts }),
-    getConnectionFor: payload => call('hermes:connection:for', payload),
-    getGatewayWsUrl: (profile, options) => call('hermes:gateway:ws-url', { profile, options }),
-    getGatewayWsUrlFor: payload => call('hermes:gateway:ws-url-for', payload),
+    getConnection: async (profile, opts) => {
+      const entry = primaryRegistryEntry();
+      if (entry && entry.kind === 'ssh') {
+        const info = await call('hermes:remote:connection', { connection: entry, connectionId: entry.id, profile });
+        let freshWsUrl = '';
+        try {
+          const minted = await call('hermes:remote:ws-url', { connection: entry, connectionId: entry.id, profile });
+          if (minted && minted.wsUrl) freshWsUrl = minted.wsUrl;
+        } catch {}
+        return remoteConnectionDescriptor(info, entry, profile, freshWsUrl);
+      }
+      return call('hermes:connection', { profile, opts });
+    },
+    getConnectionFor: async payload => {
+      const requestedId = payload && typeof payload.connectionId === 'string' ? payload.connectionId.trim() : '';
+      const entry = registryEntryFor(requestedId);
+      if (entry && entry.kind === 'ssh') {
+        const profile = payload && payload.profile;
+        const info = await call('hermes:remote:connection', { connection: entry, connectionId: entry.id, profile });
+        let freshWsUrl = '';
+        try {
+          const minted = await call('hermes:remote:ws-url', { connection: entry, connectionId: entry.id, profile });
+          if (minted && minted.wsUrl) freshWsUrl = minted.wsUrl;
+        } catch {}
+        return remoteConnectionDescriptor(info, entry, profile, freshWsUrl);
+      }
+      if (requestedId && requestedId !== 'local' && !entry) {
+        throw new Error(`No connection with id "${requestedId}"`);
+      }
+      return call('hermes:connection:for', payload);
+    },
+    getGatewayWsUrl: async (profile, options) => {
+      const entry = primaryRegistryEntry();
+      if (entry && entry.kind === 'ssh') {
+        return call('hermes:remote:ws-url', { connection: entry, connectionId: entry.id, profile });
+      }
+      return call('hermes:gateway:ws-url', { profile, options });
+    },
+    getGatewayWsUrlFor: async payload => {
+      const entry = registryEntryFor(payload && payload.connectionId);
+      if (entry && entry.kind === 'ssh') {
+        return call('hermes:remote:ws-url', { connection: entry, connectionId: entry.id, profile: payload && payload.profile });
+      }
+      return call('hermes:gateway:ws-url-for', payload);
+    },
     openExternal: url => call('hermes:open-external', { url }),
     notify: payload => call('hermes:notify', payload),
     logLine: line => {

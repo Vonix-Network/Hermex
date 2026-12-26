@@ -23,6 +23,7 @@ mod health;
 mod instance;
 mod native;
 mod plugins;
+mod remote;
 mod shell;
 mod ssh;
 mod terminal;
@@ -125,9 +126,31 @@ fn start_backend() -> Result<BackendInfo, String> {
             if base_url.trim().is_empty() || route.model.trim().is_empty() {
                 return None;
             }
-            let Some(api_key) =
-                hermes_agent_rs::web_server::configured_provider_api_key(&home, &route.provider)
-            else {
+            // Resolve credentials the same way a live turn will: profile `.env`/`auth.json`,
+            // credential pool, and the Codex OAuth resolver (which refreshes expiring tokens).
+            let resolved = hermes_agent_rs::provider::runtime::resolve_auth(
+                &home,
+                &route.provider,
+                &base_url,
+            );
+            let keyless_ok = matches!(
+                hermes_agent_rs::provider::runtime::canonical_provider(&route.provider).as_str(),
+                "custom" | "ollama" | "ollama-cloud" | "lmstudio" | "vertex" | "bedrock"
+            );
+            let api_key = match resolved {
+                Ok((api_key, _)) => api_key,
+                Err(error) => {
+                    health::append_log(
+                        "provider",
+                        &format!(
+                            "no credentials for configured provider '{}' (model '{}'): {error}; turns will fail fast",
+                            route.provider, route.model
+                        ),
+                    );
+                    return None;
+                }
+            };
+            if !keyless_ok && api_key.as_deref().map(str::trim).unwrap_or("").is_empty() {
                 // Misconfigured / signed-out provider: keep the gateway providerless so a turn
                 // fails immediately with a login instruction instead of waiting on a dead HTTP call.
                 health::append_log(
@@ -138,10 +161,12 @@ fn start_backend() -> Result<BackendInfo, String> {
                     ),
                 );
                 return None;
-            };
+            }
             Some(
                 GatewayProviderConfig::new(base_url, route.model)
-                    .with_api_key(Some(api_key))
+                    .with_api_key(api_key)
+                    .with_provider(route.provider.clone())
+                    .with_profile_home(home.clone())
                     .with_timeouts(
                         std::time::Duration::from_secs(30),
                         std::time::Duration::from_secs(300),
@@ -376,6 +401,11 @@ async fn hermes_bridge(
         }
         "hermes:events:drain" => Ok(json!(events::drain())),
         "hermes:ssh:probe" => Ok(ssh::probe(&payload)),
+        "hermes:remote:connection" => remote::connection(&payload),
+        "hermes:remote:ws-url" => remote::ws_url(&payload),
+        "hermes:remote:api" => remote::api(&payload),
+        "hermes:remote:roster" => remote::roster(&payload),
+        "hermes:remote:disconnect" => remote::disconnect(&payload),
         "hermes:open-external" => shell::open_external(&payload),
         "hermes:notify" => Ok(json!(shell::notify(&payload))),
         "hermes:notify:supported" => Ok(json!(shell::notify_supported())),

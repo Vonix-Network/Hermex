@@ -440,11 +440,23 @@ fn set(home: &ProfileHome, ignore_user_config: bool, route: &str) -> Result<Stri
     }
 
     let registry = provider::default_provider_registry();
-    let names = registry.names();
-    if !names.contains(&provider_name) {
+    let provider_name = provider::runtime::canonical_provider(&provider_name);
+    let catalog_known = catalog::find(&provider_name).is_some();
+    if !registry.names().contains(&provider_name)
+        && !catalog_known
+        && provider_name != "custom"
+    {
+        let mut available = provider::catalog::entries()
+            .iter()
+            .map(|entry| entry.slug.clone())
+            .collect::<Vec<_>>();
+        available.sort();
+        available.extend(registry.names());
+        available.sort();
+        available.dedup();
         return Err(AppError::InvalidInput(format!(
             "unknown provider {provider_name:?}; available providers: {}",
-            names.join(", ")
+            available.join(", ")
         )));
     }
 
@@ -460,7 +472,11 @@ fn set(home: &ProfileHome, ignore_user_config: bool, route: &str) -> Result<Stri
         model: model_name.to_owned(),
         base_url: base_url.clone(),
     };
-    registry.validate_route(&validated)?;
+    if catalog_known || provider_name == "custom" {
+        provider::runtime::validate_route(&validated)?;
+    } else {
+        registry.validate_route(&validated)?;
+    }
 
     let mut model_map = config::get(&loaded, "model")
         .and_then(Value::as_mapping)

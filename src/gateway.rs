@@ -16,7 +16,7 @@
 
 mod compat;
 pub mod delta;
-mod vault;
+pub(crate) mod vault;
 
 use crate::agent::{
     persistent_rejection, tool_loop_cancelled, Agent, AgentToolOptions, ReasoningConfig,
@@ -34,8 +34,8 @@ use crate::persistence::{
     UsageRecord,
 };
 use crate::provider::{
-    default_provider_registry, CompletionMode, LocalOpenAiProvider, Provider,
-    ProviderConversationRequest, ProviderMessage, ProviderRoute, MAX_TOOL_CONVERSATION_MESSAGES,
+    default_provider_registry, CompletionMode, Provider, ProviderConversationRequest,
+    ProviderMessage, ProviderRoute, MAX_TOOL_CONVERSATION_MESSAGES,
 };
 use crate::tools::{
     gateway_registry_for_toolsets_with_code_config, CancelToken, CodeExecutionConfig,
@@ -2647,6 +2647,11 @@ pub struct GatewayProviderConfig {
     pub provider_timeout: Duration,
     pub turn_timeout: Duration,
     pub api_key: Option<String>,
+    /// Catalog provider slug (e.g. `openai-codex`, `anthropic`, `openrouter`). `None` keeps the
+    /// historical loopback OpenAI-compatible `custom` route.
+    pub provider: Option<String>,
+    /// Selected profile for credential lookup/refresh (gateway-owned turns).
+    pub profile: Option<ProfileHome>,
 }
 
 impl GatewayProviderConfig {
@@ -2657,11 +2662,23 @@ impl GatewayProviderConfig {
             provider_timeout: Duration::from_secs(5),
             turn_timeout: Duration::from_secs(60),
             api_key: None,
+            provider: None,
+            profile: None,
         }
     }
 
     pub fn with_api_key(mut self, api_key: Option<String>) -> Self {
         self.api_key = api_key;
+        self
+    }
+
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        self.provider = Some(provider.into());
+        self
+    }
+
+    pub fn with_profile_home(mut self, profile: ProfileHome) -> Self {
+        self.profile = Some(profile);
         self
     }
 
@@ -2673,10 +2690,23 @@ impl GatewayProviderConfig {
 
     pub fn route(&self) -> ProviderRoute {
         ProviderRoute {
-            provider: "custom".to_owned(),
+            provider: self.provider.clone().unwrap_or_else(|| "custom".to_owned()),
             model: self.model.clone(),
             base_url: Some(self.base_url.clone()),
         }
+    }
+
+    /// Build the real provider implementation for this gateway route.
+    pub fn build_provider(&self, timeout: Duration) -> Result<Box<dyn Provider>, AppError> {
+        crate::provider::runtime::build_gateway_provider(
+            self.profile.as_ref(),
+            self.provider.as_deref().unwrap_or("custom"),
+            &self.model,
+            &self.base_url,
+            self.api_key.clone(),
+            self.provider_timeout,
+            timeout,
+        )
     }
 
     /// Reject a plaintext non-loopback endpoint, a credential-bearing URL, or an
@@ -2701,11 +2731,12 @@ impl GatewayProviderConfig {
                 "gateway turn timeout must be between 1 ms and 600 s".to_owned(),
             ));
         }
-        default_provider_registry()
-            .validate_route(&self.route())
-            .map_err(|error| {
+        if let Err(error) = default_provider_registry().validate_route(&self.route()) {
+            crate::provider::runtime::validate_route(&self.route()).map_err(|_| {
                 GatewayError::Protocol(format!("gateway provider route rejected: {error}"))
-            })
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -3626,8 +3657,12 @@ impl GatewayRuntime {
 }
 
 fn random_nonzero_u64() -> u64 {
+    // JavaScript clients (the desktop renderer) treat `authority_epoch` as a safe integer; a
+    // random u64 above 2^53 loses precision across JSON and is rejected as an unknown stamp,
+    // which makes the renderer drop `message.start`/`message.complete` frames.
+    const JS_SAFE_MAX: u64 = (1_u64 << 53) - 1;
     loop {
-        let value = OsRng.next_u64();
+        let value = OsRng.next_u64() & JS_SAFE_MAX;
         if value != 0 {
             return value;
         }
@@ -9875,6 +9910,17 @@ impl GatewayState {
         state_arc: &Arc<Mutex<GatewayState>>,
     ) -> Result<(JsonRpcResponse, Vec<GatewayEvent>), JsonRpcResponse> {
         self.authorize(connection, &id, "session:submit")?;
+        if let Some(reason) = crate::estop::engagement_reason_path(&self.config.profile_home) {
+            let detail = reason
+                .map(|reason| format!("Hermex is paused — reason: {reason}. Run `hermex resume` to lift the pause."))
+                .unwrap_or_else(|| "Hermex is paused. Run `hermex resume` to lift the pause.".to_owned());
+            return Err(error_response(
+                id,
+                INVALID_PARAMS_CODE,
+                "paused",
+                Some(json!({"reason": detail, "paused": true})),
+            ));
+        }
         self.check_requested_profile(params.profile.as_deref(), connection, &id)?;
         if !connection.attached_sessions.contains(&params.session_id) {
             return Err(Self::subscription_required(id));
@@ -10310,16 +10356,17 @@ impl GatewayState {
         let spawned = std::thread::Builder::new()
             .name("hermes-gw-side".to_owned())
             .spawn(move || {
-                let provider_impl = LocalOpenAiProvider::new(&provider.base_url, &provider.model)
-                    .with_timeout(provider.turn_timeout);
                 let request = ProviderConversationRequest {
                     model: &provider.model,
                     messages: &messages,
                     mode: CompletionMode::NonStreaming,
                     system: None,
                 };
-                let (answer, error) = match provider_impl.execute_conversation(&request) {
-                    Ok(response) => (response.content.trim().to_owned(), None),
+                let (answer, error) = match provider.build_provider(provider.turn_timeout) {
+                    Ok(provider_impl) => match provider_impl.execute_conversation(&request) {
+                        Ok(response) => (response.content.trim().to_owned(), None),
+                        Err(error) => (String::new(), Some(error.to_string())),
+                    },
                     Err(error) => (String::new(), Some(error.to_string())),
                 };
                 let Ok(mut state) = state.lock() else {
@@ -10756,14 +10803,14 @@ impl GatewayState {
         let _ = std::thread::Builder::new()
             .name("hermes-gw-suggest".to_owned())
             .spawn(move || {
-                let provider_impl = LocalOpenAiProvider::new(&provider.base_url, &provider.model)
-                    .with_timeout(provider.provider_timeout)
-                    .with_api_key(provider.api_key.clone());
                 let request = ProviderConversationRequest {
                     model: &provider.model,
                     messages: &messages,
                     mode: CompletionMode::NonStreaming,
                     system: None,
+                };
+                let Ok(provider_impl) = provider.build_provider(provider.provider_timeout) else {
+                    return;
                 };
                 let Ok(response) = provider_impl.execute_conversation(&request) else {
                     return;
@@ -11395,9 +11442,7 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
         default_provider_registry(),
         runtime,
     )?;
-    let provider = LocalOpenAiProvider::new(&job.provider.base_url, &job.provider.model)
-        .with_timeout(job.provider.provider_timeout)
-        .with_api_key(job.provider.api_key.clone());
+    let provider = job.provider.build_provider(job.provider.turn_timeout)?;
     let tool_round_fence: Arc<dyn ToolRoundCommitFence> = Arc::new(GatewayToolRoundFence {
         state: Arc::clone(&job.state),
         session_id: job.session_id.clone(),
@@ -11420,7 +11465,7 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
         agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage_streaming(
             &job.durable_session_id,
             &job.text,
-            &provider,
+            provider.as_ref(),
             &options,
             &mut |event| emit_gateway_delta(job, event),
         )
@@ -11428,7 +11473,7 @@ fn execute_gateway_turn_inner(job: &GatewayTurnJob) -> Result<(String, UsageReco
         agent.chat_existing_with_tools_options_and_provider_current_turn_with_usage(
             &job.durable_session_id,
             &job.text,
-            &provider,
+            provider.as_ref(),
             &options,
         )
     }

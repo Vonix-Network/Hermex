@@ -27,6 +27,7 @@ pub mod delegate;
 pub mod desktop;
 pub mod error;
 pub mod error_copy;
+pub mod estop;
 pub mod gateway;
 pub mod goal;
 pub mod home;

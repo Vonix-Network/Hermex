@@ -2134,7 +2134,7 @@ impl Agent {
         self.run_pending_manual_compaction(&session, &turn.route, None, None)?;
         self.store.append_message(&session, "user", message)?;
         let transcript = provider_messages(&self.store.read_messages(&session)?)?;
-        let provider = self.registry.resolve(&turn.route)?;
+        let provider = self.resolve_provider(&turn.route)?;
         let request = ProviderConversationRequest {
             model: &turn.route.model,
             messages: &transcript,
@@ -2271,6 +2271,35 @@ impl Agent {
     ///   row, persisted atomically with its assistant tool-call row;
     /// - no follow-up provider request is made after cancellation;
     /// - an over-limit provider round is refused before any row is written.
+    /// Resolve the provider for one turn: loopback fixtures and `mock` keep the
+    /// deterministic registry contract, while real hosted/custom routes resolve
+    /// through the profile-aware runtime catalog (catalog api modes, TLS, OAuth).
+    fn resolve_provider(&self, route: &ProviderRoute) -> Result<Box<dyn Provider>, AppError> {
+        let canonical = crate::provider::runtime::canonical_provider(&route.provider);
+        if canonical == "mock" {
+            return self.registry.resolve(route);
+        }
+        let loopback = route.base_url.as_deref().is_some_and(|base_url| {
+            let rest = base_url
+                .trim()
+                .trim_start_matches("http://")
+                .trim_start_matches("https://");
+            let authority = rest.split('/').next().unwrap_or("");
+            let host = authority
+                .rsplit_once(':')
+                .map(|(host, _)| host)
+                .unwrap_or(authority);
+            matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+        });
+        if loopback {
+            return self.registry.resolve(route);
+        }
+        if crate::provider::runtime::supports(&canonical) {
+            return crate::provider::runtime::build_provider(&self.home, route);
+        }
+        self.registry.resolve(route)
+    }
+
     pub fn chat_with_tools_options(
         &self,
         message: &str,

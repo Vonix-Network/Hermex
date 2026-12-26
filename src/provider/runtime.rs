@@ -1,0 +1,1021 @@
+//! Runtime provider resolution for every hosted provider in the catalog.
+//!
+//! The deterministic `default_provider_registry()` (mock/custom/anthropic/gemini/
+//! ollama/openai-responses, loopback-only) stays the fixture contract for tests.
+//! Real CLI/desktop/gateway turns resolve through this module instead: providers
+//! are looked up in `assets/provider_catalog.json`, credentials come from the
+//! selected profile (`.env`, `auth.json`, credential pool, process env), and the
+//! wire protocol follows the catalog `api_mode` over verified TLS for `https://`
+//! endpoints. Codex OAuth tokens are refreshed through the shared resolver.
+
+use super::api_mode::{ApiMode, ApiModeProvider};
+use super::auth::{
+    AuthFileStore, Environment, HttpOAuthTransport, MapEnvironment, ProviderFamily,
+    ResolvedCredential, StoredCredentialSource, MODEL_API_KEY_ENV,
+};
+use super::plugin::{CodexCredentialResolver, ProviderAuthResolver, CODEX_PROVIDER};
+use super::{catalog, LocalOpenAiProvider, Provider, ProviderRoute};
+use crate::config;
+use crate::error::AppError;
+use crate::home::ProfileHome;
+use std::time::Duration;
+
+/// Provider-name aliases accepted on the command line and in config.
+const RUNTIME_ALIASES: &[(&str, &str)] = &[
+    ("openai", "openai-api"),
+    ("codex", "openai-codex"),
+    ("chatgpt", "openai-codex"),
+    ("openai_codex", "openai-codex"),
+    ("claude", "anthropic"),
+    ("google", "gemini"),
+    ("google-gemini", "gemini"),
+    ("google-ai-studio", "gemini"),
+    ("grok", "xai"),
+    ("glm", "zai"),
+    ("z-ai", "zai"),
+    ("moonshot", "kimi-coding"),
+];
+
+/// Default timeout for one hosted provider request.
+pub const RUNTIME_PROVIDER_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub fn canonical_provider(provider: &str) -> String {
+    let lowered = provider.trim().to_ascii_lowercase();
+    RUNTIME_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == lowered)
+        .map(|(_, canonical)| (*canonical).to_owned())
+        .unwrap_or(lowered)
+}
+
+/// Resolve a provider slug (or alias) to its catalog row.
+pub fn catalog_entry(provider: &str) -> Option<&'static catalog::ProviderEntry> {
+    catalog::find(&canonical_provider(provider))
+}
+
+/// True when this provider id can be resolved at runtime (deterministic
+/// providers included).
+pub fn supports(provider: &str) -> bool {
+    let canonical = canonical_provider(provider);
+    matches!(canonical.as_str(), "mock" | "custom") || catalog::find(&canonical).is_some()
+}
+
+/// Catalog api mode string for a provider (custom defaults to chat completions).
+pub fn api_mode_name(provider: &str) -> String {
+    if let Some(entry) = catalog_entry(provider) {
+        return entry.api_mode.clone();
+    }
+    "chat_completions".to_owned()
+}
+
+pub fn default_base_url(provider: &str) -> Option<String> {
+    let canonical = canonical_provider(provider);
+    if canonical == CODEX_PROVIDER {
+        if let Ok(override_url) = std::env::var("HERMES_CODEX_BASE_URL") {
+            let trimmed = override_url.trim().trim_end_matches('/').to_owned();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    catalog::find(&canonical)
+        .map(|entry| entry.base_url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+}
+
+/// Validate a route that the runtime (not the deterministic fixture registry)
+/// will serve. Hosted routes must be `https://`; plain `http://` stays loopback.
+pub fn validate_route(route: &ProviderRoute) -> Result<(), AppError> {
+    if !supports(&route.provider) {
+        return Err(AppError::Provider(format!(
+            "unsupported provider {:?}",
+            canonical_provider(&route.provider)
+        )));
+    }
+    if route.model.trim().is_empty() {
+        return Err(AppError::Provider(
+            "provider route requires a non-empty model".into(),
+        ));
+    }
+    let Some(base_url) = route.base_url.as_deref() else {
+        return Ok(());
+    };
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        if rest.is_empty() || rest.starts_with('/') {
+            return Err(AppError::Provider(
+                "provider base URL is missing a host".into(),
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        let host = authority
+            .rsplit_once(':')
+            .map(|(host, _)| host)
+            .unwrap_or(authority);
+        if matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+            return Ok(());
+        }
+        return Err(AppError::Provider(
+            "plain http provider URLs are restricted to localhost/loopback; use https:// for a remote provider"
+                .into(),
+        ));
+    }
+    Err(AppError::Provider(
+        "provider base URL must start with http:// or https://".into(),
+    ))
+}
+
+/// Profile `.env` values layered over the process environment.
+fn profile_environment(home: &ProfileHome) -> MapEnvironment {
+    let mut map = MapEnvironment::new();
+    if let Ok(text) = std::fs::read_to_string(home.home.join(".env")) {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = trimmed.split_once('=') {
+                let key = key.trim();
+                let value = value.trim().trim_matches('"').trim_matches('\'');
+                if !key.is_empty() && !value.is_empty() {
+                    map = map.with(key, value);
+                }
+            }
+        }
+    }
+    for (key, value) in std::env::vars() {
+        map = map.with(key, value);
+    }
+    map
+}
+
+fn model_config(home: &ProfileHome) -> Option<serde_yaml::Value> {
+    config::load(home, false).ok()
+}
+
+fn config_model_field(config: &serde_yaml::Value, field: &str) -> Option<String> {
+    config::get(config, &format!("model.{field}"))
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn read_stored_secret(home: &ProfileHome, provider: &str) -> Option<String> {
+    let text = std::fs::read_to_string(home.home.join("auth.json")).ok()?;
+    let canonical = canonical_provider(provider);
+    let mut keys: Vec<String> = vec![canonical.clone()];
+    if let Some(family) = ProviderFamily::from_id(provider) {
+        for key in family.auth_store_keys() {
+            if !keys.iter().any(|existing| existing == key) {
+                keys.push((*key).to_owned());
+            }
+        }
+    }
+    if canonical == CODEX_PROVIDER {
+        keys.push("codex".to_owned());
+    }
+    for key in keys {
+        if let Ok(Some(secret)) = super::auth::parse_auth_store(&text, &key) {
+            let exposed = secret.expose().trim();
+            if !exposed.is_empty() {
+                return Some(exposed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_api_key(
+    home: &ProfileHome,
+    provider: &str,
+    env: &MapEnvironment,
+) -> Option<String> {
+    let canonical = canonical_provider(provider);
+    let entry = catalog::find(&canonical);
+    // Deployment-specific endpoint override.
+    if canonical == "azure-foundry" {
+        if let Some(value) = env.get("AZURE_FOUNDRY_API_KEY") {
+            if !value.trim().is_empty() {
+                return Some(value.trim().to_owned());
+            }
+        }
+    }
+    // Catalog-declared env vars first (upstream precedence).
+    if let Some(entry) = entry {
+        for name in &entry.api_key_env_vars {
+            if let Some(value) = env.get(name) {
+                if !value.trim().is_empty() {
+                    return Some(value.trim().to_owned());
+                }
+            }
+        }
+        if let Some(family) = ProviderFamily::from_id(&canonical) {
+            for name in family.env_vars() {
+                if let Some(value) = env.get(name) {
+                    if !value.trim().is_empty() {
+                        return Some(value.trim().to_owned());
+                    }
+                }
+            }
+        }
+    }
+    // Profile config `model.api_key` when this provider owns the model route.
+    if let Some(config_value) = model_config(home) {
+        let configured_provider = config_model_field(&config_value, "provider")
+            .map(|value| canonical_provider(&value));
+        if configured_provider.as_deref() == Some(canonical.as_str()) {
+            if let Some(value) = config_model_field(&config_value, "api_key") {
+                return Some(value);
+            }
+        }
+    }
+    // Generic MODEL_API_KEY fallback (matches upstream Zai/Kimi/OpenRouter).
+    if matches!(
+        ProviderFamily::from_id(&canonical),
+        Some(ProviderFamily::Zai | ProviderFamily::Kimi | ProviderFamily::OpenRouter)
+    ) || canonical == "openrouter"
+    {
+        if let Some(value) = env.get(MODEL_API_KEY_ENV) {
+            if !value.trim().is_empty() {
+                return Some(value.trim().to_owned());
+            }
+        }
+    }
+    // Stored auth.json / credential pool.
+    read_stored_secret(home, &canonical)
+}
+
+/// Resolve credentials for one provider: API key (or OAuth bearer) plus any
+/// provider-specific request headers (Codex account/originator headers).
+pub fn resolve_auth(
+    home: &ProfileHome,
+    provider: &str,
+    base_url: &str,
+) -> Result<(Option<String>, Vec<(String, String)>), AppError> {
+    let canonical = canonical_provider(provider);
+    if canonical == CODEX_PROVIDER {
+        let env = profile_environment(home);
+        let oauth_http = HttpOAuthTransport;
+        let mut resolver = CodexCredentialResolver::new(home, &env, &oauth_http);
+        if !base_url.trim().is_empty() {
+            resolver = resolver.with_base_url(base_url.to_owned());
+        }
+        let auth = resolver
+            .resolve(CODEX_PROVIDER, base_url)
+            .map_err(|error| AppError::Provider(error.to_string()))?;
+        let mut api_key = None;
+        let mut extra = Vec::new();
+        for (name, value) in auth.auth_headers {
+            if name.eq_ignore_ascii_case("authorization") {
+                api_key = value
+                    .trim()
+                    .strip_prefix("Bearer ")
+                    .or_else(|| value.trim().strip_prefix("bearer "))
+                    .map(|token| token.trim().to_owned())
+                    .or_else(|| Some(value.trim().to_owned()));
+            } else {
+                extra.push((name, value));
+            }
+        }
+        let official = base_url
+            .trim()
+            .trim_end_matches('/')
+            .starts_with("https://chatgpt.com/backend-api/codex");
+        let user_agent = if official {
+            format!("HermesAgent/{}", env!("CARGO_PKG_VERSION"))
+        } else {
+            "codex_cli_rs/0.0.0 (Hermes Agent)".to_owned()
+        };
+        let originator = if official { "hermes-agent" } else { "codex_cli_rs" };
+        extra.push(("User-Agent".to_owned(), user_agent));
+        extra.push(("originator".to_owned(), originator.to_owned()));
+        return Ok((api_key, extra));
+    }
+    let env = profile_environment(home);
+    let key = resolve_api_key(home, &canonical, &env);
+    Ok((key, Vec::new()))
+}
+
+fn oauth_login_hint(provider: &str) -> String {
+    let canonical = canonical_provider(provider);
+    if let Some(family) = ProviderFamily::from_id(&canonical) {
+        return family.login_command().replace("hermes ", "hermex ");
+    }
+    if let Some(entry) = catalog::find(&canonical) {
+        if entry.auth_type.starts_with("oauth") {
+            return format!("hermex auth add {canonical} --type oauth");
+        }
+        if !entry.api_key_env_vars.is_empty() {
+            return format!(
+                "set {} in ~/.hermex/.env or run `hermex auth add {canonical} --api-key <key>`",
+                entry.api_key_env_vars.join(" / ")
+            );
+        }
+    }
+    "run `hermex setup` to configure a provider".to_owned()
+}
+
+fn missing_credentials_error(provider: &str) -> AppError {
+    let canonical = canonical_provider(provider);
+    if canonical == CODEX_PROVIDER {
+        return AppError::Provider(
+            "No Codex credentials stored. Run `hermex auth add openai-codex --type oauth` to authenticate."
+                .into(),
+        );
+    }
+    AppError::Provider(format!(
+        "No credentials found for provider '{canonical}'. {}.",
+        oauth_login_hint(&canonical)
+    ))
+}
+
+fn provider_mode(provider: &str, config: Option<&serde_yaml::Value>) -> String {
+    if let Some(config) = config {
+        let configured_provider = config_model_field(config, "provider")
+            .map(|value| canonical_provider(&value));
+        let canonical = canonical_provider(provider);
+        if configured_provider.as_deref() == Some(canonical.as_str()) {
+            if let Some(mode) = config_model_field(config, "api_mode") {
+                return mode;
+            }
+        }
+        // Custom providers may declare model.api_mode without a catalog row.
+        if canonical == "custom" || canonical == "openai-api" {
+            if canonical == "custom" {
+                if let Some(mode) = config_model_field(config, "api_mode") {
+                    return mode;
+                }
+            }
+        }
+    }
+    api_mode_name(provider)
+}
+
+fn resolve_base_url(home: &ProfileHome, route: &ProviderRoute) -> Option<String> {
+    if let Some(url) = route
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    {
+        return Some(url.to_owned());
+    }
+    let canonical = canonical_provider(&route.provider);
+    if let Some(config_value) = model_config(home) {
+        let configured_provider =
+            config_model_field(&config_value, "provider").map(|value| canonical_provider(&value));
+        if configured_provider.as_deref() == Some(canonical.as_str()) {
+            if let Some(url) = config_model_field(&config_value, "base_url") {
+                return Some(url);
+            }
+        }
+    }
+    default_base_url(&canonical)
+}
+
+/// Build the real provider implementation for a route under the selected
+/// profile. Used by CLI chat, cron, delegate and the embedded gateway.
+pub fn build_provider(
+    home: &ProfileHome,
+    route: &ProviderRoute,
+) -> Result<Box<dyn Provider>, AppError> {
+    let canonical = canonical_provider(&route.provider);
+    if canonical == "mock" {
+        return Ok(Box::new(super::MockProvider));
+    }
+    if !supports(&canonical) {
+        return Err(AppError::Provider(format!(
+            "unsupported provider {:?}",
+            canonical
+        )));
+    }
+    let config_value = model_config(home);
+    let mode_name = provider_mode(&canonical, config_value.as_ref());
+    let base_url = resolve_base_url(home, route);
+    let api_mode = ApiMode::from_str(&mode_name).unwrap_or(ApiMode::OpenAiChat);
+    let is_custom_endpoint = canonical == "custom";
+    if is_custom_endpoint && route.base_url.is_none() && base_url.is_none() {
+        return Err(AppError::Provider(
+            "custom provider requires a base URL".into(),
+        ));
+    }
+    let base_url = base_url.ok_or_else(|| {
+        AppError::Provider(format!(
+            "provider '{canonical}' requires a base URL in this build"
+        ))
+    })?;
+
+    let entry = catalog::find(&canonical);
+    let auth_type = entry
+        .map(|entry| entry.auth_type.as_str())
+        .unwrap_or("api_key");
+    let loopback_http = base_url.starts_with("http://127.0.0.1")
+        || base_url.starts_with("http://localhost")
+        || base_url.starts_with("http://[::1]");
+    let needs_key = canonical != "custom"
+        && !matches!(api_mode, ApiMode::Ollama)
+        && !matches!(auth_type, "none" | "aws_sdk" | "vertex")
+        && !loopback_http;
+    let (api_key, extra_headers) = if canonical == CODEX_PROVIDER {
+        resolve_auth(home, &canonical, &base_url)?
+    } else if needs_key || canonical == "custom" || canonical == "azure-foundry" {
+        resolve_auth(home, &canonical, &base_url)?
+    } else if matches!(auth_type, "aws_sdk" | "vertex") {
+        resolve_auth(home, &canonical, &base_url)?
+    } else {
+        (None, Vec::new())
+    };
+    if needs_key && api_key.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err(missing_credentials_error(&canonical));
+    }
+
+    // OpenAI-compatible chat completions path (OpenRouter, Nous, DeepSeek, custom, ...).
+    if api_mode == ApiMode::OpenAiChat && !matches!(canonical.as_str(), "azure-foundry") {
+        let mut provider = LocalOpenAiProvider::new(base_url, route.model.clone())
+            .with_timeout(RUNTIME_PROVIDER_TIMEOUT);
+        if let Some(key) = api_key {
+            provider = provider.with_api_key(Some(key));
+        }
+        return Ok(Box::new(provider));
+    }
+
+    let mut provider = ApiModeProvider::new(api_mode, base_url.clone(), route.model.clone())
+        .with_remote(true)
+        .with_timeout(RUNTIME_PROVIDER_TIMEOUT);
+    if let Some(key) = api_key {
+        provider = provider.with_api_key(key);
+    }
+    if !extra_headers.is_empty() {
+        provider = provider.with_extra_headers(extra_headers);
+    }
+    if canonical == CODEX_PROVIDER {
+        // `https://chatgpt.com/backend-api/codex` serves `/responses`, not `/v1/responses`,
+        // and the ChatGPT backend rejects non-streaming requests.
+        provider = provider
+            .with_path_override("/responses")
+            .with_force_streaming(true);
+    }
+    if api_mode == ApiMode::BedrockConverse {
+        let credentials = super::bedrock::BedrockCredentials::from_env().ok_or_else(|| {
+            AppError::Provider(super::bedrock::CREDENTIALS_REFUSAL.to_owned())
+        })?;
+        provider = provider.with_bedrock_credentials(credentials);
+    }
+    if api_mode == ApiMode::Ollama && loopback_http {
+        // Loopback Ollama uses plain HTTP through the same verified stream wrapper.
+        provider = provider.with_remote(false);
+    }
+    Ok(Box::new(provider))
+}
+
+/// Build a provider for one embedded gateway route (gateway-owned provider config).
+pub fn build_gateway_provider(
+    home: Option<&ProfileHome>,
+    provider: &str,
+    model: &str,
+    base_url: &str,
+    api_key: Option<String>,
+    provider_timeout: Duration,
+    turn_timeout: Duration,
+) -> Result<Box<dyn Provider>, AppError> {
+    let canonical = canonical_provider(provider);
+    if canonical == "custom" {
+        return Ok(Box::new(
+            LocalOpenAiProvider::new(base_url, model)
+                .with_timeout(turn_timeout)
+                .with_api_key(api_key),
+        ));
+    }
+    if let Some(home) = home {
+        let route = ProviderRoute {
+            provider: canonical.clone(),
+            model: model.to_owned(),
+            base_url: Some(base_url.to_owned()),
+        };
+        if let Ok(built) = build_provider(home, &route) {
+            return Ok(built);
+        }
+    }
+    let mode = ApiMode::from_str(&api_mode_name(provider)).unwrap_or(ApiMode::OpenAiChat);
+    if mode == ApiMode::OpenAiChat {
+        return Ok(Box::new(
+            LocalOpenAiProvider::new(base_url, model)
+                .with_timeout(provider_timeout.max(turn_timeout))
+                .with_api_key(api_key),
+        ));
+    }
+    if mode == ApiMode::Ollama
+        && (base_url.starts_with("http://127.0.0.1") || base_url.starts_with("http://localhost"))
+    {
+        return Ok(Box::new(
+            ApiModeProvider::new(mode, base_url, model).with_timeout(turn_timeout),
+        ));
+    }
+    let mut built = ApiModeProvider::new(mode, base_url, model)
+        .with_remote(true)
+        .with_timeout(turn_timeout);
+    if let Some(key) = api_key {
+        built = built.with_api_key(key);
+    }
+    if canonical == CODEX_PROVIDER {
+        built = built
+            .with_path_override("/responses")
+            .with_force_streaming(true);
+    }
+    Ok(Box::new(built))
+}
+
+/// Resolve the configured route through the runtime catalog (used by desktop
+/// startup and the CLI chat path). Returns `None` when no provider is configured.
+pub fn configured_route(config_value: &serde_yaml::Value) -> Option<ProviderRoute> {
+    let provider = config_model_field(config_value, "provider")?;
+    let canonical = canonical_provider(&provider);
+    let entry = catalog::find(&canonical)?;
+    let model = config_model_field(config_value, "default")
+        .or_else(|| config_model_field(config_value, "model"))
+        .or_else(|| entry.default_model.clone())?;
+    let base_url = config_model_field(config_value, "base_url")
+        .or_else(|| default_base_url(&canonical))
+        .filter(|url| !url.trim().is_empty());
+    Some(ProviderRoute {
+        provider: canonical,
+        model,
+        base_url,
+    })
+}
+
+// ── OpenAI Codex OAuth login (device code + Codex CLI adoption) ──────────────────────────────
+
+/// Constant from upstream `auth_constants.py`.
+pub const CODEX_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+pub const CODEX_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+pub const CODEX_OAUTH_ISSUER: &str = "https://auth.openai.com";
+pub const CODEX_DEVICE_VERIFY_URL: &str = "https://auth.openai.com/codex/device";
+
+#[derive(Clone, Debug)]
+pub struct CodexDeviceStart {
+    pub device_auth_id: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub interval_secs: u64,
+}
+
+fn jwt_expiry_epoch(token: &str) -> Option<i64> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1)?;
+    let payload = payload.trim_end_matches('=');
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    claims.get("exp").and_then(serde_json::Value::as_i64)
+}
+
+pub fn codex_access_token_expiring(access_token: &str, skew_seconds: i64) -> bool {
+    jwt_expiry_epoch(access_token.trim())
+        .is_some_and(|exp| exp <= chrono::Utc::now().timestamp() + skew_seconds.max(0))
+}
+
+/// Step 1 of the Codex device flow (`_codex_request_device_code`).
+pub fn codex_request_device_code() -> Result<CodexDeviceStart, AppError> {
+    let http = HttpOAuthTransport;
+    let body = serde_json::json!({"client_id": CODEX_OAUTH_CLIENT_ID}).to_string();
+    let url = format!("{CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/usercode");
+    let mut last_status = 0_u16;
+    let mut last_text = String::new();
+    for attempt in 1..=4 {
+        let response = http
+            .post_json(&url, &body, Duration::from_secs(15))
+            .map_err(|error| AppError::Provider(format!("Failed to request device code: {error}")))?;
+        last_status = response.status;
+        if response.status == 200 {
+            let payload: serde_json::Value = serde_json::from_slice(&response.body)
+                .map_err(|_| AppError::Provider("Device code response was not JSON.".into()))?;
+            let user_code = payload
+                .get("user_code")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    AppError::Provider("Device code response missing required fields.".into())
+                })?
+                .to_owned();
+            let device_auth_id = payload
+                .get("device_auth_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    AppError::Provider("Device code response missing required fields.".into())
+                })?
+                .to_owned();
+            let interval = payload
+                .get("interval")
+                .and_then(|value| {
+                    value
+                        .as_u64()
+                        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                })
+                .unwrap_or(5)
+                .max(3);
+            return Ok(CodexDeviceStart {
+                device_auth_id,
+                user_code,
+                verification_uri: CODEX_DEVICE_VERIFY_URL.to_owned(),
+                interval_secs: interval,
+            });
+        }
+        last_text = String::from_utf8_lossy(&response.body).trim().to_owned();
+        if response.status == 429 && attempt < 4 {
+            let wait = 2_u64.pow(attempt.min(6)).min(60);
+            std::thread::sleep(Duration::from_secs(wait));
+            continue;
+        }
+        break;
+    }
+    if last_status == 429 {
+        return Err(AppError::Provider(format!(
+            "OpenAI is rate-limiting Codex login requests (HTTP 429). Wait a minute and run the login again. {last_text}"
+        )));
+    }
+    Err(AppError::Provider(format!(
+        "Device code request returned status {last_status}. {last_text}"
+    )))
+}
+
+/// Steps 3-4 of the Codex device flow: poll for the authorization code and
+/// exchange it for access/refresh tokens.
+pub fn codex_poll_device_code(
+    start: &CodexDeviceStart,
+    timeout: Duration,
+) -> Result<(String, String), AppError> {
+    let http = HttpOAuthTransport;
+    let poll_url = format!("{CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/token");
+    let poll_body = serde_json::json!({
+        "device_auth_id": start.device_auth_id,
+        "user_code": start.user_code,
+    })
+    .to_string();
+    let deadline = std::time::Instant::now() + timeout;
+    let mut transient = 0;
+    let code_payload = loop {
+        if std::time::Instant::now() >= deadline {
+            return Err(AppError::Provider("Login timed out waiting for sign-in.".into()));
+        }
+        std::thread::sleep(Duration::from_secs(start.interval_secs.max(3)));
+        let response = match http.post_json(&poll_url, &poll_body, Duration::from_secs(15)) {
+            Ok(response) => {
+                transient = 0;
+                response
+            }
+            Err(error) => {
+                transient += 1;
+                if transient >= 6 {
+                    return Err(AppError::Provider(format!(
+                        "Device auth polling request failed after {transient} consecutive transport errors: {error}"
+                    )));
+                }
+                continue;
+            }
+        };
+        match response.status {
+            200 => {
+                let payload: serde_json::Value = serde_json::from_slice(&response.body).map_err(|_| {
+                    AppError::Provider("Device auth polling response was not JSON.".into())
+                })?;
+                break payload;
+            }
+            403 | 404 => continue,
+            status => {
+                let body = String::from_utf8_lossy(&response.body).trim().to_owned();
+                return Err(AppError::Provider(format!(
+                    "Device auth polling returned status {status}. {body}"
+                )));
+            }
+        }
+    };
+    let authorization_code = code_payload
+        .get("authorization_code")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppError::Provider("Device auth response missing authorization_code or code_verifier.".into())
+        })?;
+    let code_verifier = code_payload
+        .get("code_verifier")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppError::Provider("Device auth response missing authorization_code or code_verifier.".into())
+        })?;
+    // Use the standard form transport for the token exchange (application/x-www-form-urlencoded).
+    use super::auth::OAuthHttp as _;
+    let redirect_uri = format!("{CODEX_OAUTH_ISSUER}/deviceauth/callback");
+    let response = http
+        .post_form(
+            CODEX_OAUTH_TOKEN_URL,
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", authorization_code),
+                ("redirect_uri", &redirect_uri),
+                ("client_id", CODEX_OAUTH_CLIENT_ID),
+                ("code_verifier", code_verifier),
+            ],
+            Duration::from_secs(15),
+        )
+        .map_err(|error| AppError::Provider(format!("Token exchange failed: {error}")))?;
+    if response.status != 200 {
+        let body = String::from_utf8_lossy(&response.body).trim().to_owned();
+        return Err(AppError::Provider(format!(
+            "Token exchange returned status {}. {body}",
+            response.status
+        )));
+    }
+    let tokens: serde_json::Value = serde_json::from_slice(&response.body)
+        .map_err(|_| AppError::Provider("Token exchange response was not JSON.".into()))?;
+    let access = tokens
+        .get("access_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppError::Provider("Token exchange did not return an access_token.".into())
+        })?
+        .to_owned();
+    let refresh = tokens
+        .get("refresh_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppError::Provider("Token exchange did not return a refresh_token.".into())
+        })?
+        .to_owned();
+    Ok((access, refresh))
+}
+
+/// Read valid tokens from the Codex CLI's own `~/.codex/auth.json` (never writes it).
+pub fn codex_import_cli_tokens() -> Option<(String, String)> {
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|home| std::path::PathBuf::from(home).join(".codex"))
+        })?;
+    let text = std::fs::read_to_string(codex_home.join("auth.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let tokens = value.get("tokens")?;
+    let access = tokens
+        .get("access_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_owned();
+    let refresh = tokens
+        .get("refresh_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_owned();
+    if codex_access_token_expiring(&access, 0) {
+        return None;
+    }
+    Some((access, refresh))
+}
+
+/// Set `model.provider` (and a catalog default model) when the profile has none.
+pub fn ensure_configured_provider(home: &ProfileHome, provider: &str) -> Result<(), AppError> {
+    let config_value = config::load(home, false)?;
+    let current = config::get(&config_value, "model.provider")
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if current.is_empty() {
+        config::set(home, "model.provider", provider)?;
+    }
+    let config_value = config::load(home, false)?;
+    if config::get(&config_value, "model.default").is_none() {
+        if let Some(default_model) = catalog::default_model(provider) {
+            config::set(home, "model.default", default_model)?;
+        }
+    }
+    Ok(())
+}
+
+/// Mark a provider active in `auth.json` when no active provider is recorded.
+pub fn mark_provider_active_if_unset(home: &ProfileHome, provider: &str) -> Result<(), AppError> {
+    let mut store = crate::credential_pool::read_auth_store(home)?;
+    let unset = store
+        .get("active_provider")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty();
+    if unset {
+        store.insert(
+            "active_provider".into(),
+            serde_json::Value::String(provider.to_owned()),
+        );
+        if !store.contains_key("version") {
+            store.insert("version".into(), serde_json::json!(1));
+        }
+        crate::credential_pool::write_auth_store(home, &store)?;
+    }
+    Ok(())
+}
+
+/// Account-visible Codex model slugs, ordered by the server's priority (the `99.0.0`
+/// newest-client probe, falling back to the `0.0.0` sentinel — upstream `model_metadata.py`).
+pub fn codex_available_models(access_token: &str) -> Option<Vec<String>> {
+    let http = HttpOAuthTransport;
+    let mut headers = vec![
+        ("Authorization".to_owned(), format!("Bearer {access_token}")),
+        ("User-Agent".to_owned(), "codex_cli_rs/0.0.0 (Hermes Agent)".to_owned()),
+        ("originator".to_owned(), "codex_cli_rs".to_owned()),
+    ];
+    for (name, value) in super::plugin::codex_account_headers(access_token) {
+        headers.push((name, value));
+    }
+    for client_version in ["99.0.0", "0.0.0"] {
+        let url = format!(
+            "https://chatgpt.com/backend-api/codex/models?client_version={client_version}"
+        );
+        let Ok(response) = http.get_with_headers(&url, &headers, Duration::from_secs(12)) else {
+            continue;
+        };
+        if response.status != 200 {
+            continue;
+        }
+        let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&response.body) else {
+            continue;
+        };
+        let Some(models) = payload.get("models").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let mut rows: Vec<(i64, String)> = models
+            .iter()
+            .filter_map(|model| {
+                let slug = model.get("slug").and_then(serde_json::Value::as_str)?.trim();
+                if slug.is_empty() {
+                    return None;
+                }
+                let visibility = model
+                    .get("visibility")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("list");
+                if visibility == "hide" {
+                    return None;
+                }
+                let priority = model
+                    .get("priority")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(i64::MAX);
+                Some((priority, slug.to_owned()))
+            })
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        return Some(rows.into_iter().map(|(_, slug)| slug).collect());
+    }
+    None
+}
+
+/// Choose a Codex model the signed-in account can actually call; keep an explicitly
+/// configured model when it is still visible.
+pub fn select_codex_default_model(home: &ProfileHome, access_token: &str) {
+    let Some(models) = codex_available_models(access_token) else {
+        return;
+    };
+    let Some(first) = models.first() else {
+        return;
+    };
+    let Ok(config_value) = config::load(home, false) else {
+        return;
+    };
+    let current = config::get(&config_value, "model.default")
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    let provider = config::get(&config_value, "model.provider")
+        .and_then(serde_yaml::Value::as_str)
+        .map(canonical_provider)
+        .unwrap_or_default();
+    if provider == CODEX_PROVIDER
+        && (current.is_empty() || !models.iter().any(|model| model == &current))
+    {
+        let _ = config::set(home, "model.default", first);
+    }
+}
+
+/// Persist a successful Codex login into the profile auth store (`providers.openai-codex`).
+pub fn codex_save_login(
+    home: &ProfileHome,
+    access_token: &str,
+    refresh_token: &str,
+) -> Result<(), AppError> {
+    use super::auth::{OAuthTokenStore, OAuthTokens, TokenLayout};
+    let store = OAuthTokenStore::new(home, CODEX_PROVIDER, TokenLayout::Nested);
+    let tokens = OAuthTokens::new(
+        access_token.to_owned(),
+        Some(refresh_token.to_owned()),
+        jwt_expiry_epoch(access_token),
+    );
+    store.save(&tokens).map_err(|error| AppError::Config(error.to_string()))?;
+    // `auth_mode: chatgpt` mirrors the upstream Codex state shape.
+    let mut auth_store = crate::credential_pool::read_auth_store(home)?;
+    if let Some(providers) = auth_store
+        .get_mut("providers")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        if let Some(state) = providers
+            .get_mut(CODEX_PROVIDER)
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            state.insert("auth_mode".into(), serde_json::json!("chatgpt"));
+        }
+    }
+    if !auth_store.contains_key("version") {
+        auth_store.insert("version".into(), serde_json::json!(1));
+    }
+    let unset_active = auth_store
+        .get("active_provider")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty();
+    if unset_active {
+        auth_store.insert(
+            "active_provider".into(),
+            serde_json::Value::String(CODEX_PROVIDER.to_owned()),
+        );
+    }
+    crate::credential_pool::write_auth_store(home, &auth_store)?;
+    // Seed the hydrated pool row now so `hermex auth list` shows it immediately.
+    let _ = crate::credential_pool::load_pool(home, CODEX_PROVIDER);
+    // A fresh Codex login activates the provider when no provider is configured.
+    ensure_configured_provider(home, CODEX_PROVIDER)?;
+    Ok(())
+}
+
+/// Force-refresh the stored Codex OAuth token pair (used by `hermex auth refresh` and
+/// failed-turn recovery).
+pub fn codex_refresh_stored_tokens(home: &ProfileHome) -> Result<(), AppError> {
+    use super::auth::{
+        refresh_tokens, OAuthTokenStore, RefreshConfig, TokenLayout,
+    };
+    let store = OAuthTokenStore::new(home, CODEX_PROVIDER, TokenLayout::Nested);
+    let tokens = store
+        .load()
+        .map_err(|error| AppError::Config(error.message().to_owned()))?
+        .ok_or_else(|| {
+            AppError::Provider(
+                "No Codex credentials stored. Run `hermex auth add openai-codex --type oauth` to authenticate."
+                    .into(),
+            )
+        })?;
+    let http = HttpOAuthTransport;
+    let config = RefreshConfig::new(CODEX_OAUTH_TOKEN_URL, CODEX_OAUTH_CLIENT_ID);
+    let refreshed = refresh_tokens(&http, &config, &tokens)
+        .map_err(|error| AppError::Provider(format!("Codex token refresh failed: {}", error.message())))?;
+    store
+        .save(&refreshed)
+        .map_err(|error| AppError::Config(error.to_string()))?;
+    Ok(())
+}
+
+/// `ProviderFamily`-backed credential resolution used by `auth status`/`list`.
+pub fn family_credential(
+    home: &ProfileHome,
+    provider: &str,
+) -> Result<Option<ResolvedCredential>, AppError> {
+    let canonical = canonical_provider(provider);
+    let env = profile_environment(home);
+    let store = AuthFileStore { home };
+    let keys: Vec<&str> = catalog::find(&canonical)
+        .map(|entry| entry.api_key_env_vars.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let config_value = model_config(home);
+    super::auth::resolve_credential(&super::auth::CredentialRequest {
+        provider: &canonical,
+        explicit_api_key: None,
+        config: config_value.as_ref(),
+        env_names: &keys,
+        env: &env,
+        store: Some(&store as &dyn StoredCredentialSource),
+    })
+    .map_err(AppError::from)
+}

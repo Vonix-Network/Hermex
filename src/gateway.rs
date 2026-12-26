@@ -10072,7 +10072,7 @@ impl GatewayState {
             self.add_event(
                 &params.session_id,
                 "error",
-                json!({"message": "provider execution unavailable", "code": "provider_unavailable"}),
+                json!({"message": "No inference provider is configured or signed in. Run `hermex auth add openai-codex --type oauth` (or `hermex model`) and retry.", "code": "provider_unavailable"}),
                 Some(admission_id.clone()),
             ),
             self.add_event(
@@ -10081,7 +10081,7 @@ impl GatewayState {
                 json!({
                     "text": "",
                     "status": "error",
-                    "error": "provider execution unavailable",
+                    "error": "No inference provider is configured or signed in. Run `hermex auth add openai-codex --type oauth` (or `hermex model`) and retry.",
                     "failure_reason": "provider_unavailable"
                 }),
                 Some(admission_id),

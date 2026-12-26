@@ -157,12 +157,11 @@ jobs:
 
             Assets:
             - `hermes-agent-rs-linux-x64.tar.gz` (`hermes-agent-rs` binary + packaging contract files + bundled `skills/`)
-            - `hermex-windows-x64.zip` (Hermex Windows distribution: `hermex.exe` and `hermex-desktop.exe` + PowerShell installer/tray/MSIX/conpty scripts + bundled `skills\`; profile home `%USERPROFILE%\.hermex` isolated from a normal Hermes `.hermes` install via `HERMEX_HOME`/D18)
-            - `hermex-desktop-windows.zip` (+ `.sha256`) — Hermex Desktop Tauri v2 shell (`hermex-desktop.exe`) also attached separately; the unified `hermex-windows-x64.zip` already carries this matching desktop build
+            - `hermex-windows-x64.zip` (single-binary Hermex Windows distribution: one `hermex.exe` — bare `hermex` opens chat, `hermex desktop` opens the desktop UI, `hermex update` replaces that one binary atomically — plus PowerShell installer/tray/MSIX/conpty scripts + bundled `skills\`; profile home `%USERPROFILE%\.hermex` isolated from a normal Hermes `.hermes` install via `HERMEX_HOME`/D18)
             - `.sha256` checksums for each archive plus a combined `SHA256SUMS`
 
-            Windows (Hermex): extract `hermex-windows-x64.zip` (which bundles both `hermex.exe`
-            and `hermex-desktop.exe`) and run `install.ps1` from PowerShell
+            Windows (Hermex): extract `hermex-windows-x64.zip` (one unified `hermex.exe`) and run
+            `install.ps1` from PowerShell
             (`Hermex` Start Menu shortcut launches Hermex Desktop; `Hermex Chat` and `Hermex CLI`
             open the chat console; `Hermex Dashboard` opens the classic browser dashboard; add
             `-Autostart` / `-Tray` for opt-in background/tray). Install dir

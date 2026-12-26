@@ -1,7 +1,7 @@
 # Hermex (Hermes Agent Rust + Hermex Desktop) — Windows packaging notes
 
 Status: **unified per-user Windows kit. Installs both the Hermex Tauri v2 desktop UI
-(`hermex-desktop.exe`) and the bundled backend/CLI (`hermex.exe`) into
+(`hermex.exe`) and the bundled backend/CLI (`hermex.exe`) into
 `%LOCALAPPDATA%\Programs\Hermex`. Start Menu shortcut `Hermex` launches Hermex Desktop by
 default; the classic CLI/dashboard launcher (`start-hermex.cmd` → `Hermex CLI`) and tray
 menu remain available. No background service, tray icon or autostart is installed unless
@@ -13,7 +13,7 @@ The library and binary compile for `x86_64-pc-windows-gnu`; runtime shell select
 profile-home fallback (`USERPROFILE\.hermex`) and best-effort `icacls` profile ACLs
 exist. Runtime verification on a real Windows 10/11 host (install → launch desktop →
 chat → uninstall) is still an owner/Windows-agent follow-up; the Win32/WebView2/ACL
-behaviour of `hermex-desktop.exe` cannot be validated on Linux. See
+behaviour of `hermex.exe` cannot be validated on Linux. See
 `docs/WINDOWS-PORT-AUDIT.md` and `desktop/ACCEPTANCE.md`. Release binaries remain
 unsigned until the external code-signing certificate is supplied.
 
@@ -25,7 +25,7 @@ installed alongside a normal Hermes installation without colliding:
 | Item | Normal Hermes | Hermex (this distribution) |
 |---|---|---|
 | Install directory | `%LOCALAPPDATA%\Programs\Hermes` | `%LOCALAPPDATA%\Programs\Hermex` |
-| Installed executable(s) | `hermes-agent-rs.exe` | `hermex.exe` (backend/CLI) + `hermex-desktop.exe` (desktop UI) |
+| Installed executable(s) | `hermes-agent-rs.exe` | `hermex.exe` (backend/CLI) + `hermex.exe` (desktop UI) |
 | Default profile home | `%USERPROFILE%\.hermes` | `%USERPROFILE%\.hermex` |
 | Scheduled Task | `HermesGateway` | `HermexGateway` |
 | Start Menu shortcuts | `Hermes`, `Hermes Tray` | `Hermex` (Desktop), `Hermex CLI`, `Hermex Tray` |
@@ -49,15 +49,15 @@ scripts/windows-build.sh
 # zip (when `zip` is installed): dist/windows/hermex-windows-x64.zip
 ```
 
-`hermex-desktop.exe` is built by the `desktop` GitHub workflow
+`hermex.exe` is built by the `desktop` GitHub workflow
 (`.github/workflows/desktop.yml`, Windows job) and published as
 `hermex-desktop-windows.zip` + `.sha256` on `v*-rs` tags. To assemble the unified kit
-locally, place `hermex-desktop.exe` beside `install.ps1` (in the extracted zip/staging
+locally, place `hermex.exe` beside `install.ps1` (in the extracted zip/staging
 directory) or pass `-DesktopSource <path>`. `install.ps1` requires both binaries.
 
 ```
 hermex.exe            # backend/CLI (from scripts/windows-build.sh)
-hermex-desktop.exe    # Tauri v2 desktop shell (from desktop.yml / tauri build)
+hermex.exe    # Tauri v2 desktop shell (from desktop.yml / tauri build)
 install.ps1
 uninstall.ps1
 hermex-tray.ps1
@@ -82,11 +82,11 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Tray
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Autostart -Tray
 # or point at the cargo/Tauri-built binaries explicitly
 powershell -ExecutionPolicy Bypass -File .\install.ps1 `
-  -Source .\hermes-agent-rs.exe -DesktopSource .\hermex-desktop.exe
+  -Source .\hermes-agent-rs.exe -DesktopSource .\hermex.exe
 ```
 
 `install.ps1` copies both binaries to `%LOCALAPPDATA%\Programs\Hermex\` (keeping the
-previous copies as `hermex.exe.prev` / `hermex-desktop.exe.prev`), copies
+previous copies as `hermex.exe.prev` / `hermex.exe.prev`), copies
 `hermex-tray.ps1`, `start-hermex.cmd`, `uninstall.ps1` (plus `conpty-helper.ps1` and
 `README.md` when present in the kit) there, adds `%LOCALAPPDATA%\Programs\Hermex` to the
 user `PATH`, creates `%USERPROFILE%\.hermex` if missing, and restricts its ACL with
@@ -97,7 +97,7 @@ It creates Start Menu shortcuts in `%APPDATA%\Microsoft\Windows\Start Menu\Progr
 
 | Shortcut | Target | Purpose |
 |---|---|---|
-| **Hermex** | `%LOCALAPPDATA%\Programs\Hermex\hermex-desktop.exe` | Hermex Desktop (default) — starts embedded web server + gateway in-process; closing exits. |
+| **Hermex** | `%LOCALAPPDATA%\Programs\Hermex\hermex.exe` | Hermex Desktop (default) — starts embedded web server + gateway in-process; closing exits. |
 | **Hermex CLI** | `start-hermex.cmd` | Classic CLI: starts `hermex.exe dashboard --port` hidden and opens the browser dashboard. |
 | **Hermex Tray** | `powershell.exe ... -File hermex-tray.ps1` | Optional tray menu (opt-in; not started at logon unless `-Tray`). |
 
@@ -110,7 +110,7 @@ Start manually:
 
 ```powershell
 # Hermex Desktop (Tauri UI)
-& "$env:LOCALAPPDATA\Programs\Hermex\hermex-desktop.exe"
+& "$env:LOCALAPPDATA\Programs\Hermex\hermex.exe"
 # classic browser dashboard (port 9120, override with HERMEX_DASHBOARD_PORT)
 & "$env:LOCALAPPDATA\Programs\Hermex\start-hermex.cmd"
 # optional tray menu
@@ -139,7 +139,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Hermex\unin
 `uninstall.ps1` removes Scheduled Task `HermexGateway`, Startup shortcuts
 `Hermex.lnk` / `HermexTray.lnk`, the Start Menu `Hermex` folder, removes
 `%LOCALAPPDATA%\Programs\Hermex` from the user `PATH`, deletes both `hermex.exe` and
-`hermex-desktop.exe` plus the rest of the install directory (warns if files are still
+`hermex.exe` plus the rest of the install directory (warns if files are still
 running), and preserves `%USERPROFILE%\.hermex` unless `-Purge` is passed. A normal
 Hermes install (`Programs\Hermes`, `.hermes`, `HermesGateway`, `Hermes` Start Menu
 folder) is never touched.
@@ -150,7 +150,7 @@ folder) is never touched.
 full-trust MSIX (`Identity Name="Vonix.Hermex" Publisher="CN=Vonix"`, version patched
 from `packaging/VERSION`, `rescap:Capability Name="runFullTrust"`). The manifest
 declares two full-trust applications: `Application Id="Hermex"
-Executable="hermex-desktop.exe" EntryPoint="Windows.FullTrustApplication"` (desktop UI,
+Executable="hermex.exe" EntryPoint="Windows.FullTrustApplication"` (desktop UI,
 display name `Hermex`) and `Application Id="HermexCLI" Executable="hermex.exe"
 EntryPoint="Windows.FullTrustApplication"` (backend/CLI, display name `Hermex CLI`).
 The script stages both exes, helper scripts and the bundled `skills\` tree into
@@ -163,10 +163,10 @@ Missing SDK exits 2 with a message naming the required component / `-MakeAppxPat
 ```powershell
 # pack (run on Windows with the Windows 10/11 SDK installed)
 powershell -ExecutionPolicy Bypass -File .\build-msix.ps1 `
-  -Source .\hermes-agent-rs.exe -DesktopSource .\hermex-desktop.exe
+  -Source .\hermes-agent-rs.exe -DesktopSource .\hermex.exe
 # optional Authenticode signing
 powershell -ExecutionPolicy Bypass -File .\build-msix.ps1 `
-  -Source .\hermes-agent-rs.exe -DesktopSource .\hermex-desktop.exe `
+  -Source .\hermes-agent-rs.exe -DesktopSource .\hermex.exe `
   -Sign -CertPath .\vonix.pfx -CertPassword $env:CERT_PASSWORD
 # install the signed package per-user
 Add-AppxPackage -Path .\dist\Hermex.msix
@@ -185,23 +185,23 @@ remain open items.
 | Item | Ship? | Contract |
 |---|---|---|
 | `hermex.exe` | Yes | Release backend/CLI binary built by `scripts/windows-build.sh` (`x86_64-pc-windows-gnu`) as `hermes-agent-rs.exe` and staged as `hermex.exe`. Installed per-user under `%LOCALAPPDATA%\Programs\Hermex\hermex.exe` by `install.ps1`; previous copy kept as `.prev`. A machine-wide `%ProgramFiles%` install is not automated. |
-| `hermex-desktop.exe` | Yes | Tauri v2 desktop shell built by `.github/workflows/desktop.yml` (embedded upstream v1.0.8 React renderer, `renderer-dist/`). Installed beside `hermex.exe` by `install.ps1`; Start Menu `Hermex` launches it by default. Published as `hermex-desktop-windows.zip` + `.sha256` on tag builds. |
+| `hermex.exe` | Yes | Tauri v2 desktop shell built by `.github/workflows/desktop.yml` (embedded upstream v1.0.8 React renderer, `renderer-dist/`). Installed beside `hermex.exe` by `install.ps1`; Start Menu `Hermex` launches it by default. Published as `hermex-desktop-windows.zip` + `.sha256` on tag builds. |
 | Runtime libraries | Verify on Windows | Rust links statically; `rusqlite` uses bundled SQLite compiled by MinGW (`libsqlite3` is not a runtime DLL), and `rustix` is Linux-only. Check `x86_64-w64-mingw32-objdump -p hermex.exe` on the release build and confirm only Windows system DLLs are imported; if `libgcc_s_seh-1.dll` or `libwinpthread-1.dll` appear, link the GNU runtime statically or ship them. Desktop requires the Microsoft Edge WebView2 Runtime (Tauri bundle config uses `embedBootstrapper`; `install.ps1` detects the runtime and runs a bundled `MicrosoftEdgeWebView2Setup.exe` when present). |
 | Default config | Built-in, no `config.yaml` | `src/config_defaults.yaml` is compiled into the binary (`include_str!`). Do not ship credentials, `.env` or a pre-populated profile; first run creates the profile (`hermex setup`). |
 | Profile home | Created + ACL | `ProfileHome::resolve` reads `HERMEX_HOME`, else `HOME/.hermes` on unix, else (Windows) `USERPROFILE\.hermex` (`src/home.rs`). `home::ensure_private_tree` creates missing components, refuses symlinks/non-directories, and on Windows applies best-effort `icacls` owner-only ACLs to created/protected directories (unix keeps 0700 owner-only enforcement). `install.ps1` creates `%USERPROFILE%\.hermex` and restricts its ACL. |
 | Managed/default config overlay | Optional | POSIX builds read `$HERMES_MANAGED_DIR` or `/etc/hermes`. If machine-wide defaults are needed, set `HERMES_MANAGED_DIR` to `%PROGRAMDATA%\Hermes` and ACL it read-only for users; do not reuse `/etc/hermes`. |
 | Service / background gateway | Opt-in only | Desktop starts its embedded loopback web server + gateway in-process and exits on close; no background service/tray/autostart by default. Linux ships a systemd **user** unit (`packaging/hermes-agent.service`). Windows ships only the explicit `-Autostart` Scheduled Task `HermexGateway` (`hermex.exe gateway run`) and `-Tray` Startup shortcut. `gateway run` still needs the Windows control-transport work recorded in `docs/WINDOWS-PORT-AUDIT.md`. |
-| Tray / single-instance manager | Opt-in tray; single-instance open | `hermex-tray.ps1` is a dependency-free WinForms `NotifyIcon` + `ContextMenuStrip`. Tray is only started by the user or `-Tray`; no tray by default. Single-instance/deep-link for `hermex-desktop.exe` remains open (no extra Tauri plugin added yet). |
-| Desktop UI | Hermex Desktop (`hermex-desktop.exe`) | Tauri v2 shell + pinned upstream React renderer embedded in the binary; default Start Menu shortcut. Classic browser dashboard remains via `start-hermex.cmd` (`Hermex CLI`). |
+| Tray / single-instance manager | Opt-in tray; single-instance open | `hermex-tray.ps1` is a dependency-free WinForms `NotifyIcon` + `ContextMenuStrip`. Tray is only started by the user or `-Tray`; no tray by default. Single-instance/deep-link for `hermex.exe` remains open (no extra Tauri plugin added yet). |
+| Desktop UI | Hermex Desktop (`hermex.exe`) | Tauri v2 shell + pinned upstream React renderer embedded in the binary; default Start Menu shortcut. Classic browser dashboard remains via `start-hermex.cmd` (`Hermex CLI`). |
 | CLI on PATH | Yes | `install.ps1` appends `%LOCALAPPDATA%\Programs\Hermex` to the user `PATH`; `hermex.exe --version`, `status`, `doctor` work from PowerShell and cmd. PowerShell completion is not shipped. |
 | Update / rollback helper | Missing | Linux swaps the binary only (`scripts/install.sh`, `packaging/UPDATE.md`, `packaging/CHANNELS.md`). Windows cannot overwrite a running `.exe`; the updater must rename the running binary or use a helper process, keep a previous copy, verify channel/version stamps. Authenticode signing belongs here. |
-| Uninstaller | Yes | `uninstall.ps1` removes Scheduled Task `HermexGateway`, Startup shortcuts (`Hermex.lnk`, `HermexTray.lnk`), Start Menu `Hermex` shortcuts, both `hermex.exe` and `hermex-desktop.exe` plus helper files, PATH entry; preserves `%USERPROFILE%\.hermex` by default, `-Purge` deletes it. |
-| Store / MSIX | Manifest + build script ship | `AppxManifest.xml` declares full-trust `Vonix.Hermex` with desktop (`Hermex` → `hermex-desktop.exe`) and CLI (`HermexCLI` → `hermex.exe`) applications; `build-msix.ps1` stages both exes, helper scripts and bundled skills, generates logos and packs `dist\Hermex.msix` via MakeAppx, with optional `-Sign` via signtool. Missing: Windows-host build/`Add-AppxPackage` proof and the external code-signing certificate / Partner Center publisher DN. |
+| Uninstaller | Yes | `uninstall.ps1` removes Scheduled Task `HermexGateway`, Startup shortcuts (`Hermex.lnk`, `HermexTray.lnk`), Start Menu `Hermex` shortcuts, both `hermex.exe` and `hermex.exe` plus helper files, PATH entry; preserves `%USERPROFILE%\.hermex` by default, `-Purge` deletes it. |
+| Store / MSIX | Manifest + build script ship | `AppxManifest.xml` declares full-trust `Vonix.Hermex` with desktop (`Hermex` → `hermex.exe`) and CLI (`HermexCLI` → `hermex.exe`) applications; `build-msix.ps1` stages both exes, helper scripts and bundled skills, generates logos and packs `dist\Hermex.msix` via MakeAppx, with optional `-Sign` via signtool. Missing: Windows-host build/`Add-AppxPackage` proof and the external code-signing certificate / Partner Center publisher DN. |
 
 ## Current blockers / verification notes
 
 1. Windows runtime verification has not been executed on a real Windows host from this
-   Linux environment. `hermex-desktop.exe` (Tauri/WebView2 window fit, process exit,
+   Linux environment. `hermex.exe` (Tauri/WebView2 window fit, process exit,
    bridge), ACLs, named pipes/ConPTY and `install.ps1`/`uninstall.ps1`/MSIX need a clean
    Windows 10/11 VM run (owner/Windows-agent).
 2. Gateway control transport is AF_UNIX/POSIX-oriented for external `gateway run`;
@@ -221,8 +221,8 @@ hermex.exe setup
 hermex.exe chat   # against a configured provider
 ```
 
-Also verify: `Hermex` Start Menu shortcut launches `hermex-desktop.exe` with the window
-fitting the display work area; closing it leaves no `hermex-desktop.exe`/`hermex.exe`
+Also verify: `Hermex` Start Menu shortcut launches `hermex.exe` with the window
+fitting the display work area; closing it leaves no `hermex.exe`/`hermex.exe`
 process; ACL on `%USERPROFILE%\.hermex` (only the user has access); a normal Hermes
 install at `Programs\Hermes` / `.hermes` is unaffected; no Scheduled Task/Startup entry
 exists without `-Autostart`/`-Tray`; uninstall removes both exes, shortcuts/task/PATH
